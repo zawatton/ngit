@@ -71,8 +71,10 @@ check() { # check REPO ARGS...
   selected "$repo $*" || return 0
   checks=$((checks + 1))
   [ -z "${NGIT_TEST_TRACE:-}" ] || printf 'CHECK %s: %s\n' "$checks" "$*"
-  git -C "$repo" "$@" >"$out/git" 2>/dev/null; gs=$?
-  "$ngit" -C "$repo" "$@" >"$out/ngit" 2>"$out/err"; ns=$?
+  # stdin is closed: shortlog without revisions reads stdin when it is
+  # not a terminal, which hangs both tools under a background runner.
+  git -C "$repo" "$@" </dev/null >"$out/git" 2>/dev/null; gs=$?
+  "$ngit" -C "$repo" "$@" </dev/null >"$out/ngit" 2>"$out/err"; ns=$?
   if [ $gs -ne $ns ] || ! cmp -s "$out/git" "$out/ngit"; then
     echo "MISMATCH ($(basename "$repo")): git $* [git=$gs ngit=$ns]"
     diff "$out/git" "$out/ngit" | head -8
