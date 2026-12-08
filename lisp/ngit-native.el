@@ -41,16 +41,32 @@ replaces it: no loader handle can exist before the loader is loaded."
         (defalias 'nl-ffi-loader-handle-p #'ignore))
       (provide 'nl-ffi-loader))))
 
+(defun ngit-native--load-nl-ffi (src name)
+  "Load nl-ffi's file NAME from directory SRC.
+tools/build-elc.sh compiles it into lisp/nl-ffi-cache/ under a name
+carrying the source's size and modification time; load that byte code
+when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
+  (let* ((source (expand-file-name (concat name ".el") src))
+         (attributes (file-attributes source))
+         (compiled
+          (and attributes (not (getenv "NGIT_NO_ELC"))
+               (expand-file-name
+                (format "nl-ffi-cache/%s-%d-%d.elc" name
+                        (file-attribute-size attributes)
+                        (truncate (float-time
+                                   (file-attribute-modification-time attributes))))
+                ngit-native--dir))))
+    (load (if (and compiled (file-exists-p compiled)) compiled source) nil t)))
+
 (unless (ngit-windows-p)
  (let ((src (expand-file-name "packages/nl-ffi/src/" ngit-nelisp-root)))
   (ngit-native--defer-elf-loader src)
-  ;; nl-ffi.el loads nl-ffi-memory.el itself.
-  (unless (featurep 'nl-ffi) (load (expand-file-name "nl-ffi.el" src) nil t))
-  (unless (featurep 'nl-ffi-memory)
-    (load (expand-file-name "nl-ffi-memory.el" src) nil t)))
+  ;; Memory first: nl-ffi.el would load it from its own directory, which
+  ;; is the cache when nl-ffi.el loads as byte code.
+  (unless (featurep 'nl-ffi-memory) (ngit-native--load-nl-ffi src "nl-ffi-memory"))
+  (unless (featurep 'nl-ffi) (ngit-native--load-nl-ffi src "nl-ffi")))
 
 (ffi:library "libz.so.1")
-(ffi:library "libcrypto.so.3")
 ;; `ffi:defun' is a macro of nl-ffi, which the host Emacs that compiles
 ;; this file does not load, so expand the definitions when they load.
 (eval '(progn
@@ -68,14 +84,26 @@ replaces it: no loader handle can exist before the loader is loaded."
 (defvar ngit-native--sha1-context nil)
 (defvar ngit-native--sha1-functions nil)
 
+(defvar ngit-native--crypto nil
+  "Non-nil once libcrypto has been declared to nl-ffi.")
+
+(defun ngit-native--declare-crypto ()
+  "Declare libcrypto to nl-ffi unless that was done already."
+  (unless (or ngit-native--crypto (ngit-windows-p))
+    (ffi:library "libcrypto.so.3")
+    (setq ngit-native--crypto t)))
+
 (defun ngit-native--resolve (symbol)
-  "Resolve a compression or crypto entry for the current platform."
+  "Resolve a compression or crypto entry for the current platform.
+libcrypto is opened on the first SHA-1 lookup: commands that only read
+refs or objects never hash, and opening it costs 1.6 ms."
   (if (ngit-windows-p)
       (let* ((crypto (string-prefix-p "SHA1" symbol))
              (name (if crypto "libcrypto-3-x64.dll" "zlib1.dll"))
              (directory (getenv "NGIT_WINDOWS_DLL_DIR")))
         (ngit-win-symbol (if (and directory (not (equal directory "")))
                              (expand-file-name name directory) name) symbol))
+    (when (string-prefix-p "SHA1" symbol) (ngit-native--declare-crypto))
     (nl-ffi--resolve-via-dlsym symbol)))
 
 (defvar ngit-native--direct (make-hash-table :test 'equal)
@@ -200,6 +228,11 @@ back to FALLBACK, the `ffi:defun' wrapper, when that lookup is missing."
   "Copy unibyte BYTES to ADDR."
   (ptr-write-bytes addr bytes))
 
+(defun ngit-native--sha1-fallback (&rest args)
+  "Call the `ffi:defun' wrapper of SHA1 with ARGS, declaring libcrypto."
+  (ngit-native--declare-crypto)
+  (apply #'ngit-native--sha1 args))
+
 (defun ngit-native-sha1 (bytes)
   "Return the twenty-byte SHA-1 of BYTES through the crypto library.
 Standalone secure-hash is interpreted Lisp; hashing a received pack's
@@ -209,7 +242,7 @@ an external library boundary rather than a delegated Git operation."
          (source (nl-ffi-memory-address (ngit-native--buffer 0 length)))
          (output (nl-ffi-memory-address (ngit-native--buffer 2 32))))
     (ptr-write-bytes source bytes)
-    (ngit-native--zlib-call "SHA1" #'ngit-native--sha1 source length output)
+    (ngit-native--zlib-call "SHA1" #'ngit-native--sha1-fallback source length output)
     (ptr-read-bytes output 20)))
 
 (defun ngit-native-object-id (type data)

@@ -3,3 +3,4 @@ __pycache__/
 lisp/*.elc
 lisp/.elc-stamp
 lisp/.elc-lock/
+lisp/nl-ffi-cache/

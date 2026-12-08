@@ -136,8 +136,7 @@ such as =[\200-\377]= costs about a millisecond per call), and byte-code
 loops run at GNU byte-code speed. A line split by =string-search= is about 3.6 times faster than the
 =aref= loop, so line and byte scans now use it. Still slow there:
 =secure-hash= (ngit uses libcrypto instead), =string-to-number= with a base,
-=maphash= and =mapconcat=. Fixed startup is ~15 ms for the runtime plus
-~90 ms to load ngit (nl-ffi from source ~25 ms, compiled modules ~50 ms).
+=maphash= and =mapconcat=. Startup is covered under Byte code below.
 
 In the 2026-10-17 comparison, the faster NeLisp build (=~/.local/bin/nelisp= from the anvil build) made
 =string-search= native (proportional to the string length per call), which
@@ -163,6 +162,33 @@ from source.  =tools/compile.el= works around three NeLisp limits found on
 neither =#@= lazy docstrings nor =#N==/=#N#= labels.  =NGIT_PROFILE_FNS=
 (with =NGIT_PROFILE=1=) adds space-separated function names to the
 profiled phases.
+
+A branch switch or checkout that rewrites =lisp/*.el= makes the stamp
+stale, and ngit then runs from source without a warning (on 2026-12-09
+=rev-parse= took 166 ms instead of 100 ms); rebuild after such a change.
+
+On NeLisp r101 (2026-12-09) these changes took =rev-parse HEAD= from
+100 ms to about 55 ms; the bare runtime starts in 12 ms:
+
+- =tools/compile.el= writes top-level =defalias= forms as =fset=.  NeLisp
+  spends about 25 µs on a =defalias= against 5 µs on an =fset=, a fifth of
+  the module load time.
+- It also concatenates the modules listed in =ngit-main--core-modules=
+  into =lisp/ngit-core.elc=, since each =load= costs about 0.3 ms before
+  reading anything.
+- =ngit-native.el= is compiled too; its =ffi:defun= forms are expanded at
+  load time because the host Emacs lacks nl-ffi.
+- nl-ffi.el would load its 2400-line ELF loader (12 ms), which only a
+  static runtime without dlopen uses.  =ngit-native= autoloads the
+  loader's entry points instead, and opens libcrypto only on the first
+  SHA-1.
+- nl-ffi ships as source.  =tools/build-elc.sh= compiles
+  =nl-ffi-memory.el= and =nl-ffi.el= of =NGIT_NELISP_ROOT= into
+  =lisp/nl-ffi-cache/= under names carrying their size and modification
+  time, and =ngit-native= loads them only on a match (5 ms against 9 ms).
+
+The rest is about 27 ms of reading and evaluating the core modules' byte
+code (the reader takes about half) plus the nl-ffi load.
 
 ** Command startup
 

@@ -58,12 +58,17 @@
   "Commands whose large modules load only when an argument names them.
 A false hit (a path argument spelled like a command) only costs time.")
 
+(defconst ngit-main--core-modules
+  '("ngit-windows" "ngit-native" "ngit-store" "ngit-rev" "ngit-pathspec"
+    "ngit-paths" "ngit-cli" "ngit-config" "ngit-match" "ngit-index"
+    "ngit-worktree" "ngit-changes" "ngit-status" "ngit-xdiff" "ngit-diff"
+    "ngit-write" "ngit-add" "ngit-commit")
+  "Modules every command loads, in load order.
+tools/compile.el also concatenates their byte code into ngit-core.elc.")
+
 (let ((dir (file-name-directory (or load-file-name buffer-file-name)))
       (args (cdr (member "--" command-line-args)))
-      (files (list "ngit-windows" "ngit-native" "ngit-store" "ngit-rev" "ngit-pathspec" "ngit-paths" "ngit-cli" "ngit-config"
-                   "ngit-match" "ngit-index" "ngit-worktree" "ngit-changes"
-                   "ngit-status" "ngit-xdiff" "ngit-diff" "ngit-write" "ngit-add"
-                   "ngit-commit")))
+      (files (copy-sequence ngit-main--core-modules)))
   (setq load-path (cons dir load-path))
   (dolist (entry ngit-main--lazy-modules)
     (when (or (member (car entry) args) (member (concat "@" (car entry)) args))
@@ -90,6 +95,11 @@ A false hit (a path argument spelled like a command) only costs time.")
                            (file-exists-p file))
                       (progn (load file nil t) feature)
                     (funcall require-function feature filename noerror)))))))
+    ;; One file instead of one per module: NeLisp spends about 0.3 ms on
+    ;; each `load' before reading anything.
+    (let ((core (expand-file-name "ngit-core.elc" dir)))
+      (when (and elc (file-exists-p core))
+        (load core nil t)))
     (dolist (f files)
       (let ((source (expand-file-name (concat f ".el") dir))
             (compiled (expand-file-name (concat f ".elc") dir)))

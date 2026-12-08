@@ -264,7 +264,8 @@ hard allocation ceiling. See the [[file:docs/command-reference.org][transport re
 :CUSTOM_ID: performance-and-editor-integration
 :END:
 
-Rerun =sh tools/build-elc.sh= after updating ngit to reduce startup overhead.
+Rerun =sh tools/build-elc.sh= after updating ngit or NeLisp, and after a
+checkout that rewrites ngit's sources, to reduce startup overhead.
 Stale bytecode is ignored and execution falls back to source;
 =NGIT_NO_ELC=1= explicitly selects source.
 

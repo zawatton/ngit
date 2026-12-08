@@ -13,7 +13,19 @@ fresh() {
   [ -f "$stamp" ] && [ -z "$(find "$lisp" -maxdepth 1 -name '*.el' -newer "$stamp")" ]
 }
 
-fresh && exit 0
+# nl-ffi's two sources, compiled into lisp/nl-ffi-cache/ under names that
+# carry their size and modification time (see tools/compile.el), so a
+# NeLisp update recompiles them while ngit's own byte code stays fresh.
+ffi=${NGIT_NELISP_ROOT:-$here/../nelisp}/packages/nl-ffi/src
+ffi_fresh() {
+  [ -f "$ffi/nl-ffi.el" ] || return 0
+  for name in nl-ffi-memory nl-ffi; do
+    key=$(stat -c %s-%Y "$ffi/$name.el" 2>/dev/null) || return 0
+    [ -f "$lisp/nl-ffi-cache/$name-$key.elc" ] || return 1
+  done
+}
+
+fresh && ffi_fresh && exit 0
 command -v "$emacs" >/dev/null 2>&1 || {
   echo "build-elc: $emacs not found; ngit runs from source" >&2
   exit 0
@@ -23,6 +35,16 @@ lock=$lisp/.elc-lock
 until mkdir "$lock" 2>/dev/null; do sleep 1; done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"; rmdir "$lock"' EXIT
+if ! ffi_fresh; then
+  mkdir "$tmp/nl-ffi-cache"
+  if "$emacs" --batch -Q -l "$here/tools/compile.el" --nl-ffi "$tmp/nl-ffi-cache" "$ffi" \
+       >"$tmp/ffi-log" 2>&1; then
+    rm -rf "$lisp/nl-ffi-cache"
+    mv "$tmp/nl-ffi-cache" "$lisp/"
+  else
+    echo "build-elc: nl-ffi compilation failed; it loads from source" >&2
+  fi
+fi
 fresh && exit 0
 
 # The stamp takes the time the build started, so an edit made during the
