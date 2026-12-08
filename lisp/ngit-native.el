@@ -25,25 +25,45 @@
 
 (require 'ngit-windows (expand-file-name "ngit-windows.el" ngit-native--dir))
 
+(defun ngit-native--defer-elf-loader (src)
+  "Make nl-ffi load its ELF loader from SRC only when it is first used.
+nl-ffi.el loads nl-ffi-loader.el (2400 lines, about a tenth of ngit's
+startup) unless the feature is present, yet only a static runtime without
+dlopen calls into it.  Autoload its entry points, provide the feature,
+and answer `nl-ffi-loader-handle-p' with nil until the real loader
+replaces it: no loader handle can exist before the loader is loaded."
+  (unless (featurep 'nl-ffi-loader)
+    (let ((file (expand-file-name "nl-ffi-loader.el" src)))
+      (dolist (function '(nl-ffi-loader-open nl-ffi-loader-symbol
+                          nl-ffi-loader--resolve-soname))
+        (unless (fboundp function) (autoload function file)))
+      (unless (fboundp 'nl-ffi-loader-handle-p)
+        (defalias 'nl-ffi-loader-handle-p #'ignore))
+      (provide 'nl-ffi-loader))))
+
 (unless (ngit-windows-p)
  (let ((src (expand-file-name "packages/nl-ffi/src/" ngit-nelisp-root)))
-  (load (expand-file-name "nl-ffi.el" src) nil t)
-  (load (expand-file-name "nl-ffi-memory.el" src) nil t))
+  (ngit-native--defer-elf-loader src)
+  ;; nl-ffi.el loads nl-ffi-memory.el itself.
+  (unless (featurep 'nl-ffi) (load (expand-file-name "nl-ffi.el" src) nil t))
+  (unless (featurep 'nl-ffi-memory)
+    (load (expand-file-name "nl-ffi-memory.el" src) nil t)))
 
 (ffi:library "libz.so.1")
 (ffi:library "libcrypto.so.3")
-(ffi:defun ngit-native--sha1 "SHA1"
-  [:pointer :pointer :uint64 :pointer]
-  "SHA1(data, length, output).")
-(defvar ngit-native--sha1-context nil)
-(defvar ngit-native--sha1-functions nil)
-(ffi:defun ngit-native--uncompress2 "uncompress2"
-  [:sint32 :pointer :pointer :pointer :pointer]
-  "uncompress2(dest, &destLen, source, &sourceLen).")
-
-(ffi:defun ngit-native--compress2 "compress2"
-  [:sint32 :pointer :pointer :pointer :uint64 :sint32]
-  "compress2(dest, &destLen, source, sourceLen, level)."))
+;; `ffi:defun' is a macro of nl-ffi, which the host Emacs that compiles
+;; this file does not load, so expand the definitions when they load.
+(eval '(progn
+         (ffi:defun ngit-native--sha1 "SHA1"
+           [:pointer :pointer :uint64 :pointer]
+           "SHA1(data, length, output).")
+         (ffi:defun ngit-native--uncompress2 "uncompress2"
+           [:sint32 :pointer :pointer :pointer :pointer]
+           "uncompress2(dest, &destLen, source, &sourceLen).")
+         (ffi:defun ngit-native--compress2 "compress2"
+           [:sint32 :pointer :pointer :pointer :uint64 :sint32]
+           "compress2(dest, &destLen, source, sourceLen, level)."))
+      t))
 
 (defvar ngit-native--sha1-context nil)
 (defvar ngit-native--sha1-functions nil)

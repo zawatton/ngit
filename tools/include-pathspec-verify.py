@@ -387,7 +387,7 @@ def e2e():
         fail("byte code is older than the sources")
     # The loader falls back to a source file whose .elc is missing; the
     # sources build-elc.sh keeps as source are the only allowed gaps.
-    kept = {"ngit-main.el", "ngit-profile.el", "ngit-native.el", "ngit-transport-kernel-source.el"}
+    kept = {"ngit-main.el", "ngit-profile.el", "ngit-transport-kernel-source.el"}
     missing = [p.name for p in (ROOT / "lisp").glob("*.el")
                if p.name not in kept and not p.with_suffix(".elc").exists()]
     if missing:

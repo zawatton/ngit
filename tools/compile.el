@@ -23,7 +23,19 @@
 ;; labels that print-circle emits for shared constants.
 (setq byte-compile-dynamic-docstrings nil
       load-prefer-newer t)
+;; Top-level `defalias' costs NeLisp about 25 us against 5 us for `fset',
+;; a fifth of ngit's module load time.  ngit needs no load-history
+;; entries or `defalias-fset-function' hooks, so a plain definition
+;; without a docstring argument is written as `fset'.
+(defun ngit-compile--plain-definition (form)
+  "Return FORM, with a three-element `defalias' turned into `fset'."
+  (if (and (eq (car-safe form) 'defalias) (= (length form) 3)
+           (eq (car-safe (nth 1 form)) 'quote))
+      (cons 'fset (cdr form))
+    form))
+
 (defun byte-compile-output-file-form (form)
+  (setq form (ngit-compile--plain-definition form))
   (let ((print-escape-newlines t) (print-length nil) (print-level nil)
         (print-quoted t) (print-gensym t) (print-circle nil))
     (princ "\n" byte-compile--outbuffer)

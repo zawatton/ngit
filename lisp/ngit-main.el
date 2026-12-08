@@ -60,7 +60,7 @@ A false hit (a path argument spelled like a command) only costs time.")
 
 (let ((dir (file-name-directory (or load-file-name buffer-file-name)))
       (args (cdr (member "--" command-line-args)))
-      (files (list "ngit-native" "ngit-store" "ngit-rev" "ngit-pathspec" "ngit-paths" "ngit-cli" "ngit-config"
+      (files (list "ngit-windows" "ngit-native" "ngit-store" "ngit-rev" "ngit-pathspec" "ngit-paths" "ngit-cli" "ngit-config"
                    "ngit-match" "ngit-index" "ngit-worktree" "ngit-changes"
                    "ngit-status" "ngit-xdiff" "ngit-diff" "ngit-write" "ngit-add"
                    "ngit-commit")))

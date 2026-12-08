@@ -335,7 +335,7 @@ def e2e(env):
     require(build[0] == 0, "Compilation failed")
     stamp = ROOT / "lisp/.elc-stamp"
     require(stamp.is_file() and all(path.stat().st_mtime_ns <= stamp.stat().st_mtime_ns for path in (ROOT / "lisp").glob("*.el")), "Stale compiled mode")
-    excluded = {"ngit-main.el", "ngit-profile.el", "ngit-native.el", "ngit-transport-kernel-source.el"}
+    excluded = {"ngit-main.el", "ngit-profile.el", "ngit-transport-kernel-source.el"}
     artifacts = [path.with_suffix(".elc") for path in (ROOT / "lisp").glob("*.el") if path.name not in excluded]
     require(all(path.is_file() for path in artifacts), "Missing compiled module")
     RECORD["compiled_artifacts"] = {str(path.relative_to(ROOT)): V.sha(path) for path in artifacts}

@@ -29,12 +29,11 @@ fresh && exit 0
 # build still counts as newer.
 touch "$tmp/stamp"
 # Sources that must stay source: the entry point and profiler are loaded
-# by path, ngit-native wraps nl-ffi definitions at load time, and the
-# kernel source is read as text for native compilation.
+# by path, and the kernel source is read as text for native compilation.
 set --
 for f in "$lisp"/*.el; do
   case ${f##*/} in
-    ngit-main.el|ngit-profile.el|ngit-native.el|ngit-transport-kernel-source.el) ;;
+    ngit-main.el|ngit-profile.el|ngit-transport-kernel-source.el) ;;
     *) set -- "$@" "$f" ;;
   esac
 done
