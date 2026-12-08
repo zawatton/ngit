@@ -604,7 +604,13 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
                             (if (> (length func) 0) (concat " " func) "")
                             "\n")))
         ;; The prefix is ASCII; only non-ASCII function text needs decoding.
-        (when (string-match-p "[\200-\377]" func)
+        ;; FUNC holds at most `ngit-xdiff--func-buf-size' bytes; a byte loop
+        ;; avoids a raw-byte regexp class, which costs about a millisecond
+        ;; per match on NeLisp f135b2dd6.
+        (when (let ((i 0) (n (length func)) (high nil))
+                (while (and (not high) (< i n))
+                  (setq high (>= (aref func i) 128) i (1+ i)))
+                high)
           (setq header (ngit-xdiff--sane-truncate-line header)))
         (setq out (cons header out)))
       ;; Pre-context.
