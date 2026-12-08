@@ -28,11 +28,20 @@
 (defconst ngit-mode-gitlink #o160000)
 (defconst ngit-mode-symlink #o120000)
 
+(defvar ngit--tree-mode-values (make-hash-table :test 'equal)
+  "Integer values of the octal mode strings seen in trees.
+A tree uses a handful of distinct modes, and `string-to-number' with a
+base costs microseconds per call on NeLisp.")
+
 (defun ngit-tree-items (repo bin)
   "Return the entries of tree BIN as a list of (MODE NAME BIN), MODE an integer."
-  (let ((obj (ngit-read-object repo bin)))
+  (let ((obj (ngit-read-object repo bin)) (modes ngit--tree-mode-values))
     (unless (eq (car obj) 'tree) (error "fatal: %s is not a tree" (ngit-hex bin)))
-    (mapcar (lambda (e) (list (string-to-number (nth 0 e) 8) (nth 1 e) (nth 2 e)))
+    (mapcar (lambda (e)
+              (let ((text (nth 0 e)))
+                (list (or (gethash text modes)
+                          (puthash text (string-to-number text 8) modes))
+                      (nth 1 e) (nth 2 e))))
             (ngit-parse-tree (cdr obj)))))
 
 (defun ngit--flatten-tree (repo bin prefix fn)
