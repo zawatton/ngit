@@ -3,8 +3,7 @@
 ;;; Commentary:
 ;; `string-search' with a START position costs time proportional to the
 ;; scanned span on the supported NeLisp runtime, so whole inputs are split
-;; directly.  (Runtimes before 2026-12 converted the complete input on each
-;; call and needed chunked scans.)
+;; directly.
 
 ;;; Code:
 

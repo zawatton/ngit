@@ -130,9 +130,10 @@ tens of milliseconds even on a small table, so tables keep side lists.
 
 Remeasured on 2026-12-08 with NeLisp =f135b2dd6= (host-compiled byte code):
 =string-search= with START costs ~0.35 µs whatever the string length,
-=aref=, =substring=, =format=, =gethash=/=puthash= and =string-match= are
-within a few times of GNU Emacs, and byte-code loops run at GNU byte-code
-speed. A line split by =string-search= is about 3.6 times faster than the
+=aref=, =substring=, =format= and =gethash=/=puthash= are within a few
+times of GNU Emacs, =string-match= is 9 to 18 times slower (a raw-byte class
+such as =[\200-\377]= costs about a millisecond per call), and byte-code
+loops run at GNU byte-code speed. A line split by =string-search= is about 3.6 times faster than the
 =aref= loop, so line and byte scans now use it. Still slow there:
 =secure-hash= (ngit uses libcrypto instead), =string-to-number= with a base,
 =maphash= and =mapconcat=. Fixed startup is ~15 ms for the runtime plus
