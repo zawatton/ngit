@@ -107,16 +107,22 @@
         (dolist (pair parents)
           (let ((po (cdr pair)))
             (when (and po lines)
-              (let ((mapping (unless whole (ngit-blame--mapping repo po origin)))
-                    (passed nil) (remain nil))
-                (dolist (line lines)
-                  (let ((src (if whole (cdr line) (aref mapping (cdr line)))))
-                    (if (< src 0) (push line remain) (push (cons (car line) src) passed))))
+              (let ((passed nil) (remain nil))
+                (if whole
+                    ;; The same blob keeps every source index: hand the
+                    ;; list over instead of copying one cons per line for
+                    ;; each of the many commits that leave the file alone.
+                    (setq passed lines)
+                  (let ((mapping (ngit-blame--mapping repo po origin)))
+                    (dolist (line lines)
+                      (let ((src (aref mapping (cdr line))))
+                        (if (< src 0) (push line remain) (push (cons (car line) src) passed))))
+                    (setq passed (nreverse passed))))
                 (setq lines (nreverse remain))
                 (when passed
                   (let* ((pk (concat (ngit--c-hex (aref po 0)) ":" (aref po 1)))
                          (old (gethash pk pending)))
-                    (puthash pk (append (nreverse passed) old) pending)
+                    (puthash pk (if old (append passed old) passed) pending)
                     (unless old
                       ;; Keep newest suspects first so merge contributions coalesce.
                       (let ((before nil) (tail queue) (date (ngit--c-date (aref po 0))))

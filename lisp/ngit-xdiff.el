@@ -58,16 +58,16 @@
 (defun ngit-xdiff--classify (recs table counts which)
   "Map each record in RECS to its class index via TABLE.
 COUNTS is a vector of two vectors (len1 len2); WHICH selects the slot.
-Return a vector of class indices.  The next free class index is kept
-in TABLE under the key `:count'."
+Return a vector of class indices.  TABLE holds the key `:count' (callers
+put it first) besides one entry per class, so the next free class index
+is its entry count less one, without a lookup per new record."
   (let* ((n (length recs)) (ha (make-vector n 0)) (i 0)
          (cnt (aref counts which)) idx line)
     (while (< i n)
       (setq line (aref recs i))
       (setq idx (gethash line table))
       (unless idx
-        (setq idx (gethash :count table))
-        (puthash :count (1+ idx) table)
+        (setq idx (1- (hash-table-count table)))
         (puthash line idx table))
       (aset cnt idx (1+ (aref cnt idx)))
       (aset ha i idx)
@@ -491,6 +491,17 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
             (while (> (aref g 1) best-shift)
               (ngit-xdiff--slide-up xdf g)
               (ngit-xdiff--group-prev xdfo go))))))
+      ;; Between changes both files advance one empty group per unchanged
+      ;; line.  Step over such a run here, exactly as repeated group-next
+      ;; calls would, instead of two calls per line.
+      (let ((rchg (aref xdf 2)) (rchgo (aref xdfo 2))
+            (n (aref xdf 0)) (no (aref xdfo 0))
+            (e (aref g 1)) (eo (aref go 1)))
+        (when (and (= (aref g 0) e) (= (aref go 0) eo))
+          (while (and (< e n) (< eo no)
+                      (= 0 (aref rchg (+ e 2))) (= 0 (aref rchgo (+ eo 2))))
+            (setq e (1+ e) eo (1+ eo)))
+          (aset g 0 e) (aset g 1 e) (aset go 0 eo) (aset go 1 eo)))
       (if (ngit-xdiff--group-next xdf g)
           (setq done t)
         (ngit-xdiff--group-next xdfo go)))))
