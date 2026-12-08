@@ -47,7 +47,8 @@
             (let ((count 0) (msb -1))
               (dolist (p (ngit-repo-packs repo)) (setq count (+ count (aref p 2))))
               (while (> count 0) (setq count (ash count -1) msb (1+ msb)))
-              (max 7 (/ (1+ (+ msb 2)) 2))))))
+              ;; object-name.c: len = msb + 1, rounded up to half.
+              (max 7 (/ (+ msb 2) 2))))))
 
 (defvar ngit--abbrev-cache (make-hash-table :test 'equal)
   "Unique abbreviations at the default length, by hex name.")
