@@ -283,8 +283,13 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
       (when (equal (ngit-editor-ident-clean name) "")
         (ngit--die "fatal: name consists only of disallowed characters: %s" name))
       (setq name (ngit-editor-ident-clean name) email (ngit-editor-ident-clean email)))
+    ;; `getenv' returns multibyte strings on runtimes that follow GNU Emacs;
+    ;; a multibyte date would turn the unibyte message bytes it is
+    ;; concatenated with into raw-byte characters, so encode every part.
     (concat (encode-coding-string name 'utf-8) " <" (encode-coding-string email 'utf-8) "> "
-            (if (and date (not (equal date ""))) (ngit--parse-date date) (ngit--now-date)))))
+            (encode-coding-string
+             (if (and date (not (equal date ""))) (ngit--parse-date date) (ngit--now-date))
+             'utf-8))))
 
 ;;;; Messages
 

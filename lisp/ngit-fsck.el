@@ -275,6 +275,14 @@ Successful colliding lookups swap the found slot with the initial bucket."
       (ngit-fsck--table-place slots hex)
       (aset state 1 (1+ (aref state 1))))))
 
+(defun ngit-fsck--readdir-names (dir)
+  "Return the entry names of DIR in readdir order.
+Unsorted `directory-files' in GNU Emacs, and in NeLisp runtimes that
+follow it, lists entries in reverse readdir order including \".\" and
+\"..\"; older NeLisp runtimes listed them in readdir order without them."
+  (let ((names (directory-files dir nil nil t)))
+    (if (member "." names) (nreverse names) names)))
+
 (defun ngit-fsck--loose-scan-order (repo wanted)
   "Return loose WANTED names in Git's directory traversal order."
   (let ((objects (ngit--objects-dir repo))
@@ -285,7 +293,7 @@ Successful colliding lookups swap the found slot with the initial bucket."
       (let* ((sub (format "%02x" i)) (dir (concat objects sub)))
         (when (file-directory-p dir)
           ;; readdir order within one fanout directory is intentionally raw.
-          (dolist (name (directory-files dir nil nil t))
+          (dolist (name (ngit-fsck--readdir-names dir))
             (let ((hex (concat sub name)))
               (when (and (ngit-hex-p name 38) (gethash hex wanted-set)
                          (not (gethash hex seen)))
