@@ -15,6 +15,13 @@
     "refs/remotes/%s/HEAD")
   "Ref lookup rules, in git's `ref_rev_parse_rules' order.")
 
+(defconst ngit--hex-digit-p
+  (let ((v (make-vector 256 nil)))
+    (dolist (c (string-to-list "0123456789abcdefABCDEF")) (aset v c t))
+    v)
+  "Byte-indexed table: non-nil for hex digits of either case.
+The packed-refs scan accepts both, as its former case-folding regexp did.")
+
 (defun ngit--packed-refs (repo)
   "Return an alist (REFNAME . HEX) from REPO's packed-refs (cached)."
   (or (aref repo 4)
@@ -22,10 +29,23 @@
             (let ((path (expand-file-name "packed-refs" (ngit-repo-commondir repo)))
                   (refs nil))
               (when (file-exists-p path)
-                (dolist (line (split-string (ngit--read-file path) "\n" t))
-                  (unless (or (string-prefix-p "#" line) (string-prefix-p "^" line))
-                    (when (string-match "\\`\\([0-9a-f]\\{40\\}\\) \\(.+\\)\\'" line)
-                      (push (cons (match-string 2 line) (match-string 1 line)) refs)))))
+                ;; Lines of the form "<40 hex digits> <name>"; peeled
+                ;; ("^") and comment lines are skipped.  Scanned by hand: a
+                ;; split and a regexp match per line cost milliseconds on
+                ;; repositories with hundreds of refs.
+                (let* ((data (ngit--read-file path)) (n (length data)) (start 0)
+                       (hex ngit--hex-digit-p))
+                  (while (< start n)
+                    (let* ((eol (or (string-search "\n" data start) n))
+                           (i start))
+                      (when (> (- eol start) 41)
+                        (while (and (< i (+ start 40)) (let ((c (aref data i))) (and (< c 256) (aref hex c))))
+                          (setq i (1+ i)))
+                        (when (and (= i (+ start 40)) (= (aref data i) ?\s))
+                          (push (cons (substring data (+ start 41) eol)
+                                      (substring data start i))
+                                refs)))
+                      (setq start (1+ eol))))))
               (or (nreverse refs) (list nil))))))
 
 (defun ngit--ref-file (repo name)
@@ -37,6 +57,32 @@
                                (ngit-repo-gitdir repo)
                              (ngit-repo-commondir repo)))))
 
+(defvar ngit--packed-refs-index nil
+  "(ALIST COUNT . TABLE) for the packed-refs alist last looked up.
+TABLE maps each name to its first value, as `assoc' finds it; it is built
+after a few lookups, so a command resolving one ref skips the cost while
+listing hundreds of refs no longer scans the alist for each one.  A new
+alist (the cache is replaced, never edited) starts a fresh entry.")
+
+(defun ngit--packed-ref (repo name)
+  "The packed value of ref NAME in REPO, or nil."
+  (let ((alist (ngit--packed-refs repo)) (index ngit--packed-refs-index))
+    (unless (eq (car index) alist)
+      (setq index (list alist 0) ngit--packed-refs-index index))
+    (let ((cell (cdr index)))
+      (cond
+       ((cdr cell) (gethash name (cdr cell)))
+       ((< (car cell) 16)
+        (setcar cell (1+ (car cell)))
+        (cdr (assoc name alist)))
+       (t
+        (let ((table (make-hash-table :test 'equal :size (* 2 (length alist)))))
+          (dolist (r alist)
+            (when (and r (not (gethash (car r) table)))
+              (puthash (car r) (cdr r) table)))
+          (setcdr cell table)
+          (gethash name table)))))))
+
 (defun ngit-read-ref (repo name)
   "Return the raw value of ref NAME: \"ref: X\" or a hex name, or nil."
   (let ((file (ngit--ref-file repo name)))
@@ -44,7 +90,7 @@
         (let ((value (ngit--trim-eol (ngit--read-file file))))
           (if (and (equal name "FETCH_HEAD") (>= (length value) 40))
               (substring value 0 40) value))
-      (cdr (assoc name (ngit--packed-refs repo))))))
+      (ngit--packed-ref repo name))))
 
 (defun ngit-resolve-ref (repo name &optional depth)
   "Return the hex object name ref NAME points to, following symrefs."

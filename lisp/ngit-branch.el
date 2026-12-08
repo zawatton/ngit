@@ -718,7 +718,9 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                (is-head (or (eq kind 'detached) (and head-ref (string= refname head-ref))))
                (short (if (eq kind 'detached) (ngit--head-description repo head-hex)
                         (ngit--branch-short it)))
-               (obj (if (eq abbrev 'full) hex (ngit-abbrev repo hex abbrev))))
+               ;; Only verbose output shows the object; abbreviating every
+               ;; ref costs a pack index search each.
+               (obj (and verbose (if (eq abbrev 'full) hex (ngit-abbrev repo hex abbrev)))))
           (if (eq kind 'remote)
               (ngit--emit "  "
                           (if verbose
