@@ -1520,6 +1520,25 @@ strftime format string."
           (push (concat indent (if expand (ngit--expand-tabs l) l) "\n") out))))
     (apply #'concat (nreverse out))))
 
+(defun ngit--pp-indent-plain (msg indent)
+  "The body `ngit--pp-remainder' makes from MSG for a non-short format, or
+nil when MSG needs its per-line path.  Without tabs, carriage returns,
+vertical tabs, form feeds or trailing spaces no line is trimmed or
+expanded and a blank line is just INDENT, so every line gets INDENT in
+one pass over the whole message."
+  (let ((n (length msg)) (start 0))
+    (unless (or (string-search "\t" msg) (string-search "\r" msg)
+                (string-search "\v" msg) (string-search "\f" msg)
+                (string-search " \n" msg)
+                (and (> n 0) (= (aref msg (1- n)) ?\s)))
+      (while (and (< start n) (= (aref msg start) ?\n)) (setq start (1+ start)))
+      (if (= start n)
+          ""
+        (let ((end (if (= (aref msg (1- n)) ?\n) (1- n) n)))
+          (concat indent
+                  (string-replace "\n" (concat "\n" indent) (substring msg start end))
+                  "\n"))))))
+
 (defun ngit--pp-user (what ident fmt date-mode)
   (when ngit--pp-mailmap
     (require 'ngit-mailmap)
@@ -1551,9 +1570,12 @@ oneline) for commit C, as git's pretty_print_commit."
               (if (memq fmt '(full fuller))
                   (ngit--pp-user "Commit" (ngit--c-committer c) fmt date-mode)
                 ""))))
-          (lines (ngit--skip-blank (ngit--message-lines (ngit--c-message c)))))
-      (let ((body (ngit--pp-remainder lines "    " (eq fmt 'short)
-                                      (memq fmt '(medium full fuller)))))
+          (msg (ngit--c-message c)))
+      (let ((body (or (and (memq fmt '(medium full fuller))
+                           (ngit--pp-indent-plain msg "    "))
+                      (ngit--pp-remainder (ngit--skip-blank (ngit--message-lines msg))
+                                          "    " (eq fmt 'short)
+                                          (memq fmt '(medium full fuller))))))
         (concat (ngit--rtrim (concat head "\n" body)) "\n")))))
 
 (defvar ngit--merge-abbrev 'default)

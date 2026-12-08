@@ -431,17 +431,9 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
     (if (and (> len 0) (/= (aref s (1- len)) ?\n)) (1+ n) n)))
 
 (defun ngit--common-prefix-bytes (a b)
-  "Length of the common prefix of A and B, found with native `string='."
-  (let* ((n (min (length a) (length b))) (i 0) (blk 4096))
-    (while (and (<= (+ i blk) n) (string= (substring a i (+ i blk)) (substring b i (+ i blk))))
-      (setq i (+ i blk)))
-    (let ((lo i) (hi (min n (+ i blk))))
-      (while (< lo hi)
-        (let ((mid (/ (+ lo hi 1) 2)))
-          (if (string= (substring a i mid) (substring b i mid))
-              (setq lo mid)
-            (setq hi (1- mid)))))
-      lo)))
+  "Length of the common prefix of A and B, from native `compare-strings'."
+  (let ((cmp (compare-strings a 0 nil b 0 nil)))
+    (if (eq cmp t) (length a) (1- (abs cmp)))))
 
 (defun ngit--common-suffix-bytes (a b limit)
   "Length (at most LIMIT) of the common suffix of A and B."

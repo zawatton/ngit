@@ -35,8 +35,10 @@
     (cond ((eq diff 'unset) t)
           ((equal diff "binary") t)
           ((eq diff 'set) nil)
-          (t (let ((head (if (> (length data) 8000) (substring data 0 8000) data)))
-               (and (string-match-p "\0" head) t))))))
+          ;; git looks for a NUL in the first 8000 bytes.  A native search
+          ;; of the whole string beats a regexp match on a copied head.
+          (t (let ((nul (string-search "\0" data)))
+               (and nul (< nul 8000) t))))))
 
 (defun ngit--abbrev-bin (repo bin)
   (if bin (ngit-abbrev repo (ngit-hex bin)) (make-string (ngit-default-abbrev repo) ?0)))

@@ -509,9 +509,7 @@ affects speed, since an object's content is fixed."
 
 (defun ngit--scan-eol (data pos)
   "Index of the first newline at or after POS in DATA (which has one)."
-  (while (/= (aref data pos) ?\n)
-    (setq pos (1+ pos)))
-  pos)
+  (string-search "\n" data pos))
 
 (defun ngit--fast-commit-headers (data)
   "Return (HEADERS-REVERSED . POS) for the usual commit header layout.

@@ -74,27 +74,67 @@ base costs microseconds per call on NeLisp.")
 (defun ngit--tree-key (e)
   (if (= (nth 0 e) ngit-mode-tree) (concat (nth 1 e) "/") (nth 1 e)))
 
+(defun ngit--tree-raw (repo bin)
+  "The raw data of tree BIN, or \"\" for nil."
+  (if (null bin)
+      ""
+    (let ((obj (ngit-read-object repo bin)))
+      (unless (eq (car obj) 'tree) (error "fatal: %s is not a tree" (ngit-hex bin)))
+      (cdr obj))))
+
+(defun ngit--tree-raw-entry (data pos)
+  "The entry of raw tree DATA at POS as (MODE NAME BIN), and its end."
+  (let* ((sp (ngit--byte-pos data ?\s pos))
+         (nul (ngit--byte-pos data 0 sp))
+         (text (substring data pos sp)))
+    (cons (list (or (gethash text ngit--tree-mode-values)
+                    (puthash text (string-to-number text 8) ngit--tree-mode-values))
+                (substring data (1+ sp) nul)
+                (substring data (1+ nul) (+ nul 21)))
+          (+ nul 21))))
+
+(defun ngit--tree-same-run (a pa b pb)
+  "Length of the whole entries that raw trees A at PA and B at PB share.
+Identical bytes are identical entries with the same boundaries in both,
+so one native comparison skips them; only the entries that differ are
+parsed.  Commits usually change a few entries of a large tree."
+  (let ((cmp (compare-strings a pa nil b pb nil)))
+    (if (eq cmp t)
+        (- (length a) pa)
+      (let ((limit (+ pa (1- (abs cmp)))) (p pa) (next nil))
+        (while (and (< p limit)
+                    (setq next (ngit--byte-pos a 0 p))
+                    (<= (+ next 21) limit))
+          (setq p (+ next 21)))
+        (- p pa)))))
+
 (defun ngit--diff-trees (repo a b prefix emit)
   (unless (equal a b)
-    (let ((as (and a (ngit-tree-items repo a)))
-          (bs (and b (ngit-tree-items repo b))))
-      (while (or as bs)
-        (let* ((ea (car as)) (eb (car bs))
-               (ka (and ea (ngit--tree-key ea))) (kb (and eb (ngit--tree-key eb))))
-          (cond
-           ((and ea eb (string= ka kb))
-            (if (= (nth 0 ea) ngit-mode-tree)
-                (ngit--diff-trees repo (nth 2 ea) (nth 2 eb) (concat prefix ka) emit)
-              (let ((c (ngit--pair (concat prefix ka) (nth 0 ea) (nth 2 ea)
-                                   (nth 0 eb) (nth 2 eb))))
-                (when c (funcall emit c))))
-            (setq as (cdr as) bs (cdr bs)))
-           ((or (null eb) (and ea (string< ka kb)))
-            (ngit--emit-side repo ea prefix ?D emit)
-            (setq as (cdr as)))
-           (t
-            (ngit--emit-side repo eb prefix ?A emit)
-            (setq bs (cdr bs)))))))))
+    (let* ((da (ngit--tree-raw repo a)) (db (ngit--tree-raw repo b))
+           (na (length da)) (nb (length db)) (pa 0) (pb 0))
+      (while (or (< pa na) (< pb nb))
+        (when (and (< pa na) (< pb nb))
+          (let ((skip (ngit--tree-same-run da pa db pb)))
+            (setq pa (+ pa skip) pb (+ pb skip))))
+        (when (or (< pa na) (< pb nb))
+          (let* ((ra (and (< pa na) (ngit--tree-raw-entry da pa)))
+                 (rb (and (< pb nb) (ngit--tree-raw-entry db pb)))
+                 (ea (car ra)) (eb (car rb))
+                 (ka (and ea (ngit--tree-key ea))) (kb (and eb (ngit--tree-key eb))))
+            (cond
+             ((and ea eb (string= ka kb))
+              (if (= (nth 0 ea) ngit-mode-tree)
+                  (ngit--diff-trees repo (nth 2 ea) (nth 2 eb) (concat prefix ka) emit)
+                (let ((c (ngit--pair (concat prefix ka) (nth 0 ea) (nth 2 ea)
+                                     (nth 0 eb) (nth 2 eb))))
+                  (when c (funcall emit c))))
+              (setq pa (cdr ra) pb (cdr rb)))
+             ((or (null eb) (and ea (string< ka kb)))
+              (ngit--emit-side repo ea prefix ?D emit)
+              (setq pa (cdr ra)))
+             (t
+              (ngit--emit-side repo eb prefix ?A emit)
+              (setq pb (cdr rb))))))))))
 
 (defun ngit--emit-side (repo e prefix status emit)
   "Emit E (and everything below it) as added or deleted."

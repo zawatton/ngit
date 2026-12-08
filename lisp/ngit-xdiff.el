@@ -47,6 +47,27 @@
       (setq acc (cons (substring s start) acc)))
     (vconcat (nreverse acc))))
 
+(defvar ngit-xdiff--split-shared-cache (make-vector 32 nil)
+  "Recent (STRING . RECORDS) pairs of `ngit-xdiff--split-shared'.")
+
+(defvar ngit-xdiff--split-shared-next 0)
+
+(defun ngit-xdiff--split-shared (s)
+  "Like `ngit-xdiff--split', reusing the records of a recent identical S.
+The match is by identity: cached objects come back as the same string,
+and log -p diffs most blobs twice, once as the new side of a commit and
+once as the old side of the next.  Callers must not modify the result."
+  (let ((cache ngit-xdiff--split-shared-cache) (i 0) (hit nil))
+    (while (and (< i 32) (not hit))
+      (let ((e (aref cache i)))
+        (when (and e (eq (car e) s)) (setq hit (cdr e))))
+      (setq i (1+ i)))
+    (or hit
+        (let ((recs (ngit-xdiff--split s)))
+          (aset cache ngit-xdiff--split-shared-next (cons s recs))
+          (setq ngit-xdiff--split-shared-next (% (1+ ngit-xdiff--split-shared-next) 32))
+          recs))))
+
 (defun ngit-xdiff--bogosqrt (n)
   "Integer square-root approximation from xutils.c."
   (let ((i 1))
@@ -717,8 +738,8 @@ XDF_INDENT_HEURISTIC when INDENT-HEURISTIC is non-nil."
 CONTEXT is the number of context lines.  Return \"\" when equal."
   (if (string= old new)
       ""
-    (let* ((recs1 (ngit-xdiff--split old))
-           (recs2 (ngit-xdiff--split new))
+    (let* ((recs1 (ngit-xdiff--split-shared old))
+           (recs2 (ngit-xdiff--split-shared new))
            (script (ngit-xdiff--diff-script recs1 recs2 t)))
         (if script
             (ngit-xdiff--emit recs1 recs2 script context)
