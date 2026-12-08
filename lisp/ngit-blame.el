@@ -15,12 +15,8 @@
 (defvar ngit-blame--ignore-space nil)
 
 (defun ngit-blame--lines (data)
-  "Split DATA into records, retaining newlines, with bounded native scans."
-  (if (string= data "") []
-    (let* ((parts (ngit-lines data)) (out nil))
-      (while (cdr parts) (push (concat (pop parts) "\n") out))
-      (unless (string= (car parts) "") (push (car parts) out))
-      (vconcat (nreverse out)))))
+  "Split DATA into records, retaining newlines."
+  (ngit-xdiff--split data))
 
 (defun ngit-blame--records (repo bin)
   (or (gethash bin ngit-blame--blobs)

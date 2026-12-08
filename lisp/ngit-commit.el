@@ -425,17 +425,10 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
 
 (defun ngit--count-lines (s)
   "Number of lines in S, a final unterminated line included."
-  (if (< (length s) 4096)
-      (let ((n 0) (i 0) (len (length s)))
-        (while (< i len)
-          (when (= (aref s i) ?\n) (setq n (1+ n)))
-          (setq i (1+ i)))
-        (if (and (> len 0) (/= (aref s (1- len)) ?\n)) (1+ n) n))
-    ;; `count-lines' scans natively; an aref loop costs microseconds a byte.
-    (with-temp-buffer
-      (set-buffer-multibyte nil)
-      (insert s)
-      (count-lines (point-min) (point-max)))))
+  (let ((n 0) (i 0) (len (length s)))
+    (while (and (< i len) (setq i (string-search "\n" s i)))
+      (setq n (1+ n) i (1+ i)))
+    (if (and (> len 0) (/= (aref s (1- len)) ?\n)) (1+ n) n)))
 
 (defun ngit--common-prefix-bytes (a b)
   "Length of the common prefix of A and B, found with native `string='."
@@ -485,12 +478,13 @@ microseconds per byte in NeLisp."
 
 (defun ngit--count-changed-lines-xdiff (old new)
   "Return (ADDED . DELETED) lines between OLD and NEW, from xdiff."
-  (let ((hunks (ngit-xdiff-unified old new 0)) (add 0) (del 0) (pos 0))
-    (while (< pos (length hunks))
-      (let ((c (aref hunks pos)))
-        (cond ((= c ?+) (setq add (1+ add)))
-              ((= c ?-) (setq del (1+ del)))))
-      (setq pos (1+ (or (ngit--byte-pos hunks ?\n pos) (1- (length hunks))))))
+  ;; The zero-context hunks hold exactly the script's removed and added
+  ;; records, so sum the script instead of formatting the hunks.
+  (let ((add 0) (del 0))
+    (unless (string= old new)
+      (dolist (change (ngit-xdiff--diff-script (ngit-xdiff--split old)
+                                               (ngit-xdiff--split new) t))
+        (setq del (+ del (aref change 2)) add (+ add (aref change 3)))))
     (cons add del)))
 
 (defun ngit--commit-diffstat (repo old-tree new-tree)

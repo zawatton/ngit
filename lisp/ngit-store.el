@@ -36,14 +36,23 @@ Per-call overhead dominates in NeLisp, so 20-byte names are unrolled."
                 (aref tb (aref bin 18)) (aref tb (aref bin 19)))
       (mapconcat (lambda (b) (aref tb b)) bin ""))))
 
+(defconst ngit--ascii-needles
+  (let ((v (make-vector 128 nil)) (i 0))
+    (while (< i 128) (aset v i (unibyte-string i)) (setq i (1+ i)))
+    v)
+  "One-byte search strings for `ngit--byte-pos', indexed by byte.")
+
 (defun ngit--byte-pos (s byte start)
   "Return the first index >= START of BYTE in S, or nil.
-An `aref' loop: `string-search' with START costs time proportional to
-the whole string in NeLisp."
-  (let ((n (length s)) (i start))
-    (while (and (< i n) (/= (aref s i) byte))
-      (setq i (1+ i)))
-    (and (< i n) i)))
+ASCII bytes use the native `string-search'; other bytes keep an `aref'
+loop, which also matches raw-byte characters of multibyte strings."
+  (if (< byte 128)
+      (and (< start (length s))
+           (string-search (aref ngit--ascii-needles byte) s start))
+    (let ((n (length s)) (i start))
+      (while (and (< i n) (/= (aref s i) byte))
+        (setq i (1+ i)))
+      (and (< i n) i))))
 
 (defconst ngit--nibbles
   (let ((v (make-vector 128 0)) (i 0))

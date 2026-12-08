@@ -284,10 +284,8 @@ destination and length buffers remain live throughout this call."
   "Write STRING to file descriptor 2 (`message' is silent in standalone)."
   (let ((bytes (encode-coding-string string 'utf-8)))
     (ngit-native--with-memory (buf (length bytes))
-      (let ((addr (nl-ffi-memory-address buf)) (i 0))
-        (while (< i (length bytes))
-          (ptr-write-u8 addr i (aref bytes i))
-          (setq i (1+ i)))
+      (let ((addr (nl-ffi-memory-address buf)))
+        (ngit-native--write-bytes addr bytes)
         (if (ngit-windows-p)
             (ngit-win-call "ucrtbase.dll" "_write" 2 addr (length bytes))
           (syscall-direct 1 2 addr (length bytes) 0 0 0))))))

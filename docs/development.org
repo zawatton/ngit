@@ -128,7 +128,17 @@ loops and lookup tables instead of =string-search=, =format= and regexps.
 ~13 µs), so per-entry sets are keyed by index positions.  =maphash= costs
 tens of milliseconds even on a small table, so tables keep side lists.
 
-The faster NeLisp build used in that comparison (=~/.local/bin/nelisp= from the anvil build) makes
+Remeasured on 2026-12-08 with NeLisp =f135b2dd6= (host-compiled byte code):
+=string-search= with START costs ~0.35 µs whatever the string length,
+=aref=, =substring=, =format=, =gethash=/=puthash= and =string-match= are
+within a few times of GNU Emacs, and byte-code loops run at GNU byte-code
+speed. A line split by =string-search= is about 3.6 times faster than the
+=aref= loop, so line and byte scans now use it. Still slow there:
+=secure-hash= (ngit uses libcrypto instead), =string-to-number= with a base,
+=maphash= and =mapconcat=. Fixed startup is ~15 ms for the runtime plus
+~90 ms to load ngit (nl-ffi from source ~25 ms, compiled modules ~50 ms).
+
+In the 2026-10-17 comparison, the faster NeLisp build (=~/.local/bin/nelisp= from the anvil build) made
 =string-search= native (proportional to the string length per call), which
 ngit uses for tree lookups; the older =target/nelisp= runs ngit about four
 times slower.  Objects are found through the loose listing of their

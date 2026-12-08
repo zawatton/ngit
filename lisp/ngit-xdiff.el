@@ -39,12 +39,10 @@
 
 (defun ngit-xdiff--split (s)
   "Split unibyte string S into a vector of records, newline included."
-  (let ((n (length s)) (i 0) (start 0) (acc nil))
-    (while (< i n)
-      (when (eq (aref s i) 10)
-        (setq acc (cons (substring s start (1+ i)) acc))
-        (setq start (1+ i)))
-      (setq i (1+ i)))
+  (let ((n (length s)) (start 0) (acc nil) i)
+    (while (and (< start n) (setq i (string-search "\n" s start)))
+      (setq acc (cons (substring s start (1+ i)) acc))
+      (setq start (1+ i)))
     (when (< start n)
       (setq acc (cons (substring s start) acc)))
     (vconcat (nreverse acc))))

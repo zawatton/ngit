@@ -62,6 +62,12 @@ identifies the runtime used for the 2026-10-28 ngit validation; compatibility
 with older release tags is not established. Building this source snapshot
 is separate from ngit's optional byte compilation.
 
+On 2026-12-08 the compare suites were also run on NeLisp
+=f135b2dd6a11f8ba32eca1fcca55d1af21fd9956= (an integration build, run with its
+complete =target/= directory). Line splitting now relies on that runtime's
+=string-search=, whose cost no longer grows with the whole string; on the
+runtime above, diffs and blame of large files are slower than before.
+
 #+begin_src sh
 mkdir -p "$HOME/src"
 git clone https://github.com/zawatton/nelisp.git "$HOME/src/nelisp"
