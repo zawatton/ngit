@@ -185,7 +185,9 @@ On NeLisp r101 (2026-12-09) these changes took =rev-parse HEAD= from
 - nl-ffi ships as source.  =tools/build-elc.sh= compiles
   =nl-ffi-memory.el= and =nl-ffi.el= of =NGIT_NELISP_ROOT= into
   =lisp/nl-ffi-cache/= under names carrying their size and modification
-  time, and =ngit-native= loads them only on a match (5 ms against 9 ms).
+  time, and =ngit-native= loads them only on a match.  Loading nl-ffi takes
+  5 ms against 9 ms in process, but =rev-parse= gains only about 2 ms end
+  to end (25 interleaved runs: 54.8 against 56.9 ms).
 
 The rest is about 27 ms of reading and evaluating the core modules' byte
 code (the reader takes about half) plus the nl-ffi load.
