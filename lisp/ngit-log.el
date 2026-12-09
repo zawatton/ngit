@@ -2619,7 +2619,15 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                                                     (if (nth 2 r) "1" "0"))
                                         "-"))))
                       changes
-                      (lambda () (ngit--prewarm-diff-attrs repo changes)))))
+                      (lambda () (ngit--prewarm-diff-attrs repo changes))
+                      ;; Files whose new side is already split (the old side
+                      ;; of the previous commit in a log) stay here, so their
+                      ;; old side is cached for the next commit too.
+                      (let ((k 0) (own nil))
+                        (dolist (c changes)
+                          (when (ngit--diff-blob-split-p (aref c 5)) (push k own))
+                          (setq k (1+ k)))
+                        own))))
          (i 0) (out nil))
     (dolist (c changes)
       (let ((r (if texts

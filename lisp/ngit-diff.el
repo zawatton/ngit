@@ -26,11 +26,36 @@
       (setq n (1+ n)))
     (substring path n)))
 
+(defvar ngit--diff-blob-cache (make-hash-table :test 'equal)
+  "Object id -> content of recent blobs read by `ngit--diff-blob'.")
+
+(defvar ngit--diff-blob-bytes 0)
+
+(defconst ngit--diff-blob-limit (* 48 1024 1024)
+  "Bytes of blob content `ngit--diff-blob' keeps before starting afresh.")
+
+(defun ngit--diff-blob-split-p (bin)
+  "Non-nil when blob BIN is cached with its split records."
+  (let ((s (and bin (gethash bin ngit--diff-blob-cache))))
+    (and s (gethash s ngit-xdiff--split-shared-cache) t)))
+
 (defun ngit--diff-blob (repo mode bin)
-  "Return the content of side (MODE BIN) as git diffs it."
+  "Return the content of side (MODE BIN) as git diffs it.
+The same blob comes back as the same string while it is cached (loose
+objects are otherwise read afresh), so `ngit-xdiff--split-shared' finds
+its records again; callers must not modify it."
   (cond ((null bin) "")
         ((= mode ngit-mode-gitlink) (concat "Subproject commit " (ngit-hex bin) "\n"))
-        (t (cdr (ngit-read-object repo bin)))))
+        (t (or (gethash bin ngit--diff-blob-cache)
+               (let ((data (cdr (ngit-read-object repo bin))))
+                 (when (> (+ ngit--diff-blob-bytes (length data)) ngit--diff-blob-limit)
+                   (clrhash ngit--diff-blob-cache)
+                   (setq ngit--diff-blob-bytes 0)
+                   ;; Re-read blobs come back as new strings: records keyed
+                   ;; by the old ones would only pin memory.
+                   (ngit-xdiff--split-shared-clear))
+                 (setq ngit--diff-blob-bytes (+ ngit--diff-blob-bytes (length data)))
+                 (puthash bin data ngit--diff-blob-cache))))))
 
 (defun ngit--binary-p (repo path data)
   (let ((diff (cdr (assoc "diff" (ngit-attrs repo path '("diff"))))))
@@ -587,11 +612,14 @@ as INDEX, a space, the length in bytes, a newline and the bytes; exit."
         (aset texts k (substring data (1+ nl) (+ nl 1 len)))
         (setq pos (+ nl 1 len))))))
 
-(defun ngit-diff--parallel-texts (fn items &optional prewarm)
+(defun ngit-diff--parallel-texts (fn items &optional prewarm own)
   "Return the outputs of FN (which emits with `ngit--emit') for ITEMS, as a
 vector in ITEMS order, computed by forked workers; nil to run serially.
 PREWARM, when given, runs before the fork: what it caches the workers
-share, and its diagnostics come out once.
+share, and its diagnostics come out once.  OWN lists indexes of ITEMS
+the caller computes itself, first, keeping what it caches: work whose
+inputs are in its caches, or will be wanted again (except under
+NGIT_DIFF_PARALLEL=force, which shares everything).
 Every process, the caller included, takes the next item from a pipe
 holding all item indexes, so one large file does not hold back a fixed
 share.  Workers fork without exec and return their texts through a memfd
@@ -599,10 +627,12 @@ each, so nothing is left behind when a pager quits early.  Any worker
 failure returns nil, and the caller redoes everything serially, so errors
 and exit codes are those of a serial run.  FN must only emit output:
 whatever else a worker changes is lost."
-  (let ((shares (ngit-diff--parallel-shares (length items))))
+  (when (eq (ngit-diff--parallel-mode) 'force) (setq own nil))
+  (let ((shares (ngit-diff--parallel-shares (- (length items) (length own)))))
     (when shares
       (when prewarm (funcall prewarm))
       (let* ((items (vconcat items)) (n (length items))
+             (mine (make-vector n nil))
              (fds nil) (pids nil) (texts (make-vector n nil)) (ok nil)
              (status-owner (nl-ffi-memory-allocate 8))
              (sa (nl-ffi-memory-address status-owner))
@@ -619,13 +649,19 @@ whatever else a worker changes is lost."
               (let* ((w (ptr-read-u32 sa 4))
                      (owner (nl-ffi-memory-allocate (* 4 n)))
                      (a (nl-ffi-memory-address owner)) (i 0) (done 0) (full nil))
-                (while (< i n) (ptr-write-u32 a (* 4 i) i) (setq i (1+ i)))
+                (dolist (k own) (aset mine k t))
+                (let ((m 0))
+                  (while (< i n)
+                    (unless (aref mine i) (ptr-write-u32 a (* 4 m) i) (setq m (1+ m)))
+                    (setq i (1+ i)))
+                  (setq n m))
                 (while (and (not full) (< done (* 4 n)))
                   (let ((r (syscall-direct 1 w (+ a done) (- (* 4 n) done) 0 0 0)))
                     (cond ((> r 0) (setq done (+ done r)))
                           ((/= r -4) (setq full t)))))
                 (syscall-direct ngit-native--sys-close w 0 0 0 0 0)
                 (nl-ffi-memory-release owner)
+                (setq n (length items))
                 (when full (throw 'ngit-diff--serial nil)))
               (let ((share 1))
                 (while (< share shares)
@@ -639,6 +675,8 @@ whatever else a worker changes is lost."
                             ((< pid 0) (throw 'ngit-diff--serial nil))
                             (t (push pid pids)))))
                   (setq share (1+ share))))
+              (dolist (k own)
+                (aset texts k (ngit-diff--item-text fn (aref items k))))
               (dolist (r (ngit-diff--work fn items queue))
                 (aset texts (car r) (cdr r)))
               (setq ok t)

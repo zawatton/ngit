@@ -47,26 +47,45 @@
       (setq acc (cons (substring s start) acc)))
     (vconcat (nreverse acc))))
 
-(defvar ngit-xdiff--split-shared-cache (make-vector 32 nil)
-  "Recent (STRING . RECORDS) pairs of `ngit-xdiff--split-shared'.")
+(defvar ngit-xdiff--split-shared-cache (make-hash-table :test 'eq)
+  "STRING -> RECORDS for recent strings given to `ngit-xdiff--split-shared'.")
 
-(defvar ngit-xdiff--split-shared-next 0)
+(defvar ngit-xdiff--split-shared-order nil
+  "Cached strings, newest first, for eviction.")
+
+(defvar ngit-xdiff--split-shared-bytes 0
+  "Total length of the cached strings.")
+
+(defconst ngit-xdiff--split-shared-limit (* 48 1024 1024)
+  "Most bytes of source text whose records `ngit-xdiff--split-shared' keeps.
+log --stat reuses a blob after every other file of a commit and of its
+parent, so the cache is bounded by bytes, not entries.")
+
+(defun ngit-xdiff--split-shared-clear ()
+  "Forget every record vector of `ngit-xdiff--split-shared'."
+  (clrhash ngit-xdiff--split-shared-cache)
+  (setq ngit-xdiff--split-shared-order nil ngit-xdiff--split-shared-bytes 0))
 
 (defun ngit-xdiff--split-shared (s)
   "Like `ngit-xdiff--split', reusing the records of a recent identical S.
-The match is by identity: cached objects come back as the same string,
-and log -p diffs most blobs twice, once as the new side of a commit and
-once as the old side of the next.  Callers must not modify the result."
-  (let ((cache ngit-xdiff--split-shared-cache) (i 0) (hit nil))
-    (while (and (< i 32) (not hit))
-      (let ((e (aref cache i)))
-        (when (and e (eq (car e) s)) (setq hit (cdr e))))
-      (setq i (1+ i)))
-    (or hit
-        (let ((recs (ngit-xdiff--split s)))
-          (aset cache ngit-xdiff--split-shared-next (cons s recs))
-          (setq ngit-xdiff--split-shared-next (% (1+ ngit-xdiff--split-shared-next) 32))
-          recs))))
+The match is by identity: `ngit--diff-blob' returns the same string for
+the same blob, and log -p and log --stat diff most blobs twice, once as
+the new side of a commit and once as the old side of the next.  Callers
+must not modify the result."
+  (or (gethash s ngit-xdiff--split-shared-cache)
+      (let ((recs (ngit-xdiff--split s)))
+        (puthash s recs ngit-xdiff--split-shared-cache)
+        (push s ngit-xdiff--split-shared-order)
+        (setq ngit-xdiff--split-shared-bytes (+ ngit-xdiff--split-shared-bytes (length s)))
+        (when (> ngit-xdiff--split-shared-bytes ngit-xdiff--split-shared-limit)
+          ;; Keep the newest strings that fit in half the limit.
+          (let ((keep 0) (l ngit-xdiff--split-shared-order) (prev nil))
+            (while (and l (<= (+ keep (length (car l))) (/ ngit-xdiff--split-shared-limit 2)))
+              (setq keep (+ keep (length (car l))) prev l l (cdr l)))
+            (dolist (old l) (remhash old ngit-xdiff--split-shared-cache))
+            (if prev (setcdr prev nil) (setq ngit-xdiff--split-shared-order nil))
+            (setq ngit-xdiff--split-shared-bytes keep)))
+        recs)))
 
 (defun ngit-xdiff--bogosqrt (n)
   "Integer square-root approximation from xutils.c."
@@ -772,9 +791,8 @@ leading and trailing lines decide which changed lines xdl_cleanup_records
 may discard, so cutting those lines off first changes the result
 \(53-mu4e-tools.org in anvil: 25/13, 23/11 when cut).  Compaction moves
 changes but never changes their number, so it is skipped.  The records
-come from `ngit-xdiff--split-shared', which hits only when a caller
-passes the same string object again (log --stat reads each blob afresh,
-so it rarely does yet)."
+come from `ngit-xdiff--split-shared', so log --stat splits most blobs
+once although it diffs them twice."
   (if (string= old new)
       (cons 0 0)
     (let* ((m (ngit-xdiff--mark-changes (ngit-xdiff--split-shared old)

@@ -342,6 +342,14 @@ output and redoes the run serially, so errors and exit codes match a
 serial run.  Attributes are read before the fork, in order, so their
 warnings come out once and as in a serial run.
 
+Diffstats count lines over whole files, as xdiff classifies them, so a
+blob's line split is worth keeping: =ngit--diff-blob= returns the same
+string for the same blob and =ngit-xdiff--split-shared= keeps its records
+(both bounded to 48 MB).  In a log, a file whose new side is already
+split, being the old side of the previous commit, stays in the caller
+instead of going to a worker, so the chain of splits of a file edited in
+consecutive commits stays in one process.
+
 =NGIT_DIFF_PARALLEL=0= turns this off; =force= splits any run of two or
 more files into three workers whatever the CPUs, which tests use.
 =NGIT_DIFF_PARALLEL_LOG= names a file that gets a line for each split run:
