@@ -507,12 +507,21 @@ its records again; callers must not modify it."
 (defconst ngit-diff--parallel-max 4
   "Most processes, the caller included, that compute one patch run.")
 
+(defvar ngit-diff--parallel-off nil
+  "Non-nil inside a worker: its own runs stay serial.")
+
+(defvar ngit-diff--parallel-least nil
+  "When set, the fewest items a run splits, in place of
+`ngit-diff--parallel-min' (for items heavier than one file).")
+
 (defun ngit-diff--parallel-mode ()
   "NGIT_DIFF_PARALLEL: \"0\" never splits, \"force\" splits any run of two
 or more files into three workers whatever the CPUs (for tests), anything
-else splits large runs over the CPUs this process may use."
-  (let ((v (getenv "NGIT_DIFF_PARALLEL")))
-    (cond ((equal v "0") 'off) ((equal v "force") 'force) (t 'auto))))
+else splits large runs over the CPUs this process may use.  Inside a
+worker (`ngit-diff--parallel-off') nothing splits."
+  (if ngit-diff--parallel-off 'off
+    (let ((v (getenv "NGIT_DIFF_PARALLEL")))
+      (cond ((equal v "0") 'off) ((equal v "force") 'force) (t 'auto)))))
 
 (defun ngit-diff--cpus ()
   "The number of CPUs in this process's affinity mask (sched_getaffinity)."
@@ -535,7 +544,7 @@ The cheap tests come first: a run pinned to one CPU pays one syscall."
   (let ((mode (ngit-diff--parallel-mode)))
     (and (not (eq mode 'off))
          (eq system-type 'gnu/linux)
-         (>= n (if (eq mode 'force) 2 ngit-diff--parallel-min))
+         (>= n (if (eq mode 'force) 2 (or ngit-diff--parallel-least ngit-diff--parallel-min)))
          (or (eq mode 'force)
              (>= (or ngit-diff--cpu-count (setq ngit-diff--cpu-count (ngit-diff--cpus))) 2))
          (file-directory-p "/proc/self/fd")

@@ -3139,6 +3139,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
       (setq ngit--cg-body (or pretty ngit--rv-grep (and user (ngit--format-needs-body user))))
       (let ((commit-abbrev (and abbrev-commit (or ngit--pp-abbrev (ngit-default-abbrev repo)))))
         (ngit-walk-prepare repo (nreverse pending))
+        (ngit--log-parallel-setup)
         (let ((commits nil) (c nil)
               (shown-one (and ngit--log-show-state (aref ngit--log-show-state 0)))
               (missing-newline nil))
@@ -3146,7 +3147,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
               (progn
                 (while (setq c (ngit-walk-next)) (push c commits))
                 (setq c (pop commits)))
-            (setq c (ngit-walk-next)))
+            (setq c (ngit--log-next repo)))
           (while c
             (let ((entries (if (and (eq ngit--ld-merge 'separate) ngit--ld-formats
                                           (not ngit--rv-first-parent)
@@ -3158,7 +3159,9 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                    (hex (ngit--c-hex c))
                    (combined (and (memq ngit--ld-merge '(dense combined)) ngit--ld-formats
                                   (cdr (ngit--c-parents c)) (not ngit--rv-first-parent)))
-                   (changes (and ngit--ld-formats (ngit--log-changes repo c))))
+                   (pre (and ngit--log-pre (null parent) (gethash c ngit--log-pre)))
+                   (changes (if pre (car pre)
+                              (and ngit--ld-formats (ngit--log-changes repo c)))))
               (when (or (null parent) changes)
               ;; show_log
               (when (and shown-one (not terminator))
@@ -3212,14 +3215,131 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                                                      (memq 'patch ngit--ld-formats))
                                                 "---" "")
                                             "\n"))
-                              (if combined (ngit--show-merge-diff repo c)
-                                (ngit--emit-log-diff repo changes))
+                              (cond (combined (ngit--show-merge-diff repo c))
+                                    ((cdr pre) (ngit--emit (cdr pre)))
+                                    (t (ngit--emit-log-diff repo changes)))
                               (apply #'concat (nreverse ngit--out)))))
                   (when ngit--pp-color (setq text (ngit--color-log-diff text)))
                   (if ngit--graph (ngit--graph-prefix-lines text) (ngit--emit text)))))
               )))
-            (setq c (if ngit--rv-reverse (pop commits) (ngit-walk-next)))))))
+            (setq c (if ngit--rv-reverse (pop commits) (ngit--log-next repo)))))))
     0))
+
+(defvar ngit--log-pre nil
+  "Commit -> (CHANGES . TEXT) precomputed by `ngit--log-next', or nil when
+log computes each commit as it shows it.  TEXT is the diff output, or
+nil to compute it in place.")
+
+(defvar ngit--log-ahead nil
+  "Commits `ngit--log-next' walked and precomputed but has not returned.")
+
+(defvar ngit--log-walk-error nil
+  "An error the walk signalled while `ngit--log-next' walked ahead, to
+signal again once the commits before it are shown.")
+
+(defconst ngit--log-batch 48
+  "Commits `ngit--log-next' walks ahead to compute their diffs in workers.")
+
+(defun ngit--log-single-entry-p (c)
+  "Non-nil when log shows commit C once, diffed against its first parent
+or nothing (no per-parent or combined merge diff)."
+  (or (null (cdr (ngit--c-parents c))) ngit--rv-first-parent
+      (not (memq ngit--ld-merge '(separate dense combined)))))
+
+(defun ngit--log-parallel-setup ()
+  "Turn on commit-level diffs in workers when they can pay: diff output
+that costs (patches or stats), commits shown in walk order, and no
+--follow (its changes decide the walk), --graph or --boundary (they read
+the walk's state as each commit is shown)."
+  (setq ngit--log-ahead nil ngit--log-walk-error nil
+        ngit--log-pre
+        (and (or (memq 'patch ngit--ld-formats) (memq 'stat ngit--ld-formats)
+                 (memq 'numstat ngit--ld-formats) (memq 'shortstat ngit--ld-formats))
+             (not ngit--rv-follow) (not ngit--rv-reverse)
+             (not ngit--graph) (not ngit--rv-boundary)
+             (eq system-type 'gnu/linux)
+             (not (eq (ngit-diff--parallel-mode) 'off))
+             (make-hash-table :test 'eq))))
+
+(defun ngit--log-chunk-text (repo chunk)
+  "Emit, for each (COMMIT . CHANGES) of CHUNK, the length of its diff
+output, a newline and the output."
+  (let ((ngit-diff--parallel-off t) (ngit--ld-parent nil))
+    (dolist (e chunk)
+      (let ((text (let ((ngit--out nil))
+                    (ngit--emit-log-diff repo (cdr e))
+                    (apply #'concat (nreverse ngit--out)))))
+        (ngit--emit (number-to-string (length text)) "\n" text)))))
+
+(defun ngit--log-precompute (repo batch)
+  "Record the changes of the commits of BATCH in `ngit--log-pre', in walk
+order, and their diff output computed in workers, a few consecutive
+commits each: a worker then splits a file's blob once for the commit
+that adds it and the one before (`ngit-xdiff--split-shared')."
+  (clrhash ngit--log-pre)
+  (let ((work nil))
+    ;; A commit whose changes fail stays out, and so does every later
+    ;; one: the main loop computes them in place and fails where a serial
+    ;; run does.
+    (catch 'ngit--log-stop
+      (dolist (c batch)
+        (when (ngit--log-single-entry-p c)
+          (let ((changes (condition-case nil
+                             (let ((ngit--ld-parent nil)) (ngit--log-changes repo c))
+                           (error (throw 'ngit--log-stop nil)))))
+            (puthash c (cons changes nil) ngit--log-pre)
+            (when changes (push (cons c changes) work))))))
+    (setq work (nreverse work))
+    (when (cdr work)
+      (let* ((n (length work)) (size (max 1 (/ (+ n 7) 8))) (chunks nil))
+        (while work
+          (push (seq-take work size) chunks)
+          (setq work (nthcdr size work)))
+        (setq chunks (nreverse chunks))
+        ;; A failure (in the caller's own share too) leaves every text to
+        ;; be computed in place, so errors come where a serial run has them.
+        (let ((texts (condition-case nil
+                         (let ((ngit-diff--parallel-least 2))
+                       (ngit-diff--parallel-texts
+                        (lambda (chunk) (ngit--log-chunk-text repo chunk))
+                        chunks
+                        (lambda ()
+                          (dolist (chunk chunks)
+                            (dolist (e chunk) (ngit--prewarm-diff-attrs repo (cdr e)))))))
+                       (error nil))))
+          (when texts
+            (let ((i 0))
+              (dolist (chunk chunks)
+                (let ((data (aref texts i)) (pos 0))
+                  (dolist (e chunk)
+                    (let* ((nl (string-search "\n" data pos))
+                           (len (string-to-number (substring data pos nl))))
+                      (setcdr (gethash (car e) ngit--log-pre)
+                              (substring data (1+ nl) (+ nl 1 len)))
+                      (setq pos (+ nl 1 len)))))
+                (setq i (1+ i))))))))))
+
+(defun ngit--log-next (repo)
+  "The next commit of the walk, precomputing the diffs of a batch ahead
+when `ngit--log-pre' is on."
+  (cond (ngit--log-ahead (pop ngit--log-ahead))
+        (ngit--log-walk-error
+         (let ((err ngit--log-walk-error))
+           (setq ngit--log-walk-error nil)
+           (signal (car err) (cdr err))))
+        ((not ngit--log-pre) (ngit-walk-next))
+        (t (let ((batch nil) (k 0) c)
+             (while (and (< k ngit--log-batch)
+                         (setq c (condition-case err (ngit-walk-next)
+                                   (error (setq ngit--log-walk-error err) nil))))
+               (push c batch)
+               (setq k (1+ k)))
+             (setq batch (nreverse batch))
+             (when batch (ngit--log-precompute repo batch))
+             (setq ngit--log-ahead (cdr batch))
+             ;; An empty batch ends the walk, or signals its pending error.
+             (if (or batch (not ngit--log-walk-error)) (car batch)
+               (ngit--log-next repo))))))
 
 (defun ngit--shortlog-with-mailmap (repo args)
   "Load identity mapping only when shortlog is invoked."

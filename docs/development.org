@@ -350,6 +350,16 @@ split, being the old side of the previous commit, stays in the caller
 instead of going to a worker, so the chain of splits of a file edited in
 consecutive commits stays in one process.
 
+A log walk goes further and spreads whole commits
+(=ngit--log-next=): it walks 48 commits ahead, computes their changes
+in order, and has workers compute the diff output of a few consecutive
+commits each, so a worker splits a blob once for the two commits that
+share it; the commits are then shown in order with that output.  Nested
+runs inside a worker stay serial (=ngit-diff--parallel-off=).  --follow
+(its changes steer the walk), --graph and --boundary (they read the
+walk's state as each commit is shown), --reverse and merge diffs per
+parent or combined keep computing each commit in place.
+
 =NGIT_DIFF_PARALLEL=0= turns this off; =force= splits any run of two or
 more files into three workers whatever the CPUs, which tests use.
 =NGIT_DIFF_PARALLEL_LOG= names a file that gets a line for each split run:
@@ -429,6 +439,7 @@ sh test/diff-attr-index.sh      # log, show and two-tree diffs ignore index-only
 sh test/diff-parallel.sh        # patches and diffstats from forked workers match git and a serial run
 sh test/pack-index-corrupt.sh   # a corrupt fanout in a mapped pack index errors, never faults
 sh test/diffstat-classify.sh    # diffstat counts where xdiff's whole-file line classes matter
+sh test/log-parallel.sh         # log diffs computed per commit batch in workers match git and a serial run
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)
