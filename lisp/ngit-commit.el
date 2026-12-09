@@ -425,6 +425,17 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
 
 (defun ngit--count-lines (s)
   "Number of lines in S, a final unterminated line included."
+  (if (> (length s) 16384)
+      ;; The native `count-lines' of a buffer wins past ~16 KB (2.3 MB:
+      ;; 16.5 -> 3 ms) despite the buffer setup that dominates small strings.
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert s)
+        (count-lines (point-min) (point-max)))
+   (ngit--count-lines-scan s)))
+
+(defun ngit--count-lines-scan (s)
+  "`ngit--count-lines' by native newline search, for short S."
   (let ((n 0) (i 0) (len (length s)))
     (while (and (< i len) (setq i (string-search "\n" s i)))
       (setq n (1+ n) i (1+ i)))

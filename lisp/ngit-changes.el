@@ -339,22 +339,133 @@ element is the certified core.filemode boolean; nil reads current config."
         (push (if (multibyte-string-p n) (encode-coding-string n 'utf-8) n) names)))
     names))
 
+(defvar ngit--no-excludes nil "Non-nil to ignore .gitignore rules (add -f).")
+(defvar ngit--untracked-pathspecs nil
+  "Attribute pathspecs limiting untracked directory traversal, when bound.")
+
+(defvar ngit--untracked-record nil
+  "During a cached scan, a cell whose car collects (REL . LSTAT) pairs.")
+
 (defun ngit-untracked (repo &optional stop-at-first)
   "Return the untracked paths of REPO (directories as \"dir/\"), sorted.
 With STOP-AT-FIRST, return as soon as one is found."
   (let* ((top (file-name-as-directory (ngit-repo-toplevel repo)))
          (entries (ngit-index-entries repo))
          (global (ngit-ignore-global-patterns repo))
-         (tracked (ngit--tracked-set entries))
-         (out nil))
+         (cache (and (not stop-at-first) (not ngit--untracked-pathspecs)
+                     (not ngit--no-excludes) (ngit--untracked-cache-enabled-p repo)
+                     (list (ngit--untracked-cache-read repo))))
+         (names (and cache (ngit--untracked-cache-names repo entries (car cache))))
+         (key (and cache (ngit--untracked-cache-key repo top (cdr names) global)))
+         (hit nil))
     (ngit-wt-setup top)
-    (catch 'found
-      (ngit--walk-untracked repo top tracked "" global
-                            (lambda (p)
-                              (push p out)
-                              (when stop-at-first (throw 'found nil)))
-                            nil))
-    (sort out #'string<)))
+    (when cache
+      (setq hit (ngit--untracked-cache-valid (car cache) key)))
+    (if hit
+        (cdr hit)
+      (let ((tracked (ngit--tracked-set entries))
+            (out nil)
+            (ngit--untracked-record (and cache (list nil)))
+            (start (and cache (float-time))))
+        (catch 'found
+          (ngit--walk-untracked repo top tracked "" global
+                                (lambda (p)
+                                  (push p out)
+                                  (when stop-at-first (throw 'found nil)))
+                                nil))
+        (setq out (sort out #'string<))
+        (when cache
+          (ngit--untracked-cache-store repo key (car ngit--untracked-record) start out names))
+        out))))
+
+;;;; Untracked cache (core.untrackedCache)
+
+;; With core.untrackedCache=true the result of a full untracked scan is
+;; kept in $GIT_DIR/ngit-untracked-cache together with the lstat data of
+;; every directory the scan read or found untracked and of every
+;; .gitignore it consulted.  It is reused while all of those, the set of
+;; index paths, the configuration and the global exclude patterns are
+;; unchanged: adding or removing a name in a directory changes that
+;; directory's mtime, and editing a .gitignore changes its own stat data.
+;; Unlike git's UNTR index extension the cache is all or nothing and
+;; private to ngit, so git never reads it.
+
+(defconst ngit--untracked-cache-version "ngit-untracked-cache 1")
+
+(defun ngit--untracked-cache-enabled-p (repo)
+  "Non-nil when REPO's core.untrackedCache is a true boolean."
+  (let ((value (ngit-config-get repo "core.untrackedcache")))
+    (or (eq value t)
+        (and (stringp value)
+             (member (downcase value) '("true" "yes" "on" "1"))))))
+
+(defun ngit--untracked-cache-file (repo)
+  (expand-file-name "ngit-untracked-cache" (ngit-repo-gitdir repo)))
+
+(defun ngit--untracked-cache-read (repo)
+  "The stored cache data of REPO, or nil."
+  (condition-case nil
+      (let ((file (ngit--untracked-cache-file repo)))
+        (when (file-exists-p file)
+          (let ((data (car (read-from-string (ngit--read-file file)))))
+            (and (consp data) (equal (nth 0 data) ngit--untracked-cache-version)
+                 data))))
+    (error nil)))
+
+(defun ngit--untracked-cache-names (repo entries data)
+  "(INDEX-CHECKSUM . DIGEST), in hex, of the index paths in ENTRIES.
+The digest is reused from DATA while the index file is byte-identical."
+  (let* ((raw (aref (ngit-read-index repo) 1))
+         (sum (if (>= (length raw) 20) (ngit-hex (substring raw -20)) "")))
+    (if (and data (equal (car (nth 4 data)) sum))
+        (nth 4 data)
+      (let ((names nil) (i (1- (length entries))))
+        (while (>= i 0)
+          (push (aref (aref entries i) 0) names)
+          (setq i (1- i)))
+        (cons sum (ngit-hex (ngit-native-sha1 (mapconcat #'identity names "\0"))))))))
+
+(defun ngit--untracked-cache-key (repo top names-digest global)
+  "Digest of everything besides lstat data the scan result depends on."
+  (ngit-hex
+   (ngit-native-sha1
+    (encode-coding-string
+     (concat ngit--untracked-cache-version "\0" top "\0" names-digest "\0"
+             (prin1-to-string (ngit-config-entries repo)) "\0"
+             (prin1-to-string global))
+     'utf-8))))
+
+(defun ngit--untracked-cache-valid (data key)
+  "Return (t . PATHS) when stored DATA is a still valid scan for KEY."
+  (when (and data (equal (nth 1 data) key))
+    (let ((ok t) (deps (nth 2 data)))
+      (while (and ok deps)
+        (unless (equal (ngit-wt-lstat (car (car deps))) (cdr (car deps)))
+          (setq ok nil))
+        (setq deps (cdr deps)))
+      (and ok (cons t (nth 3 data))))))
+
+(defun ngit--untracked-cache-store (repo key deps start paths names)
+  "Save PATHS for KEY with lstat DEPS, unless one is racy against START.
+A directory modified just before the scan read it could be modified
+again within the same coarse kernel timestamp, leaving its mtime
+unchanged, so such a scan is not saved; the margin covers the coarse
+clock lagging `float-time'."
+  (let ((racy nil) (limit (- start 0.05)))
+    (dolist (d deps)
+      (let ((st (cdr d)))
+        (when (and st (>= (+ (aref st 3) (/ (aref st 4) 1e9)) limit))
+          (setq racy t))))
+    (unless racy
+      (condition-case nil
+          (let* ((file (ngit--untracked-cache-file repo))
+                 (tmp (format "%s.%d.tmp" file (emacs-pid)))
+                 (coding-system-for-write 'no-conversion))
+            (write-region (prin1-to-string
+                           (list ngit--untracked-cache-version key (nreverse deps) paths names))
+                          nil tmp nil 'silent)
+            (rename-file tmp file t))
+        (error nil)))))
 
 (defun ngit--tracked-set (entries)
   "Return a hash table of the tracked paths in ENTRIES."
@@ -365,10 +476,6 @@ With STOP-AT-FIRST, return as soon as one is found."
       (setq i (1+ i)))
     set))
 
-(defvar ngit--no-excludes nil "Non-nil to ignore .gitignore rules (add -f).")
-(defvar ngit--untracked-pathspecs nil
-  "Attribute pathspecs limiting untracked directory traversal, when bound.")
-
 (defun ngit--walk-untracked (repo top tracked dir stack emit check-only &optional expand)
   ;; TRACKED is `ngit--tracked-set'; directories holding tracked files
   ;; are found by binary search, which is cheaper than precomputing them.
@@ -378,6 +485,13 @@ the first untracked path instead of emitting.  With EXPAND, report the
 files of untracked directories instead of the directories; nested
 repositories are still reported as \"dir/\"."
   ;; TOP ends in a slash; `expand-file-name' costs ~2.5 ms in NeLisp.
+  (when ngit--untracked-record
+    ;; Stat before reading, so a change during the scan shows up later.
+    (push (cons dir (ngit-wt-lstat dir)) (car ngit--untracked-record))
+    ;; Creating a .gitignore changes the directory's mtime; editing one
+    ;; in place changes only its own stat data.
+    (let* ((ignore (concat dir ".gitignore")) (st (ngit-wt-lstat ignore)))
+      (when st (push (cons ignore st) (car ngit--untracked-record)))))
   (let* ((abs (concat top (decode-coding-string dir 'utf-8)))
          (own (ngit-read-ignore-file (concat (file-name-as-directory abs) ".gitignore") dir t))
          (stack (if own (cons (ngit-compile-ignore own) stack) stack))
@@ -400,7 +514,12 @@ repositories are still reported as \"dir/\"."
                      (not (ngit-pathspec-untracked-class ngit--untracked-pathspecs path))))
                ((and expand (not (ngit-wt-gitdir-lstat path)))
                 (ngit--walk-untracked repo top tracked (concat path "/") stack emit nil t))
-               ((or (ngit-wt-gitdir-lstat path)
+               ((or (let ((nested (ngit-wt-gitdir-lstat path)))
+                      ;; A nested repository is reported without being
+                      ;; read, so it depends on its own entries too.
+                      (when (and nested ngit--untracked-record)
+                        (push (cons path st) (car ngit--untracked-record)))
+                      nested)
                     (catch 'found
                       (ngit--walk-untracked repo top tracked (concat path "/") stack nil t)
                       nil))

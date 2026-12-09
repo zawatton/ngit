@@ -269,6 +269,10 @@ checkout that rewrites ngit's sources, to reduce startup overhead.
 Stale bytecode is ignored and execution falls back to source;
 =NGIT_NO_ELC=1= explicitly selects source.
 
+=git config core.untrackedCache true= lets =status= reuse its last untracked
+scan while no directory or =.gitignore= changed (ngit keeps its own cache
+file; see =docs/development.org=).
+
 Ordinary one-shot ngit commands still have much higher startup costs than Git.
 The experimental =status-server= keeps one process open for repeated editor
 queries. In the 2026-10-28 local 1,201-file fixture, resident medians were

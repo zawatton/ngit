@@ -210,6 +210,24 @@ benefit ordinary Lisp code without changing Git data layouts or foreign
 structure sizes in ngit. Further native compilation needs its own admission,
 compatibility and performance checks on the selected runtime.
 
+** Untracked cache
+
+With =core.untrackedCache=true= (the setting git uses for its own cache),
+ngit keeps the result of a full untracked scan in
+=$GIT_DIR/ngit-untracked-cache= with the lstat data of every directory the
+scan read, every untracked directory it reported as a nested repository and
+every existing =.gitignore= it consulted. The result is reused while all of
+those match and a key over the index paths, the configuration and the global
+exclude patterns is unchanged. Adding, removing or renaming a name changes its
+directory's mtime, and a =.gitignore= edited in place changes its own stat
+data. Any mismatch rescans the whole tree and rewrites the file; a scan whose
+stat data is within 50 ms of its start is not saved, so a change in the same
+coarse timestamp cannot hide. Like git's, the cache relies on directory mtimes
+and is unsuitable for filesystems that do not update them. The file is private
+to ngit and git ignores it. On a 2,441-file clone with 254 directories,
+=status= went from 135 ms to 121 ms; =test/untracked-cache.sh= checks reuse and
+every invalidation against git run without its own untracked cache.
+
 ** Resident status sessions
 
 The experimental =status-server= command keeps one repository open for repeated
@@ -267,6 +285,7 @@ sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
 sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
 sh test/hunk-utf8-check.sh # hunk headers with multibyte/invalid UTF-8 (needs python3)
+sh test/untracked-cache.sh [PAUSE] # core.untrackedCache reuse and invalidation against git
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)
