@@ -442,6 +442,7 @@ sh test/diffstat-classify.sh    # diffstat counts where xdiff's whole-file line 
 sh test/log-parallel.sh         # log diffs computed per commit batch in workers match git and a serial run
 sh test/log-color.sh            # --color=always patches (whitespace errors, CRLF, header-like content) and graph colors
 sh test/diff-color.sh           # diff --color and color.diff/color.ui: work tree, index, conflicts
+sh test/format-patch-headers.sh # format-patch Subject/From wrapping, RFC 2047, MIME, file names
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

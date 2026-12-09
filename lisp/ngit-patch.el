@@ -31,22 +31,123 @@ log, format-patch ignores color.ui and color.diff.")
   (let ((eol (or (ngit--byte-pos message ?\n 0) (length message))))
     (substring message 0 eol)))
 
-(defun ngit-patch--body (message)
-  (let ((eol (ngit--byte-pos message ?\n 0)))
-    (if (not eol) ""
-      (let ((body (substring message (1+ eol))))
-        (while (string-prefix-p "\n" body) (setq body (substring body 1)))
-        body))))
+(defun ngit-patch--bytes (s)
+  (if (multibyte-string-p s) (encode-coding-string s 'utf-8 t) s))
+
+(defun ngit-patch--non-ascii-p (s)
+  (let ((i 0) (n (length s)) (found nil))
+    (while (and (not found) (< i n))
+      (when (>= (aref s i) 128) (setq found t))
+      (setq i (1+ i)))
+    found))
+
+(defun ngit-patch--wrap (text indent1 indent2 width)
+  "utf8.c strbuf_add_wrapped_text for ASCII TEXT: INDENT1 negative
+means that many columns of the first line are already used."
+  (let ((out nil) (n (length text)) (pos 0) (bol 0)
+        (indent indent1) (w indent1) (space nil))
+    (when (< indent 0) (setq w (- indent) space 0))
+    (catch 'done
+      (while t
+        (let ((c (and (< pos n) (aref text pos))))
+          (if (and c (not (memq c '(?\s ?\t ?\n ?\v ?\f ?\r))))
+              (setq w (1+ w) pos (1+ pos))
+            (if (or (<= w width) (null space))
+                (let ((start bol))
+                  (when (and (null c) (= pos start)) (throw 'done nil))
+                  (if space (setq start space)
+                    (when (> indent 0) (push (make-string indent ?\s) out)))
+                  (push (substring text start pos) out)
+                  (unless c (throw 'done nil))
+                  (setq space pos)
+                  (when (= c ?\t) (setq w (logior w 7)))
+                  (setq w (1+ w) pos (1+ pos)))
+              (push "\n" out)
+              (setq pos (+ space (if (and (< space n)
+                                          (memq (aref text space) '(?\s ?\t ?\n ?\v ?\f ?\r)))
+                                     1 0))
+                    bol pos space nil w indent2 indent indent2))))))
+    (apply #'concat (nreverse out))))
+
+(defun ngit-patch--needs-rfc2047 (s)
+  "needs_rfc2047_encoding: non-ASCII, a newline, or \"=?\"."
+  (or (ngit-patch--non-ascii-p s) (string-search "\n" s) (string-search "=?" s)))
+
+(defun ngit-patch--utf8-len (s i)
+  "Bytes of the UTF-8 character at I of unibyte S, or 1 when invalid."
+  (let* ((b (aref s i)) (n (length s))
+         (len (cond ((< b #x80) 1) ((= (logand b #xe0) #xc0) 2)
+                    ((= (logand b #xf0) #xe0) 3) ((= (logand b #xf8) #xf0) 4) (t 1)))
+         (ok (<= (+ i len) n)) (k 1))
+    (while (and ok (< k len))
+      (unless (= (logand (aref s (+ i k)) #xc0) #x80) (setq ok nil))
+      (setq k (1+ k)))
+    (if ok len 1)))
+
+(defun ngit-patch--rfc2047 (s used address)
+  "pretty.c add_rfc2047: S as UTF-8 Q encoded words, USED columns of the
+current line already taken; ADDRESS selects the stricter phrase set."
+  (let* ((s (ngit-patch--bytes s)) (n (length s)) (i 0)
+         (out (list "=?UTF-8?q?")) (line-len (+ used 5 5)))
+    (while (< i n)
+      (let* ((len (ngit-patch--utf8-len s i)) (ch (aref s i))
+             (special (or (> len 1) (>= ch 128) (< ch 32) (= ch 127)
+                          (memq ch '(?\s ?\t ?\n ?\v ?\f ?\r ?= ?? ?_))
+                          (and address
+                               (not (or (and (>= ch ?a) (<= ch ?z)) (and (>= ch ?A) (<= ch ?Z))
+                                        (and (>= ch ?0) (<= ch ?9))
+                                        (memq ch '(?! ?* ?+ ?- ?/)))))))
+             (enc-len (if special (* 3 len) 1)))
+        (when (> (+ line-len enc-len 2) 76)
+          (push "?=\n =?UTF-8?q?" out)
+          (setq line-len (+ 5 5 1)))
+        (dotimes (k len)
+          (push (if special (format "=%02X" (aref s (+ i k))) (string ch)) out))
+        (setq line-len (+ line-len enc-len) i (+ i len))))
+    (push "?=" out)
+    (apply #'concat (nreverse out))))
+
+(defun ngit-patch--last-line-length (s)
+  (let ((nl (let ((i (1- (length s)))) (while (and (>= i 0) (/= (aref s i) ?\n)) (setq i (1- i))) i)))
+    (- (length s) (1+ nl))))
+
+(defun ngit-patch--from (ident)
+  "pp_user_info's From: header for \"NAME <MAIL>\" IDENT."
+  (let* ((lt (string-search "<" ident))
+         (gt (and lt (string-search ">" ident lt)))
+         (name (string-trim-right (if lt (substring ident 0 lt) ident)))
+         (mail (if (and lt gt) (substring ident (1+ lt) gt) ""))
+         (max-length 78)
+         (head
+          (concat
+           "From: "
+           (cond ((ngit-patch--needs-rfc2047 name)
+                  (setq max-length 76)
+                  (ngit-patch--rfc2047 name 6 t))
+                 ((string-match-p "[]()<>[:;@,.\"\\]" name)
+                  (ngit-patch--wrap
+                   (concat "\"" (replace-regexp-in-string "[\"\\]" "\\\\\\&" name) "\"")
+                   -6 1 max-length))
+                 (t (ngit-patch--wrap name -6 1 max-length))))))
+    (concat head
+            (if (< max-length (+ (ngit-patch--last-line-length head) 2 (length mail) 1)) "\n" "")
+            " <" mail ">\n")))
 
 (defun ngit-patch--subject-prefix (subject number total numbered)
-  (concat "Subject: [PATCH"
-          (if numbered
-              (format (concat " %0" (number-to-string
-                                      (length (number-to-string total)))
-                              "d/%d")
-                      number total)
-            "")
-          "] " subject "\n"))
+  "pp_email_subject: the Subject: header, wrapped or RFC 2047 encoded."
+  (let ((prefix (concat "Subject: [PATCH"
+                        (if numbered
+                            (format (concat " %0" (number-to-string
+                                                    (length (number-to-string total)))
+                                            "d/%d")
+                                    number total)
+                          "")
+                        "] ")))
+    (concat prefix
+            (if (ngit-patch--needs-rfc2047 subject)
+                (ngit-patch--rfc2047 subject (length prefix) nil)
+              (ngit-patch--wrap subject (- (length prefix)) 1 78))
+            "\n")))
 
 (defun ngit-patch--mail (repo hex number total numbered &optional items)
   (let* ((c (ngit-seq-commit-object repo hex))
@@ -57,15 +158,20 @@ log, format-patch ignores color.ui and color.diff.")
                    repo (ngit-paths-filter-changes items (ngit-diff-trees repo old new))))
          (author (ngit--split-ident (ngit--c-author c)))
          (message (ngit--c-message c))
-         (subject (ngit-patch--subject message))
-         (body (ngit-patch--body message))
+         (subject (ngit--subject message))
+         (body (ngit--body-text c))
          (ngit--out nil)
          (ngit-diff--binary-patch-function
           (lambda (old new) (ngit-patch--binary repo old new))))
     (ngit--emit "From " hex " Mon Sep 17 00:00:00 2001\n"
-                "From: " (car author) "\n"
+                (ngit-patch--from (car author))
                 "Date: " (ngit-show-date (nth 1 author) (nth 2 author) '(rfc)) "\n"
-                (ngit-patch--subject-prefix subject number total numbered) "\n")
+                (ngit-patch--subject-prefix subject number total numbered)
+                ;; need_8bit_cte: any non-ASCII byte in the message.
+                (if (ngit-patch--non-ascii-p (ngit-patch--bytes message))
+                    "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
+                  "")
+                "\n")
     (unless (string= body "")
       (ngit--emit (string-trim-right body) "\n"))
     (ngit--emit "---\n")
@@ -161,14 +267,19 @@ log, format-patch ignores color.ui and color.diff.")
            (total (length commits)) (num 0)
            (numbered (and (not (eq numbered 'never)) (or numbered (> total 1))))
            (width (max 4 (length (number-to-string total))))
+           (name-max (let ((v (ngit-config-get repo "format.filenameMaxLength")))
+                       (if v (string-to-number v) 64)))
            (directory (file-name-as-directory (expand-file-name (or outdir default-directory)))))
       (unless stdout (ngit-make-directory directory t))
       (dolist (hex commits)
         (setq num (1+ num))
         (let* ((c (ngit-seq-commit-object repo hex))
                (mail (ngit-patch--mail repo hex num total numbered items))
-               (name (concat (format (concat "%0" (number-to-string width) "d-") num)
-                             (ngit-patch--filename-subject (ngit-patch--subject (ngit--c-message c)))
+               (stem (concat (format (concat "%0" (number-to-string width) "d-") num)
+                             (ngit-patch--filename-subject (ngit-patch--subject (ngit--c-message c)))))
+               ;; fmt_output_subject: at most format.filenameMaxLength
+               ;; (64) bytes with the suffix and a terminator.
+               (name (concat (if (> (length stem) (- name-max 7)) (substring stem 0 (max 0 (- name-max 7))) stem)
                              ".patch")))
           (if stdout (ngit--emit mail (if (< num total) "\n" ""))
             (let ((path (expand-file-name (decode-coding-string name 'utf-8) directory)))
