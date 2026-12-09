@@ -325,6 +325,16 @@ destination and length buffers remain live throughout this call."
         (syscall-direct ngit-native--sys-close fd 0 0 0 0 0))
       (remhash path ngit-native--fds))))
 
+(defun ngit-native-lisp-copy (address n)
+  "Return the N bytes at ADDRESS as a unibyte string meant for heavy indexing.
+NeLisp: in byte code, `aref' and `substring' on a string straight from
+`ptr-read-bytes' run about 20 times slower than on a `concat' copy, while
+`string-search' and `compare-strings' are unaffected (1 MiB, 9,500
+`substring' calls: 20.7 ms against 0.8 ms).  The copy costs about 4 ms
+per MiB, so use this only where the result is indexed densely, such as
+the index file."
+  (concat (ptr-read-bytes address n)))
+
 (defun ngit-native-read-bytes (path offset len)
   "Return up to LEN bytes of PATH starting at OFFSET as a unibyte string."
   (if (<= len 0)

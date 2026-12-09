@@ -41,6 +41,21 @@
       (when (ngit--item-covers-p item path) (push item found)))
     found))
 
+(defun ngit--covered-entries (entries items)
+  "Return a vector marking the ENTRIES (sorted) that some item covers.
+Each item covers at most two runs, its own name and the names under
+\"ITEM/\", found by binary search: testing every entry against every
+item costs ~3 us an entry in NeLisp."
+  (let ((wanted (make-vector (length entries) nil)) (n (length entries)))
+    (dolist (item items)
+      (let ((i (ngit-index-find entries item)))
+        (while (and (< i n) (string= (aref (aref entries i) 0) item))
+          (aset wanted i t) (setq i (1+ i))))
+      (let* ((dir (concat item "/")) (i (ngit-index-find entries dir)))
+        (while (and (< i n) (string-prefix-p dir (aref (aref entries i) 0)))
+          (aset wanted i t) (setq i (1+ i)))))
+    wanted))
+
 (defun ngit--gitlink-head (repo path)
   "Return the HEAD commit of the repository checked out at PATH, or nil."
   (let ((dir (concat (file-name-as-directory (ngit-repo-toplevel repo))
@@ -73,12 +88,13 @@ Call LOG with \"add\" or \"remove\" and the path for each visible change.
 Return the list of items that matched an entry."
   (let* ((filemode (ngit-config-bool repo "core.filemode" t))
          (all (member "" items))
-         (matched nil) (k 0) (n (length entries)))
+         (matched nil) (k 0) (n (length entries))
+         (wanted (and (not all) (ngit--covered-entries entries items))))
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (while (< k n)
       (let* ((e (aref entries k))
              (name (aref e 0))
-             (covering (or all (ngit--matching-items items name))))
+             (covering (or all (and (aref wanted k) (ngit--matching-items items name)))))
         (when (and covering (not (memq 'skip-worktree (aref e 5))))
           (when (> (aref e 3) 0)
             (let* ((group (ngit-index-group entries k)) (j (1+ k))

@@ -102,7 +102,7 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                   (unwind-protect
                    (progn
                     (setq raw (progn (ngit-native--pread file native 0 size)
-                                     (ptr-read-bytes (nl-ffi-memory-address native) size))
+                                     (ngit-native-lisp-copy (nl-ffi-memory-address native) size))
                           mtime (ngit--file-mtime file))
                   (unless (string= (substring raw 0 4) "DIRC")
                     (error "fatal: index file corrupt"))

@@ -138,6 +138,15 @@ loops run at GNU byte-code speed. A line split by =string-search= is about 3.6 t
 =secure-hash= (ngit uses libcrypto instead), =string-to-number= with a base,
 =maphash= and =mapconcat=. Startup is covered under Byte code below.
 
+In byte code, a string returned by =ptr-read-bytes= is about 20 times
+slower to index with =aref= or =substring= than a =concat= copy of it
+(NeLisp =6072eb9c4=, 2026-12-09); =string-search= and =compare-strings= are
+unaffected.  A string that has passed through interpreted code is fast, so
+measure such paths with byte-compiled probes or the real binary.  The index
+file is copied through =ngit-native-lisp-copy=, which brought
+=ngit-read-index= from 21.6 to 8.4 ms on 2,441 entries.  The copy costs
+about 4 ms per MiB, so it is worth it only for densely indexed data.
+
 In the 2026-10-17 comparison, the faster NeLisp build (=~/.local/bin/nelisp= from the anvil build) made
 =string-search= native (proportional to the string length per call), which
 ngit uses for tree lookups; the older =target/nelisp= runs ngit about four
