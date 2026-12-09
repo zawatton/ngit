@@ -461,10 +461,15 @@ An existing empty file must override the index just like any other file."
       (when top
         (ngit--read-index-attr-file repo name base)))))
 
+(defvar ngit--attr-index-entries nil
+  "When non-nil, the sorted index entries attribute lookups fall back to.
+Bound by commit to the entries it has just written, so its summary does
+not read the new index file again (~8 ms on 2,441 entries).")
+
 (defun ngit--read-index-attr-file (repo name base)
   "Read NAME's attribute blob from the index, with directory BASE."
   (require 'ngit-index)
-  (let* ((entries (ngit-index-entries repo))
+  (let* ((entries (or ngit--attr-index-entries (ngit-index-entries repo)))
          (pos (ngit-index-find entries name)) (entry nil))
     ;; Git reads ours while the attribute file is unmerged.  Never
     ;; use the base or theirs when stage 0 and stage 2 are absent.

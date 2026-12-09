@@ -343,6 +343,16 @@ the index file."
            (n (ngit-native--pread path buf offset len)))
       (ptr-read-bytes (nl-ffi-memory-address buf) n))))
 
+(defun ngit-native-read-file (path size)
+  "Return up to SIZE bytes from the start of PATH as an indexable string.
+See `ngit-native-lisp-copy': callers parse these files byte by byte."
+  ;; A descriptor cached earlier may name a file since replaced by rename.
+  (ngit-native-close path)
+  (let* ((buf (ngit-native--buffer 0 size))
+         (n (unwind-protect (ngit-native--pread path buf 0 size)
+              (ngit-native-close path))))
+    (ngit-native-lisp-copy (nl-ffi-memory-address buf) n)))
+
 (defun ngit-native-write-stderr (string)
   "Write STRING to file descriptor 2 (`message' is silent in standalone)."
   (let ((bytes (encode-coding-string string 'utf-8)))

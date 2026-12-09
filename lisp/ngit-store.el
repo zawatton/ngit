@@ -97,10 +97,18 @@ Per-call overhead dominates in NeLisp, so 40-digit names are unrolled."
 
 (defun ngit--read-file (path)
   "Return the contents of PATH as a unibyte string."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally path)
-    (buffer-string)))
+  ;; A regular non-empty file is read with pread(2): ~15 us against
+  ;; ~150 us for a temporary buffer in NeLisp.  Everything else (missing
+  ;; files, directories, symbolic links, empty or special files) takes the
+  ;; buffer path, which also signals the usual errors.
+  (let* ((attrs (and (fboundp 'ngit-native-read-file) (file-attributes path)))
+         (size (and attrs (null (file-attribute-type attrs)) (file-attribute-size attrs))))
+    (if (and size (> size 0))
+        (ngit-native-read-file path size)
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally path)
+        (buffer-string)))))
 
 (defun ngit--trim-eol (s)
   (if (string-match "[\r\n]+\\'" s) (substring s 0 (match-beginning 0)) s))

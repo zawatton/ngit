@@ -28,6 +28,8 @@
 (defvar ngit-commit-implicit-ident nil
   "Non-nil when the committer email came from the operating system.")
 
+(defvar ngit--attr-index-entries)
+
 (defvar ngit-commit-index-publish nil
   "Optional partial-commit callback publishing the real index before post hooks.")
 
@@ -542,7 +544,14 @@ an entry was replaced."
         (when (and pos (not (gethash (aref e 4) checked)) (= (aref e 3) 0)
                    (not (aref e 5)) (/= mode ngit-mode-gitlink))
           (let ((st (ngit-entry-lstat index e)))
-            (when st
+            (cond
+             ((null st))
+             ;; Fast path for the common clean entry, as in
+             ;; `ngit-add-tracked': same mode, matching stat data, not
+             ;; racy.  The general test below costs about a third more.
+             ((and filemode (= (ngit-wt-mode st) mode) (ngit--stat-clean-p index e st))
+              (puthash pos t checked))
+             (t
               (let ((wmode (ngit-wt-mode st)))
                 (when (and (not filemode) (= (logand wmode #o170000) #o100000)
                            (= (logand mode #o170000) #o100000))
@@ -564,7 +573,7 @@ an entry was replaced."
                         (let ((new (vector (aref e 0) (aref e 1) mode 0 nil nil
                                            (ngit-wt-stat-block mode))))
                           (aset entries k new)
-                          (setq changed t))))))))))))
+                          (setq changed t)))))))))))))
       (setq k (1+ k)))
     changed))
 
@@ -881,8 +890,10 @@ an entry was replaced."
                     (ngit-native-write-stderr "Aborting commit due to empty commit message.\n")
                     1)
                 (condition-case err
-                    (ngit--finish-commit repo head parents tree message amend quiet lock
-                                         index-file committer author no-post-rewrite)
+                    (let ((ngit--attr-index-entries
+                           (and (not ngit-commit-index-publish) entries)))
+                      (ngit--finish-commit repo head parents tree message amend quiet lock
+                                           index-file committer author no-post-rewrite))
                   (error (when lock (ngit-unlock lock))
                          (signal (car err) (cdr err)))))))))))))))
 
