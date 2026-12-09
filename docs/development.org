@@ -301,6 +301,8 @@ sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
 sh test/hunk-utf8-check.sh # hunk headers with multibyte/invalid UTF-8 (needs python3)
 sh test/untracked-cache.sh [PAUSE] # core.untrackedCache reuse and invalidation against git
 sh test/commit-attr-summary.sh  # commit summaries with index-only .gitattributes
+sh test/switch-dwim.sh          # checkout/switch name resolution: tags and commits before remote guesses
+sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directories
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

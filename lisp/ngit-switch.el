@@ -573,6 +573,30 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
           :detach detach :force force :discard discard :orphan orphan :track track
           :guess guess :pos pos :checkout checkout)))
 
+(defun ngit--switch-expected-branch-got (repo name)
+  "Describe NAME for \"a branch is expected, got ...\", as git's
+die_expecting_a_branch: by its ref when exactly one ref rule matches."
+  (let ((hits nil) (case-fold-search nil))
+    (dolist (rule ngit--ref-rules)
+      (let ((full (format rule name)))
+        (when (and (or (string-prefix-p "refs/" full)
+                       (string-match-p "\\`[A-Z_]+\\'" full))
+                   (ngit-resolve-ref repo full))
+          ;; dwim_ref reports the ref a symbolic ref (HEAD) points to.
+          (let ((depth 0) (val (ngit-read-ref repo full)))
+            (while (and (< depth 5) val (string-prefix-p "ref: " val))
+              (setq full (substring val 5) val (ngit-read-ref repo full)
+                    depth (1+ depth))))
+          (push full hits))))
+    (if (cdr hits)
+        (format "commit '%s'" name)
+      (let ((ref (car hits)))
+        (cond ((null ref) (format "commit '%s'" name))
+              ((string-prefix-p "refs/tags/" ref) (format "tag '%s'" (substring ref 10)))
+              ((string-prefix-p "refs/remotes/" ref)
+               (format "remote branch '%s'" (substring ref 13)))
+              (t (format "'%s'" ref)))))))
+
 (defun ngit--switch-resolve (repo opts old-name old-hex)
   "Resolve OPTS to (DISPLAY REF HEX START NEW FORCE ORPHAN DETACH)."
   (let* ((pos (plist-get opts :pos))
@@ -607,8 +631,12 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
              (local-ref (concat "refs/heads/" local-name))
              (local-hex (and (not new) (ngit-resolve-ref repo local-ref)))
              (remote nil))
+        ;; As parse_branchname_arg: a remote branch is guessed only when
+        ;; START names nothing, so a tag or commit wins over a remote of
+        ;; the same name (and no remote ref list is read for them).
         (when (and (not local-hex) (not new) (not detach)
-                   (plist-get opts :guess))
+                   (plist-get opts :guess)
+                   (not (condition-case nil (ngit-rev-parse repo start) (error nil))))
           (setq remote (ngit--switch-remote-candidate repo start))
           (when remote
             (setq new start start remote local-ref (concat "refs/heads/" new))))
@@ -623,7 +651,8 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
             (ngit--die "fatal: invalid reference: %s" start))
           (when (and (not (plist-get opts :checkout)) (not detach) (not new) (null ref))
             (ngit-native-write-stderr
-             (format "fatal: a branch is expected, got commit '%s'\n" start))
+             (concat "fatal: a branch is expected, got "
+                     (ngit--switch-expected-branch-got repo start) "\n"))
             (ngit--die-with 128
                             "hint: If you want to detach HEAD at the commit, try again with the --detach option."))
           (list (or new (and ref local-name) start)

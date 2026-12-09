@@ -814,8 +814,20 @@ Git's repository setup reads the local primary config without following includes
          ngit--config-validation-command)))
     entries))
 
+(defvar ngit--config-normalized (make-hash-table :test 'equal)
+  "Memo of `ngit--config-normalize': `downcase' makes a call cost ~15 us
+in NeLisp, and commands look up the same few keys many times.")
+
 (defun ngit--config-normalize (key)
   "Lowercase the section and variable parts of KEY, keep the subsection."
+  (or (gethash key ngit--config-normalized)
+      (progn
+        (when (> (hash-table-count ngit--config-normalized) 1000)
+          (clrhash ngit--config-normalized))
+        (puthash (copy-sequence key) (ngit--config-normalize-1 key)
+                 ngit--config-normalized))))
+
+(defun ngit--config-normalize-1 (key)
   (let ((first (string-search "." key))
         (last (let ((i (1- (length key)))) (while (and (>= i 0) (/= (aref key i) ?.)) (setq i (1- i))) i)))
     (if (or (null first) (= first last))

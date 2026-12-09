@@ -20,6 +20,30 @@
   (puthash path t replaced)
   (when root (ngit-ct-invalidate root path)))
 
+(defun ngit--last-slash (path)
+  "Position of the last \"/\" in PATH, or nil."
+  (let ((i (1- (length path))))
+    (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i)))
+    (and (>= i 0) i)))
+
+(defun ngit--shared-dir-length (dir name)
+  "Length of the longest prefix of DIR (ending in \"/\") that is also a
+directory prefix of NAME, its final slash included; 0 when none."
+  (let* ((c (compare-strings dir nil nil name nil nil))
+         (m (if (eq c t) (length dir) (1- (abs c)))))
+    (while (and (> m 0) (/= (aref dir (1- m)) ?/)) (setq m (1- m)))
+    m))
+
+(defun ngit--reset-new-components-symlink-p (path start end)
+  "Non-nil when a directory of PATH ending between START and END (the
+position of its last slash) is a symbolic link."
+  (let ((found nil) (slash nil))
+    (while (and (not found) (setq slash (ngit--byte-pos path ?/ start)) (<= slash end))
+      (let ((st (ngit-wt-lstat (substring path 0 slash))))
+        (setq found (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-iflnk))
+              start (1+ slash))))
+    found))
+
 (defun ngit--reset-leading-symlink-p (path cache)
   "Like has_symlink_leading_path, caching shared directory prefixes."
   (let ((start 0) (slash nil) (found nil))
@@ -41,6 +65,10 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
   (let ((raw (aref index 1)) (ts (aref index 4))
         (filemode (ngit-config-bool repo "core.filemode" t))
         (prefixes (make-hash-table :test 'equal))
+        ;; Sorted entries share directories: reuse the leading-symlink
+        ;; answer while the directory stays the same (11 -> ~2 ms on
+        ;; 2,441 entries).
+        (dir nil) (dir-leading nil)
         (first t) (i 0))
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (while (< i (length entries))
@@ -50,14 +78,37 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
                         (and pos (/= 0 (logand (aref raw (+ pos 60)) #x80)))))
              (skipped valid) (status nil))
         (unless valid
-          (let* ((leading (ngit--reset-leading-symlink-p (aref e 0) prefixes))
+          (let* ((name (aref e 0))
+                 (leading
+                  (if (and dir (eq t (compare-strings dir nil nil name 0 (length dir)))
+                           (not (string-search "/" name (length dir))))
+                      dir-leading
+                    (let ((slash (ngit--last-slash name)))
+                      (setq dir-leading
+                            (and slash
+                                 (if (and dir (not dir-leading))
+                                     ;; The previous directory is clean, so
+                                     ;; only the components past the part it
+                                     ;; shares with this one need lstat.
+                                     (ngit--reset-new-components-symlink-p
+                                      name (ngit--shared-dir-length dir name) slash)
+                                   (ngit--reset-leading-symlink-p name prefixes)))
+                            dir (and slash (substring name 0 (1+ slash))))
+                      dir-leading)))
                  (st (unless leading (ngit-entry-lstat index e))))
-            (if (null st)
-                (setq status
-                      (if (or leading
-                              (= (ngit-wt-lstat-result (aref e 0))
-                                 -2))
-                          "D" "M"))
+            (cond
+             ;; Fast path for the common clean entry, as in
+             ;; `ngit-refresh-entries'.
+             ((and st filemode pos (null (aref e 5)) (= (ngit-wt-mode st) mode)
+                   (/= mode ngit-mode-gitlink) (ngit--stat-clean-p index e st))
+              (setq valid t))
+             ((null st)
+              (setq status
+                    (if (or leading
+                            (= (ngit-wt-lstat-result (aref e 0))
+                               -2))
+                        "D" "M")))
+             (t
               (let ((wmode (ngit-wt-mode st)))
                 (when (and (not filemode) (= (logand mode #o170000) #o100000)
                            (= (logand wmode #o170000) #o100000))
@@ -87,7 +138,7 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
                       (setq valid t)
                     (aset entries i (ngit-make-entry (aref e 0) (aref e 1) mode
                                                     (ngit-wt-stat-block mode) (aref e 5)))))
-                 (t (setq status "M")))))))
+                 (t (setq status "M"))))))))
         (when (and valid pos) (puthash pos t checked))
         ;; A switch can reuse this scan when displaying local changes.  Flags
         ;; that bypassed refresh and submodules still need diff's full check.
