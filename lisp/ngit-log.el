@@ -2112,7 +2112,7 @@ the new PENDING, or the symbol `not-a-rev'."
             (push (cons (ngit-commit hex) flags) pending))))))
   pending)
 
-;;;; History graph (graph.c), without colors
+;;;; History graph (graph.c)
 
 (defvar ngit--graph nil "Non-nil while --graph output is active.")
 (defvar ngit--g-commit nil)
@@ -2134,6 +2134,14 @@ the new PENDING, or the symbol `not-a-rev'."
 (defvar ngit--g-mapping nil)
 (defvar ngit--g-old-mapping nil)
 (defvar ngit--gl nil "The line being built: (REVERSED-STRINGS . WIDTH).")
+(defvar ngit--g-columns-color nil "Color index of each of `ngit--g-columns'.")
+(defvar ngit--g-new-columns-color nil "Color index of each of `ngit--g-new-columns'.")
+(defvar ngit--g-default-color 11 "graph->default_column_color.")
+
+(defconst ngit--g-colors
+  ["\e[31m" "\e[32m" "\e[33m" "\e[34m" "\e[35m" "\e[36m"
+   "\e[1;31m" "\e[1;32m" "\e[1;33m" "\e[1;34m" "\e[1;35m" "\e[1;36m"]
+  "column_colors_ansi; index 12 (its length) means no color.")
 
 (defun ngit-graph-init ()
   (setq ngit--graph t ngit--g-commit nil ngit--g-num-parents 0 ngit--g-width 0
@@ -2142,6 +2150,8 @@ the new PENDING, or the symbol `not-a-rev'."
         ngit--g-edges-added 0 ngit--g-prev-edges-added 0 ngit--g-num-columns 0
         ngit--g-num-new-columns 0 ngit--g-mapping-size 0
         ngit--g-columns (make-vector 30 nil) ngit--g-new-columns (make-vector 30 nil)
+        ngit--g-columns-color (make-vector 30 12) ngit--g-new-columns-color (make-vector 30 12)
+        ngit--g-default-color 11
         ngit--g-mapping (make-vector 60 -1) ngit--g-old-mapping (make-vector 60 -1)))
 
 (defun ngit--gl-addch (ch)
@@ -2157,6 +2167,22 @@ the new PENDING, or the symbol `not-a-rev'."
   (setcar ngit--gl (cons s (car ngit--gl)))
   (setcdr ngit--gl (+ (length s) (cdr ngit--gl))))
 
+(defun ngit--gl-col (color ch)
+  "graph_line_write_column: CH in column color index COLOR."
+  (if (< color 12)
+      (progn (setcar ngit--gl (cons (concat (aref ngit--g-colors color) (string ch) "\e[m")
+                                    (car ngit--gl)))
+             (setcdr ngit--gl (1+ (cdr ngit--gl))))
+    (ngit--gl-addch ch)))
+
+(defun ngit--g-find-commit-color (c)
+  "graph_find_commit_color: C's column color, or the current color."
+  (let ((i 0) (found nil))
+    (while (and (< i ngit--g-num-columns) (not found))
+      (when (eq (aref ngit--g-columns i) c) (setq found (aref ngit--g-columns-color i)))
+      (setq i (1+ i)))
+    (or found (if ngit--pp-color ngit--g-default-color 12))))
+
 (defun ngit--g-update-state (s)
   (setq ngit--g-prev-state ngit--g-state ngit--g-state s))
 
@@ -2170,6 +2196,8 @@ the new PENDING, or the symbol `not-a-rev'."
                       new))))
         (setq ngit--g-columns (funcall grow ngit--g-columns cap nil)
               ngit--g-new-columns (funcall grow ngit--g-new-columns cap nil)
+              ngit--g-columns-color (funcall grow ngit--g-columns-color cap 12)
+              ngit--g-new-columns-color (funcall grow ngit--g-new-columns-color cap 12)
               ngit--g-mapping (funcall grow ngit--g-mapping (* 2 cap) -1)
               ngit--g-old-mapping (funcall grow ngit--g-old-mapping (* 2 cap) -1))))))
 
@@ -2203,7 +2231,8 @@ the new PENDING, or the symbol `not-a-rev'."
     (when (< i 0)
       (setq i ngit--g-num-new-columns
             ngit--g-num-new-columns (1+ ngit--g-num-new-columns))
-      (aset ngit--g-new-columns i c))
+      (aset ngit--g-new-columns i c)
+      (aset ngit--g-new-columns-color i (ngit--g-find-commit-color c)))
     (cond
      ((and (> ngit--g-num-parents 1) (> idx -1) (= ngit--g-merge-layout -1))
       (let* ((dist (- idx i))
@@ -2220,6 +2249,8 @@ the new PENDING, or the symbol `not-a-rev'."
 (defun ngit--g-update-columns ()
   (let ((tmp ngit--g-columns))
     (setq ngit--g-columns ngit--g-new-columns ngit--g-new-columns tmp))
+  (let ((tmp ngit--g-columns-color))
+    (setq ngit--g-columns-color ngit--g-new-columns-color ngit--g-new-columns-color tmp))
   (setq ngit--g-num-columns ngit--g-num-new-columns ngit--g-num-new-columns 0)
   (let ((max-new (+ ngit--g-num-columns ngit--g-num-parents)))
     (ngit--g-ensure-capacity max-new)
@@ -2242,13 +2273,17 @@ the new PENDING, or the symbol `not-a-rev'."
                 (setq seen-this t ngit--g-commit-index i ngit--g-merge-layout -1)
                 (let ((parent (ngit--g-first-interesting)))
                   (while parent
+                    ;; A merge, or the start of a new childless column,
+                    ;; takes the next color.
+                    (when (or (> ngit--g-num-parents 1) (not in-columns))
+                      (setq ngit--g-default-color (% (1+ ngit--g-default-color) 12)))
                     (ngit--g-insert-into-new-columns (car parent) i)
                     (setq parent (ngit--g-next-interesting parent))))
                 (when (= ngit--g-num-parents 0)
                   (setq ngit--g-width (+ ngit--g-width 2))))
             (ngit--g-insert-into-new-columns col-commit -1))))
       (setq i (1+ i)))
-    (ignore in-columns))
+    )
   (while (and (> ngit--g-mapping-size 1)
               (< (aref ngit--g-mapping (1- ngit--g-mapping-size)) 0))
     (setq ngit--g-mapping-size (1- ngit--g-mapping-size))))
@@ -2286,8 +2321,8 @@ the new PENDING, or the symbol `not-a-rev'."
     (ngit--gl-addchars ?\s (- ngit--g-width (cdr ngit--gl)))))
 
 (defun ngit--g-output-padding-line ()
-  (dotimes (_ ngit--g-num-new-columns)
-    (ngit--gl-addch ?|)
+  (dotimes (i ngit--g-num-new-columns)
+    (ngit--gl-col (aref ngit--g-new-columns-color i) ?|)
     (ngit--gl-addch ?\s)))
 
 (defun ngit--g-output-skip-line ()
@@ -2297,18 +2332,18 @@ the new PENDING, or the symbol `not-a-rev'."
 (defun ngit--g-output-pre-commit-line ()
   (let ((seen-this nil))
     (dotimes (i ngit--g-num-columns)
-      (let ((col (aref ngit--g-columns i)))
+      (let ((col (aref ngit--g-columns i)) (color (aref ngit--g-columns-color i)))
         (cond
          ((eq col ngit--g-commit)
           (setq seen-this t)
-          (ngit--gl-addch ?|)
+          (ngit--gl-col color ?|)
           (ngit--gl-addchars ?\s ngit--g-expansion-row))
          ((and seen-this (= ngit--g-expansion-row 0))
-          (ngit--gl-addch (if (and (eq ngit--g-prev-state 'post-merge)
-                                   (< ngit--g-prev-commit-index i))
-                              ?\\ ?|)))
-         ((and seen-this (> ngit--g-expansion-row 0)) (ngit--gl-addch ?\\))
-         (t (ngit--gl-addch ?|)))
+          (ngit--gl-col color (if (and (eq ngit--g-prev-state 'post-merge)
+                                       (< ngit--g-prev-commit-index i))
+                                  ?\\ ?|)))
+         ((and seen-this (> ngit--g-expansion-row 0)) (ngit--gl-col color ?\\))
+         (t (ngit--gl-col color ?|)))
         (ngit--gl-addch ?\s))))
   (setq ngit--g-expansion-row (1+ ngit--g-expansion-row))
   (unless (ngit--g-needs-pre-commit-line) (ngit--g-update-state 'commit)))
@@ -2323,8 +2358,10 @@ the new PENDING, or the symbol `not-a-rev'."
 (defun ngit--g-draw-octopus-merge ()
   (let ((dashed (ngit--g-num-dashed-parents)))
     (dotimes (i dashed)
-      (ngit--gl-addch ?-)
-      (ngit--gl-addch (if (= i (1- dashed)) ?. ?-)))))
+      (let ((color (aref ngit--g-new-columns-color
+                         (aref ngit--g-mapping (* 2 (+ ngit--g-commit-index i 2))))))
+        (ngit--gl-col color ?-)
+        (ngit--gl-col color (if (= i (1- dashed)) ?. ?-))))))
 
 (defun ngit--g-output-commit-line ()
   (let ((seen-this nil) (i 0) (stop nil))
@@ -2339,17 +2376,19 @@ the new PENDING, or the symbol `not-a-rev'."
             (setq seen-this t)
             (ngit--g-output-commit-char)
             (when (> ngit--g-num-parents 2) (ngit--g-draw-octopus-merge)))
-           ((and seen-this (> ngit--g-edges-added 1)) (ngit--gl-addch ?\\))
+           ((and seen-this (> ngit--g-edges-added 1))
+            (ngit--gl-col (aref ngit--g-columns-color i) ?\\))
            ((and seen-this (= ngit--g-edges-added 1))
-            (ngit--gl-addch (if (and (eq ngit--g-prev-state 'post-merge)
-                                     (> ngit--g-prev-edges-added 0)
-                                     (< ngit--g-prev-commit-index i))
-                                ?\\ ?|)))
+            (ngit--gl-col (aref ngit--g-columns-color i)
+                          (if (and (eq ngit--g-prev-state 'post-merge)
+                                   (> ngit--g-prev-edges-added 0)
+                                   (< ngit--g-prev-commit-index i))
+                              ?\\ ?|)))
            ((and (eq ngit--g-prev-state 'collapsing)
                  (= (aref ngit--g-old-mapping (1+ (* 2 i))) i)
                  (< (aref ngit--g-mapping (* 2 i)) i))
-            (ngit--gl-addch ?/))
-           (t (ngit--gl-addch ?|)))
+            (ngit--gl-col (aref ngit--g-columns-color i) ?/))
+           (t (ngit--gl-col (aref ngit--g-columns-color i) ?|)))
           (ngit--gl-addch ?\s)))
       (setq i (1+ i))))
   (ngit--g-update-state (cond ((> ngit--g-num-parents 1) 'post-merge)
@@ -2372,7 +2411,8 @@ the new PENDING, or the symbol `not-a-rev'."
             (let ((parents first-parent) (idx ngit--g-merge-layout))
               (setq seen-this t)
               (dotimes (j ngit--g-num-parents)
-                (ngit--gl-addch (aref ngit--g-merge-chars idx))
+                (ngit--gl-col (aref ngit--g-new-columns-color (ngit--g-find-new-column (car parents)))
+                              (aref ngit--g-merge-chars idx))
                 (if (= idx 2)
                     (when (or (> ngit--g-edges-added 0) (< j (1- ngit--g-num-parents)))
                       (ngit--gl-addch ?\s))
@@ -2380,13 +2420,14 @@ the new PENDING, or the symbol `not-a-rev'."
                 (setq parents (ngit--g-next-interesting parents)))
               (when (= ngit--g-edges-added 0) (ngit--gl-addch ?\s))))
            (seen-this
-            (ngit--gl-addch (if (> ngit--g-edges-added 0) ?\\ ?|))
+            (ngit--gl-col (aref ngit--g-columns-color i) (if (> ngit--g-edges-added 0) ?\\ ?|))
             (ngit--gl-addch ?\s))
            (t
-            (ngit--gl-addch ?|)
+            (ngit--gl-col (aref ngit--g-columns-color i) ?|)
             (when (or (/= ngit--g-merge-layout 0) (/= i (1- ngit--g-commit-index)))
-              (ngit--gl-addch (if parent-col ?_ ?\s)))))
-          (when (eq col-commit (car first-parent)) (setq parent-col t))))
+              (if parent-col (ngit--gl-col parent-col ?_) (ngit--gl-addch ?\s)))))
+          (when (eq col-commit (car first-parent))
+            (setq parent-col (if (< i ngit--g-num-columns) (aref ngit--g-columns-color i) 12)))))
       (setq i (1+ i))))
   (ngit--g-update-state (if (ngit--g-mapping-correct-p) 'padding 'collapsing)))
 
@@ -2421,14 +2462,14 @@ the new PENDING, or the symbol `not-a-rev'."
       (let ((target (aref ngit--g-mapping i)))
         (cond
          ((< target 0) (ngit--gl-addch ?\s))
-         ((= (* 2 target) i) (ngit--gl-addch ?|))
+         ((= (* 2 target) i) (ngit--gl-col (aref ngit--g-new-columns-color target) ?|))
          ((and (= target horizontal-edge-target) (/= i (1- horizontal-edge)))
           (unless (= i (+ (* 2 target) 3)) (aset ngit--g-mapping i -1))
           (setq used-horizontal t)
-          (ngit--gl-addch ?_))
+          (ngit--gl-col (aref ngit--g-new-columns-color target) ?_))
          (t
           (when (and used-horizontal (< i horizontal-edge)) (aset ngit--g-mapping i -1))
-          (ngit--gl-addch ?/)))))
+          (ngit--gl-col (aref ngit--g-new-columns-color target) ?/)))))
     (when (ngit--g-mapping-correct-p) (ngit--g-update-state 'padding))))
 
 (defun ngit--g-next-line ()
@@ -2449,7 +2490,7 @@ the new PENDING, or the symbol `not-a-rev'."
       (car (ngit--g-next-line))
     (let ((ngit--gl (cons nil 0)))
       (dotimes (i ngit--g-num-columns)
-        (ngit--gl-addch ?|)
+        (ngit--gl-col (aref ngit--g-columns-color i) ?|)
         (if (and (eq (aref ngit--g-columns i) ngit--g-commit) (> ngit--g-num-parents 2))
             (ngit--gl-addchars ?\s (* 2 (- ngit--g-num-parents 2)))
           (ngit--gl-addch ?\s)))
@@ -2657,8 +2698,13 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 (defun ngit--stat-width ()
   (let* ((env (getenv "COLUMNS"))
          (n (and env (string-to-number env))))
-    ;; show_stats subtracts the line prefix (the graph) from the terminal width.
-    (- (if (and n (> n 0)) n 80) (if ngit--graph ngit--g-width 0))))
+    ;; show_stats subtracts strlen of the line prefix (the graph padding
+    ;; line, its color codes included) from the terminal width.
+    (- (if (and n (> n 0)) n 80)
+       (cond ((not ngit--graph) 0)
+             ;; A padding line in this state changes no graph state.
+             ((eq ngit--g-state 'padding) (length (ngit--g-padding-line)))
+             (t ngit--g-width)))))
 
 (defun ngit--emit-stat (entries)
   "git's show_stats for ENTRIES."

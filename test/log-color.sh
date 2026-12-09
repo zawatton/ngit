@@ -5,7 +5,8 @@
 # a tab in the indent, blank lines added at the end of the file, but not
 # when the old file already ended in as many), CRLF context and removed
 # lines, content lines that look like "+++"/"---" headers, missing final
-# newlines, binary diffstats, and runs computed serially and in workers.
+# newlines, binary diffstats, and runs computed serially and in workers;
+# and --graph column colors (merges, octopus merges, collapsing lines).
 # Usage: sh test/log-color.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -56,6 +57,23 @@ for args in "log --color=always -p" "log --color=always -p --stat" "log --color=
       fail=$((fail + 1)); echo "FAIL ($mode): $args"; diff "$out/g" "$out/n" | head -6 | cat -A
     fi
   done
+done
+# Graph colors: branches, a merge, an octopus merge and collapsing lines.
+git checkout -qb b1 HEAD~1 && echo b1 > b1.txt && git add . && git commit -qm b1
+git checkout -qb b2 main~2 && echo b2 > b2.txt && git add . && git commit -qm b2
+git checkout -qb b3 main~2 && echo b3 > b3.txt && git add . && git commit -qm b3
+git checkout -q main && git merge -q --no-edit b1 >/dev/null 2>&1
+git merge -q --no-edit b2 b3 >/dev/null 2>&1 || exit 1
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+  git checkout -qb s$i main~1 && echo $i > s$i.txt && git add . && git commit -qm s$i
+done
+git checkout -q main
+for args in "log --color=always --graph --oneline --all" "log --color=always --graph --stat --all" \
+    "log --color=always --graph -p" "log --color=always --graph --oneline --all --date-order"; do
+  # shellcheck disable=SC2086
+  git $args > "$out/g" 2>&1; "$ngit" $args > "$out/n" 2>&1
+  if cmp -s "$out/g" "$out/n"; then pass=$((pass + 1))
+  else fail=$((fail + 1)); echo "FAIL: $args"; diff "$out/g" "$out/n" | head -6 | cat -A; fi
 done
 # Without color the marker lines must not leak.
 git log -p > "$out/g"; "$ngit" log -p > "$out/n"
