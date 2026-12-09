@@ -73,18 +73,32 @@ no substring."
 
 (defun ngit--abbrev-len (repo bin len)
   "git's find_unique_abbrev: LEN extended past the names next to BIN in
-each pack and past the loose names sharing its first two bytes."
-  (let ((cur len))
-    (dolist (pack (ngit-repo-packs repo))
-      (let* ((slice (ngit--pack-slice pack (aref bin 0)))
-             (count (/ (length slice) 20))
-             (pos (ngit--slice-lower-bound slice bin))
-             (exact (and (< pos count)
-                         (eq t (compare-strings slice (* 20 pos) (+ 20 (* 20 pos)) bin 0 20)))))
-        (dolist (i (list (if exact (1+ pos) pos) (1- pos)))
-          (when (and (>= i 0) (< i count))
-            (let ((c (ngit--common-hex-digits bin slice (* 20 i))))
-              (when (and (< c 32) (>= c cur)) (setq cur (1+ c))))))))
+each pack and past the loose names sharing its first two bytes.
+This runs once per pack for every name `log --format=%h' prints, so
+the loop is open-coded: a neighbour whose second byte differs from
+BIN's shares at most three digits and is skipped without counting."
+  (let ((cur len) (b0 (aref bin 0)) (b1 (aref bin 1))
+        (packs (ngit-repo-packs repo)))
+    (while packs
+      (let* ((slice (ngit--pack-slice (car packs) b0))
+             (count (/ (length slice) 20)))
+        (when (> count 0)
+          (let* ((pos (ngit--slice-lower-bound slice bin))
+                 (next (if (and (< pos count)
+                                (eq t (compare-strings slice (* 20 pos) (+ 20 (* 20 pos))
+                                                       bin 0 20)))
+                           (1+ pos)
+                         pos))
+                 (prev (1- pos)))
+            (when (and (< next count)
+                       (or (< cur 4) (= (aref slice (+ (* 20 next) 1)) b1)))
+              (let ((c (ngit--common-hex-digits bin slice (* 20 next))))
+                (when (and (< c 32) (>= c cur)) (setq cur (1+ c)))))
+            (when (and (>= prev 0)
+                       (or (< cur 4) (= (aref slice (+ (* 20 prev) 1)) b1)))
+              (let ((c (ngit--common-hex-digits bin slice (* 20 prev))))
+                (when (and (< c 32) (>= c cur)) (setq cur (1+ c))))))))
+      (setq packs (cdr packs)))
     (let* ((hex (ngit-hex bin))
            (rest (substring hex 2))
            (prefix (substring hex 2 4)))

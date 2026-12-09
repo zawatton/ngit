@@ -115,16 +115,20 @@ refs or objects never hash, and opening it costs 1.6 ms."
 re-resolve the symbol on every call, which costs most of a millisecond;
 the address resolved once by nl-ffi's own lookup is equivalent.  Falls
 back to FALLBACK, the `ffi:defun' wrapper, when that lookup is missing."
-  (let ((addr (or (gethash symbol ngit-native--direct)
-                  (puthash symbol
-                           (if (and (or (ngit-windows-p) (fboundp 'nl-ffi--resolve-via-dlsym)) (fboundp 'ptr-call))
-                               (ngit-native--resolve symbol)
-                             0)
-                           ngit-native--direct))))
+  (let ((addr (ngit-native--zlib-address symbol)))
     (if (zerop addr)
         (apply fallback args)
       (let ((padded (append args (make-list (- 6 (length args)) 0))))
         (apply #'ptr-call addr padded)))))
+
+(defun ngit-native--zlib-address (symbol)
+  "The resolved address of zlib SYMBOL, or 0 when it cannot be called directly."
+  (or (gethash symbol ngit-native--direct)
+      (puthash symbol
+               (if (and (or (ngit-windows-p) (fboundp 'nl-ffi--resolve-via-dlsym)) (fboundp 'ptr-call))
+                   (ngit-native--resolve symbol)
+                 0)
+               ngit-native--direct)))
 
 (defconst ngit-native--sys-close 3)
 (defconst ngit-native--sys-open 2)
@@ -215,14 +219,25 @@ back to FALLBACK, the `ffi:defun' wrapper, when that lookup is missing."
   "Reusable external buffers: 0 read/source, 1 inflate destination,
 2 length words, 3 C strings.  Allocation costs milliseconds here.")
 
+(defvar ngit-native--addresses (make-vector 4 0)
+  "The address of each owner in `ngit-native--buffers'.
+`nl-ffi-memory-address' costs about 1.2 us, and reading one commit used
+to ask for four addresses.")
+
 (defun ngit-native--buffer (slot size)
   "Return the owner in SLOT, regrown to hold at least SIZE bytes."
   (let ((owner (aref ngit-native--buffers slot)))
     (if (and owner (>= (aref owner 3) size))
         owner
       (when owner (nl-ffi-memory-release owner))
-      (aset ngit-native--buffers slot
-            (nl-ffi-memory-allocate (max size 4096 (if owner (* 2 (aref owner 3)) 0)))))))
+      (let ((new (nl-ffi-memory-allocate (max size 4096 (if owner (* 2 (aref owner 3)) 0)))))
+        (aset ngit-native--addresses slot (nl-ffi-memory-address new))
+        (aset ngit-native--buffers slot new)))))
+
+(defun ngit-native--buffer-address (slot size)
+  "Address of the owner in SLOT, regrown to hold at least SIZE bytes."
+  (ngit-native--buffer slot size)
+  (aref ngit-native--addresses slot))
 
 (defun ngit-native--write-bytes (addr bytes)
   "Copy unibyte BYTES to ADDR."
@@ -303,8 +318,11 @@ destination and length buffers remain live throughout this call."
 
 (defun ngit-native--pread (path owner offset len)
   "Read up to LEN bytes of PATH at OFFSET into OWNER; return the count."
+  (ngit-native--pread-at path (nl-ffi-memory-address owner) offset len))
+
+(defun ngit-native--pread-at (path addr offset len)
+  "Read up to LEN bytes of PATH at OFFSET to address ADDR; return the count."
   (let ((fd (ngit-native--open path))
-        (addr (nl-ffi-memory-address owner))
         (done 0)
         (eof nil))
     (while (and (< done len) (not eof))
@@ -325,15 +343,20 @@ destination and length buffers remain live throughout this call."
         (syscall-direct ngit-native--sys-close fd 0 0 0 0 0))
       (remhash path ngit-native--fds))))
 
+(defun ngit-native-indexable (s)
+  "Return a copy of S, a `ptr-read-bytes' string, that indexes fast.
+NeLisp: in byte code, `aref' and `substring' on a string straight from
+`ptr-read-bytes' run about 20 times slower than on a copy, while
+`string-search' and `compare-strings' are unaffected (1 MiB, 9,500
+`substring' calls: 20.7 ms against 0.8 ms).  From 256 bytes up,
+`(substring S 0)' copies far faster than `concat': 1.1 against 14 ms
+for 2.3 MB, 7 against 11 us for 1.5 KB; below that `concat' wins."
+  (if (< (length s) 256) (concat s) (substring s 0)))
+
 (defun ngit-native-lisp-copy (address n)
   "Return the N bytes at ADDRESS as a unibyte string meant for heavy indexing.
-NeLisp: in byte code, `aref' and `substring' on a string straight from
-`ptr-read-bytes' run about 20 times slower than on a `concat' copy, while
-`string-search' and `compare-strings' are unaffected (1 MiB, 9,500
-`substring' calls: 20.7 ms against 0.8 ms).  The copy costs about 4 ms
-per MiB, so use this only where the result is indexed densely, such as
-the index file."
-  (concat (ptr-read-bytes address n)))
+See `ngit-native-indexable'."
+  (ngit-native-indexable (ptr-read-bytes address n)))
 
 (defun ngit-native-read-bytes (path offset len)
   "Return up to LEN bytes of PATH starting at OFFSET as a unibyte string.
@@ -365,16 +388,18 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
             (ngit-win-call "ucrtbase.dll" "_write" 2 addr (length bytes))
           (syscall-direct 1 2 addr (length bytes) 0 0 0))))))
 
-(defun ngit-native--inflate-once (src src-len dst-cap &optional skip)
-  "Inflate SRC-LEN bytes of owner SRC (from byte SKIP) into a DST-CAP buffer.
-Return (RC . (DATA . CONSUMED)); DATA is nil unless RC is Z_OK."
-  (let ((da (nl-ffi-memory-address (ngit-native--buffer 1 dst-cap)))
-        (la (nl-ffi-memory-address (ngit-native--buffer 2 16))))
+(defun ngit-native--inflate-once (src-len dst-cap &optional skip)
+  "Inflate SRC-LEN bytes of the read buffer (from byte SKIP) into a DST-CAP
+buffer.  Return (RC . (DATA . CONSUMED)); DATA is nil unless RC is Z_OK."
+  (let* ((da (ngit-native--buffer-address 1 dst-cap))
+         (la (ngit-native--buffer-address 2 16))
+         (sa (+ (aref ngit-native--addresses 0) (or skip 0)))
+         (zlib (ngit-native--zlib-address "uncompress2")))
     (ptr-write-u64 la 0 dst-cap)
     (ptr-write-u64 la 8 src-len)
-    (let ((rc (ngit-native--zlib-call "uncompress2" #'ngit-native--uncompress2
-                                      da la (+ (nl-ffi-memory-address src) (or skip 0))
-                                      (+ la 8))))
+    (let ((rc (if (zerop zlib)
+                  (ngit-native--uncompress2 da la sa (+ la 8))
+                (ptr-call zlib da la sa (+ la 8) 0 0))))
       ;; The dlsym path returns :sint32 zero-extended; sign-extend it.
       (setq rc (logand rc #xffffffff))
       (when (>= rc #x80000000) (setq rc (- rc #x100000000)))
@@ -392,9 +417,9 @@ Return (DATA . CONSUMED-COMPRESSED-BYTES)."
          (dst-cap (or size (+ (* 4 avail) 1024)))
          (result nil))
     (while (not result)
-      (let ((src (ngit-native--buffer 0 src-len)))
-        (let* ((n (ngit-native--pread path src offset src-len))
-               (r (ngit-native--inflate-once src n dst-cap))
+      (let ((src (ngit-native--buffer-address 0 src-len)))
+        (let* ((n (ngit-native--pread-at path src offset src-len))
+               (r (ngit-native--inflate-once n dst-cap))
                (rc (car r)))
           (cond
            ((= rc ngit-native--z-ok) (setq result (cdr r)))
@@ -417,17 +442,17 @@ Return (DATA . CONSUMED-COMPRESSED-BYTES)."
   "Read up to LEN bytes of PATH at OFFSET into the read buffer.
 Return the number of bytes read; see `ngit-native-head-bytes' and
 `ngit-native-inflate-head'."
-  (ngit-native--pread path (ngit-native--buffer 0 len) offset len))
+  (ngit-native--pread-at path (ngit-native--buffer-address 0 len) offset len))
 
 (defun ngit-native-head-bytes (n)
   "Return the first N bytes of the read buffer as a unibyte string."
-  (ngit-native-lisp-copy (nl-ffi-memory-address (aref ngit-native--buffers 0)) n))
+  (ngit-native-lisp-copy (aref ngit-native--addresses 0) n))
 
 (defun ngit-native-inflate-head (skip avail size)
   "Inflate the SIZE-byte stream at byte SKIP of the read buffer.
 AVAIL bytes are available from SKIP.  Return the data, or nil when the
 stream does not inflate from those bytes."
-  (let ((r (ngit-native--inflate-once (aref ngit-native--buffers 0) avail size skip)))
+  (let ((r (ngit-native--inflate-once avail size skip)))
     (and (= (car r) ngit-native--z-ok)
          (= (length (cadr r)) size)
          (cadr r))))
@@ -437,7 +462,7 @@ stream does not inflate from those bytes."
 inflated size.  Return the data, or nil when it does not inflate."
   (let ((cap (+ (* 4 n) 1024)) (result nil) (done nil))
     (while (not done)
-      (let* ((r (ngit-native--inflate-once (aref ngit-native--buffers 0) n cap))
+      (let* ((r (ngit-native--inflate-once n cap))
              (rc (car r)))
         (cond ((= rc ngit-native--z-ok) (setq result (cadr r) done t))
               ((and (= rc ngit-native--z-buf-error) (< cap (* 64 1024 1024)))

@@ -67,21 +67,27 @@ loop, which also matches raw-byte characters of multibyte strings."
   `(unibyte-string
     ,@(let (forms (i 0))
         (while (< i 40)
-          (push `(+ (ash (aref ,tb (aref ,hex ,i)) 4) (aref ,tb (aref ,hex ,(1+ i)))) forms)
+          (push `(+ (* 16 (aref ,tb (aref ,hex ,i))) (aref ,tb (aref ,hex ,(1+ i)))) forms)
           (setq i (+ i 2)))
         (nreverse forms))))
 
 (defun ngit-unhex (hex)
   "Return the unibyte string for the even-length HEX string.
-Per-call overhead dominates in NeLisp, so 40-digit names are unrolled."
+Per-call overhead dominates in NeLisp, so 40-digit names are unrolled.
+The result is a `concat' copy: NeLisp byte code reads a string made by
+`unibyte-string' about three times slower with `aref' and
+`compare-strings' (like a `ptr-read-bytes' string), and names are
+compared against pack tables many times.  The copy costs 0.2 us; it
+takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
   (let ((tb ngit--nibbles))
-    (if (= (length hex) 40)
-        (ngit--unhex-40 hex tb)
-      (let ((bytes nil) (i 0) (n (length hex)))
-        (while (< i n)
-          (push (+ (ash (aref tb (aref hex i)) 4) (aref tb (aref hex (1+ i)))) bytes)
-          (setq i (+ i 2)))
-        (apply #'unibyte-string (nreverse bytes))))))
+    (concat
+     (if (= (length hex) 40)
+         (ngit--unhex-40 hex tb)
+       (let ((bytes nil) (i 0) (n (length hex)))
+         (while (< i n)
+           (push (+ (* 16 (aref tb (aref hex i))) (aref tb (aref hex (1+ i)))) bytes)
+           (setq i (+ i 2)))
+         (apply #'unibyte-string (nreverse bytes)))))))
 
 (defun ngit-hex-p (s &optional len)
   "Non-nil when S is a lowercase/uppercase hex string (of LEN chars)."
@@ -350,11 +356,11 @@ decides a probe without building a substring."
   "Inflate the SIZE-byte zlib stream at OFFSET+SKIP of PATH.
 HEAD-LEN bytes from OFFSET are already in the read buffer; use them when
 they hold the whole stream, otherwise read the file again.
-The result is a `concat' copy: NeLisp byte code indexes and slices a
-`ptr-read-bytes' string about twenty times slower, and objects are parsed
-(trees, commits), split into lines or used as delta bases.  The copy
-costs about 7 ms per MiB; on a 2.3 MB delta base it saves 11 ms."
-  (concat
+The result is a copy (`ngit-native-indexable'): NeLisp byte code
+indexes and slices a `ptr-read-bytes' string about twenty times slower,
+and objects are parsed (trees, commits), split into lines or used as
+delta bases.  The copy costs about 0.5 ms per MiB."
+  (ngit-native-indexable
    (or (and (or (< head-len ngit--pack-head-size)
                 (<= (+ skip size (/ size 8) 64) head-len))
             (ngit-native-inflate-head skip (- head-len skip) size))
