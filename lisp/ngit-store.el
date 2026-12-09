@@ -91,9 +91,12 @@ Per-call overhead dominates in NeLisp, so 40-digit names are unrolled."
        (let ((case-fold-search nil))
          (string-match-p "\\`[0-9a-fA-F]+\\'" s))))
 
+;; NeLisp runs `+' and `*' as byte-code operations but `ash', `logior' and
+;; `logand' as ordinary function calls, about 0.3 and 0.1 us each against
+;; 0.05 us, so hot decoding avoids the bit operations.
 (defun ngit--be32 (s pos)
-  (logior (ash (aref s pos) 24) (ash (aref s (+ pos 1)) 16)
-          (ash (aref s (+ pos 2)) 8) (aref s (+ pos 3))))
+  (+ (* (aref s pos) 16777216) (* (aref s (+ pos 1)) 65536)
+     (* (aref s (+ pos 2)) 256) (aref s (+ pos 3))))
 
 (defun ngit--read-file (path)
   "Return the contents of PATH as a unibyte string."

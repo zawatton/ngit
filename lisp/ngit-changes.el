@@ -212,20 +212,21 @@ parsed.  Commits usually change a few entries of a large tree."
   "Non-nil when the cached stat data of E matches lstat ST and is not racy.
 Compares mtime, ctime, size and inode (a file replaced within the same
 second keeps the first three)."
+  ;; Arithmetic instead of bit operations: see `ngit--be32'.
   (let* ((raw (aref index 1)) (pos (aref e 4))
-         (mtime (logior (ash (aref raw (+ pos 8)) 24) (ash (aref raw (+ pos 9)) 16)
-                        (ash (aref raw (+ pos 10)) 8) (aref raw (+ pos 11)))))
+         (mtime (+ (* (aref raw (+ pos 8)) 16777216) (* (aref raw (+ pos 9)) 65536)
+                   (* (aref raw (+ pos 10)) 256) (aref raw (+ pos 11)))))
     (and (= mtime (aref st 3))
          (< mtime (aref index 4))
-         (= (logior (ash (aref raw (+ pos 36)) 24) (ash (aref raw (+ pos 37)) 16)
-                    (ash (aref raw (+ pos 38)) 8) (aref raw (+ pos 39)))
-            (logand (aref st 2) #xffffffff))
-         (= (logior (ash (aref raw pos) 24) (ash (aref raw (+ pos 1)) 16)
-                    (ash (aref raw (+ pos 2)) 8) (aref raw (+ pos 3)))
+         (= (+ (* (aref raw (+ pos 36)) 16777216) (* (aref raw (+ pos 37)) 65536)
+               (* (aref raw (+ pos 38)) 256) (aref raw (+ pos 39)))
+            (% (aref st 2) 4294967296))
+         (= (+ (* (aref raw pos) 16777216) (* (aref raw (+ pos 1)) 65536)
+               (* (aref raw (+ pos 2)) 256) (aref raw (+ pos 3)))
             (aref st 5))
-         (= (logior (ash (aref raw (+ pos 20)) 24) (ash (aref raw (+ pos 21)) 16)
-                    (ash (aref raw (+ pos 22)) 8) (aref raw (+ pos 23)))
-            (logand (aref st 1) #xffffffff)))))
+         (= (+ (* (aref raw (+ pos 20)) 16777216) (* (aref raw (+ pos 21)) 65536)
+               (* (aref raw (+ pos 22)) 256) (aref raw (+ pos 23)))
+            (% (aref st 1) 4294967296)))))
 
 (defun ngit-submodule-state (repo path index-bin)
   "Return (HEAD-BIN . FLAGS) for the submodule checked out at PATH."
@@ -284,7 +285,7 @@ element is the certified core.filemode boolean; nil reads current config."
           (let ((st (if native
                         (let ((pos (aref e 4)))
                           (ngit-wt-lstat-at
-                           (+ native pos (if (= 0 (logand (aref raw (+ pos 60)) #x40)) 62 64))))
+                           (+ native pos (if (< (% (aref raw (+ pos 60)) 128) 64) 62 64))))
                       (ngit-wt-lstat name))))
             (cond
              ((null st)
@@ -361,6 +362,13 @@ With STOP-AT-FIRST, return as soon as one is found."
     (ngit-wt-setup top)
     (when cache
       (setq hit (ngit--untracked-cache-valid (car cache) key)))
+    ;; The index was rewritten with the same paths (git refreshes it on
+    ;; status): record its new checksum, or every later status recomputes
+    ;; the path digest (~3 ms for 2,400 entries).
+    (when (and hit (not (eq names (nth 4 (car cache)))))
+      (let ((data (car cache)))
+        (ngit--untracked-cache-write
+         repo (list (nth 0 data) (nth 1 data) (nth 2 data) (nth 3 data) names))))
     (if hit
         (cdr hit)
       (let ((tracked (ngit--tracked-set entries))
@@ -457,15 +465,18 @@ clock lagging `float-time'."
         (when (and st (>= (+ (aref st 3) (/ (aref st 4) 1e9)) limit))
           (setq racy t))))
     (unless racy
-      (condition-case nil
-          (let* ((file (ngit--untracked-cache-file repo))
-                 (tmp (format "%s.%d.tmp" file (emacs-pid)))
-                 (coding-system-for-write 'no-conversion))
-            (write-region (prin1-to-string
-                           (list ngit--untracked-cache-version key (nreverse deps) paths names))
-                          nil tmp nil 'silent)
-            (rename-file tmp file t))
-        (error nil)))))
+      (ngit--untracked-cache-write
+       repo (list ngit--untracked-cache-version key (nreverse deps) paths names)))))
+
+(defun ngit--untracked-cache-write (repo data)
+  "Replace REPO's cache file with DATA; failures are ignored."
+  (condition-case nil
+      (let* ((file (ngit--untracked-cache-file repo))
+             (tmp (format "%s.%d.tmp" file (emacs-pid)))
+             (coding-system-for-write 'no-conversion))
+        (write-region (prin1-to-string data) nil tmp nil 'silent)
+        (rename-file tmp file t))
+    (error nil)))
 
 (defun ngit--tracked-set (entries)
   "Return a hash table of the tracked paths in ENTRIES."

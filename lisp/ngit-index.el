@@ -21,7 +21,7 @@
       (expand-file-name "index" (ngit-repo-gitdir repo)))))
 
 (defsubst ngit--be16 (s pos)
-  (logior (ash (aref s pos) 8) (aref s (1+ pos))))
+  (+ (* (aref s pos) 256) (aref s (1+ pos))))
 
 (defun ngit--index-varint (s pos)
   "Decode git's offset varint in S at POS; return (VALUE . NEXT-POS)."
@@ -115,14 +115,17 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                       (error "fatal: index file has unsupported version %d" version))
                     (while (< k count)
                       ;; Inlined decoding: each function call costs
-                      ;; microseconds in the NeLisp interpreter.
-                      (let* ((flags (logior (ash (aref raw (+ pos 60)) 8) (aref raw (+ pos 61))))
-                             (nlen (logand flags #xfff))
+                      ;; microseconds in the NeLisp interpreter.  The
+                      ;; flags are split with arithmetic, not bit
+                      ;; operations (see `ngit--be32').
+                      (let* ((high (aref raw (+ pos 60)))
+                             (nlen (+ (* (% high 16) 256) (aref raw (+ pos 61))))
+                             (stage (% (/ high 16) 4))
                              (name nil) (next nil) (eflags nil))
-                        (if (= 0 (logand flags #x4000))
+                        (if (< (% high 128) 64)
                             (if (and (< nlen #xfff) (/= version 4))
                                 (setq name (substring raw (+ pos 62) (+ pos 62 nlen))
-                                      next (+ pos (logand (+ 70 nlen) -8)))
+                                      next (+ pos (* 8 (/ (+ 70 nlen) 8))))
                               (let ((r (ngit--index-name raw pos 62 nlen version prev)))
                                 (setq name (car r) next (cdr r))))
                           (let ((ef (ngit--be16 raw (+ pos 62))))
@@ -133,10 +136,9 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                             (setq name (car r) next (cdr r))))
                         (aset entries k
                               (vector name (substring raw (+ pos 40) (+ pos 60))
-                                      (logior (ash (aref raw (+ pos 26)) 8) (aref raw (+ pos 27)))
-                                      (logand (ash flags -12) 3)
-                                      pos eflags))
-                        (when (/= 0 (logand flags #x3000))
+                                      (+ (* (aref raw (+ pos 26)) 256) (aref raw (+ pos 27)))
+                                      stage pos eflags))
+                        (when (/= 0 stage)
                           (push (aref entries k) unmerged))
                         (setq prev name pos next k (1+ k))))
                     (while (< (+ pos 8) end)

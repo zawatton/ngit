@@ -71,6 +71,15 @@ printf 'k\n' > a/b/.gitignore; check "nested .gitignore edited" scan
 git config core.excludesFile "$out/excludes"; echo 'top2*' > "$out/excludes"
 echo t2 > top2.txt; check "core.excludesFile" scan
 check "unchanged" hit
+# git rewrites the index with the same paths: the cache still hits and
+# must record the new index checksum, so later runs skip the path digest.
+touch top.txt; git update-index -q --refresh
+check "index rewritten with the same paths" hit
+sum=$(tail -c 20 .git/index | od -An -tx1 | tr -d ' \n')
+if [ "$pause" != 0 ] && ! grep -q "\"$sum\"" .git/ngit-untracked-cache; then
+  echo "FAIL step $step: cache does not record index checksum $sum"
+  fail=1
+fi
 git config core.untrackedCache false; echo w > c/w; check "cache disabled" scan
 
 if [ "$fail" = 0 ]; then echo "untracked-cache: $step steps identical"; else echo "untracked-cache: FAIL"; fi

@@ -152,6 +152,25 @@ Reading a small file through a temporary buffer
 pread(2), so =ngit--read-file= reads regular non-empty files natively.
 Refs, HEAD, packed-refs and configuration go through it.
 
+Measured in byte code on NeLisp =6072eb9c4= (2026-12-09), per call:
+
+| Operation                   | Cost       |
+|-----------------------------+------------|
+| =ash=                       | 0.34 µs    |
+| =logior=, =logand=          | 0.11 µs    |
+| =*=                         | 0.05 µs    |
+| =+=                         | 0.015 µs   |
+| =nl-ffi-memory-address=     | 0.7 µs     |
+
+Hot binary decoding therefore uses arithmetic instead of bit operations:
+- =ngit--be32= and =ngit--stat-clean-p= use multiply-and-add.
+- The index entry loop splits the flags with =%= and =/=.
+- =ngit-wt-mode= tests the mode bits with =%=.
+
+The path and stat buffer addresses are also cached
+(=ngit-wt--path-address=, =ngit-wt--stat-address=). Together these took
+status from 107 to 93 ms on 2,441 entries.
+
 In the 2026-10-17 comparison, the faster NeLisp build (=~/.local/bin/nelisp= from the anvil build) made
 =string-search= native (proportional to the string length per call), which
 ngit uses for tree lookups; the older =target/nelisp= runs ngit about four

@@ -29,6 +29,26 @@
 (defvar ngit-wt--top nil "(TOP-BYTES . LEN) written at the start of the path buffer.")
 (defvar ngit-wt--dir nil "Relative directory prefix currently written after the top.")
 
+(defvar ngit-wt--addresses (vector nil 0 nil 0)
+  "[PATH-OWNER PATH-ADDRESS STAT-OWNER STAT-ADDRESS] last looked up.")
+
+;; `nl-ffi-memory-address' costs ~0.7 us in NeLisp, more than the lstat
+;; system call it feeds, so the addresses of the path and stat buffers are
+;; reused while the same owners stay bound (a status session rebinds them).
+(defsubst ngit-wt--path-address ()
+  (let ((c ngit-wt--addresses))
+    (if (eq (aref c 0) ngit-wt--path)
+        (aref c 1)
+      (aset c 0 ngit-wt--path)
+      (aset c 1 (nl-ffi-memory-address ngit-wt--path)))))
+
+(defsubst ngit-wt--stat-address ()
+  (let ((c ngit-wt--addresses))
+    (if (eq (aref c 2) ngit-wt--stat)
+        (aref c 3)
+      (aset c 2 ngit-wt--stat)
+      (aset c 3 (nl-ffi-memory-address ngit-wt--stat)))))
+
 (defun ngit-wt--write (addr off bytes from)
   "Write BYTES starting at index FROM to ADDR+OFF; return the ending offset."
   (let ((n (length bytes)))
@@ -61,7 +81,7 @@
 (defun ngit-wt--set-path (rel)
   "Make the path buffer hold TOP/REL; return its address."
   (when (ngit-windows-p) (ngit-win-validate-worktree-path rel))
-  (let* ((addr (nl-ffi-memory-address ngit-wt--path))
+  (let* ((addr (ngit-wt--path-address))
          (base (cdr ngit-wt--top))
          (end nil))
     (if (and ngit-wt--dir (> (length rel) (length ngit-wt--dir))
@@ -80,7 +100,7 @@
   (if (ngit-windows-p)
       (ngit-win-stat (ngit-wt-absolute rel) (nl-ffi-memory-address ngit-wt--stat))
    (let* ((addr (ngit-wt--set-path rel))
-         (sa (nl-ffi-memory-address ngit-wt--stat)))
+         (sa (ngit-wt--stat-address)))
     (and (>= (syscall-direct ngit-wt--sys-lstat addr sa 0 0 0 0) 0)
          (vector (ptr-read-u32 sa 24) (ptr-read-u64 sa 8) (ptr-read-u64 sa 48)
                  (ptr-read-u64 sa 88) (ptr-read-u64 sa 96) (ptr-read-u64 sa 104))))))
@@ -103,7 +123,7 @@ Only this literal internal metadata suffix bypasses the user-path guard."
   "Return zero for present REL, -2 when absent; other failures signal."
   (if (ngit-windows-p) (if (ngit-wt-lstat rel) 0 -2)
     (syscall-direct ngit-wt--sys-lstat (ngit-wt--set-path rel)
-                    (nl-ffi-memory-address ngit-wt--stat) 0 0 0 0)))
+                    (ngit-wt--stat-address) 0 0 0 0)))
 
 (defconst ngit-wt--sys-newfstatat 262)
 (defconst ngit-wt--at-symlink-nofollow #x100)
@@ -124,7 +144,7 @@ Only this literal internal metadata suffix bypasses the user-path guard."
       (let ((size 0))
         (while (/= 0 (ptr-read-u8 cpath size)) (setq size (1+ size)))
         (ngit-wt-lstat (ptr-read-bytes cpath size)))
-   (let ((sa (nl-ffi-memory-address ngit-wt--stat)))
+   (let ((sa (ngit-wt--stat-address)))
     (and (>= (syscall-direct ngit-wt--sys-newfstatat (ngit-wt--top-fd) cpath sa
                              ngit-wt--at-symlink-nofollow 0 0)
              0)
@@ -271,10 +291,12 @@ when the binary test needs them."
 
 (defun ngit-wt-mode (st)
   "Return the git mode for lstat ST (regular file, executable, symlink)."
-  (let ((fmt (logand (aref st 0) ngit-s-ifmt)))
+  ;; st_mode fits in 16 bits; arithmetic instead of `logand' (see
+  ;; `ngit--be32').
+  (let* ((m (% (aref st 0) 65536)) (fmt (- m (% m 4096))))
     (cond ((= fmt ngit-s-iflnk) #o120000)
           ((= fmt ngit-s-ifdir) #o040000)
-          ((/= 0 (logand (aref st 0) #o100)) #o100755)
+          ((>= (% m 128) 64) #o100755)
           (t #o100644))))
 
 (provide 'ngit-worktree)
