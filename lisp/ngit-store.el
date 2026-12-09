@@ -194,15 +194,39 @@ Honors GIT_DIR.  Signals an error outside a repository."
     (cons (if (= byte 0) 0 (ngit--be32 head (+ 8 (* 4 (1- byte)))))
           (ngit--be32 head (+ 8 (* 4 byte))))))
 
+(defconst ngit--pack-small-table 4096
+  "Packs with at most this many objects have their name table read whole.")
+
 (defun ngit--pack-slice (pack byte)
-  "Return the name table bytes for first byte BYTE of PACK (cached)."
+  "Return the name table bytes for first byte BYTE of PACK (cached).
+Once a small pack has served 16 slices, its whole table (at most 80 KB)
+is read and later slices are cut from memory: abbreviating 138 names
+against 49 packs otherwise reads up to 49 slices per name, at ~8 us
+each, while a command naming a few objects reads only those slices."
   (let ((cache (aref pack 4)))
     (or (gethash byte cache)
         (puthash byte
-                 (let ((r (ngit--pack-range pack byte)))
-                   (ngit-native-read-bytes (aref pack 1) (+ 1032 (* 20 (car r)))
-                                           (* 20 (- (cdr r) (car r)))))
+                 (let* ((r (ngit--pack-range pack byte))
+                        (lo (* 20 (car r))) (hi (* 20 (cdr r))))
+                   (cond
+                    ((= lo hi) "")
+                    ((and (<= (aref pack 2) ngit--pack-small-table)
+                          (or (gethash 'table cache)
+                              (> (hash-table-count cache) 16)))
+                     (substring (or (gethash 'table cache)
+                                    (puthash 'table
+                                             (ngit-native-read-bytes
+                                              (aref pack 1) 1032 (* 20 (aref pack 2)))
+                                             cache))
+                                lo hi))
+                    (t (ngit-native-read-bytes (aref pack 1) (+ 1032 lo) (- hi lo)))))
                  cache))))
+
+(defsubst ngit--slice-less-p (slice at key k)
+  "Non-nil when the K bytes of SLICE at AT sort before KEY.
+`compare-strings' avoids the substring: 0.56 against 2.1 us in NeLisp."
+  (let ((r (compare-strings slice at (+ at k) key 0 k)))
+    (and (integerp r) (< r 0))))
 
 (defun ngit--slice-lower-bound (slice key)
   "First position in SLICE whose name prefix is not less than KEY.
@@ -212,16 +236,16 @@ decides a probe without building a substring."
     (if (< k 2)
         (while (< lo hi)
           (let ((mid (/ (+ lo hi) 2)))
-            (if (string< (substring slice (* 20 mid) (+ (* 20 mid) k)) key)
+            (if (ngit--slice-less-p slice (* 20 mid) key k)
                 (setq lo (1+ mid))
               (setq hi mid))))
       (let ((k1 (aref key 1)))
         (while (< lo hi)
-          (let* ((mid (ash (+ lo hi) -1))
+          (let* ((mid (/ (+ lo hi) 2))
                  (at (* 20 mid))
                  (b (aref slice (1+ at))))
             (if (or (< b k1)
-                    (and (= b k1) (string< (substring slice at (+ at k)) key)))
+                    (and (= b k1) (ngit--slice-less-p slice at key k)))
                 (setq lo (1+ mid))
               (setq hi mid))))))
     lo))
@@ -232,7 +256,7 @@ decides a probe without building a substring."
          (pos (ngit--slice-lower-bound slice bin))
          (at (* 20 pos)))
     (and (< at (length slice))
-         (string= (substring slice at (+ 20 at)) bin)
+         (eq t (compare-strings slice at (+ 20 at) bin 0 20))
          (+ pos (car (ngit--pack-range pack (aref bin 0)))))))
 
 (defun ngit--pack-offset (pack index)
@@ -282,22 +306,30 @@ decides a probe without building a substring."
       (let ((cmd (aref delta p)))
         (setq p (1+ p))
         (cond
-         ((/= 0 (logand cmd 128))
-          (let ((off 0) (size 0))
-            (when (/= 0 (logand cmd 1))
+         ((>= cmd 128)
+          ;; Bits 0-6 of CMD select the offset and size bytes present.
+          ;; Arithmetic instead of bit operations: see `ngit--be32'.
+          (let ((off 0) (size 0) (bits cmd))
+            (when (= (% bits 2) 1)
               (setq off (aref delta p) p (1+ p)))
-            (when (/= 0 (logand cmd 2))
-              (setq off (logior off (ash (aref delta p) 8)) p (1+ p)))
-            (when (/= 0 (logand cmd 4))
-              (setq off (logior off (ash (aref delta p) 16)) p (1+ p)))
-            (when (/= 0 (logand cmd 8))
-              (setq off (logior off (ash (aref delta p) 24)) p (1+ p)))
-            (when (/= 0 (logand cmd 16))
+            (setq bits (/ bits 2))
+            (when (= (% bits 2) 1)
+              (setq off (+ off (* (aref delta p) 256)) p (1+ p)))
+            (setq bits (/ bits 2))
+            (when (= (% bits 2) 1)
+              (setq off (+ off (* (aref delta p) 65536)) p (1+ p)))
+            (setq bits (/ bits 2))
+            (when (= (% bits 2) 1)
+              (setq off (+ off (* (aref delta p) 16777216)) p (1+ p)))
+            (setq bits (/ bits 2))
+            (when (= (% bits 2) 1)
               (setq size (aref delta p) p (1+ p)))
-            (when (/= 0 (logand cmd 32))
-              (setq size (logior size (ash (aref delta p) 8)) p (1+ p)))
-            (when (/= 0 (logand cmd 64))
-              (setq size (logior size (ash (aref delta p) 16)) p (1+ p)))
+            (setq bits (/ bits 2))
+            (when (= (% bits 2) 1)
+              (setq size (+ size (* (aref delta p) 256)) p (1+ p)))
+            (setq bits (/ bits 2))
+            (when (= (% bits 2) 1)
+              (setq size (+ size (* (aref delta p) 65536)) p (1+ p)))
             (when (= size 0) (setq size #x10000))
             (push (substring base off (+ off size)) pieces)))
          ((> cmd 0)
@@ -317,11 +349,16 @@ decides a probe without building a substring."
 (defun ngit--pack-inflate (path offset skip size head-len)
   "Inflate the SIZE-byte zlib stream at OFFSET+SKIP of PATH.
 HEAD-LEN bytes from OFFSET are already in the read buffer; use them when
-they hold the whole stream, otherwise read the file again."
-  (or (and (or (< head-len ngit--pack-head-size)
-               (<= (+ skip size (/ size 8) 64) head-len))
-           (ngit-native-inflate-head skip (- head-len skip) size))
-      (car (ngit-native-inflate-file path (+ offset skip) size))))
+they hold the whole stream, otherwise read the file again.
+The result is a `concat' copy: NeLisp byte code indexes and slices a
+`ptr-read-bytes' string about twenty times slower, and objects are parsed
+(trees, commits), split into lines or used as delta bases.  The copy
+costs about 7 ms per MiB; on a 2.3 MB delta base it saves 11 ms."
+  (concat
+   (or (and (or (< head-len ngit--pack-head-size)
+                (<= (+ skip size (/ size 8) 64) head-len))
+            (ngit-native-inflate-head skip (- head-len skip) size))
+       (car (ngit-native-inflate-file path (+ offset skip) size)))))
 
 (defvar ngit--pack-cache-limit 1024
   "Maximum materialized entries per pack before dropping the cache.

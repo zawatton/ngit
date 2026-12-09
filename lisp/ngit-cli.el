@@ -61,13 +61,15 @@
   (clrhash ngit--abbrev-cache)
   (ngit-forget-loose-names))
 
-(defun ngit--common-hex-digits (a b)
-  "Number of leading hex digits shared by the 20-byte names A and B."
-  (let ((i 0))
-    (while (and (< i 20) (= (aref a i) (aref b i))) (setq i (1+ i)))
+(defun ngit--common-hex-digits (a b &optional start)
+  "Number of leading hex digits shared by the 20-byte names A and B.
+B's name starts at byte START (default 0), so a pack's name table needs
+no substring."
+  (let ((i 0) (s (or start 0)))
+    (while (and (< i 20) (= (aref a i) (aref b (+ s i)))) (setq i (1+ i)))
     (if (= i 20)
         40
-      (+ (* 2 i) (if (= (ash (aref a i) -4) (ash (aref b i) -4)) 1 0)))))
+      (+ (* 2 i) (if (= (/ (aref a i) 16) (/ (aref b (+ s i)) 16)) 1 0)))))
 
 (defun ngit--abbrev-len (repo bin len)
   "git's find_unique_abbrev: LEN extended past the names next to BIN in
@@ -78,10 +80,10 @@ each pack and past the loose names sharing its first two bytes."
              (count (/ (length slice) 20))
              (pos (ngit--slice-lower-bound slice bin))
              (exact (and (< pos count)
-                         (string= (substring slice (* 20 pos) (+ 20 (* 20 pos))) bin))))
+                         (eq t (compare-strings slice (* 20 pos) (+ 20 (* 20 pos)) bin 0 20)))))
         (dolist (i (list (if exact (1+ pos) pos) (1- pos)))
           (when (and (>= i 0) (< i count))
-            (let ((c (ngit--common-hex-digits bin (substring slice (* 20 i) (+ 20 (* 20 i))))))
+            (let ((c (ngit--common-hex-digits bin slice (* 20 i))))
               (when (and (< c 32) (>= c cur)) (setq cur (1+ c))))))))
     (let* ((hex (ngit-hex bin))
            (rest (substring hex 2))

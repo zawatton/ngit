@@ -146,6 +146,13 @@ measure such paths with byte-compiled probes or the real binary.  The index
 file is copied through =ngit-native-lisp-copy=, which brought
 =ngit-read-index= from 21.6 to 8.4 ms on 2,441 entries.  The copy costs
 about 4 ms per MiB, so it is worth it only for densely indexed data.
+- Inflated pack entries are copied too (=ngit--pack-inflate=). Without
+  the copy, delta application and line splitting run on the slow
+  strings: splitting a 2.3 MB file took 102 ms instead of 29 ms.
+- =ngit-native-read-bytes= returns copies (pack name tables, index
+  headers).
+- Loose objects are not copied: =substring= of the slow string already
+  returns an ordinary string, and copying them made =log -p= slower.
 
 Reading a small file through a temporary buffer
 (=insert-file-contents-literally=) costs about 150 µs, against 15 µs for

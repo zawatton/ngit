@@ -336,12 +336,14 @@ the index file."
   (concat (ptr-read-bytes address n)))
 
 (defun ngit-native-read-bytes (path offset len)
-  "Return up to LEN bytes of PATH starting at OFFSET as a unibyte string."
+  "Return up to LEN bytes of PATH starting at OFFSET as a unibyte string.
+The string is an indexable copy (see `ngit-native-lisp-copy'): callers
+search pack name tables and parse headers byte by byte."
   (if (<= len 0)
       ""
     (let* ((buf (ngit-native--buffer 0 len))
            (n (ngit-native--pread path buf offset len)))
-      (ptr-read-bytes (nl-ffi-memory-address buf) n))))
+      (ngit-native-lisp-copy (nl-ffi-memory-address buf) n))))
 
 (defun ngit-native-read-file (path size)
   "Return up to SIZE bytes from the start of PATH as an indexable string.
@@ -419,7 +421,7 @@ Return the number of bytes read; see `ngit-native-head-bytes' and
 
 (defun ngit-native-head-bytes (n)
   "Return the first N bytes of the read buffer as a unibyte string."
-  (ptr-read-bytes (nl-ffi-memory-address (aref ngit-native--buffers 0)) n))
+  (ngit-native-lisp-copy (nl-ffi-memory-address (aref ngit-native--buffers 0)) n))
 
 (defun ngit-native-inflate-head (skip avail size)
   "Inflate the SIZE-byte stream at byte SKIP of the read buffer.
