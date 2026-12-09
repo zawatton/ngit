@@ -135,6 +135,7 @@ back to FALLBACK, the `ffi:defun' wrapper, when that lookup is missing."
 (defconst ngit-native--sys-pread64 17)
 (defconst ngit-native--sys-pwrite64 18)
 (defconst ngit-native--sys-memfd-create 319)
+(defconst ngit-native--sys-getpid 39)
 (defconst ngit-native--sys-umask 95)
 (defconst ngit-native--o-rdonly-cloexec #o2000000)
 
@@ -360,19 +361,27 @@ for 2.3 MB, 7 against 11 us for 1.5 KB; below that `concat' wins."
 `ngit-native--read-out'.  Below about 70 KB `ptr-read-bytes' is faster.")
 
 (defvar ngit-native--memfd nil
-  "nil before first use, else the memfd descriptor or `none'.")
+  "nil before first use, else (PID . FD), FD being the memfd or `none'.
+The pack indexer and checkout workers fork without exec and read objects
+in parallel.  A child that kept its parent's memfd would write into the
+same file at offset 0 as its siblings, so each process makes its own.")
 
 (defun ngit-native--memfd ()
   "This process's memfd (close-on-exec), or `none' where there is none."
-  (or ngit-native--memfd
-      (setq ngit-native--memfd
-            (or (and (eq system-type 'gnu/linux)
-                     (file-directory-p "/proc/self/fd")
-                     (let ((name (ngit-native--buffer-address 3 16)))
-                       (ptr-write-bytes name "ngit\0")
-                       (let ((fd (syscall-direct ngit-native--sys-memfd-create name 1 0 0 0 0)))
-                         (and (>= fd 0) fd))))
-                'none))))
+  (let ((pid (syscall-direct ngit-native--sys-getpid 0 0 0 0 0 0)))
+    (unless (eql (car ngit-native--memfd) pid)
+      (setq ngit-native--memfd (cons pid (ngit-native--memfd-create))))
+    (cdr ngit-native--memfd)))
+
+(defun ngit-native--memfd-create ()
+  "Create a close-on-exec memfd; return it, or `none' where there is none."
+  (or (and (eq system-type 'gnu/linux)
+           (file-directory-p "/proc/self/fd")
+           (let ((name (ngit-native--buffer-address 3 16)))
+             (ptr-write-bytes name "ngit\0")
+             (let ((fd (syscall-direct ngit-native--sys-memfd-create name 1 0 0 0 0)))
+               (and (>= fd 0) fd))))
+      'none))
 
 (defun ngit-native--read-via-memfd (fd address n)
   "Copy the N bytes at ADDRESS to memfd FD and read them into a string.
@@ -389,7 +398,7 @@ Return nil, and stop using the memfd, when either step fails."
                     (concat "/proc/self/fd/" (number-to-string fd)) nil 0 n)
                    (and (= (buffer-size) n) (buffer-string)))
                (error nil)))
-        (progn (setq ngit-native--memfd 'none) nil))))
+        (progn (setcdr ngit-native--memfd 'none) nil))))
 
 (defun ngit-native--read-out (address n)
   "Return the N bytes at ADDRESS as a string that indexes fast.

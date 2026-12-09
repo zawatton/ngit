@@ -13,6 +13,8 @@
 
 (defconst ngit-patch--version "2.47.3")
 
+(defvar ngit--attr-skip-index)
+
 (defun ngit-patch--binary (repo old new)
   "Load the literal binary patch encoder only for a selected binary pair."
   (require 'ngit-binary-patch)
@@ -97,7 +99,7 @@
 
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
-  (let ((stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
+  (let ((ngit--attr-skip-index t) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
         (paths nil))
     (while args
       (let ((arg (pop args)))

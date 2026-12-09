@@ -152,7 +152,9 @@ is far faster than =concat= (1.1 against 14 ms for 2.3 MB, 7 against
   at all: =ngit-native--read-out= writes them to a memfd and reads them
   back with =insert-file-contents-literally=, which is fast to index and
   costs 4 against 14 ms for 2.3 MB (=ptr-read-bytes= alone copies about
-  180 MB/s).  Smaller results, and systems without memfd or =/proc=, use
+  180 MB/s).  Each process makes its own memfd: the pack indexer and
+  checkout workers fork without exec and would otherwise write into the
+  same file.  Smaller results, and systems without memfd or =/proc=, use
   =ngit-native-indexable=.  Without a fast string, delta application and
   line splitting run on the slow strings: splitting a 2.3 MB file took
   102 ms instead of 29 ms.

@@ -1,8 +1,9 @@
 #!/bin/sh
 # Git falls back to the index for a .gitattributes file missing from the
 # work tree only in commands that load the index (diff against the index
-# or work tree, check-attr).  log, show and diff between two commits do
-# not, so a staged-only `*.txt binary' must not make their patches binary.
+# or work tree, check-attr).  log, show, format-patch and diff between
+# two commits do not, so a staged-only `*.txt binary' must not make
+# their patches binary.
 # Each command runs with the attribute file present and then deleted.
 # Usage: sh test/diff-attr-index.sh
 set -u
@@ -30,7 +31,7 @@ for state in present deleted; do
   [ $state = deleted ] && rm d/.gitattributes
   for args in "show --format=" "log -p -1 --format=" "diff HEAD~1 HEAD" \
       "diff HEAD~1..HEAD" "diff --numstat HEAD~1 HEAD" "show --numstat --format=" \
-      "log --stat -1 --format=" "diff HEAD~1" "diff" "diff --cached" \
+      "log --stat -1 --format=" "format-patch -1 --stdout" "diff HEAD~1" "diff" "diff --cached" \
       "diff --cached HEAD~1" "check-attr diff -- d/a.txt"; do
     # shellcheck disable=SC2086
     git $args > "$out/g" 2>&1; gs=$?
