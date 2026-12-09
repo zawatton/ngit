@@ -73,9 +73,14 @@ echo t2 > top2.txt; check "core.excludesFile" scan
 check "unchanged" hit
 # git rewrites the index with the same paths: the cache still hits and
 # must record the new index checksum, so later runs skip the path digest.
-touch top.txt; git update-index -q --refresh
-check "index rewritten with the same paths" hit
+old=$(tail -c 20 .git/index | od -An -tx1 | tr -d ' \n')
+touch c/g; git update-index -q --refresh
 sum=$(tail -c 20 .git/index | od -An -tx1 | tr -d ' \n')
+if [ "$sum" = "$old" ]; then
+  echo "FAIL: git update-index --refresh left the index unchanged"
+  fail=1
+fi
+check "index rewritten with the same paths" hit
 if [ "$pause" != 0 ] && ! grep -q "\"$sum\"" .git/ngit-untracked-cache; then
   echo "FAIL step $step: cache does not record index checksum $sum"
   fail=1
