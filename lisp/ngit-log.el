@@ -1076,6 +1076,7 @@ compete with exact renames before any inexact candidate is considered."
       (if (null c) (ngit--boundary-next)
         (dolist (p (ngit--c-parents c))
           (ngit--parse p)
+          (ngit--set p ngit-child-shown)
           (unless (or (ngit--has p ngit-shown) (memq p ngit--rv-boundary-list))
             (push p ngit--rv-boundary-list))) c))))
 
@@ -2202,8 +2203,10 @@ the new PENDING, or the symbol `not-a-rev'."
               ngit--g-old-mapping (funcall grow ngit--g-old-mapping (* 2 cap) -1))))))
 
 (defun ngit--g-interesting-p (c)
+  "graph_is_interesting: with --boundary, a parent of a shown commit is."
   (ngit--parse c)
-  (eq (ngit--commit-action c) 'show))
+  (or (and ngit--rv-boundary (ngit--has c ngit-child-shown))
+      (eq (ngit--commit-action c) 'show)))
 
 (defun ngit--g-next-interesting (rest)
   "The cell after REST (a tail of the parent list) holding an interesting parent."
@@ -3272,8 +3275,10 @@ of the file start, and are dropped."
                                           (not ngit--rv-first-parent)
                                           (cdr (ngit--c-parents c)))
                                      (ngit--c-parents c) (list nil))))
+             ;; get_revision updates the graph once per commit; -m shows the
+             ;; commit once per parent behind padding lines.
+             (when ngit--graph (ngit-graph-update c))
              (dolist (parent entries)
-              (when ngit--graph (ngit-graph-update c))
             (let* ((ngit--ld-parent parent)
                    (hex (ngit--c-hex c))
                    (combined (and (memq ngit--ld-merge '(dense combined)) ngit--ld-formats
@@ -3306,7 +3311,7 @@ of the file start, and are dropped."
                                                            (ngit--c-hex p))))
                                 (ngit--c-parents c) "")
                    "")
-                 (if (and parent (not (eq pretty 'oneline)))
+                 (if parent
                      (concat " (from " (if commit-abbrev (ngit-abbrev repo (ngit--c-hex parent) commit-abbrev)
                                           (ngit--c-hex parent)) ")") "")
                  (if ngit--pp-color "\e[m" "")

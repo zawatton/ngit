@@ -6,7 +6,9 @@
 # when the old file already ended in as many), CRLF context and removed
 # lines, content lines that look like "+++"/"---" headers, missing final
 # newlines, binary diffstats, and runs computed serially and in workers;
-# and --graph column colors (merges, octopus merges, collapsing lines).
+# and --graph column colors (merges, a 5-parent octopus, collapsing lines,
+# a stat graph narrowed by the colored prefix), with the graph updated
+# once per commit under -m and --boundary parents kept as graph columns.
 # Usage: sh test/log-color.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -60,7 +62,7 @@ for args in "log --color=always -p" "log --color=always -p --stat" "log --color=
 done
 # Graph colors: branches, a merge, an octopus merge and collapsing lines.
 git checkout -qb b1 HEAD~1 && echo b1 > b1.txt && git add . && git commit -qm b1
-git checkout -qb b2 main~2 && echo b2 > b2.txt && git add . && git commit -qm b2
+git checkout -qb b2 main~2 && echo b2 > b2.txt && seq 1 400 > big.txt && git add . && git commit -qm b2
 git checkout -qb b3 main~2 && echo b3 > b3.txt && git add . && git commit -qm b3
 git checkout -q main && git merge -q --no-edit b1 >/dev/null 2>&1
 git merge -q --no-edit b2 b3 >/dev/null 2>&1 || exit 1
@@ -68,8 +70,15 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
   git checkout -qb s$i main~1 && echo $i > s$i.txt && git add . && git commit -qm s$i
 done
 git checkout -q main
+for i in 1 2 3 4; do
+  git checkout -qb o$i main~3 && echo $i > o$i.txt && git add . && git commit -qm o$i
+done
+git checkout -q main && git merge -q --no-edit o1 o2 o3 o4 >/dev/null 2>&1 || exit 1
 for args in "log --color=always --graph --oneline --all" "log --color=always --graph --stat --all" \
-    "log --color=always --graph -p" "log --color=always --graph --oneline --all --date-order"; do
+    "log --color=always --graph -p" "log --color=always --graph --oneline --all --date-order" \
+    "log --color=always --graph --stat -m" "log --color=always --graph --oneline -- s3.txt b1.txt" \
+    "log --graph --stat -m --oneline" "log --color=always --graph --boundary main~1..main" \
+    "log --graph --boundary --oneline o1~2..main"; do
   # shellcheck disable=SC2086
   git $args > "$out/g" 2>&1; "$ngit" $args > "$out/n" 2>&1
   if cmp -s "$out/g" "$out/n"; then pass=$((pass + 1))
