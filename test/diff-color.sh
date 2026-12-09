@@ -2,7 +2,8 @@
 # ngit diff --color[=WHEN] and color.diff / color.ui must match git byte
 # for byte (and in exit status): work tree, index and tree diffs,
 # whitespace errors, a conflicted (combined) diff, stat and summary
-# formats, and the option and config precedence.
+# formats, and the option and config precedence (color.diff over
+# color.ui) in diff, log and show; show's tag and tree headers.
 # Usage: sh test/diff-color.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,7 +44,15 @@ for a in "diff --color" "diff --color=always --stat" "diff --color --cached" \
 done
 git config color.ui always; check diff; check diff --no-color
 git config color.diff never; check diff; check diff --color
+check log -p -1; check show; check show --no-color
+git config color.ui always; git config --unset color.diff
+check log -p -1; check show HEAD^{tree}
+git config color.ui never; git config color.diff always
+check log -p -1; check show; check log --no-color -1
 git config --unset color.diff; git config --unset color.ui
+git tag -a -m 'release notes' v1 HEAD && git -c advice.nestedTag=false tag -a -m 'outer' v1o v1
+check show --color v1; check show --color v1o; check show --color --oneline v1
+check show --color HEAD^{tree} HEAD:f.txt HEAD; check show --color=bogus HEAD
 git commit -qam work
 git checkout -qb side HEAD~1 && printf 'a\nside\nc\nd\ne\n' > f.txt && git commit -qam side
 git merge -q main >/dev/null 2>&1

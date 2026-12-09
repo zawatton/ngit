@@ -910,19 +910,13 @@ whatever else a worker changes is lost."
   "git diff; --color[=WHEN] and color.diff / color.ui colour the output
 as log does.  Output is never a terminal here, so only \"always\"
 colors."
-  (let ((color (or (ngit-config-get repo "color.diff") (ngit-config-get repo "color.ui")))
-        (rest nil) (end nil))
+  (let ((color (ngit--diff-color repo args)) (rest nil) (end nil))
     (dolist (a args)
       (cond (end (push a rest))
             ((string= a "--") (setq end t) (push a rest))
-            ((or (string= a "--color") (string-prefix-p "--color=" a) (string= a "--no-color"))
-             (setq color (cond ((string= a "--color") "always")
-                               ((string= a "--no-color") "never")
-                               (t (substring a 8))))
-             (unless (member color '("always" "never" "auto"))
-               (ngit--die-with 129 "error: option `color' expects \"always\", \"auto\", or \"never\"")))
+            ((ngit--color-option-p a))
             (t (push a rest))))
-    (if (not (equal color "always"))
+    (if (not color)
         (ngit--cmd-diff-1 repo (nreverse rest))
       (require 'ngit-log)
       (let* ((ngit--pp-color t) (ngit-diff--mark-blank-eof t) (status nil)

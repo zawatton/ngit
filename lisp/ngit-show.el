@@ -314,7 +314,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
       ('blob (ngit--emit (cdr obj)))
       ('tree
        (when (aref ngit--log-show-state 0) (ngit--emit "\n"))
-       (ngit--emit "tree " name "\n\n")
+       (ngit--emit (if ngit--pp-color (concat "\e[33mtree " name "\e[m") (concat "tree " name)) "\n\n")
        (dolist (e (ngit-parse-tree (cdr obj)))
          (ngit--emit (nth 1 e) (if (string= (ngit-mode-type (car e)) "tree") "/" "") "\n"))
        (aset ngit--log-show-state 0 t))
@@ -322,7 +322,8 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
        (let* ((parsed (ngit-parse-commit (cdr obj)))
               (tagger (ngit-header parsed "tagger")))
          (when (aref ngit--log-show-state 0) (ngit--emit "\n"))
-         (ngit--emit "tag " (ngit-header parsed "tag") "\n")
+         (ngit--emit (if ngit--pp-color "\e[33mtag " "tag ") (ngit-header parsed "tag")
+                     (if ngit--pp-color "\e[m" "") "\n")
          (when (and tagger (not (eq tag-format 'oneline)))
            (ngit--emit (ngit--pp-user "Tagger" tagger tag-format date-mode)))
          (ngit--emit "\n" (plist-get parsed :message))
@@ -339,7 +340,8 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
         (date-mode '(normal))
         (ngit--commit-table (make-hash-table :test 'equal))
-        (ngit--log-show-state (vector nil t)))
+        (ngit--log-show-state (vector nil t))
+        (ngit--pp-color (ngit--diff-color repo args)))
     (let ((cfg (ngit-config-get repo "log.date")))
       (when cfg (setq date-mode (ngit-parse-date-mode cfg))))
     (while args

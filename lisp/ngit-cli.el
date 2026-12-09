@@ -36,6 +36,29 @@
 
 (define-error 'ngit-fatal "ngit fatal error")
 
+(declare-function ngit-config-get "ngit-config")
+
+(defun ngit--color-option-p (a)
+  "Non-nil when A is --color, --color=WHEN or --no-color."
+  (or (string= a "--color") (string-prefix-p "--color=" a) (string= a "--no-color")))
+
+(defun ngit--diff-color (repo args)
+  "Whether diff output colors: the last color option in ARGS, else
+color.diff, else color.ui.  Output is never a terminal here, so only
+\"always\" colors, as with git writing to a pipe."
+  (let ((value (or (ngit-config-get repo "color.diff") (ngit-config-get repo "color.ui")))
+        (end nil))
+    (dolist (a args)
+      (cond (end)
+            ((string= a "--") (setq end t))
+            ((ngit--color-option-p a)
+             (setq value (cond ((string= a "--color") "always")
+                               ((string= a "--no-color") "never")
+                               (t (substring a 8))))
+             (unless (member value '("always" "never" "auto"))
+               (ngit--die-with 129 "error: option `color' expects \"always\", \"auto\", or \"never\"")))))
+    (equal value "always")))
+
 ;;;; Abbreviation
 
 (defvar ngit--default-abbrev nil)
