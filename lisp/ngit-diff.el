@@ -473,6 +473,195 @@
                         (if (and (or new-bin new-data) (string-search " " path-b)) "\t" "")
                         "\n" hunks))))))))
 
+;;;; Patches in parallel
+
+(defconst ngit-diff--parallel-min 8
+  "Fewest files a patch run splits among workers (see
+`ngit-diff--parallel-texts'); fewer cost more to fork than they save.")
+
+(defconst ngit-diff--parallel-max 4
+  "Most processes, the caller included, that compute one patch run.")
+
+(defun ngit-diff--parallel-mode ()
+  "NGIT_DIFF_PARALLEL: \"0\" never splits, \"force\" splits any run of two
+or more files into three workers whatever the CPUs (for tests), anything
+else splits large runs over the CPUs this process may use."
+  (let ((v (getenv "NGIT_DIFF_PARALLEL")))
+    (cond ((equal v "0") 'off) ((equal v "force") 'force) (t 'auto))))
+
+(defun ngit-diff--cpus ()
+  "The number of CPUs in this process's affinity mask (sched_getaffinity)."
+  (let* ((owner (nl-ffi-memory-allocate 128))
+         (mask (nl-ffi-memory-address owner))
+         (n (syscall-direct 204 0 128 mask 0 0 0))
+         (count 0) (i 0))
+    (while (< i (max n 0))
+      (let ((b (ptr-read-u8 mask i)))
+        (while (> b 0) (setq count (+ count (% b 2)) b (/ b 2))))
+      (setq i (1+ i)))
+    (nl-ffi-memory-release owner)
+    (max count 1)))
+
+(defun ngit-diff--parallel-shares (n)
+  "How many processes should compute N patches, or nil to stay serial."
+  (let ((mode (ngit-diff--parallel-mode)))
+    (and (not (eq mode 'off))
+         (eq system-type 'gnu/linux)
+         (file-directory-p "/proc/self/fd")
+         (>= n (if (eq mode 'force) 2 ngit-diff--parallel-min))
+         (progn (require 'ngit-transport-index) (require 'ngit-transport-memory)
+                (ngit-transport-index--single-thread-p))
+         (let ((shares (if (eq mode 'force) 3
+                         (min ngit-diff--parallel-max (ngit-diff--cpus) (/ n 2)
+                              (1+ (ngit-transport-memory-workers ngit-diff--parallel-max))))))
+           (and (>= shares 2) (min shares n))))))
+
+(defun ngit-diff--item-text (fn item)
+  "The output FN emits for ITEM, as one string."
+  (let ((ngit--out nil))
+    (funcall fn item)
+    (apply #'concat (nreverse ngit--out))))
+
+(defun ngit-diff--take (queue buf)
+  "The next item index from pipe QUEUE (read through the 4-byte native
+BUF), or nil once it is empty.  All indexes are written before any
+reader starts, so each 4-byte read returns one whole index."
+  (let ((n -4))
+    (while (= n -4) (setq n (syscall-direct 0 queue buf 4 0 0 0)))
+    (and (= n 4) (ptr-read-u32 buf 0))))
+
+(defun ngit-diff--work (fn items queue)
+  "Compute the texts of FN for the ITEMS (a vector) taken from QUEUE.
+Return a list of (INDEX . TEXT)."
+  (let* ((owner (nl-ffi-memory-allocate 4)) (buf (nl-ffi-memory-address owner))
+         (done nil) k)
+    (while (setq k (ngit-diff--take queue buf))
+      (push (cons k (ngit-diff--item-text fn (aref items k))) done))
+    (nl-ffi-memory-release owner)
+    done))
+
+(defun ngit-diff--parallel-child (fn items queue fd)
+  "A worker: write the texts of the ITEMS it takes from QUEUE to memfd FD
+as INDEX, a space, the length in bytes, a newline and the bytes; exit."
+  (let ((code 1))
+    (unwind-protect
+        (condition-case nil
+            (let ((out nil))
+              ;; PR_SET_PDEATHSIG SIGKILL: die with an interrupted parent.
+              (syscall-direct 157 1 9 0 0 0 0)
+              (dolist (r (ngit-diff--work fn items queue))
+                (when (multibyte-string-p (cdr r)) (error "multibyte patch text"))
+                ;; OUT ends up in reverse order, each header before its text.
+                (push (cdr r) out)
+                (push (concat (number-to-string (car r)) " "
+                              (number-to-string (length (cdr r))) "\n")
+                      out))
+              (let ((coding-system-for-write 'no-conversion))
+                (write-region (apply #'concat out) nil
+                              (concat "/proc/self/fd/" (number-to-string fd)) nil 'silent))
+              (setq code 0))
+          (error nil))
+      (syscall-direct 60 code 0 0 0 0 0))))
+
+(defun ngit-diff--parallel-read (fd texts)
+  "Store the texts a worker wrote to memfd FD into the vector TEXTS."
+  (let ((data (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert-file-contents-literally
+                 (concat "/proc/self/fd/" (number-to-string fd)))
+                (buffer-string)))
+        (pos 0))
+    (while (< pos (length data))
+      (let* ((sp (string-search " " data pos))
+             (nl (string-search "\n" data sp))
+             (k (string-to-number (substring data pos sp)))
+             (len (string-to-number (substring data (1+ sp) nl))))
+        (aset texts k (substring data (1+ nl) (+ nl 1 len)))
+        (setq pos (+ nl 1 len))))))
+
+(defun ngit-diff--parallel-texts (fn items &optional prewarm)
+  "Return the outputs of FN (which emits with `ngit--emit') for ITEMS, as a
+vector in ITEMS order, computed by forked workers; nil to run serially.
+PREWARM, when given, runs before the fork: what it caches the workers
+share, and its diagnostics come out once.
+Every process, the caller included, takes the next item from a pipe
+holding all item indexes, so one large file does not hold back a fixed
+share.  Workers fork without exec and return their texts through a memfd
+each, so nothing is left behind when a pager quits early.  Any worker
+failure returns nil, and the caller redoes everything serially, so errors
+and exit codes are those of a serial run.  FN must only emit output:
+whatever else a worker changes is lost."
+  (let ((shares (ngit-diff--parallel-shares (length items))))
+    (when shares
+      (when prewarm (funcall prewarm))
+      (let* ((items (vconcat items)) (n (length items))
+             (fds nil) (pids nil) (texts (make-vector n nil)) (ok nil)
+             (status-owner (nl-ffi-memory-allocate 8))
+             (sa (nl-ffi-memory-address status-owner))
+             (queue nil))
+        (unwind-protect
+            (catch 'ngit-diff--serial
+              ;; A non-blocking pipe (pipe2 O_NONBLOCK) holding every index;
+              ;; keep only its read end.  Once the write end is closed an
+              ;; empty pipe reads as end of file.  A pipe too small for all
+              ;; indexes (pipe-user-pages-soft) falls back to serial.
+              (when (< (syscall-direct 293 sa #o4000 0 0 0 0) 0)
+                (throw 'ngit-diff--serial nil))
+              (setq queue (ptr-read-u32 sa 0))
+              (let* ((w (ptr-read-u32 sa 4))
+                     (owner (nl-ffi-memory-allocate (* 4 n)))
+                     (a (nl-ffi-memory-address owner)) (i 0) (done 0) (full nil))
+                (while (< i n) (ptr-write-u32 a (* 4 i) i) (setq i (1+ i)))
+                (while (and (not full) (< done (* 4 n)))
+                  (let ((r (syscall-direct 1 w (+ a done) (- (* 4 n) done) 0 0 0)))
+                    (cond ((> r 0) (setq done (+ done r)))
+                          ((/= r -4) (setq full t)))))
+                (syscall-direct ngit-native--sys-close w 0 0 0 0 0)
+                (nl-ffi-memory-release owner)
+                (when full (throw 'ngit-diff--serial nil)))
+              (let ((share 1))
+                (while (< share shares)
+                  (let* ((name (ngit-native--buffer-address 3 16))
+                         (fd (progn (ptr-write-bytes name "ngit-diff\0")
+                                    (syscall-direct ngit-native--sys-memfd-create name 1 0 0 0 0))))
+                    (when (< fd 0) (throw 'ngit-diff--serial nil))
+                    (push fd fds)
+                    (let ((pid (syscall-direct 57 0 0 0 0 0 0)))
+                      (cond ((= pid 0) (ngit-diff--parallel-child fn items queue fd))
+                            ((< pid 0) (throw 'ngit-diff--serial nil))
+                            (t (push pid pids)))))
+                  (setq share (1+ share))))
+              (dolist (r (ngit-diff--work fn items queue))
+                (aset texts (car r) (cdr r)))
+              (setq ok t)
+              (while pids
+                (let ((w -4))
+                  (while (= w -4) (setq w (syscall-direct 61 (car pids) sa 0 0 0 0)))
+                  (unless (and (= w (car pids)) (= (ptr-read-u32 sa 0) 0)) (setq ok nil)))
+                (setq pids (cdr pids)))
+              (when ok
+                (condition-case nil
+                    (dolist (fd fds) (ngit-diff--parallel-read fd texts))
+                  (error (setq ok nil)))
+                (let ((i 0))
+                  (while (< i n)
+                    (unless (aref texts i) (setq ok nil))
+                    (setq i (1+ i))))))
+          ;; Interrupted: no worker may outlive the call.
+          (dolist (pid pids)
+            (syscall-direct 62 pid 9 0 0 0 0)
+            (let ((w -4))
+              (while (= w -4) (setq w (syscall-direct 61 pid sa 0 0 0 0)))))
+          (when queue (syscall-direct ngit-native--sys-close queue 0 0 0 0 0))
+          (dolist (fd fds) (syscall-direct ngit-native--sys-close fd 0 0 0 0 0))
+          (nl-ffi-memory-release status-owner))
+        (let ((log (getenv "NGIT_DIFF_PARALLEL_LOG")))
+          ;; Lets tests see that the workers ran and succeeded.
+          (when (and log ok)
+            (let ((coding-system-for-write 'no-conversion))
+              (write-region (format "%d %d\n" shares n) nil log t 'silent))))
+        (and ok texts)))))
+
 (defun ngit--emit-patch (repo c ctx)
   (let* ((path (aref c 0))
          (old-path (or (aref c 8) path))

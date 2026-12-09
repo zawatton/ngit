@@ -326,6 +326,27 @@ ngit only after 100 and not in unlimited walks that show bodies.  Git
 writes the graph from the objects, so the two agree on any graph it
 wrote.
 
+** Parallel patches
+
+=log -p= and =show= compute the patches of a commit with eight or more
+files in forked workers (=ngit-diff--parallel-texts=): up to four
+processes, the caller included, bounded by the CPUs of the affinity
+mask and the memory budget.  Each takes the next file from a pipe that
+holds every file index, so one large file does not hold back a fixed
+share, and returns its texts through a memfd.  Workers fork without
+exec, die with the parent (=PR_SET_PDEATHSIG=) and leave nothing
+behind when a pager quits early.  Any failure discards the workers'
+output and redoes the run serially, so errors and exit codes match a
+serial run.  Attributes are read before the fork, in order, so their
+warnings come out once and as in a serial run.
+
+=NGIT_DIFF_PARALLEL=0= turns this off; =force= splits any run of two or
+more files into three workers whatever the CPUs, which tests use.
+=NGIT_DIFF_PARALLEL_LOG= names a file that gets a line for each run the
+workers completed.  On nl-clone with four CPUs, =show 3edc5b18= (79
+files) went from 1194 to 511 ms and =log -p -20= from 3155 to 2135 ms.
+Timing tools that pin one CPU see the serial path.
+
 ** Resident status sessions
 
 The experimental =status-server= command keeps one repository open for repeated
@@ -389,6 +410,7 @@ sh test/switch-dwim.sh          # checkout/switch name resolution: tags and comm
 sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directories
 sh test/log-commit-graph.sh     # walks over a current, stale, removed and tampered commit-graph
 sh test/diff-attr-index.sh      # log, show and two-tree diffs ignore index-only .gitattributes
+sh test/diff-parallel.sh        # patches from forked workers match git and a serial run
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

@@ -2732,16 +2732,29 @@ cases: combining marks are zero and East Asian wide characters two."
       (setq sep (1+ sep)))
     (when (memq 'patch fmts)
       (when (> sep 0) (ngit--emit "\n"))
-      (dolist (c changes)
-        (if (/= (aref c 1) ?C) (ngit--emit-patch repo c ngit--ld-context)
-          ;; The shared patch emitter handles rename file pairs. Only the
-          ;; extended header wording differs for a followed copy.
-          (let* ((renamed (copy-sequence c))
-                 (text (let ((ngit--out nil))
-                         (aset renamed 1 ?R)
-                         (ngit--emit-patch repo renamed ngit--ld-context)
-                         (apply #'concat (nreverse ngit--out)))))
-            (ngit--emit (replace-regexp-in-string "^rename \\(from\\|to\\) " "copy \\1 " text))))))))
+      (let* ((emit-one
+              (lambda (c)
+                (if (/= (aref c 1) ?C) (ngit--emit-patch repo c ngit--ld-context)
+                  ;; The shared patch emitter handles rename file pairs. Only the
+                  ;; extended header wording differs for a followed copy.
+                  (let* ((renamed (copy-sequence c))
+                         (text (let ((ngit--out nil))
+                                 (aset renamed 1 ?R)
+                                 (ngit--emit-patch repo renamed ngit--ld-context)
+                                 (apply #'concat (nreverse ngit--out)))))
+                    (ngit--emit (replace-regexp-in-string "^rename \\(from\\|to\\) " "copy \\1 " text))))))
+             (texts (and (cdr changes)
+                         (ngit-diff--parallel-texts
+                          emit-one changes
+                          ;; Attributes first, in order: their warnings then
+                          ;; match a serial run, and the workers share them.
+                          (lambda ()
+                            (dolist (c changes)
+                              (ngit-attrs repo (aref c 0) '("diff"))
+                              (when (aref c 8) (ngit-attrs repo (aref c 8) '("diff")))))))))
+        (if texts
+            (mapc #'ngit--emit texts)
+          (dolist (c changes) (funcall emit-one c)))))))
 
 ;;;; log
 
