@@ -1,0 +1,64 @@
+#!/bin/sh
+# log and show with --color=always must match git byte for byte on the
+# cases diff.c colors specially: removed lines as one run, added lines
+# checked for whitespace errors (trailing blanks and CRs, spaces before
+# a tab in the indent, blank lines added at the end of the file, but not
+# when the old file already ended in as many), CRLF context and removed
+# lines, content lines that look like "+++"/"---" headers, missing final
+# newlines, binary diffstats, and runs computed serially and in workers.
+# Usage: sh test/log-color.sh
+set -u
+root=$(cd "$(dirname "$0")/.." && pwd)
+sh "$root/tools/build-elc.sh" >/dev/null || exit 1
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+export LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export HOME="$out" XDG_CONFIG_HOME="$out/xdg"
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+export GIT_AUTHOR_DATE="1700000000 +0000" GIT_COMMITTER_DATE="1700000000 +0000"
+ngit="$root/bin/ngit"
+
+git init -q -b main "$out/r" && cd "$out/r" || exit 1
+printf 'a\nb\nc\n' > ws.txt
+printf 'one\r\ntwo\r\nthree\r\n' > crlf.txt
+printf 'x\ny\n' > eof.txt
+printf 'p\nq\n\n' > eof2.txt
+printf 'h\n--- old\n+++ new\n' > hdr.txt
+printf 'no newline' > nonl.txt
+printf 'a\0b' > bin.dat
+seq 1 20 > many.txt
+git add . && git commit -qm base || exit 1
+printf 'a  \nb\t\n \tc\n\t d\n  \t  e \n \n\t\n' > ws.txt
+printf 'one\r\nTWO\r\nthree\r\nfour \r\n' > crlf.txt
+printf 'x\ny\n\n  \n\t\n' > eof.txt
+printf 'p\nq\n\n\n' > eof2.txt
+printf 'h\n--- older\n+++ newer\n++++ more\n' > hdr.txt
+printf 'no newline at all' > nonl.txt
+printf 'a\0c\0d' > bin.dat
+seq 2 21 > many.txt
+git add . && git commit -qm change || exit 1
+printf 'mid\n\n' >> ws.txt
+printf '\n' >> eof.txt
+git add . && git commit -qm more || exit 1
+
+pass=0 fail=0
+for args in "log --color=always -p" "log --color=always -p --stat" "log --color=always --stat" \
+    "show --color=always HEAD~1" "log --color=always -p -U1" "log --color=always --numstat -p"; do
+  # shellcheck disable=SC2086
+  git $args > "$out/g" 2>&1; gs=$?
+  for mode in 0 force; do
+    # shellcheck disable=SC2086
+    NGIT_DIFF_PARALLEL=$mode "$ngit" $args > "$out/n" 2>&1; ns=$?
+    if [ $gs = $ns ] && cmp -s "$out/g" "$out/n"; then
+      pass=$((pass + 1))
+    else
+      fail=$((fail + 1)); echo "FAIL ($mode): $args"; diff "$out/g" "$out/n" | head -6 | cat -A
+    fi
+  done
+done
+# Without color the marker lines must not leak.
+git log -p > "$out/g"; "$ngit" log -p > "$out/n"
+if cmp -s "$out/g" "$out/n"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: plain log -p"; fi
+echo "log-color: $pass passed, $fail failed"
+[ $fail = 0 ]

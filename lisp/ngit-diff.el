@@ -443,6 +443,35 @@ its records again; callers must not modify it."
 (defvar ngit-diff--binary-patch-function nil
   "Optional binary body emitter, bound by format-patch.")
 
+(defvar ngit-diff--mark-blank-eof nil
+  "Non-nil while log colors its patches: each file's hunks are then
+preceded by a line \"\\0E PRE POST\", the first old and new line
+numbers of the blank lines git flags at the end of the new file
+\(check_blank_at_eof), for `ngit--color-log-diff' to read and drop.")
+
+(defun ngit-diff--count-trailing-blank (s)
+  "Port of count_trailing_blank: blank lines at the end of S."
+  (let ((size (length s)) (cnt 0))
+    (if (= size 0) 0
+      (let ((ptr (1- size)))
+        (when (= (aref s ptr) ?\n) (setq ptr (1- ptr)))
+        (catch 'done
+          (while (< 0 ptr)
+            (let ((prev ptr))
+              (while (and (<= 0 prev) (/= (aref s prev) ?\n)) (setq prev (1- prev)))
+              (unless (string-match-p "\\`[ \t\n\r]*\\'" (substring s (1+ prev) (1+ ptr)))
+                (throw 'done nil))
+              (setq cnt (1+ cnt) ptr (1- prev)))))
+        cnt))))
+
+(defun ngit-diff--blank-eof-mark (old new)
+  "The \\0E marker line of `ngit-diff--mark-blank-eof' for OLD and NEW."
+  (let ((l1 (ngit-diff--count-trailing-blank old))
+        (l2 (ngit-diff--count-trailing-blank new)))
+    (if (<= l2 l1) "\0E 0 0\n"
+      (format "\0E %d %d\n" (1+ (- (ngit--count-lines old) l1))
+              (1+ (- (ngit--count-lines new) l2))))))
+
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin new-mode new-bin
                                   new-data dirty rename ctx)
   "Emit one file pair; a nil BIN means that side is absent."
@@ -496,7 +525,9 @@ its records again; callers must not modify it."
             (ngit--emit "--- " lbl-a (if (and old-bin (string-search " " path-a)) "\t" "")
                         "\n+++ " lbl-b
                         (if (and (or new-bin new-data) (string-search " " path-b)) "\t" "")
-                        "\n" hunks))))))))
+                        "\n"
+                        (if ngit-diff--mark-blank-eof (ngit-diff--blank-eof-mark old new) "")
+                        hunks))))))))
 
 ;;;; Patches in parallel
 

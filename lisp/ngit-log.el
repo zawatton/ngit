@@ -2792,44 +2792,117 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 
 ;;;; log
 
+(defun ngit--color-ws-plus (content blank-eof)
+  "Colored text of an added line whose text after the sign is CONTENT, as
+diff.c's emit_line_ws_markup with the default core.whitespace
+\(blank-at-eol, space-before-tab, blank-at-eof) checks it.  BLANK-EOF
+marks a blank line added at the end of the file."
+  (if blank-eof
+      (concat "\e[41m+" content "\e[m")
+    ;; ws_check_emit_1: trailing whitespace (a CR included), then spaces
+    ;; before a tab in the indent; the rest is the added color.
+    (let* ((len (length content)) (tw len) (i 0) (written 0) (out (list "\e[32m+\e[m")))
+      (while (and (> tw 0) (memq (aref content (1- tw)) '(?\s ?\t ?\r ?\n)))
+        (setq tw (1- tw)))
+      (catch 'done
+        (while (< i tw)
+          (let ((ch (aref content i)))
+            (cond ((= ch ?\s))
+                  ((/= ch ?\t) (throw 'done nil))
+                  ((< written i)
+                   (push (concat "\e[41m" (substring content written i) "\e[m\t") out)
+                   (setq written (1+ i)))
+                  (t (push "\t" out) (setq written (1+ i)))))
+          (setq i (1+ i))))
+      (when (> tw written)
+        (push (concat "\e[32m" (substring content written tw) "\e[m") out))
+      (when (< tw len)
+        (push (concat "\e[41m" (substring content tw) "\e[m") out))
+      (apply #'concat (nreverse out)))))
+
+(defun ngit--color-cr (color line)
+  "LINE in COLOR (possibly \"\") and reset, a final CR after the reset."
+  (let ((n (length line)))
+    (if (and (> n 0) (= (aref line (1- n)) ?\r))
+        (concat color (substring line 0 (1- n)) "\e[m\r")
+      (concat color line "\e[m"))))
+
 (defun ngit--color-log-diff (text)
-  "Apply the default Git colors to log's patch and stat output."
+  "Apply the default Git colors to log's patch and stat output.
+A state machine as diff.c emits it: a file's header lines (bold) run
+from its diff line to its first hunk, and its hunk lines from there, so
+a content line that looks like a header stays content.  Added lines are
+checked for whitespace errors; the \"\\0E\" lines of
+`ngit-diff--mark-blank-eof' give the lines where blank lines at the end
+of the file start, and are dropped."
   (if (not ngit--pp-color) text
-    (let ((patch nil) (parents 2) (out nil))
+    (let ((state nil) (combined nil) (parents 2) (out nil)
+          (bae-pre 0) (bae-post 0) (lno-pre 0) (lno-post 0))
       (dolist (line (split-string text "\n"))
-        (push
-         (cond
-          ((string-prefix-p "diff --" line)
-           (setq patch (if (or (string-prefix-p "diff --cc " line) (string-prefix-p "diff --combined " line)) 'combined t))
-           (concat "\e[1m" line "\e[m"))
-          ((and patch (string-match-p "\\`\\(?:index \\|old mode \\|new mode \\|deleted file mode \\|new file mode \\|similarity index \\|dissimilarity index \\|rename from \\|rename to \\|copy from \\|copy to \\|--- \\|+++ \\)" line))
-           (concat "\e[1m" line "\e[m"))
-          ((and patch (string-match "\\`\\(@@+[^@]+@@+\\)\\(.*\\)\\'" line))
-           (let ((range (match-string 1 line)) (tail (match-string 2 line)))
-             (when (eq patch 'combined)
-               (setq parents (1- (or (string-search " " range) 3))))
-             (concat "\e[36m" range "\e[m"
-                     (if (string= tail "") ""
-                       (concat (substring tail 0 1) "\e[m" (substring tail 1) "\e[m")))))
-          ((and (eq patch 'combined) (string-prefix-p "mode " line)) (concat line "\e[m"))
-          ((and (eq patch 'combined) (>= (length line) parents)
-                (string-match-p "\\`[ +-]+\\'" (substring line 0 parents)))
-           (let* ((prefix (substring line 0 parents))
-                  (color (cond ((string-search "-" prefix) "\e[31m")
-                               ((string-search "+" prefix) "\e[32m") (t ""))))
-             (concat color line "\e[m")))
-          ((and patch (> (length line) 0) (memq (aref line 0) '(?+ ?-)))
-           (let ((color (if (= (aref line 0) ?+) "\e[32m" "\e[31m")))
-             (concat color (substring line 0 1) "\e[m"
-                     (if (> (length line) 1) (concat color (substring line 1) "\e[m") ""))))
-          ((and patch (string-prefix-p " " line)) (concat line "\e[m"))
-          ((and (not patch) (string-match "\\`\\(.* | +[0-9]+ +\\)\\([+-]+\\)\\'" line))
-           (let ((prefix (match-string 1 line)) (graph (match-string 2 line)))
-             (concat prefix
-                     (replace-regexp-in-string
-                      "-+" (lambda (run) (concat "\e[31m" run "\e[m"))
-                      (replace-regexp-in-string "[+]+" (lambda (run) (concat "\e[32m" run "\e[m")) graph t t) t t))))
-          (t line)) out))
+        (cond
+         ((string-prefix-p "\0E " line)
+          (let ((f (split-string line " ")))
+            (setq bae-pre (string-to-number (nth 1 f)) bae-post (string-to-number (nth 2 f)))))
+         (t
+          (push
+           (cond
+            ((and (not (eq state 'hunk)) (string-prefix-p "diff --" line))
+             (setq state 'header bae-pre 0 bae-post 0
+                   combined (or (string-prefix-p "diff --cc " line)
+                                (string-prefix-p "diff --combined " line)))
+             (concat "\e[1m" line "\e[m"))
+            ((and (eq state 'hunk) (string-prefix-p "diff --" line))
+             (setq state 'header bae-pre 0 bae-post 0
+                   combined (or (string-prefix-p "diff --cc " line)
+                                (string-prefix-p "diff --combined " line)))
+             (concat "\e[1m" line "\e[m"))
+            ((and state (string-match "\\`\\(@@+[^@]+@@+\\)\\(.*\\)\\'" line))
+             (setq state 'hunk)
+             (let ((range (match-string 1 line)) (tail (match-string 2 line)))
+               (if combined
+                   (setq parents (1- (or (string-search " " range) 3)))
+                 (when (string-match "-\\([0-9]+\\)[^+]*\\+\\([0-9]+\\)" range)
+                   (setq lno-pre (string-to-number (match-string 1 range))
+                         lno-post (string-to-number (match-string 2 range)))))
+               (concat "\e[36m" range "\e[m"
+                       (if (string= tail "") ""
+                         (concat (substring tail 0 1) "\e[m" (substring tail 1) "\e[m")))))
+            ((and (eq state 'header) combined (string-prefix-p "mode " line)) (concat line "\e[m"))
+            ((and (eq state 'header)
+                  (string-match-p "\\`\\(?:index \\|old mode \\|new mode \\|deleted file mode \\|new file mode \\|similarity index \\|dissimilarity index \\|rename from \\|rename to \\|copy from \\|copy to \\|--- \\|+++ \\)" line))
+             (concat "\e[1m" line "\e[m"))
+            ((and (eq state 'hunk) combined (>= (length line) parents)
+                  (string-match-p "\\`[ +-]+\\'" (substring line 0 parents)))
+             (let* ((prefix (substring line 0 parents))
+                    (color (cond ((string-search "-" prefix) "\e[31m")
+                                 ((string-search "+" prefix) "\e[32m") (t ""))))
+               (concat color line "\e[m")))
+            ((and (eq state 'hunk) (> (length line) 0) (= (aref line 0) ?-))
+             (setq lno-pre (1+ lno-pre))
+             (ngit--color-cr "\e[31m" line))
+            ((and (eq state 'hunk) (> (length line) 0) (= (aref line 0) ?+))
+             (setq lno-post (1+ lno-post))
+             (let ((content (substring line 1)))
+               (ngit--color-ws-plus
+                content
+                (and (> bae-pre 0) (> bae-post 0)
+                     (<= bae-pre lno-pre) (<= bae-post lno-post)
+                     (string-match-p "\\`[ \t\r]*\\'" content)))))
+            ((and (eq state 'hunk) (string-prefix-p " " line))
+             (setq lno-pre (1+ lno-pre) lno-post (1+ lno-post))
+             (ngit--color-cr "" line))
+            ((and (eq state 'hunk) (string-prefix-p "\\" line)) (concat line "\e[m"))
+            ((and (not state) (string-match "\\`\\(.* | +Bin \\)\\([0-9]+\\)\\( -> \\)\\([0-9]+\\)\\( bytes\\)\\'" line))
+             (concat (match-string 1 line) "\e[31m" (match-string 2 line) "\e[m"
+                     (match-string 3 line) "\e[32m" (match-string 4 line) "\e[m"
+                     (match-string 5 line)))
+            ((and (not state) (string-match "\\`\\(.* | +[0-9]+ +\\)\\([+-]+\\)\\'" line))
+             (let ((prefix (match-string 1 line)) (graph (match-string 2 line)))
+               (concat prefix
+                       (replace-regexp-in-string
+                        "-+" (lambda (run) (concat "\e[31m" run "\e[m"))
+                        (replace-regexp-in-string "[+]+" (lambda (run) (concat "\e[32m" run "\e[m")) graph t t) t t))))
+            (t line)) out))))
       (mapconcat #'identity (nreverse out) "\n"))))
 
 (defun ngit--log-opt-value (a name args)
@@ -3251,6 +3324,7 @@ or nothing (no per-parent or combined merge diff)."
 that costs (patches or stats), commits shown in walk order, and no
 --follow (its changes decide the walk), --graph or --boundary (they read
 the walk's state as each commit is shown)."
+  (setq ngit-diff--mark-blank-eof ngit--pp-color)
   (setq ngit--log-ahead nil ngit--log-walk-error nil
         ngit--log-pre
         (and (or (memq 'patch ngit--ld-formats) (memq 'stat ngit--ld-formats)

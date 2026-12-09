@@ -440,6 +440,7 @@ sh test/diff-parallel.sh        # patches and diffstats from forked workers matc
 sh test/pack-index-corrupt.sh   # a corrupt fanout in a mapped pack index errors, never faults
 sh test/diffstat-classify.sh    # diffstat counts where xdiff's whole-file line classes matter
 sh test/log-parallel.sh         # log diffs computed per commit batch in workers match git and a serial run
+sh test/log-color.sh            # --color=always patches: whitespace errors, CRLF, header-like content
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)
