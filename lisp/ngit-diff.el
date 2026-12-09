@@ -817,7 +817,7 @@ whatever else a worker changes is lost."
     (if (>= num scale) 60000 (/ (* num 60000) scale))))
 
 (defun ngit-cmd-diff (repo args)
-  (let ((cached nil) (ctx 3) (out nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
+  (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
         (revs nil) (paths nil) (expanded-unmerged nil) (minimum nil)
         (exit-code nil) (quiet nil) (combined-output nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
@@ -945,7 +945,19 @@ whatever else a worker changes is lost."
               (setq separator t))))
         (when (and (not quiet) separator (eq out 'patch)) (ngit--emit "\n")))
       (when (and (not quiet) out)
-       (dolist (c changes)
+       ;; Between two trees every change is an ordinary pair: compute the
+       ;; patches in workers when there are enough of them.
+       (let ((texts (and (eq out 'patch) (= (length revs) 2) (cdr changes)
+                         (not (seq-some #'ngit--unmerged-stages changes))
+                         (progn
+                           (require 'ngit-log)
+                           (ngit-diff--parallel-texts
+                            (lambda (c) (ngit--emit-patch repo c ctx)) changes
+                            (lambda () (ngit--prewarm-diff-attrs repo changes)))))))
+         (when texts
+           (mapc #'ngit--emit texts)
+           (setq changes-emitted t)))
+       (dolist (c (unless changes-emitted changes))
         (if (null (ngit--unmerged-stages c))
             (pcase out
               ('name-only (ngit--emit (ngit-quote-path (ngit-diff--display (aref c 0))) "\n"))

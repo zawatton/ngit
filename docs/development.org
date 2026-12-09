@@ -328,8 +328,10 @@ wrote.
 
 ** Parallel patches
 
-=log -p= and =show= compute the patches of a commit with eight or more
-files in forked workers (=ngit-diff--parallel-texts=): up to four
+=log= and =show= compute the patches and diffstats of a commit with
+eight or more files in forked workers (=ngit-diff--parallel-texts=), as
+=diff= does for patches between two trees and for diffstats without
+unmerged paths: up to four
 processes, the caller included, bounded by the CPUs of the affinity
 mask and the memory budget.  Each takes the next file from a pipe that
 holds every file index, so one large file does not hold back a fixed
@@ -344,7 +346,9 @@ warnings come out once and as in a serial run.
 more files into three workers whatever the CPUs, which tests use.
 =NGIT_DIFF_PARALLEL_LOG= names a file that gets a line for each run the
 workers completed.  On nl-clone with four CPUs, =show 3edc5b18= (79
-files) went from 1194 to 511 ms and =log -p -20= from 3155 to 2135 ms.
+files) went from 1194 to 511 ms, its =--stat= from 878 to 460 ms,
+=log -p -20= from 3155 to 2135 ms and =diff HEAD~10 HEAD= from 502 to
+382 ms.
 Timing tools that pin one CPU see the serial path.
 
 ** Resident status sessions
@@ -410,7 +414,7 @@ sh test/switch-dwim.sh          # checkout/switch name resolution: tags and comm
 sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directories
 sh test/log-commit-graph.sh     # walks over a current, stale, removed and tampered commit-graph
 sh test/diff-attr-index.sh      # log, show and two-tree diffs ignore index-only .gitattributes
-sh test/diff-parallel.sh        # patches from forked workers match git and a serial run
+sh test/diff-parallel.sh        # patches and diffstats from forked workers match git and a serial run
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

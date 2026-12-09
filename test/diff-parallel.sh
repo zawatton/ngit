@@ -1,8 +1,9 @@
 #!/bin/sh
-# Patches computed by forked workers (ngit-diff--parallel-texts) must be
-# byte-identical to git and to a serial run: show, log -p and copies
-# over commits mixing modified, added, deleted, renamed, binary, mode,
-# symlink, quoted-name and large files.  NGIT_DIFF_PARALLEL=force splits
+# Patches and diffstats computed by forked workers
+# (ngit-diff--parallel-texts) must be byte-identical to git and to a
+# serial run: show, log, two-tree and work-tree diff over commits mixing
+# modified, added, deleted, renamed, binary, mode, symlink, quoted-name
+# and large files.  NGIT_DIFF_PARALLEL=force splits
 # any run into three workers even on one CPU, and the test checks through
 # NGIT_DIFF_PARALLEL_LOG that the workers really ran.
 # Usage: sh test/diff-parallel.sh
@@ -50,10 +51,15 @@ seq 1 50 > added.txt
 ln -sf d/f2.txt link
 git add -A && git commit -qm change || exit 1
 cp d/f5.txt d/copy5.txt && echo copy >> d/f6.txt && git add -A && git commit -qm copy || exit 1
+# Unstaged edits: work-tree diffstats count unstored bytes.
+i=0
+while [ $i -lt 12 ]; do echo "wt $i" >> "d/f$i.txt"; i=$((i + 1)); done
 
 pass=0 fail=0
 for args in "show HEAD~1" "show HEAD~1 --stat --patch" "log -p" "log -p --follow -- d/moved.txt" \
-    "show -M HEAD~1" "log -p --no-renames -2" "diff HEAD~2 HEAD" "log -p --stat"; do
+    "show -M HEAD~1" "log -p --no-renames -2" "diff HEAD~2 HEAD" "log -p --stat" \
+    "show --stat HEAD~1" "show --numstat HEAD~1" "log --shortstat" \
+    "diff --stat HEAD~2 HEAD" "diff --numstat HEAD~2" "diff --stat" "diff"; do
   # shellcheck disable=SC2086
   git $args > "$out/g" 2>&1; gs=$?
   for mode in force 0; do
@@ -67,7 +73,8 @@ for args in "show HEAD~1" "show HEAD~1 --stat --patch" "log -p" "log -p --follow
     fi
     ran=$([ -s "$out/log" ] && echo yes || echo no)
     case "$mode,$args" in
-      force,show\ HEAD~1*|force,log\ -p|force,show\ -M*)
+      force,show\ HEAD~1*|force,log\ -p|force,show\ -M*|force,show\ --*stat*|force,log\ --shortstat|\
+      force,diff\ HEAD~2\ HEAD|force,diff\ --*stat*)
         [ $ran = yes ] || { fail=$((fail + 1)); echo "FAIL: workers did not run: $args"; } ;;
       0,*) [ $ran = no ] || { fail=$((fail + 1)); echo "FAIL: workers ran with 0: $args"; } ;;
     esac

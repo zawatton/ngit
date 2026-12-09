@@ -2578,28 +2578,59 @@ cases: combining marks are zero and East Asian wide characters two."
       (ngit--pprint-rename (aref c 8) (aref c 0))
     (ngit-quote-path (aref c 0))))
 
+(defun ngit--stat-one (repo c)
+  "The diffstat of change C: (ADDED DELETED BINARY), or nil to omit it."
+  (let* ((path (aref c 0)) (old-path (or (aref c 8) path))
+         (old-bin (aref c 3)) (new-bin (aref c 5))
+         (may-differ (not (and old-bin new-bin (equal old-bin new-bin))))
+         (old (ngit--diff-blob repo (aref c 2) old-bin))
+         (new (ngit--diff-blob repo (aref c 4) new-bin))
+         (binary (or (and old-bin (/= (aref c 2) ngit-mode-gitlink)
+                          (ngit--binary-p repo old-path old))
+                     (and new-bin (/= (aref c 4) ngit-mode-gitlink)
+                          (ngit--binary-p repo path new)))))
+    (cond
+     (binary
+      (list (if may-differ (length new) 0) (if may-differ (length old) 0) t))
+     (may-differ
+      (let ((r (ngit--count-changed-lines old new)))
+        (unless (and (= (aref c 1) ?M) (= (car r) 0) (= (cdr r) 0)
+                     (= (aref c 2) (aref c 4)))
+          (list (car r) (cdr r) nil))))
+     (t (list 0 0 nil)))))
+
+(defun ngit--prewarm-diff-attrs (repo changes)
+  "Look up the diff attribute of every path of CHANGES, in order.
+Run before forking workers: their warnings then match a serial run, and
+the workers share the cached attribute stacks."
+  (dolist (c changes)
+    (ngit-attrs repo (aref c 0) '("diff"))
+    (when (aref c 8) (ngit-attrs repo (aref c 8) '("diff")))))
+
 (defun ngit--stat-entries (repo changes)
-  "diffstat entries [CHANGE ADDED DELETED BINARY] as compute_diffstat."
-  (let ((out nil))
+  "diffstat entries [CHANGE ADDED DELETED BINARY] as compute_diffstat.
+Large runs are counted in workers (`ngit-diff--parallel-texts'), which
+return each result as \"ADDED DELETED BINARY\" or \"-\"."
+  (let* ((texts (and (cdr changes)
+                     (ngit-diff--parallel-texts
+                      (lambda (c)
+                        (let ((r (ngit--stat-one repo c)))
+                          (ngit--emit (if r (format "%d %d %s" (nth 0 r) (nth 1 r)
+                                                    (if (nth 2 r) "1" "0"))
+                                        "-"))))
+                      changes
+                      (lambda () (ngit--prewarm-diff-attrs repo changes)))))
+         (i 0) (out nil))
     (dolist (c changes)
-      (let* ((path (aref c 0)) (old-path (or (aref c 8) path))
-             (old-bin (aref c 3)) (new-bin (aref c 5))
-             (may-differ (not (and old-bin new-bin (equal old-bin new-bin))))
-             (old (ngit--diff-blob repo (aref c 2) old-bin))
-             (new (ngit--diff-blob repo (aref c 4) new-bin))
-             (binary (or (and old-bin (/= (aref c 2) ngit-mode-gitlink)
-                              (ngit--binary-p repo old-path old))
-                         (and new-bin (/= (aref c 4) ngit-mode-gitlink)
-                              (ngit--binary-p repo path new)))))
-        (cond
-         (binary
-          (push (vector c (if may-differ (length new) 0) (if may-differ (length old) 0) t) out))
-         (may-differ
-          (let ((r (ngit--count-changed-lines old new)))
-            (unless (and (= (aref c 1) ?M) (= (car r) 0) (= (cdr r) 0)
-                         (= (aref c 2) (aref c 4)))
-              (push (vector c (car r) (cdr r) nil) out))))
-         (t (push (vector c 0 0 nil) out)))))
+      (let ((r (if texts
+                   (let ((text (aref texts i)))
+                     (unless (string= text "-")
+                       (let ((f (split-string text " ")))
+                         (list (string-to-number (nth 0 f)) (string-to-number (nth 1 f))
+                               (string= (nth 2 f) "1")))))
+                 (ngit--stat-one repo c))))
+        (when r (push (vector c (nth 0 r) (nth 1 r) (nth 2 r)) out)))
+      (setq i (1+ i)))
     (nreverse out)))
 
 (defun ngit--stat-summary-line (files adds dels)
@@ -2746,12 +2777,7 @@ cases: combining marks are zero and East Asian wide characters two."
              (texts (and (cdr changes)
                          (ngit-diff--parallel-texts
                           emit-one changes
-                          ;; Attributes first, in order: their warnings then
-                          ;; match a serial run, and the workers share them.
-                          (lambda ()
-                            (dolist (c changes)
-                              (ngit-attrs repo (aref c 0) '("diff"))
-                              (when (aref c 8) (ngit-attrs repo (aref c 8) '("diff")))))))))
+                          (lambda () (ngit--prewarm-diff-attrs repo changes))))))
         (if texts
             (mapc #'ngit--emit texts)
           (dolist (c changes) (funcall emit-one c)))))))

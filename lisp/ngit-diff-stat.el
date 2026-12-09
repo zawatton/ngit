@@ -14,22 +14,44 @@
     (dolist (e entries) (unless (eq (aref e 3) 'unmerged) (setq files (1+ files))))
     (if (= files 0) " 0 files changed\n" (ngit--stat-summary-line files adds dels))))
 
+(defun ngit-diff--stat-counts (repo c)
+  "(ADDED DELETED BINARY) of the ordinary change C."
+  (let* ((path (aref c 0)) (old-path (or (aref c 8) path))
+         (old (ngit--diff-blob repo (aref c 2) (aref c 3)))
+         (new (or (aref c 7) (ngit--diff-blob repo (aref c 4) (aref c 5))))
+         (binary (or (ngit--binary-p repo old-path old) (ngit--binary-p repo path new))))
+    (if binary
+        (list (length new) (length old) t)
+      (let ((counts (ngit--count-changed-lines old new)))
+        (list (car counts) (cdr counts) nil)))))
+
 (defun ngit-diff--stat-entries (repo changes)
-  "Build diffstat entries using unstored work-tree bytes when available."
-  (let (out)
+  "Build diffstat entries using unstored work-tree bytes when available.
+Without unmerged paths, large runs are counted in workers
+(`ngit-diff--parallel-texts')."
+  (let ((texts (and (cdr changes)
+                    (not (seq-some #'ngit--unmerged-stages changes))
+                    (ngit-diff--parallel-texts
+                     (lambda (c)
+                       (let ((r (ngit-diff--stat-counts repo c)))
+                         (ngit--emit (format "%d %d %s" (nth 0 r) (nth 1 r)
+                                             (if (nth 2 r) "1" "0")))))
+                     changes
+                     (lambda () (ngit--prewarm-diff-attrs repo changes)))))
+        (i 0) out)
     (dolist (c changes)
       (if (ngit--unmerged-stages c)
           (push (vector c 0 0 'unmerged) out)
-       (let* ((path (aref c 0)) (old-path (or (aref c 8) path))
-             (old (ngit--diff-blob repo (aref c 2) (aref c 3)))
-             (new (or (aref c 7) (ngit--diff-blob repo (aref c 4) (aref c 5))))
-             (binary (or (ngit--binary-p repo old-path old) (ngit--binary-p repo path new)))
-             (counts (unless binary (ngit--count-changed-lines old new)))
-             (display (copy-sequence c)))
-        (aset display 0 (ngit-diff--display path))
-        (when (aref c 8) (aset display 8 (ngit-diff--display (aref c 8))))
-        (push (vector display (if binary (length new) (car counts))
-                      (if binary (length old) (cdr counts)) binary) out))))
+        (let ((r (if texts
+                     (let ((f (split-string (aref texts i) " ")))
+                       (list (string-to-number (nth 0 f)) (string-to-number (nth 1 f))
+                             (string= (nth 2 f) "1")))
+                   (ngit-diff--stat-counts repo c)))
+              (display (copy-sequence c)))
+          (aset display 0 (ngit-diff--display (aref c 0)))
+          (when (aref c 8) (aset display 8 (ngit-diff--display (aref c 8))))
+          (push (vector display (nth 0 r) (nth 1 r) (nth 2 r)) out)))
+      (setq i (1+ i)))
     (nreverse out)))
 
 (defun ngit-diff--emit-stat (entries)
