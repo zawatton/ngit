@@ -344,8 +344,11 @@ warnings come out once and as in a serial run.
 
 =NGIT_DIFF_PARALLEL=0= turns this off; =force= splits any run of two or
 more files into three workers whatever the CPUs, which tests use.
-=NGIT_DIFF_PARALLEL_LOG= names a file that gets a line for each run the
-workers completed.  On nl-clone with four CPUs, =show 3edc5b18= (79
+=NGIT_DIFF_PARALLEL_LOG= names a file that gets a line for each split run:
+=ok SHARES ITEMS=, or =fallback SHARES ITEMS= when it was redone
+serially (correct output, only slower; tests treat it as a failure).
+A process allowed one CPU checks only the affinity mask and stays
+serial.  On nl-clone with four CPUs, =show 3edc5b18= (79
 files) went from 1194 to 511 ms, its =--stat= from 878 to 460 ms,
 =log -p -20= from 3155 to 2135 ms and =diff HEAD~10 HEAD= from 502 to
 382 ms.
@@ -415,6 +418,7 @@ sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directo
 sh test/log-commit-graph.sh     # walks over a current, stale, removed and tampered commit-graph
 sh test/diff-attr-index.sh      # log, show and two-tree diffs ignore index-only .gitattributes
 sh test/diff-parallel.sh        # patches and diffstats from forked workers match git and a serial run
+sh test/pack-index-corrupt.sh   # a corrupt fanout in a mapped pack index errors, never faults
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

@@ -45,6 +45,7 @@ sed -i 's/^30000$/middle/' big.txt
 printf 'a\0c\n' > bin.dat
 chmod +x run.sh
 echo new >> "sp ace/n.txt"
+echo more >> "d/e/caf$(printf '\303\251').txt"
 git rm -qf d/f29.txt
 git mv d/f28.txt d/moved.txt
 seq 1 50 > added.txt
@@ -71,7 +72,10 @@ for args in "show HEAD~1" "show HEAD~1 --stat --patch" "log -p" "log -p --follow
     else
       fail=$((fail + 1)); echo "FAIL ($mode): $args"; diff "$out/g" "$out/n" | head -6
     fi
-    ran=$([ -s "$out/log" ] && echo yes || echo no)
+    ran=$(grep -q '^ok' "$out/log" 2>/dev/null && echo yes || echo no)
+    if grep -q '^fallback' "$out/log" 2>/dev/null; then
+      fail=$((fail + 1)); echo "FAIL: workers fell back to serial ($mode): $args"
+    fi
     case "$mode,$args" in
       force,show\ HEAD~1*|force,log\ -p|force,show\ -M*|force,show\ --*stat*|force,log\ --shortstat|\
       force,diff\ HEAD~2\ HEAD|force,diff\ --*stat*)

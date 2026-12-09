@@ -502,17 +502,25 @@ else splits large runs over the CPUs this process may use."
     (nl-ffi-memory-release owner)
     (max count 1)))
 
+(defvar ngit-diff--cpu-count nil "Cached `ngit-diff--cpus'.")
+
 (defun ngit-diff--parallel-shares (n)
-  "How many processes should compute N patches, or nil to stay serial."
+  "How many processes should compute N patches, or nil to stay serial.
+The cheap tests come first: a run pinned to one CPU pays one syscall."
   (let ((mode (ngit-diff--parallel-mode)))
     (and (not (eq mode 'off))
          (eq system-type 'gnu/linux)
-         (file-directory-p "/proc/self/fd")
          (>= n (if (eq mode 'force) 2 ngit-diff--parallel-min))
-         (progn (require 'ngit-transport-index) (require 'ngit-transport-memory)
-                (ngit-transport-index--single-thread-p))
+         (or (eq mode 'force)
+             (>= (or ngit-diff--cpu-count (setq ngit-diff--cpu-count (ngit-diff--cpus))) 2))
+         (file-directory-p "/proc/self/fd")
+         ;; fork is safe only while this process has one thread.
+         (= (length (directory-files (concat "/proc/" (number-to-string (emacs-pid)) "/task")
+                                     nil "\\`[0-9]"))
+            1)
          (let ((shares (if (eq mode 'force) 3
-                         (min ngit-diff--parallel-max (ngit-diff--cpus) (/ n 2)
+                         (require 'ngit-transport-memory)
+                         (min ngit-diff--parallel-max ngit-diff--cpu-count (/ n 2)
                               (1+ (ngit-transport-memory-workers ngit-diff--parallel-max))))))
            (and (>= shares 2) (min shares n))))))
 
@@ -656,10 +664,12 @@ whatever else a worker changes is lost."
           (dolist (fd fds) (syscall-direct ngit-native--sys-close fd 0 0 0 0 0))
           (nl-ffi-memory-release status-owner))
         (let ((log (getenv "NGIT_DIFF_PARALLEL_LOG")))
-          ;; Lets tests see that the workers ran and succeeded.
-          (when (and log ok)
+          ;; Lets tests see whether the workers ran and succeeded: a
+          ;; fallback still prints the right output, only slower.
+          (when log
             (let ((coding-system-for-write 'no-conversion))
-              (write-region (format "%d %d\n" shares n) nil log t 'silent))))
+              (write-region (format "%s %d %d\n" (if ok "ok" "fallback") shares n)
+                            nil log t 'silent))))
         (and ok texts)))))
 
 (defun ngit--emit-patch (repo c ctx)
