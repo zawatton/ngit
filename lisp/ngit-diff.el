@@ -904,7 +904,35 @@ whatever else a worker changes is lost."
       (setq i (1+ i)))
     (if (>= num scale) 60000 (/ (* num 60000) scale))))
 
+(defvar ngit--pp-color)
+
 (defun ngit-cmd-diff (repo args)
+  "git diff; --color[=WHEN] and color.diff / color.ui colour the output
+as log does.  Output is never a terminal here, so only \"always\"
+colors."
+  (let ((color (or (ngit-config-get repo "color.diff") (ngit-config-get repo "color.ui")))
+        (rest nil) (end nil))
+    (dolist (a args)
+      (cond (end (push a rest))
+            ((string= a "--") (setq end t) (push a rest))
+            ((or (string= a "--color") (string-prefix-p "--color=" a) (string= a "--no-color"))
+             (setq color (cond ((string= a "--color") "always")
+                               ((string= a "--no-color") "never")
+                               (t (substring a 8))))
+             (unless (member color '("always" "never" "auto"))
+               (ngit--die-with 129 "error: option `color' expects \"always\", \"auto\", or \"never\"")))
+            (t (push a rest))))
+    (if (not (equal color "always"))
+        (ngit--cmd-diff-1 repo (nreverse rest))
+      (require 'ngit-log)
+      (let* ((ngit--pp-color t) (ngit-diff--mark-blank-eof t) (status nil)
+             (text (let ((ngit--out nil))
+                     (setq status (ngit--cmd-diff-1 repo (nreverse rest)))
+                     (apply #'concat (nreverse ngit--out)))))
+        (ngit--emit (ngit--color-log-diff text))
+        status))))
+
+(defun ngit--cmd-diff-1 (repo args)
   (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
         (revs nil) (paths nil) (expanded-unmerged nil) (minimum nil)
         (exit-code nil) (quiet nil) (combined-output nil)

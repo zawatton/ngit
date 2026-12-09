@@ -3049,7 +3049,7 @@ of the file start, and are dropped."
          ((or (string= a "--color") (string-prefix-p "--color=" a) (string= a "--no-color"))
           (let ((value (cond ((string= a "--color") "always") ((string= a "--no-color") "never")
                              (t (substring a 8)))))
-            (unless (member value '("always" "never" "auto")) (ngit--die "fatal: option `color' expects \"always\", \"auto\", or \"never\""))
+            (unless (member value '("always" "never" "auto")) (ngit--die-with 129 "error: option `color' expects \"always\", \"auto\", or \"never\""))
             (setq ngit--pp-color (string= value "always"))))
          ((string= a "-m") (setq ngit--ld-merge 'separate ngit--rv-simplify-history nil))
          ((member a '("--cc" "-c"))
