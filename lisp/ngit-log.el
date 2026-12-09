@@ -2698,8 +2698,13 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 (defun ngit--scale-linear (it width max-change)
   (if (= it 0) 0 (+ 1 (/ (* it (1- width)) max-change))))
 
+(defvar ngit--stat-width-fixed nil
+  "When non-nil, the diffstat width regardless of COLUMNS: format-patch
+sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
+
 (defun ngit--stat-width ()
-  (let* ((env (getenv "COLUMNS"))
+  (let* ((env (if ngit--stat-width-fixed (number-to-string ngit--stat-width-fixed)
+                (getenv "COLUMNS")))
          (n (and env (string-to-number env))))
     ;; show_stats subtracts strlen of the line prefix (the graph padding
     ;; line, its color codes included) from the terminal width.

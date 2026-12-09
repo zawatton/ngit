@@ -14,6 +14,13 @@
 (defconst ngit-patch--version "2.47.3")
 
 (defvar ngit--attr-skip-index)
+(defvar ngit--stat-width-fixed)
+(defvar ngit--pp-color)
+(defvar ngit-diff--mark-blank-eof)
+
+(defvar ngit-patch--color nil
+  "Non-nil when format-patch was given --color[=always].  Unlike diff and
+log, format-patch ignores color.ui and color.diff.")
 
 (defun ngit-patch--binary (repo old new)
   "Load the literal binary patch encoder only for a selected binary pair."
@@ -60,13 +67,21 @@
                 "Date: " (ngit-show-date (nth 1 author) (nth 2 author) '(rfc)) "\n"
                 (ngit-patch--subject-prefix subject number total numbered) "\n")
     (unless (string= body "")
-      (ngit--emit (string-trim-right body) "\n\n"))
+      (ngit--emit (string-trim-right body) "\n"))
     (ngit--emit "---\n")
-    (let ((entries (ngit--stat-entries repo changes)))
-      (ngit--emit-stat entries)
-      (ngit--emit-summary changes))
-    (ngit--emit "\n")
-    (dolist (change changes) (ngit--emit-patch repo change 3))
+    ;; Only the diff output is colored, never the headers, the message or
+    ;; the signature.
+    (let* ((ngit--pp-color ngit-patch--color)
+           (ngit-diff--mark-blank-eof ngit-patch--color)
+           (diff (let ((ngit--out nil))
+                   (let ((entries (ngit--stat-entries repo changes))
+                         (ngit--stat-width-fixed 72))
+                     (ngit--emit-stat entries)
+                     (ngit--emit-summary changes))
+                   (ngit--emit "\n")
+                   (dolist (change changes) (ngit--emit-patch repo change 3))
+                   (apply #'concat (nreverse ngit--out)))))
+      (ngit--emit (if ngit-patch--color (ngit--color-log-diff diff) diff)))
     (ngit--emit "-- \n" ngit-patch--version "\n\n")
     (apply #'concat (nreverse ngit--out))))
 
@@ -99,7 +114,7 @@
 
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
-  (let ((ngit--attr-skip-index t) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
+  (let ((ngit--attr-skip-index t) (ngit-patch--color nil) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
         (paths nil))
     (while args
       (let ((arg (pop args)))
@@ -110,6 +125,14 @@
               ((string-match "\\`-\\([0-9]+\\)\\'" arg)
                (setq max-count (string-to-number (match-string 1 arg))))
               ((member arg '("-o" "--output-directory")) (setq outdir (pop args)))
+              ((ngit--color-option-p arg)
+               (let ((value (cond ((string= arg "--color") "always")
+                                  ((string= arg "--no-color") "never")
+                                  (t (substring arg 8)))))
+                 (unless (member value '("always" "never" "auto"))
+                   (ngit--die-with 129 "error: option `color' expects \"always\", \"auto\", or \"never\""))
+                 ;; Never a terminal here: auto is off.
+                 (setq ngit-patch--color (string= value "always"))))
               ((string-prefix-p "--output-directory=" arg) (setq outdir (substring arg 19)))
               ((string-prefix-p "-" arg) (ngit--die "ngit: format-patch: unsupported argument %s" arg))
               (t (push arg revisions)))))
