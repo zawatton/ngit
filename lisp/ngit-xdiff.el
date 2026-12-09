@@ -702,8 +702,10 @@ classifying every line."
           ((= n2 0) (list (vector 0 0 n1 0)))
           (t (ngit-xdiff--diff-script-1 recs1 recs2 indent-heuristic)))))
 
-(defun ngit-xdiff--diff-script-1 (recs1 recs2 indent-heuristic)
-  "The general case of `ngit-xdiff--diff-script'."
+(defun ngit-xdiff--mark-changes (recs1 recs2)
+  "Classify RECS1 and RECS2 and mark their changed records, as xdiff does
+before compaction.  Return [HA1 HA2 RCHG1 RCHG2]: class indices and
+change marks (index K+1 for record K)."
   (let* ((n1 (length recs1)) (n2 (length recs2))
          (table (make-hash-table :test 'equal :size (+ n1 n2 1)))
          (counts (vector (make-vector (+ n1 n2 1) 0)
@@ -738,6 +740,13 @@ classifying every line."
       (ngit-xdiff--recs-cmp (cdr r1) (car r1) rchg1 0 nreff1
                             (cdr r2) (car r2) rchg2 0 nreff2 nil))
     (setq ngit-xdiff--kvdf nil ngit-xdiff--kvdb nil)
+    (vector ha1 ha2 rchg1 rchg2)))
+
+(defun ngit-xdiff--diff-script-1 (recs1 recs2 indent-heuristic)
+  "The general case of `ngit-xdiff--diff-script'."
+  (let* ((n1 (length recs1)) (n2 (length recs2))
+         (m (ngit-xdiff--mark-changes recs1 recs2))
+         (ha1 (aref m 0)) (ha2 (aref m 1)) (rchg1 (aref m 2)) (rchg2 (aref m 3)))
     (let ((xdf1 (vector n1 ha1 rchg1 recs1 (make-vector (max n1 1) -2)))
           (xdf2 (vector n2 ha2 rchg2 recs2 (make-vector (max n2 1) -2))))
       (ngit-xdiff--change-compact xdf1 xdf2 indent-heuristic)
@@ -755,6 +764,27 @@ CONTEXT is the number of context lines.  Return \"\" when equal."
         (if script
             (ngit-xdiff--emit recs1 recs2 script context)
           ""))))
+
+(defun ngit-xdiff-changed-lines (old new)
+  "Return (ADDED . DELETED) lines between OLD and NEW, as git's diffstat.
+Both files are classified whole, as xdiff does: the counts of identical
+leading and trailing lines decide which changed lines xdl_cleanup_records
+may discard, so cutting those lines off first changes the result
+\(53-mu4e-tools.org in anvil: 25/13, 23/11 when cut).  Compaction moves
+changes but never changes their number, so it is skipped.  The records
+come from `ngit-xdiff--split-shared', which hits only when a caller
+passes the same string object again (log --stat reads each blob afresh,
+so it rarely does yet)."
+  (if (string= old new)
+      (cons 0 0)
+    (let* ((m (ngit-xdiff--mark-changes (ngit-xdiff--split-shared old)
+                                        (ngit-xdiff--split-shared new)))
+           (rchg1 (aref m 2)) (rchg2 (aref m 3))
+           (add 0) (del 0) (k 1) (n1 (- (length rchg1) 2)) (n2 (- (length rchg2) 2)))
+      (while (<= k n1) (when (= (aref rchg1 k) 1) (setq del (1+ del))) (setq k (1+ k)))
+      (setq k 1)
+      (while (<= k n2) (when (= (aref rchg2 k) 1) (setq add (1+ add))) (setq k (1+ k)))
+      (cons add del))))
 
 (provide 'ngit-xdiff)
 

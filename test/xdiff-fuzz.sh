@@ -3,7 +3,9 @@
 # `git diff --no-index` on N deterministic pseudo-random file pairs.
 #
 # Usage: sh test/xdiff-fuzz.sh [N]
-# Environment: NGIT_NELISP (default: nelisp), NGIT_FUZZ_SEED0 (default: 1).
+# Environment: NGIT_NELISP (default: nelisp), NGIT_FUZZ_SEED0 (default: 1),
+# NGIT_FUZZ_NUMSTAT=1 to compare line counts (git's diffstat, from
+# `ngit-xdiff-changed-lines') against `git diff --no-index --numstat'.
 # Exit status 0 iff every case matches.
 
 n=${1:-100}
@@ -138,14 +140,18 @@ while [ "$i" -le "$n" ]; do
     d="$tmp/c$i"
     mkdir "$d"
     ctx=$(gen "$seed" "$d")
-    git diff --no-index -U"$ctx" "$d/a" "$d/b" | sed -n '/^@@/,$p' > "$d/expect"
+    if [ -n "${NGIT_FUZZ_NUMSTAT:-}" ]; then
+        git diff --no-index --numstat "$d/a" "$d/b" | cut -f1,2 > "$d/expect"
+    else
+        git diff --no-index -U"$ctx" "$d/a" "$d/b" | sed -n '/^@@/,$p' > "$d/expect"
+    fi
     echo "$d/a $d/b $ctx" >> "$list"
     echo "$seed" > "$d/seed"
     i=$((i + 1))
 done
 
 start=$(date +%s)
-"$nelisp" --load "$root/test/xdiff-driver.el" -- --list "$list" > "$tmp/out"
+"$nelisp" --load "$root/test/xdiff-driver.el" -- ${NGIT_FUZZ_NUMSTAT:+--numstat} --list "$list" > "$tmp/out"
 rc=$?
 end=$(date +%s)
 if [ "$rc" -ne 0 ]; then
@@ -172,5 +178,5 @@ while [ "$i" -le "$n" ]; do
     i=$((i + 1))
 done
 
-echo "xdiff-fuzz: $((n - fail))/$n cases identical (driver $((end - start))s)"
+echo "xdiff-fuzz${NGIT_FUZZ_NUMSTAT:+ (numstat)}: $((n - fail))/$n cases identical (driver $((end - start))s)"
 [ "$fail" -eq 0 ] && [ "$rc" -eq 0 ]

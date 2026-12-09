@@ -7,6 +7,9 @@
 ;;     FILE holds one "OLD NEW CONTEXT" triple per line; for each case the
 ;;     driver prints a separator line "@@@NGIT-XDIFF-CASE@@@" followed by
 ;;     the hunks.
+;;   nelisp --load test/xdiff-driver.el -- --numstat --list FILE
+;;     the same, printing "ADDED<TAB>DELETED" from
+;;     `ngit-xdiff-changed-lines' (git's diffstat) for each case.
 
 (load (expand-file-name "../lisp/ngit-xdiff.el"
                         (file-name-directory load-file-name))
@@ -18,12 +21,19 @@
     (insert-file-contents-literally f)
     (buffer-string)))
 
+(defvar ngit-xdiff-driver--numstat nil)
+
 (defun ngit-xdiff-driver--run (a b ctx)
-  (princ (ngit-xdiff-unified (ngit-xdiff-driver--read a)
-                             (ngit-xdiff-driver--read b)
-                             ctx)))
+  (let ((old (ngit-xdiff-driver--read a)) (new (ngit-xdiff-driver--read b)))
+    (if (not ngit-xdiff-driver--numstat)
+        (princ (ngit-xdiff-unified old new ctx))
+      (unless (string= old new)
+        (let ((r (ngit-xdiff-changed-lines old new)))
+          (princ (format "%d\t%d\n" (car r) (cdr r))))))))
 
 (let ((args (cdr (member "--" command-line-args))))
+  (when (equal (car args) "--numstat")
+    (setq ngit-xdiff-driver--numstat t args (cdr args)))
   (condition-case err
       (if (equal (car args) "--list")
           (dolist (line (split-string (ngit-xdiff-driver--read (nth 1 args))
