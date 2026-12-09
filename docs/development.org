@@ -281,6 +281,34 @@ to ngit and git ignores it. On a 2,441-file clone with 254 directories,
 =status= went from 135 ms to 121 ms; =test/untracked-cache.sh= checks reuse and
 every invalidation against git run without its own untracked cache.
 
+** Commit-graph
+
+Revision walks read parents, the committer date and the tree from
+=objects/info/commit-graph= instead of inflating each commit, as git's
+=parse_commit_in_graph= does: about 19 µs a commit against 100.  A commit
+read that way is marked =graph=; the accessors of its body, author,
+committer and message parse the object on first use and fill in only
+those slots, since the walk may already have rewritten its parents.
+- The graph is opened only after a walk has parsed 100 commits from
+  objects: reading nl-clone's 665 KB file costs about 8 ms.
+- A log that shows the body of nearly every commit it walks (built-in
+  formats, =--grep=, user formats with body placeholders) still parses
+  objects unless the walk is limited or path-limited, since it inflates
+  every commit anyway.
+- Like git, ngit ignores the graph with =core.commitGraph=false=, a
+  =shallow= file, =info/grafts= or replace refs; it also ignores a split
+  graph (=commit-graphs/=) and a graph with base graphs.  A commit
+  missing from the graph is parsed from its object.
+
+On nl-clone (3,833 commits), =log --format=%H= went from 529 to 205 ms
+and =rev-list HEAD= from 419 to 143 ms.  =test/log-commit-graph.sh=
+compares walks against git over a current, stale, removed and tampered
+graph.  With a graph whose dates disagree with the objects, ngit matches
+git only in walks that use the graph: git reads it from the first commit,
+ngit only after 100 and not in unlimited walks that show bodies.  Git
+writes the graph from the objects, so the two agree on any graph it
+wrote.
+
 ** Resident status sessions
 
 The experimental =status-server= command keeps one repository open for repeated
@@ -342,6 +370,7 @@ sh test/untracked-cache.sh [PAUSE] # core.untrackedCache reuse and invalidation 
 sh test/commit-attr-summary.sh  # commit summaries with index-only .gitattributes
 sh test/switch-dwim.sh          # checkout/switch name resolution: tags and commits before remote guesses
 sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directories
+sh test/log-commit-graph.sh     # walks over a current, stale, removed and tampered commit-graph
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

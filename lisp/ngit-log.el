@@ -19,19 +19,22 @@
 ;;;; Commit objects
 
 ;; A commit is [HEX FLAGS PARENTS DATE TREE DATA AUTHOR COMMITTER MESSAGE
-;; AUX PARSED ORIG-PARENTS INDEX].  PARENTS is a list of commits that
+;; AUX PARSED ORIG-PARENTS GRAPH-HINT].  PARENTS is a list of commits that
 ;; simplification and parent rewriting may change; ORIG-PARENTS keeps the
 ;; parsed list.  AUX holds the in-degree during a topological sort.
+;; PARSED is nil, t, or `graph' when only PARENTS, DATE and TREE came from
+;; the commit-graph; GRAPH-HINT is (GRAPH . POSITION) once a child read
+;; from GRAPH has named it.
 
 (defmacro ngit--c-hex (c) `(aref ,c 0))
 (defmacro ngit--c-flags (c) `(aref ,c 1))
 (defmacro ngit--c-parents (c) `(aref ,c 2))
 (defmacro ngit--c-date (c) `(aref ,c 3))
 (defmacro ngit--c-tree (c) `(aref ,c 4))
-(defmacro ngit--c-data (c) `(aref ,c 5))
-(defmacro ngit--c-author (c) `(aref ,c 6))
-(defmacro ngit--c-committer (c) `(aref ,c 7))
-(defmacro ngit--c-message (c) `(aref ,c 8))
+(defmacro ngit--c-data (c) `(aref (ngit--c-full ,c) 5))
+(defmacro ngit--c-author (c) `(aref (ngit--c-full ,c) 6))
+(defmacro ngit--c-committer (c) `(aref (ngit--c-full ,c) 7))
+(defmacro ngit--c-message (c) `(aref (ngit--c-full ,c) 8))
 (defmacro ngit--c-aux (c) `(aref ,c 9))
 (defmacro ngit--c-parsed (c) `(aref ,c 10))
 (defmacro ngit--c-orig-parents (c) `(aref ,c 11))
@@ -65,7 +68,7 @@
 (defun ngit-commit (hex)
   "Return the (possibly unparsed) commit vector for HEX."
   (or (gethash hex ngit--commit-table)
-      (puthash hex (vector hex 0 nil 0 nil nil nil nil nil nil nil nil)
+      (puthash hex (vector hex 0 nil 0 nil nil nil nil nil nil nil nil nil)
                ngit--commit-table)))
 
 (defun ngit--ident-date (ident)
@@ -81,8 +84,10 @@
         0))))
 
 (defun ngit-parse-commit-object (repo c)
-  "Parse commit C (once) from REPO's object store; return C."
-  (unless (ngit--c-parsed c)
+  "Parse commit C (once) from REPO's object store; return C.
+For a commit read from the commit-graph, fill in only the slots the
+graph lacks: the walk may already have rewritten its parents."
+  (unless (eq (ngit--c-parsed c) t)
     (let* ((obj (ngit-read-object repo (ngit-unhex (ngit--c-hex c))))
            (data (cdr obj)))
       (unless (eq (car obj) 'commit)
@@ -90,10 +95,11 @@
       (let* ((parsed (ngit-parse-commit data))
              (parents (mapcar #'ngit-commit (ngit-header-all parsed "parent")))
              (committer (or (ngit-header parsed "committer") "")))
-        (aset c 2 parents)
-        (aset c 11 parents)
-        (aset c 3 (ngit--ident-date committer))
-        (aset c 4 (ngit-header parsed "tree"))
+        (unless (ngit--c-parsed c)
+          (aset c 2 parents)
+          (aset c 11 parents)
+          (aset c 3 (ngit--ident-date committer))
+          (aset c 4 (ngit-header parsed "tree")))
         (aset c 5 data)
         (aset c 6 (or (ngit-header parsed "author") ""))
         (aset c 7 committer)
@@ -205,7 +211,162 @@
 (defvar ngit--rv-boundary nil)
 (defvar ngit--rv-no-walk nil)
 
-(defun ngit--parse (c) (ngit-parse-commit-object ngit--rv-repo c))
+;;;; Commit-graph file (commit-graph.c)
+
+;; A long walk reads parents, dates and trees from objects/info/commit-graph
+;; instead of inflating every commit: about 19 us a commit against 100.
+;; Such a commit is marked `graph' in its PARSED slot; the accessors of
+;; DATA, AUTHOR, COMMITTER and MESSAGE parse the object on first use and
+;; fill only those slots, so parent rewriting done meanwhile survives.
+
+(defconst ngit--cg-threshold 100
+  "Commits the walk parses from objects before it opens the commit-graph.
+Opening nl-clone's 665 KB graph costs about 8 ms, the parsing of 100
+commits from their objects.")
+
+(defvar ngit--cg-count 0 "Commits parsed by the walk so far.")
+(defvar ngit--cg-body nil
+  "Non-nil when log shows the body of nearly every commit it walks.
+Such a walk must parse each object anyway, so it skips the graph unless
+it is limited or path-limited, where most walked commits are not shown.")
+(defvar ngit--cg nil
+  "nil before the commit-graph is looked for, else (COMMONDIR . GRAPH).
+GRAPH is nil when there is no usable graph, else [DATA OIDF OIDL CDAT
+EDGE COUNT] with chunk offsets into DATA.")
+
+(defconst ngit--cg-no-parent 1879048192 "GRAPH_PARENT_NONE, 0x70000000.")
+(defconst ngit--cg-extra-edges 2147483648 "GRAPH_EXTRA_EDGES_NEEDED, 0x80000000.")
+
+(defun ngit--cg-usable-p (repo)
+  "Non-nil unless git would ignore the commit-graph of REPO: it is turned
+off, or grafts, a shallow file or replace refs change parents.  ngit
+implements none of those, so it keeps parsing objects there as before."
+  (let ((common (ngit-repo-commondir repo)))
+    (and (ngit-config-bool repo "core.commitGraph" t)
+         (not (file-exists-p (expand-file-name "shallow" common)))
+         (not (file-exists-p (expand-file-name "info/grafts" common)))
+         (not (file-directory-p (expand-file-name "refs/replace" common)))
+         (let ((packed (expand-file-name "packed-refs" common)))
+           (not (and (file-exists-p packed)
+                     (string-search " refs/replace/" (ngit--read-file packed))))))))
+
+(defun ngit--cg-open (repo)
+  "Read and check REPO's commit-graph file; return GRAPH or nil.
+A split graph (commit-graphs/) or one with base graphs is not used."
+  (let* ((path (concat (ngit--objects-dir repo) "info/commit-graph"))
+         (attrs (file-attributes path))
+         (size (and attrs (file-attribute-size attrs))))
+    (when (and size (> size 1100) (ngit--cg-usable-p repo))
+      (let* ((s (ngit-native-read-file path size))
+             (n (length s))
+             (nchunks (aref s 6))
+             (chunks nil)
+             (i 0))
+        (when (and (= n size) (string= (substring s 0 4) "CGPH")
+                   (= (aref s 4) 1) (= (aref s 5) 1) (= (aref s 7) 0)
+                   (<= (+ 8 (* 12 (1+ nchunks))) n))
+          (while (< i nchunks)
+            (let ((p (+ 8 (* 12 i))))
+              (push (cons (substring s p (+ p 4))
+                          (+ (* 4294967296 (ngit--be32 s (+ p 4))) (ngit--be32 s (+ p 8))))
+                    chunks))
+            (setq i (1+ i)))
+          (let ((fan (cdr (assoc "OIDF" chunks)))
+                (oidl (cdr (assoc "OIDL" chunks)))
+                (cdat (cdr (assoc "CDAT" chunks)))
+                (edge (cdr (assoc "EDGE" chunks))))
+            (when (and fan oidl cdat (<= (+ fan 1024) n))
+              (let ((count (ngit--be32 s (+ fan 1020))))
+                (when (and (<= (+ oidl (* 20 count)) n) (<= (+ cdat (* 36 count)) n))
+                  (vector s fan oidl cdat edge count))))))))))
+
+(defun ngit--cg-graph (repo)
+  "REPO's commit-graph once the walk has parsed enough commits, else nil."
+  (when (and (>= ngit--cg-count ngit--cg-threshold)
+             (or (not ngit--cg-body) ngit--rv-limited ngit--rv-paths))
+    (let ((common (ngit-repo-commondir repo)))
+      (unless (equal (car ngit--cg) common)
+        (setq ngit--cg (cons common (ngit--cg-open repo))))
+      (cdr ngit--cg))))
+
+(defun ngit--cg-find (g bin)
+  "Position of the 20-byte name BIN in graph G, or nil."
+  (let* ((s (aref g 0)) (fan (aref g 1)) (oidl (aref g 2)) (b0 (aref bin 0))
+         (lo (if (= b0 0) 0 (ngit--be32 s (+ fan (* 4 (1- b0))))))
+         (hi (ngit--be32 s (+ fan (* 4 b0))))
+         (found nil))
+    (while (< lo hi)
+      (let* ((mid (/ (+ lo hi) 2))
+             (at (+ oidl (* 20 mid)))
+             (r (compare-strings s at (+ at 20) bin 0 20)))
+        (cond ((eq r t) (setq found mid lo hi))
+              ((< r 0) (setq lo (1+ mid)))
+              (t (setq hi mid)))))
+    found))
+
+(defun ngit--cg-commit (g pos)
+  "The commit at position POS of graph G, remembering (G . POS) in it."
+  (let* ((at (+ (aref g 2) (* 20 pos)))
+         (c (ngit-commit (ngit-hex (substring (aref g 0) at (+ at 20))))))
+    (unless (aref c 12) (aset c 12 (cons g pos)))
+    c))
+
+(defun ngit--cg-fill (g c pos)
+  "Set the parents, date and tree of commit C from position POS of G."
+  (let* ((s (aref g 0))
+         (at (+ (aref g 3) (* 36 pos)))
+         (p1 (ngit--be32 s (+ at 20)))
+         (p2 (ngit--be32 s (+ at 24)))
+         (parents nil))
+    (unless (= p1 ngit--cg-no-parent)
+      (push (ngit--cg-commit g p1) parents)
+      (cond ((= p2 ngit--cg-no-parent))
+            ((< p2 ngit--cg-extra-edges) (push (ngit--cg-commit g p2) parents))
+            (t (let ((e (+ (aref g 4) (* 4 (- p2 ngit--cg-extra-edges)))) (done nil))
+                 (while (not done)
+                   (let ((v (ngit--be32 s e)))
+                     (push (ngit--cg-commit g (% v ngit--cg-extra-edges)) parents)
+                     (setq done (>= v ngit--cg-extra-edges) e (+ e 4))))))))
+    (setq parents (nreverse parents))
+    (aset c 2 parents)
+    (aset c 11 parents)
+    ;; The low 34 bits of the last two words: the committer date.
+    (aset c 3 (+ (* 4294967296 (% (ngit--be32 s (+ at 28)) 4)) (ngit--be32 s (+ at 32))))
+    (aset c 4 (ngit-hex (substring s at (+ at 20))))
+    (aset c 10 'graph)
+    c))
+
+(defun ngit--parse (c)
+  "Parse commit C for the walk: from the commit-graph when it has C."
+  (if (ngit--c-parsed c)
+      c
+    (setq ngit--cg-count (1+ ngit--cg-count))
+    (let* ((g (ngit--cg-graph ngit--rv-repo))
+           (hint (aref c 12))
+           (pos (and g (if (eq (car hint) g)
+                           (cdr hint)
+                         (ngit--cg-find g (ngit-unhex (ngit--c-hex c)))))))
+      (if pos
+          (ngit--cg-fill g c pos)
+        (ngit-parse-commit-object ngit--rv-repo c)))))
+
+(defun ngit--format-needs-body (fmt)
+  "Non-nil when the user format FMT has a placeholder that reads the
+commit object rather than only its name, parents, tree or refs."
+  (let ((i 0) (n (length fmt)) (needs nil))
+    (while (and (not needs) (setq i (string-search "%" fmt i)))
+      (setq i (1+ i))
+      (while (and (< i n) (memq (aref fmt i) '(?+ ?- ?\s))) (setq i (1+ i)))
+      (cond ((>= i n))
+            ((memq (aref fmt i) '(?% ?H ?h ?T ?t ?P ?p ?d ?D ?n ?C ?m ?w ?< ?> ?x))
+             (setq i (1+ i)))
+            (t (setq needs t))))
+    needs))
+
+(defun ngit--c-full (c)
+  "C with DATA, AUTHOR, COMMITTER and MESSAGE parsed."
+  (if (eq (aref c 10) 'graph) (ngit-parse-commit-object ngit--rv-repo c) c))
+
 
 (defun ngit--mark-parents-uninteresting (c)
   (let ((stack nil))
@@ -2685,7 +2846,8 @@ cases: combining marks are zero and East Asian wide characters two."
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
         (ngit--pp-color (member (ngit-config-get repo "color.ui") '("always")))
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
-        (ngit--mailmap-cache nil))
+        (ngit--mailmap-cache nil)
+        (ngit--cg-body nil))
     (setq ngit--rv-repo repo
           ngit--rv-no-walk (and ngit--log-show-state (aref ngit--log-show-state 1))
           ngit--rv-commits nil ngit--rv-limited nil ngit--rv-first-parent nil
@@ -2925,6 +3087,7 @@ cases: combining marks are zero and East Asian wide characters two."
         (setq ngit--decorate-full (eq decorate 'full))
         (ngit--load-decorations repo))
       (setq ngit--pp-abbrev-format ngit--pp-abbrev)
+      (setq ngit--cg-body (or pretty ngit--rv-grep (and user (ngit--format-needs-body user))))
       (let ((commit-abbrev (and abbrev-commit (or ngit--pp-abbrev (ngit-default-abbrev repo)))))
         (ngit-walk-prepare repo (nreverse pending))
         (let ((commits nil) (c nil)

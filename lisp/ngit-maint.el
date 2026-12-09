@@ -84,6 +84,8 @@
   (clrhash ngit-native--sizes)
   (ngit-abbrev-forget))
 
+(defvar ngit--cg)
+
 (defun ngit-maint--invalidate-commit-graphs (repo)
   "Remove optional commit-graph caches before objects can disappear."
   ;; ngit does not rewrite graphs.  Leaving an expired commit in either graph
@@ -96,7 +98,9 @@
       (when (file-exists-p path) (ngit-delete-file path)))
     (when (file-directory-p split)
       (dolist (path (directory-files split t "\\`graph-[0-9a-f]+\\.graph\\'"))
-        (ngit-delete-file path)))))
+        (ngit-delete-file path))))
+  ;; A walk later in this process must not use the graph it read before.
+  (setq ngit--cg nil))
 
 (defun ngit-maint--pack-files (repo)
   "Return existing pack basenames, without extensions."
