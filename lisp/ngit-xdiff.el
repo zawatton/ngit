@@ -692,7 +692,18 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
 (defun ngit-xdiff--diff-script (recs1 recs2 &optional indent-heuristic)
   "Return an xdiff edit script between record vectors RECS1 and RECS2.
 Each script entry is [OLD-START NEW-START OLD-COUNT NEW-COUNT].  Apply
-XDF_INDENT_HEURISTIC when INDENT-HEURISTIC is non-nil."
+XDF_INDENT_HEURISTIC when INDENT-HEURISTIC is non-nil.
+When one side is empty the script is that whole side, which the full
+computation also returns; an added or deleted file then skips
+classifying every line."
+  (let ((n1 (length recs1)) (n2 (length recs2)))
+    (cond ((and (= n1 0) (= n2 0)) nil)
+          ((= n1 0) (list (vector 0 0 0 n2)))
+          ((= n2 0) (list (vector 0 0 n1 0)))
+          (t (ngit-xdiff--diff-script-1 recs1 recs2 indent-heuristic)))))
+
+(defun ngit-xdiff--diff-script-1 (recs1 recs2 indent-heuristic)
+  "The general case of `ngit-xdiff--diff-script'."
   (let* ((n1 (length recs1)) (n2 (length recs2))
          (table (make-hash-table :test 'equal :size (+ n1 n2 1)))
          (counts (vector (make-vector (+ n1 n2 1) 0)

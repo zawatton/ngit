@@ -356,15 +356,12 @@ decides a probe without building a substring."
   "Inflate the SIZE-byte zlib stream at OFFSET+SKIP of PATH.
 HEAD-LEN bytes from OFFSET are already in the read buffer; use them when
 they hold the whole stream, otherwise read the file again.
-The result is a copy (`ngit-native-indexable'): NeLisp byte code
-indexes and slices a `ptr-read-bytes' string about twenty times slower,
-and objects are parsed (trees, commits), split into lines or used as
-delta bases.  The copy costs about 0.5 ms per MiB."
-  (ngit-native-indexable
-   (or (and (or (< head-len ngit--pack-head-size)
-                (<= (+ skip size (/ size 8) 64) head-len))
-            (ngit-native-inflate-head skip (- head-len skip) size))
-       (car (ngit-native-inflate-file path (+ offset skip) size)))))
+The result indexes fast (see `ngit-native--read-out'): objects are
+parsed (trees, commits), split into lines or used as delta bases."
+  (or (and (or (< head-len ngit--pack-head-size)
+               (<= (+ skip size (/ size 8) 64) head-len))
+           (ngit-native-inflate-head skip (- head-len skip) size))
+      (car (ngit-native-inflate-file path (+ offset skip) size))))
 
 (defvar ngit--pack-cache-limit 1024
   "Maximum materialized entries per pack before dropping the cache.

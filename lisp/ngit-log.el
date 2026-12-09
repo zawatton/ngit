@@ -65,6 +65,8 @@
 (defvar ngit--commit-table (make-hash-table :test 'equal)
   "Commit vectors by hex name.")
 
+(defvar ngit--attr-skip-index)
+
 (defun ngit-commit (hex)
   "Return the (possibly unparsed) commit vector for HEX."
   (or (gethash hex ngit--commit-table)
@@ -2822,7 +2824,7 @@ cases: combining marks are zero and East Asian wide characters two."
           paths))))
 
 (defun ngit-cmd-log (repo args)
-  (let ((pending nil) (flags 0) (paths nil) (seen-rev nil)
+  (let ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
         (no-output (or (member "-q" args) (member "--quiet" args)))
         (fmt (let ((cfg (ngit-config-get repo "format.pretty"))) (if cfg (list 'spec cfg) nil)))
         (abbrev-commit (ngit-config-bool repo "log.abbrevCommit" nil))

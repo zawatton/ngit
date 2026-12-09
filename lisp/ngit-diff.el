@@ -18,6 +18,8 @@
 (defvar ngit-diff--relative-prefix ""
   "Root-relative display prefix for the current diff command.")
 
+(defvar ngit--attr-skip-index)
+
 (defun ngit-diff--display (path)
   (let ((n (length ngit-diff--relative-prefix)))
     (when (and (> n 0) (< n (length path)) (= (aref path n) ?/))
@@ -680,7 +682,9 @@
                     ((memq 'patch formats) 'patch)))
     (when (memq out '(name-only name-status)) (setq formats (list out)))
     (unless relative (setq ngit-diff--relative-prefix ""))
-    (let* ((items (ngit-pathspec-items repo paths))
+    ;; Git loads the index only when one side is the index or work tree.
+    (let* ((ngit--attr-skip-index (= (length revs) 2))
+           (items (ngit-pathspec-items repo paths))
            (changes
             (ngit-paths-filter-changes
              items

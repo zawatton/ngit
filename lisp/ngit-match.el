@@ -466,9 +466,17 @@ An existing empty file must override the index just like any other file."
 Bound by commit to the entries it has just written, so its summary does
 not read the new index file again (~8 ms on 2,441 entries).")
 
+(defvar ngit--attr-skip-index nil
+  "Non-nil when attribute lookups must not fall back to the index.
+Git reads attribute files from the index only when the command has
+loaded it; log, show and diff between two trees never do, so a
+.gitattributes that is staged but absent from the work tree does not
+apply to them.  This also spares them reading the index.")
+
 (defun ngit--read-index-attr-file (repo name base)
   "Read NAME's attribute blob from the index, with directory BASE."
   (require 'ngit-index)
+  (unless ngit--attr-skip-index
   (let* ((entries (or ngit--attr-index-entries (ngit-index-entries repo)))
          (pos (ngit-index-find entries name)) (entry nil))
     ;; Git reads ours while the attribute file is unmerged.  Never
@@ -482,15 +490,17 @@ not read the new index file again (~8 ms on 2,441 entries).")
       (let ((object (ngit-read-object repo (aref entry 1))))
         ;; read_blob_data_from_index checks object type, not entry mode.
         (when (eq (car object) 'blob)
-          (ngit--parse-attr-data (cdr object) base))))))
+          (ngit--parse-attr-data (cdr object) base)))))))
 
 (defun ngit-attr-stack (repo dir)
   "Return the attribute pattern lists that apply inside DIR (\"\" or
 \"a/b/\"), highest precedence first.  Cached per directory."
-  (let ((cache (or (aref repo 7) (aset repo 7 (make-hash-table :test 'equal)))))
-    (or (gethash dir cache)
+  (let ((cache (or (aref repo 7) (aset repo 7 (make-hash-table :test 'equal))))
+        ;; Stacks read without the index fallback are kept apart.
+        (key (if ngit--attr-skip-index (cons 'skip-index dir) dir)))
+    (or (gethash key cache)
         (puthash
-         dir
+         key
          (let ((top (ngit-repo-toplevel repo)))
            (if (string= dir "")
                (let* ((af (ngit-config-get repo "core.attributesfile"))

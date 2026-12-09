@@ -13,6 +13,8 @@
 
 ;;;; Dense combined patches
 
+(defvar ngit--attr-skip-index)
+
 (defun ngit--cc-coalesce (base added mask)
   "Merge ADDED lines into BASE's (TEXT . PARENT-MASK) lines by LCS.
 Ties choose NEW, as in combine-diff.c's coalesce_lines."
@@ -332,7 +334,8 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
 ;;;###autoload
 (defun ngit-cmd-show (repo args)
   "Display objects in command-line order, or walk an explicit range."
-  (let ((opts nil) (objects nil) (paths nil) (walk nil) (diff-given nil)
+  (let ((ngit--attr-skip-index t)
+        (opts nil) (objects nil) (paths nil) (walk nil) (diff-given nil)
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
         (date-mode '(normal))
         (ngit--commit-table (make-hash-table :test 'equal))

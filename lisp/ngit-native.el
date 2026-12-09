@@ -133,6 +133,8 @@ back to FALLBACK, the `ffi:defun' wrapper, when that lookup is missing."
 (defconst ngit-native--sys-close 3)
 (defconst ngit-native--sys-open 2)
 (defconst ngit-native--sys-pread64 17)
+(defconst ngit-native--sys-pwrite64 18)
+(defconst ngit-native--sys-memfd-create 319)
 (defconst ngit-native--sys-umask 95)
 (defconst ngit-native--o-rdonly-cloexec #o2000000)
 
@@ -353,6 +355,51 @@ NeLisp: in byte code, `aref' and `substring' on a string straight from
 for 2.3 MB, 7 against 11 us for 1.5 KB; below that `concat' wins."
   (if (< (length s) 256) (concat s) (substring s 0)))
 
+(defconst ngit-native--memfd-min 131072
+  "Results from this size up come back through a memfd; see
+`ngit-native--read-out'.  Below about 70 KB `ptr-read-bytes' is faster.")
+
+(defvar ngit-native--memfd nil
+  "nil before first use, else the memfd descriptor or `none'.")
+
+(defun ngit-native--memfd ()
+  "This process's memfd (close-on-exec), or `none' where there is none."
+  (or ngit-native--memfd
+      (setq ngit-native--memfd
+            (or (and (eq system-type 'gnu/linux)
+                     (file-directory-p "/proc/self/fd")
+                     (let ((name (ngit-native--buffer-address 3 16)))
+                       (ptr-write-bytes name "ngit\0")
+                       (let ((fd (syscall-direct ngit-native--sys-memfd-create name 1 0 0 0 0)))
+                         (and (>= fd 0) fd))))
+                'none))))
+
+(defun ngit-native--read-via-memfd (fd address n)
+  "Copy the N bytes at ADDRESS to memfd FD and read them into a string.
+Return nil, and stop using the memfd, when either step fails."
+  (let ((done 0) (ok t))
+    (while (and ok (< done n))
+      (let ((w (syscall-direct ngit-native--sys-pwrite64 fd (+ address done) (- n done) done 0 0)))
+        (if (> w 0) (setq done (+ done w)) (setq ok nil))))
+    (or (and ok
+             (condition-case nil
+                 (with-temp-buffer
+                   (set-buffer-multibyte nil)
+                   (insert-file-contents-literally
+                    (concat "/proc/self/fd/" (number-to-string fd)) nil 0 n)
+                   (and (= (buffer-size) n) (buffer-string)))
+               (error nil)))
+        (progn (setq ngit-native--memfd 'none) nil))))
+
+(defun ngit-native--read-out (address n)
+  "Return the N bytes at ADDRESS as a string that indexes fast.
+NeLisp's `ptr-read-bytes' copies about 180 MB/s, while writing the bytes
+to a memfd and reading them back with `insert-file-contents-literally'
+takes 4 against 14 ms for 2.3 MB, and its string needs no further copy."
+  (let ((fd (and (>= n ngit-native--memfd-min) (ngit-native--memfd))))
+    (or (and (integerp fd) (ngit-native--read-via-memfd fd address n))
+        (ngit-native-indexable (ptr-read-bytes address n)))))
+
 (defun ngit-native-lisp-copy (address n)
   "Return the N bytes at ADDRESS as a unibyte string meant for heavy indexing.
 See `ngit-native-indexable'."
@@ -390,7 +437,8 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
 
 (defun ngit-native--inflate-once (src-len dst-cap &optional skip)
   "Inflate SRC-LEN bytes of the read buffer (from byte SKIP) into a DST-CAP
-buffer.  Return (RC . (DATA . CONSUMED)); DATA is nil unless RC is Z_OK."
+buffer.  Return (RC . (DATA . CONSUMED)); DATA is nil unless RC is Z_OK.
+DATA indexes fast (`ngit-native--read-out')."
   (let* ((da (ngit-native--buffer-address 1 dst-cap))
          (la (ngit-native--buffer-address 2 16))
          (sa (+ (aref ngit-native--addresses 0) (or skip 0)))
@@ -405,7 +453,7 @@ buffer.  Return (RC . (DATA . CONSUMED)); DATA is nil unless RC is Z_OK."
       (when (>= rc #x80000000) (setq rc (- rc #x100000000)))
       (cons rc
             (and (= rc ngit-native--z-ok)
-                 (cons (ptr-read-bytes da (if (ngit-windows-p) (ptr-read-u32 la 0) (ptr-read-u64 la 0)))
+                 (cons (ngit-native--read-out da (if (ngit-windows-p) (ptr-read-u32 la 0) (ptr-read-u64 la 0)))
                        (if (ngit-windows-p) (ptr-read-u32 la 8) (ptr-read-u64 la 8))))))))
 
 (defun ngit-native-inflate-file (path offset &optional size)
