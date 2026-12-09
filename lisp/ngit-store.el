@@ -174,7 +174,10 @@ Honors GIT_DIR.  Signals an error outside a repository."
 ;;;; Pack index
 
 ;; A pack is a vector [PACK-PATH IDX-PATH COUNT FANOUT-BYTES SLICE-CACHE
-;; ENTRY-CACHE]; FANOUT-BYTES is the raw 1032-byte index header.
+;; ENTRY-CACHE OFFSET-TABLE FANOUT MAP]; FANOUT-BYTES is the raw 1032-byte
+;; index header, FANOUT its 256 counts as integers (each decoded on first
+;; use: decoding all of them costs 4 ms over 49 packs), MAP the address of
+;; the mapped index (see `ngit--pack-map'; `unset' before first use).
 
 (defun ngit--open-pack (idx-path)
   (let ((head (ngit-native-read-bytes idx-path 0 1032)))
@@ -183,7 +186,8 @@ Honors GIT_DIR.  Signals an error outside a repository."
       (error "ngit: unsupported pack index (only v2): %s" idx-path))
     (vector (concat (substring idx-path 0 -4) ".pack") idx-path
             (ngit--be32 head (+ 8 (* 4 255))) head
-            (make-hash-table :test 'eql) (make-hash-table :test 'eql) nil)))
+            (make-hash-table :test 'eql) (make-hash-table :test 'eql) nil
+            (make-vector 256 nil) 'unset)))
 
 (defun ngit-repo-packs (repo)
   "Return the list of packs of REPO, loading the indexes on first use."
@@ -194,11 +198,16 @@ Honors GIT_DIR.  Signals an error outside a repository."
                    (mapcar #'ngit--open-pack
                            (sort (directory-files dir t "\\.idx\\'") #'string<)))))))
 
+(defsubst ngit--pack-fanout (pack byte)
+  "The number of PACK's names whose first byte is at most BYTE."
+  (let ((fanout (aref pack 7)))
+    (or (aref fanout byte)
+        (aset fanout byte (ngit--be32 (aref pack 3) (+ 8 (* 4 byte)))))))
+
 (defun ngit--pack-range (pack byte)
   "Return (LO . HI) of index positions whose name starts with BYTE."
-  (let ((head (aref pack 3)))
-    (cons (if (= byte 0) 0 (ngit--be32 head (+ 8 (* 4 (1- byte)))))
-          (ngit--be32 head (+ 8 (* 4 byte))))))
+  (cons (if (= byte 0) 0 (ngit--pack-fanout pack (1- byte)))
+        (ngit--pack-fanout pack byte)))
 
 (defconst ngit--pack-small-table 4096
   "Packs with at most this many objects have their name table read whole.")
@@ -256,8 +265,80 @@ decides a probe without building a substring."
               (setq hi mid))))))
     lo))
 
+(defvar ngit--pack-maps (make-hash-table :test 'equal)
+  "Mapped index files: (PATH . SIZE) to address.")
+
+(defun ngit--pack-map (pack)
+  "Address of PACK's mapped index file, or nil when it is not mapped.
+Mapped name tables are searched in place with `ptr-read-u8' (0.1 us a
+byte): reading a slice into a string costs about 11 us, and a command
+that names objects spread over many first bytes reads one per pack.
+The file must hold every table its object count implies, so a short
+file falls back to the slice reads (which signal instead of faulting);
+searches clamp fanout bounds to that count for the same reason.
+Mappings are shared by path and size and never removed, so a resident
+session that reopens packs maps each file once.  As with the descriptors
+the slice reads keep open, a pack deleted by gc keeps its disk space
+until the process exits."
+  (let ((m (aref pack 8)))
+    (if (not (eq m 'unset))
+        m
+      (aset pack 8
+            (let* ((n (aref pack 2))
+                   (path (aref pack 1))
+                   (size (file-attribute-size (file-attributes path)))
+                   (key (and size (cons path size))))
+              (and size (>= size (+ 1032 (* 28 n) 40))
+                   (or (gethash key ngit--pack-maps)
+                       (let ((addr (ngit-native-map-file path size)))
+                         (when addr (puthash key addr ngit--pack-maps))
+                         addr))))))))
+
+(defun ngit--map-compare (addr bin k)
+  "Compare the K-byte prefix of the name at ADDR with BIN from byte 1
+(names searched share byte 0): negative, zero or positive."
+  (let ((i 1) (r 0))
+    (while (and (= r 0) (< i k))
+      (setq r (- (ptr-read-u8 addr i) (aref bin i)) i (1+ i)))
+    r))
+
+(defun ngit--map-lower-bound (names lo hi bin k)
+  "First index in [LO, HI) of the mapped name table NAMES whose K-byte
+prefix is not less than BIN's; all names there share BIN's first byte."
+  (let ((b1 (aref bin 1)))
+    ;; The second byte decides most probes without a call.
+    (while (< lo hi)
+      (let* ((mid (/ (+ lo hi) 2))
+             (at (+ names (* 20 mid)))
+             (b (ptr-read-u8 at 1)))
+        (if (or (< b b1) (and (= b b1) (< (ngit--map-compare at bin k) 0)))
+            (setq lo (1+ mid))
+          (setq hi mid)))))
+  lo)
+
+(defun ngit--map-common-hex-digits (bin addr)
+  "Number of leading hex digits shared by BIN and the name at ADDR."
+  (let ((i 0))
+    (while (and (< i 20) (= (aref bin i) (ptr-read-u8 addr i))) (setq i (1+ i)))
+    (if (= i 20)
+        40
+      (+ (* 2 i) (if (= (/ (aref bin i) 16) (/ (ptr-read-u8 addr i) 16)) 1 0)))))
+
 (defun ngit--pack-find (pack bin)
   "Return the index position of BIN in PACK, or nil."
+  (let ((map (ngit--pack-map pack)))
+    (if map
+        (let* ((r (ngit--pack-range pack (aref bin 0)))
+               (names (+ map 1032))
+               (hi (min (cdr r) (aref pack 2)))
+               (pos (ngit--map-lower-bound names (min (car r) hi) hi bin 20)))
+          (and (< pos hi)
+               (= 0 (ngit--map-compare (+ names (* 20 pos)) bin 20))
+               pos))
+      (ngit--pack-find-slice pack bin))))
+
+(defun ngit--pack-find-slice (pack bin)
+  "`ngit--pack-find' through the name table slice of BIN's first byte."
   (let* ((slice (ngit--pack-slice pack (aref bin 0)))
          (pos (ngit--slice-lower-bound slice bin))
          (at (* 20 pos)))
@@ -266,12 +347,18 @@ decides a probe without building a substring."
          (+ pos (car (ngit--pack-range pack (aref bin 0)))))))
 
 (defun ngit--pack-offset (pack index)
-  "Offset of the INDEXth entry of PACK; the 4-byte table is read once."
+  "Offset of the INDEXth entry of PACK; the 4-byte table is read once
+unless the index is mapped."
   (let* ((n (aref pack 2))
-         (table (or (aref pack 6)
-                    (aset pack 6 (ngit-native-read-bytes (aref pack 1) (+ 1032 (* 24 n))
-                                                         (* 4 n)))))
-         (off (ngit--be32 table (* 4 index))))
+         (map (ngit--pack-map pack))
+         (off (if map
+                  (let ((at (+ map 1032 (* 24 n) (* 4 index))))
+                    (+ (* (ptr-read-u8 at 0) 16777216) (* (ptr-read-u8 at 1) 65536)
+                       (* (ptr-read-u8 at 2) 256) (ptr-read-u8 at 3)))
+                (ngit--be32 (or (aref pack 6)
+                                (aset pack 6 (ngit-native-read-bytes
+                                              (aref pack 1) (+ 1032 (* 24 n)) (* 4 n))))
+                            (* 4 index)))))
     (if (zerop (logand off #x80000000))
         off
       (let ((s (ngit-native-read-bytes

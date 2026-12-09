@@ -338,6 +338,20 @@ destination and length buffers remain live throughout this call."
               (t (setq done (+ done n))))))
     done))
 
+(defconst ngit-native--sys-mmap 9)
+
+(defun ngit-native-map-file (path size)
+  "Map the first SIZE bytes of PATH read-only and return the address, or
+nil where mapping is not used (only Linux) or fails.  The mapping lasts
+for the process: callers map files Git never changes in place (pack
+indexes are written to a new name and renamed), and must check SIZE
+against the file so that no read falls past its end."
+  (when (and (eq system-type 'gnu/linux) (> size 0))
+    (let* ((fd (ngit-native--open path))
+           ;; PROT_READ, MAP_PRIVATE.
+           (addr (syscall-direct ngit-native--sys-mmap 0 size 1 2 fd 0)))
+      (and (> addr 0) addr))))
+
 (defun ngit-native-close (path)
   "Close the cached descriptor of PATH, if any (for files read once)."
   (let ((fd (gethash path ngit-native--fds)))

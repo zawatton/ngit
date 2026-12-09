@@ -169,6 +169,16 @@ A string built by =unibyte-string= in byte code is slow in the same way:
 names are compared against every pack's name table; that took
 =log --format=%h= on 49 packs from 1.8 to 1.1 s.
 
+On Linux, pack index files are mapped (=ngit--pack-map=) and their name
+and offset tables are searched in place with =ptr-read-u8= (0.1 µs a
+byte).  Reading a name table slice into a string costs about 11 µs, and a
+command naming objects with many different first bytes read one slice
+per pack for each: abbreviating the 53 names of =show HEAD~5= against
+49 packs took 24 ms, now 7.  Fanout counts are decoded on first use
+(all of them cost 4 ms over 49 packs).  A file shorter than its object
+count implies is not mapped, and searches clamp fanout bounds to that
+count, so a corrupt index signals an error instead of faulting.
+
 Reading a small file through a temporary buffer
 (=insert-file-contents-literally=) costs about 150 µs, against 15 µs for
 pread(2), so =ngit--read-file= reads regular non-empty files natively.
