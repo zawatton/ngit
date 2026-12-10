@@ -259,7 +259,8 @@ Parsed from the end with `aref'; a regexp costs milliseconds here."
 
 (defun ngit-cmd-rev-parse (repo args)
   "The revision part of builtin/rev-parse.c's loop.
-X^!, X^@ and X^-N print at once (try_parent_shorthands).  Under --verify
+A..B and A...B (try_difference), then X^!, X^@ and X^-N
+(try_parent_shorthands), print at once.  Under --verify
 (implied by --short) ordinary revisions are only counted, and the one
 revision is printed at the end; anything else is \"Needed a single
 revision\", silent with -q."
@@ -284,6 +285,18 @@ revision\", silent with -q."
                                     (short (ngit-abbrev repo hex))
                                     (t hex))
                               "\n")))
+          ;; show_rev's --abbrev-ref: the ref NAME resolves to, shortened;
+          ;; nil (print nothing) when NAME is a valid non-ref.
+          (abbrev-name
+           (lambda (name)
+             (let ((d (ngit-dwim-ref repo name)))
+               (when d
+                 (let ((full (car d)) (val nil) (n 0))
+                   (while (and (< n 10) (setq val (ngit-read-ref repo full))
+                               (string-prefix-p "ref: " val))
+                     (setq full (substring val 5) n (1+ n)))
+                   (require 'ngit-status)
+                   (ngit-shorten-ref repo full))))))
           (no-single (lambda ()
                        (if quiet (ngit--die-with 1 "")
                          (ngit--die "fatal: Needed a single revision")))))
@@ -294,32 +307,33 @@ revision\", silent with -q."
           ('inside (ngit--emit (if (ngit-repo-toplevel repo) "true" "false") "\n"))
           ('rev
            (let* ((rev (cdr r))
-                  (shorthand (and (not abbrev-ref) (ngit-rev-parent-shorthand repo rev))))
+                  (range (ngit-rev-range repo rev))
+                  (shorthand (and (not range) (not abbrev-ref)
+                                  (ngit-rev-parent-shorthand repo rev))))
+             (dolist (e (car range))
+               (let ((name (and abbrev-ref (nth 2 e) (funcall abbrev-name (nth 2 e)))))
+                 (cond (name (ngit--emit (if (nth 1 e) "^" "") name "\n"))
+                       ((and abbrev-ref (nth 2 e)))
+                       (t (funcall show (nth 0 e) (nth 1 e))))))
+             (dolist (msg (cdr range))
+               (when (stringp msg) (ngit-native-write-stderr (concat msg "\n"))))
              (cond
+              ((and range (null (cdr range))))
               (shorthand
                (dolist (e (cdr shorthand)) (funcall show (car e) (cdr e))))
-              (abbrev-ref
-               (let* ((val (ngit-read-ref repo rev))
-                      (name
-                  (cond ((and val (string-prefix-p "ref: refs/heads/" val)) (substring val 16))
-                        ((and val (string-prefix-p "ref: " val)) (substring val 5))
-                        (t (let ((d (ngit-dwim-ref repo rev)))
-                             (cond ((null d) (ngit-rev-parse repo rev) rev)
-                                   ((string-prefix-p "refs/heads/" (car d)) (substring (car d) 11))
-                                   ((string-prefix-p "refs/" (car d)) (substring (car d) 5))
-                                   (t (car d))))))))
-                 ;; Under --verify the name is the one revision, printed last.
-                 (if (not verify) (ngit--emit name "\n")
-                   (setq count (1+ count)
-                         last (lambda () (ngit--emit name "\n"))))))
               (t
                ;; Like get_oid, a full object name need not exist.
                (let* ((failure nil)
                       (hex (condition-case err (ngit-rev-parse repo rev)
-                             (error (setq failure (ngit-rev-specific-error err)) nil))))
+                             (error (setq failure (ngit-rev-specific-error err)) nil)))
+                      (print (and hex
+                                  (if (not abbrev-ref) (lambda () (funcall show hex nil))
+                                    (let ((name (funcall abbrev-name rev)))
+                                      (lambda () (when name (ngit--emit name "\n"))))))))
                  (cond
-                  ((and hex verify) (setq count (1+ count) last (lambda () (funcall show hex nil))))
-                  (hex (funcall show hex nil))
+                  ;; Under --verify the one revision is printed last.
+                  ((and hex verify) (setq count (1+ count) last print))
+                  (hex (funcall print))
                   (verify (funcall no-single))
                   (t
                    ;; git echoes an unresolvable argument before failing.

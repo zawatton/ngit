@@ -296,7 +296,7 @@ git names a missing path in TREE:PATH itself instead of calling the
 argument unknown.  The quotes are restored from `format-message'."
   (let ((msg (and (stringp (cadr err)) (cadr err))))
     (when (and msg (string-prefix-p "fatal: path " msg))
-      (replace-regexp-in-string "[\u2018\u2019]" "'" msg))))
+      (replace-regexp-in-string (string ?\[ #x2018 #x2019 ?\]) "'" msg))))
 
 (defun ngit-rev-parent-shorthand (repo arg)
   "Expand ARG as rev-parse's try_parent_shorthands, or return nil.
@@ -322,6 +322,53 @@ ordinary (and here unknown) revision name."
                         (cond ((= kind ?!) (mapcar (lambda (p) (cons p t)) parents))
                               ((= kind ?@) (mapcar (lambda (p) (cons p nil)) parents))
                               (t (list (cons (nth (1- n) parents) t))))))))))
+
+(declare-function ngit-commit "ngit-log" (hex))
+(declare-function ngit-merge-bases "ngit-log" (repo one twos))
+
+(defun ngit-rev-range (repo arg)
+  "Expand ARG as rev-parse's try_difference, or return nil.
+A..B is B and ^A; A...B is B, A and ^ each merge base.  An empty side
+is HEAD, but \"..\" alone is a path.  The value is (ENTRIES . ERRORS):
+ENTRIES are (HEX EXCLUDED NAME) in output order, NAME being nil for a
+merge base.  Non-nil ERRORS mean a side of A...B is not a commit:
+git has printed both sides, reports each \"error: ...\" string (a
+missing object, `missing', silently), and then reads ARG as an
+ordinary name.  nil means ARG is no range or a side is unknown."
+  (let ((dots (string-search ".." arg)))
+    (when (and dots (not (string= arg "..")))
+      (let* ((symmetric (and (< (+ dots 2) (length arg)) (= (aref arg (+ dots 2)) ?.)))
+             (start (substring arg 0 dots))
+             (end (substring arg (+ dots (if symmetric 3 2))))
+             (start (if (string= start "") "HEAD" start))
+             (end (if (string= end "") "HEAD" end))
+             (a (condition-case nil (ngit-rev-parse repo start) (error nil)))
+             (b (and a (condition-case nil (ngit-rev-parse repo end) (error nil)))))
+        (when b
+          (if (not symmetric)
+              (list (list (list b nil end) (list a t start)))
+            (let* ((sides (list (list b nil end) (list a nil start)))
+                   (errors nil)
+                   (commits
+                    (mapcar (lambda (hex)
+                              ;; A missing object fails silently.
+                              (if (not (ngit-object-exists-p repo (ngit-unhex hex)))
+                                  (progn (push 'missing errors) nil)
+                                (let* ((peeled (ngit-peel repo hex nil))
+                                       (type (ngit--object-type repo peeled)))
+                                  (if (eq type 'commit) peeled
+                                    (push (format "error: object %s is a %s, not a commit"
+                                                  peeled type)
+                                          errors)
+                                    nil))))
+                            (list a b))))
+              (if errors
+                  (cons sides (nreverse errors))
+                (require 'ngit-log)
+                (list (append sides
+                              (mapcar (lambda (base) (list (aref base 0) t nil))
+                                      (ngit-merge-bases repo (ngit-commit (car commits))
+                                                        (list (ngit-commit (cadr commits)))))))))))))))
 
 (defun ngit-rev-parse (repo rev)
   "Return the hex object name for revision REV, or signal an error."
