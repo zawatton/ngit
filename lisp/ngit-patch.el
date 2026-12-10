@@ -194,30 +194,6 @@ current line already taken; ADDRESS selects the stricter phrase set."
 (defun ngit-patch--filename-subject (subject)
   (ngit--sanitized-subject subject))
 
-(defun ngit-patch--last-commits (repo revision count)
-  "Return at most COUNT first-parent commits ending at REVISION, oldest first."
-  (let ((hex (ngit-seq-resolve repo revision)) (out nil))
-    (while (and hex (> count 0))
-      (push hex out)
-      (setq count (1- count))
-      (let ((parents (ngit--c-parents (ngit-seq-commit-object repo hex))))
-        (setq hex (and parents (ngit--c-hex (car parents))))))
-    out))
-
-(defun ngit-patch--commits (repo revisions &optional max-count)
-  (let* ((simple (and (= (length revisions) 1)
-                      (not (string-search ".." (car revisions)))
-                      (not (string-prefix-p "^" (car revisions)))))
-         (direct (and max-count (or (null revisions) simple))))
-    (if direct
-        (ngit-patch--last-commits repo (or (car revisions) "HEAD") max-count)
-      (let ((revs revisions))
-        (cond ((null revs) (setq revs '("HEAD")))
-              (simple (setq revs (list (concat (car revs) "..HEAD")))))
-        (let ((commits (ngit-seq-commits repo revs nil)))
-          (if (and max-count (> (length commits) max-count))
-              (last commits max-count) commits))))))
-
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
   (let ((ngit--attr-skip-index t) (ngit-patch--color nil) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
@@ -250,11 +226,13 @@ current line already taken; ADDRESS selects the stricter phrase set."
                                             (if (string-prefix-p ":" path) path
                                               (concat ":()" path))) paths))))
            (commits
-            (if (not paths) (ngit-patch--commits repo revisions max-count)
-              ;; Share revision.c's path pruning with log/rev-list, including
-              ;; worktree attribute lookup when walking historical trees.
+            ;; format-patch walks as rev-list does: max_parents = 1 drops
+            ;; merges, commit-date order, the newest N kept, then reversed.
+            ;; The shared walk also brings revision.c's path pruning.
+            (progn
               (require 'ngit-describe)
               (let ((revs (or revisions '("HEAD"))))
+                ;; "format-patch X" without -N means X..HEAD.
                 (when (and (not max-count) (= (length revs) 1)
                            (not (string-search ".." (car revs)))
                            (not (string-prefix-p "^" (car revs))))
