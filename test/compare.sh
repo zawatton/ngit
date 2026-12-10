@@ -233,6 +233,19 @@ wgit() {
   fi
 }
 
+wrefresh() { # wrefresh DIR: refresh the index's stat data
+  # A SETUP that leaves .git/index.lock would make the refresh fail
+  # silently, and clean entries would then differ by inode and time
+  # between the two runs; the lock is set aside meanwhile.
+  if [ -e "$1/.git/index.lock" ]; then
+    mv "$1/.git/index.lock" "$1/.git/index.lock.held"
+    git -C "$1" update-index -q --refresh >/dev/null 2>&1 || :
+    mv "$1/.git/index.lock.held" "$1/.git/index.lock"
+  else
+    git -C "$1" update-index -q --refresh >/dev/null 2>&1 || :
+  fi
+}
+
 wrun() { # wrun SRC SETUP ARGS...
   src=$1 setup=$2; shift 2
   selected "$src $setup $*" || return 0
@@ -253,7 +266,7 @@ wrun() { # wrun SRC SETUP ARGS...
   # can make one run clean and the other dirty.  Dirty entries and flags
   # remain intact.  The post-command state checks never refresh the index.
   if [ -n "$WTREE" ]; then
-    git -C "$w" update-index -q --refresh >/dev/null 2>&1 || :
+    wrefresh "$w"
     [ -z "$WAFTER_REFRESH" ] || (cd "$w" && eval "$WAFTER_REFRESH")
   fi
   # shellcheck disable=SC2086
@@ -278,7 +291,7 @@ wrun() { # wrun SRC SETUP ARGS...
     rm -rf "$w/.git"; cp -a "$out/snap" "$w/.git"
   fi
   if [ -n "$WTREE" ]; then
-    git -C "$w" update-index -q --refresh >/dev/null 2>&1 || :
+    wrefresh "$w"
     [ -z "$WAFTER_REFRESH" ] || (cd "$w" && eval "$WAFTER_REFRESH")
   fi
   # shellcheck disable=SC2086
