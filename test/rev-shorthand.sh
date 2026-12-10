@@ -68,6 +68,9 @@ check rev-parse --abbrev-ref HEAD
 check rev-parse --verify --abbrev-ref HEAD
 check rev-parse --short --abbrev-ref HEAD
 check rev-parse --verify --abbrev-ref HEAD HEAD
+for r in main^! main^@ main^- HEAD~1^! side^-; do
+  check rev-parse --abbrev-ref "$r"
+done
 # A missing path keeps its own message.
 check rev-parse HEAD:nosuch
 check rev-parse --verify HEAD:nosuch

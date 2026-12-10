@@ -308,8 +308,7 @@ revision\", silent with -q."
           ('rev
            (let* ((rev (cdr r))
                   (range (ngit-rev-range repo rev))
-                  (shorthand (and (not range) (not abbrev-ref)
-                                  (ngit-rev-parent-shorthand repo rev))))
+                  (shorthand (and (not range) (ngit-rev-parent-shorthand repo rev))))
              (dolist (e (car range))
                (let ((name (and abbrev-ref (nth 2 e) (funcall abbrev-name (nth 2 e)))))
                  (cond (name (ngit--emit (if (nth 1 e) "^" "") name "\n"))
@@ -320,7 +319,15 @@ revision\", silent with -q."
              (cond
               ((and range (null (cdr range))))
               (shorthand
-               (dolist (e (cdr shorthand)) (funcall show (car e) (cdr e))))
+               ;; X itself (first, unless X^@) carries its name for
+               ;; --abbrev-ref; parents are shown by object name.
+               (let ((named (and abbrev-ref (not (string-suffix-p "^@" rev)))))
+                 (dolist (e (cdr shorthand))
+                   (if (not named) (funcall show (car e) (cdr e))
+                     (let ((name (funcall abbrev-name
+                                          (substring rev 0 (string-match "\\^[!@-][0-9]*\\'" rev)))))
+                       (when name (ngit--emit name "\n")))
+                     (setq named nil)))))
               (t
                ;; Like get_oid, a full object name need not exist.
                (let* ((failure nil)

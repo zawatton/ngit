@@ -433,8 +433,71 @@ branch without a usable upstream dies with git's message."
                         (ngit-repo-gitdir repo)
                       (ngit-repo-commondir repo))))
 
-(defun ngit-rev-reflog-at (repo base n)
+(declare-function ngit--parse-approxidate "ngit-log" (s))
+(declare-function ngit--date-now "ngit-log" ())
+(declare-function ngit-local-offset "ngit-log" (stamp))
+(declare-function ngit--days-from-civil "ngit-log" (y m d))
+(declare-function ngit-show-date "ngit-log" (stamp tz mode))
+
+(defun ngit-rev--approxidate (spec)
+  "The time SPEC names, as approxidate_careful, or nil when it names none.
+Only forms compared with git are read: now, yesterday, midnight, noon,
+tea, never, \"last <weekday>\", chains of \"<number> <unit>\" with an
+optional \"ago\", a date alone (keeping the current local time of day),
+an ISO 8601 date and time, and @<epoch>.  A bare weekday, or a spec with
+no digit and no date word, names no date, as in git.  Any other spec
+dies \"ngit: unsupported date\" rather than give a wrong time."
+  (require 'ngit-log)
+  (let* ((s (downcase (string-trim spec))) (case-fold-search nil)
+         (norm (mapconcat #'identity (split-string s "[ .]+" t) " "))
+         (day "\\(?:sun\\|mon\\|tues\\|wednes\\|thurs\\|fri\\|satur\\)day")
+         (num "\\(?:[0-9]+\\|zero\\|one\\|two\\|three\\|four\\|five\\|six\\|seven\\|eight\\|nine\\|ten\\|last\\)")
+         (unit "\\(?:second\\|minute\\|hour\\|day\\|week\\|month\\|year\\)s?")
+         (term (concat num " " unit)))
+    (cond
+     ((string-match "\\`\\([0-9]\\{4\\}\\)-\\([0-9][0-9]\\)-\\([0-9][0-9]\\)\\'" s)
+      (let* ((now (ngit--date-now)) (off (ngit-local-offset now))
+             (local (+ (* 86400 (ngit--days-from-civil (string-to-number (match-string 1 s))
+                                                       (string-to-number (match-string 2 s))
+                                                       (string-to-number (match-string 3 s))))
+                       (mod (+ now off) 86400))))
+        ;; git's mktime keeps now's DST flag, so now's offset applies.
+        (- local off)))
+     ((string-match-p (concat "\\`" day "\\'") norm) nil)
+     ((not (or (string-match-p "[0-9]" s)
+               (seq-some (lambda (w)
+                           (or (member w '("now" "never" "yesterday" "midnight" "noon" "tea"
+                                           "last" "zero" "one" "two" "three" "four" "five"
+                                           "six" "seven" "eight" "nine" "ten" "am" "pm"))
+                               (member (string-remove-suffix "s" w)
+                                       '("second" "minute" "hour" "day" "week" "month" "year"))
+                               (string-match-p (concat "\\`" day "\\'") w)
+                               (and (>= (length w) 3)
+                                    (seq-some (lambda (m) (string-prefix-p w m))
+                                              '("january" "february" "march" "april" "may"
+                                                "june" "july" "august" "september" "october"
+                                                "november" "december")))))
+                         (split-string s "[^a-z]+" t))))
+      nil)
+     ((or (string-match-p "\\`\\(?:now\\|yesterday\\|midnight\\|noon\\|tea\\|never\\)\\'" norm)
+          (string-match-p (concat "\\`last " day "\\'") norm)
+          (string-match-p (concat "\\`" term "\\(?: " term "\\)*\\(?: ago\\)?\\'") norm)
+          (string-match-p "\\`@[0-9]+\\'" s)
+          (condition-case nil (ngit--parse-date spec) (error nil)))
+      (ngit--parse-approxidate spec))
+     (t (ngit--die "fatal: ngit: unsupported date '%s'" spec)))))
+
+(defun ngit-rev--entry-time (line)
+  "(STAMP . TZ) of reflog LINE."
+  (let* ((tab (or (string-search "\t" line) (length line)))
+         (parts (split-string (substring line 0 tab) " " t))
+         (n (length parts)))
+    (cons (string-to-number (nth (- n 2) parts)) (nth (1- n) parts))))
+
+(defun ngit-rev-reflog-at (repo base n &optional at)
   "The object name of BASE@{N}: the new value in its Nth newest reflog entry.
+With AT (N nil), BASE@{date}: the newest entry made at or before time AT
+(read_ref_at), warning when the log only goes back to a later time.
 An empty BASE is the current branch (or HEAD when detached).  Other
 names are found like dwim_log: the first ref rule that resolves and has
 a reflog, its own or its symref target's.  nil when there is none.  N
@@ -472,14 +535,48 @@ under `ngit-rev-quietly')."
       (let* ((file (ngit-rev--log-file repo log))
              (lines (and (file-exists-p file)
                          (split-string (ngit--read-file file) "\n" t)))
-             (count (length lines)))
+             (count (length lines))
+             (null-old (lambda (line) (string-prefix-p (make-string 40 ?0) line))))
         ;; An empty log still gives the ref itself for @{0}.
         (when (= count 0)
-          (if (= n 0)
+          (if (eql n 0)
               (setq lines (list (concat (make-string 41 ?0) (ngit-resolve-ref repo log)))
                     count 1)
             (if ngit-rev-quietly (ngit--die-with 128 "")
               (ngit--die "fatal: log for %s is empty" log))))
+        (if at
+            (let ((ref-hex (ngit-resolve-ref repo log)) (rev (reverse lines))
+                  (prev nil) (found nil) (warn nil))
+              (require 'ngit-log)
+              (setq warn (lambda (fmt line)
+                           (let ((tm (ngit-rev--entry-time line)))
+                             (ngit-native-write-stderr
+                              (concat "warning: " (format fmt (ngit-show-date (car tm) (cdr tm) '(rfc)))
+                                      "\n")))))
+              (while (and rev (not found))
+                (let* ((line (car rev)) (new (substring line 41 81)))
+                  (if (> (car (ngit-rev--entry-time line)) at)
+                      (setq prev line rev (cdr rev))
+                    (setq found
+                          (cond
+                           ((and prev (not (funcall null-old prev)))
+                            (unless (string-prefix-p new prev)
+                              (funcall warn (concat "log for ref " log " has gap after %s") line))
+                            new)
+                           ((= (car (ngit-rev--entry-time line)) at) new)
+                           (t (unless (equal new ref-hex)
+                                (funcall warn (concat "log for ref " log " unexpectedly ended on %s")
+                                         line))
+                              ref-hex))))))
+              ;; Time 0 (never) reads as an entry count of -1: too few entries.
+              (when (= at 0)
+                (if ngit-rev-quietly (ngit--die-with 128 "")
+                  (ngit--die "fatal: log for '%s' only has %d entries" label count)))
+              (or found
+                  (let ((oldest (car lines)))
+                    (unless ngit-rev-quietly
+                      (funcall warn (concat "log for '" label "' only goes back to %s") oldest))
+                    (if (funcall null-old oldest) (substring oldest 41 81) (substring oldest 0 40)))))
         ;; One past the newest entries is the oldest entry's old value,
         ;; unless that is the null object (the ref was created there).
         (if (and (= n count) (> count 0)
@@ -488,14 +585,23 @@ under `ngit-rev-quietly')."
           (when (>= n count)
             (if ngit-rev-quietly (ngit--die-with 128 "")
               (ngit--die "fatal: log for '%s' only has %d entries" label count)))
-          (substring (nth (- count 1 n) lines) 41 81))))))
+          (substring (nth (- count 1 n) lines) 41 81)))))))
 
 (defun ngit--resolve-base (repo name)
   (cond
+   ;; X@{n} or X@{date}: the last @{ that is not @{-N}, u, upstream or push.
    ((and (string-search "@{" name)
-         (string-match "\\`\\(.*\\)@{\\([0-9]+\\)}\\'" name))
-    (ngit-rev-reflog-at repo (match-string 1 name)
-                        (string-to-number (match-string 2 name))))
+         (string-match "\\`\\(.*\\)@{\\([^{}]*\\)}\\'" name)
+         (let ((spec (match-string 2 name)) (case-fold-search t))
+           (not (or (string-prefix-p "-" spec)
+                    (string-match-p "\\`\\(u\\|upstream\\|push\\)\\'" spec)))))
+    (let* ((base (match-string 1 name)) (spec (match-string 2 name))
+           (digits (string-match-p "\\`[0-9]+\\'" spec))
+           (number (and digits (string-to-number spec))))
+      (cond ((and digits (< number 100000000)) (ngit-rev-reflog-at repo base number))
+            (digits (ngit-rev-reflog-at repo base nil number))
+            (t (let ((at (ngit-rev--approxidate spec)))
+                 (and at (ngit-rev-reflog-at repo base nil at)))))))
    ((string-search "@{" name)
     (let ((it (ngit-rev-interpret-branch repo name)))
       (cond ((null it) nil)
@@ -596,7 +702,16 @@ ordinary name.  nil means ARG is no range or a side is unknown."
 
 (defun ngit-rev-parse (repo rev)
   "Return the hex object name for revision REV, or signal an error."
-  (let* ((colon (and (not (string-prefix-p ":" rev)) (string-search ":" rev)))
+  (let* ((colon (and (not (string-prefix-p ":" rev))
+                     ;; A colon inside @{...} (a date) is not TREE:PATH.
+                     (let ((i 0) (depth 0) (n (length rev)) (found nil))
+                       (while (and (< i n) (not found))
+                         (let ((c (aref rev i)))
+                           (cond ((= c ?{) (setq depth (1+ depth)))
+                                 ((and (> depth 0) (= c ?})) (setq depth (1- depth)))
+                                 ((and (= depth 0) (= c ?:)) (setq found i))))
+                         (setq i (1+ i)))
+                       found)))
          (path (and colon (substring rev (1+ colon))))
          (spec (if colon (substring rev 0 colon) rev))
          (base-end (or (string-match "[~^]" spec) (length spec)))

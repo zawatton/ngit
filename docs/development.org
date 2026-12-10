@@ -447,6 +447,7 @@ sh test/format-patch-binary.sh  # format-patch binary bodies: diff-delta.c delta
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)
 sh test/rev-shorthand.sh        # rev-parse and diff read X^!, X^@, X^-N; rev-parse A..B, A...B, --verify/--short/-q/--abbrev-ref
 sh test/rev-mark.sh             # rev names with @{-N}, X@{upstream}, X@{push}, X@{n}; errors, -q, --abbrev-ref, other commands
+sh test/rev-date.sh             # X@{date}: approxidate, read_ref_at entry choice and warnings, -q
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)
