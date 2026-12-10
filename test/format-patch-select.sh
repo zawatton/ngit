@@ -86,7 +86,9 @@ cmd show --stat main~1^-2
 cmd rev-list main^-
 cmd show --stat main^-
 cmd show "$(git rev-list --max-parents=0 HEAD)^-"
-# cherry-pick walks X^- as a range too.
+# cherry-pick walks X^- as a range too.  A fixed committer date keeps the
+# new commit names equal when the two runs straddle a second.
+export GIT_COMMITTER_DATE="1700009999 +0000"
 for t in git ngit; do
   git clone -q "$out/r" "$out/cp-$t" && git -C "$out/cp-$t" checkout -q -b pick origin/side || exit 1
 done
