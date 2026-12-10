@@ -2,8 +2,8 @@
 
 ;;; Commentary:
 ;; format-patch needs binary bodies when an attribute selector includes -diff.
-;; Literal bodies are exact for additions/deletions.  Delta selection for
-;; binary modifications is not implemented.
+;; Each direction is a deflated delta (diff-delta.c) when one is smaller
+;; than the deflated literal, as diff.c's emit_binary_diff_explicit does.
 ;; Input accepts literal and delta bodies and verifies both object names.
 
 ;;; Code:
@@ -210,11 +210,187 @@
       (error "ngit: binary patch compression failed"))
     (ptr-read-bytes destination (ptr-read-u64 length-address 0))))
 
-(defun ngit-binary-patch--literal (data level)
-  "Emit the literal half of a Git binary patch for DATA."
-  (ngit--emit "literal " (number-to-string (length data)) "\n")
-  (let* ((compressed (ngit-binary-patch--deflate data level))
-         (size (length compressed)) (start 0))
+;;;; Delta creation, ported from diff-delta.c byte for byte
+
+(defconst ngit-binary-patch--rabin-t
+  (let ((basis [#xab59b4d1 #x56b369a2 #x063f6795 #x0c7ecf2a
+                #x18fd9e54 #x31fb3ca8 #x63f67950 #x6cb54671])
+        (v (make-vector 256 0)))
+    (dotimes (i 256)
+      (let ((n i) (bit 0) (x 0))
+        (while (> n 0)
+          (when (= (logand n 1) 1) (setq x (logxor x (aref basis bit))))
+          (setq n (ash n -1) bit (1+ bit)))
+        (aset v i x)))
+    v)
+  "diff-delta.c's T table: the Rabin polynomial contribution of the top byte.")
+
+(defconst ngit-binary-patch--rabin-u
+  (let ((v (make-vector 256 0)))
+    (dotimes (i 256)
+      (let ((x i) (j 0))
+        (while (< j 15)
+          (setq x (logand #xffffffff
+                          (logxor (ash x 8)
+                                  (aref ngit-binary-patch--rabin-t (ash x -23))))
+                j (1+ j)))
+        (aset v i x)))
+    v)
+  "diff-delta.c's U table: removes the byte leaving the 16-byte window.")
+
+(defun ngit-binary-patch--delta-index (base)
+  "Return create_delta_index for BASE as (MASK HEADS PTRS VALS).
+Bucket I holds entries HEADS[I] .. HEADS[I+1]-1 of PTRS and VALS, in
+increasing offset order, culled to 64 entries as Git culls them."
+  (let* ((size (length base)) (entries (/ (1- size) 16))
+         (target (/ entries 4)) (bits 4))
+    (while (< (ash 1 bits) target) (setq bits (1+ bits)))
+    (let* ((hsize (ash 1 bits)) (mask (1- hsize))
+           (buckets (make-vector hsize nil)) (counts (make-vector hsize 0))
+           (tab ngit-binary-patch--rabin-t)
+           (prev #xffffffff) last (pos (- (* entries 16) 16)) (total 0))
+      ;; Walking down, prepending, leaves each bucket lowest offset first.
+      (while (>= pos 0)
+        (let ((val 0) (i 1))
+          (while (<= i 16)
+            (setq val (logand #xffffffff
+                              (logxor (logior (ash val 8) (aref base (+ pos i)))
+                                      (aref tab (ash val -23))))
+                  i (1+ i)))
+          (if (= val prev)
+              ;; Keep the lowest of consecutive identical blocks.
+              (setcar last (+ pos 16))
+            (let ((cell (cons (+ pos 16) val)) (b (logand val mask)))
+              (aset buckets b (cons cell (aref buckets b)))
+              (aset counts b (1+ (aref counts b)))
+              (setq last cell prev val))))
+        (setq pos (- pos 16)))
+      ;; HASH_LIMIT culling, with the accumulator walk of the C code.
+      (dotimes (b hsize)
+        (let ((count (aref counts b)))
+          (when (> count 64)
+            (let ((excess (- count 64)) (acc 0) (rest (aref buckets b)) keep)
+              (while rest
+                (push (car rest) keep)
+                (setq acc (+ acc excess))
+                (while (> acc 0)
+                  (setq rest (cdr rest) acc (- acc 64)))
+                (setq rest (cdr rest)))
+              (aset buckets b (nreverse keep))
+              (aset counts b 64))))
+        (setq total (+ total (aref counts b))))
+      (let ((heads (make-vector (1+ hsize) 0))
+            (ptrs (make-vector total 0)) (vals (make-vector total 0)) (k 0))
+        (dotimes (b hsize)
+          (aset heads b k)
+          (dolist (cell (aref buckets b))
+            (aset ptrs k (car cell)) (aset vals k (cdr cell)) (setq k (1+ k))))
+        (aset heads hsize k)
+        (list mask heads ptrs vals)))))
+
+(defun ngit-binary-patch--create-delta (base target max-size)
+  "Return diff_delta from BASE to TARGET, or nil when longer than MAX-SIZE.
+Both must be non-empty unibyte strings."
+  (let* ((index (ngit-binary-patch--delta-index base))
+         (mask (nth 0 index)) (heads (nth 1 index))
+         (ptrs (nth 2 index)) (vals (nth 3 index))
+         (tab ngit-binary-patch--rabin-t) (utab ngit-binary-patch--rabin-u)
+         (ref-top (length base)) (top (length target))
+         ;; OUT may hold one stray slot past OUTPOS, as the C buffer does.
+         (out (make-string (+ top (/ top 2) 64) 0)) (outpos 0)
+         (data 0) (val 0) (inscnt 0) (moff 0) (msize 0))
+    (dolist (l (list ref-top top))
+      (while (>= l #x80)
+        (aset out outpos (logior #x80 (logand l #x7f)))
+        (setq outpos (1+ outpos) l (ash l -7)))
+      (aset out outpos l)
+      (setq outpos (1+ outpos)))
+    (setq outpos (1+ outpos))
+    (while (and (< inscnt 16) (< data top))
+      (let ((c (aref target data)))
+        (aset out outpos c)
+        (setq outpos (1+ outpos) data (1+ data) inscnt (1+ inscnt)
+              val (logand #xffffffff
+                          (logxor (logior (ash val 8) c) (aref tab (ash val -23)))))))
+    (while (< data top)
+      (when (< msize 4096)
+        (setq val (logxor val (aref utab (aref target (- data 16))))
+              val (logand #xffffffff
+                          (logxor (logior (ash val 8) (aref target data))
+                                  (aref tab (ash val -23)))))
+        (let* ((b (logand val mask)) (e (aref heads b)) (end (aref heads (1+ b))))
+          (while (< e end)
+            (if (/= (aref vals e) val)
+                (setq e (1+ e))
+              (let* ((ref (aref ptrs e))
+                     (ref-size (min (- ref-top ref) (- top data))) (n 0))
+                (if (<= ref-size msize)
+                    (setq e end)
+                  (while (and (< n ref-size)
+                              (= (aref target (+ data n)) (aref base (+ ref n))))
+                    (setq n (1+ n)))
+                  (when (< msize n)
+                    (setq msize n moff ref)
+                    (when (>= msize 4096) (setq e end)))
+                  (setq e (1+ e))))))))
+      (if (< msize 4)
+          (progn
+            (when (= inscnt 0) (setq outpos (1+ outpos)))
+            (aset out outpos (aref target data))
+            (setq outpos (1+ outpos) data (1+ data) inscnt (1+ inscnt) msize 0)
+            (when (= inscnt #x7f)
+              (aset out (- outpos inscnt 1) inscnt)
+              (setq inscnt 0)))
+        (when (> inscnt 0)
+          (let ((going t))
+            (while (and going (> moff 0)
+                        (= (aref base (1- moff)) (aref target (1- data))))
+              ;; Match one byte back, taking it from the pending insert.
+              (setq msize (1+ msize) moff (1- moff) data (1- data)
+                    outpos (1- outpos) inscnt (1- inscnt))
+              (when (= inscnt 0)
+                (setq outpos (1- outpos) inscnt -1 going nil))))
+          (when (>= inscnt 0)
+            (aset out (- outpos inscnt 1) inscnt))
+          (setq inscnt 0))
+        (let* ((left (if (< msize #x10000) 0 (- msize #x10000)))
+               (op outpos) (i #x80))
+          (setq msize (- msize left) outpos (1+ outpos))
+          (dotimes (k 4)
+            (let ((byte (logand (ash moff (* -8 k)) #xff)))
+              (when (/= byte 0)
+                (aset out outpos byte)
+                (setq outpos (1+ outpos) i (logior i (ash 1 k))))))
+          (dotimes (k 2)
+            (let ((byte (logand (ash msize (* -8 k)) #xff)))
+              (when (/= byte 0)
+                (aset out outpos byte)
+                (setq outpos (1+ outpos) i (logior i (ash #x10 k))))))
+          (aset out op i)
+          (setq data (+ data msize) moff (+ moff msize) msize left)
+          (when (> moff #xffffffff) (setq msize 0))
+          (when (< msize 4096)
+            (setq val 0)
+            (let ((j (- data 16)))
+              (while (< j data)
+                (setq val (logand #xffffffff
+                                  (logxor (logior (ash val 8) (aref target j))
+                                          (aref tab (ash val -23))))
+                      j (1+ j)))))))
+      (when (>= (+ outpos 32) (length out))
+        (setq out (concat out (make-string (length out) 0))))
+      ;; Git gives up past MAX-SIZE only after an iteration, never before
+      ;; the first: a copy reaching back into the opening insert shrinks it.
+      (when (> outpos max-size) (setq data top)))
+    (when (> inscnt 0)
+      (aset out (- outpos inscnt 1) inscnt))
+    (and (<= outpos max-size) (substring out 0 outpos))))
+
+;;;; Emission
+
+(defun ngit-binary-patch--lines (compressed)
+  "Emit COMPRESSED as Git's base85 binary patch lines and a blank line."
+  (let ((size (length compressed)) (start 0))
     (while (< start size)
       (let* ((count (min 52 (- size start)))
              (end (+ start count))
@@ -236,11 +412,23 @@
         (setq start end))))
   (ngit--emit "\n"))
 
+(defun ngit-binary-patch--explicit (one two level)
+  "Emit the ONE to TWO half: a delta when it deflates smaller, else literal."
+  (let* ((literal (ngit-binary-patch--deflate two level))
+         (delta (and (> (length one) 0) (> (length two) 0)
+                     (ngit-binary-patch--create-delta one two (length literal))))
+         (packed (and delta (ngit-binary-patch--deflate delta level))))
+    (if (and packed (< (length packed) (length literal)))
+        (progn (ngit--emit "delta " (number-to-string (length delta)) "\n")
+               (ngit-binary-patch--lines packed))
+      (ngit--emit "literal " (number-to-string (length two)) "\n")
+      (ngit-binary-patch--lines literal))))
+
 (defun ngit-binary-patch-emit (old new level)
-  "Emit forward and reverse literal bodies for OLD and NEW."
+  "Emit forward and reverse bodies for OLD and NEW, as emit_binary_diff."
   (ngit--emit "GIT binary patch\n")
-  (ngit-binary-patch--literal new level)
-  (ngit-binary-patch--literal old level))
+  (ngit-binary-patch--explicit old new level)
+  (ngit-binary-patch--explicit new old level))
 
 (provide 'ngit-binary-patch)
 ;;; ngit-binary-patch.el ends here
