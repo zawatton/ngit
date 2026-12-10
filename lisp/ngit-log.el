@@ -2033,7 +2033,10 @@ oneline) for commit C, as git's pretty_print_commit."
 
 (defun ngit--rev-commit (repo rev)
   "The commit vector REV names (peeling tags), or nil when REV is unknown."
-  (let ((hex (condition-case nil (ngit-rev-parse repo rev) (error nil))))
+  (let ((hex (condition-case err (ngit-rev-parse repo rev)
+               ;; X@{u} errors die (branch_get_upstream).
+               (ngit-fatal (signal (car err) (cdr err)))
+               (error nil))))
     (and hex
          (let ((peeled (condition-case nil (ngit-peel repo hex 'commit) (error nil))))
            (and peeled (ngit-commit peeled))))))

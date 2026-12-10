@@ -980,6 +980,7 @@ colors."
                ;; An unknown name (X^-3 included) fails as git's
                ;; verify_non_filename does.
                (unless (condition-case err (ngit-rev-parse repo a)
+                         (ngit-fatal (signal (car err) (cdr err)))
                          (error (let ((failure (ngit-rev-specific-error err)))
                                   (when failure (ngit--die "%s" failure)))
                                 nil))

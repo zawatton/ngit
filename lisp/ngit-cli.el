@@ -325,6 +325,8 @@ revision\", silent with -q."
                ;; Like get_oid, a full object name need not exist.
                (let* ((failure nil)
                       (hex (condition-case err (ngit-rev-parse repo rev)
+                             ;; X@{u} errors die; -q makes them an unknown name.
+                             (ngit-fatal (if quiet nil (signal (car err) (cdr err))))
                              (error (setq failure (ngit-rev-specific-error err)) nil)))
                       (print (and hex
                                   (if (not abbrev-ref) (lambda () (funcall show hex nil))
@@ -383,7 +385,9 @@ Use '--' to separate paths from revisions, like this:
   (let ((mode (car args)) (name (cadr args)))
     (unless (and mode name)
       (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))
-    (let ((hex (condition-case nil (ngit-rev-parse repo name) (error nil))))
+    (let ((hex (condition-case err (ngit-rev-parse repo name)
+                 (ngit-fatal (signal (car err) (cdr err)))
+                 (error nil))))
       (if (string= mode "-e")
           (if (and hex (ngit-object-exists-p repo (ngit-unhex hex))) 0 1)
         (unless hex (ngit--die "fatal: Not a valid object name %s" name))

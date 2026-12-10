@@ -8,6 +8,7 @@
 ;;; Code:
 
 (require 'ngit-merge-tree)
+(declare-function ngit-shorten-ref "ngit-status" (repo ref))
 
 (defun ngit--merge-file (repo name)
   (expand-file-name name (ngit-repo-gitdir repo)))
@@ -329,8 +330,15 @@
       (unless names (ngit--die "fatal: No remote for the current branch."))
       (when (cdr names) (ngit--die "ngit: octopus merges are not supported"))
       (let* ((name (car names)) (head (ngit-resolve-ref repo "HEAD"))
-             (remote (condition-case nil (ngit-peel repo (ngit-rev-parse repo name) 'commit)
+             (remote (condition-case err (ngit-peel repo (ngit-rev-parse repo name) 'commit)
+                       (ngit-fatal (signal (car err) (cdr err)))
                        (error (ngit--die "merge: %s - not something we can merge" name))))
+             ;; merge_name: @{-N} and X@{u} are titled by the branch they name.
+             (title (let ((it (and (string-search "@{" name)
+                                   (ngit-rev-interpret-branch repo name))))
+                      (cond ((cdr it) (require 'ngit-status) (ngit-shorten-ref repo (car it)))
+                            (it (car it))
+                            (t name))))
              (bases (and head (ngit-merge-bases repo (ngit-commit head) (list (ngit-commit remote)))))
              (ours (ngit--switch-tree repo head)) (theirs (ngit--switch-tree repo remote))
              (action (or (getenv "GIT_REFLOG_ACTION") (concat "merge " name))))
@@ -366,7 +374,7 @@
               (ngit--die-with
                2 "error: Your local changes to the following files would be overwritten by merge:\n  %s\nMerge with strategy ort failed."
                (mapconcat (lambda (c) (ngit-quote-path (aref c 0))) staged " "))))
-          (let* ((message (ngit--merge-message repo name head remote messages log-count cleanup edit))
+          (let* ((message (ngit--merge-message repo title head remote messages log-count cleanup edit))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
                   (if (= (length bases) 1) (ngit-abbrev repo (ngit--c-hex (car bases)))

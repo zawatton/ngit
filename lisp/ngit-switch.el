@@ -613,7 +613,11 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
       (ngit--die "fatal: '--orphan' cannot take <start-point>"))
     (when (and detach (or create orphan))
       (ngit--die "fatal: '--detach' cannot be used with branch creation"))
-    (when (string= start "-") (setq start (ngit--switch-previous repo)))
+    ;; strbuf_branchname: "-" and @{-N} name the Nth prior checkout.
+    (cond ((string= start "-") (setq start (ngit--switch-previous repo)))
+          ((string-match "\\`@{-\\([0-9]+\\)}\\'" start)
+           (setq start (or (ngit-rev-nth-prior repo (string-to-number (match-string 1 start)))
+                           start))))
     (when (and (eq track 'explicit) (not new) (not orphan))
       (unless arg (ngit--die "fatal: --track needs a branch name"))
       (let ((slash (string-search "/" arg)))

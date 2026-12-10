@@ -103,8 +103,14 @@ alist (the cache is replaced, never edited) starts a fresh entry.")
           ((ngit-hex-p val 40) (downcase val)))))
 
 (defun ngit-dwim-ref (repo name)
-  "Resolve NAME by the ref rules; return (REFNAME . HEX) or nil."
-  (let ((rules ngit--ref-rules) (found nil))
+  "Resolve NAME by the ref rules; return (REFNAME . HEX) or nil.
+@{-N} and X@{upstream} are expanded first (substitute_branch_name)."
+  (let ((rules ngit--ref-rules) (found nil)
+        (it (and (string-search "@{" name) (ngit-rev-interpret-branch repo name))))
+    (cond ((cdr it)
+           (let ((hex (ngit-resolve-ref repo (car it))))
+             (setq rules nil found (and hex (cons (car it) hex)))))
+          (it (setq name (car it))))
     (while (and rules (not found))
       (let* ((full (format (car rules) name))
              (hex (and (or (string-prefix-p "refs/" full)
@@ -279,8 +285,75 @@ ones and refs that do not resolve are left out."
 
 ;;;; Revision parsing
 
+(declare-function ngit-config-get "ngit-config" (repo key))
+(declare-function ngit--die "ngit-cli" (fmt &rest args))
+(declare-function ngit--upstream "ngit-status" (repo branch))
+
+(defun ngit-rev-nth-prior (repo n)
+  "The branch (or object name) checked out N switches ago, or nil.
+interpret_nth_prior_checkout: the Nth \"checkout: moving from X to Y\"
+in HEAD's reflog, newest first, gives X."
+  (let ((file (expand-file-name "logs/HEAD" (ngit-repo-gitdir repo)))
+        (needle "\tcheckout: moving from ") (answer nil))
+    (when (and (> n 0) (file-exists-p file))
+      (let ((lines (reverse (split-string (ngit--read-file file) "\n" t))))
+        (while (and lines (not answer))
+          (let* ((line (car lines))
+                 (begin (string-search needle line))
+                 (from (and begin (+ begin (length needle))))
+                 (to (and from (string-search " to " line from))))
+            (when (and to (= (setq n (1- n)) 0))
+              (setq answer (substring line from to))))
+          (setq lines (cdr lines)))))
+    answer))
+
+(defun ngit-rev-upstream-ref (repo branch)
+  "The upstream ref of BRANCH for BRANCH@{upstream}, or die as git does.
+An empty BRANCH or HEAD is the current branch (branch_get_upstream)."
+  (when (member branch '("" "HEAD"))
+    (let ((head (ngit-read-ref repo "HEAD")))
+      (unless (and head (string-prefix-p "ref: refs/heads/" head))
+        (ngit--die "fatal: HEAD does not point to a branch"))
+      (setq branch (substring head 16))))
+  (require 'ngit-config)
+  (let ((remote (ngit-config-get repo (concat "branch." branch ".remote")))
+        (merge (ngit-config-get repo (concat "branch." branch ".merge"))))
+    (unless (and (stringp remote) (stringp merge))
+      (if (ngit-resolve-ref repo (concat "refs/heads/" branch))
+          (ngit--die "fatal: no upstream configured for branch '%s'" branch)
+        (ngit--die "fatal: no such branch: '%s'" branch)))
+    (require 'ngit-status)
+    (or (ngit--upstream repo branch)
+        (ngit--die "fatal: upstream branch '%s' not stored as a remote-tracking branch"
+                   merge))))
+
+(defun ngit-rev-interpret-branch (repo name)
+  "Expand @{-N} and X@{upstream} in NAME as interpret_branch_name does.
+Return (REFNAME . t) for an upstream, (NAME2 . nil) for a name to
+resolve as usual, or nil when NAME has no such mark or is unknown.  A
+branch without a usable upstream dies with git's message."
+  (when (string-search "@{" name)
+    (let ((case-fold-search nil) (rest name) (ok t))
+      (when (string-match "\\`@{-\\([0-9]+\\)}" rest)
+        (let ((prior (ngit-rev-nth-prior repo (string-to-number (match-string 1 rest)))))
+          (if prior (setq rest (concat prior (substring rest (match-end 0))))
+            (setq ok nil))))
+      (cond
+       ((not ok) nil)
+       ((let ((case-fold-search t))
+          (string-match "\\`\\(.*\\)@{\\(u\\|upstream\\)}\\'" rest))
+        (let ((branch (match-string 1 rest)))
+          (unless (string-search "@{" branch)
+            (cons (ngit-rev-upstream-ref repo branch) t))))
+       ((not (string-search "@{" rest)) (cons rest nil))))))
+
 (defun ngit--resolve-base (repo name)
   (cond
+   ((string-search "@{" name)
+    (let ((it (ngit-rev-interpret-branch repo name)))
+      (cond ((null it) nil)
+            ((cdr it) (ngit-resolve-ref repo (car it)))
+            (t (ngit--resolve-base repo (car it))))))
    ((member name '("@" "")) (ngit-resolve-ref repo "HEAD"))
    ((ngit-hex-p name 40) (downcase name))
    (t (or (cdr (ngit-dwim-ref repo name))
@@ -313,8 +386,9 @@ ordinary (and here unknown) revision name."
                     ((string= digits "") 1)
                     (t (string-to-number digits))))
            (hex (and (or (/= kind ?-) (> n 0))
-                     (condition-case nil
+                     (condition-case err
                          (ngit-peel repo (ngit-rev-parse repo base) 'commit)
+                       (ngit-fatal (signal (car err) (cdr err)))
                        (error nil))))
            (parents (and hex (ngit-commit-parents repo hex))))
       (when (and hex (<= n (length parents)))
@@ -342,8 +416,11 @@ ordinary name.  nil means ARG is no range or a side is unknown."
              (end (substring arg (+ dots (if symmetric 3 2))))
              (start (if (string= start "") "HEAD" start))
              (end (if (string= end "") "HEAD" end))
-             (a (condition-case nil (ngit-rev-parse repo start) (error nil)))
-             (b (and a (condition-case nil (ngit-rev-parse repo end) (error nil)))))
+             ;; A side's upstream error (X@{u}) dies, even under -q.
+             (a (condition-case err (ngit-rev-parse repo start)
+                  (ngit-fatal (signal (car err) (cdr err))) (error nil)))
+             (b (and a (condition-case err (ngit-rev-parse repo end)
+                         (ngit-fatal (signal (car err) (cdr err))) (error nil)))))
         (when b
           (if (not symmetric)
               (list (list (list b nil end) (list a t start)))
