@@ -967,7 +967,26 @@ colors."
               ((string-match "\\`\\(.*\\)\\.\\.\\(.*\\)\\'" a)
                (push (if (string= (match-string 1 a) "") "HEAD" (match-string 1 a)) revs)
                (push (if (string= (match-string 2 a) "") "HEAD" (match-string 2 a)) revs))
-              (t (push a revs)))))
+              ((let ((sh (ngit-rev-parent-shorthand repo a)))
+                 ;; X^-N and X^! are ^P X, diffed P to X as builtin_diff_tree
+                 ;; orders an uninteresting end first; X^@ is the parents.
+                 ;; More than two ends (a merge's X^!) stays unsupported.
+                 (when (and sh (<= (length (cdr sh)) 2))
+                   (dolist (e (sort (copy-sequence (cdr sh))
+                                    (lambda (x y) (and (cdr x) (not (cdr y))))))
+                     (push (car e) revs))
+                   t)))
+              (t
+               ;; An unknown name (X^-3 included) fails as git's
+               ;; verify_non_filename does.
+               (unless (condition-case err (ngit-rev-parse repo a)
+                         (error (let ((failure (ngit-rev-specific-error err)))
+                                  (when failure (ngit--die "%s" failure)))
+                                nil))
+                 (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
+Use '--' to separate paths from revisions, like this:
+'git <command> [<revision>...] -- [<file>...]'" a))
+               (push a revs)))))
     (setq revs (nreverse revs)
           formats (delete-dups (or formats '(patch))))
     ;; diff_setup_done: name formats override every ordinary output bit,

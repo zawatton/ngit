@@ -290,6 +290,39 @@ ones and refs that do not resolve are left out."
                        ((cdr hits) (error "error: short object ID %s is ambiguous" name))
                        (t (car hits)))))))))
 
+(defun ngit-rev-specific-error (err)
+  "The message of ERR from `ngit-rev-parse' when git reports it as is.
+git names a missing path in TREE:PATH itself instead of calling the
+argument unknown.  The quotes are restored from `format-message'."
+  (let ((msg (and (stringp (cadr err)) (cadr err))))
+    (when (and msg (string-prefix-p "fatal: path " msg))
+      (replace-regexp-in-string "[\u2018\u2019]" "'" msg))))
+
+(defun ngit-rev-parent-shorthand (repo arg)
+  "Expand ARG as rev-parse's try_parent_shorthands, or return nil.
+X^! is X and ^P for each parent, X^@ is X's parents, and X^-N (N
+defaulting to 1) is X and ^ its Nth parent.  The value is (t . ENTRIES),
+ENTRIES being (HEX . EXCLUDED) in output order (none for a root X^@).
+nil means ARG is not one of these
+forms, X is not a commit, or X has no Nth parent: then ARG is an
+ordinary (and here unknown) revision name."
+  (when (string-match "\\`\\(.+?\\)\\^\\(!\\|@\\|-\\([0-9]*\\)\\)\\'" arg)
+    (let* ((base (match-string 1 arg)) (kind (aref (match-string 2 arg) 0))
+           (digits (match-string 3 arg))
+           (n (cond ((/= kind ?-) 0)
+                    ((string= digits "") 1)
+                    (t (string-to-number digits))))
+           (hex (and (or (/= kind ?-) (> n 0))
+                     (condition-case nil
+                         (ngit-peel repo (ngit-rev-parse repo base) 'commit)
+                       (error nil))))
+           (parents (and hex (ngit-commit-parents repo hex))))
+      (when (and hex (<= n (length parents)))
+        (cons t (append (and (/= kind ?@) (list (cons hex nil)))
+                        (cond ((= kind ?!) (mapcar (lambda (p) (cons p t)) parents))
+                              ((= kind ?@) (mapcar (lambda (p) (cons p nil)) parents))
+                              (t (list (cons (nth (1- n) parents) t))))))))))
+
 (defun ngit-rev-parse (repo rev)
   "Return the hex object name for revision REV, or signal an error."
   (let* ((colon (and (not (string-prefix-p ":" rev)) (string-search ":" rev)))

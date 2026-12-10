@@ -258,54 +258,78 @@ Parsed from the end with `aref'; a regexp costs milliseconds here."
 ;;;; rev-parse / symbolic-ref
 
 (defun ngit-cmd-rev-parse (repo args)
-  (let ((short nil) (abbrev-ref nil) (verify nil) (revs nil))
+  "The revision part of builtin/rev-parse.c's loop.
+X^!, X^@ and X^-N print at once (try_parent_shorthands).  Under --verify
+(implied by --short) ordinary revisions are only counted, and the one
+revision is printed at the end; anything else is \"Needed a single
+revision\", silent with -q."
+  (let ((short nil) (abbrev-ref nil) (verify nil) (quiet nil) (items nil)
+        (count 0) (last nil))
     (dolist (a args)
       (cond ((string= a "--verify") (setq verify t))
-            ((string= a "--quiet") nil)
-            ((string= a "-q") nil)
+            ((member a '("--quiet" "-q")) (setq quiet t))
             ((string= a "--abbrev-ref") (setq abbrev-ref t))
-            ((string= a "--short") (setq short t))
-            ((string-prefix-p "--short=" a) (setq short (string-to-number (substring a 8))))
-            ((string= a "--show-toplevel")
-             (push (cons 'toplevel nil) revs))
-            ((string= a "--is-inside-work-tree")
-             (push (cons 'inside nil) revs))
+            ((string= a "--short") (setq short t verify t))
+            ((string-prefix-p "--short=" a)
+             (setq short (string-to-number (substring a 8)) verify t))
+            ((string= a "--show-toplevel") (push (cons 'toplevel nil) items))
+            ((string= a "--is-inside-work-tree") (push (cons 'inside nil) items))
             ((string-prefix-p "-" a) (ngit--die "unsupported rev-parse option %s" a))
-            (t (push (cons 'rev a) revs))))
-    (when (and verify (/= (length revs) 1))
-      (ngit--die "fatal: Needed a single revision"))
-    (dolist (r (nreverse revs))
-      (pcase (car r)
-        ('toplevel
-         (ngit--emit (directory-file-name (file-truename (ngit-repo-toplevel repo))) "\n"))
-        ('inside (ngit--emit (if (ngit-repo-toplevel repo) "true" "false") "\n"))
-        ('rev
-         (let ((rev (cdr r)))
-           (if abbrev-ref
-               (let ((val (ngit-read-ref repo rev)))
-                 (ngit--emit
+            (t (push (cons 'rev a) items))))
+    (let ((show (lambda (hex excluded)
+                  (ngit--emit (if excluded "^" "")
+                              (cond ((integerp short)
+                                     (let ((ngit--default-abbrev (max 4 short)))
+                                       (ngit-abbrev repo hex)))
+                                    (short (ngit-abbrev repo hex))
+                                    (t hex))
+                              "\n")))
+          (no-single (lambda ()
+                       (if quiet (ngit--die-with 1 "")
+                         (ngit--die "fatal: Needed a single revision")))))
+      (dolist (r (nreverse items))
+        (pcase (car r)
+          ('toplevel
+           (ngit--emit (directory-file-name (file-truename (ngit-repo-toplevel repo))) "\n"))
+          ('inside (ngit--emit (if (ngit-repo-toplevel repo) "true" "false") "\n"))
+          ('rev
+           (let* ((rev (cdr r))
+                  (shorthand (and (not abbrev-ref) (ngit-rev-parent-shorthand repo rev))))
+             (cond
+              (shorthand
+               (dolist (e (cdr shorthand)) (funcall show (car e) (cdr e))))
+              (abbrev-ref
+               (let* ((val (ngit-read-ref repo rev))
+                      (name
                   (cond ((and val (string-prefix-p "ref: refs/heads/" val)) (substring val 16))
                         ((and val (string-prefix-p "ref: " val)) (substring val 5))
                         (t (let ((d (ngit-dwim-ref repo rev)))
                              (cond ((null d) (ngit-rev-parse repo rev) rev)
                                    ((string-prefix-p "refs/heads/" (car d)) (substring (car d) 11))
                                    ((string-prefix-p "refs/" (car d)) (substring (car d) 5))
-                                   (t (car d))))))
-                  "\n"))
-             (let ((hex (condition-case err (ngit-rev-parse repo rev)
-                          (error
-                           ;; git echoes an unresolvable argument before failing.
-                           (unless verify (ngit--emit rev "\n"))
-                           (signal (car err) (cdr err))))))
-               (when verify
-                 (unless (ngit-object-exists-p repo (ngit-unhex hex))
-                   (ngit--die "fatal: Needed a single revision")))
-               (ngit--emit (cond ((integerp short)
-                                  (let ((ngit--default-abbrev (max 4 short)))
-                                    (ngit-abbrev repo hex)))
-                                 (short (ngit-abbrev repo hex))
-                                 (t hex))
-                           "\n")))))))
+                                   (t (car d))))))))
+                 ;; Under --verify the name is the one revision, printed last.
+                 (if (not verify) (ngit--emit name "\n")
+                   (setq count (1+ count)
+                         last (lambda () (ngit--emit name "\n"))))))
+              (t
+               ;; Like get_oid, a full object name need not exist.
+               (let* ((failure nil)
+                      (hex (condition-case err (ngit-rev-parse repo rev)
+                             (error (setq failure (ngit-rev-specific-error err)) nil))))
+                 (cond
+                  ((and hex verify) (setq count (1+ count) last (lambda () (funcall show hex nil))))
+                  (hex (funcall show hex nil))
+                  (verify (funcall no-single))
+                  (t
+                   ;; git echoes an unresolvable argument before failing.
+                   (ngit--emit rev "\n")
+                   (when failure (ngit--die "%s" failure))
+                   (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
+Use '--' to separate paths from revisions, like this:
+'git <command> [<revision>...] -- [<file>...]'" rev))))))))))
+      (when verify
+        (if (= count 1) (funcall last) (funcall no-single))))
     0))
 
 (defun ngit-cmd-symbolic-ref (repo args)
