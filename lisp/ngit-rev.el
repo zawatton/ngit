@@ -307,14 +307,83 @@ in HEAD's reflog, newest first, gives X."
           (setq lines (cdr lines)))))
     answer))
 
-(defun ngit-rev-upstream-ref (repo branch)
-  "The upstream ref of BRANCH for BRANCH@{upstream}, or die as git does.
-An empty BRANCH or HEAD is the current branch (branch_get_upstream)."
-  (when (member branch '("" "HEAD"))
+(defun ngit-rev--branch-name (repo branch)
+  "BRANCH, or the current branch when it is empty or HEAD (branch_get)."
+  (if (not (member branch '("" "HEAD"))) branch
     (let ((head (ngit-read-ref repo "HEAD")))
       (unless (and head (string-prefix-p "ref: refs/heads/" head))
         (ngit--die "fatal: HEAD does not point to a branch"))
-      (setq branch (substring head 16))))
+      (substring head 16))))
+
+(defun ngit-rev--apply-refspecs (specs ref)
+  "The destination the first of refspecs SPECS maps REF to, or nil.
+Refspecs without a destination and negative ones are skipped
+(apply_refspecs)."
+  (let ((found nil))
+    (dolist (spec specs)
+      (when (and (not found) (stringp spec) (not (string-prefix-p "^" spec)))
+        (let* ((spec (string-remove-prefix "+" spec))
+               (colon (string-search ":" spec))
+               (src (if colon (substring spec 0 colon) spec))
+               (dst (and colon (substring spec (1+ colon))))
+               (star (string-search "*" src)))
+          (cond
+           ((member dst '(nil "")))
+           ((null star) (when (string= src ref) (setq found dst)))
+           (t (let ((pre (substring src 0 star)) (suf (substring src (1+ star))))
+                (when (and (string-prefix-p pre ref) (string-suffix-p suf ref)
+                           (>= (length ref) (+ (length pre) (length suf))))
+                  (let ((mid (substring ref (length pre) (- (length ref) (length suf))))
+                        (dstar (string-search "*" dst)))
+                    (setq found (if dstar
+                                    (concat (substring dst 0 dstar) mid (substring dst (1+ dstar)))
+                                  dst))))))))))
+    found))
+
+(defun ngit-rev-push-ref (repo branch)
+  "The ref BRANCH@{push} names, or die as git does (branch_get_push_1).
+The push remote is branch.B.pushRemote, remote.pushDefault,
+branch.B.remote or origin; remote.R.push, remote.R.mirror and
+push.default choose the destination, which must map to a
+remote-tracking ref through remote.R.fetch."
+  (setq branch (ngit-rev--branch-name repo branch))
+  (require 'ngit-config)
+  (let* ((get (lambda (key) (let ((v (ngit-config-get repo key))) (and (stringp v) v))))
+         (refname (concat "refs/heads/" branch))
+         (remote (or (funcall get (concat "branch." branch ".pushremote"))
+                     (funcall get "remote.pushdefault")
+                     (funcall get (concat "branch." branch ".remote"))
+                     "origin"))
+         (tracking
+          (lambda (dst)
+            (or (ngit-rev--apply-refspecs
+                 (ngit-config-get-all repo (concat "remote." remote ".fetch")) dst)
+                (ngit--die "fatal: push destination '%s' on remote '%s' has no local tracking branch"
+                           dst remote))))
+         (push (ngit-config-get-all repo (concat "remote." remote ".push"))))
+    (cond
+     (push
+      (funcall tracking
+               (or (ngit-rev--apply-refspecs push refname)
+                   (ngit--die "fatal: push refspecs for '%s' do not include '%s'"
+                              remote branch))))
+     ((ngit-config-bool repo (concat "remote." remote ".mirror") nil)
+      (funcall tracking refname))
+     (t
+      (pcase (downcase (or (funcall get "push.default") "simple"))
+        ("nothing" (ngit--die "fatal: push has no destination (push.default is 'nothing')"))
+        ((or "matching" "current") (funcall tracking refname))
+        ((or "upstream" "tracking") (ngit-rev-upstream-ref repo branch))
+        (_ (let ((up (ngit-rev-upstream-ref repo branch))
+                 (cur (funcall tracking refname)))
+             (unless (string= up cur)
+               (ngit--die "fatal: cannot resolve 'simple' push to a single destination"))
+             cur)))))))
+
+(defun ngit-rev-upstream-ref (repo branch)
+  "The upstream ref of BRANCH for BRANCH@{upstream}, or die as git does.
+An empty BRANCH or HEAD is the current branch (branch_get_upstream)."
+  (setq branch (ngit-rev--branch-name repo branch))
   (require 'ngit-config)
   (let ((remote (ngit-config-get repo (concat "branch." branch ".remote")))
         (merge (ngit-config-get repo (concat "branch." branch ".merge"))))
@@ -328,8 +397,8 @@ An empty BRANCH or HEAD is the current branch (branch_get_upstream)."
                    merge))))
 
 (defun ngit-rev-interpret-branch (repo name)
-  "Expand @{-N} and X@{upstream} in NAME as interpret_branch_name does.
-Return (REFNAME . t) for an upstream, (NAME2 . nil) for a name to
+  "Expand @{-N}, X@{upstream} and X@{push} in NAME (interpret_branch_name).
+Return (REFNAME . t) for an upstream or push ref, (NAME2 . nil) for a name to
 resolve as usual, or nil when NAME has no such mark or is unknown.  A
 branch without a usable upstream dies with git's message."
   (when (string-search "@{" name)
@@ -345,10 +414,88 @@ branch without a usable upstream dies with git's message."
         (let ((branch (match-string 1 rest)))
           (unless (string-search "@{" branch)
             (cons (ngit-rev-upstream-ref repo branch) t))))
+       ((let ((case-fold-search t))
+          (string-match "\\`\\(.*\\)@{push}\\'" rest))
+        (let ((branch (match-string 1 rest)))
+          (unless (string-search "@{" branch)
+            (cons (ngit-rev-push-ref repo branch) t))))
        ((not (string-search "@{" rest)) (cons rest nil))))))
+
+(defvar ngit-rev-quietly nil
+  "Non-nil (rev-parse -q) when a too short reflog exits silently.")
+
+(defun ngit-rev--log-file (repo ref)
+  "The reflog file of full REF."
+  (expand-file-name (concat "logs/" ref)
+                    (if (or (not (string-prefix-p "refs/" ref))
+                            (string-prefix-p "refs/bisect/" ref)
+                            (string-prefix-p "refs/worktree/" ref))
+                        (ngit-repo-gitdir repo)
+                      (ngit-repo-commondir repo))))
+
+(defun ngit-rev-reflog-at (repo base n)
+  "The object name of BASE@{N}: the new value in its Nth newest reflog entry.
+An empty BASE is the current branch (or HEAD when detached).  Other
+names are found like dwim_log: the first ref rule that resolves and has
+a reflog, its own or its symref target's.  nil when there is none.  N
+equal to the entry count gives the oldest entry's old value when that
+is not null; otherwise a log with N or fewer entries dies (silently
+under `ngit-rev-quietly')."
+  (let* ((it (and (string-search "@{" base) (ngit-rev-interpret-branch repo base)))
+         (log nil) (label base))
+    (cond
+     ((string= base "")
+      (let ((head (ngit-read-ref repo "HEAD")))
+        (setq log (if (and head (string-prefix-p "ref: " head)) (substring head 5) "HEAD")
+              label (if (string-prefix-p "refs/heads/" log) (substring log 11) "HEAD"))))
+     ;; An upstream or push ref is the one candidate.
+     ((cdr it) (when (file-exists-p (ngit-rev--log-file repo (car it)))
+                 (setq log (car it))))
+     (t
+      (let ((name (if it (car it) base)) (rules ngit--ref-rules))
+        (unless (and (string-search "@{" base) (null it))
+          (while (and rules (not log))
+            (let* ((full (format (car rules) name))
+                   (val (and (or (string-prefix-p "refs/" full)
+                                 (let ((case-fold-search nil))
+                                   (string-match-p "\\`[A-Z_]+\\'" full)))
+                             (ngit-resolve-ref repo full))))
+              (when val
+                (let ((target full) (raw nil) (k 0))
+                  (while (and (< k 10) (setq raw (ngit-read-ref repo target))
+                              (string-prefix-p "ref: " raw))
+                    (setq target (substring raw 5) k (1+ k)))
+                  (cond ((file-exists-p (ngit-rev--log-file repo full)) (setq log full))
+                        ((file-exists-p (ngit-rev--log-file repo target)) (setq log target))))))
+            (setq rules (cdr rules)))))))
+    (when log
+      (let* ((file (ngit-rev--log-file repo log))
+             (lines (and (file-exists-p file)
+                         (split-string (ngit--read-file file) "\n" t)))
+             (count (length lines)))
+        ;; An empty log still gives the ref itself for @{0}.
+        (when (= count 0)
+          (if (= n 0)
+              (setq lines (list (concat (make-string 41 ?0) (ngit-resolve-ref repo log)))
+                    count 1)
+            (if ngit-rev-quietly (ngit--die-with 128 "")
+              (ngit--die "fatal: log for %s is empty" log))))
+        ;; One past the newest entries is the oldest entry's old value,
+        ;; unless that is the null object (the ref was created there).
+        (if (and (= n count) (> count 0)
+                 (not (string-prefix-p "0000000000000000000000000000000000000000" (car lines))))
+            (substring (car lines) 0 40)
+          (when (>= n count)
+            (if ngit-rev-quietly (ngit--die-with 128 "")
+              (ngit--die "fatal: log for '%s' only has %d entries" label count)))
+          (substring (nth (- count 1 n) lines) 41 81))))))
 
 (defun ngit--resolve-base (repo name)
   (cond
+   ((and (string-search "@{" name)
+         (string-match "\\`\\(.*\\)@{\\([0-9]+\\)}\\'" name))
+    (ngit-rev-reflog-at repo (match-string 1 name)
+                        (string-to-number (match-string 2 name))))
    ((string-search "@{" name)
     (let ((it (ngit-rev-interpret-branch repo name)))
       (cond ((null it) nil)

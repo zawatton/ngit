@@ -1,6 +1,6 @@
 #!/bin/sh
-# Revision names with @{-N} and X@{upstream} must resolve as git does
-# (interpret_branch_name).
+# Revision names with @{-N}, X@{upstream}, X@{push} and X@{n} must
+# resolve as git does (interpret_branch_name, get_oid_basic).
 # - @{-N} is the Nth "checkout: moving from X to Y" in HEAD's reflog,
 #   newest first, giving X (a branch, or an object name after a detached
 #   HEAD); too few checkouts make an unknown name.
@@ -10,6 +10,13 @@
 #   such branch", "HEAD does not point to a branch" or "not stored as a
 #   remote-tracking branch"; rev-parse -q turns these into an unknown name,
 #   except inside a range.
+# - X@{push} follows branch_get_push_1: pushRemote/pushDefault/remote,
+#   remote.R.push, remote.R.mirror and push.default (simple needs the
+#   upstream to be the same ref), mapped through remote.R.fetch.
+# - X@{n} is the new value of the Nth newest entry of X's reflog (dwim_log;
+#   an empty X is the current branch).  N equal to the entry count is the
+#   oldest entry's old value unless that is null; a shorter log dies
+#   ("only has N entries"), silently with exit 128 under rev-parse -q.
 # - rev-parse --abbrev-ref prints the short upstream or prior branch, and
 #   nothing for an object name or a name with a suffix.
 # - Other commands: checkout/switch @{-N} attach to that branch, merge
@@ -41,6 +48,7 @@ git branch -q dot && git config branch.dot.remote . && git config branch.dot.mer
 git branch -q gone && git config branch.gone.remote origin && git config branch.gone.merge refs/heads/nosuch
 git branch -q nor && git config branch.nor.remote nope && git config branch.nor.merge refs/heads/main
 git config branch.half.merge refs/heads/main && git branch -q half
+echo st >> f && git stash -q && echo st2 >> f && git stash -q || exit 1
 fail=0 pass=0
 check() {
   git "$@" > "$out/go" 2> "$out/ge"; gr=$?
@@ -61,6 +69,62 @@ for r in @{-1} @{-2} @{-3} @{-4} @{-5} @{-6} @{-0} @{-x} @{-1}~1 \
   check rev-parse "$r"
   check rev-parse --abbrev-ref "$r"
 done
+git branch -q -t tr origin/main
+git branch -q other && git config branch.other.remote origin &&
+  git config branch.other.merge refs/heads/main
+for d in "" push.default=current push.default=upstream push.default=tracking \
+         push.default=matching push.default=nothing push.default=simple \
+         remote.pushDefault=nope branch.side.pushRemote=origin \
+         remote.origin.mirror=true "remote.origin.push=refs/heads/*:refs/heads/for/*" \
+         "remote.origin.push=refs/heads/main:refs/heads/main" \
+         "remote.origin.push=refs/heads/tr"; do
+  for r in @{push} main@{push} side@{push} tr@{push} other@{push} nosuch@{push} \
+           @{PUSH} HEAD@{push} @{-2}@{push} @{push}~1; do
+    if [ -z "$d" ]; then check rev-parse "$r"; check rev-parse --abbrev-ref "$r"
+    else check -c "$d" rev-parse "$r"; check -c "$d" rev-parse --abbrev-ref "$r"; fi
+  done
+done
+# A second remote, so that @{push} also lands elsewhere than origin/main.
+git remote add fork "$out/up" && git fetch -q fork && git push -q fork side || exit 1
+git fetch -q fork || exit 1
+for d in "-c branch.main.pushRemote=fork -c push.default=current" \
+         "-c remote.pushDefault=fork -c push.default=current" \
+         "-c remote.pushDefault=origin -c branch.main.pushRemote=fork -c push.default=current" \
+         "-c branch.main.pushRemote=origin -c remote.pushDefault=fork -c push.default=current" \
+         "-c remote.pushDefault=fork" "-c branch.side.pushRemote=fork -c push.default=current" \
+         "-c remote.origin.push=refs/heads/side:refs/heads/main" \
+         "-c remote.fork.push=refs/heads/s*:refs/heads/s* -c remote.pushDefault=fork" \
+         "-c remote.fork.mirror=true -c branch.side.pushRemote=fork"; do
+  for r in @{push} side@{push} main@{push}; do
+    # shellcheck disable=SC2086
+    check $d rev-parse "$r"
+    # shellcheck disable=SC2086
+    check $d rev-parse --abbrev-ref "$r"
+  done
+done
+for r in main@{0} main@{1} main@{2} main@{3} main@{9} @{0} @{1} @{9} HEAD@{0} \
+         HEAD@{1} HEAD@{7} HEAD@{8} HEAD@{9} HEAD@{99} side@{0} side@{1} \
+         side@{2} loc@{1} nosuch@{1} main@{1}~1 main@{1}^{tree} @{1}..main \
+         origin/main@{0} refs/heads/main@{1} heads/main@{1} main@{01} \
+         @{-1}@{1} @{-3}@{0} @{u}@{1} @{u}@{2} origin/main@{1} \
+         origin/main@{2} main@{1}@{1} stash@{0} stash@{1} stash@{2} \
+         refs/stash@{1} main@{1}:f; do
+  check rev-parse "$r"
+  check rev-parse --abbrev-ref "$r"
+done
+for o in "-q" "--verify -q" "--verify"; do
+  # shellcheck disable=SC2086
+  check rev-parse $o main@{9}
+  # shellcheck disable=SC2086
+  check rev-parse $o main@{1}
+done
+for r in main@{9}..HEAD main@{9}^! main@{9}; do
+  check rev-parse -q "$r"
+  check rev-parse --verify -q "$r"
+done
+check log --oneline -1 main@{1}
+check log --oneline main@{9}
+check show --stat @{push}
 for o in "--verify" "--verify -q" "-q" "--short"; do
   for r in @{-2} @{-9} @{u} nosuch@{u} side@{u} gone@{u} nosuch@{u}..HEAD; do
     # shellcheck disable=SC2086
@@ -108,9 +172,21 @@ checkw branch -u @{u}
 checkw checkout -q -b new @{u}
 checkw reset -q @{u}
 git checkout -q --detach || exit 1
+check rev-parse @{0}
+check rev-parse @{1}
+check rev-parse @{push}
 check rev-parse @{u}
 check rev-parse --abbrev-ref @{u}
 check rev-parse -q @{u}
 check rev-parse main@{u}
+# An emptied reflog (reflog expire, gc) still gives the ref for @{0}.
+git reflog expire --expire=all refs/heads/loc || exit 1
+git checkout -q loc || exit 1
+for r in loc@{0} loc@{1} @{0} @{1} loc@{1}..HEAD; do
+  check rev-parse "$r"
+done
+check rev-parse -q loc@{1}
+check rev-parse --verify -q loc@{0}
+git checkout -q main || exit 1
 echo "rev-mark: $pass passed, $fail failed"
 [ $fail = 0 ]

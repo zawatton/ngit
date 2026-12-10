@@ -324,9 +324,14 @@ revision\", silent with -q."
               (t
                ;; Like get_oid, a full object name need not exist.
                (let* ((failure nil)
-                      (hex (condition-case err (ngit-rev-parse repo rev)
+                      (hex (condition-case err
+                               ;; Only an ordinary name exits quietly: ranges
+                               ;; and X^! report a short reflog.
+                               (let ((ngit-rev-quietly quiet)) (ngit-rev-parse repo rev))
                              ;; X@{u} errors die; -q makes them an unknown name.
-                             (ngit-fatal (if quiet nil (signal (car err) (cdr err))))
+                             ;; A short reflog under -q exits 128 silently.
+                             (ngit-fatal (if (and quiet (not (equal (cadr err) ""))) nil
+                                           (signal (car err) (cdr err))))
                              (error (setq failure (ngit-rev-specific-error err)) nil)))
                       (print (and hex
                                   (if (not abbrev-ref) (lambda () (funcall show hex nil))
