@@ -1025,7 +1025,7 @@ colors."
 
 (defun ngit--cmd-diff-1 (repo args)
   (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
-        (dashdash (member "--" args)) (revs nil) (symmetric nil) (paths nil) (expanded-unmerged nil) (minimum nil)
+        (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
         (exit-code nil) (quiet nil) (combined-output nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
@@ -1063,38 +1063,53 @@ colors."
               ((string-prefix-p "-" a) (ngit--die "unsupported diff option %s" a))
               ((let ((range (ngit-diff--range repo a dashdash)))
                  (cond ((null range) nil)
-                       ((eq (car range) 'symmetric) (push range symmetric) t)
-                       (t (push (car range) revs) (push (cadr range) revs) t))))
-              ((let ((sh (ngit-rev-parent-shorthand repo a)))
-                 ;; X^-N and X^! are ^P X, diffed P to X as builtin_diff_tree
-                 ;; orders an uninteresting end first; X^@ is the parents.
-                 ;; More than two ends (a merge's X^!) stays unsupported.
-                 (when (and sh (<= (length (cdr sh)) 2))
-                   (dolist (e (sort (copy-sequence (cdr sh))
-                                    (lambda (x y) (and (cdr x) (not (cdr y))))))
-                     (push (car e) revs))
+                       ((eq (car range) 'symmetric) (push range symmetric) (setq ranges (1+ ranges)) t)
+                       (t (push (cons (car range) t) revs) (push (cons (cadr range) nil) revs)
+                          (setq ranges (1+ ranges)) t))))
+              ((let* ((negated (and (> (length a) 1) (= (aref a 0) ?^)))
+                      (sh (ngit-rev-parent-shorthand repo (if negated (substring a 1) a))))
+                 ;; X^! and X^-N are X and its excluded parents, X^@ the
+                 ;; parents; add_parents_only queues the parents before X,
+                 ;; and a leading "^" flips every end's exclusion.
+                 (when sh
+                   (let ((entries (cdr sh)))
+                     (unless (string-suffix-p "^@" a)
+                       (setq entries (append (cdr entries) (list (car entries)))))
+                     (dolist (e entries)
+                       (push (cons (car e) (if negated (not (cdr e)) (cdr e))) revs)
+                       (setq others (1+ others))))
                    t)))
               (t
                ;; An unknown name (X^-3 included) fails as git's
-               ;; verify_non_filename does.
-               ;; ^X is not supported yet; X itself must be unknown below.
-               (when (and (string-prefix-p "^" a)
-                          (condition-case nil (ngit-rev-parse repo (substring a 1))
-                            (ngit-fatal nil) (error nil)))
-                 (ngit--die "unsupported diff revision %s" a))
-               (let ((failure nil))
-                 (unless (condition-case err (ngit-rev-parse repo a)
-                           (ngit-fatal (signal (car err) (cdr err)))
-                           (error (setq failure (ngit-rev-specific-error err)) nil))
-                   (ngit-diff--unknown a dashdash failure)))
-               (push a revs)))))
-    ;; symdiff_prepare: A...B is its merge base and B, and stands alone.
+               ;; verify_non_filename does; ^X excludes X.
+               (let* ((negated (string-prefix-p "^" a))
+                      (failure nil)
+                      (hex (if negated
+                               (condition-case err (ngit-rev-parse repo (substring a 1))
+                                 (ngit-fatal (signal (car err) (cdr err)))
+                                 (error nil))
+                             (condition-case err (ngit-rev-parse repo a)
+                               (ngit-fatal (signal (car err) (cdr err)))
+                               (error (setq failure (ngit-rev-specific-error err)) nil)))))
+                 (unless hex (ngit-diff--unknown a dashdash failure))
+                 (push (cons hex negated) revs)
+                 (setq others (1+ others)))))))
+    ;; symdiff_prepare: a range, A..B or A...B, stands alone; A...B is
+    ;; then its merge base and B.
+    (when (or (> ranges 1) (and (> ranges 0) (> others 0)))
+      (ngit--die-with 129 "%s" ngit-diff--usage))
     (when symmetric
-      (when (or revs cached (cdr symmetric))
-        (ngit--die-with 129 "%s" ngit-diff--usage))
-      (setq revs (list (nth 4 (car symmetric)) (ngit-diff--merge-base repo (car symmetric)))))
-    (setq revs (nreverse revs)
-          formats (delete-dups (or formats '(patch))))
+      (setq revs (list (cons (nth 4 (car symmetric)) nil)
+                       (cons (ngit-diff--merge-base repo (car symmetric)) t))))
+    (setq revs (nreverse revs))
+    ;; builtin_diff_tree and builtin_diff_combined take no --cached, and
+    ;; the first diffs from an excluded second end.
+    (when (and cached (cdr revs)) (ngit--die-with 129 "%s" ngit-diff--usage))
+    (when (cddr revs) (ngit--die "unsupported combined diff of %d revisions" (length revs)))
+    (setq revs (if (cdr (cadr revs))
+                   (list (car (cadr revs)) (car (car revs)))
+                 (mapcar #'car revs)))
+    (setq formats (delete-dups (or formats '(patch))))
     ;; diff_setup_done: name formats override every ordinary output bit,
     ;; independently of argument order.  -s resets the accumulated formats.
     (when (> (+ (if (memq 'name-only formats) 1 0)
