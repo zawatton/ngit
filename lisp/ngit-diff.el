@@ -12,6 +12,9 @@
 
 (require 'ngit-status)
 (require 'ngit-xdiff)
+(declare-function ngit-commit "ngit-log" (hex))
+(declare-function ngit-merge-bases "ngit-log" (repo one twos))
+(declare-function ngit-native-write-stderr "ngit-native" (string))
 
 (defvar ngit-rename-limit-warning)
 
@@ -886,6 +889,100 @@ whatever else a worker changes is lost."
       (unless (gethash (aref w 0) seen) (push w out)))
     (sort out (lambda (x y) (string< (aref x 0) (aref y 0))))))
 
+(defconst ngit-diff--usage
+  "usage: git diff [<options>] [<commit>] [--] [<path>...]
+   or: git diff [<options>] --cached [--merge-base] [<commit>] [--] [<path>...]
+   or: git diff [<options>] [--merge-base] <commit> [<commit>...] <commit> [--] [<path>...]
+   or: git diff [<options>] <commit>...<commit> [--] [<path>...]
+   or: git diff [<options>] <blob> <blob>
+   or: git diff [<options>] --no-index [--] <path> <path>
+
+common diff options:
+  -z            output diff-raw with lines terminated with NUL.
+  -p            output patch format.
+  -u            synonym for -p.
+  --patch-with-raw
+                output both a patch and the diff-raw format.
+  --stat        show diffstat instead of patch.
+  --numstat     show numeric diffstat instead of patch.
+  --patch-with-stat
+                output a patch and prepend its diffstat.
+  --name-only   show only names of changed files.
+  --name-status show names and status of changed files.
+  --full-index  show full object name on index lines.
+  --abbrev=<n>  abbreviate object names in diff-tree header and diff-raw.
+  -R            swap input file pairs.
+  -B            detect complete rewrites.
+  -M            detect renames.
+  -C            detect copies.
+  --find-copies-harder
+                try unchanged files as candidate for copy detection.
+  -l<n>         limit rename attempts up to <n> paths.
+  -O<file>      reorder diffs according to the <file>.
+  -S<string>    find filepair whose only one side contains the string.
+  --pickaxe-all
+                show all files diff when -S is used and hit is found.
+  -a  --text    treat all files as text.
+"
+  "builtin/diff.c's usage text, for misused revisions.")
+
+(defun ngit-diff--unknown (arg dashdash failure)
+  "Die as setup_revisions does for ARG, which names no revision.
+With \"--\" among the arguments (DASHDASH) or a leading \"^\" it is a bad
+revision; otherwise FAILURE, or else the general unknown-name message."
+  (cond ((or dashdash (string-prefix-p "^" arg))
+         (ngit--die "fatal: bad revision '%s'" arg))
+        (failure (ngit--die "%s" failure))
+        (t (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
+Use '--' to separate paths from revisions, like this:
+'git <command> [<revision>...] -- [<file>...]'" arg))))
+
+(defun ngit-diff--range (repo arg dashdash)
+  "Read ARG as revision.c's handle_dotdot for diff, or return nil.
+A..B is (A B); A...B is (BASE B) with BASE the first merge base, as
+builtin/diff.c's symdiff_prepare (a warning names it when there are
+several), returned as (symmetric LNAME RNAME A B).  An empty side is
+HEAD; \"..\" alone is a path.  An unknown side makes ARG an unknown
+name (see `ngit-diff--unknown' for DASHDASH), and a side of A...B
+that is no commit an invalid expression."
+  (let ((dots (string-search ".." arg)))
+    (when (and dots (not (string= arg "..")))
+      (let* ((symmetric (and (< (+ dots 2) (length arg)) (= (aref arg (+ dots 2)) ?.)))
+             (lname (substring arg 0 dots))
+             (rname (substring arg (+ dots (if symmetric 3 2))))
+             (lname (if (string= lname "") "HEAD" lname))
+             (rname (if (string= rname "") "HEAD" rname))
+             (resolve (lambda (name)
+                        (condition-case err (ngit-rev-parse repo name)
+                          (ngit-fatal (signal (car err) (cdr err)))
+                          (error nil))))
+             (a (funcall resolve lname))
+             (b (and a (funcall resolve rname))))
+        (unless b (ngit-diff--unknown arg dashdash nil))
+        (if (not symmetric) (list a b)
+          ;; lookup_commit_reference reports each side that is no commit.
+          (let ((bad nil))
+            (dolist (hex (list a b))
+              (let* ((peeled (ngit-peel repo hex nil))
+                     (type (ngit--object-type repo peeled)))
+                (unless (eq type 'commit)
+                  (setq bad t)
+                  (ngit-native-write-stderr
+                   (format "error: object %s is a %s, not a commit\n" peeled type)))))
+            (when bad (ngit--die "fatal: Invalid symmetric difference expression %s" arg)))
+          (list 'symmetric lname rname (ngit-peel repo a 'commit) (ngit-peel repo b 'commit)))))))
+
+(defun ngit-diff--merge-base (repo sym)
+  "The base of SYM from `ngit-diff--range': the first merge base."
+  (require 'ngit-log)
+  (let ((bases (ngit-merge-bases repo (ngit-commit (nth 3 sym)) (list (ngit-commit (nth 4 sym))))))
+    (unless bases (ngit--die "fatal: %s...%s: no merge base" (nth 1 sym) (nth 2 sym)))
+    (when (cdr bases)
+      (ngit-native-write-stderr
+       (format "warning: %s...%s: multiple merge bases, using %s\n"
+               (nth 1 sym) (nth 2 sym) (aref (car bases) 0))))
+    (aref (car bases) 0)))
+
 (defun ngit--tree-of (repo rev)
   (ngit-unhex (ngit-peel repo (ngit-rev-parse repo rev) 'tree)))
 
@@ -928,7 +1025,7 @@ colors."
 
 (defun ngit--cmd-diff-1 (repo args)
   (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
-        (revs nil) (paths nil) (expanded-unmerged nil) (minimum nil)
+        (dashdash (member "--" args)) (revs nil) (symmetric nil) (paths nil) (expanded-unmerged nil) (minimum nil)
         (exit-code nil) (quiet nil) (combined-output nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
@@ -964,9 +1061,10 @@ colors."
               ((string= a "--") (setq paths args args nil))
               ((string-prefix-p ":(" a) (setq paths (cons a args) args nil))
               ((string-prefix-p "-" a) (ngit--die "unsupported diff option %s" a))
-              ((string-match "\\`\\(.*\\)\\.\\.\\(.*\\)\\'" a)
-               (push (if (string= (match-string 1 a) "") "HEAD" (match-string 1 a)) revs)
-               (push (if (string= (match-string 2 a) "") "HEAD" (match-string 2 a)) revs))
+              ((let ((range (ngit-diff--range repo a dashdash)))
+                 (cond ((null range) nil)
+                       ((eq (car range) 'symmetric) (push range symmetric) t)
+                       (t (push (car range) revs) (push (cadr range) revs) t))))
               ((let ((sh (ngit-rev-parent-shorthand repo a)))
                  ;; X^-N and X^! are ^P X, diffed P to X as builtin_diff_tree
                  ;; orders an uninteresting end first; X^@ is the parents.
@@ -979,15 +1077,22 @@ colors."
               (t
                ;; An unknown name (X^-3 included) fails as git's
                ;; verify_non_filename does.
-               (unless (condition-case err (ngit-rev-parse repo a)
-                         (ngit-fatal (signal (car err) (cdr err)))
-                         (error (let ((failure (ngit-rev-specific-error err)))
-                                  (when failure (ngit--die "%s" failure)))
-                                nil))
-                 (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
-Use '--' to separate paths from revisions, like this:
-'git <command> [<revision>...] -- [<file>...]'" a))
+               ;; ^X is not supported yet; X itself must be unknown below.
+               (when (and (string-prefix-p "^" a)
+                          (condition-case nil (ngit-rev-parse repo (substring a 1))
+                            (ngit-fatal nil) (error nil)))
+                 (ngit--die "unsupported diff revision %s" a))
+               (let ((failure nil))
+                 (unless (condition-case err (ngit-rev-parse repo a)
+                           (ngit-fatal (signal (car err) (cdr err)))
+                           (error (setq failure (ngit-rev-specific-error err)) nil))
+                   (ngit-diff--unknown a dashdash failure)))
                (push a revs)))))
+    ;; symdiff_prepare: A...B is its merge base and B, and stands alone.
+    (when symmetric
+      (when (or revs cached (cdr symmetric))
+        (ngit--die-with 129 "%s" ngit-diff--usage))
+      (setq revs (list (nth 4 (car symmetric)) (ngit-diff--merge-base repo (car symmetric)))))
     (setq revs (nreverse revs)
           formats (delete-dups (or formats '(patch))))
     ;; diff_setup_done: name formats override every ordinary output bit,
