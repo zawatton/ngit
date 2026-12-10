@@ -3,7 +3,8 @@
 # from the first paragraph, wrapped at 78 columns or RFC 2047 encoded
 # (non-ASCII, "=?"), From names quoted, wrapped or encoded, MIME headers
 # for a non-ASCII message (not for a non-ASCII author alone), and patch
-# file names cut to format.filenameMaxLength.
+# file names cut to format.filenameMaxLength; and ngit am reading them
+# back as git am does.
 # Usage: sh test/format-patch-headers.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -59,5 +60,15 @@ for cfg in "" "-c format.filenameMaxLength=20"; do
   if diff -r "$out/pg" "$out/pn" >/dev/null; then pass=$((pass + 1))
   else fail=$((fail + 1)); echo "FAIL: -o $cfg"; diff -r "$out/pg" "$out/pn" | head -6; fi
 done
+# ngit's own mails must survive ngit am as they survive git am: folded,
+# encoded and quoted headers decoded, the subject cleaned, a long name
+# replaced by the address (mailinfo's get_sane_name).
+"$ngit" format-patch --stdout -$i > "$out/mbox"
+git checkout -q -b viagit HEAD~$i && git am -q "$out/mbox" || exit 1
+git log --format='%an <%ae> %ad%n%B' main~$i..HEAD > "$out/ref"
+git checkout -q -b viangit main~$i && "$ngit" am "$out/mbox" >/dev/null 2>&1
+git log --format='%an <%ae> %ad%n%B' main~$i..HEAD > "$out/got"
+if cmp -s "$out/ref" "$out/got"; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL: am round trip"; diff "$out/ref" "$out/got" | head -8; fi
 echo "format-patch-headers: $pass passed, $fail failed"
 [ $fail = 0 ]

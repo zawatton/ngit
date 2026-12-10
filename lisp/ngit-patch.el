@@ -1423,12 +1423,153 @@ current line already taken; ADDRESS selects the stricter phrase set."
 
 ;;;; am
 
-(defun ngit-patch--mail-header (mail name)
-  (let ((pos (string-match (concat "\n" (regexp-quote name) ": ") (concat "\n" mail))))
-    (when pos
+(defun ngit-patch--mail-header-raw (mail name)
+  "Header NAME of MAIL with RFC 2822 folding undone as mailinfo does:
+each continuation line, right-trimmed, joins with its first blank as a
+space."
+  (let* ((text (concat "\n" mail))
+         (headers-end (or (string-search "\n\n" text) (length text)))
+         (pos (string-search (concat "\n" name ": ") text)))
+    (when (and pos (< pos headers-end))
       (let* ((start (+ pos (length name) 3))
-             (end (or (ngit--byte-pos (concat "\n" mail) ?\n start) (length mail))))
-        (substring (concat "\n" mail) start end)))))
+             (end (or (ngit--byte-pos text ?\n start) (length text)))
+             (parts (list (substring text start end))))
+        (while (and (< (1+ end) (length text))
+                    (memq (aref text (1+ end)) '(?\s ?\t)))
+          (let* ((cstart (1+ end))
+                 (cend (or (ngit--byte-pos text ?\n cstart) (length text))))
+            (push (concat " " (string-trim-right (substring text (1+ cstart) cend))) parts)
+            (setq end cend)))
+        (apply #'concat (nreverse parts))))))
+
+(defun ngit-patch--q-decode (s)
+  "decode_q_segment with rfc2047: =XX bytes and _ as space."
+  (let ((out nil) (i 0) (n (length s)))
+    (while (< i n)
+      (let ((c (aref s i)))
+        (cond ((and (= c ?=) (< (+ i 2) n)
+                    (string-match-p "\\`[0-9A-Fa-f][0-9A-Fa-f]\\'" (substring s (1+ i) (+ i 3))))
+               (push (unibyte-string (string-to-number (substring s (1+ i) (+ i 3)) 16)) out)
+               (setq i (+ i 3)))
+              ((= c ?_) (push " " out) (setq i (1+ i)))
+              (t (push (substring s i (1+ i)) out) (setq i (1+ i))))))
+    (apply #'concat (nreverse out))))
+
+(defun ngit-patch--decode-header (s)
+  "mailinfo decode_header for UTF-8 Q and B encoded words; whitespace
+between two encoded words is dropped.  A malformed word leaves S as is."
+  (setq s (ngit-patch--bytes s))
+  (catch 'bad
+    (let ((out nil) (in 0) (first t) (n (length s)))
+      (while (let ((ep (string-search "=?" s in)))
+               (when ep
+                 (let ((gap (substring s in ep)))
+                   (when (or first (string-match-p "[^ \t\n\r\v\f]" gap))
+                     (push gap out)))
+                 (let* ((cp (or (string-search "?" s (+ ep 2)) (throw 'bad s)))
+                        (enc (if (< (+ cp 2) n) (aref s (1+ cp)) (throw 'bad s)))
+                        (_ (unless (= (aref s (+ cp 2)) ??) (throw 'bad s)))
+                        (end (or (string-search "?=" s (+ cp 3)) (throw 'bad s)))
+                        (piece (substring s (+ cp 3) end)))
+                   (push (pcase (downcase enc)
+                           (?q (ngit-patch--q-decode piece))
+                           (?b (base64-decode-string piece))
+                           (_ (throw 'bad s)))
+                         out)
+                   (setq in (+ end 2) first nil))
+                 t)))
+      (push (substring s in) out)
+      (apply #'concat (nreverse out)))))
+
+(defun ngit-patch--cleanup-space (s)
+  "mailinfo cleanup_space: each run of whitespace becomes one space."
+  (replace-regexp-in-string "[ \t\n\r\v\f]+" " " s t t))
+
+(defun ngit-patch--mail-header (mail name)
+  "Header NAME of MAIL, unfolded and decoded."
+  (let ((raw (ngit-patch--mail-header-raw mail name)))
+    (and raw (ngit-patch--decode-header raw))))
+
+(defun ngit-patch--cleanup-subject (s)
+  "mailinfo cleanup_subject: drop leading Re:, blanks, colons and [...]
+groups, then trim; then cleanup_space."
+  (let ((at 0) (go t))
+    (while (and go (< at (length s)))
+      (let ((c (aref s at)))
+        (cond ((and (memq c '(?r ?R)) (> (length s) (+ at 3))
+                    (memq (aref s (1+ at)) '(?e ?E)) (= (aref s (+ at 2)) ?:))
+               (setq s (concat (substring s 0 at) (substring s (+ at 3)))))
+              ((memq c '(?\s ?\t ?:))
+               (setq s (concat (substring s 0 at) (substring s (1+ at)))))
+              ((and (= c ?\[) (string-search "]" s at))
+               (setq s (concat (substring s 0 at) (substring s (1+ (string-search "]" s at))))))
+              (t (setq go nil)))))
+    (ngit-patch--cleanup-space (string-trim s "[ \t\n\r\v\f]+" "[ \t\n\r\v\f]+"))))
+
+(defun ngit-patch--unquote-pairs (s)
+  "mailinfo unquote_quoted_pair: \"...\" strings lose their quotes and
+backslashes; (...) comments keep their parentheses."
+  (let ((out nil) (i 0) (n (length s)))
+    (while (< i n)
+      (let ((c (aref s i)))
+        (setq i (1+ i))
+        (cond
+         ((= c ?\")
+          (let ((lit nil) (done nil))
+            (while (and (not done) (< i n))
+              (let ((d (aref s i)))
+                (setq i (1+ i))
+                (cond (lit (setq lit nil) (push (substring s (1- i) i) out))
+                      ((= d ?\\) (setq lit t))
+                      ((= d ?\") (setq done t))
+                      (t (push (substring s (1- i) i) out)))))))
+         ((= c ?\()
+          (push "(" out)
+          (let ((lit nil) (depth 1))
+            (while (and (> depth 0) (< i n))
+              (let ((d (aref s i)))
+                (setq i (1+ i))
+                (cond (lit (setq lit nil) (push (substring s (1- i) i) out))
+                      ((= d ?\\) (setq lit t))
+                      ((= d ?\() (push "(" out) (setq depth (1+ depth)))
+                      ((= d ?\)) (push ")" out) (setq depth (1- depth)))
+                      (t (push (substring s (1- i) i) out)))))))
+         (t (push (substring s (1- i) i) out)))))
+    (apply #'concat (nreverse out))))
+
+(defun ngit-patch--sane-name (name email)
+  "get_sane_name: the email when NAME is empty, over 60 bytes or has @<>."
+  (if (or (string= name "") (> (length name) 60) (string-match-p "[@<>]" name)) email name))
+
+(defun ngit-patch--mail-author (mail)
+  "mailinfo handle_from: (NAME . EMAIL) of MAIL's From header."
+  (let* ((from (ngit-patch--cleanup-space (or (ngit-patch--mail-header mail "From") "")))
+         (f (ngit-patch--unquote-pairs from))
+         (at (string-search "@" f)))
+    (if (null at)
+        ;; parse_bogus_from: "John Doe <johndoe>".
+        (let* ((bra (string-search "<" from))
+               (ket (and bra (string-search ">" from bra))))
+          (if (not ket) (cons "" "")
+            (let ((email (substring from (1+ bra) ket)))
+              (cons (ngit-patch--sane-name (string-trim (substring from 0 bra)) email) email))))
+      (let ((start at))
+        (while (and (> start 0) (not (memq (aref f (1- start)) '(?\s ?\t ?\n ?\r ?\v ?\f ?<))))
+          (setq start (1- start)))
+        (when (and (> start 0) (= (aref f (1- start)) ?<))
+          (setq f (concat (substring f 0 (1- start)) " " (substring f start))))
+        (let* ((el (let ((j start))
+                     (while (and (< j (length f)) (not (memq (aref f j) '(?\s ?\n ?\t ?\r ?\v ?\f ?>))))
+                       (setq j (1+ j)))
+                     (- j start)))
+               (email (substring f start (+ start el)))
+               (name (string-trim
+                      (ngit-patch--cleanup-space
+                       (concat (substring f 0 start)
+                               (substring f (min (length f) (+ start el (if (< (+ start el) (length f)) 1 0)))))))))
+          (when (and (> (length name) 1) (= (aref name 0) ?\() (= (aref name (1- (length name))) ?\)))
+            (setq name (substring name 1 -1)))
+          (cons (ngit-patch--sane-name name email) email))))))
 
 (defun ngit-patch--mail-patch-start (mail)
   "Find mailinfo's first patch boundary after the mail headers."
@@ -1443,7 +1584,7 @@ current line already taken; ADDRESS selects the stricter phrase set."
 
 (defun ngit-patch--mail-message (mail)
   (let* ((subject (or (ngit-patch--mail-header mail "Subject") ""))
-         (subject (replace-regexp-in-string "\\`\\[PATCH[^]]*\\] *" "" subject))
+         (subject (ngit-patch--cleanup-subject subject))
          (sep (ngit-patch--mail-patch-start mail))
          (headers-end (string-search "\n\n" mail))
          (body (if (and sep headers-end (< (1+ headers-end) sep))
@@ -1495,7 +1636,8 @@ current line already taken; ADDRESS selects the stricter phrase set."
   ngit-patch--am-no-verify)
 
 (defun ngit-patch--am-date-ident (repo mail)
-  (let* ((from (or (ngit-patch--mail-header mail "From") ""))
+  (let* ((author (ngit-patch--mail-author mail))
+         (from (concat (car author) " <" (cdr author) ">"))
          (date (or (ngit-patch--mail-header mail "Date") ""))
          (words (split-string date "[ ,:]+" t))
          (day (string-to-number (or (nth 1 words) "1")))
@@ -1522,12 +1664,10 @@ current line already taken; ADDRESS selects the stricter phrase set."
 
 (defun ngit-patch--am-write-author-state (repo mail subject)
   "Write the current mail's author metadata before invoking hooks."
-  (let* ((from (or (ngit-patch--mail-header mail "From") ""))
+  (let* ((author (ngit-patch--mail-author mail))
          (date (or (ngit-patch--mail-header mail "Date") ""))
-         (open (string-search " <" from))
-         (close (string-search ">" from))
-         (name (if open (substring from 0 open) from))
-         (email (if (and open close) (substring from (+ open 2) close) "")))
+         (name (car author))
+         (email (cdr author)))
     (ngit-patch--am-write
      repo "author-script"
      (concat "GIT_AUTHOR_NAME=" (ngit-seq-sq-quote name)
