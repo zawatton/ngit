@@ -607,7 +607,7 @@ under `ngit-rev-quietly')."
       (cond ((null it) nil)
             ((cdr it) (ngit-resolve-ref repo (car it)))
             (t (ngit--resolve-base repo (car it))))))
-   ((member name '("@" "")) (ngit-resolve-ref repo "HEAD"))
+   ((member name '("@")) (ngit-resolve-ref repo "HEAD"))
    ((ngit-hex-p name 40) (downcase name))
    (t (or (cdr (ngit-dwim-ref repo name))
           (and (ngit-hex-p name) (>= (length name) 4)
@@ -623,6 +623,19 @@ argument unknown.  The quotes are restored from `format-message'."
   (let ((msg (and (stringp (cadr err)) (cadr err))))
     (when (and msg (string-prefix-p "fatal: path " msg))
       (replace-regexp-in-string (string ?\[ #x2018 #x2019 ?\]) "'" msg))))
+
+(defun ngit-rev-misspelt-error (repo arg err)
+  "The message git dies with when ARG, which failed with ERR, is no path.
+Like maybe_die_on_misspelt_object_name: in TREE:PATH an unknown TREE
+is \"invalid object name\" and a missing PATH is reported by ERR;
+otherwise nil, for the general \"ambiguous argument\"."
+  (let ((colon (and (not (string-prefix-p ":" arg)) (ngit-rev--colon arg))))
+    (when colon
+      (let ((tree (substring arg 0 colon)))
+        (if (condition-case nil (ngit-rev-parse repo tree)
+              (ngit-fatal nil) (error nil))
+            (ngit-rev-specific-error err)
+          (format "fatal: invalid object name '%s'." tree))))))
 
 (defun ngit-rev-parent-shorthand (repo arg)
   "Expand ARG as rev-parse's try_parent_shorthands, or return nil.
@@ -700,18 +713,21 @@ ordinary name.  nil means ARG is no range or a side is unknown."
                                       (ngit-merge-bases repo (ngit-commit (car commits))
                                                         (list (ngit-commit (cadr commits)))))))))))))))
 
+(defun ngit-rev--colon (rev)
+  "The index of the colon in REV's TREE:PATH, or nil.
+A colon inside {...}, as in a date, does not count."
+  (let ((i 0) (depth 0) (n (length rev)) (found nil))
+    (while (and (< i n) (not found))
+      (let ((c (aref rev i)))
+        (cond ((= c ?{) (setq depth (1+ depth)))
+              ((and (> depth 0) (= c ?})) (setq depth (1- depth)))
+              ((and (= depth 0) (= c ?:)) (setq found i))))
+      (setq i (1+ i)))
+    found))
+
 (defun ngit-rev-parse (repo rev)
   "Return the hex object name for revision REV, or signal an error."
-  (let* ((colon (and (not (string-prefix-p ":" rev))
-                     ;; A colon inside @{...} (a date) is not TREE:PATH.
-                     (let ((i 0) (depth 0) (n (length rev)) (found nil))
-                       (while (and (< i n) (not found))
-                         (let ((c (aref rev i)))
-                           (cond ((= c ?{) (setq depth (1+ depth)))
-                                 ((and (> depth 0) (= c ?})) (setq depth (1- depth)))
-                                 ((and (= depth 0) (= c ?:)) (setq found i))))
-                         (setq i (1+ i)))
-                       found)))
+  (let* ((colon (and (not (string-prefix-p ":" rev)) (ngit-rev--colon rev)))
          (path (and colon (substring rev (1+ colon))))
          (spec (if colon (substring rev 0 colon) rev))
          (base-end (or (string-match "[~^]" spec) (length spec)))

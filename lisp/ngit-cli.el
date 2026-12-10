@@ -257,107 +257,175 @@ Parsed from the end with `aref'; a regexp costs milliseconds here."
 
 ;;;; rev-parse / symbolic-ref
 
+(defun ngit--rev-parse-pathspec-p (arg)
+  "Non-nil if ARG looks like a pathspec (setup.c's looks_like_pathspec).
+An unescaped wildcard, or long-form magic \":(\"; a backslash escapes
+the next character."
+  (let ((i 0) (n (length arg)) (escaped nil) (found nil))
+    (while (and (< i n) (not found))
+      (let ((c (aref arg i)))
+        (cond (escaped (setq escaped nil))
+              ((= c ?\\) (setq escaped t))
+              ((memq c '(?* ?? ?\[)) (setq found t))))
+      (setq i (1+ i)))
+    (or found (string-prefix-p ":(" arg))))
+
+(defun ngit--rev-parse-file-p (repo arg)
+  "Non-nil if path ARG exists, as setup.c's check_filename.
+ARG is relative to the invocation directory; \":/\" makes it relative
+to the top level and \":!\" or \":^\" are dropped (either alone always
+exists).  Like lstat, each leading component must be a directory: a
+missing or file component before \"..\" or a final \"/\" fails.
+An empty ARG names the invocation directory, except at the top level."
+  (let ((dir (or ngit--invocation-directory default-directory)))
+    (cond ((member arg '(":/" ":!" ":^")) t)
+          (t
+           (cond ((string-prefix-p ":/" arg)
+                  (setq dir (ngit-repo-toplevel repo) arg (substring arg 2)))
+                 ((or (string-prefix-p ":!" arg) (string-prefix-p ":^" arg))
+                  (setq arg (substring arg 2))))
+           (let* ((parts (split-string arg "/"))
+                  (cur (if (string-prefix-p "/" arg) "/" (directory-file-name dir)))
+                  ;; prefix_filename leaves "" empty only at the top.
+                  (ok (or (not (string= arg ""))
+                          (not (equal (file-truename (file-name-as-directory dir))
+                                      (file-truename (file-name-as-directory
+                                                      (ngit-repo-toplevel repo))))))))
+             (when (string-prefix-p "/" arg) (setq parts (cdr parts)))
+             (while (and ok (cdr parts))
+               (setq cur (concat (file-name-as-directory cur) (car parts))
+                     ok (file-directory-p cur)
+                     parts (cdr parts)))
+             (and ok
+                  (or (string= (car parts) "")
+                      (let ((f (concat (file-name-as-directory cur) (car parts))))
+                        (or (file-exists-p f) (file-symlink-p f))))))))))
+
 (defun ngit-cmd-rev-parse (repo args)
-  "The revision part of builtin/rev-parse.c's loop.
-A..B and A...B (try_difference), then X^!, X^@ and X^-N
-(try_parent_shorthands), print at once.  Under --verify
-(implied by --short) ordinary revisions are only counted, and the one
-revision is printed at the end; anything else is \"Needed a single
-revision\", silent with -q."
-  (let ((short nil) (abbrev-ref nil) (verify nil) (quiet nil) (items nil)
+  "builtin/rev-parse.c's argument loop, for the options ngit supports.
+Options act where they appear.  A non-option is A..B or A...B
+(try_difference), then X^!, X^@ or X^-N (try_parent_shorthands), all
+printed at once, else a revision (\"^X\" excluded).  Under --verify
+(implied by --short) a revision is only counted and the one revision
+is printed at the end; anything else is \"Needed a single revision\",
+silent with -q.  The first argument that is no revision is a path: it
+and all later arguments are printed and must exist (verify_filename).
+After \"--\" arguments are printed as they are, and an unknown name
+before it is a bad revision."
+  (let ((short nil) (abbrev-ref nil) (verify nil) (quiet nil)
+        (as-is nil) (end-of-options nil) (has-dashdash (member "--" args))
         (count 0) (last nil))
-    (dolist (a args)
-      (cond ((string= a "--verify") (setq verify t))
-            ((member a '("--quiet" "-q")) (setq quiet t))
-            ((string= a "--abbrev-ref") (setq abbrev-ref t))
-            ((string= a "--short") (setq short t verify t))
-            ((string-prefix-p "--short=" a)
-             (setq short (string-to-number (substring a 8)) verify t))
-            ((string= a "--show-toplevel") (push (cons 'toplevel nil) items))
-            ((string= a "--is-inside-work-tree") (push (cons 'inside nil) items))
-            ((string-prefix-p "-" a) (ngit--die "unsupported rev-parse option %s" a))
-            (t (push (cons 'rev a) items))))
-    (let ((show (lambda (hex excluded)
-                  (ngit--emit (if excluded "^" "")
-                              (cond ((integerp short)
-                                     (let ((ngit--default-abbrev (max 4 short)))
-                                       (ngit-abbrev repo hex)))
-                                    (short (ngit-abbrev repo hex))
-                                    (t hex))
-                              "\n")))
-          ;; show_rev's --abbrev-ref: the ref NAME resolves to, shortened;
-          ;; nil (print nothing) when NAME is a valid non-ref.
-          (abbrev-name
-           (lambda (name)
-             (let ((d (ngit-dwim-ref repo name)))
-               (when d
-                 (let ((full (car d)) (val nil) (n 0))
-                   (while (and (< n 10) (setq val (ngit-read-ref repo full))
-                               (string-prefix-p "ref: " val))
-                     (setq full (substring val 5) n (1+ n)))
-                   (require 'ngit-status)
-                   (ngit-shorten-ref repo full))))))
-          (no-single (lambda ()
-                       (if quiet (ngit--die-with 1 "")
-                         (ngit--die "fatal: Needed a single revision")))))
-      (dolist (r (nreverse items))
-        (pcase (car r)
-          ('toplevel
-           (ngit--emit (directory-file-name (file-truename (ngit-repo-toplevel repo))) "\n"))
-          ('inside (ngit--emit (if (ngit-repo-toplevel repo) "true" "false") "\n"))
-          ('rev
-           (let* ((rev (cdr r))
-                  (range (ngit-rev-range repo rev))
-                  (shorthand (and (not range) (ngit-rev-parent-shorthand repo rev))))
-             (dolist (e (car range))
-               (let ((name (and abbrev-ref (nth 2 e) (funcall abbrev-name (nth 2 e)))))
-                 (cond (name (ngit--emit (if (nth 1 e) "^" "") name "\n"))
-                       ((and abbrev-ref (nth 2 e)))
-                       (t (funcall show (nth 0 e) (nth 1 e))))))
-             (dolist (msg (cdr range))
-               (when (stringp msg) (ngit-native-write-stderr (concat msg "\n"))))
-             (cond
-              ((and range (null (cdr range))))
-              (shorthand
-               ;; X itself (first, unless X^@) carries its name for
-               ;; --abbrev-ref; parents are shown by object name.
-               (let ((named (and abbrev-ref (not (string-suffix-p "^@" rev)))))
-                 (dolist (e (cdr shorthand))
-                   (if (not named) (funcall show (car e) (cdr e))
-                     (let ((name (funcall abbrev-name
-                                          (substring rev 0 (string-match "\\^[!@-][0-9]*\\'" rev)))))
-                       (when name (ngit--emit name "\n")))
-                     (setq named nil)))))
-              (t
-               ;; Like get_oid, a full object name need not exist.
-               (let* ((failure nil)
-                      (hex (condition-case err
-                               ;; Only an ordinary name exits quietly: ranges
-                               ;; and X^! report a short reflog.
-                               (let ((ngit-rev-quietly quiet)) (ngit-rev-parse repo rev))
-                             ;; X@{u} errors die; -q makes them an unknown name.
-                             ;; A short reflog under -q exits 128 silently.
-                             (ngit-fatal (if (and quiet (not (equal (cadr err) ""))) nil
-                                           (signal (car err) (cdr err))))
-                             (error (setq failure (ngit-rev-specific-error err)) nil)))
-                      (print (and hex
-                                  (if (not abbrev-ref) (lambda () (funcall show hex nil))
-                                    (let ((name (funcall abbrev-name rev)))
-                                      (lambda () (when name (ngit--emit name "\n"))))))))
-                 (cond
-                  ;; Under --verify the one revision is printed last.
-                  ((and hex verify) (setq count (1+ count) last print))
-                  (hex (funcall print))
-                  (verify (funcall no-single))
-                  (t
-                   ;; git echoes an unresolvable argument before failing.
-                   (ngit--emit rev "\n")
-                   (when failure (ngit--die "%s" failure))
-                   (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
+    (let* ((show (lambda (hex excluded)
+                   (ngit--emit (if excluded "^" "")
+                               (cond ((integerp short)
+                                      (let ((ngit--default-abbrev (max 4 short)))
+                                        (ngit-abbrev repo hex)))
+                                     (short (ngit-abbrev repo hex))
+                                     (t hex))
+                               "\n")))
+           ;; show_rev's --abbrev-ref: the ref NAME resolves to, shortened;
+           ;; nil (print nothing) when NAME is a valid non-ref.
+           (abbrev-name
+            (lambda (name)
+              (let ((d (ngit-dwim-ref repo (if (string= name "@") "HEAD" name))))
+                (when d
+                  (let ((full (car d)) (val nil) (n 0))
+                    (while (and (< n 10) (setq val (ngit-read-ref repo full))
+                                (string-prefix-p "ref: " val))
+                      (setq full (substring val 5) n (1+ n)))
+                    (require 'ngit-status)
+                    (ngit-shorten-ref repo full))))))
+           ;; show_rev: under --abbrev-ref a named revision is its ref,
+           ;; or nothing at all.
+           (show-rev (lambda (hex excluded name)
+                       (if (not (and abbrev-ref name)) (funcall show hex excluded)
+                         (let ((ref (funcall abbrev-name name)))
+                           (when ref (ngit--emit (if excluded "^" "") ref "\n"))))))
+           (no-single (lambda ()
+                        (if quiet (ngit--die-with 1 "")
+                          (ngit--die "fatal: Needed a single revision"))))
+           ;; verify_filename; FAILURE is the misspelt-name diagnostic.
+           (verify-filename
+            (lambda (arg diagnose failure)
+              (cond ((string-prefix-p "-" arg)
+                     (ngit--die "fatal: option '%s' must come before non-option arguments" arg))
+                    ((or (ngit--rev-parse-pathspec-p arg) (ngit--rev-parse-file-p repo arg)))
+                    ((not diagnose)
+                     (ngit--die "fatal: %s: no such path in the working tree.
+Use 'git <command> -- <path>...' to specify paths that do not exist locally." arg))
+                    (failure (ngit--die "%s" failure))
+                    (t (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
 Use '--' to separate paths from revisions, like this:
-'git <command> [<revision>...] -- [<file>...]'" rev))))))))))
+'git <command> [<revision>...] -- [<file>...]'" arg))))))
+      (dolist (a args)
+        (cond
+         ;; --verify (and --short) stop show_file printing paths and "--".
+         (as-is
+          (unless verify
+            (ngit--emit a "\n")
+            (when (eq as-is 1) (funcall verify-filename a nil nil))))
+         ((string= a "--") (setq as-is 2) (unless verify (ngit--emit a "\n")))
+         ((and (not end-of-options) (string-prefix-p "-" a))
+          (cond ((string= a "--end-of-options")
+                 (setq end-of-options t) (unless verify (ngit--emit a "\n")))
+                ((string= a "--verify") (setq verify t))
+                ((member a '("--quiet" "-q")) (setq quiet t))
+                ((string= a "--abbrev-ref") (setq abbrev-ref t))
+                ((string= a "--short") (setq short t verify t))
+                ((string-prefix-p "--short=" a)
+                 (setq short (string-to-number (substring a 8)) verify t))
+                ((string= a "--show-toplevel")
+                 (ngit--emit (directory-file-name (file-truename (ngit-repo-toplevel repo))) "\n"))
+                ((string= a "--is-inside-work-tree")
+                 (ngit--emit (if (ngit-repo-toplevel repo) "true" "false") "\n"))
+                (t (ngit--die "unsupported rev-parse option %s" a))))
+         (t
+          (let* ((range (ngit-rev-range repo a))
+                 (shorthand (and (not range) (ngit-rev-parent-shorthand repo a))))
+            (dolist (e (car range))
+              (funcall show-rev (nth 0 e) (nth 1 e) (nth 2 e)))
+            (dolist (msg (cdr range))
+              (when (stringp msg) (ngit-native-write-stderr (concat msg "\n"))))
+            (cond
+             ((and range (null (cdr range))))
+             (shorthand
+              ;; X itself (first, unless X^@) carries its name for
+              ;; --abbrev-ref; parents are shown by object name.
+              (let ((named (and abbrev-ref (not (string-suffix-p "^@" a)))))
+                (dolist (e (cdr shorthand))
+                  (if (not named) (funcall show (car e) (cdr e))
+                    (let ((name (funcall abbrev-name
+                                         (substring a 0 (string-match "\\^[!@-][0-9]*\\'" a)))))
+                      (when name (ngit--emit name "\n")))
+                    (setq named nil)))))
+             (t
+              ;; Like get_oid, a full object name need not exist.
+              (let* ((excluded (string-prefix-p "^" a))
+                     (name (if excluded (substring a 1) a))
+                     (failure nil)
+                     (hex (condition-case err
+                              ;; Only an ordinary name exits quietly: ranges
+                              ;; and X^! report a short reflog.
+                              (let ((ngit-rev-quietly quiet)) (ngit-rev-parse repo name))
+                            ;; X@{u} errors die; -q makes them an unknown name.
+                            ;; A short reflog under -q exits 128 silently.
+                            (ngit-fatal (if (and quiet (not (equal (cadr err) ""))) nil
+                                          (signal (car err) (cdr err))))
+                            (error (setq failure (ngit-rev-misspelt-error repo a err))
+                                   nil))))
+                (cond
+                 ;; Under --verify the one revision is printed last.
+                 ((and hex verify) (setq count (1+ count) last (list hex excluded name)))
+                 (hex (funcall show-rev hex excluded name))
+                 (verify (funcall no-single))
+                 (has-dashdash (ngit--die "fatal: bad revision '%s'" a))
+                 (t
+                  ;; The first non-revision starts the paths.
+                  (setq as-is 1)
+                  (ngit--emit a "\n")
+                  (funcall verify-filename a t failure))))))))))
       (when verify
-        (if (= count 1) (funcall last) (funcall no-single))))
+        (if (= count 1) (apply show-rev last) (funcall no-single))))
     0))
 
 (defun ngit-cmd-symbolic-ref (repo args)
