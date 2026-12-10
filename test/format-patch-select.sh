@@ -4,6 +4,7 @@
 # the walk is in commit-date order (not topological), -N keeps the newest
 # N, and "format-patch X" means X..HEAD only without -N, when X puts a
 # single object in pending; bad revisions and an unborn HEAD fail as in git.
+# X^-N selects as revision.c does, here and in log, rev-list and show.
 # Usage: sh test/format-patch-select.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -70,6 +71,37 @@ check nosuch
 check -1 nosuch
 check nosuch..main
 check nosuch^!
+# X^-N is ^X^N X (revision.c add_parents_only); a bad N or a missing
+# parent leaves "X^-N" an unknown name.  log, rev-list and show share it.
+for r in main^- main^-1 main^-2 main^-3 main^-0 main^-x mid^- main~1^- main~1^-2 main~1^-3; do check "$r"; done
+cmd() {
+  git "$@" > "$out/git" 2>&1; echo "rc=$?" >> "$out/git"
+  "$ngit" "$@" > "$out/ngit" 2>&1; echo "rc=$?" >> "$out/ngit"
+  if cmp -s "$out/git" "$out/ngit"; then pass=$((pass + 1))
+  else fail=$((fail + 1)); echo "FAIL $*"; fi
+}
+cmd log --oneline main^-2
+cmd log --oneline main~1^-2
+cmd show --stat main~1^-2
+cmd rev-list main^-
+cmd show --stat main^-
+cmd show "$(git rev-list --max-parents=0 HEAD)^-"
+# cherry-pick walks X^- as a range too.
+for t in git ngit; do
+  git clone -q "$out/r" "$out/cp-$t" && git -C "$out/cp-$t" checkout -q -b pick origin/side || exit 1
+done
+(cd "$out/cp-git" && git cherry-pick origin/side2^- > "$out/git" 2>&1; echo "rc=$?" >> "$out/git"; git log --format='%s %T' >> "$out/git")
+(cd "$out/cp-ngit" && "$ngit" cherry-pick origin/side2^- > "$out/ngit" 2>&1; echo "rc=$?" >> "$out/ngit"; git log --format='%s %T' >> "$out/ngit")
+if cmp -s "$out/git" "$out/ngit"; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL cherry-pick origin/side2^-"; diff "$out/git" "$out/ngit" | head -6; fi
+# revert of X^- starts a sequence (shown in status) as a range does.
+for t in git ngit; do
+  rm -rf "$out/cp-$t"; git clone -q "$out/r" "$out/cp-$t" && git -C "$out/cp-$t" checkout -q -b rv origin/side || exit 1
+done
+(cd "$out/cp-git" && git revert --no-edit origin/side2^- > "$out/git" 2>&1; echo "rc=$?" >> "$out/git")
+(cd "$out/cp-ngit" && "$ngit" revert --no-edit origin/side2^- > "$out/ngit" 2>&1; echo "rc=$?" >> "$out/ngit")
+if cmp -s "$out/git" "$out/ngit"; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL revert origin/side2^-"; diff "$out/git" "$out/ngit" | head -6; fi
 git init -q -b main "$out/empty"
 cd "$out/empty" || exit 1
 check -1

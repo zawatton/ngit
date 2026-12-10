@@ -2082,6 +2082,19 @@ the new PENDING, or the symbol `not-a-rev'."
           (dolist (p (ngit--c-parents c))
             (push (cons p (logxor flags (logior ngit-uninteresting ngit-bottom))) pending))
           pending)))
+     ((and (not (string-prefix-p "^" arg)) (string-search "^-" arg))
+      ;; X^-N (N defaults to 1) is ^X^N X, as revision.c's
+      ;; add_parents_only: the Nth parent excluded, X included.  A bad N,
+      ;; or X without an Nth parent, leaves "X^-N" as an unknown name.
+      (let* ((mark (string-search "^-" arg))
+             (digits (substring arg (+ mark 2)))
+             (n (cond ((string= digits "") 1)
+                      ((string-match-p "\\`[0-9]+\\'" digits) (string-to-number digits))))
+             (c (and n (> n 0) (ngit--rev-commit repo (substring arg 0 mark))))
+             (parent (and c (progn (ngit--parse c) (nth (1- n) (ngit--c-parents c))))))
+        (if (null parent) 'not-a-rev
+          (push (cons parent (logxor flags (logior ngit-uninteresting ngit-bottom))) pending)
+          (push (cons c flags) pending))))
      ((string-prefix-p "^" arg)
       (let ((c (ngit--rev-commit repo (substring arg 1))))
         (if (null c) 'not-a-rev

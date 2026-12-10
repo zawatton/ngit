@@ -56,13 +56,18 @@
             (setq stack (append (ngit--c-parents c) stack))))))
     closed))
 
+(defun ngit-seq--range-arg-p (rev)
+  "Whether REV is not a single commit: a range, ^X, X^!, X^@ or X^-N."
+  (or (string-search ".." rev) (string-prefix-p "^" rev)
+      (string-suffix-p "^!" rev) (string-suffix-p "^@" rev)
+      (string-search "^-" rev)))
+
 (defun ngit-seq-commits (repo revisions revert)
   "Resolve REVISIONS, walking ranges once in replay order."
   (let ((pending nil) (range nil) (out nil) (empty-range nil)
         (ngit--rv-repo repo) (ngit--commit-table (make-hash-table :test 'equal)))
     (dolist (rev revisions)
-      (when (or (string-search ".." rev) (string-prefix-p "^" rev)
-                (string-suffix-p "^!" rev)) (setq range t))
+      (when (ngit-seq--range-arg-p rev) (setq range t))
       (let ((next (ngit--handle-revision repo rev 0 pending)))
         (when (eq next 'not-a-rev) (ngit--die "fatal: bad revision '%s'" rev))
         (setq pending next)))
@@ -414,7 +419,7 @@
       (ngit-seq-unmerged repo action)
       (unless revisions (ngit--die-with 129 "error: no commits specified"))
       (let* ((commits (ngit-seq-commits repo (nreverse revisions) (equal action "revert")))
-             (directory (or (cdr commits) (seq-some (lambda (s) (string-search ".." s)) revisions))))
+             (directory (or (cdr commits) (seq-some #'ngit-seq--range-arg-p revisions))))
         (unless commits (ngit--die-with 128 "error: empty commit set passed\nfatal: %s failed" action))
         (when directory
           (when (file-exists-p (ngit--merge-file repo "sequencer"))
