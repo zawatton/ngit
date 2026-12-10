@@ -2,7 +2,8 @@
 # format-patch must pick the commits git picks: merges are skipped
 # (max_parents = 1), side branches are walked, not only first parents,
 # the walk is in commit-date order (not topological), -N keeps the newest
-# N, and "format-patch X" means X..HEAD only without -N.
+# N, and "format-patch X" means X..HEAD only without -N, when X puts a
+# single object in pending; bad revisions and an unborn HEAD fail as in git.
 # Usage: sh test/format-patch-select.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -60,5 +61,17 @@ check mid
 check side
 check main~5..main
 check mid..side2
+# One pending object is X..HEAD: a root X^! or ^X too; X^! with a parent
+# is walked as is.  Errors name the revision as given.
+check "$(git rev-list --max-parents=0 HEAD)^!"
+check mid^!
+check ^mid
+check nosuch
+check -1 nosuch
+check nosuch..main
+check nosuch^!
+git init -q -b main "$out/empty"
+cd "$out/empty" || exit 1
+check -1
 echo "format-patch-select: $pass passed, $fail failed"
 [ $fail = 0 ]

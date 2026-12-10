@@ -194,6 +194,33 @@ current line already taken; ADDRESS selects the stricter phrase set."
 (defun ngit-patch--filename-subject (subject)
   (ngit--sanitized-subject subject))
 
+(defun ngit-patch--single-pending (repo rev)
+  "Return what to exclude when REV puts exactly one object in pending.
+cmd_format_patch then marks that object uninteresting and adds HEAD, so
+\"format-patch X\" is X..HEAD.  X^! and X^@ count X's parents: for a root
+X^! (or a one-parent X^@) one object is left.  Return nil when REV is a
+range or gives several objects; an unresolvable REV is returned as is,
+so the walk reports it under its own name."""
+  (let ((parents (lambda (name)
+                   ;; NAME's parent ids, or the symbol bad when unresolvable.
+                   (let ((hex (condition-case nil
+                                  (ngit-peel repo (ngit-rev-parse repo name) 'commit)
+                                (error nil))))
+                     (if (not hex) 'bad
+                       (mapcar (lambda (c) (ngit--c-hex c))
+                               (ngit--c-parents (ngit-seq-commit-object repo hex))))))))
+    (cond
+     ((string-search ".." rev) nil)
+     ((string-match "\\`\\(.+\\)\\^!\\'" rev)
+      (let ((base (match-string 1 rev)))
+        (and (null (funcall parents base)) base)))
+     ((string-match "\\`\\(.+\\)\\^@\\'" rev)
+      (let ((ps (funcall parents (match-string 1 rev))))
+        (and (consp ps) (null (cdr ps)) (car ps))))
+     ((string-match-p "\\^-[0-9]*\\'" rev) nil)
+     ((string-prefix-p "^" rev) (substring rev 1))
+     (t rev))))
+
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
   (let ((ngit--attr-skip-index t) (ngit-patch--color nil) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
@@ -231,12 +258,17 @@ current line already taken; ADDRESS selects the stricter phrase set."
             ;; The shared walk also brings revision.c's path pruning.
             (progn
               (require 'ngit-describe)
+              (unless revisions
+                (unless (ngit-resolve-ref repo "HEAD")
+                  (let ((raw (ngit-read-ref repo "HEAD")))
+                    (when (and raw (string-prefix-p "ref: refs/heads/" raw))
+                      (ngit--die "fatal: your current branch '%s' does not have any commits yet"
+                                 (substring raw 16))))))
               (let ((revs (or revisions '("HEAD"))))
                 ;; "format-patch X" without -N means X..HEAD.
-                (when (and (not max-count) (= (length revs) 1)
-                           (not (string-search ".." (car revs)))
-                           (not (string-prefix-p "^" (car revs))))
-                  (setq revs (list (concat (car revs) "..HEAD"))))
+                (let ((one (and (not max-count) (= (length revs) 1)
+                                (ngit-patch--single-pending repo (car revs)))))
+                  (when one (setq revs (list "--not" one "--not" "HEAD"))))
                 (mapcar (lambda (commit) (ngit--c-hex commit))
                         (ngit-inspect--walk
                          repo (append '("--reverse" "--no-merges")
