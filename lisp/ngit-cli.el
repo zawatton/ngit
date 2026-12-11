@@ -319,8 +319,16 @@ Use '--' to separate paths from revisions, like this:
 'git <command> [<revision>...] -- [<file>...]'" arg))))
 
 (defun ngit-verify-non-filename (repo arg)
-  "Die if revision ARG also names a path, as setup.c's verify_non_filename."
-  (when (and (not (string-prefix-p "-" arg)) (ngit--rev-parse-file-p repo arg))
+  "Die if revision ARG also names a path, as setup.c's verify_non_filename.
+Nothing is checked outside the work tree: without one, or in the git
+directory."
+  (when (and (not (string-prefix-p "-" arg))
+             (ngit-repo-toplevel repo)
+             (not (string-prefix-p
+                   (file-truename (file-name-as-directory (ngit-repo-gitdir repo)))
+                   (file-truename (file-name-as-directory
+                                   (or ngit--invocation-directory default-directory)))))
+             (ngit--rev-parse-file-p repo arg))
     (ngit--die "fatal: ambiguous argument '%s': both revision and filename
 Use '--' to separate paths from revisions, like this:
 'git <command> [<revision>...] -- [<file>...]'" arg)))

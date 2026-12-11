@@ -10,7 +10,12 @@
 # - Any difference exits 1; a wrong path count or --cached is usage (129).
 # - "-" reads standard input: mode 100644, no object name, displayed as
 #   "-" (nothing below the top level); it cannot stand against a directory.
-# core.abbrev (ignored by all of ngit diff) is not covered.
+# - /dev/null is an absent side; a named pipe is read like standard input.
+# - Without a work tree (bare, GIT_DIR) two revisions stay a revision diff,
+#   and a work-tree diff dies as git does.
+# Not covered: core.abbrev (ignored by all of ngit diff), and GIT_DIR
+# without GIT_WORK_TREE, where git takes the current directory as the work
+# tree and ngit has none.
 # Usage: sh test/diff-no-index.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -73,6 +78,21 @@ for in in "$p/y" "$p/x" /dev/null "$out/binin"; do
     checkin "$in" diff $args
   done
 done
+for args in "/dev/null x" "x /dev/null" "--stat /dev/null x" "--name-status /dev/null x" \
+            "--name-only x /dev/null" "/dev/null /dev/null" "/dev/null a" "a /dev/null"; do
+  check diff $args
+done
+# A named pipe: each command gets its own writer.
+mkfifo "$out/pipe" || exit 1
+for args in "x $out/pipe" "--stat $out/pipe x"; do
+  (echo piped > "$out/pipe" &); timeout 20 git diff $args > "$out/go" 2> "$out/ge"; gr=$?
+  (echo piped > "$out/pipe" &); timeout 60 "$ngit" diff $args > "$out/no" 2> "$out/ne"; nr=$?
+  if [ $gr = $nr ] && cmp -s "$out/go" "$out/no" && cmp -s "$out/ge" "$out/ne"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL diff $args (pipe, rc $gr/$nr)"
+  fi
+done
 for f in "" --stat --numstat --shortstat --name-only --name-status --patch-with-stat \
          -U1 --quiet -s --no-renames -M90%; do
   for pair in "x y" "a b" "b a" "ra rb" "sa sb" "a c" "c a" "x a" "a/f b/sub" "a b/f" \
@@ -104,5 +124,16 @@ for dir in . d; do
   done
 done
 cd "$out/r" && printf 'x -diff\n' > .gitattributes && cd d && check diff x "$p/x"
+# No work tree: a bare clone, and GIT_DIR from outside the work tree.
+git clone -q --bare "$out/r" "$out/bare.git" && cd "$out/bare.git" || exit 1
+git -C "$out/r" commit -qam c2 && git -C "$out/r" push -q "$out/bare.git" main || exit 1
+for args in "" HEAD --cached "--cached HEAD~1" "HEAD~1 HEAD" "--stat HEAD~1 HEAD" \
+            "HEAD~1..HEAD" "HEAD -- d/x" "--no-index $p/x $p/y" "HEAD~1 $p/x"; do
+  check diff $args
+done
+cd "$p" || exit 1
+for args in "HEAD~1 HEAD" "--stat HEAD~1 HEAD"; do
+  GIT_DIR="$out/r/.git" check diff $args
+done
 echo "diff-no-index: $pass passed, $fail failed"
 [ $fail = 0 ]

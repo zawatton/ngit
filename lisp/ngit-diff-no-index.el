@@ -149,7 +149,17 @@ Other diff options
 (defun ngit-diff-no-index--inside-p (repo path)
   "Non-nil if PATH lies in REPO's work tree, as setup.c's path_inside_repo."
   (let ((top (and repo (ngit-repo-toplevel repo))))
-    (when top
+    (if (not top)
+        ;; Without a work tree a relative path is inside unless it climbs
+        ;; out (normalize_path_copy); an absolute one is outside.
+        (and repo (not (file-name-absolute-p path))
+             (let ((depth 0) (ok t))
+               (dolist (part (split-string path "/" t))
+                 (cond ((string= part "."))
+                       ((string= part "..") (setq depth (1- depth))
+                        (when (< depth 0) (setq ok nil)))
+                       (t (setq depth (1+ depth)))))
+               ok))
       (let* ((top (file-name-as-directory (expand-file-name top)))
              (abs (file-name-as-directory
                    (expand-file-name path (or ngit--invocation-directory default-directory)))))
@@ -183,32 +193,33 @@ arguments of which one lies outside the work tree, is implicit."
   (ngit-native-write-stderr ngit-diff-no-index--usage)
   (ngit--die-with 129 ""))
 
-(defvar ngit-diff-no-index--stdin nil
-  "The name standing for standard input (compared with `eq') while a
-diff --no-index runs, or nil.")
+(defvar ngit-diff-no-index--special nil
+  "While a diff --no-index runs, a table of the display names that are
+read as a stream (`stdin' or `pipe'): mode 100644, no object name.")
 
 (defvar ngit-diff-no-index--stdin-data nil
   "Standard input's bytes once read.")
 
-(defun ngit-diff-no-index--stdin-p (name)
-  (and name ngit-diff-no-index--stdin (eq name ngit-diff-no-index--stdin)))
+(defun ngit-diff-no-index--special-p (name)
+  (and name ngit-diff-no-index--special (gethash name ngit-diff-no-index--special)))
 
-(defun ngit-diff-no-index--mode (file)
-  "FILE's mode as create_ce_mode reads lstat, or nil when it is missing.
-Standard input is a regular file."
-  (let ((attrs (and (not (ngit-diff-no-index--stdin-p file)) (file-attributes file))))
-    (if (ngit-diff-no-index--stdin-p file) #o100644
-     (when attrs
-      (let ((type (aref (file-attribute-modes attrs) 0)))
-        (cond ((stringp (file-attribute-type attrs)) ngit-mode-symlink)
-              ((eq (file-attribute-type attrs) t) ngit-mode-tree)
-              ((memq type '(?- ?l))
-               (if (= (aref (file-attribute-modes attrs) 3) ?x) #o100755 #o100644))
-              (t #o100644)))))))
+(defun ngit-diff-no-index--side-mode (name file)
+  "The mode of display NAME read from FILE, as get_mode: nil when it is
+missing.  Standard input and a named pipe are regular files read as
+streams."
+  (if (eq (ngit-diff-no-index--special-p name) 'stdin) #o100644
+    (let ((attrs (file-attributes file)))
+      (when attrs
+        (let ((type (aref (file-attribute-modes attrs) 0)))
+          (cond ((stringp (file-attribute-type attrs)) ngit-mode-symlink)
+                ((eq (file-attribute-type attrs) t) ngit-mode-tree)
+                ((= type ?p) (puthash name 'pipe ngit-diff-no-index--special) #o100644)
+                ((= (aref (file-attribute-modes attrs) 3) ?x) #o100755)
+                (t #o100644)))))))
 
-(defun ngit-diff-no-index--data (file mode)
+(defun ngit-diff-no-index--data (name file mode)
   (cond
-   ((ngit-diff-no-index--stdin-p file)
+   ((eq (ngit-diff-no-index--special-p name) 'stdin)
     (or ngit-diff-no-index--stdin-data
         (setq ngit-diff-no-index--stdin-data (ngit-native-read-stdin))))
    ((= mode ngit-mode-symlink)
@@ -232,8 +243,8 @@ Standard input is a regular file."
   "queue_diff for display names N1 and N2 (nil when absent).
 LOCATE maps a name to the file to read; FAIL reports a missing one.
 Return the file pairs as (ONE . TWO) sides, in output order."
-  (let* ((mode1 (if n1 (or (ngit-diff-no-index--mode (funcall locate n1)) (funcall fail n1)) 0))
-         (mode2 (if n2 (or (ngit-diff-no-index--mode (funcall locate n2)) (funcall fail n2)) 0))
+  (let* ((mode1 (if n1 (or (ngit-diff-no-index--side-mode n1 (funcall locate n1)) (funcall fail n1)) 0))
+         (mode2 (if n2 (or (ngit-diff-no-index--side-mode n2 (funcall locate n2)) (funcall fail n2)) 0))
          (dir1 (= mode1 ngit-mode-tree)) (dir2 (= mode2 ngit-mode-tree))
          (pairs nil))
     (when (and (/= mode1 0) (/= mode2 0) (not (eq dir1 dir2)))
@@ -310,31 +321,35 @@ Return the file pairs as (ONE . TWO) sides, in output order."
     (let* ((cwd (or ngit--invocation-directory default-directory))
            ;; Standard input is named "-", or nothing below the top level
            ;; (relative_name strips the prefix it never had).
-           (stdin (if (string= prefix "") (copy-sequence "-") (copy-sequence "")))
-           (ngit-diff-no-index--stdin stdin)
+           (stdin (if (string= prefix "") "-" ""))
+           (ngit-diff-no-index--special (make-hash-table :test 'equal))
            (ngit-diff-no-index--stdin-data nil)
-           (locate (lambda (name)
-                     (if (ngit-diff-no-index--stdin-p name) name (expand-file-name name cwd))))
+           (locate (lambda (name) (expand-file-name name cwd)))
            (fail (lambda (name)
                    (ngit-native-write-stderr
                     (format "error: Could not access '%s'\n"
                             (if (file-name-absolute-p name) name (concat prefix name))))
                    (throw 'ngit-diff-no-index--failed 1)))
-           (p1 (if (string= (car paths) "-") stdin (car paths)))
-           (p2 (if (string= (cadr paths) "-") stdin (cadr paths))))
-      ;; fixup_paths: a file against a directory names the file there;
-      ;; standard input cannot stand against one.
-      (let ((d1 (and (not (eq p1 stdin)) (file-directory-p (funcall locate p1))))
-            (d2 (and (not (eq p2 stdin)) (file-directory-p (funcall locate p2)))))
-        (when (or (and (eq p1 stdin) d2) (and (eq p2 stdin) d1))
+           (p1 (car paths)) (p2 (cadr paths))
+           (in1 (string= p1 "-")) (in2 (string= p2 "-")))
+      ;; fixup_paths on the names as given: a file against a directory
+      ;; names the file there; standard input cannot stand against one.
+      (let ((d1 (and (not in1) (file-directory-p (funcall locate p1))))
+            (d2 (and (not in2) (file-directory-p (funcall locate p2)))))
+        (when (or (and in1 d2) (and in2 d1))
           (ngit--die "fatal: cannot compare stdin to a directory"))
         (cond ((and d1 (not d2))
                (setq p1 (ngit-diff-no-index--join p1 (file-name-nondirectory (directory-file-name p2)))))
               ((and d2 (not d1))
                (setq p2 (ngit-diff-no-index--join p2 (file-name-nondirectory (directory-file-name p1)))))))
+      ;; get_mode: /dev/null is an absent side.
+      (when in1 (puthash stdin 'stdin ngit-diff-no-index--special) (setq p1 stdin))
+      (when in2 (puthash stdin 'stdin ngit-diff-no-index--special) (setq p2 stdin))
+      (when (equal p1 "/dev/null") (setq p1 nil))
+      (when (equal p2 "/dev/null") (setq p2 nil))
       (catch 'ngit-diff-no-index--failed
         (let* ((blobs (make-hash-table :test 'equal))
-               (pairs (ngit-diff-no-index--walk p1 p2 locate fail))
+               (pairs (and (or p1 p2) (ngit-diff-no-index--walk p1 p2 locate fail)))
                (changes (ngit-diff-no-index--changes pairs locate blobs)))
           (when renames
             (let ((ngit--spec-data-table blobs))
@@ -352,8 +367,8 @@ the first name, or nil when it is absent."
     (dolist (p pairs)
       (let* ((one (car p)) (two (cdr p))
              (m1 (if one (cdr one) 0)) (m2 (if two (cdr two) 0))
-             (d1 (and one (ngit-diff-no-index--data (funcall locate (car one)) m1)))
-             (d2 (and two (ngit-diff-no-index--data (funcall locate (car two)) m2)))
+             (d1 (and one (ngit-diff-no-index--data (car one) (funcall locate (car one)) m1)))
+             (d2 (and two (ngit-diff-no-index--data (car two) (funcall locate (car two)) m2)))
              (b1 (and one (ngit-hash-blob d1)))
              (b2 (and two (ngit-hash-blob d2))))
         (when b1 (puthash b1 d1 blobs))
@@ -402,9 +417,9 @@ the first name, or nil when it is absent."
     (unless (equal b1 b2)
       ;; Standard input has no object name.
       (ngit--emit "index " (ngit-diff-no-index--abbrev
-                            repo (unless (ngit-diff-no-index--stdin-p one) b1))
+                            repo (unless (ngit-diff-no-index--special-p one) b1))
                   ".." (ngit-diff-no-index--abbrev
-                        repo (unless (ngit-diff-no-index--stdin-p two) b2))
+                        repo (unless (ngit-diff-no-index--special-p two) b2))
                   (if (= m1 m2) (concat " " (ngit--octal6 m1)) "") "\n"))
     (cond (binary
            (unless (equal b1 b2)

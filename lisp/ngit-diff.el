@@ -1132,6 +1132,9 @@ a path outside the work tree, two paths are compared
     ;; the first diffs from an excluded second end.
     (when (and cached (cdr revs)) (ngit--die-with 129 "%s" ngit-diff--usage))
     (when (cddr revs) (ngit--die "unsupported combined diff of %d revisions" (length revs)))
+    ;; The work tree side needs one (setup_work_tree).
+    (unless (or cached (cdr revs) (ngit-repo-toplevel repo))
+      (ngit--die "fatal: this operation must be run in a work tree"))
     (setq revs (if (cdr (cadr revs))
                    (list (car (cadr revs)) (car (car revs)))
                  (mapcar #'car revs)))
