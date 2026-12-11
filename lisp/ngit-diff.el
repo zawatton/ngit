@@ -30,6 +30,39 @@
   "Non-nil when the current diff command prints full object names.")
 (defvar ngit-diff--raw-no-abbrev nil
   "Non-nil when raw output must print full object names.")
+(defvar ngit-diff--zero nil
+  "Non-nil when diff path records use unquoted NUL-terminated paths.")
+(defconst ngit-diff--color-opaque-start 'ngit-diff--color-opaque-start)
+(defconst ngit-diff--color-opaque-end 'ngit-diff--color-opaque-end)
+(defvar ngit-diff--color-opaque-used nil)
+
+(defun ngit-diff--color-opaque-mark (marker)
+  "Mark an opaque -z output boundary (diff.c:diff_flush)."
+  (when (and ngit--pp-color ngit-diff--zero)
+    (setq ngit-diff--color-opaque-used t)
+    (push marker ngit--out)))
+
+(defun ngit-diff--color-output (parts)
+  "Color text segments in queued PARTS, preserving marked -z byte records."
+  (let ((opaque nil) (chunk nil) out)
+    (dolist (part parts)
+      (if (or (eq part ngit-diff--color-opaque-start)
+              (eq part ngit-diff--color-opaque-end))
+          (progn
+            (when chunk
+              (push (let ((text (apply #'concat (nreverse chunk))))
+                      (if opaque text (ngit--color-log-diff text))) out)
+              (setq chunk nil))
+            (setq opaque (eq part ngit-diff--color-opaque-start)))
+        (push part chunk)))
+    (when chunk
+      (let ((text (apply #'concat (nreverse chunk))))
+        (push (if opaque text (ngit--color-log-diff text)) out)))
+    (apply #'concat (nreverse out))))
+
+(defun ngit-diff--output-path (path)
+  "Return PATH as emitted by diff name formats (see diff.c:diff_flush)."
+  (if ngit-diff--zero path (ngit-quote-path path)))
 
 (defun ngit-diff--emit-raw (repo changes &optional new-zero hash-candidates)
   "Emit CHANGES in Git's raw format, as diff_flush_raw in diff.c.
@@ -52,19 +85,21 @@ pairs, abbreviated object names, status and quoted paths."
                          (aref c 5)))
            (width ngit-diff--raw-no-abbrev))
       (ngit--emit
-       (format ":%06o %06o %s %s %s\t"
+       (format ":%06o %06o %s %s %s"
                old-mode new-mode
                (ngit--abbrev-bin repo old-bin width)
                (ngit--abbrev-bin repo new-bin width)
                (if (or (= status ?R) (and (= status ?U) (aref c 8)))
                    (format "%c%03d" status (ngit-similarity-percent c))
                  (string (if (eq (aref c 6) 'ita) ?A status))))
+       (if ngit-diff--zero "\0" "\t")
        (if (and (= status ?R) (aref c 8))
-           (concat (ngit-quote-path (ngit-diff--display (aref c 8))) "\t"
-                   (ngit-quote-path (ngit-diff--display (aref c 0))))
-         (ngit-quote-path (ngit-diff--display
-                           (if (and (= status ?U) (aref c 8)) (aref c 8) (aref c 0)))))
-       "\n"))))
+           (concat (ngit-diff--output-path (ngit-diff--display (aref c 8)))
+                   (if ngit-diff--zero "\0" "\t")
+                   (ngit-diff--output-path (ngit-diff--display (aref c 0))))
+         (ngit-diff--output-path (ngit-diff--display
+                                  (if (and (= status ?U) (aref c 8)) (aref c 8) (aref c 0)))))
+       (if ngit-diff--zero "\0" "\n")))))
 
 (defun ngit-diff--emit-combined-raw (repo c)
   "Emit combined raw record C, as combine-diff.c:show_raw_diff does."
@@ -73,12 +108,13 @@ pairs, abbreviated object names, status and quoted paths."
          (width ngit-diff--raw-no-abbrev)
          (zeros (ngit--abbrev-bin repo nil width)))
     (ngit--emit
-     (format "::%06o %06o %06o %s %s %s MM\t"
+     (format "::%06o %06o %06o %s %s %s MM"
              (if one (aref one 2) 0) (if two (aref two 2) 0) (aref c 4)
              (ngit--abbrev-bin repo (and one (aref one 1)) width)
              (ngit--abbrev-bin repo (and two (aref two 1)) width)
              zeros)
-     (ngit-quote-path (aref c 0)) "\n")))
+     (if ngit-diff--zero "\0" "\t")
+     (ngit-diff--output-path (aref c 0)) (if ngit-diff--zero "\0" "\n"))))
 
 (defun ngit-diff--display (path)
   (let ((n (length ngit-diff--relative-prefix)))
@@ -1136,18 +1172,21 @@ a path outside the work tree, two paths are compared
     (if (not color)
         (ngit--cmd-diff-1 repo (nreverse rest))
       (require 'ngit-log)
-      (let* ((ngit--pp-color t) (ngit-diff--mark-blank-eof t) (status nil)
+      (let* ((ngit--pp-color t) (ngit-diff--mark-blank-eof t)
+             (ngit-diff--color-opaque-used nil) (status nil)
              (text (let ((ngit--out nil))
                      (setq status (ngit--cmd-diff-1 repo (nreverse rest)))
-                     (apply #'concat (nreverse ngit--out)))))
-        (ngit--emit (ngit--color-log-diff text))
+                     (if ngit-diff--color-opaque-used
+                         (ngit-diff--color-output (nreverse ngit--out))
+                       (ngit--color-log-diff (apply #'concat (nreverse ngit--out)))))))
+        (ngit--emit text)
         status))))
 
 (defun ngit--cmd-diff-1 (repo args)
   (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
         (exit-code nil) (quiet nil) (combined-output nil)
-        (raw-zero-paths nil)
+        (raw-zero-paths nil) (ngit-diff--zero nil) (invalid-zero-option nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
@@ -1163,6 +1202,11 @@ a path outside the work tree, two paths are compared
     (while args
       (let ((a (pop args)))
         (cond ((member a '("--cached" "--staged")) (setq cached t))
+              ;; diff.c:diff_opt_parse treats -z as a boolean, not --null.
+              ((string= a "-z") (setq ngit-diff--zero t))
+              ((or (string-prefix-p "-z=" a) (string= a "--null")
+                   (string-prefix-p "--null=" a))
+               (unless invalid-zero-option (setq invalid-zero-option a)))
               ((string= a "--binary")
                ;; diff.c:diff_opt_binary calls enable_patch_output, so a
                ;; later -s can reset it while a later --binary restores it.
@@ -1223,7 +1267,8 @@ a path outside the work tree, two paths are compared
               ((string= a "--") (setq paths args args nil))
               ((string-prefix-p ":(" a)
                (setq paths (ngit-diff--paths repo a args dashdash nil) args nil))
-              ((string-prefix-p "-" a) (ngit--die "unsupported diff option %s" a))
+              ((string-prefix-p "-" a)
+               (unless invalid-zero-option (ngit--die "unsupported diff option %s" a)))
               ((let ((range (ngit-diff--range repo a)))
                  (cond ((null range) nil)
                        ((eq range 'unknown)
@@ -1266,6 +1311,11 @@ a path outside the work tree, two paths are compared
                         (setq others (1+ others)))
                        (t (setq paths (ngit-diff--paths repo a args dashdash failure)
                                 args nil))))))))
+    (when invalid-zero-option
+      (if (or cached revs)
+          (ngit--die-with 129 "%s" ngit-diff--usage)
+        (ngit--die-with 129 "error: invalid option: %s\n%s"
+                        invalid-zero-option ngit-diff--usage)))
     ;; symdiff_prepare: a range, A..B or A...B, stands alone; A...B is
     ;; then its merge base and B.
     (when (or (> ranges 1) (and (> ranges 0) (> others 0)))
@@ -1353,13 +1403,17 @@ a path outside the work tree, two paths are compared
                        (setq combined-output t)
                        (unless quiet
                          (if (memq 'raw formats)
-                             (ngit-diff--emit-combined-raw repo c)
+                             (progn
+                               (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
+                               (ngit-diff--emit-combined-raw repo c)
+                               (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end))
                            (ngit--emit-combined repo c (aref stages 2) (aref stages 3) ctx)))
                        nil)
                    t)) changes)))
       (let ((separator nil))
         ;; diff_flush_raw precedes numstat/stat/summary and patch output.
         (when (and (not quiet) (memq 'raw formats))
+          (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
           (ngit-diff--emit-raw repo changes
                                (and (not cached) raw-zero-paths)
                                (and renames
@@ -1368,6 +1422,7 @@ a path outside the work tree, two paths are compared
                                                         (and (= (aref c 1) ?U) (aref c 8)))) changes)
                                         (and (seq-some (lambda (c) (= (aref c 1) ?A)) changes)
                                              (seq-some (lambda (c) (= (aref c 1) ?D)) changes)))))
+          (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end)
           (setq separator (and changes t)))
         (when (and (not quiet)
                    (seq-some (lambda (format) (memq format '(stat shortstat numstat))) formats))
@@ -1386,7 +1441,11 @@ a path outside the work tree, two paths are compared
               ;; --relative (diff.c).
               (ngit--emit-summary summary)
               (setq separator t))))
-        (when (and (not quiet) separator (eq out 'patch)) (ngit--emit "\n")))
+        ;; diff.c:diff_flush inserts the auxiliary-output separator.
+        (when (and (not quiet) separator (eq out 'patch))
+          (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
+          (ngit--emit (if ngit-diff--zero "\0" "\n"))
+          (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end)))
       (when (and (not quiet) out (not (memq 'none formats)))
        ;; Between two trees every change is an ordinary pair: compute the
        ;; patches in workers when there are enough of them.
@@ -1400,17 +1459,19 @@ a path outside the work tree, two paths are compared
          (when texts
            (mapc #'ngit--emit texts)
            (setq changes-emitted t)))
+       (when (memq out '(name-only name-status))
+         (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start))
        (dolist (c (unless (or changes-emitted (eq out 'raw)) changes))
         (if (null (ngit--unmerged-stages c))
             (pcase out
-              ('name-only (ngit--emit (ngit-quote-path (ngit-diff--display (aref c 0))) "\n"))
+              ('name-only (ngit--emit (ngit-diff--output-path (ngit-diff--display (aref c 0))) (if ngit-diff--zero "\0" "\n")))
               ('name-status
                (ngit--emit (if (= (aref c 1) ?R)
                                (format "R%03d" (ngit-similarity-percent c))
                              (string (if (eq (aref c 6) 'ita) ?A (aref c 1))))
-                           "\t"
-                           (if (aref c 8) (concat (ngit-quote-path (ngit-diff--display (aref c 8))) "\t") "")
-                           (ngit-quote-path (ngit-diff--display (aref c 0))) "\n"))
+                           (if ngit-diff--zero "\0" "\t")
+                           (if (aref c 8) (concat (ngit-diff--output-path (ngit-diff--display (aref c 8))) (if ngit-diff--zero "\0" "\t")) "")
+                           (ngit-diff--output-path (ngit-diff--display (aref c 0))) (if ngit-diff--zero "\0" "\n")))
               ('raw nil)
               (_ (ngit--emit-patch repo c ctx)))
           (let* ((stages (ngit--unmerged-stages c))
@@ -1420,10 +1481,10 @@ a path outside the work tree, two paths are compared
                                 (ngit--unmerged-stage2-change repo c))))
             (pcase out
               ('name-only
-               (ngit--emit (ngit-quote-path (ngit-diff--display (aref c 0))) "\n"))
+               (ngit--emit (ngit-diff--output-path (ngit-diff--display (aref c 0))) (if ngit-diff--zero "\0" "\n")))
               ('name-status
-               (ngit--emit (if (aref c 8) "U100" "U") "\t"
-                           (ngit-quote-path (ngit-diff--display (or (aref c 8) (aref c 0)))) "\n"))
+               (ngit--emit (if (aref c 8) "U100" "U") (if ngit-diff--zero "\0" "\t")
+                           (ngit-diff--output-path (ngit-diff--display (or (aref c 8) (aref c 0)))) (if ngit-diff--zero "\0" "\n")))
               ('raw nil)
               (_
                (cond
@@ -1433,6 +1494,8 @@ a path outside the work tree, two paths are compared
                 (t
                  (ngit--emit "* Unmerged path " (ngit-diff--display (or (aref c 8) (aref c 0))) "\n")
                  (when ordinary (ngit--emit-patch repo ordinary ctx))))))))))
+       (when (memq out '(name-only name-status))
+         (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end))
     (when ngit-rename-limit-warning
       (ngit-native-write-stderr
        (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n"

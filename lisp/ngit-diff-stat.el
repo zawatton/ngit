@@ -9,6 +9,11 @@
 
 (require 'ngit-log)
 
+(defvar ngit-diff--zero nil)
+(declare-function ngit-diff--color-opaque-mark "ngit-diff" (marker))
+(defvar ngit-diff--color-opaque-start)
+(defvar ngit-diff--color-opaque-end)
+
 (defun ngit-diff--stat-summary (entries adds dels)
   (let ((files 0))
     (dolist (e entries) (unless (eq (aref e 3) 'unmerged) (setq files (1+ files))))
@@ -121,14 +126,30 @@ Without unmerged paths, large runs are counted in workers
           (ngit--emit (ngit-diff--stat-summary entries adds dels)))))))
 
 (defun ngit-diff--emit-stats (repo changes formats)
-  "Emit requested FORMATS in Git's numstat, stat, shortstat order."
+  "Emit requested FORMATS in Git's numstat, stat, shortstat order.
+NUL-terminated numstat records follow diff.c:show_numstat."
   (let ((entries (ngit-diff--stat-entries repo changes)))
     (when (memq 'numstat formats)
+      (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
       (dolist (e entries)
-        (ngit--emit (cond ((eq (aref e 3) 'unmerged) "0\t0\t")
-                         ((aref e 3) "-\t-\t")
-                         (t (format "%d\t%d\t" (aref e 1) (aref e 2))))
-                    (ngit--stat-print-name (aref e 0)) "\n")))
+        (let ((zero-name
+               (when ngit-diff--zero
+                 (let* ((unmerged (eq (aref e 3) 'unmerged))
+                        (old-name (aref (aref e 0) 8))
+                        (new-name (aref (aref e 0) 0))
+                        (old-name (and old-name (if unmerged (ngit-diff--display old-name) old-name)))
+                        (new-name (if unmerged (ngit-diff--display new-name) new-name)))
+                   (if (and old-name (not (equal old-name new-name)))
+                       (concat "\0" old-name "\0" new-name)
+                     new-name)))))
+          (ngit--emit (cond ((eq (aref e 3) 'unmerged) "0\t0\t")
+                           ((aref e 3) "-\t-\t")
+                           (t (format "%d\t%d\t" (aref e 1) (aref e 2))))
+                      (if ngit-diff--zero
+                          zero-name
+                        (ngit--stat-print-name (aref e 0)))
+                      (if ngit-diff--zero "\0" "\n"))))
+      (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end))
     (when (memq 'stat formats) (ngit-diff--emit-stat entries))
     (when (and (memq 'shortstat formats) entries)
       (let ((adds 0) (dels 0))

@@ -12,6 +12,8 @@
 
 (require 'ngit-diff)
 (require 'ngit-diff-stat)
+
+(defvar ngit-diff--zero nil)
 (require 'ngit-rename)
 
 (defconst ngit-diff-no-index--usage "usage: git diff --no-index [<options>] <path> <path>
@@ -315,7 +317,7 @@ Return nil for zero, or its clamped diff abbreviation width."
   "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
   (ngit-default-abbrev repo)
-  (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil)
+  (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil) (ngit-diff--zero nil)
         (summary-requested nil) (relative-requested nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (ngit-diff--abbrev-length nil)
@@ -333,6 +335,13 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
+            ((string= a "-z") (setq ngit-diff--zero t))
+            ((string-prefix-p "-z=" a)
+             (ngit-native-write-stderr "error: unknown switch `='\n")
+             (ngit-diff-no-index--usage-die nil))
+            ((or (string= a "--null") (string-prefix-p "--null=" a))
+             (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
+             (ngit-diff-no-index--usage-die nil))
             ((string= a "--binary")
              (setq ngit-diff--binary-patch-function
                    (lambda (old new) (ngit-diff--emit-binary-patch repo old new))
@@ -395,10 +404,10 @@ Return nil for zero, or its clamped diff abbreviation width."
              (setq relative-requested t))
             (t (ngit--die "unsupported diff option %s" a))))
     (setq paths (nreverse paths))
-    (when (and relative-requested (not (memq 'raw formats)))
+    (when (and relative-requested (not ngit-diff--zero) (not (memq 'raw formats)))
       (ngit--die "unsupported diff option --relative"))
     (when summary-requested
-      (if (memq 'raw formats)
+      (if (or (memq 'raw formats) ngit-diff--zero)
           (setq formats (cons 'summary formats))
         (ngit--die "unsupported diff option --summary")))
     (unless (= (length paths) 2) (ngit-diff-no-index--usage-die (eq kind 'implicit)))
@@ -532,6 +541,7 @@ the first name, or nil when it is absent."
                     ((memq 'patch formats) 'patch)
                     ((memq 'raw formats) 'raw)))
          (formats (if (memq out '(name-only name-status)) (list out) formats))
+         (summary-output nil)
          (data (lambda (bin) (if bin (gethash bin blobs) ""))))
     ;; noindex_filespec has no repository object names, so diff_flush_raw
     ;; prints zero IDs while retaining the file modes and selected names.
@@ -545,15 +555,18 @@ the first name, or nil when it is absent."
                (old-id (ngit--abbrev-bin repo old-bin ngit-diff--raw-no-abbrev))
                (new-id (ngit--abbrev-bin repo new-bin ngit-diff--raw-no-abbrev)))
           (ngit--emit
-           (format ":%06o %06o %s %s %s\t"
+           (format ":%06o %06o %s %s %s"
                    (aref c 2) (aref c 4) old-id new-id
                    (if (= status ?R)
                        (format "R%03d" (ngit-similarity-percent c))
                      (string status)))
+           (if ngit-diff--zero "\0" "\t")
            (if (and (= status ?R) one)
-               (concat (ngit-diff-no-index--quote-path one) "\t" (ngit-diff-no-index--quote-path two))
-             (ngit-diff-no-index--quote-path path))
-           "\n"))))
+               (concat (if ngit-diff--zero (ngit-diff-no-index--path-bytes one) (ngit-diff-no-index--quote-path one))
+                       (if ngit-diff--zero "\0" "\t")
+                       (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two)))
+             (if ngit-diff--zero (ngit-diff-no-index--path-bytes path) (ngit-diff-no-index--quote-path path)))
+           (if ngit-diff--zero "\0" "\n")))))
     (when (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats)
       (let (entries)
         (dolist (c changes)
@@ -574,7 +587,15 @@ the first name, or nil when it is absent."
         (when (memq 'numstat formats)
           (dolist (e entries)
             (ngit--emit (if (aref e 3) "-\t-\t" (format "%d\t%d\t" (aref e 1) (aref e 2)))
-                        (ngit--stat-print-name (aref e 0)) "\n")))
+                        (if ngit-diff--zero
+                            (let ((old-name (aref (aref e 0) 8))
+                                  (new-name (aref (aref e 0) 0)))
+                              (if (equal old-name new-name)
+                                  (ngit-diff-no-index--path-bytes new-name)
+                                (concat "\0" (ngit-diff-no-index--path-bytes old-name) "\0"
+                                        (ngit-diff-no-index--path-bytes new-name))))
+                          (ngit--stat-print-name (aref e 0)))
+                        (if ngit-diff--zero "\0" "\n"))))
         (when (memq 'stat formats) (ngit-diff--emit-stat entries))
         (when (and (memq 'shortstat formats) entries)
           (let ((adds 0) (dels 0))
@@ -583,30 +604,35 @@ the first name, or nil when it is absent."
             (ngit--emit (ngit-diff--stat-summary entries adds dels))))))
     (when (memq 'summary formats)
       (require 'ngit-log)
-      (ngit--emit-summary
-       (mapcar (lambda (c)
-                 (let ((display (copy-sequence c)))
-                   (aset display 0 (ngit-diff-no-index--summary-path prefix (aref c 0)))
-                   (when (aref c 8)
-                     (aset display 8 (ngit-diff-no-index--summary-path prefix (aref c 8))))
-                   display))
-               (seq-filter (lambda (c)
-                             (or (memq (aref c 1) '(?A ?D ?R))
-                                 (/= (aref c 2) (aref c 4))))
-                           changes))))
+      (let ((summary (seq-filter (lambda (c)
+                                   (or (memq (aref c 1) '(?A ?D ?R))
+                                       (/= (aref c 2) (aref c 4))))
+                                 changes)))
+        (when summary
+          (setq summary-output t)
+          (ngit--emit-summary
+           (mapcar (lambda (c)
+                     (let ((display (copy-sequence c)))
+                       (aset display 0 (ngit-diff-no-index--summary-path prefix (aref c 0)))
+                       (when (aref c 8)
+                         (aset display 8 (ngit-diff-no-index--summary-path prefix (aref c 8))))
+                       display))
+                   summary)))))
     (when (and changes (eq out 'patch)
-               (seq-some (lambda (f) (memq f '(stat shortstat numstat raw summary))) formats))
-      (ngit--emit "\n"))
+               (or (seq-some (lambda (f) (memq f '(stat shortstat numstat raw))) formats)
+                   summary-output))
+      (ngit--emit (if ngit-diff--zero "\0" "\n")))
     (dolist (c changes)
       (let* ((sides (ngit-diff-no-index--sides c))
              (one (car sides)) (two (cadr sides)) (status (aref c 1)))
         (pcase out
-          ('name-only (ngit--emit (if two (ngit-diff-no-index--quote-path two) "/dev/null") "\n"))
+          ('name-only (ngit--emit (if two (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two)) "/dev/null") (if ngit-diff--zero "\0" "\n")))
           ('name-status
            (ngit--emit (if (= status ?R) (format "R%03d" (ngit-similarity-percent c)) (string status))
-                       "\t" (ngit-diff-no-index--quote-path (if (= status ?A) two one))
-                       (if (= status ?R) (concat "\t" (ngit-diff-no-index--quote-path two)) "")
-                       "\n"))
+                       (if ngit-diff--zero "\0" "\t")
+                       (if ngit-diff--zero (ngit-diff-no-index--path-bytes (if (= status ?A) two one)) (ngit-diff-no-index--quote-path (if (= status ?A) two one)))
+                       (if (= status ?R) (concat (if ngit-diff--zero "\0" "\t") (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two))) "")
+                       (if ngit-diff--zero "\0" "\n")))
           ('raw nil)
           ('patch
            (let ((d1 (funcall data (aref c 3))) (d2 (funcall data (aref c 5))))
