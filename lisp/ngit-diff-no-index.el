@@ -305,6 +305,7 @@ Return nil for zero, or its clamped diff abbreviation width."
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
+        (ngit-diff--binary-patch-function nil)
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
     (unless (or (string= prefix "") (string-suffix-p "/" prefix))
@@ -314,6 +315,15 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
+            ((string= a "--binary")
+             (setq ngit-diff--binary-patch-function
+                   (lambda (old new) (ngit-diff--emit-binary-patch repo old new))
+                   formats (cons 'patch (delq 'none formats))))
+            ((string-prefix-p "--binary=" a)
+             (ngit--die-with 129 "error: option `binary' takes no value"))
+            ((or (string= a "--no-binary") (string-prefix-p "--no-binary=" a))
+             (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
+             (ngit-diff-no-index--usage-die nil))
             ((string= a "--full-index") (setq ngit-diff--full-index t))
             ((string= a "--no-full-index") (setq ngit-diff--full-index nil))
             ;; parse-options.c's do_get_value rejects values on OPT_BOOL.
@@ -431,10 +441,6 @@ the first name, or nil when it is absent."
       (ngit--binary-p repo (concat prefix name) data)
     (let ((nul (string-search "\0" data))) (and nul (< nul 8000) t))))
 
-(defun ngit-diff-no-index--abbrev (repo bin)
-  ;; diff-no-index.c routes index lines through the diff fill_metainfo policy.
-  (ngit--abbrev-bin repo bin ngit-diff--full-index))
-
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
   (let* ((a-name (ngit-quote-path (concat "a/" (ngit-diff-no-index--strip-slash (or one two)))))
@@ -443,7 +449,9 @@ the first name, or nil when it is absent."
          (lbl-b (if two b-name "/dev/null"))
          (old (or d1 "")) (new (or d2 ""))
          (binary (or (and one (ngit-diff-no-index--binary-p repo prefix one old))
-                     (and two (ngit-diff-no-index--binary-p repo prefix two new)))))
+                     (and two (ngit-diff-no-index--binary-p repo prefix two new))))
+         (full-index (or ngit-diff--full-index
+                         (and binary ngit-diff--binary-patch-function))))
     (ngit--emit "diff --git " a-name " " b-name "\n")
     (cond ((null one) (ngit--emit "new file mode " (ngit--octal6 m2) "\n"))
           ((null two) (ngit--emit "deleted file mode " (ngit--octal6 m1) "\n"))
@@ -454,14 +462,16 @@ the first name, or nil when it is absent."
                   "\nrename to " (ngit-quote-path two) "\n"))
     (unless (equal b1 b2)
       ;; Standard input has no object name.
-      (ngit--emit "index " (ngit-diff-no-index--abbrev
-                            repo (unless (ngit-diff-no-index--special-p one) b1))
-                  ".." (ngit-diff-no-index--abbrev
-                        repo (unless (ngit-diff-no-index--special-p two) b2))
+      (ngit--emit "index " (ngit--abbrev-bin
+                            repo (unless (ngit-diff-no-index--special-p one) b1) full-index)
+                  ".." (ngit--abbrev-bin
+                        repo (unless (ngit-diff-no-index--special-p two) b2) full-index)
                   (if (= m1 m2) (concat " " (ngit--octal6 m1)) "") "\n"))
     (cond (binary
            (unless (equal b1 b2)
-             (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n")))
+             (if ngit-diff--binary-patch-function
+                 (funcall ngit-diff--binary-patch-function old new)
+               (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
           (t
            (let ((hunks (ngit-xdiff-unified old new ctx)))
              (unless (string= hunks "")

@@ -491,7 +491,16 @@ Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
         (ngit--emit (ngit--combined-hunks old2 old3 result ctx))))))
 
 (defvar ngit-diff--binary-patch-function nil
-  "Optional binary body emitter, bound by format-patch.")
+  "Optional binary body emitter, dynamically bound by diff, stash, or mail patch output.")
+
+(defun ngit-diff--emit-binary-patch (repo old new)
+  "Emit an applicable binary patch for OLD and NEW in REPO."
+  ;; In diff.c, fill_metainfo widens binary-pair IDs and builtin_diff
+  ;; delegates the body to emit_binary_diff, which skips identical data.
+  (unless (and (string-empty-p old) (string-empty-p new))
+    (require 'ngit-binary-patch)
+    (require 'ngit-write)
+    (ngit-binary-patch-emit old new (ngit--loose-level repo))))
 
 (defvar ngit-diff--mark-blank-eof nil
   "Non-nil while log colors its patches: each file's hunks are then
@@ -1089,6 +1098,7 @@ a path outside the work tree, two paths are compared
         (exit-code nil) (quiet nil) (combined-output nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
+        (ngit-diff--binary-patch-function nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
          (let ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) "")))
@@ -1098,6 +1108,16 @@ a path outside the work tree, two paths are compared
     (while args
       (let ((a (pop args)))
         (cond ((member a '("--cached" "--staged")) (setq cached t))
+              ((string= a "--binary")
+               ;; diff.c:diff_opt_binary calls enable_patch_output, so a
+               ;; later -s can reset it while a later --binary restores it.
+               (setq ngit-diff--binary-patch-function
+                     (lambda (old new) (ngit-diff--emit-binary-patch repo old new))
+                     formats (cons 'patch (delq 'none formats))))
+              ((string-prefix-p "--binary=" a)
+               (ngit--die-with 129 "error: option `binary' takes no value"))
+              ((or (string= a "--no-binary") (string-prefix-p "--no-binary=" a))
+               (ngit--die-with 129 "error: invalid option: %s\n%s" a ngit-diff--usage))
               ((string= a "--full-index") (setq ngit-diff--full-index t))
               ((string= a "--no-full-index") (setq ngit-diff--full-index nil))
               ;; parse-options.c's do_get_value rejects values on OPT_BOOL.
