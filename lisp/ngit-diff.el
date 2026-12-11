@@ -26,6 +26,8 @@
 (defvar ngit--attr-skip-index)
 (defvar ngit-diff--abbrev-length nil
   "Diff-local object name width, or nil to use core.abbrev.")
+(defvar ngit-diff--full-index nil
+  "Non-nil when the current diff command prints full object names.")
 
 (defun ngit-diff--display (path)
   (let ((n (length ngit-diff--relative-prefix)))
@@ -74,11 +76,15 @@ its records again; callers must not modify it."
           (t (let ((nul (string-search "\0" data)))
                (and nul (< nul 8000) t))))))
 
-(defun ngit--abbrev-bin (repo bin)
+(defun ngit--abbrev-bin (repo bin &optional full-index)
+  "Format BIN for diff output, using FULL-INDEX when non-nil.
+A nil BIN is Git's all-zero object ID.  Without FULL-INDEX, use the
+command's configured abbreviation width."
   ;; diff.c's OPT__ABBREV feeds fill_metainfo, whose explicit widths use
   ;; find_unique_abbrev_r with MINIMUM_ABBREV (4).
-  (ngit-abbrev repo (if bin (ngit-hex bin) (make-string 40 ?0))
-               ngit-diff--abbrev-length))
+  (let ((hex (if bin (ngit-hex bin) (make-string 40 ?0))))
+    (if full-index hex
+      (ngit-abbrev repo hex ngit-diff--abbrev-length))))
 
 (defun ngit-diff--parse-abbrev (arg)
   "Parse `--abbrev=ARG' as Git's minimum diff object name width."
@@ -449,8 +455,8 @@ Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
 (defun ngit--emit-combined (repo c stage2 stage3 ctx)
   "Emit a two-parent combined work-tree diff for unmerged change C."
   (ngit-wt-setup (ngit-repo-toplevel repo))
-  ;; show_combined_header in combine-diff.c uses the configured width and
-  ;; ignores diff's numeric --abbrev value.
+  ;; combine-diff.c's show_combined_header honors full-index, but ignores the
+  ;; numeric --abbrev value and otherwise uses the configured width.
   (let* ((ngit-diff--abbrev-length nil)
          (path (aref c 0)) (st (ngit-wt-lstat path))
          (mode2 (aref stage2 2)) (mode3 (aref stage3 2))
@@ -467,8 +473,9 @@ Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
          (b-name (ngit-quote-path (concat "b/" path)))
          (mode-diff (or (/= mode2 wt-mode) (/= mode3 wt-mode))))
     (ngit--emit "diff --cc " quoted "\nindex "
-                (ngit--abbrev-bin repo bin2) "," (ngit--abbrev-bin repo bin3)
-                ".." (ngit--abbrev-bin repo nil) "\n")
+                (ngit--abbrev-bin repo bin2 ngit-diff--full-index) ","
+                (ngit--abbrev-bin repo bin3 ngit-diff--full-index) ".."
+                (ngit--abbrev-bin repo nil ngit-diff--full-index) "\n")
     (when mode-diff
       (if (= wt-mode 0)
           (ngit--emit "deleted file mode " (ngit--octal6 mode2) ","
@@ -530,7 +537,8 @@ numbers of the blank lines git flags at the end of the new file
          (binary (and (or (and old-bin (/= old-mode ngit-mode-gitlink))
                           (and new-bin (/= new-mode ngit-mode-gitlink)))
                       (or (ngit--binary-p repo path-a old) (ngit--binary-p repo path-b new))))
-         (full-index (and binary ngit-diff--binary-patch-function))
+         (full-index (or ngit-diff--full-index
+                         (and binary ngit-diff--binary-patch-function)))
          (header (list (concat "diff --git " a-name " " b-name "\n"))))
     (cond ((null old-bin)
            (push (concat "new file mode " (ngit--octal6 new-mode) "\n") header))
@@ -546,10 +554,8 @@ numbers of the blank lines git flags at the end of the new file
                     "\nrename to " (ngit-quote-path (ngit-diff--display path-b)) "\n")
             header))
     (unless (equal old-bin new-bin)
-      (push (concat "index " (if full-index (if old-bin (ngit-hex old-bin) (make-string 40 ?0))
-                               (ngit--abbrev-bin repo old-bin)) ".."
-                    (if full-index (if new-bin (ngit-hex new-bin) (make-string 40 ?0))
-                      (ngit--abbrev-bin repo new-bin))
+      (push (concat "index " (ngit--abbrev-bin repo old-bin full-index) ".."
+                    (ngit--abbrev-bin repo new-bin full-index)
                     (if (= old-mode new-mode) (concat " " (ngit--octal6 old-mode)) "")
                     "\n")
             header))
@@ -1082,6 +1088,7 @@ a path outside the work tree, two paths are compared
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
         (exit-code nil) (quiet nil) (combined-output nil)
         (ngit-diff--abbrev-length nil)
+        (ngit-diff--full-index nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
          (let ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) "")))
@@ -1091,6 +1098,13 @@ a path outside the work tree, two paths are compared
     (while args
       (let ((a (pop args)))
         (cond ((member a '("--cached" "--staged")) (setq cached t))
+              ((string= a "--full-index") (setq ngit-diff--full-index t))
+              ((string= a "--no-full-index") (setq ngit-diff--full-index nil))
+              ;; parse-options.c's do_get_value rejects values on OPT_BOOL.
+              ((string-prefix-p "--full-index=" a)
+               (ngit--die-with 129 "error: option `full-index' takes no value"))
+              ((string-prefix-p "--no-full-index=" a)
+               (ngit--die-with 129 "error: option `no-full-index' takes no value"))
               ((member a '("--abbrev" "--no-abbrev")) (setq ngit-diff--abbrev-length nil))
               ((string-prefix-p "--no-abbrev=" a)
                (ngit--die-with 129 "error: option `no-abbrev' takes no value"))

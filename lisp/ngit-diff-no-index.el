@@ -304,6 +304,7 @@ Return nil for zero, or its clamped diff abbreviation width."
   (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (ngit-diff--abbrev-length nil)
+        (ngit-diff--full-index nil)
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
     (unless (or (string= prefix "") (string-suffix-p "/" prefix))
@@ -313,6 +314,13 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
+            ((string= a "--full-index") (setq ngit-diff--full-index t))
+            ((string= a "--no-full-index") (setq ngit-diff--full-index nil))
+            ;; parse-options.c's do_get_value rejects values on OPT_BOOL.
+            ((string-prefix-p "--full-index=" a)
+             (ngit--die-with 129 "error: option `full-index' takes no value"))
+            ((string-prefix-p "--no-full-index=" a)
+             (ngit--die-with 129 "error: option `no-full-index' takes no value"))
             ((member a '("--abbrev" "--no-abbrev"))
              (setq ngit-diff--abbrev-length nil))
             ((string-prefix-p "--no-abbrev=" a)
@@ -424,7 +432,8 @@ the first name, or nil when it is absent."
     (let ((nul (string-search "\0" data))) (and nul (< nul 8000) t))))
 
 (defun ngit-diff-no-index--abbrev (repo bin)
-  (ngit--abbrev-bin repo bin))
+  ;; diff-no-index.c routes index lines through the diff fill_metainfo policy.
+  (ngit--abbrev-bin repo bin ngit-diff--full-index))
 
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
