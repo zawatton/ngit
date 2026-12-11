@@ -893,13 +893,13 @@ an entry was replaced."
                           (if (string= ref "HEAD") "detached HEAD" ref))
                     (if (null head) " (root-commit)" "")
                     " " (ngit-abbrev repo hex) "] "
-                    (decode-coding-string (ngit--subject (ngit-stripspace message)) 'utf-8) "\n")
+                    (ngit--subject (ngit-stripspace message)) "\n")
         (unless (string= (car a) (car c))
-          (ngit--emit " Author: " (decode-coding-string (car a) 'utf-8) "\n"))
+          (ngit--emit " Author: " (car a) "\n"))
         (when (or amend ngit-commit-replay-date)
           (ngit--emit " Date: " (ngit-format-date (nth 1 a) (nth 2 a)) "\n"))
         (when ngit-commit-implicit-ident
-          (ngit--emit " Committer: " (decode-coding-string (car c) 'utf-8) "\n")
+          (ngit--emit " Committer: " (car c) "\n")
           (when (ngit-config-bool repo "advice.implicitidentity" t)
             (ngit--emit
              "Your name and email address were configured automatically based\n"

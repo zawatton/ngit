@@ -269,7 +269,8 @@ tree path nor an index entry, as git does."
              (filemode (ngit-config-bool repo "core.filemode" t))
              (log (lambda (what path)
                     (when (or verbose dry-run)
-                      (ngit--emit what " '" (ngit-quote-path path) "'\n"))))
+                      ;; Git's add_to_index() and update_callback() print raw paths.
+                      (ngit--emit what " '" path "'\n"))))
              (_ (ngit--check-pathspecs repo items))
              (matched (ngit-add-tracked repo index entries items root checked log dry-run ita))
              (new-entries nil) (ignored nil))

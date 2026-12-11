@@ -196,14 +196,26 @@ BIN's shares at most three digits and is skipped without counting."
   "Precomputed \\NNN escapes; `format' is slow in NeLisp.")
 
 (defvar ngit--quote-high-bytes t
-  "Non-nil to octal-escape path bytes above DEL; dynamically scoped by status.")
+  "Quote high bytes, or use `config' to resolve core.quotePath lazily.
+When the active repo is nil, `config' reads the global configuration scope.")
+(defvar ngit--quote-policy-repo nil
+  "Repository whose quotePath policy applies to this command.")
+
+(defun ngit--quote-high-bytes-p ()
+  "Return whether high bytes should be escaped.
+Resolve core.quotePath only when a path actually contains a high byte."
+  (if (not (eq ngit--quote-high-bytes 'config))
+      ngit--quote-high-bytes
+    (setq ngit--quote-high-bytes
+          (ngit-config-bool ngit--quote-policy-repo "core.quotepath" t))))
 
 (defun ngit--needs-quote-p (path)
   ;; An aref scan; a regexp match costs milliseconds per call in NeLisp.
   (let ((n (length path)) (i 0) (found nil))
     (while (and (< i n) (not found))
       (let ((c (aref path i)))
-        (setq found (or (< c 32) (= c 127) (and ngit--quote-high-bytes (> c 127))
+        (setq found (or (< c 32) (= c 127)
+                        (and (> c 127) (ngit--quote-high-bytes-p))
                         (= c ?\") (= c ?\\))
               i (1+ i))))
     found))
@@ -220,7 +232,8 @@ BIN's shares at most three digits and is skipped without counting."
                       ((= c 7) "\\a") ((= c 8) "\\b") ((= c 9) "\\t")
                       ((= c 10) "\\n") ((= c 11) "\\v") ((= c 12) "\\f")
                       ((= c 13) "\\r")
-                      ((or (< c 32) (= c 127) (and ngit--quote-high-bytes (> c 127)))
+                      ((or (< c 32) (= c 127)
+                           (and (> c 127) (ngit--quote-high-bytes-p)))
                        (aref ngit--octal-escapes c))
                       (t (unibyte-string c)))
                 parts)))
@@ -680,9 +693,8 @@ Each object is also verified against its SHA-1 before it is printed."
   (ngit-cmd-list-files repo args))
 
 (defun ngit-cli-status (repo args)
-  "Render status using the repository's byte-quoting policy."
-  (let ((ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t)))
-    (ngit-cmd-status repo args)))
+  "Render status using the repository's lazily resolved byte-quoting policy."
+  (ngit-cmd-status repo args))
 
 (defun ngit-cli--split-alias (name value)
   "Split VALUE using Git's split_cmdline rules for alias NAME."
@@ -866,21 +878,23 @@ Each object is also verified against its SHA-1 before it is printed."
                     (ngit-native-write-stderr
                      (format "ngit: unsupported command: %s\n" (car args)))
                     1)
-                (prog1
+                (let* ((ngit--quote-policy-repo
+                       (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config" "diff"))
+                            ;; Only "not a repository" is optional
+                            ;; (setup_git_directory_gently): a bad config or work tree still dies.
+                            (condition-case err (ngit-discover)
+                              (error
+                               (if (and (stringp (cadr err))
+                                        (string-prefix-p "fatal: not a git repository" (cadr err)))
+                                   nil
+                                 (signal (car err) (cdr err)))))
+                          (ngit-discover)))
+                       (ngit--quote-high-bytes 'config))
+                  (prog1
                     (funcall (cdr cmd)
-                             (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config" "diff"))
-                                 ;; Only "not a repository" is optional
-                                 ;; (setup_git_directory_gently): a bad
-                                 ;; config or work tree still dies.
-                                 (condition-case err (ngit-discover)
-                                   (error
-                                    (if (and (stringp (cadr err))
-                                             (string-prefix-p "fatal: not a git repository" (cadr err)))
-                                        nil
-                                      (signal (car err) (cdr err)))))
-                               (ngit-discover))
+                             ngit--quote-policy-repo
                              (cdr args))
-                  (ngit--flush))))))
+                  (ngit--flush)))))))
       (error
        (ngit--flush)
        (unless (and (eq (car err) 'ngit-fatal) (equal (cadr err) ""))

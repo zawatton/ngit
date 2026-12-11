@@ -158,7 +158,10 @@ was set, including an unset miss and a single-value write over duplicates."
 (defun ngit-config-cmd--origin (entry origins)
   "Emit the origin of ENTRY when ORIGINS was requested."
   (when origins
-    (ngit--emit (ngit-quote-path (gethash entry origins)) "\t")))
+    ;; Git's show_config_origin() always C-quotes origin paths, independent
+    ;; of core.quotePath.
+    (let ((ngit--quote-high-bytes t))
+      (ngit--emit (ngit-quote-path (gethash entry origins)) "\t"))))
 
 (defun ngit-config-cmd--get (entries key)
   (let ((key (ngit--config-normalize key)) (value nil) (seen nil))

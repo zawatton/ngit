@@ -282,10 +282,19 @@ Return the file pairs as (ONE . TWO) sides, in output order."
 (defun ngit-diff-no-index--strip-slash (name)
   (if (string-prefix-p "/" name) (substring name 1) name))
 
+(defun ngit-diff-no-index--path-bytes (path)
+  "Convert multibyte display PATH to UTF-8 bytes; leave byte paths alone."
+  (if (multibyte-string-p path) (encode-coding-string path 'utf-8) path))
+
+(defun ngit-diff-no-index--quote-path (path)
+  "Quote display PATH after converting multibyte argv to UTF-8 bytes."
+  (ngit-quote-path (ngit-diff-no-index--path-bytes path)))
+
 (defun ngit-diff-no-index--summary-path (prefix path)
   "Return no-index summary PATH rooted at PREFIX, preserving absolute names."
-  (if (or (string= prefix "") (file-name-absolute-p path)) path
-    (concat prefix path)))
+  (ngit-diff-no-index--path-bytes
+   (if (or (string= prefix "") (file-name-absolute-p path)) path
+     (concat prefix path))))
 
 (defun ngit-diff-no-index--abbrev-width (value)
   "Parse no-index VALUE like Git's parse_opt_abbrev_cb.
@@ -312,7 +321,6 @@ Return nil for zero, or its clamped diff abbreviation width."
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
-        (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
         (ngit-diff--binary-patch-function nil)
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
@@ -479,8 +487,8 @@ the first name, or nil when it is absent."
 
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
-  (let* ((a-name (ngit-quote-path (concat "a/" (ngit-diff-no-index--strip-slash (or one two)))))
-         (b-name (ngit-quote-path (concat "b/" (ngit-diff-no-index--strip-slash (or two one)))))
+  (let* ((a-name (ngit-diff-no-index--quote-path (concat "a/" (ngit-diff-no-index--strip-slash (or one two)))))
+         (b-name (ngit-diff-no-index--quote-path (concat "b/" (ngit-diff-no-index--strip-slash (or two one)))))
          (lbl-a (if one a-name "/dev/null"))
          (lbl-b (if two b-name "/dev/null"))
          (old (or d1 "")) (new (or d2 ""))
@@ -494,8 +502,8 @@ the first name, or nil when it is absent."
           ((/= m1 m2) (ngit--emit "old mode " (ngit--octal6 m1) "\nnew mode " (ngit--octal6 m2) "\n")))
     (when score
       (ngit--emit "similarity index " (number-to-string score)
-                  "%\nrename from " (ngit-quote-path one)
-                  "\nrename to " (ngit-quote-path two) "\n"))
+                  "%\nrename from " (ngit-diff-no-index--quote-path one)
+                  "\nrename to " (ngit-diff-no-index--quote-path two) "\n"))
     (unless (equal b1 b2)
       ;; Standard input has no object name.
       (ngit--emit "index " (ngit--abbrev-bin
@@ -541,8 +549,8 @@ the first name, or nil when it is absent."
                        (format "R%03d" (ngit-similarity-percent c))
                      (string status)))
            (if (and (= status ?R) one)
-               (concat (ngit-quote-path one) "\t" (ngit-quote-path two))
-             (ngit-quote-path path))
+               (concat (ngit-diff-no-index--quote-path one) "\t" (ngit-diff-no-index--quote-path two))
+             (ngit-diff-no-index--quote-path path))
            "\n"))))
     (when (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats)
       (let (entries)
@@ -552,7 +560,9 @@ the first name, or nil when it is absent."
                  (old (funcall data (aref c 3))) (new (funcall data (aref c 5)))
                  (binary (or (and (car sides) (ngit-diff-no-index--binary-p repo prefix one old))
                              (and (cadr sides) (ngit-diff-no-index--binary-p repo prefix two new))))
-                 (display (vector two (if (string= one two) ?M ?R) 0 nil 0 nil nil nil one)))
+                 (display (vector (ngit-diff-no-index--path-bytes two)
+                                  (if (string= one two) ?M ?R) 0 nil 0 nil nil nil
+                                  (ngit-diff-no-index--path-bytes one))))
             (push (if binary
                       (vector display (length new) (length old) t)
                     (let ((n (ngit--count-changed-lines old new)))
@@ -589,11 +599,11 @@ the first name, or nil when it is absent."
       (let* ((sides (ngit-diff-no-index--sides c))
              (one (car sides)) (two (cadr sides)) (status (aref c 1)))
         (pcase out
-          ('name-only (ngit--emit (if two (ngit-quote-path two) "/dev/null") "\n"))
+          ('name-only (ngit--emit (if two (ngit-diff-no-index--quote-path two) "/dev/null") "\n"))
           ('name-status
            (ngit--emit (if (= status ?R) (format "R%03d" (ngit-similarity-percent c)) (string status))
-                       "\t" (ngit-quote-path (if (= status ?A) two one))
-                       (if (= status ?R) (concat "\t" (ngit-quote-path two)) "")
+                       "\t" (ngit-diff-no-index--quote-path (if (= status ?A) two one))
+                       (if (= status ?R) (concat "\t" (ngit-diff-no-index--quote-path two)) "")
                        "\n"))
           ('raw nil)
           ('patch
