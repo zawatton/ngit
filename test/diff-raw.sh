@@ -201,5 +201,23 @@ check 'unmerged raw rename score and source path' diff --raw
 check 'unmerged HEAD raw rename paths' diff --raw HEAD
 check 'unmerged raw rename disabled' diff --raw --no-renames
 check 'unmerged raw rename with patch' diff --patch-with-raw
+summary_repo="$out/summary-relative"
+git init -q -b main "$summary_repo" || exit 1
+mkdir "$summary_repo/sub" || exit 1
+printf 'summary rename payload\n' > "$summary_repo/sub/old"
+printf 'top\n' > "$summary_repo/top"
+git -C "$summary_repo" add -A && git -C "$summary_repo" commit -qm base || exit 1
+git -C "$summary_repo" mv sub/old sub/new || exit 1
+printf 'added\n' > "$summary_repo/sub/add"
+printf 'top change\n' >> "$summary_repo/top"
+git -C "$summary_repo" add -A && git -C "$summary_repo" commit -qm second || exit 1
+cd "$summary_repo/sub" || exit 1
+for opts in '--summary' '--summary --stat' '--summary -p' '--raw --summary' '--summary --numstat'; do
+  # shellcheck disable=SC2086
+  check "summary root-relative under --relative ($opts)" diff $opts --relative HEAD~1 HEAD
+  # shellcheck disable=SC2086
+  check "summary root-relative under --relative=sub ($opts)" diff $opts --relative=sub HEAD~1 HEAD
+done
+check 'summary root-relative under diff.relative' -c diff.relative=true diff --summary HEAD~1 HEAD
 printf 'diff-raw: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

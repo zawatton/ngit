@@ -1381,16 +1381,9 @@ a path outside the work tree, two paths are compared
                                  (or (memq (aref c 1) '(?A ?D ?R))
                                      (/= (aref c 2) (aref c 4))))) changes)))
             (when summary
-              (ngit--emit-summary
-               (mapcar (lambda (c)
-                         (let ((display (copy-sequence c)))
-                           ;; diff_summary() uses root-relative paths even
-                           ;; when raw output is relative (diff.c).
-                           (unless (memq 'raw formats)
-                             (aset display 0 (ngit-diff--display (aref c 0)))
-                             (when (aref c 8)
-                               (aset display 8 (ngit-diff--display (aref c 8)))))
-                           display)) summary))
+              ;; diff_summary() prints root-relative paths even under
+              ;; --relative (diff.c).
+              (ngit--emit-summary summary)
               (setq separator t))))
         (when (and (not quiet) separator (eq out 'patch)) (ngit--emit "\n")))
       (when (and (not quiet) out (not (memq 'none formats)))
