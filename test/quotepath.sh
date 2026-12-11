@@ -205,5 +205,19 @@ printf '[core]\n quotePath = false\n' > "$HOME/.gitconfig"
 unset GIT_CONFIG_GLOBAL
 check 'outside repo HOME config quotePath false' -C "$out/outside" diff --no-index /dev/null "$repo/雪 x.txt"
 
+ascii_repo="$out/ascii-invalid"
+git init -q -b main "$ascii_repo" || exit 1
+printf 'one\n' > "$ascii_repo/plain.txt"
+git -C "$ascii_repo" add plain.txt && git -C "$ascii_repo" commit -qm base || exit 1
+printf 'two\n' >> "$ascii_repo/plain.txt"
+cd "$ascii_repo" || exit 1
+# git_default_core_config() rejects a bad value before status/diff print.
+for cmd in 'status' 'status -s' 'diff' 'diff --stat'; do
+  # shellcheck disable=SC2086
+  check "invalid quotePath with ASCII-only $cmd" -c core.quotePath=maybe $cmd
+done
+cd "$repo" || exit 1
+check 'invalid quotePath status with non-ASCII paths' -c core.quotePath=maybe status
+
 printf 'quotepath: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

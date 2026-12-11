@@ -224,7 +224,9 @@ Resolve core.quotePath only when a path actually contains a high byte."
   "Quote PATH the way git's quote_c_style does, when needed."
   (if (not (ngit--needs-quote-p path))
       path
-    (let ((parts (list "\"")))
+    ;; HI caches the policy for this call: a function call per high byte
+    ;; costs ~10% on long non-ASCII names in NeLisp.
+    (let ((parts (list "\"")) (hi 'unknown))
       (dotimes (i (length path))
         (let ((c (aref path i)))
           (push (cond ((= c ?\") "\\\"")
@@ -233,7 +235,10 @@ Resolve core.quotePath only when a path actually contains a high byte."
                       ((= c 10) "\\n") ((= c 11) "\\v") ((= c 12) "\\f")
                       ((= c 13) "\\r")
                       ((or (< c 32) (= c 127)
-                           (and (> c 127) (ngit--quote-high-bytes-p)))
+                           (and (> c 127)
+                                (if (eq hi 'unknown)
+                                    (setq hi (ngit--quote-high-bytes-p))
+                                  hi)))
                        (aref ngit--octal-escapes c))
                       (t (unibyte-string c)))
                 parts)))
@@ -693,8 +698,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (ngit-cmd-list-files repo args))
 
 (defun ngit-cli-status (repo args)
-  "Render status using the repository's lazily resolved byte-quoting policy."
-  (ngit-cmd-status repo args))
+  "Render status using the repository's byte-quoting policy.
+Read core.quotePath eagerly: git_default_core_config() rejects a bad value
+before status prints anything."
+  (let ((ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t)))
+    (ngit-cmd-status repo args)))
 
 (defun ngit-cli--split-alias (name value)
   "Split VALUE using Git's split_cmdline rules for alias NAME."

@@ -1151,6 +1151,8 @@ a path outside the work tree, two paths are compared
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
+        ;; Eager, as git_default_core_config() rejects a bad value up front.
+        (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
         (ngit-diff--binary-patch-function nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
