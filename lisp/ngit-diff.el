@@ -1150,6 +1150,45 @@ expression."
 (declare-function ngit-diff-no-index-kind "ngit-diff-no-index" (repo args))
 (declare-function ngit-cmd-diff-no-index "ngit-diff-no-index" (repo args kind))
 
+(defun ngit-diff--short-options (args &optional no-index)
+  "Expand a supported diff cluster in ARGS; NO-INDEX selects its diagnostics."
+  (let ((arg (car args)))
+    (when (and (stringp arg) (> (length arg) 2)
+               (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
+               (not (string-prefix-p "-z=" arg))
+               (not (string-match-p "\\`-U[0-9]+\\'" arg)))
+      (cond
+       ((and (string-match "\\`-\\(?:[zpsu]*\\)U\\(.+\\)\\'" arg)
+             (not (string-match-p "\\`[+-]?[0-9]+\\'" (match-string 1 arg))))
+        (ngit--die-with 129 "error: --unified expects a numerical value"))
+       ((string-match "\\`-\\([zpsu]+\\)U\\([0-9]+\\)\\'" arg)
+        (setq args
+              (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
+                              (string-to-list (match-string 1 arg)))
+                      (cons (concat "-U" (match-string 2 arg)) (cdr args)))))
+       ((string-match "\\`-\\([zpsu]*\\)M\\(.*\\)\\'" arg)
+        (setq args
+              (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
+                              (string-to-list (match-string 1 arg)))
+                      (cons (concat "-M" (match-string 2 arg)) (cdr args)))))
+       (t
+        (let ((i 1) (supported "zpsu") (known-unsupported "ablwBCDGIOSRWXU"))
+          (while (and (< i (length arg))
+                      (memq (aref arg i) (string-to-list supported)))
+            (setq i (1+ i)))
+          (when (< i (length arg))
+            (let ((letter (aref arg i)))
+              (cond
+               ((memq letter (string-to-list known-unsupported))
+                (ngit--die "unsupported diff option -%c" letter))
+               (no-index
+                (ngit-native-write-stderr (format "error: unknown switch `%c'\n" letter))
+                (ngit-diff-no-index--usage-die nil))
+               (t
+                (ngit--die-with 129 "error: invalid option: %s\n%s"
+                                arg ngit-diff--usage)))))))))
+    (ngit--short-options args nil "zpsu" "" nil)))
+
 (defun ngit-cmd-diff (repo args)
   "git diff; --color[=WHEN] and color.diff / color.ui colour the output
 as log does.  Output is never a terminal here, so only \"always\"
@@ -1200,6 +1239,7 @@ a path outside the work tree, two paths are compared
         (ngit-rename-limit-warning nil))
     (setq renames (ngit-config-renames-p repo "diff.renames" t))
     (while args
+      (setq args (ngit-diff--short-options args))
       (let ((a (pop args)))
         (cond ((member a '("--cached" "--staged")) (setq cached t))
               ;; diff.c:diff_opt_parse treats -z as a boolean, not --null.
@@ -1268,7 +1308,8 @@ a path outside the work tree, two paths are compared
               ((string-prefix-p ":(" a)
                (setq paths (ngit-diff--paths repo a args dashdash nil) args nil))
               ((string-prefix-p "-" a)
-               (unless invalid-zero-option (ngit--die "unsupported diff option %s" a)))
+               (unless invalid-zero-option
+                 (ngit--die "unsupported diff option %s" a)))
               ((let ((range (ngit-diff--range repo a)))
                  (cond ((null range) nil)
                        ((eq range 'unknown)

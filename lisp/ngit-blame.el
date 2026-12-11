@@ -182,6 +182,7 @@
   (let ((short nil) (email nil) (porcelain nil) (ranges nil) (space nil)
         (abbrev nil) (positional nil) (explicit nil))
     (while args
+      (setq args (ngit--short-options args "blame" "sew" "L" nil))
       (let ((a (pop args)))
         (cond ((string= a "--") (setq positional (append positional args) args nil))
               ((string= a "-s") (setq short t))

@@ -321,12 +321,8 @@
         (given nil) (message "") (file nil) (lines nil) (keys nil)
         (filters nil) (names nil) (cleanup "strip") (edit nil) (format nil) (column nil) (color 'default))
     (while args
+      (setq args (ngit--short-options args "tag" "adfil" "mF" '((?n . nil))))
       (let ((a (pop args)))
-        ;; Boolean short options may precede another option in one word.
-        (when (and (> (length a) 2) (= (aref a 0) ?-)
-                   (memq (aref a 1) '(?a ?f ?d ?l ?i)))
-          (push (concat "-" (substring a 2)) args)
-          (setq a (substring a 0 2)))
         (cond
          ((string= a "--") (setq names (append names args) args nil))
          ((member a '("-l" "--list")) (setq list t))

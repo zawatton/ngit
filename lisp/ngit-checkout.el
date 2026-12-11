@@ -500,6 +500,7 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
   "Return (TREE SOURCE PATHS EXPLICIT QUIET) for checkout ARGS."
   (let ((quiet nil) (before nil) (after nil) (explicit nil) (overlay t) (stage nil) (merge nil) (force nil) (style (or (ngit-config-get repo "merge.conflictstyle") "merge")))
     (while args
+      (setq args (ngit--short-options args "checkout" "qfm23" "" nil))
       (let ((a (pop args)))
         (cond ((string= a "--") (setq explicit t after args args nil))
               ((member a '("-q" "--quiet")) (setq quiet t))

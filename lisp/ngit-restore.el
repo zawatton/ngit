@@ -15,6 +15,7 @@
   (let ((source nil) (staged nil) (worktree nil) (selected nil)
         (quiet nil) (paths nil) (unmerged-options nil))
     (while args
+      (setq args (ngit--short-options args "restore" "qSW" "s" nil))
       (let ((a (pop args)))
         (cond
          ((string= a "--") (setq paths (append (reverse args) paths) args nil))

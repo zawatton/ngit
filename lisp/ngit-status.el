@@ -602,6 +602,7 @@ one concatenation for each byte that needs quoting."
         (ngit--status-untracked-mode (or (ngit-config-get repo "status.showuntrackedfiles") "normal"))
         (ngit--status-ignored-mode "no"))
     (while args
+      (setq args (ngit--short-options args nil "s" "" '((?u . "--untracked-files"))))
       (let ((a (pop args)))
         (cond ((string= a "--") (setq paths (append paths args) args nil))
               ((member a '("-s" "--short")) (setq fmt 'short))

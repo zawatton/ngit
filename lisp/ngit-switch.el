@@ -526,6 +526,10 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
         (force nil) (discard nil) (orphan nil) (track 'default) (guess t)
         (pos nil) (merge nil) (style nil))
     (while args
+      (setq args (ngit--short-options args (if checkout "checkout" "switch")
+                                      (if checkout "qfmd" "qfmd")
+                                      (if checkout "bB" "cC")
+                                      nil))
       (let ((a (pop args)))
         (cond
          ((string= a "--") (setq pos (append pos args) args nil))
@@ -916,6 +920,8 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
   (let ((before nil) (after nil) (explicit nil) (scan args)
         (switch-option nil) (guess t))
     (while scan
+      (setq scan (ngit--short-options scan "checkout" "qfmd23" "bB"
+                                      nil))
       (let ((a (pop scan)))
         (if (string= a "--")
             (setq explicit t after scan scan nil)

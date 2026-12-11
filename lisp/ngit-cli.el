@@ -34,6 +34,22 @@
   "Like `ngit--die' but exit with STATUS (e.g. 129 for usage errors)."
   (signal 'ngit-fatal (list (apply #'format fmt args) status)))
 
+(declare-function ngit-cli-options--short-options "ngit-cli-options"
+                  (args command flags required optional keep-unknown))
+
+(defun ngit--short-options (args command flags required optional &optional keep-unknown)
+  "Expand the leading short-option cluster in ARGS when needed.
+COMMAND, FLAGS, REQUIRED, OPTIONAL, and KEEP-UNKNOWN follow the shared
+ngit short-option contract."
+  (let ((arg (car args)))
+    (if (and (stringp arg) (> (length arg) 2)
+             (= (aref arg 0) ?-) (/= (aref arg 1) ?-))
+        (progn
+          (require 'ngit-cli-options)
+          (ngit-cli-options--short-options
+           args command flags required optional keep-unknown))
+      args)))
+
 (define-error 'ngit-fatal "ngit fatal error")
 
 (declare-function ngit-config-get "ngit-config")
@@ -522,30 +538,46 @@ before it is a bad revision."
         (ngit--emit-tree repo ehex (concat path "/") t show-trees name-only)))))
 
 (defun ngit-cmd-cat-file (repo args)
-  (let ((mode (car args)) (name (cadr args)))
-    (unless (and mode name)
-      (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))
-    (let ((hex (condition-case err (ngit-rev-parse repo name)
-                 (ngit-fatal (signal (car err) (cdr err)))
-                 (error nil))))
-      (if (string= mode "-e")
-          (if (and hex (ngit-object-exists-p repo (ngit-unhex hex))) 0 1)
-        (unless hex (ngit--die "fatal: Not a valid object name %s" name))
-        (let ((obj (ngit-read-object repo (ngit-unhex hex))))
-          (cond
-           ((string= mode "-t") (ngit--emit (symbol-name (car obj)) "\n"))
-           ((string= mode "-s") (ngit--emit (number-to-string (length (cdr obj))) "\n"))
-           ((string= mode "-p")
-            (if (eq (car obj) 'tree)
-                (ngit--emit-tree repo hex "" nil nil nil)
-              (ngit--emit (cdr obj))))
-           ((member mode '("blob" "tree" "commit" "tag"))
-            (let ((want (intern mode)))
-              (ngit--emit (cdr (if (eq (car obj) want)
-                                   obj
-                                 (ngit-read-object repo (ngit-unhex (ngit-peel repo hex want))))))))
-           (t (ngit--die "fatal: unsupported cat-file mode %s" mode))))
-        0))))
+  (let ((parsed-mode nil) (options '("-t" "-s" "-e" "-p")) (scanning t)
+        (cluster-budget (let ((arg (car args)))
+                          (if (and (stringp arg) (> (length arg) 2)
+                                   (= (aref arg 0) ?-) (/= (aref arg 1) ?-))
+                              (1- (length arg)) 0))))
+    (while (and args scanning (or (null parsed-mode) (> cluster-budget 0)))
+      (setq args (ngit--short-options args "cat-file" "tsep" "" nil))
+      (if (member (car args) options)
+          (let ((next (pop args)))
+            (when (> cluster-budget 0) (setq cluster-budget (1- cluster-budget)))
+            (if (and parsed-mode (not (equal parsed-mode next)))
+                (ngit--die-with 129 "error: options '%s' and '%s' cannot be used together"
+                                next parsed-mode)
+              (setq parsed-mode (or parsed-mode next))))
+        (setq scanning nil)))
+    (let* ((mode (or parsed-mode (car args)))
+           (name (if parsed-mode (car args) (cadr args))))
+      (unless (and mode name)
+        (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))
+      (let ((hex (condition-case err (ngit-rev-parse repo name)
+                   (ngit-fatal (signal (car err) (cdr err)))
+                   (error nil))))
+        (if (string= mode "-e")
+            (if (and hex (ngit-object-exists-p repo (ngit-unhex hex))) 0 1)
+          (unless hex (ngit--die "fatal: Not a valid object name %s" name))
+          (let ((obj (ngit-read-object repo (ngit-unhex hex))))
+            (cond
+             ((string= mode "-t") (ngit--emit (symbol-name (car obj)) "\n"))
+             ((string= mode "-s") (ngit--emit (number-to-string (length (cdr obj))) "\n"))
+             ((string= mode "-p")
+              (if (eq (car obj) 'tree)
+                  (ngit--emit-tree repo hex "" nil nil nil)
+                (ngit--emit (cdr obj))))
+             ((member mode '("blob" "tree" "commit" "tag"))
+              (let ((want (intern mode)))
+                (ngit--emit (cdr (if (eq (car obj) want)
+                                     obj
+                                   (ngit-read-object repo (ngit-unhex (ngit-peel repo hex want))))))))
+             (t (ngit--die "fatal: unsupported cat-file mode %s" mode))))
+          0)))))
 
 (defun ngit--ls-tree-emit (repo hex prefix items display-prefix recursive show-trees name-only)
   "Emit literal ITEMS from HEX; keep object paths separate from display paths."
@@ -570,7 +602,10 @@ before it is a bad revision."
 (defun ngit-cmd-ls-tree (repo args)
   (let ((recursive nil) (show-trees nil) (name-only nil) (rev nil)
         (full-name nil) (full-tree nil) (paths nil) (literal nil))
-    (dolist (a args)
+    (while args
+      (unless literal
+        (setq args (ngit--short-options args "ls-tree" "rt" "" nil)))
+      (let ((a (pop args)))
       (cond (literal (if rev (push a paths) (setq rev a)))
             ((string= a "--") (setq literal t))
             ((string= a "-r") (setq recursive t))
@@ -580,7 +615,7 @@ before it is a bad revision."
             ((string= a "--full-tree") (setq full-tree t full-name t))
             ((string-prefix-p "-" a) (ngit--die "unsupported ls-tree option %s" a))
             ((null rev) (setq rev a))
-            (t (push a paths))))
+            (t (push a paths)))))
     (unless rev (ngit--die "usage: git ls-tree [<options>] <tree-ish>"))
     (let* ((invocation-prefix (ngit-paths-prefix repo))
            (ngit--invocation-directory

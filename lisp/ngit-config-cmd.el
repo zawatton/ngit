@@ -190,6 +190,7 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (member (car args) '("get" "list" "set" "add" "unset"))
       (setq action (intern (pop args))))
     (while args
+      (setq args (ngit--short-options args "config" "l" "f" nil))
       (let ((arg (pop args)))
         (cond ((string= arg "--global")
                (setq selection t file (ngit-config-cmd--global-file)))

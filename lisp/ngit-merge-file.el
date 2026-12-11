@@ -449,6 +449,8 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
       (ngit--die "error: unknown style '%s' given for 'merge.conflictstyle'" style))
     (setq style (if style (intern style) 'merge))
     (while args
+      (unless end-options
+        (setq args (ngit--short-options args "merge-file" "pq" "L" nil)))
       (let ((arg (pop args)))
         (cond
          (end-options (push arg paths))

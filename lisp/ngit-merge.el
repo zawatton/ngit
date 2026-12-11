@@ -271,6 +271,7 @@
       (cond ((equal config "false") (setq ff 'no))
             ((equal config "only") (setq ff 'only))))
     (while args
+      (setq args (ngit--short-options args "merge" "qne" "m" nil))
       (let ((a (pop args)))
         (cond
          ((member a '("-q" "--quiet")) (setq quiet t stat nil))

@@ -54,6 +54,7 @@
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
         (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil))
     (while args
+      (setq args (ngit--short-options args "ls-files" "sumdociz" "" nil))
       (let ((arg (pop args)))
         (cond ((string= arg "--") (setq paths (append (nreverse paths) args) args nil))
               ((member arg '("-s" "--stage")) (setq stage t cached t))

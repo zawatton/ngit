@@ -614,6 +614,7 @@ an entry was replaced."
         (edit nil) (cleanup nil) (template nil)
         (paths nil) (only nil) (include nil) (forward nil))
     (while args
+      (setq args (ngit--short-options args "commit" "qaenoi" "mFCt" nil))
       (let* ((start args) (a (pop args)) (path-option nil))
         (cond ((string= a "-m") (push (or (pop args) (ngit--die "error: switch `m' requires a value")) messages))
               ((string-prefix-p "--message=" a) (push (substring a 10) messages))
@@ -640,7 +641,6 @@ an entry was replaced."
               ((string= a "--") (setq paths (append paths args) args nil path-option t))
               ((member a '("-n" "--no-verify")) (setq no-verify t))
               ((string= a "--no-post-rewrite") (setq no-post-rewrite t))
-              ((string-prefix-p "-am" a) (setq all t) (push (substring a 3) messages))
               ((string-prefix-p "-" a) (ngit--die "ngit: commit: unsupported argument %s" a))
               (t (setq paths (append paths (list a)) path-option t)))
         (unless path-option

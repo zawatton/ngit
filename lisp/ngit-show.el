@@ -345,6 +345,11 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
     (let ((cfg (ngit-config-get repo "log.date")))
       (when cfg (setq date-mode (ngit-parse-date-mode cfg))))
     (while args
+      (setq args
+            (if (and (> (length (car args)) 2)
+                     (string-prefix-p "-q" (car args)))
+                (ngit--short-options args nil "q" "" nil t)
+              (ngit--short-options args nil "psu" "" '((?U . "--unified")))))
       (let ((a (pop args)))
         (cond
          ((string= a "--") (setq paths (cons "--" args) args nil))

@@ -226,6 +226,7 @@ so the walk reports it under its own name."""
   (let ((ngit--attr-skip-index t) (ngit-patch--color nil) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
         (paths nil))
     (while args
+      (setq args (ngit--short-options args nil "nN" "o" nil t))
       (let ((arg (pop args)))
         (cond ((string= arg "--stdout") (setq stdout t))
               ((string= arg "--") (setq paths args args nil))
@@ -243,7 +244,8 @@ so the walk reports it under its own name."""
                  ;; Never a terminal here: auto is off.
                  (setq ngit-patch--color (string= value "always"))))
               ((string-prefix-p "--output-directory=" arg) (setq outdir (substring arg 19)))
-              ((string-prefix-p "-" arg) (ngit--die "ngit: format-patch: unsupported argument %s" arg))
+              ((string-prefix-p "-" arg)
+               (ngit--die "ngit: format-patch: unsupported argument %s" arg))
               (t (push arg revisions)))))
     (when (and stdout outdir)
       (ngit--die "fatal: --stdout and --output-directory are mutually exclusive"))
@@ -1401,6 +1403,7 @@ so the walk reports it under its own name."""
   (let ((check nil) (cached nil) (index nil) (reverse nil) (stat nil) (files nil) p-value
         (case-fold-search nil))
     (while args
+      (setq args (ngit--short-options args "apply" "R" "p" nil))
       (let ((arg (pop args)))
         (cond ((string= arg "--check") (setq check t))
               ((string= arg "--cached") (setq cached t))

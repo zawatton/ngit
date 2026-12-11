@@ -70,6 +70,7 @@ repository.  Return its repository vector and do not print anything."
   "Implement `git init' for ARGS, including invocation outside a repository."
   (let ((bare nil) (quiet nil) (branch nil) (path nil) (template nil))
     (while args
+      (setq args (ngit--short-options args "init" "q" "b" nil))
       (let ((a (pop args)))
         (cond
          ((string= a "--bare") (setq bare t))

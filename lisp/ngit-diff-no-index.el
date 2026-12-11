@@ -330,7 +330,10 @@ Return nil for zero, or its clamped diff abbreviation width."
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
     (unless (or (string= prefix "") (string-suffix-p "/" prefix))
       (setq prefix (concat prefix "/")))
-    (dolist (a args)
+    (while args
+      (unless end
+        (setq args (ngit-diff--short-options args t)))
+      (let ((a (pop args)))
       (cond (end (push a paths))
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
@@ -402,7 +405,7 @@ Return nil for zero, or its clamped diff abbreviation width."
              (ngit-diff-no-index--usage-die nil))
             ((or (string= a "--relative") (string-prefix-p "--relative=" a))
              (setq relative-requested t))
-            (t (ngit--die "unsupported diff option %s" a))))
+            (t (ngit--die "unsupported diff option %s" a)))))
     (setq paths (nreverse paths))
     (when (and relative-requested (not ngit-diff--zero) (not (memq 'raw formats)))
       (ngit--die "unsupported diff option --relative"))
@@ -498,8 +501,10 @@ the first name, or nil when it is absent."
 
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
-  (let* ((a-name (ngit-diff-no-index--quote-path (concat "a/" (ngit-diff-no-index--strip-slash (or one two)))))
-         (b-name (ngit-diff-no-index--quote-path (concat "b/" (ngit-diff-no-index--strip-slash (or two one)))))
+  (let* ((a-name (ngit-diff-no-index--quote-path
+                  (concat "a/" (ngit-diff-no-index--strip-slash (or one two)))))
+         (b-name (ngit-diff-no-index--quote-path
+                  (concat "b/" (ngit-diff-no-index--strip-slash (or two one)))))
          (lbl-a (if one a-name "/dev/null"))
          (lbl-b (if two b-name "/dev/null"))
          (old (or d1 "")) (new (or d2 ""))

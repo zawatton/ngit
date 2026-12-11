@@ -565,6 +565,7 @@ protected entry checks and before the first work-tree deletion or write."
 (defun ngit-cmd-reset (repo args)
   (let ((mode nil) (quiet nil) (rest nil) (rev "HEAD") (paths nil) (explicit nil))
     (while args
+      (setq args (ngit--short-options args "reset" "q" "" nil))
       (let ((a (pop args)))
         (cond
          ((string= a "--") (setq rest (append (nreverse rest) (cons a args)) args nil explicit t))

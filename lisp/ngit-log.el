@@ -2984,6 +2984,12 @@ of the file start, and are dropped."
          (unless args (ngit--die "fatal: option '%s' requires a value" (substring name 2)))
          (cons (car args) (cdr args)))))
 
+(defun ngit--log-count-value (value)
+  "Parse the count in a malformed clustered revision option."
+  (unless (string-match-p "\\`[ \t\n\r\f\v]*[+-]?[0-9]+\\'" value)
+    (ngit--die "fatal: '%s': not an integer" value))
+  (string-to-number value))
+
 (defun ngit--parse-approxidate (s)
   "Parse absolute and approximate revision date limits."
   (condition-case nil
@@ -3053,11 +3059,29 @@ of the file start, and are dropped."
           ngit--ld-full-diff nil
           ngit--ld-show-root (ngit-config-bool repo "log.showRoot" t))
     (while args
+      (let ((arg (car args)))
+        (when (and (> (length arg) 2) (= (aref arg 0) ?-)
+                   (/= (aref arg 1) ?-)
+                   (/= (aref arg 1) ?n)
+                   (not (and (>= (aref arg 1) ?0) (<= (aref arg 1) ?9))))
+          (setq args
+                (if (= (aref arg 1) ?q)
+                    (ngit--short-options args nil "q" "" nil t)
+                    (ngit--short-options args nil "psu" ""
+                                       '((?U . "--unified") (?M . "--find-renames")))))))
       (let* ((a (pop args)) (v nil))
         (cond
          ((string= a "--") (setq paths (append paths args) args nil))
          ((and (string-match "\\`-n?\\([0-9]+\\)\\'" a))
           (setq ngit--rv-max-count (string-to-number (match-string 1 a))))
+         ((and (> (length a) 2) (= (aref a 0) ?-)
+               (or (= (aref a 1) ?n)
+                   (and (>= (aref a 1) ?0) (<= (aref a 1) ?9)))
+               (string-match-p
+                "\\`[0-9]"
+                (substring a (if (= (aref a 1) ?n) 2 1))))
+          (setq ngit--rv-max-count
+                (ngit--log-count-value (substring a (if (= (aref a 1) ?n) 2 1)))))
          ((setq v (or (ngit--log-opt-value a "--max-count" args)
                       (and (string= a "-n") (ngit--log-opt-value a "-n" args))))
           (setq ngit--rv-max-count (string-to-number (car v)) args (cdr v)))

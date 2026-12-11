@@ -244,6 +244,7 @@ tree path nor an index entry, as git does."
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (paths nil))
     (while args
+      (setq args (ngit--short-options args "add" "AuvnfN" "" nil))
       (let ((a (pop args)))
         (cond ((member a '("-A" "--all")) (setq all t))
               ((member a '("-u" "--update")) (setq update t))

@@ -305,6 +305,7 @@ KNOWN is a membership table for a pack successfully written by this command."
 (defun ngit-cmd-repack (repo args)
   (let ((all nil) (delete nil) (quiet nil) (window nil) (depth nil))
     (while args
+      (setq args (ngit--short-options args "repack" "adql" "" nil))
       (let ((a (pop args)))
         (cond
          ((or (string= a "-a") (string= a "--all")) (setq all t))
@@ -698,6 +699,7 @@ KNOWN is a membership table for a pack successfully written by this command."
   (let ((dry nil) (verbose nil) (cutoff ngit-maint--max-time)
         (now (floor (float-time))) roots)
     (while args
+      (setq args (ngit--short-options args "prune" "nv" "" nil))
       (let ((a (pop args)))
         (cond ((member a '("-n" "--dry-run")) (setq dry t))
               ((member a '("-v" "--verbose")) (setq verbose t))

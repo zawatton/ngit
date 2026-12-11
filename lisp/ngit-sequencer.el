@@ -405,6 +405,7 @@
 (defun ngit-seq-command (repo args action)
   (let ((opts nil) (control nil) (revisions nil))
     (while args
+      (setq args (ngit--short-options args action "nx" "m" nil))
       (let ((arg (pop args)))
         (cond
          ((member arg '("--continue" "--abort" "--skip" "--quit")) (setq control arg))

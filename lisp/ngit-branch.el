@@ -1283,6 +1283,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
         (unset-upstream nil) (patterns nil) (positional nil) (opts nil) (icase nil)
         (abbrev nil) (sort-keys nil) (format nil) (column nil) (color 'default) (edit-description nil))
     (while args
+      (setq args (ngit--short-options args "branch" "dDmMcCfqvarli" "u" nil))
       (let ((a (pop args)))
         (cond
          ((string= a "--") (setq positional (append positional args) args nil))

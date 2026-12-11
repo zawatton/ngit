@@ -141,6 +141,7 @@
 (defun ngit-worktree-cmd--add (repo args)
   (let ((new-branch nil) (detach nil) (positionals nil) (created-branch nil))
     (while args
+      (setq args (ngit--short-options args "worktree add" "d" "b" nil))
       (let ((arg (pop args)))
         (cond ((member arg '("-b" "--branch"))
                (unless args (ngit--die-with 129 "error: option `b' requires a value"))
@@ -289,13 +290,15 @@
 
 (defun ngit-worktree-cmd--remove (repo args)
   (let ((force 0) (path nil))
-    (dolist (arg args)
+    (while args
+      (setq args (ngit--short-options args "worktree remove" "f" "" nil))
+      (let ((arg (pop args)))
       (cond ((member arg '("-f" "--force")) (setq force (1+ force)))
             ((string= arg "-ff") (setq force (+ force 2)))
             ((string-prefix-p "-" arg)
              (ngit--die-with 129 "error: unknown option `%s'" arg))
             (path (ngit--die-with 129 "error: worktree remove needs one path"))
-            (t (setq path arg))))
+            (t (setq path arg)))))
     (unless path (ngit--die-with 129 "error: worktree remove needs one path"))
     (let ((record (ngit-worktree-cmd--find repo path)))
       (unless record (ngit--die "fatal: '%s' is not a working tree" path))

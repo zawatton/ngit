@@ -617,6 +617,7 @@
   (let (heads tags symrefs refs-only quiet exit-code names remote sort-key
         (ngit-tr--server-options nil))
     (while args
+      (setq args (ngit--short-options args "ls-remote" "qth" "" nil))
       (let ((a (pop args)))
         (cond ((member a '("--heads" "-h" "--branches")) (setq heads t))
               ((member a '("--tags" "-t")) (setq tags t))
@@ -666,6 +667,7 @@
         (ngit-tr--clone t)
         (ngit-tr--server-options nil))
     (while args
+      (setq args (ngit--short-options args "clone" "qn" "bo" nil))
       (let ((a (pop args)))
         (cond ((equal a "--bare") (setq bare t))
               ((equal a "--no-tags") (setq no-tags t))
@@ -958,6 +960,7 @@
         remote specs prune tags no-tags quiet force append verbose
         (ngit-tr--server-options nil))
     (while args
+      (setq args (ngit--short-options args "fetch" "ptqvfa" "o" nil))
       (let ((a (pop args)))
         (cond ((member a '("--prune" "-p")) (setq prune t))
               ((member a '("--tags" "-t")) (setq tags t))
@@ -1284,6 +1287,7 @@
         autostash
         (action (concat "pull" (if args (concat " " (mapconcat #'identity args " ")) ""))))
     (while args
+      (setq args (ngit--short-options args "pull" "qr" "o" nil))
       (let ((a (pop args)))
         (cond ((member a '("-o" "--server-option"))
                (unless args
@@ -1572,6 +1576,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
   (let (remote specs force tags all delete upstream quiet verbose no-verify push-options
                 atomic leases lease-all)
     (while args
+      (setq args (ngit--short-options args "push" "fduqv" "o" nil))
       (let ((a (pop args)))
         (cond ((member a '("-f" "--force")) (setq force t))
               ((equal a "--no-force") (setq force nil))
