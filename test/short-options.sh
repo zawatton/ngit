@@ -277,5 +277,31 @@ check 'commit missing operand at cluster end' commit -qam
 check 'diff literal dash path' diff -p -- -dash.txt
 check_pair 'format-patch -Noout HEAD^' format-patch -Noout HEAD^
 
+# cmd_config_actions stops option parsing at the first operand, so a
+# value that starts with a dash is stored, not parsed as a switch cluster.
+check_config() {
+  label=$1; shift
+  g="$out/cfg-git" n="$out/cfg-ngit"
+  rm -rf "$g" "$n"
+  git init -q "$g" && git init -q "$n" || exit 1
+  git -C "$g" config "$@" >"$out/go" 2>"$out/ge"; gr=$?
+  "$ngit" -C "$n" config "$@" >"$out/no" 2>"$out/ne"; nr=$?
+  git -C "$g" config --local --list >"$out/gl" 2>&1
+  git -C "$n" config --local --list >"$out/nl" 2>&1
+  if [ "$gr" = "$nr" ] && cmp -s "$out/go" "$out/no" && cmp -s "$out/ge" "$out/ne" &&
+     cmp -s "$out/gl" "$out/nl"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL $label: config $* (rc $gr/$nr)"
+    diff "$out/ge" "$out/ne" | head -4
+    diff "$out/gl" "$out/nl" | head -4
+  fi
+}
+check_config 'config value looking like a cluster' user.name -abc
+check_config 'config numeric negative value' a.b -12
+check_config 'config value looking like -l' a.b -l
+check_config 'config --add negative value' --add a.c -12
+check_config 'config -l cluster still an option' -l
+
 printf 'short-options: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

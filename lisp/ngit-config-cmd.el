@@ -190,9 +190,16 @@ was set, including an unset miss and a single-value write over duplicates."
     (when (member (car args) '("get" "list" "set" "add" "unset"))
       (setq action (intern (pop args))))
     (while args
-      (setq args (ngit--short-options args "config" "l" "f" nil))
+      ;; cmd_config_actions parses with PARSE_OPT_STOP_AT_NON_OPTION: after
+      ;; the first operand a value such as "-abc" or "-12" is an operand.
+      ;; (Git also treats a later "--add" as an operand, the value-pattern of
+      ;; a three-argument set, which ngit does not implement; long options
+      ;; keep their old meaning here.)
+      (unless rest
+        (setq args (ngit--short-options args "config" "l" "f" nil)))
       (let ((arg (pop args)))
-        (cond ((string= arg "--global")
+        (cond ((and rest (not (string-prefix-p "--" arg))) (push arg rest))
+              ((string= arg "--global")
                (setq selection t file (ngit-config-cmd--global-file)))
               ((string= arg "--system")
                (setq selection t file (or (getenv "GIT_CONFIG_SYSTEM") "/etc/gitconfig")))
