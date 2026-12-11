@@ -161,8 +161,14 @@ Other diff options
                        (t (setq depth (1+ depth)))))
                ok))
       (let* ((top (file-name-as-directory (expand-file-name top)))
+             (invocation (file-name-as-directory
+                          (expand-file-name (or ngit--invocation-directory default-directory))))
+             (base (if (string-prefix-p top invocation) invocation top))
              (abs (file-name-as-directory
-                   (expand-file-name path (or ngit--invocation-directory default-directory)))))
+                   (expand-file-name path
+                                     (if (file-name-absolute-p path)
+                                         "/"
+                                       base)))))
         (or (string-prefix-p top abs)
             (string-prefix-p (file-name-as-directory (file-truename top))
                              (file-name-as-directory (file-truename abs))))))))

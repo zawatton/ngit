@@ -324,6 +324,7 @@ Nothing is checked outside the work tree: without one, or in the git
 directory."
   (when (and (not (string-prefix-p "-" arg))
              (ngit-repo-toplevel repo)
+             (ngit-repo-invocation-inside-worktree-p repo)
              (not (string-prefix-p
                    (file-truename (file-name-as-directory (ngit-repo-gitdir repo)))
                    (file-truename (file-name-as-directory
@@ -396,9 +397,11 @@ before it is a bad revision."
                 ((string-prefix-p "--short=" a)
                  (setq short (string-to-number (substring a 8)) verify t))
                 ((string= a "--show-toplevel")
-                 (ngit--emit (directory-file-name (file-truename (ngit-repo-toplevel repo))) "\n"))
+                 (let ((top (ngit-repo-toplevel repo)))
+                   (unless top (ngit--die "fatal: this operation must be run in a work tree"))
+                   (ngit--emit (directory-file-name (file-truename top)) "\n")))
                 ((string= a "--is-inside-work-tree")
-                 (ngit--emit (if (ngit-repo-toplevel repo) "true" "false") "\n"))
+                 (ngit--emit (if (ngit-repo-invocation-inside-worktree-p repo) "true" "false") "\n"))
                 (t (ngit--die "unsupported rev-parse option %s" a))))
          (t
           (let* ((range (ngit-rev-range repo a))

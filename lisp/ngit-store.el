@@ -131,11 +131,23 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
 (defun ngit-repo-commondir (repo) (aref repo 1))
 (defun ngit-repo-toplevel (repo) (aref repo 2))
 
+(defun ngit-repo-invocation-inside-worktree-p (repo)
+  "Whether the invocation directory is inside REPO's selected work tree."
+  (let ((top (ngit-repo-toplevel repo))
+        (cwd (file-name-as-directory
+              (expand-file-name (or (and (boundp 'ngit--invocation-directory)
+                                         ngit--invocation-directory)
+                                    default-directory)))))
+    (and top
+         (string-prefix-p
+          (file-name-as-directory (file-truename top))
+          (file-name-as-directory (file-truename cwd))))))
+
 (defun ngit--gitdir-from-file (file dir)
   (let ((line (ngit--trim-eol (ngit--read-file file))))
     (unless (string-prefix-p "gitdir: " line)
       (error "ngit: invalid gitfile format: %s" file))
-    (file-name-as-directory (expand-file-name (substring line 8) dir))))
+    (ngit--discovery-expand (substring line 8) dir)))
 
 (defun ngit--make-repo (gitdir toplevel)
   (let* ((cfile (expand-file-name "commondir" gitdir))
@@ -145,6 +157,117 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
                                         gitdir))
                    gitdir)))
     (vector gitdir common toplevel nil nil nil nil nil)))
+
+(defun ngit--discovery-config (repo key)
+  "Return the final repository-local value for KEY in REPO.
+Ignore global and command-line config while selecting a work tree."
+  (require 'ngit-config)
+  (ngit--config-startup repo)
+  (let* ((entries ngit--config-startup-entries)
+         (linked (not (equal (directory-file-name (ngit-repo-gitdir repo))
+                             (directory-file-name (ngit-repo-commondir repo)))))
+         (worktree-config
+          (let ((enabled nil))
+            (dolist (entry entries)
+              (when (string= (car entry) "extensions.worktreeconfig")
+                (setq enabled (ngit--config-boolean-value
+                               (cdr entry) "extensions.worktreeconfig"))))
+            enabled))
+         (value nil))
+    (when (and linked (not worktree-config)
+               (member key '("core.bare" "core.worktree")))
+      (setq entries nil))
+    (when worktree-config
+      (setq entries
+            (append entries
+                    (ngit--config-read
+                     (expand-file-name "config.worktree" (ngit-repo-gitdir repo))
+                     repo nil))))
+    (dolist (entry entries)
+      (when (string= (car entry) key) (setq value (cdr entry))))
+    value))
+
+(defun ngit--discovery-expand (path base)
+  "Expand PATH relative to BASE without interpreting a leading tilde."
+  (file-name-as-directory
+   (expand-file-name (if (file-name-absolute-p path) path (concat "./" path)) base)))
+
+(defun ngit--discovery-posix-truename (path)
+  "Resolve symlink and `..' components in absolute POSIX PATH."
+  (let ((parts (split-string path "/" t)) (resolved nil) (links 0))
+    (while parts
+      (let* ((part (pop parts))
+             (candidate (concat "/" (mapconcat #'identity (append resolved (list part)) "/")))
+             (target (unless (member part '("." "..")) (file-symlink-p candidate))))
+        (cond
+         ((string= part "."))
+         ((string= part "..") (setq resolved (butlast resolved)))
+         (target
+          (setq links (1+ links))
+          (when (> links 40) (error "ngit: too many symbolic links in work tree path"))
+          (when (file-name-absolute-p target) (setq resolved nil))
+          (setq parts (append (split-string target "/" t) parts)))
+         (t (setq resolved (append resolved (list part)))))))
+    (concat "/" (mapconcat #'identity resolved "/"))))
+
+(defun ngit--discovery-worktree-path (path base)
+  "Select work-tree PATH relative to BASE, resolving symlinks as Git does."
+  (let* ((absolute (and (not (string-prefix-p "~" path))
+                        (file-name-absolute-p path)))
+         (raw (if absolute path
+                (concat (file-name-as-directory base) path)))
+         (expanded (if absolute path
+                     (expand-file-name (concat "./" path) base))))
+    (file-name-as-directory
+     (cond
+      ((and (file-directory-p raw) (string-prefix-p "/" raw)
+            (not (and (fboundp 'ngit-windows-p) (ngit-windows-p))))
+       (ngit--discovery-posix-truename raw))
+      ((file-directory-p raw) (file-truename raw))
+      (t expanded)))))
+
+(defun ngit--discovery-bool (repo key default)
+  "Read repository-local boolean KEY, using DEFAULT when it is unset."
+  (let ((value (ngit--discovery-config repo key)))
+    (if (null value) default
+      (ngit--config-boolean-value value key))))
+
+(defun ngit--discovery-worktree (repo cwd &optional implicit)
+  "Select REPO's work tree from CWD using explicit setup rules.
+When IMPLICIT is non-nil, a non-bare repository without a configured
+work tree uses CWD unless GIT_IMPLICIT_WORK_TREE disables that fallback.
+This follows setup_explicit_git_dir in setup.c."
+  (let ((environment (getenv "GIT_WORK_TREE"))
+        (bare (ngit--discovery-bool repo "core.bare" nil))
+        (configured (ngit--discovery-config repo "core.worktree")))
+    (cond
+     ((and environment (string= environment ""))
+      (error "fatal: The empty string is not a valid path"))
+     ((and environment (not (string= environment "")))
+      (ngit--discovery-worktree-path environment cwd))
+     (bare nil)
+     ((stringp configured)
+      (ngit--discovery-worktree-path configured (ngit-repo-gitdir repo)))
+     ((and implicit
+           (let ((value (getenv "GIT_IMPLICIT_WORK_TREE")))
+             (or (null value)
+                 (ngit--config-boolean-value value "GIT_IMPLICIT_WORK_TREE" t))))
+      (file-name-as-directory cwd))
+     (t nil))))
+
+(defun ngit--discovered-repo (gitdir cwd &optional default-tree)
+  "Build a discovered repository at GITDIR from invocation CWD.
+DEFAULT-TREE is the containing work tree for an ordinary .git entry.
+This follows setup_discovered_git_dir and setup_bare_git_dir in setup.c."
+  (let* ((repo (ngit--make-repo gitdir default-tree))
+         (environment (getenv "GIT_WORK_TREE"))
+         (configured (ngit--discovery-config repo "core.worktree"))
+         (override (or environment configured)))
+    (when (and default-tree (ngit--discovery-bool repo "core.bare" nil))
+      (aset repo 2 nil))
+    (when override
+      (aset repo 2 (ngit--discovery-worktree repo cwd)))
+    repo))
 
 (defun ngit--git-directory-p (dir)
   "Non-nil if DIR holds a repository, as setup.c's is_git_directory:
@@ -162,22 +285,31 @@ HEAD, and objects and refs in the common directory.  An empty or partial
 (defun ngit-discover (&optional dir)
   "Return the repository containing DIR (default `default-directory').
 Honors GIT_DIR.  Signals an error outside a repository."
-  (let ((env (getenv "GIT_DIR")))
+  (let* ((cwd (file-name-as-directory (expand-file-name (or dir default-directory))))
+         (env (getenv "GIT_DIR")))
     (if (and env (not (string= env "")))
-        (ngit--make-repo (file-name-as-directory (expand-file-name env)) nil)
-      (let ((d (file-name-as-directory (expand-file-name (or dir default-directory))))
-            (found nil))
+        (let* ((path (ngit--discovery-expand env cwd))
+               (gitfile (directory-file-name path))
+               (gitdir (if (file-regular-p gitfile)
+                           (ngit--gitdir-from-file gitfile
+                                                   (file-name-directory gitfile))
+                         path))
+               (repo (ngit--make-repo gitdir nil)))
+          (aset repo 2 (ngit--discovery-worktree repo cwd t))
+          repo)
+      (let ((d cwd) (found nil))
         (while (and d (not found))
           (let ((dotgit (expand-file-name ".git" d)))
             (cond
              ((and (file-directory-p dotgit) (ngit--git-directory-p dotgit))
-              (setq found (ngit--make-repo (file-name-as-directory dotgit) d)))
+              (setq found (ngit--discovered-repo (file-name-as-directory dotgit) cwd d)))
              ((file-regular-p dotgit)
-              (setq found (ngit--make-repo (ngit--gitdir-from-file dotgit d) d)))
+              (setq found (ngit--discovered-repo
+                           (ngit--gitdir-from-file dotgit d) cwd d)))
              ((and (file-regular-p (expand-file-name "HEAD" d))
                    (file-directory-p (expand-file-name "objects" d))
                    (file-directory-p (expand-file-name "refs" d)))
-              (setq found (ngit--make-repo d nil)))
+              (setq found (ngit--discovered-repo d cwd)))
              (t
               (let ((parent (file-name-directory (directory-file-name d))))
                 (setq d (and parent (not (string= parent d)) parent)))))))

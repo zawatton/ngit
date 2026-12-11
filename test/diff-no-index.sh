@@ -13,9 +13,7 @@
 # - /dev/null is an absent side; a named pipe is read like standard input.
 # - Without a work tree (bare, GIT_DIR) two revisions stay a revision diff,
 #   and a work-tree diff dies as git does.
-# Not covered: core.abbrev (ignored by all of ngit diff), and GIT_DIR
-# without GIT_WORK_TREE, where git takes the current directory as the work
-# tree and ngit has none.
+# Not covered: core.abbrev (ignored by all of ngit diff).
 # Usage: sh test/diff-no-index.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -124,7 +122,7 @@ for dir in . d; do
   done
 done
 cd "$out/r" && printf 'x -diff\n' > .gitattributes && cd d && check diff x "$p/x"
-# No work tree: a bare clone, and GIT_DIR from outside the work tree.
+# No work tree: a bare clone, plus revision diffs through GIT_DIR from outside.
 git clone -q --bare "$out/r" "$out/bare.git" && cd "$out/bare.git" || exit 1
 git -C "$out/r" commit -qam c2 && git -C "$out/r" push -q "$out/bare.git" main || exit 1
 for args in "" HEAD --cached "--cached HEAD~1" "HEAD~1 HEAD" "--stat HEAD~1 HEAD" \
@@ -132,7 +130,7 @@ for args in "" HEAD --cached "--cached HEAD~1" "HEAD~1 HEAD" "--stat HEAD~1 HEAD
   check diff $args
 done
 cd "$p" || exit 1
-for args in "HEAD~1 HEAD" "--stat HEAD~1 HEAD"; do
+for args in "HEAD~1 HEAD" "--stat HEAD~1 HEAD" "HEAD"; do
   GIT_DIR="$out/r/.git" check diff $args
 done
 echo "diff-no-index: $pass passed, $fail failed"

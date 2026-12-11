@@ -19,7 +19,9 @@
 (defun ngit--pathspec-item (repo arg)
   "Return ARG as a unibyte path relative to the top (\"\" for the top)."
   (let* ((top (file-name-as-directory (ngit-repo-toplevel repo)))
-         (abs (directory-file-name (expand-file-name arg default-directory)))
+         (base (if (ngit-repo-invocation-inside-worktree-p repo)
+                   default-directory top))
+         (abs (directory-file-name (expand-file-name arg base)))
          ;; NeLisp has no `file-relative-name'.
          (rel (cond ((string= (file-name-as-directory abs) top) "")
                     ((string-prefix-p top abs) (substring abs (length top)))
