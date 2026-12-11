@@ -839,7 +839,7 @@ Each object is also verified against its SHA-1 before it is printed."
                     1)
                 (prog1
                     (funcall (cdr cmd)
-                             (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config"))
+                             (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config" "diff"))
                                  (condition-case nil (ngit-discover) (error nil))
                                (ngit-discover))
                              (cdr args))

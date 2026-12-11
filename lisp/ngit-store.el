@@ -146,6 +146,19 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
                    gitdir)))
     (vector gitdir common toplevel nil nil nil nil nil)))
 
+(defun ngit--git-directory-p (dir)
+  "Non-nil if DIR holds a repository, as setup.c's is_git_directory:
+HEAD, and objects and refs in the common directory.  An empty or partial
+.git directory does not stop the search for a repository."
+  (let* ((cfile (expand-file-name "commondir" dir))
+         (common (if (file-exists-p cfile)
+                     (expand-file-name (ngit--trim-eol (ngit--read-file cfile)) dir)
+                   dir)))
+    (and (or (file-exists-p (expand-file-name "HEAD" dir))
+             (file-symlink-p (expand-file-name "HEAD" dir)))
+         (file-directory-p (expand-file-name "objects" common))
+         (file-directory-p (expand-file-name "refs" common)))))
+
 (defun ngit-discover (&optional dir)
   "Return the repository containing DIR (default `default-directory').
 Honors GIT_DIR.  Signals an error outside a repository."
@@ -157,7 +170,7 @@ Honors GIT_DIR.  Signals an error outside a repository."
         (while (and d (not found))
           (let ((dotgit (expand-file-name ".git" d)))
             (cond
-             ((file-directory-p dotgit)
+             ((and (file-directory-p dotgit) (ngit--git-directory-p dotgit))
               (setq found (ngit--make-repo (file-name-as-directory dotgit) d)))
              ((file-regular-p dotgit)
               (setq found (ngit--make-repo (ngit--gitdir-from-file dotgit d) d)))

@@ -63,7 +63,7 @@ its records again; callers must not modify it."
                  (puthash bin data ngit--diff-blob-cache))))))
 
 (defun ngit--binary-p (repo path data)
-  (let ((diff (cdr (assoc "diff" (ngit-attrs repo path '("diff"))))))
+  (let ((diff (and repo (cdr (assoc "diff" (ngit-attrs repo path '("diff")))))))
     (cond ((eq diff 'unset) t)
           ((equal diff "binary") t)
           ((eq diff 'set) nil)
@@ -1007,10 +1007,22 @@ expression."
 
 (defvar ngit--pp-color)
 
+(declare-function ngit-diff-no-index-kind "ngit-diff-no-index" (repo args))
+(declare-function ngit-cmd-diff-no-index "ngit-diff-no-index" (repo args kind))
+
 (defun ngit-cmd-diff (repo args)
   "git diff; --color[=WHEN] and color.diff / color.ui colour the output
 as log does.  Output is never a terminal here, so only \"always\"
-colors."
+colors.  REPO is nil outside a repository: then, and for --no-index or
+a path outside the work tree, two paths are compared
+\(`ngit-cmd-diff-no-index')."
+  (require 'ngit-diff-no-index)
+  (let ((kind (ngit-diff-no-index-kind repo args)))
+    (if kind (ngit-cmd-diff-no-index repo args kind)
+      (ngit-cmd-diff--repo repo args))))
+
+(defun ngit-cmd-diff--repo (repo args)
+  "git diff within REPO (see `ngit-cmd-diff')."
   (let ((color (ngit--diff-color repo args)) (rest nil) (end nil))
     (dolist (a args)
       (cond (end (push a rest))

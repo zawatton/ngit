@@ -452,6 +452,7 @@ sh test/rev-path.sh             # rev-parse argument loop: paths ("..", ".", wil
 sh test/diff-symmetric.sh       # diff A..B and A...B: merge base, warnings, invalid and unknown sides, usage
 sh test/diff-exclude.sh         # diff ^X, X^!, X^-N, X^@: end order, excluded ends, ranges and --cached as usage
 sh test/diff-paths.sh           # diff paths without "--": verify_filename, revision/path ambiguity, subdirectories
+sh test/diff-no-index.sh        # diff --no-index, explicit and implicit (no repository, a path outside): walk, names, stats, renames
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

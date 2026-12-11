@@ -77,8 +77,15 @@
 
 (defun ngit--spec (path mode bin) (vector path mode bin nil nil))
 
+(defvar ngit--spec-data-table nil
+  "When set, a table of object name to content that sides are read from
+before the object database (diff --no-index has no stored objects).")
+
 (defun ngit--spec-data (repo spec)
-  (or (aref spec 3) (aset spec 3 (cdr (ngit-read-object repo (aref spec 2))))))
+  (or (aref spec 3)
+      (aset spec 3 (or (and ngit--spec-data-table
+                            (gethash (aref spec 2) ngit--spec-data-table))
+                       (cdr (ngit-read-object repo (aref spec 2)))))))
 
 (defun ngit--spec-spans (repo spec)
   (or (aref spec 4)

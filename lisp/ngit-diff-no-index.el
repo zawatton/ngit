@@ -1,0 +1,448 @@
+;;; ngit-diff-no-index.el --- diff --no-index -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; diff-no-index.c: git diff compares two paths of the file system,
+;; explicitly with --no-index, or implicitly outside a repository or
+;; when one of exactly two paths lies outside the work tree.  Files are
+;; read with lstat semantics (a symbolic link diffs as its target text);
+;; directories are walked in byte order of their entry names.
+
+;;; Code:
+
+(require 'ngit-diff)
+(require 'ngit-diff-stat)
+(require 'ngit-rename)
+
+(defconst ngit-diff-no-index--usage "usage: git diff --no-index [<options>] <path> <path>
+
+Diff output format options
+    -p, --patch           generate patch
+    -s, --no-patch        suppress diff output
+    -u                    generate patch
+    -U, --unified[=<n>]   generate diffs with <n> lines context
+    -W, --[no-]function-context
+                          generate diffs with <n> lines context
+    --raw                 generate the diff in raw format
+    --patch-with-raw      synonym for '-p --raw'
+    --patch-with-stat     synonym for '-p --stat'
+    --numstat             machine friendly --stat
+    --shortstat           output only the last line of --stat
+    -X, --dirstat[=<param1>,<param2>...]
+                          output the distribution of relative amount of changes for each sub-directory
+    --cumulative          synonym for --dirstat=cumulative
+    --dirstat-by-file[=<param1>,<param2>...]
+                          synonym for --dirstat=files,<param1>,<param2>...
+    --check               warn if changes introduce conflict markers or whitespace errors
+    --summary             condensed summary such as creations, renames and mode changes
+    --name-only           show only names of changed files
+    --name-status         show only names and status of changed files
+    --stat[=<width>[,<name-width>[,<count>]]]
+                          generate diffstat
+    --stat-width <width>  generate diffstat with a given width
+    --stat-name-width <width>
+                          generate diffstat with a given name width
+    --stat-graph-width <width>
+                          generate diffstat with a given graph width
+    --stat-count <count>  generate diffstat with limited lines
+    --[no-]compact-summary
+                          generate compact summary in diffstat
+    --binary              output a binary diff that can be applied
+    --[no-]full-index     show full pre- and post-image object names on the \"index\" lines
+    --[no-]color[=<when>] show colored diff
+    --ws-error-highlight <kind>
+                          highlight whitespace errors in the 'context', 'old' or 'new' lines in the diff
+    -z                    do not munge pathnames and use NULs as output field terminators in --raw or --numstat
+    --[no-]abbrev[=<n>]   use <n> digits to display object names
+    --src-prefix <prefix> show the given source prefix instead of \"a/\"
+    --dst-prefix <prefix> show the given destination prefix instead of \"b/\"
+    --line-prefix <prefix>
+                          prepend an additional prefix to every line of output
+    --no-prefix           do not show any source or destination prefix
+    --default-prefix      use default prefixes a/ and b/
+    --inter-hunk-context <n>
+                          show context between diff hunks up to the specified number of lines
+    --output-indicator-new <char>
+                          specify the character to indicate a new line instead of '+'
+    --output-indicator-old <char>
+                          specify the character to indicate an old line instead of '-'
+    --output-indicator-context <char>
+                          specify the character to indicate a context instead of ' '
+
+Diff rename options
+    -B, --break-rewrites[=<n>[/<m>]]
+                          break complete rewrite changes into pairs of delete and create
+    -M, --find-renames[=<n>]
+                          detect renames
+    -D, --irreversible-delete
+                          omit the preimage for deletes
+    -C, --find-copies[=<n>]
+                          detect copies
+    --[no-]find-copies-harder
+                          use unmodified files as source to find copies
+    --no-renames          disable rename detection
+    --[no-]rename-empty   use empty blobs as rename source
+    --[no-]follow         continue listing the history of a file beyond renames
+    -l <n>                prevent rename/copy detection if the number of rename/copy targets exceeds given limit
+
+Diff algorithm options
+    --minimal             produce the smallest possible diff
+    -w, --ignore-all-space
+                          ignore whitespace when comparing lines
+    -b, --ignore-space-change
+                          ignore changes in amount of whitespace
+    --ignore-space-at-eol ignore changes in whitespace at EOL
+    --ignore-cr-at-eol    ignore carrier-return at the end of line
+    --ignore-blank-lines  ignore changes whose lines are all blank
+    -I, --[no-]ignore-matching-lines <regex>
+                          ignore changes whose all lines match <regex>
+    --[no-]indent-heuristic
+                          heuristic to shift diff hunk boundaries for easy reading
+    --patience            generate diff using the \"patience diff\" algorithm
+    --histogram           generate diff using the \"histogram diff\" algorithm
+    --diff-algorithm <algorithm>
+                          choose a diff algorithm
+    --anchored <text>     generate diff using the \"anchored diff\" algorithm
+    --word-diff[=<mode>]  show word diff, using <mode> to delimit changed words
+    --word-diff-regex <regex>
+                          use <regex> to decide what a word is
+    --color-words[=<regex>]
+                          equivalent to --word-diff=color --word-diff-regex=<regex>
+    --[no-]color-moved[=<mode>]
+                          moved lines of code are colored differently
+    --[no-]color-moved-ws <mode>
+                          how white spaces are ignored in --color-moved
+
+Other diff options
+    --[no-]relative[=<prefix>]
+                          when run from subdir, exclude changes outside and show relative paths
+    -a, --[no-]text       treat all files as text
+    -R                    swap two inputs, reverse the diff
+    --[no-]exit-code      exit with 1 if there were differences, 0 otherwise
+    --[no-]quiet          disable all output of the program
+    --[no-]ext-diff       allow an external diff helper to be executed
+    --[no-]textconv       run external text conversion filters when comparing binary files
+    --ignore-submodules[=<when>]
+                          ignore changes to submodules in the diff generation
+    --submodule[=<format>]
+                          specify how differences in submodules are shown
+    --ita-invisible-in-index
+                          hide 'git add -N' entries from the index
+    --ita-visible-in-index
+                          treat 'git add -N' entries as real in the index
+    -S <string>           look for differences that change the number of occurrences of the specified string
+    -G <regex>            look for differences that change the number of occurrences of the specified regex
+    --pickaxe-all         show all changes in the changeset with -S or -G
+    --pickaxe-regex       treat <string> in -S as extended POSIX regular expression
+    -O <file>             control the order in which files appear in the output
+    --rotate-to <path>    show the change in the specified path first
+    --skip-to <path>      skip the output to the specified path
+    --find-object <object-id>
+                          look for differences that change the number of occurrences of the specified object
+    --diff-filter [(A|C|D|M|R|T|U|X|B)...[*]]
+                          select files by diff type
+    --output <file>       output to a specific file
+
+"
+  "diff-no-index.c's usage text (git 2.47), printed for misused arguments.")
+
+(defun ngit-diff-no-index--inside-p (repo path)
+  "Non-nil if PATH lies in REPO's work tree, as setup.c's path_inside_repo."
+  (let ((top (and repo (ngit-repo-toplevel repo))))
+    (when top
+      (let* ((top (file-name-as-directory (expand-file-name top)))
+             (abs (file-name-as-directory
+                   (expand-file-name path (or ngit--invocation-directory default-directory)))))
+        (or (string-prefix-p top abs)
+            (string-prefix-p (file-name-as-directory (file-truename top))
+                             (file-name-as-directory (file-truename abs))))))))
+
+(defun ngit-diff-no-index-kind (repo args)
+  "`explicit' or `implicit' when git diff runs ARGS as diff --no-index.
+Like builtin/diff.c: options up to the first non-option (or past \"--\")
+may name --no-index; otherwise a missing REPO, or exactly two remaining
+arguments of which one lies outside the work tree, is implicit."
+  (let ((rest args) (explicit nil) (done nil))
+    (while (and rest (not done))
+      (let ((a (car rest)))
+        (cond ((string= a "--") (setq rest (cdr rest) done t))
+              ((not (string-prefix-p "-" a)) (setq done t))
+              (t (when (string= a "--no-index") (setq explicit t))
+                 (setq rest (cdr rest))))))
+    (cond (explicit 'explicit)
+          ((null repo) 'implicit)
+          ((and (= (length rest) 2)
+                (not (and (ngit-diff-no-index--inside-p repo (car rest))
+                          (ngit-diff-no-index--inside-p repo (cadr rest)))))
+           'implicit))))
+
+(defun ngit-diff-no-index--usage-die (implicit)
+  (when implicit
+    (ngit-native-write-stderr
+     "warning: Not a git repository. Use --no-index to compare two paths outside a working tree\n"))
+  (ngit-native-write-stderr ngit-diff-no-index--usage)
+  (ngit--die-with 129 ""))
+
+;; A side is [NAME MODE DATA BIN]: NAME as displayed, MODE 0 when absent.
+
+(defun ngit-diff-no-index--mode (file)
+  "FILE's mode as create_ce_mode reads lstat, or nil when it is missing."
+  (let ((attrs (file-attributes file)))
+    (when attrs
+      (let ((type (aref (file-attribute-modes attrs) 0)))
+        (cond ((stringp (file-attribute-type attrs)) ngit-mode-symlink)
+              ((eq (file-attribute-type attrs) t) ngit-mode-tree)
+              ((memq type '(?- ?l))
+               (if (= (aref (file-attribute-modes attrs) 3) ?x) #o100755 #o100644))
+              (t #o100644))))))
+
+(defun ngit-diff-no-index--data (file mode)
+  (if (= mode ngit-mode-symlink)
+      (encode-coding-string (file-symlink-p file) 'utf-8-unix)
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (let ((coding-system-for-read 'no-conversion))
+        (insert-file-contents-literally file))
+      (buffer-string))))
+
+(defun ngit-diff-no-index--join (dir name)
+  (if (string-suffix-p "/" dir) (concat dir name) (concat dir "/" name)))
+
+(defun ngit-diff-no-index--entries (file)
+  (sort (seq-remove (lambda (n) (member n '("." "..")))
+                    (directory-files file nil nil t))
+        #'string<))
+
+(defun ngit-diff-no-index--walk (n1 n2 locate fail)
+  "queue_diff for display names N1 and N2 (nil when absent).
+LOCATE maps a name to the file to read; FAIL reports a missing one.
+Return the file pairs as (ONE . TWO) sides, in output order."
+  (let* ((mode1 (if n1 (or (ngit-diff-no-index--mode (funcall locate n1)) (funcall fail n1)) 0))
+         (mode2 (if n2 (or (ngit-diff-no-index--mode (funcall locate n2)) (funcall fail n2)) 0))
+         (dir1 (= mode1 ngit-mode-tree)) (dir2 (= mode2 ngit-mode-tree))
+         (pairs nil))
+    (when (and (/= mode1 0) (/= mode2 0) (not (eq dir1 dir2)))
+      ;; A file against a directory: the file goes, the tree comes.
+      (if dir1
+          (progn (push (cons nil (cons n2 mode2)) pairs) (setq n2 nil mode2 0 dir2 nil))
+        (push (cons (cons n1 mode1) nil) pairs)
+        (setq n1 nil mode1 0 dir1 nil)))
+    (if (or dir1 dir2)
+        (let ((e1 (and dir1 (ngit-diff-no-index--entries (funcall locate n1))))
+              (e2 (and dir2 (ngit-diff-no-index--entries (funcall locate n2)))))
+          (while (or e1 e2)
+            (let ((comp (cond ((null e1) 1) ((null e2) -1)
+                              ((string= (car e1) (car e2)) 0)
+                              ((string< (car e1) (car e2)) -1)
+                              (t 1))))
+              (setq pairs
+                    (append (reverse
+                             (ngit-diff-no-index--walk
+                              (and (<= comp 0) (ngit-diff-no-index--join n1 (car e1)))
+                              (and (>= comp 0) (ngit-diff-no-index--join n2 (car e2)))
+                              locate fail))
+                            pairs))
+              (when (<= comp 0) (setq e1 (cdr e1)))
+              (when (>= comp 0) (setq e2 (cdr e2))))))
+      (push (cons (and n1 (cons n1 mode1)) (and n2 (cons n2 mode2))) pairs))
+    (nreverse pairs)))
+
+(defun ngit-diff-no-index--strip-slash (name)
+  (if (string-prefix-p "/" name) (substring name 1) name))
+
+(defun ngit-cmd-diff-no-index (repo args kind)
+  "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
+  (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil)
+        (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
+        (minimum nil)
+        (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
+    (unless (or (string= prefix "") (string-suffix-p "/" prefix))
+      (setq prefix (concat prefix "/")))
+    (dolist (a args)
+      (cond (end (push a paths))
+            ((string= a "--") (setq end t))
+            ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
+            ((string= a "--no-index"))
+            ((member a '("--exit-code")))
+            ((string= a "--quiet") (setq quiet t))
+            ((member a '("-p" "--patch" "-u")) (setq formats (cons 'patch (delq 'none formats))))
+            ((member a '("-s" "--no-patch")) (setq formats '(none)))
+            ((string-match "\\`\\(?:-U\\|--unified=\\)\\([0-9]+\\)\\'" a)
+             (setq ctx (string-to-number (match-string 1 a))
+                   formats (cons 'patch (delq 'none formats))))
+            ((string= a "--patch-with-stat")
+             (setq formats (append '(patch stat) (delq 'none formats))))
+            ((member a '("--stat" "--shortstat" "--numstat"))
+             (setq formats (cons (intern (substring a 2)) (delq 'none formats))))
+            ((string= a "--name-only") (push 'name-only formats))
+            ((string= a "--name-status") (push 'name-status formats))
+            ((string= a "--no-renames") (setq renames nil))
+            ((member a '("-M" "--find-renames")) (setq renames t minimum nil))
+            ((string-match "\\`\\(?:-M\\|--find-renames=\\)\\(.+\\)\\'" a)
+             (setq renames t minimum (ngit--parse-rename-score (match-string 1 a))))
+            ((member a '("--color=never" "--no-color")))
+            ((member a '("--cached" "--staged" "--merge-base"))
+             (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
+             (ngit-diff-no-index--usage-die nil))
+            (t (ngit--die "unsupported diff option %s" a))))
+    (setq paths (nreverse paths))
+    (unless (= (length paths) 2) (ngit-diff-no-index--usage-die (eq kind 'implicit)))
+    (when (member "-" paths) (ngit--die "unsupported: diff --no-index of standard input"))
+    (setq formats (delete-dups (or formats '(patch))))
+    (when (> (+ (if (memq 'name-only formats) 1 0) (if (memq 'name-status formats) 1 0)
+                (if (memq 'none formats) 1 0))
+             1)
+      (ngit--die "fatal: options '--name-only', '--name-status', '--check', and '-s' cannot be used together"))
+    (let* ((cwd (or ngit--invocation-directory default-directory))
+           (locate (lambda (name) (expand-file-name name cwd)))
+           (fail (lambda (name)
+                   (ngit-native-write-stderr
+                    (format "error: Could not access '%s'\n"
+                            (if (file-name-absolute-p name) name (concat prefix name))))
+                   (throw 'ngit-diff-no-index--failed 1)))
+           (p1 (car paths)) (p2 (cadr paths)))
+      ;; fixup_paths: a file against a directory names the file there.
+      (let ((d1 (file-directory-p (funcall locate p1)))
+            (d2 (file-directory-p (funcall locate p2))))
+        (cond ((and d1 (not d2))
+               (setq p1 (ngit-diff-no-index--join p1 (file-name-nondirectory (directory-file-name p2)))))
+              ((and d2 (not d1))
+               (setq p2 (ngit-diff-no-index--join p2 (file-name-nondirectory (directory-file-name p1)))))))
+      (catch 'ngit-diff-no-index--failed
+        (let* ((blobs (make-hash-table :test 'equal))
+               (pairs (ngit-diff-no-index--walk p1 p2 locate fail))
+               (changes (ngit-diff-no-index--changes pairs locate blobs)))
+          (when renames
+            (let ((ngit--spec-data-table blobs))
+              (setq changes (ngit-diffcore-rename repo changes (unless repo 1000) minimum))))
+          (unless quiet (ngit-diff-no-index--emit repo changes formats ctx blobs prefix))
+          (if changes 1 0))))))
+
+(defun ngit-diff-no-index--changes (pairs locate blobs)
+  "Change vectors for PAIRS, identical pairs dropped; BLOBS maps each
+side's object name to its content.
+[PATH STATUS OLD-MODE OLD-BIN NEW-MODE NEW-BIN nil NEW-DATA OLD-PATH]:
+PATH is the second name, or the first when it is absent, and OLD-PATH
+the first name, or nil when it is absent."
+  (let (out)
+    (dolist (p pairs)
+      (let* ((one (car p)) (two (cdr p))
+             (m1 (if one (cdr one) 0)) (m2 (if two (cdr two) 0))
+             (d1 (and one (ngit-diff-no-index--data (funcall locate (car one)) m1)))
+             (d2 (and two (ngit-diff-no-index--data (funcall locate (car two)) m2)))
+             (b1 (and one (ngit-hash-blob d1)))
+             (b2 (and two (ngit-hash-blob d2))))
+        (when b1 (puthash b1 d1 blobs))
+        (when b2 (puthash b2 d2 blobs))
+        (unless (and one two (equal b1 b2) (= m1 m2))
+          (push (vector (car (or two one))
+                        (cond ((null one) ?A) ((null two) ?D)
+                              ((/= (logand m1 #o170000) (logand m2 #o170000)) ?T)
+                              (t ?M))
+                        m1 b1 m2 b2 nil d2 (and one (car one)))
+                out))))
+    (nreverse out)))
+
+(defun ngit-diff-no-index--sides (c)
+  "(ONE TWO) display names of change C, nil for an absent side."
+  (list (aref c 8) (and (/= (aref c 1) ?D) (aref c 0))))
+
+(defun ngit-diff-no-index--binary-p (repo prefix name data)
+  "Whether DATA of NAME diffs as binary; attributes apply in REPO."
+  (if (and repo (not (file-name-absolute-p name)))
+      (ngit--binary-p repo (concat prefix name) data)
+    (let ((nul (string-search "\0" data))) (and nul (< nul 8000) t))))
+
+(defun ngit-diff-no-index--abbrev (repo bin)
+  (cond ((null bin) (make-string (if repo (ngit-default-abbrev repo) 7) ?0))
+        (repo (ngit-abbrev repo (ngit-hex bin)))
+        (t (substring (ngit-hex bin) 0 7))))
+
+(defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx)
+  "Emit the patch of one file pair; ONE or TWO is nil when absent."
+  (let* ((a-name (ngit-quote-path (concat "a/" (ngit-diff-no-index--strip-slash (or one two)))))
+         (b-name (ngit-quote-path (concat "b/" (ngit-diff-no-index--strip-slash (or two one)))))
+         (lbl-a (if one a-name "/dev/null"))
+         (lbl-b (if two b-name "/dev/null"))
+         (old (or d1 "")) (new (or d2 ""))
+         (binary (or (and one (ngit-diff-no-index--binary-p repo prefix one old))
+                     (and two (ngit-diff-no-index--binary-p repo prefix two new)))))
+    (ngit--emit "diff --git " a-name " " b-name "\n")
+    (cond ((null one) (ngit--emit "new file mode " (ngit--octal6 m2) "\n"))
+          ((null two) (ngit--emit "deleted file mode " (ngit--octal6 m1) "\n"))
+          ((/= m1 m2) (ngit--emit "old mode " (ngit--octal6 m1) "\nnew mode " (ngit--octal6 m2) "\n")))
+    (when score
+      (ngit--emit "similarity index " (number-to-string score)
+                  "%\nrename from " (ngit-quote-path one)
+                  "\nrename to " (ngit-quote-path two) "\n"))
+    (unless (equal b1 b2)
+      (ngit--emit "index " (ngit-diff-no-index--abbrev repo b1) ".."
+                  (ngit-diff-no-index--abbrev repo b2)
+                  (if (= m1 m2) (concat " " (ngit--octal6 m1)) "") "\n"))
+    (cond (binary
+           (unless (equal b1 b2)
+             (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n")))
+          (t
+           (let ((hunks (ngit-xdiff-unified old new ctx)))
+             (unless (string= hunks "")
+               (ngit--emit "--- " lbl-a (if (and one (string-search " " one)) "\t" "")
+                           "\n+++ " lbl-b (if (and two (string-search " " two)) "\t" "")
+                           "\n" hunks)))))))
+
+(defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix)
+  "Emit CHANGES in FORMATS as diff_flush does."
+  (let* ((out (cond ((memq 'name-status formats) 'name-status)
+                    ((memq 'name-only formats) 'name-only)
+                    ((memq 'patch formats) 'patch)))
+         (formats (if (memq out '(name-only name-status)) (list out) formats))
+         (data (lambda (bin) (if bin (gethash bin blobs) ""))))
+    (when (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats)
+      (let (entries)
+        (dolist (c changes)
+          (let* ((sides (ngit-diff-no-index--sides c))
+                 (one (or (car sides) "/dev/null")) (two (or (cadr sides) "/dev/null"))
+                 (old (funcall data (aref c 3))) (new (funcall data (aref c 5)))
+                 (binary (or (and (car sides) (ngit-diff-no-index--binary-p repo prefix one old))
+                             (and (cadr sides) (ngit-diff-no-index--binary-p repo prefix two new))))
+                 (display (vector two (if (string= one two) ?M ?R) 0 nil 0 nil nil nil one)))
+            (push (if binary
+                      (vector display (length new) (length old) t)
+                    (let ((n (ngit--count-changed-lines old new)))
+                      (vector display (car n) (cdr n) nil)))
+                  entries)))
+        (setq entries (nreverse entries))
+        (when (memq 'numstat formats)
+          (dolist (e entries)
+            (ngit--emit (if (aref e 3) "-\t-\t" (format "%d\t%d\t" (aref e 1) (aref e 2)))
+                        (ngit--stat-print-name (aref e 0)) "\n")))
+        (when (memq 'stat formats) (ngit-diff--emit-stat entries))
+        (when (and (memq 'shortstat formats) entries)
+          (let ((adds 0) (dels 0))
+            (dolist (e entries)
+              (unless (aref e 3) (setq adds (+ adds (aref e 1)) dels (+ dels (aref e 2)))))
+            (ngit--emit (ngit-diff--stat-summary entries adds dels))))
+        (when (and changes (eq out 'patch)) (ngit--emit "\n"))))
+    (dolist (c changes)
+      (let* ((sides (ngit-diff-no-index--sides c))
+             (one (car sides)) (two (cadr sides)) (status (aref c 1)))
+        (pcase out
+          ('name-only (ngit--emit (if two (ngit-quote-path two) "/dev/null") "\n"))
+          ('name-status
+           (ngit--emit (if (= status ?R) (format "R%03d" (ngit-similarity-percent c)) (string status))
+                       "\t" (ngit-quote-path (if (= status ?A) two one))
+                       (if (= status ?R) (concat "\t" (ngit-quote-path two)) "")
+                       "\n"))
+          ('patch
+           (let ((d1 (funcall data (aref c 3))) (d2 (funcall data (aref c 5))))
+             (if (= status ?T)
+                 (progn
+                   (ngit-diff-no-index--part repo prefix one nil (aref c 2) 0 (aref c 3) nil d1 nil nil ctx)
+                   (ngit-diff-no-index--part repo prefix nil two 0 (aref c 4) nil (aref c 5) nil d2 nil ctx))
+               (ngit-diff-no-index--part
+                repo prefix one two (aref c 2) (aref c 4) (aref c 3) (aref c 5)
+                (and one d1) (and two d2)
+                (and (= status ?R) (ngit-similarity-percent c)) ctx)))))))))
+
+(provide 'ngit-diff-no-index)
+
+;;; ngit-diff-no-index.el ends here
