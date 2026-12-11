@@ -301,6 +301,30 @@ An empty ARG names the invocation directory, except at the top level."
                       (let ((f (concat (file-name-as-directory cur) (car parts))))
                         (or (file-exists-p f) (file-symlink-p f))))))))))
 
+(defun ngit-verify-filename (repo arg diagnose failure)
+  "Die unless ARG names a path, as setup.c's verify_filename.
+ARG may not look like an option; it passes when it looks like a
+pathspec or exists.  Otherwise DIAGNOSE (the first non-revision) dies
+with FAILURE, the misspelt-name diagnostic, or the general unknown-name
+message; a later argument is no such path."
+  (cond ((string-prefix-p "-" arg)
+         (ngit--die "fatal: option '%s' must come before non-option arguments" arg))
+        ((or (ngit--rev-parse-pathspec-p arg) (ngit--rev-parse-file-p repo arg)))
+        ((not diagnose)
+         (ngit--die "fatal: %s: no such path in the working tree.
+Use 'git <command> -- <path>...' to specify paths that do not exist locally." arg))
+        (failure (ngit--die "%s" failure))
+        (t (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
+Use '--' to separate paths from revisions, like this:
+'git <command> [<revision>...] -- [<file>...]'" arg))))
+
+(defun ngit-verify-non-filename (repo arg)
+  "Die if revision ARG also names a path, as setup.c's verify_non_filename."
+  (when (and (not (string-prefix-p "-" arg)) (ngit--rev-parse-file-p repo arg))
+    (ngit--die "fatal: ambiguous argument '%s': both revision and filename
+Use '--' to separate paths from revisions, like this:
+'git <command> [<revision>...] -- [<file>...]'" arg)))
+
 (defun ngit-cmd-rev-parse (repo args)
   "builtin/rev-parse.c's argument loop, for the options ngit supports.
 Options act where they appear.  A non-option is A..B or A...B
@@ -344,19 +368,8 @@ before it is a bad revision."
            (no-single (lambda ()
                         (if quiet (ngit--die-with 1 "")
                           (ngit--die "fatal: Needed a single revision"))))
-           ;; verify_filename; FAILURE is the misspelt-name diagnostic.
-           (verify-filename
-            (lambda (arg diagnose failure)
-              (cond ((string-prefix-p "-" arg)
-                     (ngit--die "fatal: option '%s' must come before non-option arguments" arg))
-                    ((or (ngit--rev-parse-pathspec-p arg) (ngit--rev-parse-file-p repo arg)))
-                    ((not diagnose)
-                     (ngit--die "fatal: %s: no such path in the working tree.
-Use 'git <command> -- <path>...' to specify paths that do not exist locally." arg))
-                    (failure (ngit--die "%s" failure))
-                    (t (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
-Use '--' to separate paths from revisions, like this:
-'git <command> [<revision>...] -- [<file>...]'" arg))))))
+           (verify-filename (lambda (arg diagnose failure)
+                              (ngit-verify-filename repo arg diagnose failure))))
       (dolist (a args)
         (cond
          ;; --verify (and --short) stop show_file printing paths and "--".
