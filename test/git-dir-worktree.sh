@@ -156,5 +156,42 @@ cd "$out/bare.git" || exit 1
 mode=plain
 check_set "bare repository"
 
+# GIT_IMPLICIT_WORK_TREE=false leaves GIT_DIR alone without a work tree.
+cd "$other" || exit 1
+mode=env-dir gd="$repo/.git" wt=
+GIT_IMPLICIT_WORK_TREE=false check "implicit off" rev-parse --is-inside-work-tree
+GIT_IMPLICIT_WORK_TREE=false check "implicit off" diff --stat HEAD~0 HEAD
+GIT_IMPLICIT_WORK_TREE=false check "implicit off" status --porcelain
+
+# A linked worktree: discovered through its .git file, named by GIT_DIR as
+# that gitfile, and with extensions.worktreeConfig and core.worktree in
+# config.worktree.
+git -C "$repo" worktree add -q "$out/linked" -b linked || exit 1
+printf 'linked change\n' > "$out/linked/root.txt"
+cd "$out/linked/sub" || exit 1
+mode=plain
+check_set "linked worktree"
+cd "$other" || exit 1
+mode=env-dir gd="$out/linked/.git" wt=
+check_set "GIT_DIR names a gitfile"
+git -C "$repo" config extensions.worktreeConfig true || exit 1
+git -C "$out/linked" config --worktree core.worktree "$out/linked" || exit 1
+cd "$other" || exit 1
+mode=env-dir gd="$repo/.git/worktrees/linked" wt=
+check_set "worktree config core.worktree"
+git -C "$repo" config --unset extensions.worktreeConfig || exit 1
+
+# Errors in discovery are not "outside a repository": a bad config line or
+# an empty GIT_WORK_TREE still dies.
+cd "$repo" || exit 1
+mode=plain
+cp .git/config "$out/config.saved" && printf '[core\n' >> .git/config || exit 1
+check "bad config" diff
+check "bad config" config -l
+check "bad config" status --porcelain
+cp "$out/config.saved" .git/config || exit 1
+GIT_WORK_TREE= check "empty GIT_WORK_TREE" diff
+GIT_WORK_TREE= check "empty GIT_WORK_TREE" status --porcelain
+
 echo "git-dir-worktree: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

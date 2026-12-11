@@ -851,7 +851,15 @@ Each object is also verified against its SHA-1 before it is printed."
                 (prog1
                     (funcall (cdr cmd)
                              (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config" "diff"))
-                                 (condition-case nil (ngit-discover) (error nil))
+                                 ;; Only "not a repository" is optional
+                                 ;; (setup_git_directory_gently): a bad
+                                 ;; config or work tree still dies.
+                                 (condition-case err (ngit-discover)
+                                   (error
+                                    (if (and (stringp (cadr err))
+                                             (string-prefix-p "fatal: not a git repository" (cadr err)))
+                                        nil
+                                      (signal (car err) (cdr err)))))
                                (ngit-discover))
                              (cdr args))
                   (ngit--flush))))))

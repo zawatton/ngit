@@ -124,13 +124,16 @@ def count_reads(repo, env, base):
     at = source.rindex('(let ((args (cdr (member "--" command-line-args))))')
     driver = base / "count-driver.el"
     driver.write_text(source[:at] + injection + source[at:])
+    # Discovery reads the local config once for core.bare and core.worktree
+    # (setup_explicit_git_dir / check_repository_format), so every command
+    # in a repository pays one read.
     for name, args, limit in [("reads-config", ["config", "--get", "core.bare"], 2),
                               ("reads-status", ["status", "--porcelain"], 2),
-                              ("reads-rev-parse", ["rev-parse", "--is-inside-work-tree"], 0),
-                              ("reads-ls-files", ["ls-files", "--stage"], 0),
+                              ("reads-rev-parse", ["rev-parse", "--is-inside-work-tree"], 1),
+                              ("reads-ls-files", ["ls-files", "--stage"], 1),
                               ("reads-branch", ["branch", "--list"], 2),
-                              ("reads-stash", ["stash", "list"], 0),
-                              ("reads-mv", ["mv", "--dry-run", "integer-object", "moved"], 0)]:
+                              ("reads-stash", ["stash", "list"], 1),
+                              ("reads-mv", ["mv", "--dry-run", "integer-object", "moved"], 1)]:
         if MATCH and MATCH not in name:
             continue
         compare(name, args, repo, env)
