@@ -282,6 +282,11 @@ Return the file pairs as (ONE . TWO) sides, in output order."
 (defun ngit-diff-no-index--strip-slash (name)
   (if (string-prefix-p "/" name) (substring name 1) name))
 
+(defun ngit-diff-no-index--summary-path (prefix path)
+  "Return no-index summary PATH rooted at PREFIX, preserving absolute names."
+  (if (or (string= prefix "") (file-name-absolute-p path)) path
+    (concat prefix path)))
+
 (defun ngit-diff-no-index--abbrev-width (value)
   "Parse no-index VALUE like Git's parse_opt_abbrev_cb.
 Return nil for zero, or its clamped diff abbreviation width."
@@ -302,9 +307,12 @@ Return nil for zero, or its clamped diff abbreviation width."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
   (ngit-default-abbrev repo)
   (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil)
+        (summary-requested nil) (relative-requested nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
+        (ngit-diff--raw-no-abbrev nil)
+        (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
         (ngit-diff--binary-patch-function nil)
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
@@ -324,6 +332,16 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((or (string= a "--no-binary") (string-prefix-p "--no-binary=" a))
              (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
              (ngit-diff-no-index--usage-die nil))
+            ((string= a "--raw") (setq formats (cons 'raw (delq 'none formats))))
+            ((string= a "--patch-with-raw")
+             (setq formats (append '(patch raw) (delq 'none formats))))
+            ((string-prefix-p "--patch-with-raw=" a)
+             (ngit--die-with 129 "error: option `patch-with-raw' takes no value"))
+            ((string-prefix-p "--raw=" a)
+             (ngit--die-with 129 "error: option `raw' takes no value"))
+            ((or (string= a "--no-raw") (string-prefix-p "--no-raw=" a))
+             (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
+             (ngit-diff-no-index--usage-die nil))
             ((string= a "--full-index") (setq ngit-diff--full-index t))
             ((string= a "--no-full-index") (setq ngit-diff--full-index nil))
             ;; parse-options.c's do_get_value rejects values on OPT_BOOL.
@@ -331,13 +349,16 @@ Return nil for zero, or its clamped diff abbreviation width."
              (ngit--die-with 129 "error: option `full-index' takes no value"))
             ((string-prefix-p "--no-full-index=" a)
              (ngit--die-with 129 "error: option `no-full-index' takes no value"))
-            ((member a '("--abbrev" "--no-abbrev"))
-             (setq ngit-diff--abbrev-length nil))
+            ((string= a "--abbrev")
+             (setq ngit-diff--abbrev-length nil ngit-diff--raw-no-abbrev nil))
+            ((string= a "--no-abbrev")
+             (setq ngit-diff--abbrev-length nil ngit-diff--raw-no-abbrev t))
             ((string-prefix-p "--no-abbrev=" a)
              (ngit--die-with 129 "error: option `no-abbrev' takes no value"))
             ((string-prefix-p "--abbrev=" a)
-             (setq ngit-diff--abbrev-length
-                   (ngit-diff-no-index--abbrev-width (substring a 9))))
+             (let ((width (ngit-diff-no-index--abbrev-width (substring a 9))))
+               (setq ngit-diff--abbrev-length width
+                     ngit-diff--raw-no-abbrev (null width))))
             ((member a '("--exit-code")))
             ((string= a "--quiet") (setq quiet t))
             ((member a '("-p" "--patch" "-u")) (setq formats (cons 'patch (delq 'none formats))))
@@ -349,6 +370,7 @@ Return nil for zero, or its clamped diff abbreviation width."
              (setq formats (append '(patch stat) (delq 'none formats))))
             ((member a '("--stat" "--shortstat" "--numstat"))
              (setq formats (cons (intern (substring a 2)) (delq 'none formats))))
+            ((string= a "--summary") (setq summary-requested t))
             ((string= a "--name-only") (push 'name-only formats))
             ((string= a "--name-status") (push 'name-status formats))
             ((string= a "--no-renames") (setq renames nil))
@@ -359,8 +381,16 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((member a '("--cached" "--staged" "--merge-base"))
              (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
              (ngit-diff-no-index--usage-die nil))
+            ((or (string= a "--relative") (string-prefix-p "--relative=" a))
+             (setq relative-requested t))
             (t (ngit--die "unsupported diff option %s" a))))
     (setq paths (nreverse paths))
+    (when (and relative-requested (not (memq 'raw formats)))
+      (ngit--die "unsupported diff option --relative"))
+    (when summary-requested
+      (if (memq 'raw formats)
+          (setq formats (cons 'summary formats))
+        (ngit--die "unsupported diff option --summary")))
     (unless (= (length paths) 2) (ngit-diff-no-index--usage-die (eq kind 'implicit)))
     (setq formats (delete-dups (or formats '(patch))))
     (when (> (+ (if (memq 'name-only formats) 1 0) (if (memq 'name-status formats) 1 0)
@@ -403,7 +433,13 @@ Return nil for zero, or its clamped diff abbreviation width."
           (when renames
             (let ((ngit--spec-data-table blobs))
               (setq changes (ngit-diffcore-rename repo changes (unless repo 1000) minimum))))
-          (unless quiet (ngit-diff-no-index--emit repo changes formats ctx blobs prefix))
+          (unless quiet
+            (ngit-diff-no-index--emit
+             repo changes formats ctx blobs prefix
+             (and (memq 'raw formats) renames
+                  (or (seq-some (lambda (c) (= (aref c 1) ?R)) changes)
+                      (and (seq-some (lambda (c) (= (aref c 1) ?A)) changes)
+                           (seq-some (lambda (c) (= (aref c 1) ?D)) changes))))))
           (if changes 1 0))))))
 
 (defun ngit-diff-no-index--changes (pairs locate blobs)
@@ -479,13 +515,35 @@ the first name, or nil when it is absent."
                            "\n+++ " lbl-b (if (and two (string-search " " two)) "\t" "")
                            "\n" hunks)))))))
 
-(defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix)
+(defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix &optional hash-candidates)
   "Emit CHANGES in FORMATS as diff_flush does."
   (let* ((out (cond ((memq 'name-status formats) 'name-status)
                     ((memq 'name-only formats) 'name-only)
-                    ((memq 'patch formats) 'patch)))
+                    ((memq 'patch formats) 'patch)
+                    ((memq 'raw formats) 'raw)))
          (formats (if (memq out '(name-only name-status)) (list out) formats))
          (data (lambda (bin) (if bin (gethash bin blobs) ""))))
+    ;; noindex_filespec has no repository object names, so diff_flush_raw
+    ;; prints zero IDs while retaining the file modes and selected names.
+    (when (memq 'raw formats)
+      (dolist (c changes)
+        (let* ((status (aref c 1))
+               (one (aref c 8)) (two (aref c 0))
+               (path (cond ((= status ?A) two) (one one) (t two)))
+               (old-bin (and hash-candidates (memq status '(?D ?R)) (aref c 3)))
+               (new-bin (and hash-candidates (memq status '(?A ?R)) (aref c 5)))
+               (old-id (ngit--abbrev-bin repo old-bin ngit-diff--raw-no-abbrev))
+               (new-id (ngit--abbrev-bin repo new-bin ngit-diff--raw-no-abbrev)))
+          (ngit--emit
+           (format ":%06o %06o %s %s %s\t"
+                   (aref c 2) (aref c 4) old-id new-id
+                   (if (= status ?R)
+                       (format "R%03d" (ngit-similarity-percent c))
+                     (string status)))
+           (if (and (= status ?R) one)
+               (concat (ngit-quote-path one) "\t" (ngit-quote-path two))
+             (ngit-quote-path path))
+           "\n"))))
     (when (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats)
       (let (entries)
         (dolist (c changes)
@@ -510,8 +568,23 @@ the first name, or nil when it is absent."
           (let ((adds 0) (dels 0))
             (dolist (e entries)
               (unless (aref e 3) (setq adds (+ adds (aref e 1)) dels (+ dels (aref e 2)))))
-            (ngit--emit (ngit-diff--stat-summary entries adds dels))))
-        (when (and changes (eq out 'patch)) (ngit--emit "\n"))))
+            (ngit--emit (ngit-diff--stat-summary entries adds dels))))))
+    (when (memq 'summary formats)
+      (require 'ngit-log)
+      (ngit--emit-summary
+       (mapcar (lambda (c)
+                 (let ((display (copy-sequence c)))
+                   (aset display 0 (ngit-diff-no-index--summary-path prefix (aref c 0)))
+                   (when (aref c 8)
+                     (aset display 8 (ngit-diff-no-index--summary-path prefix (aref c 8))))
+                   display))
+               (seq-filter (lambda (c)
+                             (or (memq (aref c 1) '(?A ?D ?R))
+                                 (/= (aref c 2) (aref c 4))))
+                           changes))))
+    (when (and changes (eq out 'patch)
+               (seq-some (lambda (f) (memq f '(stat shortstat numstat raw summary))) formats))
+      (ngit--emit "\n"))
     (dolist (c changes)
       (let* ((sides (ngit-diff-no-index--sides c))
              (one (car sides)) (two (cadr sides)) (status (aref c 1)))
@@ -522,6 +595,7 @@ the first name, or nil when it is absent."
                        "\t" (ngit-quote-path (if (= status ?A) two one))
                        (if (= status ?R) (concat "\t" (ngit-quote-path two)) "")
                        "\n"))
+          ('raw nil)
           ('patch
            (let ((d1 (funcall data (aref c 3))) (d2 (funcall data (aref c 5))))
              (if (= status ?T)

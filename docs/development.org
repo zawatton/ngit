@@ -457,6 +457,7 @@ sh test/diff-abbrev.sh          # core.abbrev config in diff, log and rev-parse 
 sh test/diff-abbrev-option.sh   # diff --abbrev option parsing and output, including conflicts and no-index
 sh test/diff-full-index.sh      # diff --full-index/--no-full-index parsing and object names, including no-index
 sh test/diff-binary.sh          # diff --binary/--no-binary output, binary patch bodies, attributes and no-index
+sh test/diff-raw.sh             # diff --raw/--patch-with-raw records, ordering, abbreviations and no-index
 sh test/git-dir-worktree.sh     # GIT_DIR/GIT_WORK_TREE and core.worktree discovery, path interpretation, work-tree commands
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
