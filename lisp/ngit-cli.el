@@ -37,6 +37,9 @@
 (define-error 'ngit-fatal "ngit fatal error")
 
 (declare-function ngit-config-get "ngit-config")
+(declare-function ngit-config-entries "ngit-config")
+(declare-function ngit-config-abbrev "ngit-config")
+(defvar ngit--config-cache nil)
 
 (defun ngit--color-option-p (a)
   "Non-nil when A is --color, --color=WHEN or --no-color."
@@ -62,25 +65,34 @@ color.diff, else color.ui.  Output is never a terminal here, so only
 ;;;; Abbreviation
 
 (defvar ngit--default-abbrev nil)
+(defvar ngit--default-abbrev-context nil
+  "Config-cache identity used by `ngit--default-abbrev'.")
 
 (defun ngit-default-abbrev (repo)
-  "Git's automatic abbreviation length for REPO's approximate object count."
-  (or ngit--default-abbrev
-      (setq ngit--default-abbrev
-            (let ((count 0) (msb -1))
-              (dolist (p (ngit-repo-packs repo)) (setq count (+ count (aref p 2))))
-              (while (> count 0) (setq count (ash count -1) msb (1+ msb)))
-              ;; object-name.c: len = msb + 1, rounded up to half.
-              (max 7 (/ (+ msb 2) 2))))))
+  "Git's configured or automatic abbreviation length for REPO."
+  (unless (and ngit--config-cache (eq (car ngit--config-cache) repo))
+    (ngit-config-entries repo))
+  (if (eq ngit--default-abbrev-context ngit--config-cache)
+      ngit--default-abbrev
+    (let ((configured (ngit-config-abbrev repo)))
+      (setq ngit--default-abbrev-context ngit--config-cache
+            ngit--default-abbrev
+            (if (integerp configured) configured
+              (let ((count 0) (msb -1))
+                (dolist (p (and repo (ngit-repo-packs repo)))
+                  (setq count (+ count (aref p 2))))
+                (while (> count 0) (setq count (ash count -1) msb (1+ msb)))
+                ;; repo_find_unique_abbrev_r's auto width: ceil(log2(objects)/2), min 7.
+                (max 7 (/ (+ msb 2) 2))))))))
 
 (defvar ngit--abbrev-cache (make-hash-table :test 'equal)
   "Unique abbreviations at the default length, by hex name.")
-
-(defvar ngit--abbrev-cache (make-hash-table :test 'equal)
-  "Unique abbreviations at the default length, by hex name.")
+(defvar ngit--abbrev-cache-context nil
+  "Repository identity and minimum width represented by `ngit--abbrev-cache'.")
 
 (defun ngit-abbrev-forget ()
   "Drop cached abbreviations after objects were written."
+  (setq ngit--default-abbrev nil ngit--default-abbrev-context nil)
   (clrhash ngit--abbrev-cache)
   (ngit-forget-loose-names))
 
@@ -156,11 +168,18 @@ BIN's shares at most three digits and is skipped without counting."
 (defun ngit-abbrev (repo hex &optional len)
   "Return the shortest unique abbreviation of HEX with at least LEN digits
 (default: git's automatic length)."
-  (let ((default (null len)))
+  (let* ((default (null len))
+         (configured (ngit-default-abbrev repo))
+         (len (or len configured)))
+    (when (and default
+               (not (and ngit--abbrev-cache-context
+                         (eq (car ngit--abbrev-cache-context) repo)
+                         (= (cdr ngit--abbrev-cache-context) len))))
+      (clrhash ngit--abbrev-cache)
+      (setq ngit--abbrev-cache-context (cons repo len)))
     (or (and default (gethash hex ngit--abbrev-cache))
-        (let* ((len (or len (ngit-default-abbrev repo)))
-               (abbrev (if (>= len 40)
-                           hex
+        (let* ((abbrev (if (or (>= len 40) (null repo))
+                           (substring hex 0 (min 40 len))
                          (substring hex 0 (min 40 (ngit--abbrev-len repo (ngit-unhex hex) len))))))
           (when default (puthash hex abbrev ngit--abbrev-cache))
           abbrev))))
@@ -350,9 +369,8 @@ before it is a bad revision."
         (count 0) (last nil))
     (let* ((show (lambda (hex excluded)
                    (ngit--emit (if excluded "^" "")
-                               (cond ((integerp short)
-                                      (let ((ngit--default-abbrev (max 4 short)))
-                                        (ngit-abbrev repo hex)))
+                                   (cond ((integerp short)
+                                      (ngit-abbrev repo hex (max 4 short)))
                                      (short (ngit-abbrev repo hex))
                                      (t hex))
                                "\n")))

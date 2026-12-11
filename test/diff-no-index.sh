@@ -13,7 +13,7 @@
 # - /dev/null is an absent side; a named pipe is read like standard input.
 # - Without a work tree (bare, GIT_DIR) two revisions stay a revision diff,
 #   and a work-tree diff dies as git does.
-# Not covered: core.abbrev (ignored by all of ngit diff).
+# core.abbrev coverage is in test/diff-abbrev.sh.
 # Usage: sh test/diff-no-index.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)

@@ -225,7 +225,8 @@
       (let* ((lines (car (ngit-blame--records repo (aref start 2))))
              (owners (make-vector (length lines) nil)) (selected nil)
              (chosen (make-vector (length lines) nil)) (author-width 0) (file-width 0)
-             (line-width 1) (hash-width (if abbrev (if (= abbrev 0) 40 (1+ abbrev)) 8))
+             (line-width 1) (hash-width (if abbrev (if (= abbrev 0) 40 (1+ abbrev))
+                                           (1+ (ngit-default-abbrev repo))))
              (show-path nil) (seen (make-hash-table :test 'equal)) (metadata (make-hash-table :test 'equal)))
         (dolist (range (ngit-blame--ranges (nreverse ranges) lines))
           (let ((i (car range)))
@@ -273,7 +274,7 @@
                         (ngit--emit "\t"))
                     (ngit--emit (if (aref origin 5)
                                     (concat "^" (substring h 0 (1- hash-width)))
-                                  (substring h 0 hash-width)))
+                                  (substring h 0 (min 40 hash-width))))
                     (when show-path
                       (ngit--emit " " (aref origin 1) (make-string (- file-width (length (aref origin 1))) ?\s)))
                     (unless short

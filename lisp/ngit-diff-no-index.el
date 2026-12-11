@@ -284,6 +284,8 @@ Return the file pairs as (ONE . TWO) sides, in output order."
 
 (defun ngit-cmd-diff-no-index (repo args kind)
   "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
+  ;; diff.c validates core.abbrev before it starts writing a no-index patch.
+  (ngit-default-abbrev repo)
   (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (minimum nil)
@@ -399,9 +401,7 @@ the first name, or nil when it is absent."
     (let ((nul (string-search "\0" data))) (and nul (< nul 8000) t))))
 
 (defun ngit-diff-no-index--abbrev (repo bin)
-  (cond ((null bin) (make-string (if repo (ngit-default-abbrev repo) 7) ?0))
-        (repo (ngit-abbrev repo (ngit-hex bin)))
-        (t (substring (ngit-hex bin) 0 7))))
+  (ngit--abbrev-bin repo bin))
 
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."

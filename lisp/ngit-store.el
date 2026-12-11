@@ -677,10 +677,10 @@ Object graph walks bind a larger limit to retain shared delta bases.")
 names, plus under each two-digit prefix string the list of names that
 start with it (`maphash' costs tens of milliseconds even on a small
 table in NeLisp, so callers look lists up instead of iterating)."
-  (or (gethash sub ngit--loose-names)
-      (puthash sub
-               (let ((dir (concat (ngit--objects-dir repo) sub))
-                     (table (make-hash-table :test 'equal)))
+  (let ((key (concat (ngit--objects-dir repo) sub)))
+    (or (gethash key ngit--loose-names)
+      (puthash key
+               (let ((dir key) (table (make-hash-table :test 'equal)))
                  (when (file-directory-p dir)
                    (dolist (f (directory-files dir nil nil t))
                      (when (= (length f) 38)
@@ -688,7 +688,7 @@ table in NeLisp, so callers look lists up instead of iterating)."
                        (let ((k (substring f 0 2)))
                          (puthash k (cons f (gethash k table)) table)))))
                  table)
-               ngit--loose-names)))
+               ngit--loose-names))))
 
 (defun ngit-forget-loose-names ()
   "Drop the cached loose object listings (after writing objects)."

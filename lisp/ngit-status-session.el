@@ -72,6 +72,7 @@
         (ngit--loose-names (make-hash-table :test 'equal))
         (ngit--pack-order nil)
         (ngit--abbrev-cache (make-hash-table :test 'equal))
+        (ngit--abbrev-cache-context nil)
         (ngit--out nil) (ngit--status-prefix "")
         (ngit--status-rename-override 'default)
         (ngit--status-ignored-mode "no")

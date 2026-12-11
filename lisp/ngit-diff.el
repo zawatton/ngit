@@ -73,7 +73,7 @@ its records again; callers must not modify it."
                (and nul (< nul 8000) t))))))
 
 (defun ngit--abbrev-bin (repo bin)
-  (if bin (ngit-abbrev repo (ngit-hex bin)) (make-string (ngit-default-abbrev repo) ?0)))
+  (ngit-abbrev repo (if bin (ngit-hex bin) (make-string 40 ?0))))
 
 (defun ngit--xdiff-script (old new)
   "Return xdiff's line vectors and edit script for OLD and NEW."
@@ -430,7 +430,7 @@ its records again; callers must not modify it."
          (mode-diff (or (/= mode2 wt-mode) (/= mode3 wt-mode))))
     (ngit--emit "diff --cc " quoted "\nindex "
                 (ngit--abbrev-bin repo bin2) "," (ngit--abbrev-bin repo bin3)
-                ".." (make-string (ngit-default-abbrev repo) ?0) "\n")
+                ".." (ngit--abbrev-bin repo nil) "\n")
     (when mode-diff
       (if (= wt-mode 0)
           (ngit--emit "deleted file mode " (ngit--octal6 mode2) ","

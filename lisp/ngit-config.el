@@ -15,6 +15,8 @@
 (defvar ngit--config-line 0)
 (defvar ngit--config-locations nil)
 (defvar ngit--config-origins nil "Optional entry-identity to origin table.")
+(defvar ngit--config-abbrev-origin-lines nil
+  "Non-nil when cached core.abbrev origins should retain source line numbers.")
 (defvar ngit--config-sources nil "Files selected for the current complete read.")
 (defvar ngit--config-parameters nil "Command-scope entries for the current read.")
 (defvar ngit--config-remote-urls 'unread)
@@ -407,7 +409,13 @@ Git's repository setup reads the local primary config without following includes
           (ngit--die (concat "fatal: remote URLs cannot be configured in file directly or indirectly "
                              "included by includeIf.hasconfig:remote.*.url")))
         (when ngit--config-origins
-          (puthash entry (if stdin "standard input:" (concat "file:" display)) ngit--config-origins))
+          (puthash entry
+                   (if (and ngit--config-abbrev-origin-lines
+                            (string= (car entry) "core.abbrev"))
+                       (cons (if stdin "standard input:" (concat "file:" display))
+                             ngit--config-line)
+                     (if stdin "standard input:" (concat "file:" display)))
+                   ngit--config-origins))
         (push entry out)
         (when ngit--config-entry-callback (funcall ngit--config-entry-callback entry))
         (let* ((key (car entry))
@@ -715,13 +723,19 @@ Git's repository setup reads the local primary config without following includes
             (syscall-direct 62 (syscall-direct 39 0 0 0 0 0 0) signal 0 0 0 0)
             (+ 128 signal)))))))
 
+(defvar ngit--config-cache nil "(REPO . ENTRIES) of the last config read.")
+(defvar ngit--config-entry-origins nil "Origins of entries in the config cache.")
+
 (defun ngit--config-main (original args)
   "Handle global options backed by ngit's existing command paths."
   (condition-case err
    (let ((ngit--config-cli-parameters nil)
          (paginate nil)
          (default-directory default-directory)
-         (ngit--config-text-cache (make-hash-table :test 'equal)))
+         (ngit--config-text-cache (make-hash-table :test 'equal))
+         (ngit--config-cache nil)
+         (ngit--config-entry-origins nil)
+         (ngit--config-validated-cache 'unvalidated))
     (while (and args (string-prefix-p "-" (car args)))
       (let* ((option (pop args))
              (equal (string-search "=" option))
@@ -789,16 +803,14 @@ Git's repository setup reads the local primary config without following includes
     (ngit-native-write-stderr (concat (cadr err) "\n"))
     (or (nth 2 err) 128))))
 
-(defvar ngit--config-cache nil "(REPO . ENTRIES) of the last config read.")
-(defvar ngit--config-entry-origins nil "Origins of entries in the config cache.")
-
 (defun ngit-config-entries (repo)
   "Return all config entries of REPO, lowest precedence first."
   (ngit--config-startup repo)
   (let ((entries
          (if (and ngit--config-cache (eq (car ngit--config-cache) repo))
              (cdr ngit--config-cache)
-           (let* ((ngit--config-origins (make-hash-table :test 'eq))
+           (let* ((ngit--config-abbrev-origin-lines t)
+                  (ngit--config-origins (make-hash-table :test 'eq))
                   (loaded (ngit--config-load repo t)))
              (setq ngit--config-entry-origins ngit--config-origins
                    ngit--config-cache (cons repo loaded))
@@ -863,9 +875,9 @@ in NeLisp, and commands look up the same few keys many times.")
     (if (null (cdr parsed)) (car parsed)
       (ngit--die "fatal: bad numeric config value '%s' for '%s'%s: %s"
                  (if (stringp value) value "") key
-                 (cond ((and origin (string-prefix-p "file:" origin))
-                        (concat " in file " (substring origin 5)))
-                       ((equal origin "standard input:") " in standard input")
+                 (cond ((and origin (string-prefix-p "file:" (if (consp origin) (car origin) origin)))
+                        (concat " in file " (substring (if (consp origin) (car origin) origin) 5)))
+                       ((equal (if (consp origin) (car origin) origin) "standard input:") " in standard input")
                        (t ""))
                  (if (eq (cdr parsed) 'range) "out of range" "invalid unit")))))
 
@@ -881,10 +893,49 @@ in NeLisp, and commands look up the same few keys many times.")
   (let ((key (car entry)))
     (cond ((member key '("core.compression" "core.loosecompression" "pack.compression"))
            (ngit--config-compression-level (ngit--config-entry-int entry origin) key))
+          ((string= key "core.abbrev") (ngit--config-abbrev-value entry origin))
           ((and (member command ngit--config-diff-commands)
                 (or (string= key "diff.renamelimit")
                     (and (string= command "status") (string= key "status.renamelimit"))))
            (ngit--config-entry-int entry origin)))))
+
+(defun ngit--config-abbrev-value (entry origin)
+  "Parse core.abbrev ENTRY, using Git's minimum and source diagnostics."
+  ;; git_default_core_config accepts auto/false or a signed integer >= 4.
+  (let* ((value (cdr entry))
+         (where (if (consp origin) (car origin) origin))
+         (line (and (consp origin) (cdr origin)))
+         (number
+          (cond
+           ((eq value t)
+            (if (equal where "command line:")
+                (ngit--die "error: missing value for 'core.abbrev'\nfatal: unable to parse 'core.abbrev' from command-line config")
+              (ngit--die "error: missing value for 'core.abbrev'\nfatal: bad config variable 'core.abbrev' in file '%s' at line %s"
+                         (if (and where (string-prefix-p "file:" where)) (substring where 5) where)
+                         (or line "?"))))
+           ((and (stringp value) (string-equal-ignore-case value "auto")) 'auto)
+           ((and (stringp value) (member (downcase value) '("false" "no" "off" ""))) 40)
+           (t (ngit--config-entry-int entry origin)))))
+    (when (and (integerp number) (< number 4))
+      (if (equal where "command line:")
+          (ngit--die "error: abbrev length out of range: %d\nfatal: unable to parse 'core.abbrev' from command-line config" number)
+        (ngit--die "error: abbrev length out of range: %d\nfatal: bad config variable 'core.abbrev' in file '%s' at line %s"
+                   number
+                   (if (and where (string-prefix-p "file:" where)) (substring where 5) where)
+                   (or line "?"))))
+    (if (and (integerp number) (> number 40)) 40 number)))
+
+(defun ngit-config-abbrev (repo)
+  "Return REPO's configured core.abbrev value, or nil when unset.
+Validate every occurrence in source order, like Git's config callback."
+  (let ((value nil) found)
+    (dolist (entry (ngit-config-entries repo))
+      (when (string= (car entry) "core.abbrev")
+        (setq value (ngit--config-abbrev-value
+                     entry (and ngit--config-entry-origins
+                                (gethash entry ngit--config-entry-origins)))
+              found t)))
+    (if found value nil)))
 
 (defun ngit-config-int (repo key default)
   "Return the final KEY parsed by Git's signed-int rules, or DEFAULT."
