@@ -242,6 +242,16 @@ to ask for four addresses.")
   (ngit-native--buffer slot size)
   (aref ngit-native--addresses slot))
 
+(defun ngit-native-read-stdin ()
+  "Read standard input to its end; return the bytes as a unibyte string."
+  (let ((addr (ngit-native--buffer-address 0 65536)) parts done)
+    (while (not done)
+      (let ((n (ngit-native-fd-read 0 addr 65536)))
+        (cond ((< n 0) (error "ngit: stdin read failed (errno %d)" (- n)))
+              ((= n 0) (setq done t))
+              (t (push (ptr-read-bytes addr n) parts)))))
+    (apply #'concat (nreverse parts))))
+
 (defun ngit-native--write-bytes (addr bytes)
   "Copy unibyte BYTES to ADDR."
   (ptr-write-bytes addr bytes))

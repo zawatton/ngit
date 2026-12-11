@@ -8,8 +8,9 @@
 # - A side that is absent shows as /dev/null in names, stats and labels;
 #   identical pairs are dropped, mode-only changes kept, renames detected.
 # - Any difference exits 1; a wrong path count or --cached is usage (129).
-# Reading standard input ("-") and core.abbrev (ignored by all of ngit diff)
-# are not covered.
+# - "-" reads standard input: mode 100644, no object name, displayed as
+#   "-" (nothing below the top level); it cannot stand against a directory.
+# core.abbrev (ignored by all of ngit diff) is not covered.
 # Usage: sh test/diff-no-index.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -52,7 +53,26 @@ check() {
     diff "$out/go" "$out/no" | head -6; diff "$out/ge" "$out/ne" | head -4
   fi
 }
+# checkin FILE ARGS: check with FILE on standard input.
+checkin() {
+  in=$1; shift
+  git "$@" < "$in" > "$out/go" 2> "$out/ge"; gr=$?
+  "$ngit" "$@" < "$in" > "$out/no" 2> "$out/ne"; nr=$?
+  if [ $gr = $nr ] && cmp -s "$out/go" "$out/no" && cmp -s "$out/ge" "$out/ne"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL ($PWD) $* < $in (rc $gr/$nr)"
+    diff "$out/go" "$out/no" | head -6; diff "$out/ge" "$out/ne" | head -4
+  fi
+}
+printf '\0b' > "$out/binin"
 ulimit -v 8388608
+for in in "$p/y" "$p/x" /dev/null "$out/binin"; do
+  for args in "x -" "- x" "- -" "a -" "- a" "--stat x -" "--name-status - x" \
+              "--numstat x -" "--name-only x -" "nosuch -" "-- x -" "--no-index x -"; do
+    checkin "$in" diff $args
+  done
+done
 for f in "" --stat --numstat --shortstat --name-only --name-status --patch-with-stat \
          -U1 --quiet -s --no-renames -M90%; do
   for pair in "x y" "a b" "b a" "ra rb" "sa sb" "a c" "c a" "x a" "a/f b/sub" "a b/f" \
@@ -77,6 +97,10 @@ for dir in . d; do
               "x y" "x $p/x $p/y" "-- x $p/x" "--name-status $p/a $p/b" \
               "--no-index d/x g" "--no-index $p/a/f ../g"; do
     check diff $args
+  done
+  for args in "x -" "--no-index x -" "--no-index - ../g" "-- x -" "--no-index - -" \
+              "--no-index - $p/a"; do
+    checkin "$p/y" diff $args
   done
 done
 cd "$out/r" && printf 'x -diff\n' > .gitattributes && cd d && check diff x "$p/x"

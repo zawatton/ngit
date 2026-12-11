@@ -1012,16 +1012,6 @@ DEPTH BASE-OID CRC]."
       (ngit-rename-file tmp idx-path t))
     (cons (ngit-hex sum) records)))
 
-(defun ngit-pack--slurp-stdin ()
-  (let* ((owner (ngit-native--buffer 0 65536))
-         (addr (nl-ffi-memory-address owner)) parts done)
-    (while (not done)
-      (let ((n (ngit-native-fd-read 0 addr 65536)))
-        (cond ((< n 0) (error "ngit: stdin read failed (errno %d)" (- n)))
-              ((= n 0) (setq done t))
-              (t (push (ptr-read-bytes addr n) parts)))))
-    (apply #'concat (nreverse parts))))
-
 (defun ngit-pack--copy-stdin-raw (fd)
   "Copy fd 0 byte-for-byte to FD using an external buffer."
   (let* ((owner (ngit-native--buffer 0 65536))
@@ -1034,7 +1024,7 @@ DEPTH BASE-OID CRC]."
               (t (ngit-pack--write-pointer fd addr n)))))))
 
 (defun ngit-pack--stdin-lines ()
-  (split-string (decode-coding-string (ngit-pack--slurp-stdin) 'utf-8) "[\r\n]+" t))
+  (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8) "[\r\n]+" t))
 
 (defun ngit-pack--revision-set (repo lines all)
   (let (positive negative)
