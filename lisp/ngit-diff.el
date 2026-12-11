@@ -24,6 +24,8 @@
   "Root-relative display prefix for the current diff command.")
 
 (defvar ngit--attr-skip-index)
+(defvar ngit-diff--abbrev-length nil
+  "Diff-local object name width, or nil to use core.abbrev.")
 
 (defun ngit-diff--display (path)
   (let ((n (length ngit-diff--relative-prefix)))
@@ -73,7 +75,40 @@ its records again; callers must not modify it."
                (and nul (< nul 8000) t))))))
 
 (defun ngit--abbrev-bin (repo bin)
-  (ngit-abbrev repo (if bin (ngit-hex bin) (make-string 40 ?0))))
+  ;; diff.c's OPT__ABBREV feeds fill_metainfo, whose explicit widths use
+  ;; find_unique_abbrev_r with MINIMUM_ABBREV (4).
+  (ngit-abbrev repo (if bin (ngit-hex bin) (make-string 40 ?0))
+               ngit-diff--abbrev-length))
+
+(defun ngit-diff--parse-abbrev (arg)
+  "Parse `--abbrev=ARG' as Git's minimum diff object name width."
+  ;; handle_revision_opt in revision.c converts with strtoul, stores in
+  ;; unsigned int, then applies MINIMUM_ABBREV (4).  Model 64-bit unsigned
+  ;; saturation and the narrowing cast explicitly so large values wrap as C.
+  (let* ((ulong-max (1- (ash 1 64)))
+         (negative nil)
+         (digits nil)
+         parsed)
+    (when (string-match "\\`[ \t\n\r\f\v]*\\([+-]?\\)\\([0-9]+\\)" arg)
+      (setq negative (string= (match-string 1 arg) "-")
+            digits (match-string 2 arg)
+            parsed (ngit-diff--parse-c-magnitude digits ulong-max)))
+    (let ((value (or (car parsed) 0)) (overflow (cdr parsed)))
+      (unless overflow
+        (when negative (setq value (logand (- value) ulong-max))))
+      (let ((width (logand value #xffffffff)))
+        (max 4 (min 40 width))))))
+
+(defun ngit-diff--parse-c-magnitude (digits limit)
+  "Parse decimal DIGITS, saturating at LIMIT.
+Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
+  (let ((value 0) (overflow nil))
+    (dolist (c (string-to-list digits))
+      (let ((digit (- c ?0)))
+        (if (> value (/ (- limit digit) 10))
+            (setq overflow t value limit)
+          (unless overflow (setq value (+ (* value 10) digit))))))
+    (cons value overflow)))
 
 (defun ngit--xdiff-script (old new)
   "Return xdiff's line vectors and edit script for OLD and NEW."
@@ -414,7 +449,10 @@ its records again; callers must not modify it."
 (defun ngit--emit-combined (repo c stage2 stage3 ctx)
   "Emit a two-parent combined work-tree diff for unmerged change C."
   (ngit-wt-setup (ngit-repo-toplevel repo))
-  (let* ((path (aref c 0)) (st (ngit-wt-lstat path))
+  ;; show_combined_header in combine-diff.c uses the configured width and
+  ;; ignores diff's numeric --abbrev value.
+  (let* ((ngit-diff--abbrev-length nil)
+         (path (aref c 0)) (st (ngit-wt-lstat path))
          (mode2 (aref stage2 2)) (mode3 (aref stage3 2))
          (bin2 (aref stage2 1)) (bin3 (aref stage3 1))
          (raw-mode (and st (ngit-wt-mode st)))
@@ -1043,6 +1081,7 @@ a path outside the work tree, two paths are compared
   (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
         (exit-code nil) (quiet nil) (combined-output nil)
+        (ngit-diff--abbrev-length nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
          (let ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) "")))
@@ -1052,6 +1091,11 @@ a path outside the work tree, two paths are compared
     (while args
       (let ((a (pop args)))
         (cond ((member a '("--cached" "--staged")) (setq cached t))
+              ((member a '("--abbrev" "--no-abbrev")) (setq ngit-diff--abbrev-length nil))
+              ((string-prefix-p "--no-abbrev=" a)
+               (ngit--die-with 129 "error: option `no-abbrev' takes no value"))
+              ((string-prefix-p "--abbrev=" a)
+               (setq ngit-diff--abbrev-length (ngit-diff--parse-abbrev (substring a 9))))
               ((string= a "--exit-code") (setq exit-code t))
               ((string= a "--quiet") (setq quiet t exit-code t))
               ((string-match "\\`\\(?:-U\\|--unified=\\)\\([0-9]+\\)\\'" a)

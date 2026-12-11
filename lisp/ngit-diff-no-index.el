@@ -282,12 +282,28 @@ Return the file pairs as (ONE . TWO) sides, in output order."
 (defun ngit-diff-no-index--strip-slash (name)
   (if (string-prefix-p "/" name) (substring name 1) name))
 
+(defun ngit-diff-no-index--abbrev-width (value)
+  "Parse no-index VALUE like Git's parse_opt_abbrev_cb.
+Return nil for zero, or its clamped diff abbreviation width."
+  (unless (string-match "\\`[ \t\n\r\f\v]*\\([+-]?\\)\\([0-9]+\\)\\'" value)
+    (ngit--die-with 129 "error: option `abbrev' expects a numerical value"))
+  (let* ((negative (string= (match-string 1 value) "-"))
+         (digits (match-string 2 value))
+         (limit (if negative (ash 1 63) (1- (ash 1 63))))
+         (number (car (ngit-diff--parse-c-magnitude digits limit))))
+    ;; diff_setup_done caps the parsed int; narrowing follows strtol in C.
+    (when negative (setq number (- number)))
+    (let* ((low (logand number #xffffffff))
+           (width (if (>= low #x80000000) (- low #x100000000) low)))
+      (and (/= width 0) (max 4 (min 40 width))))))
+
 (defun ngit-cmd-diff-no-index (repo args kind)
   "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
   (ngit-default-abbrev repo)
   (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
+        (ngit-diff--abbrev-length nil)
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
     (unless (or (string= prefix "") (string-suffix-p "/" prefix))
@@ -297,6 +313,13 @@ Return the file pairs as (ONE . TWO) sides, in output order."
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
+            ((member a '("--abbrev" "--no-abbrev"))
+             (setq ngit-diff--abbrev-length nil))
+            ((string-prefix-p "--no-abbrev=" a)
+             (ngit--die-with 129 "error: option `no-abbrev' takes no value"))
+            ((string-prefix-p "--abbrev=" a)
+             (setq ngit-diff--abbrev-length
+                   (ngit-diff-no-index--abbrev-width (substring a 9))))
             ((member a '("--exit-code")))
             ((string= a "--quiet") (setq quiet t))
             ((member a '("-p" "--patch" "-u")) (setq formats (cons 'patch (delq 'none formats))))
