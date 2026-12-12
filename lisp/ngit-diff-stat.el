@@ -47,10 +47,17 @@ Use NUL-separated raw paths when `ngit-diff--zero' is non-nil."
                   (ngit--diff-blob repo (aref c 2) (aref c 3))))
          (new (or (aref c 7) (ngit--diff-blob repo (aref c 4) (aref c 5))))
          (binary (or (ngit--binary-p repo old-path old) (ngit--binary-p repo path new))))
-    (if binary
-        (list (length new) (length old) t)
+    (cond
+     (binary
+      (if (string= old new) (list 0 0 t)
+        (list (length new) (length old) t)))
+     ((and (= (aref c 1) ?M) (> (length c) 9) (integerp (aref c 9)))
+      ;; emit_rewrite_diff and builtin_diffstat count every line on both
+      ;; sides, including identical lines that xdiff would leave as context.
+      (list (ngit--count-lines new) (ngit--count-lines old) nil))
+     (t
       (let ((counts (ngit--count-changed-lines old new context)))
-        (list (car counts) (cdr counts) nil)))))
+        (list (car counts) (cdr counts) nil))))))
 
 (defun ngit-diff--stat-entries (repo changes &optional context)
   "Build diffstat entries using unstored work-tree bytes when available.

@@ -678,6 +678,13 @@ compete with exact renames before any inexact candidate is considered."
              (selected nil) (old-path path))
         (dolist (ch changes)
           (when (string= (aref ch 0) path)
+            (when (and p (= (aref ch 1) ?M) ngit--ld-break-scores)
+              ;; --follow follows only the selected path when it exists in
+              ;; both trees. Break that pair in isolation so an unrelated
+              ;; added file cannot claim it as a copy source.
+              (setq ch (car (ngit--diffcore-apply-options
+                             repo (list ch) nil ngit--ld-minimum nil nil
+                             ngit--ld-break-scores))))
             (when (and p (= (aref ch 1) ?A))
               ;; tree-diff.c:try_to_follow_renames carries rename_score into this diff.
               (setq ch (ngit--follow-copy repo p ch changes ngit--ld-minimum)))
@@ -2614,10 +2621,20 @@ NUL path fields remain grouped in their record."
 (defvar ngit--ld-renames t)
 (defvar ngit--ld-minimum nil
   "Similarity score threshold for log diff rename detection, or nil for Git's default.")
+(defvar ngit--ld-copies nil
+  "Copy detection mode for log diffs: nil, 1 for -C, 2 for -CC.")
+(defvar ngit--ld-copies-harder nil
+  "Whether unchanged files are eligible copy sources in log diffs.")
+(defvar ngit--ld-break-scores nil
+  "Rewrite split and merge thresholds for log diffs, or nil when disabled.")
 (defvar ngit--ld-full-diff nil)
 (defvar ngit--ld-show-root t)
 (defvar ngit--log-show-state nil
   "Show's shared [SHOWN-ONE NO-WALK] state, or nil for log.")
+
+(defun ngit--log-copy-score (value)
+  "Parse copy similarity VALUE with diffcore's copy-specific error text."
+  (ngit--parse-rename-score value "error: invalid argument to find-copies"))
 
 (defun ngit--log-changes (repo c)
   "The changes log shows for commit C, or nil when it shows no diff."
@@ -2628,15 +2645,30 @@ NUL path fields remain grouped in their record."
                      (t (car parents)))))
     (unless (eq base 'none)
       (unless (eq base 'root) (ngit--parse base))
-      (let ((changes (ngit-diff-trees repo (and (not (eq base 'root)) (ngit--tree-bin base))
-                                      (ngit--tree-bin c))))
+      (let* ((old-tree (and (not (eq base 'root)) (ngit--tree-bin base)))
+             (changes (ngit-diff-trees repo old-tree (ngit--tree-bin c))))
         (when (and ngit--rv-paths (not ngit--ld-full-diff))
           (setq changes (seq-filter (lambda (ch) (eq (ngit--log-path-class (aref ch 0) nil
                                                                   (or (= (aref ch 2) #o160000)
                                                                       (= (aref ch 4) #o160000))) 'full))
                                     changes)))
-        (when ngit--ld-renames
-          (setq changes (ngit-diffcore-rename repo changes nil ngit--ld-minimum)))
+        (cond
+         ((or ngit--ld-copies ngit--ld-break-scores)
+          (let ((copy-sources (and ngit--ld-copies-harder
+                                   (ngit--copy-harder-sources repo old-tree changes))))
+            (when (and copy-sources ngit--rv-paths (not ngit--ld-full-diff))
+              (setq copy-sources
+                    (seq-filter (lambda (source)
+                                  (eq (ngit--log-path-class
+                                       (aref (aref source 1) 0) nil nil)
+                                      'full))
+                                copy-sources)))
+            (setq changes
+                  (ngit--diffcore-apply-options repo changes ngit--ld-renames
+                                                ngit--ld-minimum ngit--ld-copies
+                                                copy-sources ngit--ld-break-scores))))
+         (ngit--ld-renames
+          (setq changes (ngit-diffcore-rename repo changes nil ngit--ld-minimum))))
         changes)))))
 
 (defun ngit--decimal-width (n)
@@ -2843,9 +2875,29 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
                                 (ngit-similarity-percent c)))
             (unless (= om nm)
               (ngit--emit (format " mode change %06o => %06o\n" om nm))))
+        ((or ?M ?T)
+         (if (and (> (length c) 9) (integerp (aref c 9)) (> (aref c 9) 0))
+             (progn
+               (ngit--emit (format " rewrite %s (%d%%)\n" (ngit-quote-path path)
+                                   (ngit-similarity-percent c)))
+               (unless (= om nm)
+                 (ngit--emit (format " mode change %06o => %06o\n" om nm))))
+           (unless (= om nm)
+             (ngit--emit (format " mode change %06o => %06o %s\n" om nm
+                                 (ngit-quote-path path))))))
         (_ (unless (= om nm)
              (ngit--emit (format " mode change %06o => %06o %s\n" om nm
                                  (ngit-quote-path path)))))))))
+
+(defun ngit--log-name-status (change)
+  "Status token for CHANGE in log's name-status queue."
+  (let ((status (aref change 1)))
+    (cond ((memq status '(?R ?C))
+           (format "%c%03d" status (ngit-similarity-percent change)))
+          ((and (memq status '(?M ?T)) (> (length change) 9)
+                (integerp (aref change 9)) (> (aref change 9) 0))
+           (format "%c%03d" status (ngit-similarity-percent change)))
+          (t (string status)))))
 
 (defun ngit--emit-log-diff (repo changes)
   "Emit requested formats as log-tree.c:log_tree_diff_flush does."
@@ -2860,17 +2912,14 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
           (dolist (c changes)
             (if (memq 'name-status fmts)
                 (ngit-diff--emit-name-record
-                 (if (memq (aref c 1) '(?R ?C))
-                     (format "%c%03d" (aref c 1) (ngit-similarity-percent c))
-                   (string (aref c 1)))
+                 (ngit--log-name-status c)
                  (aref c 0) (and (memq (aref c 1) '(?R ?C)) (aref c 8)))
               (ngit-diff--emit-name-record nil (aref c 0))))
         (dolist (c changes)
           (if (memq 'name-status fmts)
-              (ngit--emit (if (memq (aref c 1) '(?R ?C))
-                              (format "%c%03d\t%s\t" (aref c 1) (ngit-similarity-percent c)
-                                      (ngit-quote-path (aref c 8)))
-                            (concat (string (aref c 1)) "\t"))
+              (ngit--emit (ngit--log-name-status c) "\t"
+                          (if (memq (aref c 1) '(?R ?C))
+                              (concat (ngit-quote-path (aref c 8)) "\t") "")
                           (ngit-quote-path (aref c 0)) "\n")
             (ngit--emit (ngit-quote-path (aref c 0)) "\n"))))
       (setq sep (1+ sep)))
@@ -3106,7 +3155,8 @@ of the file start, and are dropped."
         (ngit--rv-left-right nil) (ngit--rv-cherry nil)
         (ngit--rv-boundary nil) (ngit--rv-boundary-list nil) (ngit--rv-boundary-phase nil)
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
-        (ngit--ld-minimum nil)
+        (ngit--ld-minimum nil) (ngit--ld-copies nil) (ngit--ld-copies-harder nil)
+        (ngit--ld-break-scores nil)
         (ngit--merge-abbrev 'default)
         (ngit--pp-color (ngit--diff-color repo args))
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
@@ -3128,6 +3178,9 @@ of the file start, and are dropped."
           ngit--decorations nil ngit--decorate-full nil
           ngit--ld-formats nil ngit--ld-context 3
           ngit--ld-renames (ngit-config-renames-p repo "diff.renames" t)
+          ngit--ld-copies (and (consp ngit--ld-renames) 1)
+          ngit--ld-copies-harder nil
+          ngit--ld-break-scores nil
           ngit--ld-full-diff nil
           ngit--ld-show-root (ngit-config-bool repo "log.showRoot" t))
     (while args
@@ -3140,7 +3193,8 @@ of the file start, and are dropped."
                 (if (= (aref arg 1) ?q)
                     (ngit--short-options args nil "q" "" nil t)
                     (ngit--short-options args nil "psuzwb" ""
-                                       '((?U . "--unified") (?M . "--find-renames")))))))
+                                       '((?U . "--unified") (?M . "--find-renames")
+                                         (?C . "--find-copies") (?B . "--break-rewrites")))))))
       (let* ((a (pop args)) (v nil))
         (cond
          ((string= a "--") (setq paths (append paths args) args nil))
@@ -3290,13 +3344,33 @@ of the file start, and are dropped."
          ((string-match "\\`\\(?:-U\\|--unified=\\)\\([0-9]+\\)\\'" a)
           (setq ngit--ld-context (string-to-number (match-string 1 a)))
           (push 'patch ngit--ld-formats) (setq no-output nil))
-         ((string= a "--no-renames") (setq ngit--ld-renames nil))
+         ((string= a "--no-renames")
+          (setq ngit--ld-renames nil ngit--ld-copies nil))
          ((member a '("-M" "--find-renames" "--find-renames="))
-          (setq ngit--ld-renames t ngit--ld-minimum nil))
+          (setq ngit--ld-renames t ngit--ld-copies nil ngit--ld-minimum nil))
          ((or (string-match "\\`-M\\(.+\\)\\'" a)
               (string-match "\\`--find-renames=\\(.+\\)\\'" a))
-          (setq ngit--ld-renames t
+          (setq ngit--ld-renames t ngit--ld-copies nil
                 ngit--ld-minimum (ngit--parse-rename-score (match-string 1 a))))
+         ((member a '("-C" "--find-copies" "--find-copies="))
+          (setq ngit--ld-renames t ngit--ld-copies (if ngit--ld-copies 2 1)
+                ngit--ld-minimum nil))
+         ((or (string-match "\\`-C\\(.+\\)\\'" a)
+              (string-match "\\`--find-copies=\\(.+\\)\\'" a))
+          (setq ngit--ld-renames t ngit--ld-copies (if ngit--ld-copies 2 1)
+                ngit--ld-minimum (ngit--log-copy-score (match-string 1 a))))
+         ((string= a "--find-copies-harder")
+          (setq ngit--ld-copies-harder t))
+         ((string= a "--no-find-copies-harder") (setq ngit--ld-copies-harder nil))
+         ((string-prefix-p "--find-copies-harder=" a)
+          (ngit--die-with 129 "error: option `find-copies-harder' takes no value"))
+         ((member a '("-B" "--break-rewrites" "--break-rewrites="))
+          (setq ngit--ld-break-scores (ngit--parse-break-scores "")
+                ngit--ld-renames t))
+         ((or (string-match "\\`-B\\(.+\\)\\'" a)
+              (string-match "\\`--break-rewrites=\\(.*\\)\\'" a))
+          (setq ngit--ld-break-scores (ngit--parse-break-scores (match-string 1 a))
+                ngit--ld-renames t))
          ((string= a "--full-diff") (setq ngit--ld-full-diff t))
          ((string= a "--root") (setq ngit--ld-show-root t))
          ((string-prefix-p "-" a) (ngit--die "fatal: unrecognized argument: %s" a))
@@ -3314,6 +3388,13 @@ of the file start, and are dropped."
                        (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
                    (setq paths (append paths (delete "--" args)) args nil))
                   (t (ngit--bad-revision a))))))))
+    ;; diff.c diff_opt_find_copies: a -C given while copy detection is
+    ;; already on (a second -C, or diff.renames=copies) also sets
+    ;; find_copies_harder.
+    (when (and ngit--ld-copies (> ngit--ld-copies 1))
+      (setq ngit--ld-copies-harder t))
+    (when ngit--ld-copies-harder
+      (setq ngit--ld-copies (max 1 (or ngit--ld-copies 0))))
     (when raw-requested
       (when no-abbrev-requested
         (setq abbrev-commit nil ngit--pp-abbrev 40))

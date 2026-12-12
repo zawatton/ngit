@@ -144,7 +144,7 @@ before the object database (diff --no-index has no stored objects).")
 (defvar ngit-rename-limit-warning nil
   "Set to the rename limit git would ask for when detection was skipped.")
 
-(defun ngit-diffcore-rename (repo changes &optional limit minimum)
+(defun ngit-diffcore-rename (repo changes &optional limit minimum copies copy-sources allow-renames)
   "Return CHANGES with rename detection applied at MINIMUM score.
 LIMIT defaults to diff.renameLimit; zero means unlimited.  MINIMUM uses
 the same 0..60000 scale as the returned scores and defaults to 50%."
@@ -152,35 +152,65 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
                     (ngit-config-int repo "diff.renameLimit" nil)
                     1000))
          (minimum (if (or (null minimum) (= minimum 0)) ngit--default-rename-score minimum))
-         (srcs nil) (dsts nil))
+         (allow-renames (not (eq allow-renames 'no-renames)))
+         (changes (if copies
+                      (progn
+                        (require 'ngit-rewrite)
+                        (ngit--find-exact-copy-renames repo changes copy-sources allow-renames))
+                    changes))
+         (srcs nil) (dsts nil) (copy-sources (or copy-sources nil)))
     ;; rename_src: deleted entries; rename_dst: added entries, in order.
     (dolist (c changes)
-      (cond ((= (aref c 1) ?D)
+      (cond ((and allow-renames (= (aref c 1) ?D))
              (push (vector (ngit--spec (aref c 0) (aref c 2) (aref c 3)) c 0) srcs))
+            ((and copies (memq (aref c 1) '(?M ?T)))
+             ;; A modified path is eligible as a copy source with -C -C;
+             ;; the source side is its preimage, not its new blob.
+             (let* ((path (or (aref c 8) (aref c 0)))
+                    (spec (ngit--spec path (aref c 2) (aref c 3)))
+                    (source (copy-sequence c)))
+               (aset source 0 path)
+               (push (vector spec source 1) copy-sources)))
+            ((and copies (= (aref c 1) ?R))
+             (let* ((path (aref c 8))
+                    (source (copy-sequence c))
+                    (spec (ngit--spec path (aref c 2) (aref c 3))))
+               (aset source 0 path)
+               (push (vector spec source 1) copy-sources)))
             ((= (aref c 1) ?A)
              (let ((spec (ngit--spec (aref c 0) (aref c 4) (aref c 5))))
                ;; Work-tree hashes need not exist in the object database.
                (aset spec 3 (aref c 7))
                (push (vector spec c nil nil) dsts)))))
     ;; srcs: [SPEC CHANGE USED]; dsts: [SPEC CHANGE RENAMED-FROM SCORE]
-    (if (or (null srcs) (null dsts))
-        changes
-      (let ((src-v (vconcat (nreverse srcs)))
+    (if (or (null dsts) (and (null srcs) (not (and copies copy-sources))))
+        (if copies (ngit--resolve-copy-reuse-order changes) changes)
+      (let ((src-v (if copies
+                       (vconcat
+                        (sort (append (nreverse srcs) (nreverse copy-sources))
+                              (lambda (a b) (string< (aref (aref a 0) 0)
+                                                     (aref (aref b 0) 0)))))
+                     (vconcat (nreverse srcs))))
             (dst-v (vconcat (nreverse dsts))))
-        (ngit--find-exact-renames src-v dst-v)
-        (setq src-v (ngit--unused-sources src-v))
-        (when (< minimum ngit-max-score)
+        (unless copies (ngit--find-exact-renames src-v dst-v))
+        (unless copies (setq src-v (ngit--unused-sources src-v)))
+        (when (and (not copies) (< minimum ngit-max-score))
           (let ((min-basename (+ minimum (/ (- ngit-max-score minimum) 2))))
             (ngit--find-basename-matches repo src-v dst-v min-basename)))
-        (setq src-v (ngit--unused-sources src-v))
+        (unless copies (setq src-v (ngit--unused-sources src-v)))
         (let ((num-dst 0))
           (dotimes (i (length dst-v))
             (unless (aref (aref dst-v i) 2) (setq num-dst (1+ num-dst))))
           (when (and (< minimum ngit-max-score) (> num-dst 0) (> (length src-v) 0))
             (if (and (> limit 0) (> (* num-dst (length src-v)) (* limit limit)))
                 (setq ngit-rename-limit-warning (max num-dst (length src-v)))
-              (ngit--find-inexact-renames repo src-v dst-v minimum))))
-        (ngit--rename-write-back changes dst-v)))))
+              (if copies
+                  (progn
+                    (ngit--find-inexact-renames repo src-v dst-v minimum)
+                    (ngit--find-inexact-renames repo src-v dst-v minimum t))
+                (ngit--find-inexact-renames repo src-v dst-v minimum)))))
+        (let ((result (ngit--rename-write-back changes dst-v)))
+          (if copies (ngit--resolve-copy-reuse-order result) result))))))
 
 (defun ngit--record-rename (src dst score)
   (aset src 2 (1+ (aref src 2)))
@@ -231,7 +261,7 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
                 (when (>= score minimum)
                   (ngit--record-rename src dst score))))))))))
 
-(defun ngit--find-inexact-renames (repo src-v dst-v &optional minimum)
+(defun ngit--find-inexact-renames (repo src-v dst-v &optional minimum allow-used)
   (let ((mx nil) (minimum (or minimum ngit--default-rename-score)))
     (dotimes (i (length dst-v))
       (let ((dst (aref dst-v i)))
@@ -259,7 +289,7 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
               (setq done t)
             (let ((dst (aref dst-v (aref s 3)))
                   (src (aref src-v (aref s 2))))
-              (unless (or (aref dst 2) (> (aref src 2) 0))
+              (unless (or (aref dst 2) (and (not allow-used) (> (aref src 2) 0)))
                 (ngit--record-rename src dst (aref s 0))))))))))
 
 (defun ngit--rename-write-back (changes dst-v)
@@ -270,7 +300,9 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
       (let ((dst (aref dst-v i)))
         (when (aref dst 2)
           (puthash (aref dst 1) dst by-change)
-          (puthash (aref (aref dst 2) 1) t used))))
+          (let ((src-change (aref (aref dst 2) 1)))
+            (when (= (aref src-change 1) ?D)
+              (puthash src-change t used))))))
     (dolist (c changes)
       (cond
        ((gethash c used) nil)
@@ -278,7 +310,7 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
         (let* ((dst (gethash c by-change))
                (src-change (aref (aref dst 2) 1))
                (r (vconcat c (vector nil))))
-          (aset r 1 ?R)
+          (aset r 1 (if (memq (aref src-change 1) '(?M ?T)) ?C ?R))
           (aset r 2 (aref src-change 2))
           (aset r 3 (aref src-change 3))
           (aset r 8 (aref src-change 0))

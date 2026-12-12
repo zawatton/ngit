@@ -75,6 +75,21 @@
             ngit--out)
     (ngit--emit record)))
 
+(defun ngit--rewrite-percent (change)
+  "Return CHANGE's stored dissimilarity as a Git percentage, or nil."
+  (and (memq (aref change 1) '(?M ?T)) (> (length change) 9)
+       (numberp (aref change 9)) (> (aref change 9) 0)
+       (/ (* (aref change 9) 100) ngit-max-score)))
+
+(defun ngit--diff-status-label (change)
+  "Return the status field for CHANGE in a name-status format."
+  (let ((status (aref change 1)))
+    (cond ((memq status '(?R ?C))
+           (format "%c%03d" status (ngit-similarity-percent change)))
+          ((and (memq status '(?M ?T)) (ngit--rewrite-percent change))
+           (format "%c%03d" status (ngit--rewrite-percent change)))
+          (t (string (if (eq (aref change 6) 'ita) ?A status))))))
+
 (defun ngit-diff--emit-name-record (status path &optional old-path)
   "Emit a name-only or name-status record for PATH.
 STATUS is nil for name-only; OLD-PATH adds a rename or copy source."
@@ -105,7 +120,7 @@ pairs, abbreviated object names, status and quoted paths."
                            (and (hash-table-p new-zero)
                                 (gethash (aref c 0) new-zero))))
            (old-keep (or (and reverse hash-candidates
-                              (memq status '(?A ?D ?R)))
+                              (memq status '(?A ?D ?R ?C)))
                          (and reverse (= old-mode ngit-mode-gitlink)
                               (not (and (listp (aref c 6))
                                         (memq 'new-commits (aref c 6)))))))
@@ -115,8 +130,12 @@ pairs, abbreviated object names, status and quoted paths."
                                   (not (and (listp (aref c 6))
                                             (memq 'new-commits (aref c 6)))))
                              reverse
-                             (and hash-candidates (memq status '(?A ?D ?R ?U))))
-                       (aref c 5)))
+                             (and hash-candidates
+                                  (or (memq status '(?A ?D ?R ?C ?U))
+                                      (and (= status ?M) (ngit--rewrite-percent c)))))
+                       (or (aref c 5)
+                           (and (memq status '(?C ?M)) (aref c 7)
+                                (ngit-hash-blob (aref c 7))))))
            (width ngit-diff--raw-no-abbrev))
       (ngit-diff--emit-machine-record
        (concat
@@ -124,12 +143,15 @@ pairs, abbreviated object names, status and quoted paths."
                 old-mode new-mode
                 (ngit--abbrev-bin repo old-bin width)
                 (ngit--abbrev-bin repo new-bin width)
-                (if (or (= status ?R) (and (= status ?U) (aref c 8)))
-                    (format "%c%03d" status (ngit-similarity-percent c))
+                (if (or (memq status '(?R ?C))
+                        (ngit--rewrite-percent c)
+                        (and (= status ?U) (aref c 8)))
+                    (format "%c%03d" status
+                            (or (ngit--rewrite-percent c) (ngit-similarity-percent c)))
                   (string (if (and (not reverse)
                                    (eq (aref c 6) 'ita)) ?A status))))
         (if ngit-diff--zero "\0" "\t")
-        (if (and (= status ?R) (aref c 8))
+        (if (and (memq status '(?R ?C)) (aref c 8))
             (concat (ngit-diff--output-path (ngit-diff--display (aref c 8)))
                     (if ngit-diff--zero "\0" "\t")
                     (ngit-diff--output-path (ngit-diff--display (aref c 0))))
@@ -781,8 +803,15 @@ numbers of the blank lines git flags at the end of the new file
       (format "\0E %d %d\n" (1+ (- (ngit--count-lines old) l1))
               (1+ (- (ngit--count-lines new) l2))))))
 
+(defun ngit--rewrite-hunks (old new)
+  "Return a complete deletion and insertion diff for OLD and NEW."
+  (let* ((recs1 (ngit-xdiff--split-shared old))
+         (recs2 (ngit-xdiff--split-shared new))
+         (script (list (vector 0 0 (length recs1) (length recs2) nil))))
+    (ngit-xdiff--emit recs1 recs2 script 0)))
+
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
-                                  new-data dirty rename ctx &optional reverse)
+                                  new-data dirty rename ctx &optional reverse rewrite-score)
   "Emit one file pair; a nil BIN means that side is absent."
   (let* ((a-name (ngit-quote-path (concat (if reverse "b/" "a/") (ngit-diff--display path-a))))
          (b-name (ngit-quote-path (concat (if reverse "a/" "b/") (ngit-diff--display path-b))))
@@ -796,11 +825,13 @@ numbers of the blank lines git flags at the end of the new file
          (binary (and (or (and old-bin (/= old-mode ngit-mode-gitlink))
                           (and new-bin (/= new-mode ngit-mode-gitlink)))
                       (or (ngit--binary-p repo path-a old) (ngit--binary-p repo path-b new))))
-         (hunks (and (not binary) (ngit-xdiff-unified old new ctx)))
+         (hunks (and (not binary) (if rewrite-score
+                                      (ngit--rewrite-hunks old new)
+                                    (ngit-xdiff-unified old new ctx))))
          (whitespace-empty
           (and ngit-xdiff--whitespace-options
                old-bin (or new-bin new-data) (= old-mode new-mode)
-               (not rename) (not binary) (string= hunks "")))
+               (not rename) (not rewrite-score) (not binary) (string= hunks "")))
          (full-index (or ngit-diff--full-index
                          (and binary ngit-diff--binary-patch-function)))
          (header (list (concat "diff --git " a-name " " b-name "\n"))))
@@ -813,10 +844,17 @@ numbers of the blank lines git flags at the end of the new file
                          (ngit--octal6 new-mode) "\n")
                  header)))
     (when rename
-      (push (concat "similarity index " (number-to-string (if (numberp rename) rename 100))
-                    "%\nrename from " (ngit-quote-path (ngit-diff--display path-a))
-                    "\nrename to " (ngit-quote-path (ngit-diff--display path-b)) "\n")
-            header))
+      (let ((copy (and (consp rename) (eq (car rename) 'copy)))
+            (score (if (consp rename) (cdr rename) rename)))
+        (push (concat "similarity index " (number-to-string (if (numberp score) score 100))
+                      "%\n" (if copy "copy from " "rename from ")
+                      (ngit-quote-path (ngit-diff--display path-a))
+                      "\n" (if copy "copy to " "rename to ")
+                      (ngit-quote-path (ngit-diff--display path-b)) "\n")
+              header)))
+    (when rewrite-score
+      (push (format "dissimilarity index %d%%\n"
+                    (/ (* rewrite-score 100) ngit-max-score)) header))
     (unless (equal old-bin new-bin)
       (push (concat "index " (ngit--abbrev-bin repo old-bin full-index) ".."
                     (ngit--abbrev-bin repo new-bin full-index)
@@ -1080,9 +1118,14 @@ whatever else a worker changes is lost."
           (ngit--emit-patch-part repo old-path path 0 nil nil new-mode new-bin (aref c 7) nil nil ctx reverse))
       (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data new-mode new-bin
                              (aref c 7) new-dirty
-                             (and (= (aref c 1) ?R)
-                                  (if (> (length c) 9) (/ (* (aref c 9) 100) 60000) 100))
-                             ctx reverse))))
+                             (and (memq (aref c 1) '(?R ?C))
+                                  (let ((score (if (> (length c) 9)
+                                                   (/ (* (aref c 9) 100) 60000) 100)))
+                                    (if (= (aref c 1) ?C)
+                                        (cons 'copy score)
+                                      score)))
+                             ctx reverse (and (= (aref c 1) ?M)
+                                              (> (length c) 9) (aref c 9))))))
 
 (defun ngit--unmerged-stages (c)
   (let ((extra (aref c 6)))
@@ -1147,7 +1190,42 @@ whatever else a worker changes is lost."
                          (t ?M))
                    old-mode old-bin new-mode new-bin flags data))))
 
-(defun ngit--unmerged-name-queue (repo changes cached renames &optional minimum reverse)
+(defun ngit--copy-harder-sources (repo tree changes &optional items index-sources)
+  "Collect unchanged regular source triples from TREE or the index."
+  (require 'ngit-rename)
+  (let ((changed (make-hash-table :test 'equal)) (out nil))
+    (dolist (c changes) (puthash (aref c 0) t changed))
+    (cl-labels ((emit (path mode bin)
+         (when (and (or (ngit--regular-p mode) (= mode ngit-mode-symlink))
+                    (not (gethash path changed))
+                             (or (string= ngit-diff--relative-prefix "")
+                                 (string-prefix-p ngit-diff--relative-prefix path))
+                             (or (null items)
+                                 (ngit-paths-filter-changes
+                                  items (list (vector path ?M mode bin mode bin nil nil nil)))))
+                    (let ((spec (ngit--spec path mode bin))
+                          (change (vector path ?M mode bin mode bin nil nil nil)))
+                      (push (vector spec change 1) out)))))
+      (if index-sources
+          (let ((entries (ngit-index-entries repo)))
+            (dotimes (i (length entries))
+              (let ((entry (aref entries i)))
+                (when (= (aref entry 3) 0)
+                  (emit (aref entry 0) (aref entry 2) (aref entry 1))))))
+        (when tree (ngit--flatten-tree repo tree "" #'emit))))
+    (nreverse out)))
+
+(defun ngit--diffcore-apply-options (repo changes renames minimum copies copy-sources break-scores)
+  "Apply optional copy and rewrite passes to CHANGES."
+  (cond ((or copies break-scores)
+         (require 'ngit-rewrite)
+         (ngit-diffcore-apply repo changes renames minimum copies copy-sources break-scores))
+        (renames
+         (require 'ngit-rename)
+         (ngit-diffcore-rename repo changes nil minimum))
+        (t changes)))
+
+(defun ngit--unmerged-name-queue (repo changes cached renames &optional minimum reverse copies copy-sources break-scores)
   "Expand unmerged CHANGES as Git's non-combined name queue."
   (let (queue)
     (dolist (c changes)
@@ -1167,9 +1245,8 @@ whatever else a worker changes is lost."
             (let ((ordinary (ngit--unmerged-stage2-change repo c)))
               (when ordinary (push (if reverse (ngit-diff--reverse-change repo ordinary) ordinary) queue)))))))
     (setq queue (nreverse queue))
-    (when renames
-      (require 'ngit-rename)
-      (setq queue (ngit-diffcore-rename repo queue nil minimum)))
+    (when (or renames copies break-scores)
+      (setq queue (ngit--diffcore-apply-options repo queue renames minimum copies copy-sources break-scores)))
     (dolist (c queue)
       (when (ngit--unmerged-stages c) (aset c 1 ?U)))
     queue))
@@ -1301,7 +1378,7 @@ expression."
 (defun ngit--tree-of (repo rev)
   (ngit-unhex (ngit-peel repo (ngit-rev-parse repo rev) 'tree)))
 
-(defun ngit--parse-rename-score (value)
+(defun ngit--parse-rename-score (value &optional error-text)
   "Parse Git's fractional or percent rename threshold VALUE.
 The digit scaling and percent handling follow diff.c:parse_rename_score."
   (let ((num 0) (scale 1) (dot nil) (i 0))
@@ -1313,14 +1390,70 @@ The digit scaling and percent handling follow diff.c:parse_rename_score."
               ((and (>= c ?0) (<= c ?9))
                (when (< scale 100000)
                  (setq scale (* scale 10) num (+ (* num 10) (- c ?0)))))
-              (t (ngit--die-with 129 "error: invalid argument to find-renames"))))
+              (t (ngit--die-with 129 "%s" (or error-text "error: invalid argument to find-renames")))))
       (setq i (1+ i)))
     (if (>= num scale) 60000 (/ (* num 60000) scale))))
 
-(defvar ngit--pp-color)
+(defun ngit--parse-break-scores (value)
+  "Parse diffcore-break threshold VALUE as split and remerge scores."
+  (let* ((parts (split-string value "/" nil))
+         (count (length parts)))
+    (when (> count 2)
+      (ngit--die-with 129 "error: break-rewrites expects <n>/<m> form"))
+    (let ((split (if (or (null parts) (string= (car parts) ""))
+                     30000 (ngit--parse-rename-score (car parts)
+                                                     "error: break-rewrites expects <n>/<m> form")))
+          (merge (if (or (< count 2) (string= (cadr parts) ""))
+                     36000 (ngit--parse-rename-score (cadr parts)
+                                                     "error: break-rewrites expects <n>/<m> form"))))
+      (cons (if (= split 0) 30000 split)
+            (if (= merge 0) 36000 merge)))))
 
-(declare-function ngit-diff-no-index-kind "ngit-diff-no-index" (repo args))
+(defvar ngit--pp-color nil)
+
 (declare-function ngit-cmd-diff-no-index "ngit-diff-no-index" (repo args kind))
+
+(defun ngit-diff-no-index--inside-p (repo path)
+  "Non-nil if PATH lies in REPO's work tree, as setup.c's path_inside_repo."
+  (let ((top (and repo (ngit-repo-toplevel repo))))
+    (if (not top)
+        (and repo (not (file-name-absolute-p path))
+             (let ((depth 0) (ok t))
+               (dolist (part (split-string path "/" t))
+                 (cond ((string= part "."))
+                       ((string= part "..") (setq depth (1- depth))
+                        (when (< depth 0) (setq ok nil)))
+                       (t (setq depth (1+ depth)))))
+               ok))
+      (let* ((top (file-name-as-directory (expand-file-name top)))
+             (invocation (file-name-as-directory
+                          (expand-file-name (or ngit--invocation-directory default-directory))))
+             (base (if (string-prefix-p top invocation) invocation top))
+             (abs (file-name-as-directory
+                   (expand-file-name path
+                                     (if (file-name-absolute-p path) "/" base))))
+             (real-top (file-name-as-directory (file-truename top)))
+             (real-abs (file-name-as-directory (file-truename abs))))
+        (or (string-prefix-p top abs)
+            (string-prefix-p real-top real-abs))))))
+
+(defun ngit-diff-no-index-kind (repo args)
+  "`explicit' or `implicit' when git diff runs ARGS as diff --no-index.
+Classify options before the first non-option or after `--' as explicit;
+otherwise exactly two paths trigger implicit mode when either is outside."
+  (let ((rest args) (explicit nil) (done nil))
+    (while (and rest (not done))
+      (let ((a (car rest)))
+        (cond ((string= a "--") (setq rest (cdr rest) done t))
+              ((not (string-prefix-p "-" a)) (setq done t))
+              (t (when (string= a "--no-index") (setq explicit t))
+                 (setq rest (cdr rest))))))
+    (cond (explicit 'explicit)
+          ((null repo) 'implicit)
+          ((and (= (length rest) 2)
+                (not (and (ngit-diff-no-index--inside-p repo (car rest))
+                          (ngit-diff-no-index--inside-p repo (cadr rest)))))
+           'implicit))))
 
 (defun ngit-diff--short-options (args &optional no-index)
   "Expand a supported diff cluster in ARGS; NO-INDEX selects its diagnostics."
@@ -1343,6 +1476,20 @@ The digit scaling and percent handling follow diff.c:parse_rename_score."
               (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
                               (string-to-list (match-string 1 arg)))
                       (cons (concat "-M" (match-string 2 arg)) (cdr args)))))
+       ((string-match "\\`-\\([zpsuwb]*\\)C\\(.*\\)\\'" arg)
+        (let ((tail (match-string 2 arg)))
+          (when (string-prefix-p "C" tail)
+            (ngit--die-with 129 "error: invalid argument to find-copies"))
+          (setq args
+                (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
+                                (string-to-list (match-string 1 arg)))
+                        (cons (concat "-C" tail) (cdr args))))))
+       ((string-match "\\`-\\([zpsuwb]*\\)B\\(.*\\)\\'" arg)
+        (let ((tail (match-string 2 arg)))
+          (setq args
+                (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
+                                (string-to-list (match-string 1 arg)))
+                        (cons (concat "-B" tail) (cdr args))))))
        (t
         (let ((i 1) (supported "zpsuRwb") (known-unsupported "alBCDGIOSWXU"))
           (while (and (< i (length arg))
@@ -1367,9 +1514,9 @@ as log does.  Output is never a terminal here, so only \"always\"
 colors.  REPO is nil outside a repository: then, and for --no-index or
 a path outside the work tree, two paths are compared
 \(`ngit-cmd-diff-no-index')."
-  (require 'ngit-diff-no-index)
   (let ((kind (ngit-diff-no-index-kind repo args)))
-    (if kind (ngit-cmd-diff-no-index repo args kind)
+    (if kind (progn (require 'ngit-diff-no-index)
+                    (ngit-cmd-diff-no-index repo args kind))
       (ngit-cmd-diff--repo repo args))))
 
 (defun ngit-cmd-diff--repo (repo args)
@@ -1394,8 +1541,11 @@ a path outside the work tree, two paths are compared
         status))))
 
 (defun ngit--cmd-diff-1 (repo args)
-  (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
+  (let* ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil)
+         (rename-setting (ngit-config-get repo "diff.renames")) (renames nil)
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
+        (copies nil) (copies-harder nil)
+        (break-rewrites nil) (break-scores '(30000 . 36000))
         (exit-code nil) (quiet nil) (combined-output nil) (reverse-diff nil)
         (raw-zero-paths nil) (ngit-diff--zero nil) (invalid-zero-option nil)
         (ngit-diff--abbrev-length nil)
@@ -1411,7 +1561,13 @@ a path outside the work tree, two paths are compared
            (if (string= prefix "") "" (concat prefix "/"))))
         (ngit-rename-limit-warning nil)
         (ngit--spec-data-table nil))
-    (setq renames (ngit-config-renames-p repo "diff.renames" t))
+    (setq renames (or (and (stringp rename-setting)
+                           (member (downcase rename-setting) '("copy" "copies")))
+                      (if (null rename-setting) t
+                        (ngit--config-boolean-value rename-setting "diff.renames"))))
+    (when (and (stringp rename-setting)
+               (member (downcase rename-setting) '("copy" "copies")))
+      (setq copies 1))
     (while args
       (setq args (ngit-diff--short-options args))
       (let ((a (pop args)))
@@ -1477,10 +1633,35 @@ a path outside the work tree, two paths are compared
                (setq formats (cons (intern (substring a 2)) (delq 'none formats))))
               ((string= a "--name-only") (push 'name-only formats))
               ((string= a "--name-status") (push 'name-status formats))
-              ((string= a "--no-renames") (setq renames nil))
-              ((member a '("-M" "--find-renames" "--find-renames=")) (setq renames t minimum nil))
+              ((string= a "--no-renames") (setq renames nil copies nil))
+              ((member a '("-M" "--find-renames" "--find-renames=")) (setq renames t copies nil minimum nil))
               ((string-match "\\`\\(?:-M\\|--find-renames=\\)\\(.+\\)\\'" a)
-               (setq renames t minimum (ngit--parse-rename-score (match-string 1 a))))
+               (setq renames t copies nil minimum (ngit--parse-rename-score (match-string 1 a))))
+              ((member a '("-C" "--find-copies" "--find-copies="))
+               (setq copies (1+ (or copies 0)) renames t)
+               (when (> copies 1) (setq copies-harder t)))
+              ((string-match "\\`--find-copies=\\(.+\\)\\'" a)
+               (setq copies (1+ (or copies 0))
+                     renames t
+                     minimum (ngit--parse-rename-score
+                              (match-string 1 a) "error: invalid argument to find-copies"))
+               (when (> copies 1) (setq copies-harder t)))
+              ((string-match "\\`-C\\(.+\\)\\'" a)
+               (setq copies (1+ (or copies 0)) renames t
+                     minimum (ngit--parse-rename-score
+                              (match-string 1 a) "error: invalid argument to find-copies"))
+               (when (> copies 1) (setq copies-harder t)))
+              ((string= a "--find-copies-harder")
+               (setq copies-harder t))
+              ((string= a "--no-find-copies-harder") (setq copies-harder nil))
+              ((string-prefix-p "--find-copies-harder=" a)
+               (ngit--die-with 129 "error: option `find-copies-harder' takes no value"))
+              ((member a '("-B" "--break-rewrites" "--break-rewrites="))
+               (setq break-rewrites t break-scores '(30000 . 36000)))
+              ((string-match "\\`--break-rewrites=\\(.*\\)\\'" a)
+               (setq break-rewrites t break-scores (ngit--parse-break-scores (match-string 1 a))))
+              ((string-match "\\`-B\\(.+\\)\\'" a)
+               (setq break-rewrites t break-scores (ngit--parse-break-scores (match-string 1 a))))
               ((string= a "--") (setq paths args args nil))
               ((string-prefix-p ":(" a)
                (setq paths (ngit-diff--paths repo a args dashdash nil) args nil))
@@ -1529,6 +1710,9 @@ a path outside the work tree, two paths are compared
                         (setq others (1+ others)))
                        (t (setq paths (ngit-diff--paths repo a args dashdash failure)
                                 args nil))))))))
+    (if copies-harder
+        (setq copies (max 2 (or copies 0)))
+      (when (> (or copies 0) 1) (setq copies 1)))
     (when invalid-zero-option
       (if (or cached revs)
           (ngit--die-with 129 "%s" ngit-diff--usage)
@@ -1589,7 +1773,17 @@ a path outside the work tree, two paths are compared
                (let ((wt-changes (ngit-wt-changes repo t)))
                  (when (memq 'raw formats)
                    (setq raw-zero-paths t))
-                 wt-changes))))))
+                 wt-changes)))))
+           (copy-source-list
+            (and copies-harder
+                 (ngit--copy-harder-sources
+                  repo
+                  (cond (revs (ngit--tree-of repo (car revs)))
+                        ((or cached (null revs))
+                         (and (ngit-resolve-ref repo "HEAD")
+                              (ngit--tree-of repo "HEAD")))
+                        (t nil))
+                  changes items (and (null revs) (not cached))))))
       (unless (string= ngit-diff--relative-prefix "")
         (setq changes (seq-filter (lambda (c)
                                     (string-prefix-p ngit-diff--relative-prefix (aref c 0)))
@@ -1605,7 +1799,9 @@ a path outside the work tree, two paths are compared
       (cond
        ((or (memq out '(name-only name-status))
             (and (not (eq out 'patch)) (not (memq 'none formats))))
-        (setq changes (ngit--unmerged-name-queue repo changes cached renames minimum reverse-diff)
+        (setq changes (ngit--unmerged-name-queue repo changes cached renames
+                                                 minimum reverse-diff copies copy-source-list
+                                                 (and break-rewrites break-scores))
               expanded-unmerged t))
        ((and (eq out 'patch) (not cached) (null revs))
         (let (combined queued)
@@ -1613,11 +1809,15 @@ a path outside the work tree, two paths are compared
             (if (ngit--combined-change-p c) (push c combined) (push c queued)))
           (setq changes
                 (append (nreverse combined)
-                        (ngit--unmerged-name-queue repo (nreverse queued) nil renames minimum reverse-diff))
+                        (ngit--unmerged-name-queue repo (nreverse queued) nil
+                                                   renames
+                                                   minimum reverse-diff copies copy-source-list
+                                                   (and break-rewrites break-scores)))
                 expanded-unmerged t)))
-       (renames
-        (require 'ngit-rename)
-        (setq changes (ngit-diffcore-rename repo changes nil minimum))))
+       ((or renames copies break-rewrites)
+        (setq changes
+              (ngit--diffcore-apply-options repo changes renames minimum copies copy-source-list
+                                            (and break-rewrites break-scores)))))
       ;; Combined work-tree diffs flush immediately, before diff_flush emits
       ;; the ordinary queue's stats, summary and patch (combine-diff.c).
       (when (and (eq out 'patch) (not cached) (null revs))
@@ -1642,9 +1842,10 @@ a path outside the work tree, two paths are compared
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
           (ngit-diff--emit-raw repo changes
                                (and (not reverse-diff) (not cached) raw-zero-paths)
-                               (and renames
+                               (and (or renames copies break-rewrites)
                                     (or (seq-some (lambda (c)
-                                                    (or (= (aref c 1) ?R)
+                                                    (or (memq (aref c 1) '(?R ?C))
+                                                        (and (= (aref c 1) ?M) (ngit--rewrite-percent c))
                                                         (and (= (aref c 1) ?U) (aref c 8)))) changes)
                                         (and (seq-some (lambda (c) (= (aref c 1) ?A)) changes)
                                              (seq-some (lambda (c) (= (aref c 1) ?D)) changes))))
@@ -1662,7 +1863,8 @@ a path outside the work tree, two paths are compared
           (let ((summary (seq-filter
                           (lambda (c)
                             (and (not (ngit--unmerged-stages c))
-                                 (or (memq (aref c 1) '(?A ?D ?R))
+                                 (or (memq (aref c 1) '(?A ?D ?R ?C))
+                                     (and (= (aref c 1) ?M) (ngit--rewrite-percent c))
                                      (/= (aref c 2) (aref c 4))))) changes)))
             (when summary
               ;; diff_summary() prints root-relative paths even under
@@ -1699,14 +1901,10 @@ a path outside the work tree, two paths are compared
               ('name-status
                (if ngit-diff--zero
                    (ngit-diff--emit-name-record
-                    (if (= (aref c 1) ?R)
-                        (format "R%03d" (ngit-similarity-percent c))
-                      (string (if (eq (aref c 6) 'ita) ?A (aref c 1))))
+                    (ngit--diff-status-label c)
                     (ngit-diff--display (aref c 0))
                     (and (aref c 8) (ngit-diff--display (aref c 8))))
-                 (ngit--emit (if (= (aref c 1) ?R)
-                                 (format "R%03d" (ngit-similarity-percent c))
-                               (string (if (eq (aref c 6) 'ita) ?A (aref c 1))))
+                 (ngit--emit (ngit--diff-status-label c)
                              "\t"
                              (if (aref c 8)
                                  (concat (ngit-quote-path (ngit-diff--display (aref c 8))) "\t") "")

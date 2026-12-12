@@ -148,52 +148,6 @@ Other diff options
 "
   "diff-no-index.c's usage text (git 2.47), printed for misused arguments.")
 
-(defun ngit-diff-no-index--inside-p (repo path)
-  "Non-nil if PATH lies in REPO's work tree, as setup.c's path_inside_repo."
-  (let ((top (and repo (ngit-repo-toplevel repo))))
-    (if (not top)
-        ;; Without a work tree a relative path is inside unless it climbs
-        ;; out (normalize_path_copy); an absolute one is outside.
-        (and repo (not (file-name-absolute-p path))
-             (let ((depth 0) (ok t))
-               (dolist (part (split-string path "/" t))
-                 (cond ((string= part "."))
-                       ((string= part "..") (setq depth (1- depth))
-                        (when (< depth 0) (setq ok nil)))
-                       (t (setq depth (1+ depth)))))
-               ok))
-      (let* ((top (file-name-as-directory (expand-file-name top)))
-             (invocation (file-name-as-directory
-                          (expand-file-name (or ngit--invocation-directory default-directory))))
-             (base (if (string-prefix-p top invocation) invocation top))
-             (abs (file-name-as-directory
-                   (expand-file-name path
-                                     (if (file-name-absolute-p path)
-                                         "/"
-                                       base)))))
-        (or (string-prefix-p top abs)
-            (string-prefix-p (file-name-as-directory (file-truename top))
-                             (file-name-as-directory (file-truename abs))))))))
-
-(defun ngit-diff-no-index-kind (repo args)
-  "`explicit' or `implicit' when git diff runs ARGS as diff --no-index.
-Like builtin/diff.c: options up to the first non-option (or past \"--\")
-may name --no-index; otherwise a missing REPO, or exactly two remaining
-arguments of which one lies outside the work tree, is implicit."
-  (let ((rest args) (explicit nil) (done nil))
-    (while (and rest (not done))
-      (let ((a (car rest)))
-        (cond ((string= a "--") (setq rest (cdr rest) done t))
-              ((not (string-prefix-p "-" a)) (setq done t))
-              (t (when (string= a "--no-index") (setq explicit t))
-                 (setq rest (cdr rest))))))
-    (cond (explicit 'explicit)
-          ((null repo) 'implicit)
-          ((and (= (length rest) 2)
-                (not (and (ngit-diff-no-index--inside-p repo (car rest))
-                          (ngit-diff-no-index--inside-p repo (cadr rest)))))
-           'implicit))))
-
 (defun ngit-diff-no-index--usage-die (implicit)
   (when implicit
     (ngit-native-write-stderr
@@ -324,6 +278,11 @@ Return nil for zero, or its clamped diff abbreviation width."
         (paths nil) (end nil) (reverse-diff nil) (ngit-diff--zero nil)
         (summary-requested nil) (relative-requested nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
+        (copies (and repo
+                     (let ((value (ngit-config-get repo "diff.renames")))
+                       (and (stringp value)
+                            (member (downcase value) '("copy" "copies")) 1))))
+        (copies-harder nil) (break-scores nil) (rename-feature nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
@@ -403,10 +362,34 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((string= a "--summary") (setq summary-requested t))
             ((string= a "--name-only") (push 'name-only formats))
             ((string= a "--name-status") (push 'name-status formats))
-            ((string= a "--no-renames") (setq renames nil))
-            ((member a '("-M" "--find-renames")) (setq renames t minimum nil))
+            ((string= a "--no-renames") (setq renames nil copies nil))
+            ;; diff.c increments copies one level for each -C.  The second
+            ;; level admits modified preimages; --find-copies-harder admits
+            ;; files that were not otherwise part of the diff.
+            ((member a '("-C" "--find-copies" "--find-copies="))
+             (setq copies (1+ (or copies 0)) renames t minimum nil rename-feature t))
+            ((string-match "\\`\\(?:-C\\|--find-copies=\\)\\(.+\\)\\'" a)
+             (setq copies (1+ (or copies 0)) renames t
+                   rename-feature t
+                   minimum (ngit--parse-rename-score
+                            (match-string 1 a) "error: invalid argument to find-copies")))
+            ((string= a "--find-copies-harder")
+             (setq copies-harder t rename-feature t))
+            ((string= a "--no-find-copies-harder") (setq copies-harder nil))
+            ((string-match-p "\\`--find-copies-harder=" a)
+             (ngit--die-with 129 "error: option `find-copies-harder' takes no value"))
+            ((string-match-p "\\`--no-find-copies-harder=" a)
+             (ngit--die-with 129 "error: option `no-find-copies-harder' takes no value"))
+            ((member a '("-B" "--break-rewrites" "--break-rewrites="))
+             (setq break-scores '(30000 . 36000)))
+            ((string-match "\\`\\(?:-B\\|--break-rewrites=\\)\\(.*\\)\\'" a)
+             (setq break-scores (ngit--parse-break-scores (match-string 1 a))))
+            ((member a '("-M" "--find-renames"))
+             (setq renames t copies nil minimum nil rename-feature t))
             ((string-match "\\`\\(?:-M\\|--find-renames=\\)\\(.+\\)\\'" a)
-             (setq renames t minimum (ngit--parse-rename-score (match-string 1 a))))
+             (setq renames t copies nil
+                   minimum (ngit--parse-rename-score (match-string 1 a))
+                   rename-feature t))
             ((member a '("--color=never" "--no-color")))
             ((member a '("--cached" "--staged" "--merge-base"))
              (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
@@ -418,7 +401,8 @@ Return nil for zero, or its clamped diff abbreviation width."
     (when (and relative-requested (not ngit-diff--zero) (not (memq 'raw formats)))
       (ngit--die "unsupported diff option --relative"))
     (when summary-requested
-      (if (or (memq 'raw formats) ngit-diff--zero)
+      (if (or (memq 'raw formats) ngit-diff--zero rename-feature
+              copies copies-harder break-scores)
           (setq formats (cons 'summary formats))
         (ngit--die "unsupported diff option --summary")))
     (unless (= (length paths) 2) (ngit-diff-no-index--usage-die (eq kind 'implicit)))
@@ -460,17 +444,33 @@ Return nil for zero, or its clamped diff abbreviation width."
         (let* ((blobs (make-hash-table :test 'equal))
                (pairs (and (or p1 p2) (ngit-diff-no-index--walk p1 p2 locate fail reverse-diff)))
                (changes (ngit-diff-no-index--changes pairs locate blobs)))
-          (when renames
-            (let ((ngit--spec-data-table blobs))
-              (setq changes (ngit-diffcore-rename repo changes (unless repo 1000) minimum))))
+          (let ((ngit--spec-data-table blobs))
+            (if break-scores
+                (progn
+                  (require 'ngit-rewrite)
+                  (setq changes
+                        (ngit-diffcore-apply
+                         repo changes (or renames copies-harder) minimum
+                         (and (or renames copies-harder)
+                              (if copies-harder (max 2 (or copies 0)) copies))
+                         nil break-scores (unless repo 1000))))
+              (when (or renames copies-harder)
+                (setq changes
+                      (ngit-diffcore-rename
+                       repo changes (unless repo 1000) minimum
+                       (and (or renames copies-harder)
+                            (if copies-harder (max 2 (or copies 0)) copies))
+                       (unless (or renames copies-harder) 'no-renames)))))
           (unless quiet
             (ngit-diff-no-index--emit
              repo changes formats ctx blobs prefix
-             (and (memq 'raw formats) renames
-                  (or (seq-some (lambda (c) (= (aref c 1) ?R)) changes)
+             (and (memq 'raw formats) (or renames copies-harder)
+                  (or (seq-some (lambda (c) (memq (aref c 1) '(?R ?C))) changes)
                       (and (seq-some (lambda (c) (= (aref c 1) ?A)) changes)
-                           (seq-some (lambda (c) (= (aref c 1) ?D)) changes))))
-             reverse-diff))
+                           (or (seq-some (lambda (c) (= (aref c 1) ?D)) changes)
+                               (and (or copies copies-harder)
+                                    (seq-some (lambda (c) (= (aref c 1) ?M)) changes))))))
+             reverse-diff (or copies copies-harder)))
           (if (not changes) 0
             (if (not ngit-xdiff--whitespace-options) 1
               (if (and (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
@@ -493,7 +493,7 @@ Return nil for zero, or its clamped diff abbreviation width."
                      (if (ngit-diff-no-index--whitespace-visible-changes-p
                           repo changes blobs prefix ctx)
                          1 0))
-                    (t 0))))))))))
+                    (t 0)))))))))))
 
 (defun ngit-diff-no-index--changes (pairs locate blobs)
   "Change vectors for PAIRS, identical pairs dropped; BLOBS maps each
@@ -553,9 +553,18 @@ the first name, or nil when it is absent."
             ((null two) (ngit--emit "deleted file mode " (ngit--octal6 m1) "\n"))
             ((/= m1 m2) (ngit--emit "old mode " (ngit--octal6 m1) "\nnew mode " (ngit--octal6 m2) "\n")))
       (when score
-        (ngit--emit "similarity index " (number-to-string score)
-                    "%\nrename from " (ngit-diff-no-index--quote-path one)
-                    "\nrename to " (ngit-diff-no-index--quote-path two) "\n"))
+        (cond
+         ((and (consp score) (eq (car score) 'rewrite))
+          (ngit--emit "dissimilarity index "
+                      (number-to-string (/ (* (cdr score) 100) ngit-max-score)) "%\n"))
+         ((and (consp score) (eq (car score) 'copy))
+          (ngit--emit "similarity index " (number-to-string (cdr score))
+                      "%\ncopy from " (ngit-diff-no-index--quote-path one)
+                      "\ncopy to " (ngit-diff-no-index--quote-path two) "\n"))
+         (t
+          (ngit--emit "similarity index " (number-to-string score)
+                      "%\nrename from " (ngit-diff-no-index--quote-path one)
+                      "\nrename to " (ngit-diff-no-index--quote-path two) "\n"))))
       (unless (equal b1 b2)
         ;; Standard input has no object name.
         (ngit--emit "index " (ngit--abbrev-bin
@@ -591,7 +600,7 @@ the first name, or nil when it is absent."
               (ngit-diff-no-index--whitespace-visible-change-p repo c blobs prefix context))
             changes))
 
-(defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix &optional hash-candidates reverse)
+(defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix &optional hash-candidates reverse copy-candidates)
   "Emit CHANGES in FORMATS as diff_flush does."
   (let* ((out (cond ((memq 'name-status formats) 'name-status)
                     ((memq 'name-only formats) 'name-only)
@@ -614,18 +623,21 @@ the first name, or nil when it is absent."
         (let* ((status (aref c 1))
                (one (aref c 8)) (two (aref c 0))
                (path (cond ((= status ?A) two) (one one) (t two)))
-               (old-bin (and hash-candidates (memq status '(?D ?R)) (aref c 3)))
-               (new-bin (and hash-candidates (memq status '(?A ?R)) (aref c 5)))
+               (old-bin (and hash-candidates
+                             (or (memq status '(?D ?R ?C))
+                                 (and copy-candidates (= status ?M)))
+                             (aref c 3)))
+               (new-bin (and hash-candidates (memq status '(?A ?R ?C)) (aref c 5)))
                (old-id (ngit--abbrev-bin repo old-bin ngit-diff--raw-no-abbrev))
                (new-id (ngit--abbrev-bin repo new-bin ngit-diff--raw-no-abbrev)))
           (ngit--emit
            (format ":%06o %06o %s %s %s"
                    (aref c 2) (aref c 4) old-id new-id
-                   (if (= status ?R)
-                       (format "R%03d" (ngit-similarity-percent c))
+                   (if (memq status '(?R ?C))
+                       (format "%c%03d" status (ngit-similarity-percent c))
                      (string status)))
            (if ngit-diff--zero "\0" "\t")
-           (if (and (= status ?R) one)
+           (if (and (memq status '(?R ?C)) one)
                (concat (if ngit-diff--zero (ngit-diff-no-index--path-bytes one) (ngit-diff-no-index--quote-path one))
                        (if ngit-diff--zero "\0" "\t")
                        (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two)))
@@ -636,11 +648,14 @@ the first name, or nil when it is absent."
         (dolist (c visible-changes)
           (let* ((sides (ngit-diff-no-index--sides c))
                  (one (or (car sides) "/dev/null")) (two (or (cadr sides) "/dev/null"))
+                 (status (aref c 1))
                  (old (funcall data (aref c 3))) (new (funcall data (aref c 5)))
                  (binary (or (and (car sides) (ngit-diff-no-index--binary-p repo prefix one old))
                              (and (cadr sides) (ngit-diff-no-index--binary-p repo prefix two new))))
                  (display (vector (ngit-diff-no-index--path-bytes two)
-                                  (if (string= one two) ?M ?R) 0 nil 0 nil nil nil
+                                  (cond ((= status ?C) ?C)
+                                        ((string= one two) ?M) (t ?R))
+                                  0 nil 0 nil nil nil
                                   (ngit-diff-no-index--path-bytes one))))
             (push (if binary
                       (vector display (length new) (length old) t)
@@ -669,7 +684,7 @@ the first name, or nil when it is absent."
     (when (memq 'summary formats)
       (require 'ngit-log)
       (let ((summary (seq-filter (lambda (c)
-                                   (or (memq (aref c 1) '(?A ?D ?R))
+                                   (or (memq (aref c 1) '(?A ?D ?R ?C))
                                        (/= (aref c 2) (aref c 4))))
                                    visible-changes)))
         (when summary
@@ -692,10 +707,12 @@ the first name, or nil when it is absent."
         (pcase out
           ('name-only (ngit--emit (if two (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two)) "/dev/null") (if ngit-diff--zero "\0" "\n")))
           ('name-status
-           (ngit--emit (if (= status ?R) (format "R%03d" (ngit-similarity-percent c)) (string status))
+           (ngit--emit (if (memq status '(?R ?C))
+                           (format "%c%03d" status (ngit-similarity-percent c))
+                         (string status))
                        (if ngit-diff--zero "\0" "\t")
                        (if ngit-diff--zero (ngit-diff-no-index--path-bytes (if (= status ?A) two one)) (ngit-diff-no-index--quote-path (if (= status ?A) two one)))
-                       (if (= status ?R) (concat (if ngit-diff--zero "\0" "\t") (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two))) "")
+                       (if (memq status '(?R ?C)) (concat (if ngit-diff--zero "\0" "\t") (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two))) "")
                        (if ngit-diff--zero "\0" "\n")))
           ('raw nil)
           ('patch
@@ -707,7 +724,11 @@ the first name, or nil when it is absent."
                (ngit-diff-no-index--part
                 repo prefix one two (aref c 2) (aref c 4) (aref c 3) (aref c 5)
                 (and one d1) (and two d2)
-                (and (= status ?R) (ngit-similarity-percent c)) ctx reverse)))))))))
+                (cond ((= status ?R) (ngit-similarity-percent c))
+                      ((= status ?C) (cons 'copy (ngit-similarity-percent c)))
+                      ((and (= status ?M) (> (length c) 9) (aref c 9))
+                       (cons 'rewrite (aref c 9))))
+                ctx reverse)))))))))
 
 (provide 'ngit-diff-no-index)
 
