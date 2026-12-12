@@ -250,7 +250,6 @@ def main(mode, area):
             compare(name, left, right, args)
             require(state(right) == before, "Read command changed repository state: " + name)
             require(objects(right) == before_objects, "Read command changed object storage: " + name)
-    require(REPORT["comparisons"] > 0, "Zero selected command comparisons")
 
 
 if __name__ == "__main__":
@@ -263,7 +262,20 @@ if __name__ == "__main__":
     REPORT["source_before"] = fingerprint()
     try:
         with tempfile.TemporaryDirectory(prefix="ngit-similarity-") as temporary:
-            main(sys.argv[1], Path(temporary))
+            modes = sys.argv[1:2] or ["status", "diff", "boundaries", "e2e"]
+            for number, mode in enumerate(modes):
+                area = Path(temporary) / str(number)
+                area.mkdir()
+                old_tmpdir = ENV.get("TMPDIR")
+                ENV["TMPDIR"] = str(area)
+                try:
+                    main(mode, area)
+                finally:
+                    if old_tmpdir is None:
+                        ENV.pop("TMPDIR", None)
+                    else:
+                        ENV["TMPDIR"] = old_tmpdir
+            require(REPORT["comparisons"] > 0, "Zero selected command comparisons")
     except Exception as error:
         REPORT["unexpected_errors"] += 1
         print("ERROR", str(error), file=sys.stderr)

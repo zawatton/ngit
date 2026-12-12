@@ -1302,7 +1302,8 @@ expression."
   (ngit-unhex (ngit-peel repo (ngit-rev-parse repo rev) 'tree)))
 
 (defun ngit--parse-rename-score (value)
-  "Parse Git's fractional or percent rename threshold VALUE."
+  "Parse Git's fractional or percent rename threshold VALUE.
+The digit scaling and percent handling follow diff.c:parse_rename_score."
   (let ((num 0) (scale 1) (dot nil) (i 0))
     (while (< i (length value))
       (let ((c (aref value i)))
@@ -1312,7 +1313,7 @@ expression."
               ((and (>= c ?0) (<= c ?9))
                (when (< scale 100000)
                  (setq scale (* scale 10) num (+ (* num 10) (- c ?0)))))
-              (t (ngit--die "invalid rename threshold %s" value))))
+              (t (ngit--die-with 129 "error: invalid argument to find-renames"))))
       (setq i (1+ i)))
     (if (>= num scale) 60000 (/ (* num 60000) scale))))
 

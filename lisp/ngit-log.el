@@ -597,11 +597,13 @@ parsed entry by entry."
 (defvar ngit--ld-merge nil)
 (defvar ngit--ld-parent nil)
 
-(defun ngit--follow-copy (repo parent change changes)
+(defun ngit--follow-copy (repo parent change changes &optional minimum)
   "Find CHANGE's source among PARENT's files, using tree-diff's follow pass.
 CHANGES identifies deleted, modified and unchanged sources.  Exact copies
 compete with exact renames before any inexact candidate is considered."
-  (let ((sources nil) (by-path (make-hash-table :test 'equal))
+  (let ((minimum (if (or (null minimum) (= minimum 0))
+                     ngit--default-rename-score minimum))
+        (sources nil) (by-path (make-hash-table :test 'equal))
         (target (ngit--spec (aref change 0) (aref change 4) (aref change 5)))
         (best nil) (best-score -1) (score nil) (matches 0))
     (dolist (ch changes) (puthash (aref ch 0) (aref ch 1) by-path))
@@ -639,7 +641,7 @@ compete with exact renames before any inexact candidate is considered."
         ;; best candidates per destination as diffcore-rename's matrix.
         (dolist (source candidates)
           (let* ((spec (aref source 0))
-                 (entry (vector (ngit--estimate-similarity repo spec target ngit--default-rename-score)
+                 (entry (vector (ngit--estimate-similarity repo spec target minimum)
                                 (ngit--basename-same (aref spec 0) (aref target 0)) source 0))
                  (worst 0))
             ;; record_if_better replaces the first worst slot, even for
@@ -650,7 +652,7 @@ compete with exact renames before any inexact candidate is considered."
             (when (> (ngit--score-compare (aref matrix worst) entry) 0)
               (aset matrix worst entry))))
         (setq matrix (seq-filter (lambda (entry) (and (>= (aref entry 3) 0)
-                                                     (>= (aref entry 0) ngit--default-rename-score)))
+                                                     (>= (aref entry 0) minimum)))
                                  (sort (append matrix nil) (lambda (a b) (< (ngit--score-compare a b) 0)))))
         ;; find_renames runs first for unused sources, then for copies.
         (let ((chosen (or (seq-find (lambda (entry) (eq (aref (aref entry 2) 1) ?D)) matrix)
@@ -677,7 +679,8 @@ compete with exact renames before any inexact candidate is considered."
         (dolist (ch changes)
           (when (string= (aref ch 0) path)
             (when (and p (= (aref ch 1) ?A))
-              (setq ch (ngit--follow-copy repo p ch changes)))
+              ;; tree-diff.c:try_to_follow_renames carries rename_score into this diff.
+              (setq ch (ngit--follow-copy repo p ch changes ngit--ld-minimum)))
             (push ch selected)
             (when (memq (aref ch 1) '(?R ?C)) (setq old-path (aref ch 8)))))
         (setq selected (nreverse selected))
@@ -2609,6 +2612,8 @@ NUL path fields remain grouped in their record."
 (defvar ngit--ld-formats nil "Diff output formats requested for log.")
 (defvar ngit--ld-context 3)
 (defvar ngit--ld-renames t)
+(defvar ngit--ld-minimum nil
+  "Similarity score threshold for log diff rename detection, or nil for Git's default.")
 (defvar ngit--ld-full-diff nil)
 (defvar ngit--ld-show-root t)
 (defvar ngit--log-show-state nil
@@ -2631,7 +2636,7 @@ NUL path fields remain grouped in their record."
                                                                       (= (aref ch 4) #o160000))) 'full))
                                     changes)))
         (when ngit--ld-renames
-          (setq changes (ngit-diffcore-rename repo changes)))
+          (setq changes (ngit-diffcore-rename repo changes nil ngit--ld-minimum)))
         changes)))))
 
 (defun ngit--decimal-width (n)
@@ -3101,6 +3106,7 @@ of the file start, and are dropped."
         (ngit--rv-left-right nil) (ngit--rv-cherry nil)
         (ngit--rv-boundary nil) (ngit--rv-boundary-list nil) (ngit--rv-boundary-phase nil)
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
+        (ngit--ld-minimum nil)
         (ngit--merge-abbrev 'default)
         (ngit--pp-color (ngit--diff-color repo args))
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
@@ -3109,7 +3115,7 @@ of the file start, and are dropped."
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
         (ngit-xdiff--whitespace-options nil)
-        (raw-requested nil) (full-index-requested nil) (no-abbrev-requested nil)
+        (raw-requested nil) (no-abbrev-requested nil)
         (ngit--mailmap-cache nil)
         (ngit--cg-body nil))
     (setq ngit--rv-repo repo
@@ -3184,6 +3190,10 @@ of the file start, and are dropped."
           (setq fmt (list 'spec (substring a (1+ (string-search "=" a))))))
          ((string= a "--abbrev-commit") (setq abbrev-commit t abbrev-given t))
          ((string= a "--no-abbrev-commit") (setq abbrev-commit nil abbrev-given t))
+         ((string= a "--abbrev")
+          (setq ngit--pp-abbrev nil ngit--merge-abbrev 'default
+                ngit-diff--abbrev-length nil ngit-diff--raw-no-abbrev nil
+                no-abbrev-requested nil))
          ((string-prefix-p "--abbrev=" a)
           (setq ngit--pp-abbrev (string-to-number (substring a 9))
                 ngit-diff--abbrev-length (ngit-diff--parse-abbrev (substring a 9))
@@ -3267,7 +3277,7 @@ of the file start, and are dropped."
          ((string= a "--patch-with-raw")
           (setq raw-requested t)
           (push 'patch ngit--ld-formats) (push 'raw ngit--ld-formats) (setq no-output nil))
-         ((string= a "--full-index") (setq full-index-requested t ngit-diff--full-index t))
+         ((string= a "--full-index") (setq ngit-diff--full-index t))
          ((member a '("-s" "--no-patch")) (setq ngit--ld-formats nil no-output t))
          ((member a '("-q" "--quiet"))
           (unless (memq 'patch ngit--ld-formats) (setq no-output t)))
@@ -3281,7 +3291,12 @@ of the file start, and are dropped."
           (setq ngit--ld-context (string-to-number (match-string 1 a)))
           (push 'patch ngit--ld-formats) (setq no-output nil))
          ((string= a "--no-renames") (setq ngit--ld-renames nil))
-         ((member a '("-M" "--find-renames")) (setq ngit--ld-renames t))
+         ((member a '("-M" "--find-renames" "--find-renames="))
+          (setq ngit--ld-renames t ngit--ld-minimum nil))
+         ((or (string-match "\\`-M\\(.+\\)\\'" a)
+              (string-match "\\`--find-renames=\\(.+\\)\\'" a))
+          (setq ngit--ld-renames t
+                ngit--ld-minimum (ngit--parse-rename-score (match-string 1 a))))
          ((string= a "--full-diff") (setq ngit--ld-full-diff t))
          ((string= a "--root") (setq ngit--ld-show-root t))
          ((string-prefix-p "-" a) (ngit--die "fatal: unrecognized argument: %s" a))
@@ -3299,8 +3314,6 @@ of the file start, and are dropped."
                        (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
                    (setq paths (append paths (delete "--" args)) args nil))
                   (t (ngit--bad-revision a))))))))
-    (when (and full-index-requested (not raw-requested))
-      (ngit--die "fatal: unrecognized argument: --full-index"))
     (when raw-requested
       (when no-abbrev-requested
         (setq abbrev-commit nil ngit--pp-abbrev 40))
@@ -3309,8 +3322,6 @@ of the file start, and are dropped."
           (setq ngit--pp-abbrev ngit-diff--abbrev-length
                 ngit--merge-abbrev ngit-diff--abbrev-length)))
       (when no-abbrev-requested (setq ngit--merge-abbrev 'full)))
-    (unless raw-requested
-      (setq ngit-diff--abbrev-length nil ngit-diff--raw-no-abbrev nil))
     (when (and (memq ngit--ld-merge '(dense combined)) (not ngit--ld-formats) (not no-output))
       (push 'patch ngit--ld-formats))
     (when (or (memq 'name-only ngit--ld-formats) (memq 'name-status ngit--ld-formats))

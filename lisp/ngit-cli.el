@@ -730,13 +730,10 @@ The -z name-only path follows show_tree_name_only; paths stay raw bytes."
   "Record MODE with SPELLING in output-mode order, rejecting conflicts.
 Git's `cmd_ls_tree' checks conflicts as options are parsed; retain the spelling
 that caused each mode so diagnostics match the user's option order."
-  (let ((prior (seq-find
-                (lambda (entry)
-                  (and (not (eq mode (car entry)))
-                       ;; Preserve ngit's pre-existing --name-only/--name-status acceptance.
-                       (not (and (memq mode '(name-only name-status))
-                                 (memq (car entry) '(name-only name-status))))))
-                seen)))
+  (let ((prior
+         (seq-find (lambda (entry)
+                     (not (eq mode (car entry))))
+                   seen)))
     (when (and prior (not (eq mode 'format)) (not (eq (car prior) 'format)))
       (ngit--die-with 129 "error: options '%s' and '%s' cannot be used together"
                       spelling (cdr prior)))
@@ -753,6 +750,30 @@ that caused each mode so diagnostics match the user's option order."
     (ngit--die-with 129 "error: option `abbrev' expects a numerical value"))
   (let ((number (string-to-number value)))
     (cond ((= number 0) 40) ((> number 40) 40) ((< number 4) 4) (t number))))
+
+(defun ngit--ls-tree-object-candidate (repo oid)
+  "Format Git's ambiguous-name hint for OID in REPO, as show_ambiguous_object."
+  (let* ((object (ngit-read-object repo (ngit-unhex oid)))
+         (type (car object))
+         (parsed (and (memq type '(commit tag)) (ngit-parse-commit (cdr object))))
+         (detail
+          (pcase type
+            ('commit
+             (require 'ngit-log)
+             (let ((author (ngit--split-ident (ngit-header parsed "author"))))
+               (format "%s - %s"
+                       (ngit-show-date (nth 1 author) (nth 2 author) '(short))
+                       (ngit--subject (or (plist-get parsed :message) "")))))
+            ('tag
+             (require 'ngit-log)
+             (let ((tagger (ngit--split-ident (ngit-header parsed "tagger"))))
+               (format "%s - %s"
+                       (ngit-show-date (nth 1 tagger) "+0000" '(short))
+                       (or (ngit-header parsed "tag") ""))))
+            (_ nil))))
+    (format "hint:   %s %s%s"
+            (ngit-abbrev repo oid) type
+            (if detail (concat " " detail) ""))))
 
 (defun ngit-cmd-ls-tree (repo args)
   "Parse Git-compatible `ls-tree' options and emit the selected tree entries."
@@ -802,6 +823,38 @@ that caused each mode so diagnostics match the user's option order."
     (unless abbrev (setq abbrev 40))
     (when (and directories recursive) (setq show-trees t))
     (let* ((invocation-prefix (ngit-paths-prefix repo))
+           ;; `cmd_ls_tree' resolves the argument before pathspecs, then
+           ;; `parse_tree_indirect' rejects non-tree objects after parsing.
+           (hex (condition-case err
+                    (ngit-rev-parse repo rev)
+                  (error
+                   (let ((message (error-message-string err)))
+                     (cond
+                      ((string-match "\\`error: short object ID \\(.*\\) is ambiguous\\'" message)
+                       (let* ((prefix (match-string 1 message))
+                              ;; sort_ambiguous in object-name.c groups tag, commit, tree, blob.
+                              (type-order '((tag . 0) (commit . 1) (tree . 2) (blob . 3)))
+                              (hits (sort
+                                     (ngit-find-prefix repo prefix)
+                                     (lambda (left right)
+                                       (let* ((left-type (ngit--object-type repo left))
+                                              (right-type (ngit--object-type repo right))
+                                              (left-order (or (cdr (assq left-type type-order)) 9))
+                                              (right-order (or (cdr (assq right-type type-order)) 9)))
+                                         (if (= left-order right-order)
+                                             (string< left right)
+                                           (< left-order right-order))))))
+                              (candidates
+                               (mapconcat (lambda (oid)
+                                            (ngit--ls-tree-object-candidate repo oid))
+                                          hits "\n")))
+                         (ngit--die-with
+                          128 "error: short object ID %s is ambiguous\nhint: The candidates are:\n%s\nfatal: Not a valid object name %s"
+                          prefix candidates rev)))
+                      ((or (string-match-p "\\`fatal: ambiguous argument .*unknown revision or path" message)
+                           (string-prefix-p "fatal: path " message))
+                       (ngit--die-with 128 "fatal: Not a valid object name %s" rev))
+                      (t (signal (car err) (cdr err))))))))
            (ngit--invocation-directory
             (if full-tree (file-name-as-directory (ngit-repo-toplevel repo))
               ngit--invocation-directory))
@@ -818,9 +871,12 @@ that caused each mode so diagnostics match the user's option order."
                               (nreverse paths))
                     (list (if (or full-tree (string= invocation-prefix "")) ""
                             (concat invocation-prefix "/"))))))
-      (ngit--ls-tree-emit repo (ngit-peel repo (ngit-rev-parse repo rev) 'tree) "" items
+      (let ((tree (condition-case err
+                       (ngit-peel repo hex 'tree)
+                     (error (ngit--die-with 128 "fatal: not a tree object")))))
+        (ngit--ls-tree-emit repo tree "" items
                           (if full-name "" invocation-prefix) recursive show-trees name-only zero
-                          directories long abbrev object-only format))
+                          directories long abbrev object-only format)))
     0))
 
 ;;;; log
