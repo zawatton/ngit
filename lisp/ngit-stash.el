@@ -19,6 +19,18 @@
 (defun ngit--stash-log-file (repo)
   (expand-file-name "logs/refs/stash" (ngit-repo-commondir repo)))
 
+(defun ngit--stash-show-status (repo)
+  "Show post-apply status, retaining do_apply_stash's child-error behavior."
+  ;; Git's do_apply_stash ignores a failing `git status' child and continues
+  ;; to drop the stash; catch only the newly validated status config here.
+  (let ((valid t))
+    (condition-case err
+        (ngit--status-config repo)
+      (ngit-fatal
+       (setq valid nil)
+       (ngit-native-write-stderr (concat (cadr err) "\n"))))
+    (when valid (ngit-cmd-status repo nil))))
+
 (defun ngit--stash-log (repo)
   "Return chronological reflog lines."
   (let ((file (ngit--stash-log-file repo)))
@@ -685,7 +697,7 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
         (progn
           (when restore-index (ngit-native-write-stderr "Index was not unstashed.\n"))
           (ngit--stash-restore-untracked repo untracked)
-          (unless quiet (ngit-cmd-status repo nil))
+          (unless quiet (ngit--stash-show-status repo))
           1)
       ;; A clean merge stages every result; stash puts existing paths back
       ;; to the pre-merge index and retains only newly introduced entries.
@@ -713,7 +725,7 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
         (ngit--reset-refresh repo index final checked t)
         (ngit-write-index repo index final root checked))
       (setq failed (ngit--stash-restore-untracked repo untracked))
-      (unless quiet (ngit-cmd-status repo nil))
+      (unless quiet (ngit--stash-show-status repo))
       (if failed 1 0))))
 
 (defun ngit--stash-apply (repo selected restore-index quiet)
@@ -764,7 +776,7 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
       (ngit--stash-overwrite-error bad collisions)
       (when restore-index (ngit-native-write-stderr "Index was not unstashed.\n"))
       (ngit--stash-restore-untracked repo untracked)
-      (unless quiet (ngit-cmd-status repo nil))
+      (unless quiet (ngit--stash-show-status repo))
       (throw 'stash-result 1))
     (let ((tree (ngit--stash-tree repo index (car merged) changes)))
       (ngit--switch-twoway repo ours tree "merge" (and new-paths (list loose)))
@@ -809,7 +821,7 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
         (ngit--reset-refresh repo index final checked t)
         (ngit-write-index repo index final final-root checked)))
     (let ((failed (ngit--stash-restore-untracked repo untracked)))
-      (unless quiet (ngit-cmd-status repo nil))
+      (unless quiet (ngit--stash-show-status repo))
       (if failed 1 0)))))
 
 ;;;###autoload

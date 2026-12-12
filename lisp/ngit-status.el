@@ -484,7 +484,7 @@ one concatenation for each byte that needs quoting."
         (concat " (" (mapconcat #'identity (nreverse parts) ", ") ")"))
     ""))
 
-(defun ngit--status-long (repo st &optional quick)
+(defun ngit--status-long (repo st &optional quick show-stash)
   "Emit long status from ST; QUICK avoids graph walks for tracking differences."
   (let* ((branch (plist-get st :branch))
          (head (plist-get st :head))
@@ -597,9 +597,14 @@ one concatenation for each byte that needs quoting."
              ((equal ngit--status-untracked-mode "no")
               "nothing to commit (use -u to show untracked files)\n")
              ((null head) "nothing to commit (create/copy files and use \"git add\" to track)\n")
-             (t "nothing to commit, working tree clean\n"))))))
+             (t "nothing to commit, working tree clean\n"))))
+    (when show-stash
+      (let ((count (length (ngit--status-stash-log repo))))
+        (when (> count 0)
+          (ngit--emit (format "Your stash currently has %d entr%s\n"
+                              count (if (= count 1) "y" "ies"))))))))
 
-(defun ngit--status-v2 (repo st &optional zero show-branch show-ab)
+(defun ngit--status-v2 (repo st &optional zero show-branch show-ab show-stash)
   "Emit porcelain v2 records; ZERO selects NUL separators and branch flags control headers."
   (let ((staged (make-hash-table :test 'equal))
         (unstaged (make-hash-table :test 'equal)) (paths nil)
@@ -619,6 +624,10 @@ one concatenation for each byte that needs quoting."
             (ngit--emit (if (eq ab 'different) "# branch.ab +? -?"
                           (format "# branch.ab +%d -%d" (car ab) (cdr ab)))
                         eol)))))
+    ;; wt_porcelain_v2_print_stash emits this after branch headers, before rows.
+    (when show-stash
+      (let ((count (length (ngit--status-stash-log repo))))
+        (when (> count 0) (ngit--emit (format "# stash %d" count) eol))))
     (dolist (c (plist-get st :staged))
       (puthash (aref c 0) c staged) (push (aref c 0) paths))
     (dolist (c (plist-get st :unstaged))
@@ -660,8 +669,27 @@ one concatenation for each byte that needs quoting."
     (dolist (p (plist-get st :untracked)) (ngit--emit "? " (if zero p (ngit-quote-path p)) eol))
     (dolist (p (plist-get st :ignored)) (ngit--emit "! " (if zero p (ngit-quote-path p)) eol))))
 
+(defun ngit--status-stash-log (repo)
+  "Return stash reflog records counted by wt_longstatus_print_stash_summary."
+  (let ((file (ngit-rev--log-file repo "refs/stash")))
+    (when (file-readable-p file)
+      (split-string (ngit--read-file file) "\n" t))))
+
+(defun ngit--status-config (repo)
+  "Validate and return status.short and status.showstash in source order."
+  (let ((short nil) (stash nil))
+    (dolist (entry (ngit-config-entries repo))
+      (let ((key (car entry)) (value (cdr entry)))
+        (cond ((string= key "status.short")
+               (setq short (ngit--config-boolean-value value key)))
+              ((string= key "status.showstash")
+               (setq stash (ngit--config-boolean-value value key))))))
+    (cons short stash)))
+
 (defun ngit-cmd-status (repo args)
-  (let ((fmt nil) (paths nil) (branch-option 'default) (ahead-option 'default) (zero nil)
+  (let ((status-config (ngit--status-config repo))
+        (fmt nil) (paths nil) (branch-option 'default) (ahead-option 'default) (zero nil)
+        (show-stash-option 'default)
         (ngit--status-rename-override 'default)
         (ngit--status-untracked-mode (or (ngit-config-get repo "status.showuntrackedfiles") "normal"))
         (ngit--status-ignored-mode "no"))
@@ -671,7 +699,8 @@ one concatenation for each byte that needs quoting."
         (cond ((string= a "--") (setq paths (append paths args) args nil))
               ((member a '("-s" "--short")) (setq fmt 'short))
               ((string= a "-b") (setq branch-option t))
-              ((string= a "-z") (setq zero t))
+              ((member a '("-z" "--null")) (setq zero t))
+              ((string= a "--no-null") (setq zero nil))
               ((string= a "--branch") (setq branch-option t))
               ((string= a "--no-branch") (setq branch-option 'no))
               ((string= a "--ahead-behind") (setq ahead-option t))
@@ -688,15 +717,22 @@ one concatenation for each byte that needs quoting."
                (unless (member ngit--status-ignored-mode '("traditional" "matching" "no"))
                  (ngit--die "fatal: Invalid ignored mode '%s'" ngit--status-ignored-mode)))
               ((string= a "--long") (setq fmt 'long))
+              ((string= a "--show-stash") (setq show-stash-option t))
+              ((string= a "--no-show-stash") (setq show-stash-option nil))
               ((string= a "--no-renames") (setq ngit--status-rename-override nil))
               ((string= a "--renames") (setq ngit--status-rename-override t))
               ((string-prefix-p "-" a) (ngit--die "unsupported status option %s" a))
               (t (setq paths (append paths (list a)))))))
     (when (and (equal ngit--status-untracked-mode "no") (equal ngit--status-ignored-mode "matching"))
       (ngit--die "fatal: Unsupported combination of ignored and untracked-files arguments"))
+    ;; finalize_deferred_config in builtin/commit.c resolves this after options.
+    (let ((configured-short (car status-config))
+          (configured-stash (cdr status-config)))
+      (setq fmt (or fmt (if (and configured-short (not zero)) 'short
+                          (if zero 'porcelain 'long)))
+            show-stash-option (if (eq show-stash-option 'default) configured-stash show-stash-option)))
     (when (and zero (eq fmt 'long))
       (ngit--die-with 128 "fatal: options '--long' and '-z' cannot be used together"))
-    (setq fmt (or fmt (if zero 'porcelain 'long)))
     (unless (ngit-repo-toplevel repo)
       (ngit--die "fatal: this operation must be run in a work tree"))
     (let ((st (ngit-status-collect repo (ngit-pathspec-items repo paths)))
@@ -715,8 +751,8 @@ one concatenation for each byte that needs quoting."
                             ;; and suppresses these config defaults in every format.
                             ((or zero (memq fmt '(porcelain v2))) t)
                             (t configured-ahead))))
-        (cond ((eq fmt 'long) (ngit--status-long repo st (not show-ab)))
-              ((eq fmt 'v2) (ngit--status-v2 repo st zero show-branch show-ab))
+        (cond ((eq fmt 'long) (ngit--status-long repo st (not show-ab) show-stash-option))
+              ((eq fmt 'v2) (ngit--status-v2 repo st zero show-branch show-ab show-stash-option))
               (t (when (and show-branch (memq fmt '(short porcelain)))
                  (ngit--status-branch-line repo st show-ab zero))
                  (ngit--status-short st (eq fmt 'porcelain) zero)))))

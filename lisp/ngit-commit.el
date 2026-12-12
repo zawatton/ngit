@@ -575,7 +575,8 @@ an entry was replaced."
          (clean nil) (ngit--out nil) (status nil))
     (dolist (line (split-string message "\n"))
       (unless (string-prefix-p comment line) (push line clean)))
-    (ngit--status-long repo (ngit-status-collect repo))
+    (ngit--status-long repo (ngit-status-collect repo) nil
+                       (cdr (ngit--status-config repo)))
     (dolist (line (split-string (apply #'concat (nreverse ngit--out)) "\n"))
       (unless (or (string-prefix-p "  (" line)
                   (string-prefix-p "no changes added" line))
@@ -608,6 +609,8 @@ an entry was replaced."
              comment "\n" (apply #'concat status)))))
 
 (defun ngit-cmd-commit (repo args)
+  ;; builtin/commit.c's cmd_commit validates status config on every invocation.
+  (ngit--status-config repo)
   (let ((messages nil) (file nil) (all nil) (quiet nil) (allow-empty nil)
         (allow-empty-message nil) (amend nil) (no-edit nil)
         (no-verify nil) (no-post-rewrite nil) (reuse nil)
@@ -812,7 +815,7 @@ an entry was replaced."
                   (unwind-protect
                       (progn
                         (when lock (setenv "GIT_INDEX_FILE" lock))
-                        (ngit-cmd-status repo nil))
+                        (ngit-cmd-status repo '("--long")))
                     (setenv "GIT_INDEX_FILE" saved)
                     (when lock (ngit-unlock lock)))
                   1)

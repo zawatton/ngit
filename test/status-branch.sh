@@ -183,6 +183,50 @@ for args in '--long' '--short' '--porcelain=v1' '--porcelain=v2'; do
   check "format $args" status --branch $args
 done
 
+# Deferred format config, --null alias, and stash status outputs.
+check 'null alias' status --null
+check 'null alias with explicit short' status --short --null
+check 'no-null overrides null' status --null --no-null
+check 'status.short default' -c status.short=true status
+check 'status.short explicit long wins' -c status.short=true status --long
+check 'status.short explicit short' -c status.short=false status --short
+check 'status.short explicit porcelain v1' -c status.short=true status --porcelain
+check 'status.short explicit porcelain v2' -c status.short=true status --porcelain=v2
+check 'status.short explicit null' -c status.short=true status -z
+check 'status.branch true short no-branch' -c status.branch=true status -s --no-branch
+check 'status.branch true short branch override' -c status.branch=true status -s --branch
+check 'status.short and branch defaults together' -c status.short=true -c status.branch=true status
+check 'status.short and branch no-branch override' -c status.short=true -c status.branch=true status --no-branch
+check 'status.short NUL suppresses short default' -c status.short=true status --null
+check 'invalid status.short' -c status.short=invalid status
+check 'invalid status.short then valid' -c status.short=invalid -c status.short=true status
+check 'invalid status.short with explicit long and null' -c status.short=invalid status --long --null
+check 'invalid status.showStash with disable option' -c status.showStash=invalid status --no-show-stash
+
+mkdir -p "$out/stash-repo" || exit 1
+git init -q -b main "$out/stash-repo" || exit 1
+cd "$out/stash-repo" || exit 1
+printf 'base\n' > stash-file && git add stash-file && git commit -qm base || exit 1
+check 'stash summary count zero long' -c status.showStash=true status
+check 'stash summary count zero v2' -c status.showStash=true status --porcelain=v2
+check 'stash summary count zero v2 branch NUL' -c status.showStash=true status --porcelain=v2 --branch --null
+printf 'first\n' >> stash-file && git stash push -qm first || exit 1
+check 'stash summary count one long' -c status.showStash=true status
+check 'stash summary count one v2' -c status.showStash=true status --porcelain=v2
+printf 'second\n' >> stash-file && git stash push -qm second || exit 1
+printf 'working\n' >> stash-file || exit 1
+check 'stash summary count two long' -c status.showStash=true status
+check 'stash summary count two v2' -c status.showStash=true status --porcelain=v2 --branch
+check 'stash summary count two v2 branch NUL' -c status.showStash=true status --porcelain=v2 --branch --null
+check 'stash summary explicit enabled' -c status.showStash=false status --show-stash
+check 'stash summary both flags last disabled' -c status.showStash=false status --show-stash --no-show-stash
+check 'stash summary both flags last enabled' -c status.showStash=false status --no-show-stash --show-stash
+check 'stash summary explicit disabled' -c status.showStash=true status --no-show-stash
+check 'stash summary omitted in short' -c status.showStash=true status --short
+check 'stash summary omitted in porcelain v1' -c status.showStash=true status --porcelain=v1
+check 'stash summary NUL v2 separator' -c status.showStash=true status --porcelain=v2 --null
+cd "$repo" || exit 1
+
 # Exact output comparison is disabled for forced color; still require matching
 # success status and no diagnostics for the color-enabled branch display.
 git -c color.status=always status -sb >"$out/go" 2>"$out/ge"; gr=$?

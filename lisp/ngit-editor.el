@@ -153,7 +153,7 @@
     (if (equal mode "verbatim") message (ngit-stripspace message))))
 
 (defun ngit-editor-status (repo &optional amend)
-  "Return the status section printed by commit with verbose off."
+  "Return commit's long status section, including configured stash summary."
   (let ((ngit--out nil) (status (ngit-status-collect repo)) lines)
     (when amend
       (let* ((head (ngit-resolve-ref repo "HEAD"))
@@ -165,7 +165,8 @@
           (setq staged (ngit-diffcore-rename repo staged (ngit-config-int repo "status.renameLimit" nil))))
         (setq status (plist-put status :head parent)
               status (plist-put status :staged staged))))
-    (ngit--status-long repo status)
+    ;; git_commit_config shares git_status_config, but commit status stays long.
+    (ngit--status-long repo status nil (cdr (ngit--status-config repo)))
     (dolist (line (split-string (apply #'concat (nreverse ngit--out)) "\n"))
       (unless (or (string-prefix-p "  (" line)
                   (string-prefix-p "no changes added" line)

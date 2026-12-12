@@ -263,7 +263,7 @@
                      repo (ngit--read-file message-file) (and template t))))
     (if (and continued (equal tree (ngit-seq-tree repo head)))
         (progn
-          (ngit-cmd-status repo nil)
+          (ngit-cmd-status repo '("--long"))
           (when (equal action "cherry-pick")
             (ngit-native-write-stderr
              "The previous cherry-pick is now empty, possibly due to conflict resolution.\nIf you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\nOtherwise, please use 'git cherry-pick --skip'\n"))
@@ -327,7 +327,7 @@
              (concat "dropping " hex " " (ngit--subject (ngit--c-message c)) " -- patch contents already upstream\n"))
             (ngit-seq-remove repo "MERGE_MSG") 0)
         (ngit--merge-write repo "COMMIT_EDITMSG" message)
-        (ngit-cmd-status repo nil)
+        (ngit-cmd-status repo '("--long"))
         (when revert (ngit-seq-remove repo "REVERT_HEAD"))
         (unless revert
           (ngit-native-write-stderr
