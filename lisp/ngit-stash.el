@@ -12,6 +12,8 @@
 (require 'ngit-command-paths)
 (require 'ngit-switch)
 
+(declare-function ngit--status-config "ngit-status" (repo))
+
 (defun ngit--stash-parents (repo commit)
   (ngit-parse-commit-object repo commit)
   (mapcar (lambda (c) (aref c 0)) (aref commit 2)))

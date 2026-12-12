@@ -375,7 +375,8 @@ flag trims trailing XDL whitespace before comparing the remaining bytes."
          ((and all (not collapse) (memq ch '(32 9 13))))
          (t (aset out j ch) (setq j (1+ j) in-space nil)))
         (setq i (1+ i)))
-      (string-as-unibyte (substring out 0 j)))))
+      ;; Raw-byte characters in a multibyte OUT become plain bytes again.
+      (with-no-warnings (string-as-unibyte (substring out 0 j))))))
 
 (defun ngit--combined-equality-keys-p ()
   "Whether current whitespace options alter combined lost-line equality."

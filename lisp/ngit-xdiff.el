@@ -184,7 +184,8 @@ is its entry count less one, without a lookup per new record."
     ;; internal whitespace presence.  This is xdl_recmatch's end trim.
     (when (and change (not all) (> j 0) (= (aref out (1- j)) 32))
       (setq j (1- j)))
-    (string-as-unibyte (substring out 0 j)))))
+    ;; Raw-byte characters in a multibyte OUT become plain bytes again.
+    (with-no-warnings (string-as-unibyte (substring out 0 j))))))
 
 (defun ngit-xdiff--clean-mmatch (dis i s e)
   "Port of xdl_clean_mmatch."

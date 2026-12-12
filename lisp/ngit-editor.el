@@ -7,6 +7,8 @@
 
 ;;; Code:
 
+(declare-function ngit--status-config "ngit-status" (repo))
+
 (defun ngit-editor-command (repo)
   "Resolve Git's editor precedence, preserving explicitly empty values."
   (or (getenv "GIT_EDITOR") (ngit-config-get repo "core.editor")
