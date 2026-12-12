@@ -599,6 +599,113 @@ before it is a bad revision."
 
 ;;;; cat-file / ls-tree
 
+(defvar ngit--cat-file-pack-info (make-hash-table :test 'equal))
+
+(defun ngit--cat-file-pack-info (pack)
+  "Index packed object disk sizes and pack offsets to IDs for PACK."
+  (let ((path (aref pack 0)))
+    (or (gethash path ngit--cat-file-pack-info)
+        (let* ((n (aref pack 2))
+               (names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 n)))
+               (entries nil) (offsets nil)
+               (sizes (make-hash-table :test 'eql))
+               (oids (make-hash-table :test 'eql)))
+          (dotimes (i n)
+            (let ((offset (ngit--pack-offset pack i)))
+              (push offset offsets)
+              (puthash offset (ngit-hex (substring names (* i 20) (* (1+ i) 20))) oids)))
+          (setq offsets (sort offsets #'<))
+          (setq entries offsets)
+          (while (cdr entries)
+            (puthash (car entries) (- (cadr entries) (car entries)) sizes)
+            (setq entries (cdr entries)))
+          (when entries
+            (puthash (car entries)
+                     (- (ngit-native-file-size path) 20 (car entries)) sizes))
+          (puthash path (vector sizes oids) ngit--cat-file-pack-info)))))
+
+(defun ngit--cat-file-delta-base (repo hex)
+  "Return HEX's pack delta base, or an all-zero ID for a non-delta object."
+  (let* ((hit (ngit--find-packed repo (ngit-unhex hex)))
+         (zero (make-string 40 ?0)))
+    (if (not hit) zero
+      (let* ((pack (car hit)) (offset (ngit--pack-offset pack (cdr hit)))
+             (path (aref pack 0)) (got (ngit-native-read-head path offset 32))
+             (header (ngit-native-head-bytes (min got 32)))
+             (c (aref header 0)) (type (logand (ash c -4) 7)) (p 1))
+        (while (/= 0 (logand c 128)) (setq c (aref header p) p (1+ p)))
+        (cond
+         ((= type 6)
+          (setq c (aref header p) p (1+ p))
+          (let ((rel (logand c 127)))
+            (while (/= 0 (logand c 128))
+              (setq c (aref header p) p (1+ p)
+                    rel (+ (ash (1+ rel) 7) (logand c 127))))
+            (or (gethash (- offset rel)
+                         (aref (ngit--cat-file-pack-info pack) 1)) zero)))
+         ((= type 7) (ngit-hex (substring header p (+ p 20))))
+         (t zero))))))
+
+(defun ngit--cat-file-disk-size (repo hex)
+  "Return the stored size for HEX, using loose files or pack index offsets."
+  (let ((hit (ngit--find-packed repo (ngit-unhex hex))))
+    (if hit
+        (let* ((pack (car hit)) (offset (ngit--pack-offset pack (cdr hit))))
+          (gethash offset (aref (ngit--cat-file-pack-info pack) 0)))
+      (let ((loose (ngit--loose-path repo hex)))
+        (if (file-exists-p loose) (file-attribute-size (file-attributes loose)) 0)))))
+
+(defun ngit--cat-file-batch-format-validate (format)
+  "Validate custom batch FORMAT before object enumeration, like expand_atom."
+  (let ((i 0) (n (length format)))
+    (while (< i n)
+      (let ((p (string-match "%" format i)))
+        (if (null p) (setq i n)
+          (setq i (1+ p))
+          (when (< i n)
+            (if (= (aref format i) ?%)
+                (setq i (1+ i))
+              (when (= (aref format i) ?\()
+                (let ((end (string-match ")" format i)))
+                  (unless end (ngit--die "fatal: bad cat-file format: %s" (substring format (1- i))))
+                  (unless (member (substring format (1+ i) end)
+                                  '("objectname" "objecttype" "objectsize"
+                                    "objectsize:disk" "deltabase" "rest"))
+                    (ngit--die "fatal: bad cat-file format: %%(%s)"
+                               (substring format (1+ i) end)))
+                  (setq i (1+ end)))))))))))
+
+(defun ngit--cat-file-batch-format (repo format hex type size &optional rest)
+  "Expand FORMAT for a batch cat-file record, per builtin/cat-file.c.
+The Git v2.47.3 `expand_format' recognizes metadata atoms and C-style escapes."
+  (let ((i 0) (n (length format)) (out nil))
+    (while (< i n)
+      (let ((p (string-match "%" format i)))
+        (if (null p)
+            (progn (push (substring format i) out) (setq i n))
+          (when (> p i) (push (substring format i p) out))
+          (setq i (1+ p))
+          (if (>= i n)
+              (push "%" out)
+            (let ((c (aref format i)))
+              (cond ((= c ?%) (push "%" out) (setq i (1+ i)))
+                    ((= c ?\()
+                     (let ((end (string-match ")" format i)))
+                       (unless end (ngit--die "fatal: bad cat-file format: %s" (substring format (1- i))))
+                       (let ((atom (substring format (1+ i) end)))
+                         (push (cond ((string= atom "objectname") hex)
+                                     ((string= atom "objecttype") type)
+                                     ((string= atom "objectsize") (number-to-string size))
+                                   ((string= atom "objectsize:disk")
+                                    (number-to-string (ngit--cat-file-disk-size repo hex)))
+                                   ((string= atom "deltabase") (ngit--cat-file-delta-base repo hex))
+                                     ((string= atom "rest") (or rest ""))
+                                     (t (ngit--die "fatal: bad cat-file format: %%(%s)" atom))) out))
+                       (setq i (1+ end))))
+                    (t (push (substring format (1- i) (1+ i)) out)
+                       (setq i (1+ i)))))))))
+    (apply #'concat (nreverse out))))
+
 (defun ngit--tree-line (mode type hex path)
   (concat (make-string (max 0 (- 6 (length mode))) ?0) mode " " type " " hex
           "\t" (ngit-quote-path path) "\n"))
@@ -700,7 +807,62 @@ fast paths, which use raw bytes."
       (when descend
         (ngit--emit-tree repo ehex (concat path "/") t show-trees name-only)))))
 
+(defun ngit--cat-file-batch-all (repo args)
+  "Emit REPO's objects in cat-file batch mode according to ARGS."
+  ;; `batch_one_object' and `expand_atom' in builtin/cat-file.c (Git v2.47.3)
+  ;; define the batch record formats and the object metadata atoms.
+  (require 'ngit-objects)
+  (require 'ngit-cli-usage)
+  (let ((check nil) (format nil) (batch-mode nil))
+      (dolist (a args)
+        (cond ((or (equal a "--batch") (string-prefix-p "--batch=" a))
+               (when batch-mode
+                 (ngit--die-with 129 "error: only one batch option may be specified"))
+               (setq batch-mode "--batch"
+                     format (and (string-match "=" a) (substring a (1+ (string-match "=" a))))))
+              ((or (equal a "--batch-check") (string-prefix-p "--batch-check=" a))
+               (when batch-mode
+                 (ngit--die-with 129 "error: only one batch option may be specified"))
+               (setq batch-mode "--batch-check" check t
+                     format (and (string-match "=" a) (substring a (1+ (string-match "=" a))))))
+              ((equal a "--batch-all-objects"))
+              ((equal a "--unordered")
+               (ngit--die-with 129 "fatal: unsupported option --unordered"))
+              ((string-prefix-p "-" a)
+               (ngit--option-error "cat-file" a "unsupported cat-file option %s" a))
+              (t
+               (require 'ngit-cli-usage)
+               (ngit-native-write-stderr
+                (concat "fatal: batch modes take no arguments\n\n"
+                        (apply #'concat (cdr (assoc "cat-file" ngit-cli--usage-texts)))))
+               (ngit--die-with 129 ""))))
+      (unless batch-mode
+        (require 'ngit-cli-usage)
+        (ngit-native-write-stderr
+         (concat "fatal: '--batch-all-objects' requires a batch mode\n\n"
+                 (apply #'concat (cdr (assoc "cat-file" ngit-cli--usage-texts)))))
+        (ngit--die-with 129 ""))
+      (when format (ngit--cat-file-batch-format-validate format))
+      (let ((objects (ngit-pack-all-oids repo)))
+        ;; Git's batch-all-objects path enumerates object IDs directly; it does
+        ;; not resolve them as revision names (builtin/cat-file.c).
+        (dolist (hex objects)
+          (let* ((obj (ngit-read-object repo (ngit-unhex hex)))
+                 (type (symbol-name (car obj))) (data (cdr obj))
+                 (metadata (if format
+                               (ngit--cat-file-batch-format repo format hex type (length data))
+                             (concat hex " " type " " (number-to-string (length data))))))
+            (ngit--emit metadata "\n")
+            (ngit--flush)
+            (unless check
+              (require 'ngit-pack)
+              (ngit-pack--write-bytes 1 data)
+              (ngit-pack--write-bytes 1 "\n")))))
+    0))
+
 (defun ngit-cmd-cat-file (repo args)
+  (if (member "--batch-all-objects" args)
+      (ngit--cat-file-batch-all repo args)
   (let ((parsed-mode nil) (options '("-t" "-s" "-e" "-p")) (scanning t)
         (cluster-budget (let ((arg (car args)))
                           (if (and (stringp arg) (> (length arg) 2)
@@ -777,7 +939,7 @@ fast paths, which use raw bytes."
                                      obj
                                    (ngit-read-object repo (ngit-unhex (ngit-peel repo hex want))))))))
              (t (ngit--die "fatal: unsupported cat-file mode %s" mode))))
-          0)))))
+          0))))))
 
 (defun ngit--ls-tree-emit (repo hex prefix items display-prefix recursive show-trees name-only zero
                                 directories long abbrev object-only format)

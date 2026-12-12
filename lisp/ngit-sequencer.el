@@ -414,6 +414,10 @@
          ((member arg '("--continue" "--abort" "--skip" "--quit")) (setq control arg))
          ((member arg '("-n" "--no-commit")) (setq opts (plist-put opts :no-commit t)))
          ((equal arg "-x") (setq opts (plist-put opts :record t)))
+         ;; sequencer.c's run_git_commit() adds --allow-empty-message to
+         ;; non-editing replay commits; accept the explicit porcelain option too.
+         ((and (equal action "cherry-pick")
+               (member arg '("--allow-empty-message" "--no-allow-empty-message"))) nil)
          ((equal arg "-m")
           (setq opts (plist-put opts :mainline
                                 (string-to-number

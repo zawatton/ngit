@@ -124,7 +124,7 @@
                 (string< (if icase (aref a 4) (aref a 0))
                          (if icase (aref b 4) (aref b 0)))))))))
 
-(defun ngit--tag-list (repo patterns lines keys icase filters &optional format column color)
+(defun ngit--tag-list (repo patterns lines keys icase filters &optional format column color omit-empty)
   (let ((items nil) (resolved nil)
         (ngit--ref-color (if (eq color 'default) (equal (ngit-config-get repo "color.ui") "always") color)))
     (setq ngit--rv-repo repo)
@@ -171,8 +171,14 @@
     (if (or format (and (null lines) (ngit--column-options repo "tag" column)))
         (let ((output (mapcar (lambda (it) (if format (ngit--ref-format repo (concat "refs/tags/" (aref it 0)) (aref it 1) format) (aref it 0))) items))
               (options (and (null lines) (ngit--column-options repo "tag" column))))
-          (if options (ngit--print-columns output options 2)
-            (dolist (line output) (ngit--emit line "\n"))))
+          (when omit-empty
+            ;; ref-filter.c's filter_and_format_one() checks output.len before
+            ;; appending the record newline; filter before the column printer too.
+            (setq output (seq-remove (lambda (line) (string= line "")) output)))
+          (if (and options (or output (not omit-empty)))
+              (ngit--print-columns output options 2)
+            (dolist (line output)
+              (ngit--emit line "\n"))))
     (dolist (it items)
       (if (or (null lines) (= lines 0))
           (ngit--emit (aref it 0) "\n")
@@ -317,15 +323,16 @@
 ;;;; Command line
 
 (defun ngit-cmd-tag (repo args)
-  (let ((list nil) (delete nil) (annotate nil) (force nil) (icase nil)
+  (let ((list nil) (list-explicit nil) (delete nil) (annotate nil) (force nil) (icase nil)
         (given nil) (message "") (file nil) (lines nil) (keys nil)
-        (filters nil) (names nil) (cleanup "strip") (edit nil) (format nil) (column nil) (color 'default))
+        (filters nil) (names nil) (cleanup "strip") (edit nil) (format nil) (column nil) (color 'default)
+        (omit-empty nil))
     (while args
       (setq args (ngit--short-options args "tag" "adfil" "mF" '((?n . nil))))
       (let ((a (pop args)))
         (cond
          ((string= a "--") (setq names (append names args) args nil))
-         ((member a '("-l" "--list")) (setq list t))
+         ((member a '("-l" "--list")) (setq list t list-explicit t))
          ((member a '("-d" "--delete")) (setq delete t))
          ((member a '("-a" "--annotate")) (setq annotate t))
          ((member a '("-e" "--edit")) (setq edit t annotate t))
@@ -372,6 +379,9 @@
             (unless (member v '("always" "never" "auto")) (ngit--die "fatal: bad color value '%s' for variable 'command line option'" v))
             (setq color (equal v "always"))))
          ((string= a "--no-color") (setq color nil))
+         ;; builtin/tag.c's list_tags() exposes ref-format's omit_empty flag.
+         ((string= a "--omit-empty") (setq omit-empty t))
+         ((string= a "--no-omit-empty") (setq omit-empty nil))
          ((string-prefix-p "--cleanup=" a) (setq cleanup (substring a 10)))
          ((string-match "\\`--\\(contains\\|no-contains\\|merged\\|no-merged\\|points-at\\)\\(?:=\\(.*\\)\\)?\\'" a)
           (let* ((key (intern (concat ":" (match-string 1 a))))
@@ -386,6 +396,9 @@
          (t (setq names (append names (list a)))))))
     (when (and lines column (ngit--column-options repo "tag" column))
       (ngit--die "fatal: options '--column' and '-n' cannot be used together"))
+    ;; In Git 2.47.3, --format does not select list mode by itself; retain
+    ;; ngit's older inference unless the new --omit-empty mode is requested.
+    (when (and omit-empty names (not list-explicit)) (setq list nil))
     (when (and (not delete) (or (null names) lines filters)) (setq list t))
     (cond
      (delete (when (or list annotate given file force lines filters)
@@ -393,7 +406,7 @@
              (ngit--tag-delete repo names))
      (list (when (or annotate given file force)
              (ngit--die "ngit: tag: incompatible options with --list"))
-           (ngit--tag-list repo names lines keys icase filters format column color))
+           (ngit--tag-list repo names lines keys icase filters format column color omit-empty))
      (t (ngit--tag-create repo names annotate given message file force cleanup edit)))))
 
 (provide 'ngit-tag)

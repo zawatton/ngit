@@ -464,6 +464,7 @@ sh test/diff-z.sh               # diff -z path bytes, NUL records and mixed patc
 sh test/diff-whitespace.sh      # diff whitespace-ignore modes, hunks, stats, callers, and no-index against Git
 sh test/log-z.sh                # log/show/ls-tree -z path bytes, NUL records and mixed output
 sh test/unknown-options.sh      # unknown, malformed, missing-value and -h option diagnostics against Git
+sh test/missing-options.sh      # add --chmod, blame --line-porcelain, describe --contains, cat-file --batch-all-objects, worktree --lock, merge --into-name and more
 sh test/option-prefixes.sh      # long-option abbreviations and ambiguity diagnostics against Git
 sh test/commit-options.sh       # commit message sources, metadata, fixup/squash, paths and option errors
 sh test/commit-dry-run.sh       # commit previews match Git without changing index, refs or objects

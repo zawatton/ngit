@@ -82,6 +82,14 @@ item costs ~3 us an entry in NeLisp."
                    (concat (make-string 24 0) (ngit--be32-bytes mode) (make-string 12 0))
                    '(ita)))
 
+(defun ngit--chmod-mode (mode chmod)
+  "Apply add's CHMOD setting to regular-file MODE, leaving other types alone.
+Git 2.47.3's `chmod_pathspec' in builtin/add.c flips only the executable
+bit of regular index entries."
+  (if (and chmod (= (logand mode #o170000) #o100000))
+      (if (= chmod ?+) (logior mode #o111) (logand mode (lognot #o111)))
+    mode))
+
 (defun ngit-add-tracked (repo index entries items root checked log dry-run &optional intent)
   "Stage changes to the tracked ENTRIES (a vector, updated in place)
 covered by ITEMS: removed paths become nil, changed ones new entries.
@@ -240,8 +248,60 @@ tree path nor an index entry, as git does."
               (t (push (pop new) out)))))
     (vconcat (nreverse out))))
 
+(defun ngit-add-chmod-index (entries items chmod root index &optional show-only)
+  "Apply CHMOD to matching regular-file entries, returning bad path names.
+This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
+`add_files_to_cache' and `add_files' and does not rehash file contents."
+  (let ((bad nil))
+    (when chmod
+      (dotimes (i (length entries))
+        (let* ((e (aref entries i)) (name (aref e 0)))
+          (when (and e (not (memq 'skip-worktree (aref e 5)))
+                     (ngit--matching-items items name))
+            (if (= (logand (aref e 2) #o170000) #o100000)
+                (unless show-only
+                  (let ((mode (ngit--chmod-mode (aref e 2) chmod)))
+                    (unless (= mode (aref e 2))
+                      (aset e 2 mode)
+                      ;; In an index entry the mode lives at byte 24 in
+                      ;; the stat block.  Drop its raw-position shortcut so
+                      ;; ngit-index-bytes serializes both changes.
+                      (let* ((pos (aref e 4))
+                             (raw (aref index 1))
+                             (stat (if pos (substring raw pos (+ pos 40))
+                                     (aref e 6)))
+                             (flags (copy-sequence (aref e 5))))
+                        (when (and pos (/= 0 (logand (aref raw (+ pos 60)) #x80))
+                                   (not (memq 'assume-unchanged flags)))
+                          (push 'assume-unchanged flags))
+                        (aset entries i
+                              (vector name (aref e 1) mode (aref e 3) nil flags
+                                      (concat (substring stat 0 24)
+                                              (ngit--be32-bytes mode)
+                                              (substring stat 28)))))
+                      (when root (ngit-ct-invalidate root name)))))
+              (push name bad))))))
+    (nreverse bad)))
+
+(defun ngit-add--hold-index-lock (repo)
+  "Hold REPO's index lock with add's pre-pathspec failure behavior."
+  (let* ((index-file (ngit-index-file repo))
+         (lock-file (concat index-file ".lock")))
+    ;; NeLisp's write-region does not consistently surface EXCL when the
+    ;; destination already exists; check before the exclusive create too.
+    (when (file-exists-p lock-file)
+      (ngit--die (concat "fatal: Unable to create '%s': File exists.\n\n"
+                         "Another git process seems to be running in this repository, e.g.\n"
+                         "an editor opened by 'git commit'. Please make sure all processes\n"
+                         "are terminated then try again. If it still fails, a git process\n"
+                         "may have crashed in this repository earlier:\n"
+                         "remove the file manually to continue.")
+                 (expand-file-name lock-file)))
+    (ngit-lock index-file)))
+
 (defun ngit-cmd-add (repo args)
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
+        (chmod nil)
         (paths nil))
     (while args
       (setq args (ngit--short-options args "add" "AuvnfN" "" nil))
@@ -259,19 +319,34 @@ tree path nor an index entry, as git does."
               ((and (string= a "--chmod") (null args))
                (require 'ngit-cli-options)
                (ngit-cli-options--missing-option-value "add" a))
+              ((string= a "--chmod")
+               (setq chmod (pop args)))
+              ((string-prefix-p "--chmod=" a)
+               (setq chmod (substring a 8)))
               ((string-prefix-p "-" a)
                (require 'ngit-cli-options)
                (or (ngit-cli-options--option-error
                     "add" a "ngit: add: unsupported option %s" a)
                    (ngit--die "ngit: add: unsupported option %s" a)))
               (t (push a paths)))))
+    (when (and chmod (not (member chmod '("+x" "-x"))))
+      (ngit--die "fatal: --chmod param '%s' must be either -x or +x" chmod))
+    (when chmod (setq chmod (aref chmod 0)))
     (setq paths (nreverse paths))
-    (if (and (null paths) (not all) (not update))
-        (progn
+    ;; builtin/add.c invokes chmod_pathspec only for a non-empty pathspec.
+    (let ((chmod-lock nil))
+      (unwind-protect
+          (progn
+            ;; Git 2.47.3's cmd_add calls repo_hold_locked_index before
+            ;; pathspec resolution; this keeps --chmod failures from writing
+            ;; blobs before a lock error.
+            (when chmod (setq chmod-lock (ngit-add--hold-index-lock repo)))
+            (if (and (null paths) (not all) (not update))
+                (progn
           (ngit-native-write-stderr
            "Nothing specified, nothing added.\nhint: Maybe you wanted to say 'git add .'?\nhint: Disable this message with \"git config set advice.addEmptyPathspec false\"\n")
           0)
-      (let* ((ngit--no-excludes force)
+              (let* ((ngit--no-excludes force)
              (items (if paths (ngit-pathspec-write-items repo paths) '("")))
              (index (ngit-read-index repo))
              (entries (copy-sequence (aref index 0)))
@@ -312,21 +387,32 @@ tree path nor an index entry, as git does."
                 (funcall log "add" p)))))
         (dolist (item items)
           (unless (member item matched)
-            (ngit--die "fatal: pathspec '%s' did not match any files"
-                       (decode-coding-string item 'utf-8))))
+            (let ((display (decode-coding-string item 'utf-8)))
+              (if (and chmod update (ngit-wt-lstat item))
+                  (ngit--die "error: pathspec '%s' did not match any file(s) known to git" display)
+                (ngit--die "fatal: pathspec '%s' did not match any files" display)))))
+        (let* ((result-entries (if dry-run (aref index 0)
+                                 (ngit--merge-entries entries (sort new-entries #'ngit--entry-less))))
+               (chmod-errors (ngit-add-chmod-index result-entries items
+                                                    (and paths chmod) root index dry-run)))
         (unless dry-run
           (ngit-write-index repo index
-                            (ngit--merge-entries entries (sort new-entries #'ngit--entry-less))
-                            root checked))
-        (if (null ignored)
-            0
+                            result-entries
+                            root checked
+                            (prog1 chmod-lock (setq chmod-lock nil))))
+        (when ignored
           (ngit--flush)
           (ngit-native-write-stderr
            (concat "The following paths are ignored by one of your .gitignore files:\n"
                    (mapconcat (lambda (p) (concat (decode-coding-string p 'utf-8) "\n")) ignored "")
                    "hint: Use -f if you really want to add them.\n"
-                   "hint: Disable this message with \"git config advice.addIgnoredFile false\"\n"))
-          1)))))
+                   "hint: Disable this message with \"git config advice.addIgnoredFile false\"\n")))
+        (when chmod-errors
+          (dolist (path chmod-errors)
+            (ngit-native-write-stderr
+             (format "error: cannot chmod %cx '%s'\n" chmod path))))
+        (cond (chmod-errors 255) (ignored 1) (t 0))))))
+        (when chmod-lock (ngit-unlock chmod-lock))))))
 
 (provide 'ngit-add)
 

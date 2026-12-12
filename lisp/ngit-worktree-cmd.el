@@ -19,7 +19,7 @@
   (expand-file-name "worktrees" (ngit-repo-commondir repo)))
 
 (defun ngit-worktree-cmd--linked-records (repo)
-  "Return linked worktree records [PATH ADMIN ID RAW-HEAD HEX]."
+  "Return linked worktree records [PATH ADMIN ID RAW-HEAD HEX LOCK-REASON]."
   (let ((root (ngit-worktree-cmd--admin-root repo)) (records nil))
     (when (file-directory-p root)
       (dolist (id (directory-files root nil "\\`[^.]"))
@@ -33,8 +33,11 @@
                (raw (and (file-readable-p head-file)
                          (ngit--trim-eol (ngit--read-file head-file))))
                (view (vector admin (ngit-repo-commondir repo) path nil nil nil nil nil))
-               (hex (and raw (ngit-resolve-ref view "HEAD"))))
-          (when path (push (vector path admin id raw hex) records)))))
+               (hex (and raw (ngit-resolve-ref view "HEAD")))
+               (locked-file (expand-file-name "locked" admin))
+               (locked (and (file-readable-p locked-file)
+                            (string-trim (ngit--read-file locked-file)))))
+          (when path (push (vector path admin id raw hex locked) records)))))
     (sort records (lambda (a b) (string< (aref a 0) (aref b 0))))))
 
 (defun ngit-worktree-cmd--list (repo args)
@@ -56,18 +59,25 @@
          (head (ngit-resolve-ref main-view "HEAD"))
          (raw (ngit-read-ref main-view "HEAD"))
          (records (ngit-worktree-cmd--linked-records repo))
-         (items (list (vector main raw head))))
+          (items (list (vector main raw head nil))))
     (dolist (record records)
       (setq items (append items
                           (list (vector (aref record 0) (aref record 3)
-                                        (aref record 4))))))
+                                        (aref record 4) (aref record 5))))))
     (if (member "--porcelain" args)
         (dolist (item items)
           (ngit--emit "worktree " (aref item 0) "\n")
           (when (aref item 2) (ngit--emit "HEAD " (aref item 2) "\n"))
           (if (and (aref item 1) (string-prefix-p "ref: " (aref item 1)))
-              (ngit--emit "branch " (substring (aref item 1) 5) "\n\n")
-            (ngit--emit "detached\n\n")))
+              (ngit--emit "branch " (substring (aref item 1) 5) "\n")
+            (ngit--emit "detached\n"))
+          ;; builtin/worktree.c's show_worktree_porcelain() emits lock reasons
+          ;; as a separate record after the HEAD state.
+          (when (aref item 3)
+            (ngit--emit "locked"
+                        (unless (string= (aref item 3) "")
+                          (concat " " (ngit-quote-path (aref item 3)))) "\n"))
+          (ngit--emit "\n"))
       (let ((path-width 0) (abbrev-width 0) (shown nil))
         (dolist (item items)
           (let ((abbr (and (aref item 2) (ngit-abbrev repo (aref item 2)))))
@@ -78,12 +88,15 @@
           (let* ((item (car pair)) (abbr (cdr pair)) (raw (aref item 1))
                  (label (if (and raw (string-prefix-p "ref: refs/heads/" raw))
                             (concat "[" (substring raw 16) "]")
-                          "(detached HEAD)")))
+                          "(detached HEAD)"))
+                 (locked (aref item 3)))
             (ngit--emit (aref item 0)
                         (make-string (+ 2 (- path-width (length (aref item 0)))) ?\s)
                         abbr
                         (make-string (1+ (- abbrev-width (length abbr))) ?\s)
-                        label "\n")))))
+                        label
+                        ;; builtin/worktree.c's show_worktree() marks locked entries.
+                        (if locked " locked" "") "\n")))))
   0))
 
 (defun ngit-worktree-cmd--sanitize-id (path)
@@ -149,7 +162,8 @@
 
 (defun ngit-worktree-cmd--add (repo args)
   (when (equal args '("-h")) (ngit--option-help "worktree add"))
-  (let ((new-branch nil) (detach nil) (positionals nil) (created-branch nil))
+  (let ((new-branch nil) (detach nil) (positionals nil) (created-branch nil)
+        (keep-locked nil) (lock-reason nil))
     (while args
       (setq args (ngit--short-options args "worktree add" "df" "b" nil))
       (let ((arg (pop args)))
@@ -159,6 +173,12 @@
               ((and (string-prefix-p "-b" arg) (> (length arg) 2))
                (setq new-branch (substring arg 2)))
               ((member arg '("-d" "--detach")) (setq detach t))
+              ((string= arg "--lock") (setq keep-locked t))
+              ((string= arg "--no-lock") (setq keep-locked nil))
+              ((or (string= arg "--reason") (string-prefix-p "--reason=" arg))
+               (setq lock-reason (if (string= arg "--reason")
+                                     (or (pop args) (ngit--option-missing "worktree add" arg))
+                                   (substring arg 9))))
               ((string= arg "--") (setq positionals (append (nreverse positionals) args)
                                           args nil))
               ((string-prefix-p "-" arg)
@@ -169,6 +189,8 @@
                    (ngit--die-with 129 "error: unknown option `%s'" arg)))
               (t (push arg positionals)))))
     (setq positionals (nreverse positionals))
+    (when (and lock-reason (not keep-locked))
+      (ngit--die "fatal: the option '--reason' requires '--lock'"))
     (unless (memq (length positionals) '(1 2))
       (ngit--die-with 129 "error: worktree add needs a path and optional commit-ish"))
     (when (and new-branch detach)
@@ -220,7 +242,16 @@
                      "Preparing worktree (detached HEAD %s)\n")
                    (or branch (ngit-abbrev repo hex)))))
         (ngit-make-directory admin t)
-        (ngit-write-file (expand-file-name "locked" admin) "initializing")
+        ;; add_worktree() in builtin/worktree.c pre-locks the incomplete tree;
+        ;; --lock preserves the requested/default reason after checkout succeeds.
+        (ngit-write-file
+         (expand-file-name "locked" admin)
+         (cond (lock-reason
+                (cond ((string= lock-reason "") "")
+                      ((string-suffix-p "\n" lock-reason) lock-reason)
+                      (t (concat lock-reason "\n"))))
+               (keep-locked "added with --lock\n")
+               (t "initializing")))
         (ngit-make-directory path t)
         (ngit-make-directory (expand-file-name "refs" admin) t)
         (ngit-write-file (expand-file-name "gitdir" admin) (concat gitfile "\n"))
@@ -246,7 +277,8 @@
                             (if (string= subject "") ""
                               (concat " " (decode-coding-string subject 'utf-8)))
                             "\n"))
-              (ngit-delete-file (expand-file-name "locked" admin))
+              (unless keep-locked
+                (ngit-delete-file (expand-file-name "locked" admin)))
               (setq keep-worktree t)
               (ngit-hook-run view "post-checkout"
                              (list (make-string 40 ?0) hex "1") nil

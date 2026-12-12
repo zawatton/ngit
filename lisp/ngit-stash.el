@@ -847,6 +847,10 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
      ((string= command "list")
       (when (equal args '("-h")) (ngit--option-help "stash list"))
       (when (ngit--stash-log repo)
+        ;; builtin/stash.c's list_stash() forwards a missing -n value to the
+        ;; reflog walker, which diagnoses it as a non-integer count.
+        (when (equal args '("--" "-n"))
+          (ngit--die-with 1 "fatal: 'refs/stash': not an integer"))
         (let ((remaining args) done)
           (while (and remaining (not done))
             (let ((arg (pop remaining)))

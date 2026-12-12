@@ -500,10 +500,10 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
     (let ((body (apply #'concat (nreverse parts))))
       (concat body (ngit-native-sha1 body)))))
 
-(defun ngit-write-index (repo index entries root &optional checked)
+(defun ngit-write-index (repo index entries root &optional checked held-lock)
   "Write ENTRIES and ROOT as REPO's index through index.lock."
   (let* ((file (ngit-index-file repo))
-         (lock (ngit-lock file)))
+         (lock (or held-lock (ngit-lock file))))
     (condition-case err
         (ngit-commit-lock lock (ngit-index-bytes repo index entries root checked))
       (error (ngit-unlock lock) (signal (car err) (cdr err))))

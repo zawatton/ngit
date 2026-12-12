@@ -160,7 +160,7 @@
            (or found (ngit--die "fatal: No match for %s" spec))))
         (t (string-to-number spec))))
 
-(defun ngit-blame--ranges (specs lines)
+(defun ngit-blame--ranges (specs lines &optional path)
   (let ((ranges nil) (anchor 0) (n (length lines)))
     (dolist (spec specs)
       (let* ((comma (if (string-prefix-p "/" spec)
@@ -174,12 +174,15 @@
                       ((string-prefix-p "-" right) (prog1 a (setq a (+ a (string-to-number right) 1))))
                       (t (ngit-blame--range-pos right lines (1- a))))))
         (when (> a b) (let ((tmp a)) (setq a b b tmp)))
-        (when (or (< a 1) (> a n)) (ngit--die "fatal: file has only %d lines" n))
+        (when (< a 1) (ngit--die "fatal: -L invalid line number: %d" a))
+        (when (< b 1) (ngit--die "fatal: -L invalid line number: %d" b))
+        (when (> a n)
+          (ngit--die "fatal: file %s has only %d lines" (or path "") n))
         (push (cons (1- a) (min n b)) ranges) (setq anchor (min n b))))
     (or ranges (list (cons 0 n)))))
 
 (defun ngit-cmd-blame (repo args)
-  (let ((short nil) (email nil) (porcelain nil) (ranges nil) (space nil)
+  (let ((short nil) (email nil) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
         (abbrev nil) (positional nil) (explicit nil))
     (while args
       (setq args (ngit--short-options args "blame" "sew" "L" nil))
@@ -187,6 +190,7 @@
         (cond ((string= a "--") (setq positional (append positional args) args nil))
               ((string= a "-s") (setq short t))
               ((string= a "-e") (setq email t))
+              ((string= a "--line-porcelain") (setq porcelain t line-porcelain t))
               ((member a '("--porcelain" "-p")) (setq porcelain t))
               ((string= a "-w") (setq space t))
               ((string= a "-L")
@@ -237,7 +241,7 @@
              (line-width 1) (hash-width (if abbrev (if (= abbrev 0) 40 (1+ abbrev))
                                            (1+ (ngit-default-abbrev repo))))
              (show-path nil) (seen (make-hash-table :test 'equal)) (metadata (make-hash-table :test 'equal)))
-        (dolist (range (ngit-blame--ranges (nreverse ranges) lines))
+        (dolist (range (ngit-blame--ranges (nreverse ranges) lines path))
           (let ((i (car range)))
             (while (< i (cdr range))
               (unless (aref chosen i) (aset chosen i t) (push (cons i i) selected))
@@ -273,13 +277,16 @@
                         (ngit--emit h " " (number-to-string (1+ (cdr (aref owners ln)))) " "
                                     (number-to-string (1+ ln))
                                     (if first (concat " " (number-to-string (length group))) "") "\n")
-                        (when (and first (not (gethash h seen)))
+                        ;; Git's emit_one_suspect_detail() repeats metadata
+                        ;; for OUTPUT_LINE_PORCELAIN, while ordinary porcelain
+                        ;; emits it once per commit.
+                        (when (or line-porcelain (and first (not (gethash h seen))))
                           (ngit-blame--porcelain-meta origin)
                           (when (aref origin 4)
                             (ngit--emit "previous " (ngit--c-hex (aref (aref origin 4) 0)) " "
                                         (ngit-quote-path (aref (aref origin 4) 1)) "\n"))
                           (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n")
-                          (puthash h t seen))
+                          (unless line-porcelain (puthash h t seen)))
                         (ngit--emit "\t"))
                     (ngit--emit (if (aref origin 5)
                                     (concat "^" (substring h 0 (1- hash-width)))

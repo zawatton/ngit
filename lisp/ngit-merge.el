@@ -79,23 +79,46 @@
             (setq queue (ngit--insert-by-date p queue))))))
     (nreverse out)))
 
-(defun ngit--merge-title (repo name)
+(defun ngit--merge-title (repo name &optional into-name)
   "Format fmt-merge-msg's title for a single NAME."
   (let* ((raw (ngit-read-ref repo "HEAD"))
-         (branch (if (and raw (string-prefix-p "ref: refs/heads/" raw))
-                     (substring raw 16) "HEAD"))
+         (branch (or into-name
+                     (if (and raw (string-prefix-p "ref: refs/heads/" raw))
+                         (substring raw 16) "HEAD")))
+         ;; fmt-merge-msg.c's dest_suppressed() uses main/master only when no
+         ;; merge.suppressDest config was seen; an empty value resets its globs.
+         (suppressed
+          (if into-name
+              (let ((configured (ngit-config-get-all repo "merge.suppressDest"))
+                    (patterns nil))
+                (if configured
+                    (dolist (pattern configured)
+                      (if (equal pattern "")
+                          (setq patterns nil)
+                        (when (stringp pattern) (push pattern patterns))))
+                  (setq patterns '("main" "master")))
+                (seq-some (lambda (pattern) (ngit-wildmatch pattern branch t))
+                          patterns))
+            (member branch '("main" "master"))))
          (kind (cond ((ngit-resolve-ref repo (concat "refs/heads/" name)) "branch")
                      ((string-prefix-p "refs/heads/" name) "branch")
                      ((ngit-resolve-ref repo (concat "refs/tags/" name)) "tag")
                      ((ngit-resolve-ref repo (concat "refs/remotes/" name)) "remote-tracking branch")
                      (t "commit"))))
     (concat "Merge " kind " '" name "'"
-            (if (member branch '("main" "master")) "" (concat " into " branch)) "\n")))
+            (if suppressed "" (concat " into " branch)) "\n")))
 
-(defun ngit--merge-message (repo name head remote messages log-count &optional cleanup edit)
-  (let ((msg (if messages (let ((raw (mapconcat #'identity messages "\n\n")))
-                           (if (or edit (equal cleanup "verbatim")) raw (ngit-stripspace raw)))
-               (ngit--merge-title repo name))))
+(defun ngit--merge-message (repo name head remote messages log-count &optional cleanup edit into-name)
+  (let ((msg (if messages
+                 (let ((raw ""))
+                   ;; builtin/merge.c's option_parse_message() inserts its
+                   ;; separator only when the accumulated message has bytes.
+                   (dolist (part messages)
+                     (setq raw (concat raw (if (> (length raw) 0) "\n\n" "") part)))
+                   (if (or edit (equal cleanup "verbatim")) raw (ngit-stripspace raw)))
+               ;; builtin/merge.c's prepare_merge_message() passes into_name
+               ;; to fmt_merge_msg() as the displayed destination branch.
+               (ngit--merge-title repo name into-name))))
     (when (> log-count 0)
       (let ((commits nil) (i 0))
         (dolist (c (ngit--merge-incoming repo head remote))
@@ -266,7 +289,7 @@
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count 0)
         (abort nil) (continue nil) (explicit-commit nil) (snapshot nil) (names nil)
-        (no-verify nil) (edit 'default) (cleanup nil))
+        (no-verify nil) (edit 'default) (cleanup nil) (into-name nil))
     (when (equal args '("-h")) (ngit--option-help "merge"))
     (let ((config (ngit-config-get repo "merge.ff")))
       (cond ((equal config "false") (setq ff 'no))
@@ -276,9 +299,16 @@
       (let ((a (pop args)))
         (cond
          ((member a '("-q" "--quiet")) (setq quiet t stat nil))
-         ((string= a "-m") (push (or (pop args) (ngit--option-missing "merge" a)) messages))
+         ;; builtin/merge.c's option_parse_message() gives -m and --message
+         ;; the same byte concatenation, so keep the two spellings identical.
+         ((member a '("-m" "--message"))
+          (push (or (pop args) (ngit--option-missing "merge" a)) messages))
          ((string-prefix-p "--message=" a) (push (substring a 10) messages))
          ((and (string-prefix-p "-m" a) (> (length a) 2)) (push (substring a 2) messages))
+         ((or (string= a "--into-name") (string-prefix-p "--into-name=" a))
+          (setq into-name (if (string= a "--into-name")
+                              (or (pop args) (ngit--option-missing "merge" a))
+                            (substring a 12))))
          ((string= a "--ff") (setq ff 'yes))
          ((string= a "--no-ff") (setq ff 'no))
          ((string= a "--ff-only") (setq ff 'only))
@@ -381,7 +411,7 @@
               (ngit--die-with
                2 "error: Your local changes to the following files would be overwritten by merge:\n  %s\nMerge with strategy ort failed."
                (mapconcat (lambda (c) (ngit-quote-path (aref c 0))) staged " "))))
-          (let* ((message (ngit--merge-message repo title head remote messages log-count cleanup edit))
+          (let* ((message (ngit--merge-message repo title head remote messages log-count cleanup edit into-name))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
                   (if (= (length bases) 1) (ngit-abbrev repo (ngit--c-hex (car bases)))
