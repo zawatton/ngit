@@ -2985,7 +2985,12 @@ of the file start, and are dropped."
             ((and (eq state 'header) combined (string-prefix-p "mode " line)) (concat line "\e[m"))
             ((and (eq state 'header)
                   (string-match-p "\\`\\(?:index \\|old mode \\|new mode \\|deleted file mode \\|new file mode \\|similarity index \\|dissimilarity index \\|rename from \\|rename to \\|copy from \\|copy to \\|--- \\|+++ \\)" line))
-             (concat "\e[1m" line "\e[m"))
+             ;; diff.c:emit_rewrite_diff / builtin_diff print the name's
+             ;; trailing tab (for names with a space) after the reset.
+             (if (and (string-suffix-p "\t" line)
+                      (or (string-prefix-p "--- " line) (string-prefix-p "+++ " line)))
+                 (concat "\e[1m" (substring line 0 -1) "\e[m\t")
+               (concat "\e[1m" line "\e[m")))
             ((and (eq state 'hunk) combined (>= (length line) parents)
                   (string-match-p "\\`[ +-]+\\'" (substring line 0 parents)))
              (let* ((prefix (substring line 0 parents))

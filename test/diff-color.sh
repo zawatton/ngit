@@ -76,6 +76,14 @@ git config color.diff always; check format-patch --stdout -1; git config --unset
 git format-patch --color -2 -o "$out/pg" >/dev/null; "$ngit" format-patch --color -2 -o "$out/pn" >/dev/null
 if [ "$(ls "$out/pg")" = "$(ls "$out/pn")" ] && [ "$(cat "$out"/pg/*)" = "$(cat "$out"/pn/*)" ]; then
   pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: format-patch --color -o"; fi
+# A name with a space ends its ---/+++ line with a tab, printed after the
+# reset (diff.c); add, modify, rename and delete such names.
+printf 'x\n' > 'sp a.txt' && printf 'y\n' > 'sp b.txt' && git add . && git commit -qm spaces
+printf 'x2\n' >> 'sp a.txt' && git mv 'sp b.txt' 'sp c.txt' && printf 'n\n' > 'sp new.txt' && git add . && git commit -qm spaces2
+check log --color -p -1; check show --color --stat -p; check diff --color HEAD~1 HEAD
+check diff --color -R HEAD~1 HEAD; check log --color -p --graph -2
+printf 'w\n' >> 'sp a.txt'; git rm -q 'sp c.txt'; check diff --color; check diff --color --cached
+git reset -q --hard
 # The blank-at-eof marker lines (a NUL, then "E ") must never leak.
 if "$ngit" format-patch --stdout -2 | od -An -c | tr -s ' ' | grep -q '\\0 E'; then
   fail=$((fail + 1)); echo "FAIL: marker leaked"; else pass=$((pass + 1)); fi
