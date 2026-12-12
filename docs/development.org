@@ -462,6 +462,7 @@ sh test/short-options.sh        # clustered short-option parsing across read and
 sh test/diff-z.sh               # diff -z path bytes, NUL records and mixed patch output
 sh test/log-z.sh                # log/show/ls-tree -z path bytes, NUL records and mixed output
 sh test/log-raw.sh              # log/show --raw and --patch-with-raw, including combined merge records
+sh test/ls-tree-opts.sh         # ls-tree directory, size, abbreviation and custom-format parity
 sh test/diff-reverse.sh         # diff -R side swapping across formats and path pairs
 sh test/status-branch.sh       # status branch headers, upstream counts, flags and path encoding against Git
 sh test/quotepath.sh            # core.quotePath output across log, show, tree, grep, blame and format-patch
