@@ -460,6 +460,7 @@ sh test/diff-binary.sh          # diff --binary/--no-binary output, binary patch
 sh test/diff-raw.sh             # diff --raw/--patch-with-raw records, ordering, abbreviations and no-index
 sh test/short-options.sh        # clustered short-option parsing across read and write commands
 sh test/diff-z.sh               # diff -z path bytes, NUL records and mixed patch output
+sh test/diff-whitespace.sh      # diff whitespace-ignore modes, hunks, stats, callers, and no-index against Git
 sh test/log-z.sh                # log/show/ls-tree -z path bytes, NUL records and mixed output
 sh test/log-raw.sh              # log/show --raw and --patch-with-raw, including combined merge records
 sh test/ls-tree-opts.sh         # ls-tree directory, size, abbreviation and custom-format parity

@@ -35,6 +35,21 @@
 (defconst ngit-xdiff--indent-max-sliding 100)
 (defconst ngit-xdiff--func-buf-size 80)
 
+(defvar ngit-xdiff--whitespace-options nil
+  "Whitespace comparison options active for xdiff calls.
+Recognized symbols are `ignore-all-space', `ignore-space-change',
+`ignore-space-at-eol', `ignore-cr-at-eol', and `ignore-blank-lines'.")
+
+(defun ngit-xdiff--whitespace-option (arg)
+  "Return the xdiff option symbol for whitespace flag ARG, or nil."
+  (cdr (assoc arg '(("-w" . ignore-all-space)
+                    ("--ignore-all-space" . ignore-all-space)
+                    ("-b" . ignore-space-change)
+                    ("--ignore-space-change" . ignore-space-change)
+                    ("--ignore-space-at-eol" . ignore-space-at-eol)
+                    ("--ignore-cr-at-eol" . ignore-cr-at-eol)
+                    ("--ignore-blank-lines" . ignore-blank-lines)))))
+
 ;;;; Line splitting and classification (xprepare.c)
 
 (defun ngit-xdiff--split (s)
@@ -103,16 +118,73 @@ put it first) besides one entry per class, so the next free class index
 is its entry count less one, without a lookup per new record."
   (let* ((n (length recs)) (ha (make-vector n 0)) (i 0)
          (cnt (aref counts which)) idx line)
-    (while (< i n)
-      (setq line (aref recs i))
-      (setq idx (gethash line table))
-      (unless idx
-        (setq idx (1- (hash-table-count table)))
-        (puthash line idx table))
-      (aset cnt idx (1+ (aref cnt idx)))
-      (aset ha i idx)
-      (setq i (1+ i)))
+    (if (not ngit-xdiff--whitespace-options)
+        ;; Preserve the original hot loop for the default path.
+        (while (< i n)
+          (setq line (aref recs i))
+          (setq idx (gethash line table))
+          (unless idx
+            (setq idx (1- (hash-table-count table)))
+            (puthash line idx table))
+          (aset cnt idx (1+ (aref cnt idx)))
+          (aset ha i idx)
+          (setq i (1+ i)))
+      (while (< i n)
+        ;; Keep original records for output and indent; normalize equality
+        ;; keys as xdl_recmatch/xdl_hash_record do.
+        (setq line (ngit-xdiff--record-key (aref recs i)))
+        (setq idx (gethash line table))
+        (unless idx
+          (setq idx (1- (hash-table-count table)))
+          (puthash line idx table))
+        (aset cnt idx (1+ (aref cnt idx)))
+        (aset ha i idx)
+        (setq i (1+ i))))
     ha))
+
+(defun ngit-xdiff--ws-byte-p (ch)
+  "Whether byte CH is whitespace for Git's xdiff matching rules."
+  (or (= ch 32) (= ch 9) (= ch 13)))
+
+(defun ngit-xdiff--record-key (rec)
+  "Return REC's equality key under `ngit-xdiff--whitespace-options'."
+  (if (not (or (memq 'ignore-all-space ngit-xdiff--whitespace-options)
+               (memq 'ignore-space-change ngit-xdiff--whitespace-options)
+               (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options)
+               (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options)))
+      rec
+    (let* ((all (memq 'ignore-all-space ngit-xdiff--whitespace-options))
+           (change (memq 'ignore-space-change ngit-xdiff--whitespace-options))
+           (eol (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options))
+           (cr (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options))
+           (n (length rec)) (end n) (i 0) (j 0) (out (make-string n 0))
+           complete ch in-ws)
+    ;; xdl_recmatch compares line contents, not the record's final LF, so
+    ;; an absent final newline is equivalent under every whitespace mode.
+    (setq complete (and (> end 0) (= (aref rec (1- end)) 10)))
+    (when complete
+      (setq end (1- end)))
+    ;; CR-at-EOL also treats a terminal CR as part of the line ending.
+    (when (and cr complete (> end 0) (= (aref rec (1- end)) 13))
+      (setq end (1- end)))
+    (when (and eol (> end 0))
+      (while (and (> end 0) (ngit-xdiff--ws-byte-p (aref rec (1- end))))
+        (setq end (1- end))))
+    (while (< i end)
+      (setq ch (aref rec i))
+      (if (and (ngit-xdiff--ws-byte-p ch) (or all change))
+          (unless all
+            (unless in-ws (aset out j 32) (setq j (1+ j)))
+            (setq in-ws t))
+        (aset out j ch)
+        (setq j (1+ j))
+        (setq in-ws nil))
+      (setq i (1+ i)))
+    ;; -b discards trailing whitespace runs, while retaining leading and
+    ;; internal whitespace presence.  This is xdl_recmatch's end trim.
+    (when (and change (not all) (> j 0) (= (aref out (1- j)) 32))
+      (setq j (1- j)))
+    (string-as-unibyte (substring out 0 j)))))
 
 (defun ngit-xdiff--clean-mmatch (dis i s e)
   "Port of xdl_clean_mmatch."
@@ -627,13 +699,20 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
         xch xche s1 s2 e1 e2 lctx tail rec)
     (setq xch script)
     (while xch
-      ;; xdl_get_hunk without ignorable changes.
-      (setq tail xch)
-      (while (and (cdr tail)
-                  (let ((a (car tail)) (b (cadr tail)))
-                    (<= (- (aref b 0) (+ (aref a 0) (aref a 2))) max-common)))
-        (setq tail (cdr tail)))
-      (setq xche (car tail))
+      (if (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
+          (let ((hunk (ngit-xdiff--ignored-hunk xch ctx)))
+            (if hunk
+                (setq xch (car hunk) tail (cdr hunk) xche (car (cdr hunk)))
+              (setq xch nil)))
+        ;; Preserve the default xdl_get_hunk traversal when no blank-line
+        ;; option is active.
+        (setq tail xch)
+        (while (and (cdr tail)
+                    (let ((a (car tail)) (b (cadr tail)))
+                      (<= (- (aref b 0) (+ (aref a 0) (aref a 2))) max-common)))
+          (setq tail (cdr tail)))
+        (setq xche (car tail)))
+      (when xch
       (setq s1 (max (- (aref (car xch) 0) ctx) 0))
       (setq s2 (max (- (aref (car xch) 1) ctx) 0))
       (setq lctx ctx)
@@ -703,7 +782,7 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
         (unless (eq (aref rec (1- (length rec))) 10)
           (setq out (cons nl-marker out)))
         (setq s2 (1+ s2)))
-      (setq xch (cdr tail)))
+      (setq xch (cdr tail))))
     (apply #'concat (nreverse out))))
 
 ;;;; Entry point
@@ -715,11 +794,19 @@ XDF_INDENT_HEURISTIC when INDENT-HEURISTIC is non-nil.
 When one side is empty the script is that whole side, which the full
 computation also returns; an added or deleted file then skips
 classifying every line."
-  (let ((n1 (length recs1)) (n2 (length recs2)))
-    (cond ((and (= n1 0) (= n2 0)) nil)
-          ((= n1 0) (list (vector 0 0 0 n2)))
-          ((= n2 0) (list (vector 0 0 n1 0)))
-          (t (ngit-xdiff--diff-script-1 recs1 recs2 indent-heuristic)))))
+  (let* ((n1 (length recs1)) (n2 (length recs2))
+         (script (cond ((and (= n1 0) (= n2 0)) nil)
+                       ((= n1 0) (list (vector 0 0 0 n2)))
+                       ((= n2 0) (list (vector 0 0 n1 0)))
+                       (t (ngit-xdiff--diff-script-1 recs1 recs2 indent-heuristic)))))
+    (if (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
+        (mapcar (lambda (change)
+                  (vconcat change
+                           (vector
+                            (and (ngit-xdiff--blank-range-p recs1 (aref change 0) (aref change 2))
+                                 (ngit-xdiff--blank-range-p recs2 (aref change 1) (aref change 3))))))
+                script)
+      script)))
 
 (defun ngit-xdiff--mark-changes (recs1 recs2)
   "Classify RECS1 and RECS2 and mark their changed records, as xdiff does
@@ -772,6 +859,63 @@ change marks (index K+1 for record K)."
       (ngit-xdiff--change-compact xdf2 xdf1 indent-heuristic))
     (ngit-xdiff--build-script rchg1 n1 rchg2 n2)))
 
+(defun ngit-xdiff--blank-range-p (recs start count)
+  "Whether COUNT records at START in RECS are all whitespace-only."
+  (let ((i start) (end (+ start count)) (blank t) rec j n
+        (flex (or (memq 'ignore-all-space ngit-xdiff--whitespace-options)
+                  (memq 'ignore-space-change ngit-xdiff--whitespace-options)
+                  (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options)
+                  (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options))))
+    (while (and blank (< i end))
+      (setq rec (aref recs i) j 0 n (length (aref recs i)))
+      (when (and (> n 0) (= (aref rec (1- n)) 10)) (setq n (1- n)))
+      (while (and (< j n) (ngit-xdiff--ws-byte-p (aref rec j)))
+        (setq j (1+ j)))
+      (unless (if flex (= j n) (= n 0))
+        (setq blank nil))
+      (setq i (1+ i)))
+    blank))
+
+(defun ngit-xdiff--ignored-hunk (script-tail context)
+  "Return (START . LAST) tails for the next emitted hunk.
+Port of xdl_get_hunk from Git's xdiff/xemit.c.  Atoms marked at slot 4
+are blank-only changes and may be omitted when distant from real changes."
+  (let ((start script-tail) prev next last (max-common (* 2 context))
+        (max-ignorable context) (ignored 0) distance)
+    ;; Discard leading ignorable atoms too far from the next real change.
+    (setq prev start next (cdr prev))
+    (while (and prev (aref (car prev) 4))
+      (when (or (null next)
+                (>= (- (aref (car next) 0)
+                       (+ (aref (car prev) 0) (aref (car prev) 2)))
+                    max-ignorable))
+        (setq start next))
+      (setq prev next next (and prev (cdr prev))))
+    (when start
+      (setq last start prev start next (cdr prev))
+      (while next
+        (setq distance (- (aref (car next) 0)
+                          (+ (aref (car prev) 0) (aref (car prev) 2))))
+        (if (> distance max-common)
+            (setq next nil)
+          (cond
+           ((and (< distance max-ignorable)
+                 (or (not (aref (car next) 4)) (eq last prev)))
+            (setq last next ignored 0))
+           ((and (< distance max-ignorable) (aref (car next) 4))
+            (setq ignored (+ ignored (aref (car next) 3))))
+           ((and (not (eq last prev))
+                 (> (- (+ (aref (car next) 0) ignored)
+                       (+ (aref (car last) 0) (aref (car last) 2)))
+                    max-common))
+            (setq next nil))
+           ((not (aref (car next) 4))
+            (setq last next ignored 0))
+           (t
+            (setq ignored (+ ignored (aref (car next) 3)))))
+          (when next (setq prev next next (cdr next)))))
+      (cons start last))))
+
 (defun ngit-xdiff-unified (old new context)
   "Return git-style unified diff hunks between unibyte strings OLD and NEW.
 CONTEXT is the number of context lines.  Return \"\" when equal."
@@ -781,10 +925,11 @@ CONTEXT is the number of context lines.  Return \"\" when equal."
            (recs2 (ngit-xdiff--split-shared new))
            (script (ngit-xdiff--diff-script recs1 recs2 t)))
         (if script
-            (ngit-xdiff--emit recs1 recs2 script context)
+            (ngit-xdiff--emit recs1 recs2
+                              script context)
           ""))))
 
-(defun ngit-xdiff-changed-lines (old new)
+(defun ngit-xdiff-changed-lines (old new &optional context)
   "Return (ADDED . DELETED) lines between OLD and NEW, as git's diffstat.
 Both files are classified whole, as xdiff does: the counts of identical
 leading and trailing lines decide which changed lines xdl_cleanup_records
@@ -795,15 +940,32 @@ come from `ngit-xdiff--split-shared', so log --stat splits most blobs
 once although it diffs them twice."
   (if (string= old new)
       (cons 0 0)
-    (let* ((m (ngit-xdiff--mark-changes (ngit-xdiff--split-shared old)
+    (if (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
+        (let* ((recs1 (ngit-xdiff--split-shared old))
+               (recs2 (ngit-xdiff--split-shared new))
+               (script (ngit-xdiff--diff-script recs1 recs2 t))
+               (tail script) (add 0) (del 0) hunk last)
+          (while tail
+            (setq hunk (ngit-xdiff--ignored-hunk tail (or context 3)))
+            (if (not hunk)
+                (setq tail nil)
+              (setq last (cdr hunk) tail (car hunk))
+              (while tail
+                (setq del (+ del (aref (car tail) 2))
+                      add (+ add (aref (car tail) 3)))
+                (if (eq tail last) (setq tail nil) (setq tail (cdr tail))))
+              (setq tail (cdr last))))
+          (cons add del))
+      (let* ((m (ngit-xdiff--mark-changes (ngit-xdiff--split-shared old)
                                         (ngit-xdiff--split-shared new)))
            (rchg1 (aref m 2)) (rchg2 (aref m 3))
            (add 0) (del 0) (k 1) (n1 (- (length rchg1) 2)) (n2 (- (length rchg2) 2)))
       (while (<= k n1) (when (= (aref rchg1 k) 1) (setq del (1+ del))) (setq k (1+ k)))
       (setq k 1)
       (while (<= k n2) (when (= (aref rchg2 k) 1) (setq add (1+ add))) (setq k (1+ k)))
-      (cons add del))))
+      (cons add del)))))
 
 (provide 'ngit-xdiff)
 
 ;;; ngit-xdiff.el ends here
+;;

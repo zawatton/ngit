@@ -323,6 +323,79 @@ Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
       (substring rec 0 (1- (length rec)))
     rec))
 
+(defun ngit--combined-whitespace-key (line)
+  "Normalize LINE as combine-diff.c:match_string_spaces does.
+For combined coalescing, -b takes precedence over -w and any whitespace
+flag trims trailing XDL whitespace before comparing the remaining bytes."
+  (let* ((all (memq 'ignore-all-space ngit-xdiff--whitespace-options))
+         (change (memq 'ignore-space-change ngit-xdiff--whitespace-options))
+         (trim (or all change
+                   (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options)
+                   (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options)))
+         (equal-mode trim)
+         (collapse (and change equal-mode))
+         (end (length line)) (i 0) (j 0) (out (make-string (length line) 0))
+         in-space ch)
+    ;; combine-diff.c applies the trailing trim before its selected internal
+    ;; comparison rule.  In particular --ignore-cr-at-eol trims all trailing
+    ;; XDL whitespace here, and -b wins when both -b and -w are set.
+    (when trim
+      (while (and (> end 0) (memq (aref line (1- end)) '(32 9 13)))
+        (setq end (1- end))))
+    (if (not equal-mode)
+        line
+      (while (< i end)
+        (setq ch (aref line i))
+        (cond
+         ((and collapse (memq ch '(32 9 13)))
+          (unless in-space (aset out j 32) (setq j (1+ j)))
+          (setq in-space t))
+         ((and all (not collapse) (memq ch '(32 9 13))))
+         (t (aset out j ch) (setq j (1+ j) in-space nil)))
+        (setq i (1+ i)))
+      (string-as-unibyte (substring out 0 j)))))
+
+(defun ngit--combined-equality-keys-p ()
+  "Whether current whitespace options alter combined lost-line equality."
+  (or (memq 'ignore-all-space ngit-xdiff--whitespace-options)
+      (memq 'ignore-space-change ngit-xdiff--whitespace-options)
+      (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options)
+      (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options)))
+
+(defun ngit-diff--whitespace-visible-changes-p (repo changes &optional context)
+  "Whether CHANGES contain patch-visible changes under xdiff whitespace flags.
+This check is only needed for exit-code and quiet handling; diff.c's
+diff_flush bases these results on content after whitespace matching."
+  (seq-some
+   (lambda (c)
+     (let ((status (aref c 1)))
+       (or (ngit--unmerged-stages c)
+           ;; Additions, deletions, renames, and mode changes remain visible
+           ;; even when their text lines compare equal.
+           (not (and (= status ?M) (= (aref c 2) (aref c 4))))
+           (let* ((old-path (or (aref c 8) (aref c 0)))
+                  (old (or (and (> (length c) 10) (aref c 10))
+                           (ngit--diff-blob repo (aref c 2) (aref c 3))))
+                  (new (or (aref c 7) (ngit--diff-blob repo (aref c 4) (aref c 5))))
+                  (binary (or (ngit--binary-p repo old-path old)
+                              (ngit--binary-p repo (aref c 0) new))))
+             (or binary
+                 (not (string= (ngit-xdiff-unified old new (or context 3)) "")))))))
+   changes))
+
+(defun ngit-diff--exit-visible-changes-p (repo changes formats out &optional context)
+  "Whether diff changes should set --exit-code for FORMATS and OUT."
+  (cond ((memq out '(name-only name-status))
+         (or changes nil))
+        ((or (memq 'stat formats) (memq 'shortstat formats) (memq 'numstat formats))
+         (ngit-diff--whitespace-visible-changes-p repo changes context))
+        ((memq 'raw formats) (or changes nil))
+        ((or (memq 'patch formats)
+             (memq 'none formats))
+         (ngit-diff--whitespace-visible-changes-p repo changes context))
+        ;; diff_flush does not use the content queue for summary-only output.
+        (t nil)))
+
 (defun ngit--combined-coalesce (base new parent)
   "Coalesce lost lines NEW into BASE for PARENT using git's LCS ties."
   (cond
@@ -331,9 +404,21 @@ Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
    (t
     (let* ((a (vconcat base)) (b (vconcat new))
            (na (length a)) (nb (length b))
+           (compare-keys (ngit--combined-equality-keys-p))
+           (keys-a (and compare-keys (make-vector na nil)))
+           (keys-b (and compare-keys (make-vector nb nil)))
            (lcs (make-vector (1+ na) nil))
            (dir (make-vector (1+ na) nil))
            (i 0) j)
+      (when compare-keys
+        (while (< i na)
+          (aset keys-a i (ngit--combined-whitespace-key (aref (aref a i) 0)))
+          (setq i (1+ i)))
+        (setq i 0)
+        (while (< i nb)
+          (aset keys-b i (ngit--combined-whitespace-key (aref (aref b i) 0)))
+          (setq i (1+ i)))
+        (setq i 0))
       (while (<= i na)
         (aset lcs i (make-vector (1+ nb) 0))
         (aset dir i (make-vector (1+ nb) 'base))
@@ -347,7 +432,11 @@ Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
         (setq j 1)
         (while (<= j nb)
           (cond
-           ((string= (aref (aref a (1- i)) 0) (aref (aref b (1- j)) 0))
+           ;; combine-diff.c:match_string_spaces uses these same whitespace
+           ;; flags when it coalesces lines deleted by each parent.
+           ((if compare-keys
+                (equal (aref keys-a (1- i)) (aref keys-b (1- j)))
+              (string= (aref (aref a (1- i)) 0) (aref (aref b (1- j)) 0)))
             (aset (aref lcs i) j (1+ (aref (aref lcs (1- i)) (1- j))))
             (aset (aref dir i) j 'match))
            ((>= (aref (aref lcs i) (1- j))
@@ -707,6 +796,11 @@ numbers of the blank lines git flags at the end of the new file
          (binary (and (or (and old-bin (/= old-mode ngit-mode-gitlink))
                           (and new-bin (/= new-mode ngit-mode-gitlink)))
                       (or (ngit--binary-p repo path-a old) (ngit--binary-p repo path-b new))))
+         (hunks (and (not binary) (ngit-xdiff-unified old new ctx)))
+         (whitespace-empty
+          (and ngit-xdiff--whitespace-options
+               old-bin (or new-bin new-data) (= old-mode new-mode)
+               (not rename) (not binary) (string= hunks "")))
          (full-index (or ngit-diff--full-index
                          (and binary ngit-diff--binary-patch-function)))
          (header (list (concat "diff --git " a-name " " b-name "\n"))))
@@ -729,7 +823,7 @@ numbers of the blank lines git flags at the end of the new file
                     (if (= old-mode new-mode) (concat " " (ngit--octal6 old-mode)) "")
                     "\n")
             header))
-    (progn
+    (unless whitespace-empty
       (apply #'ngit--emit (nreverse header))
       (cond
        (binary
@@ -738,15 +832,14 @@ numbers of the blank lines git flags at the end of the new file
               (funcall ngit-diff--binary-patch-function old new)
             (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
        (t
-        (let ((hunks (ngit-xdiff-unified old new ctx)))
-          (unless (string= hunks "")
+        (unless (string= hunks "")
             ;; diff.c appends a tab to a name containing a space.
             (ngit--emit "--- " lbl-a (if (and old-bin (string-search " " path-a)) "\t" "")
                         "\n+++ " lbl-b
                         (if (and (or new-bin new-data) (string-search " " path-b)) "\t" "")
                         "\n"
                         (if ngit-diff--mark-blank-eof (ngit-diff--blank-eof-mark old new) "")
-                        hunks))))))))
+                        hunks)))))))
 
 ;;;; Patches in parallel
 
@@ -1236,21 +1329,21 @@ expression."
                (not (string-prefix-p "-z=" arg))
                (not (string-match-p "\\`-U[0-9]+\\'" arg)))
       (cond
-       ((and (string-match "\\`-\\(?:[zpsuR]*\\)U\\(.+\\)\\'" arg)
+       ((and (string-match "\\`-\\(?:[zpsuRwb]*\\)U\\(.+\\)\\'" arg)
              (not (string-match-p "\\`[+-]?[0-9]+\\'" (match-string 1 arg))))
         (ngit--die-with 129 "error: --unified expects a numerical value"))
-       ((string-match "\\`-\\([zpsuR]+\\)U\\([0-9]+\\)\\'" arg)
+       ((string-match "\\`-\\([zpsuRwb]+\\)U\\([0-9]+\\)\\'" arg)
         (setq args
               (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
                               (string-to-list (match-string 1 arg)))
                       (cons (concat "-U" (match-string 2 arg)) (cdr args)))))
-       ((string-match "\\`-\\([zpsu]*\\)M\\(.*\\)\\'" arg)
+       ((string-match "\\`-\\([zpsuwb]*\\)M\\(.*\\)\\'" arg)
         (setq args
               (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
                               (string-to-list (match-string 1 arg)))
                       (cons (concat "-M" (match-string 2 arg)) (cdr args)))))
        (t
-        (let ((i 1) (supported "zpsuR") (known-unsupported "ablwBCDGIOSWXU"))
+        (let ((i 1) (supported "zpsuRwb") (known-unsupported "alBCDGIOSWXU"))
           (while (and (< i (length arg))
                       (memq (aref arg i) (string-to-list supported)))
             (setq i (1+ i)))
@@ -1265,7 +1358,7 @@ expression."
                (t
                 (ngit--die-with 129 "error: invalid option: %s\n%s"
                                 arg ngit-diff--usage)))))))))
-    (ngit--short-options args nil "zpsuR" "" nil)))
+    (ngit--short-options args nil "zpsuRwb" "" nil)))
 
 (defun ngit-cmd-diff (repo args)
   "git diff; --color[=WHEN] and color.diff / color.ui colour the output
@@ -1310,6 +1403,7 @@ a path outside the work tree, two paths are compared
         ;; Eager, as git_default_core_config() rejects a bad value up front.
         (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
         (ngit-diff--binary-patch-function nil)
+        (ngit-xdiff--whitespace-options nil)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
          (let ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) "")))
@@ -1324,6 +1418,8 @@ a path outside the work tree, two paths are compared
               ;; diff.c:diff_opt_parse treats -z as a boolean, not --null.
               ((string= a "-z") (setq ngit-diff--zero t))
               ((string= a "-R") (setq reverse-diff t))
+              ((ngit-xdiff--whitespace-option a)
+               (push (ngit-xdiff--whitespace-option a) ngit-xdiff--whitespace-options))
               ((or (string-prefix-p "-z=" a) (string= a "--null")
                    (string-prefix-p "--null=" a))
                (unless invalid-zero-option (setq invalid-zero-option a)))
@@ -1558,7 +1654,7 @@ a path outside the work tree, two paths are compared
         (when (and (not quiet)
                    (seq-some (lambda (format) (memq format '(stat shortstat numstat))) formats))
           (require 'ngit-diff-stat)
-          (ngit-diff--emit-stats repo changes formats)
+          (ngit-diff--emit-stats repo changes formats ctx)
           (setq separator (and changes t)))
         (when (and (not quiet) (memq 'summary formats))
           (require 'ngit-log)
@@ -1651,7 +1747,12 @@ a path outside the work tree, two paths are compared
       (ngit-native-write-stderr
        (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n"
                ngit-rename-limit-warning)))
-    (if (and exit-code (or changes combined-output)) 1 0))))
+    (if (and exit-code
+             (if ngit-xdiff--whitespace-options
+                 (ngit-diff--exit-visible-changes-p
+                  repo changes (if quiet '(none) formats) (if quiet nil out) ctx)
+               (or changes combined-output)))
+        1 0))))
 
 (provide 'ngit-diff)
 

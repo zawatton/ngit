@@ -185,19 +185,19 @@ check 'diff --no-index -zQp matches Git unknown-option parsing' diff --no-index 
 check 'diff --no-index -pU1' diff --no-index -pU1 "$out/base/file.txt" "$out/base/old.txt"
 check 'diff -U1p' diff -U1p
 check 'diff -R' diff -R
-check_ngit_diff_reject 'diff -w follows HEAD rejection' -w diff -w
-check_ngit_diff_reject 'diff -b follows HEAD rejection' -b diff -b
+check 'diff -w' diff -w
+check 'diff -b' diff -b
 check_ngit_diff_reject 'diff -a follows HEAD rejection' -a diff -a
 check 'diff -pR cluster' diff -pR
-check_ngit_diff_reject 'diff -pb rejects first unsupported cluster letter' -b diff -pb
+check 'diff -pb cluster' diff -pb
 check_ngit_diff_reject 'diff -pa rejects first unsupported cluster letter' -a diff -pa
-check_ngit_diff_reject 'diff -wb rejects first unsupported cluster letter' -w diff -wb
-check_ngit_diff_reject 'diff --ignore-all-space follows HEAD rejection' --ignore-all-space diff --ignore-all-space
+check 'diff -wb cluster' diff -wb
+check 'diff --ignore-all-space' diff --ignore-all-space
 check 'diff --no-index -R' diff --no-index -R "$out/base/file.txt" "$out/base/old.txt"
 check 'diff --no-index -pR cluster' diff --no-index -pR "$out/base/file.txt" "$out/base/old.txt"
-check_ngit_diff_reject 'diff --no-index -wb rejects first unsupported cluster letter' -w diff --no-index -wb "$out/base/file.txt" "$out/base/old.txt"
+check 'diff --no-index -wb cluster' diff --no-index -wb "$out/base/file.txt" "$out/base/old.txt"
 check_ngit_diff_reject 'diff --no-index -a follows HEAD rejection' -a diff --no-index -a "$out/base/file.txt" "$out/base/old.txt"
-check_ngit_diff_reject 'diff --no-index --ignore-all-space follows HEAD rejection' --ignore-all-space diff --no-index --ignore-all-space "$out/base/file.txt" "$out/base/old.txt"
+check 'diff --no-index --ignore-all-space' diff --no-index --ignore-all-space "$out/base/file.txt" "$out/base/old.txt"
 check_git_accepts_diff_option 'Git accepts --color-moved' --color-moved -- file.txt
 check_ngit_diff_reject 'diff --color-moved remains unsupported in ngit' --color-moved diff --color-moved
 check_git_accepts_diff_option 'Git accepts --cc' --cc

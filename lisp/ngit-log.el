@@ -15,6 +15,7 @@
 ;;; Code:
 
 (require 'ngit-cli)
+(require 'ngit-xdiff)
 
 ;;;; Commit objects
 
@@ -2671,7 +2672,7 @@ cases: combining marks are zero and East Asian wide characters two."
       (ngit--pprint-rename (aref c 8) (aref c 0))
     (ngit-quote-path (aref c 0))))
 
-(defun ngit--stat-one (repo c)
+(defun ngit--stat-one (repo c &optional context)
   "The diffstat of change C: (ADDED DELETED BINARY), or nil to omit it."
   (let* ((path (aref c 0)) (old-path (or (aref c 8) path))
          (old-bin (aref c 3)) (new-bin (aref c 5))
@@ -2686,7 +2687,7 @@ cases: combining marks are zero and East Asian wide characters two."
      (binary
       (list (if may-differ (length new) 0) (if may-differ (length old) 0) t))
      (may-differ
-      (let ((r (ngit--count-changed-lines old new)))
+      (let ((r (ngit--count-changed-lines old new context)))
         (unless (and (= (aref c 1) ?M) (= (car r) 0) (= (cdr r) 0)
                      (= (aref c 2) (aref c 4)))
           (list (car r) (cdr r) nil))))
@@ -2707,7 +2708,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
   (let* ((texts (and (cdr changes)
                      (ngit-diff--parallel-texts
                       (lambda (c)
-                        (let ((r (ngit--stat-one repo c)))
+                        (let ((r (ngit--stat-one repo c ngit--ld-context)))
                           (ngit--emit (if r (format "%d %d %s" (nth 0 r) (nth 1 r)
                                                     (if (nth 2 r) "1" "0"))
                                         "-"))))
@@ -2729,7 +2730,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                        (let ((f (split-string text " ")))
                          (list (string-to-number (nth 0 f)) (string-to-number (nth 1 f))
                                (string= (nth 2 f) "1")))))
-                 (ngit--stat-one repo c))))
+                 (ngit--stat-one repo c ngit--ld-context))))
         (when r (push (vector c (nth 0 r) (nth 1 r) (nth 2 r)) out)))
       (setq i (1+ i)))
     (nreverse out)))
@@ -3107,6 +3108,7 @@ of the file start, and are dropped."
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
+        (ngit-xdiff--whitespace-options nil)
         (raw-requested nil) (full-index-requested nil) (no-abbrev-requested nil)
         (ngit--mailmap-cache nil)
         (ngit--cg-body nil))
@@ -3131,7 +3133,7 @@ of the file start, and are dropped."
           (setq args
                 (if (= (aref arg 1) ?q)
                     (ngit--short-options args nil "q" "" nil t)
-                    (ngit--short-options args nil "psuz" ""
+                    (ngit--short-options args nil "psuzwb" ""
                                        '((?U . "--unified") (?M . "--find-renames")))))))
       (let* ((a (pop args)) (v nil))
         (cond
@@ -3189,6 +3191,8 @@ of the file start, and are dropped."
          ((string= a "--no-abbrev")
           (setq ngit--merge-abbrev 'full ngit-diff--abbrev-length nil
                 ngit-diff--raw-no-abbrev t no-abbrev-requested t))
+         ((ngit-xdiff--whitespace-option a)
+          (push (ngit-xdiff--whitespace-option a) ngit-xdiff--whitespace-options))
          ((setq v (ngit--log-opt-value a "--date" args))
           (setq date-mode (ngit-parse-date-mode (car v)) date-given t args (cdr v)))
          ((string= a "--decorate") (setq decorate 'short decorate-given t))

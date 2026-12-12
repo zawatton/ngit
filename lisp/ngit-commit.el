@@ -443,13 +443,15 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
       (setq n (1+ n) i (1+ i)))
     (if (and (> len 0) (/= (aref s (1- len)) ?\n)) (1+ n) n)))
 
-(defun ngit--count-changed-lines (old new)
+(defun ngit--count-changed-lines (old new &optional context)
   "Return (ADDED . DELETED) lines between OLD and NEW, as git's diffstat
 \(`ngit-xdiff-changed-lines'; a missing side only counts lines)."
   (cond ((string= old new) (cons 0 0))
-        ((string= old "") (cons (ngit--count-lines new) 0))
-        ((string= new "") (cons 0 (ngit--count-lines old)))
-        (t (ngit-xdiff-changed-lines old new))))
+        ((and (not ngit-xdiff--whitespace-options) (string= old ""))
+         (cons (ngit--count-lines new) 0))
+        ((and (not ngit-xdiff--whitespace-options) (string= new ""))
+         (cons 0 (ngit--count-lines old)))
+        (t (ngit-xdiff-changed-lines old new context))))
 
 (defun ngit--commit-diffstat (repo old-tree new-tree)
   "Emit git's shortstat and summary from OLD-TREE (nil = empty) to NEW-TREE."

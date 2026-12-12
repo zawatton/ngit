@@ -320,7 +320,8 @@ Return nil for zero, or its clamped diff abbreviation width."
   "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
   (ngit-default-abbrev repo)
-  (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil) (reverse-diff nil) (ngit-diff--zero nil)
+  (let ((ctx 3) (formats nil) (quiet nil) (exit-code-requested nil)
+        (paths nil) (end nil) (reverse-diff nil) (ngit-diff--zero nil)
         (summary-requested nil) (relative-requested nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (ngit-diff--abbrev-length nil)
@@ -329,6 +330,7 @@ Return nil for zero, or its clamped diff abbreviation width."
         ;; Eager, as git_default_core_config() rejects a bad value up front.
         (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
         (ngit-diff--binary-patch-function nil)
+        (ngit-xdiff--whitespace-options nil)
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
     (unless (or (string= prefix "") (string-suffix-p "/" prefix))
@@ -342,6 +344,8 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
             ((string= a "-R") (setq reverse-diff t))
+            ((ngit-xdiff--whitespace-option a)
+             (push (ngit-xdiff--whitespace-option a) ngit-xdiff--whitespace-options))
             ((string= a "-z") (setq ngit-diff--zero t))
             ((string-prefix-p "-z=" a)
              (ngit-native-write-stderr "error: unknown switch `='\n")
@@ -385,7 +389,7 @@ Return nil for zero, or its clamped diff abbreviation width."
              (let ((width (ngit-diff-no-index--abbrev-width (substring a 9))))
                (setq ngit-diff--abbrev-length width
                      ngit-diff--raw-no-abbrev (null width))))
-            ((member a '("--exit-code")))
+            ((string= a "--exit-code") (setq exit-code-requested t))
             ((string= a "--quiet") (setq quiet t))
             ((member a '("-p" "--patch" "-u")) (setq formats (cons 'patch (delq 'none formats))))
             ((member a '("-s" "--no-patch")) (setq formats '(none)))
@@ -467,7 +471,29 @@ Return nil for zero, or its clamped diff abbreviation width."
                       (and (seq-some (lambda (c) (= (aref c 1) ?A)) changes)
                            (seq-some (lambda (c) (= (aref c 1) ?D)) changes))))
              reverse-diff))
-          (if changes 1 0))))))
+          (if (not changes) 0
+            (if (not ngit-xdiff--whitespace-options) 1
+              (if (and (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
+                       (null (delq 'ignore-blank-lines
+                                   (copy-sequence ngit-xdiff--whitespace-options)))
+                       (not exit-code-requested) (not quiet))
+                  1
+              (cond (quiet
+                     (if (ngit-diff-no-index--whitespace-visible-changes-p
+                          repo changes blobs prefix ctx)
+                         1 0))
+                    ((or (memq 'name-only formats) (memq 'name-status formats)) 1)
+                    ((or (memq 'stat formats) (memq 'shortstat formats)
+                         (memq 'numstat formats))
+                     (if (ngit-diff-no-index--whitespace-visible-changes-p
+                          repo changes blobs prefix ctx)
+                         1 0))
+                    ((memq 'raw formats) 1)
+                    ((or (memq 'patch formats) (memq 'none formats))
+                     (if (ngit-diff-no-index--whitespace-visible-changes-p
+                          repo changes blobs prefix ctx)
+                         1 0))
+                    (t 0))))))))))
 
 (defun ngit-diff-no-index--changes (pairs locate blobs)
   "Change vectors for PAIRS, identical pairs dropped; BLOBS maps each
@@ -515,34 +541,55 @@ the first name, or nil when it is absent."
          (old (or d1 "")) (new (or d2 ""))
          (binary (or (and one (ngit-diff-no-index--binary-p repo prefix one old))
                      (and two (ngit-diff-no-index--binary-p repo prefix two new))))
+         (hunks (and (not binary) (ngit-xdiff-unified old new ctx)))
+         (whitespace-empty
+          (and ngit-xdiff--whitespace-options one two (= m1 m2)
+               (not score) (not binary) (string= hunks "")))
          (full-index (or ngit-diff--full-index
                          (and binary ngit-diff--binary-patch-function))))
-    (ngit--emit "diff --git " a-name " " b-name "\n")
-    (cond ((null one) (ngit--emit "new file mode " (ngit--octal6 m2) "\n"))
-          ((null two) (ngit--emit "deleted file mode " (ngit--octal6 m1) "\n"))
-          ((/= m1 m2) (ngit--emit "old mode " (ngit--octal6 m1) "\nnew mode " (ngit--octal6 m2) "\n")))
-    (when score
-      (ngit--emit "similarity index " (number-to-string score)
-                  "%\nrename from " (ngit-diff-no-index--quote-path one)
-                  "\nrename to " (ngit-diff-no-index--quote-path two) "\n"))
-    (unless (equal b1 b2)
-      ;; Standard input has no object name.
-      (ngit--emit "index " (ngit--abbrev-bin
-                            repo (unless (ngit-diff-no-index--special-p one) b1) full-index)
-                  ".." (ngit--abbrev-bin
-                        repo (unless (ngit-diff-no-index--special-p two) b2) full-index)
-                  (if (= m1 m2) (concat " " (ngit--octal6 m1)) "") "\n"))
-    (cond (binary
-           (unless (equal b1 b2)
-             (if ngit-diff--binary-patch-function
-                 (funcall ngit-diff--binary-patch-function old new)
-               (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
-          (t
-           (let ((hunks (ngit-xdiff-unified old new ctx)))
+    (unless whitespace-empty
+      (ngit--emit "diff --git " a-name " " b-name "\n")
+      (cond ((null one) (ngit--emit "new file mode " (ngit--octal6 m2) "\n"))
+            ((null two) (ngit--emit "deleted file mode " (ngit--octal6 m1) "\n"))
+            ((/= m1 m2) (ngit--emit "old mode " (ngit--octal6 m1) "\nnew mode " (ngit--octal6 m2) "\n")))
+      (when score
+        (ngit--emit "similarity index " (number-to-string score)
+                    "%\nrename from " (ngit-diff-no-index--quote-path one)
+                    "\nrename to " (ngit-diff-no-index--quote-path two) "\n"))
+      (unless (equal b1 b2)
+        ;; Standard input has no object name.
+        (ngit--emit "index " (ngit--abbrev-bin
+                              repo (unless (ngit-diff-no-index--special-p one) b1) full-index)
+                    ".." (ngit--abbrev-bin
+                          repo (unless (ngit-diff-no-index--special-p two) b2) full-index)
+                    (if (= m1 m2) (concat " " (ngit--octal6 m1)) "") "\n"))
+      (cond (binary
+             (unless (equal b1 b2)
+               (if ngit-diff--binary-patch-function
+                   (funcall ngit-diff--binary-patch-function old new)
+                 (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
+            (t
              (unless (string= hunks "")
                (ngit--emit "--- " lbl-a (if (and one (string-search " " one)) "\t" "")
                            "\n+++ " lbl-b (if (and two (string-search " " two)) "\t" "")
                            "\n" hunks)))))))
+
+(defun ngit-diff-no-index--whitespace-visible-change-p (repo c blobs prefix context)
+  "Whether no-index change C has patch-visible content under whitespace flags."
+  (let* ((status (aref c 1))
+         (old-name (aref c 8)) (new-name (aref c 0))
+         (old (or (and (aref c 3) (gethash (aref c 3) blobs)) ""))
+         (new (or (aref c 7) "")))
+    (or (not (and (= status ?M) (= (aref c 2) (aref c 4))))
+        (and old-name (ngit-diff-no-index--binary-p repo prefix old-name old))
+        (and (/= status ?D) (ngit-diff-no-index--binary-p repo prefix new-name new))
+        (not (string= (ngit-xdiff-unified old new context) "")))))
+
+(defun ngit-diff-no-index--whitespace-visible-changes-p (repo changes blobs prefix context)
+  "Whether no-index CHANGES contain patch-visible changes under whitespace flags."
+  (seq-some (lambda (c)
+              (ngit-diff-no-index--whitespace-visible-change-p repo c blobs prefix context))
+            changes))
 
 (defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix &optional hash-candidates reverse)
   "Emit CHANGES in FORMATS as diff_flush does."
@@ -552,6 +599,13 @@ the first name, or nil when it is absent."
                     ((memq 'raw formats) 'raw)))
          (formats (if (memq out '(name-only name-status)) (list out) formats))
          (summary-output nil)
+         (visible-changes
+          (if ngit-xdiff--whitespace-options
+              (seq-filter
+               (lambda (c)
+                 (ngit-diff-no-index--whitespace-visible-change-p repo c blobs prefix ctx))
+               changes)
+            changes))
          (data (lambda (bin) (if bin (gethash bin blobs) ""))))
     ;; noindex_filespec has no repository object names, so diff_flush_raw
     ;; prints zero IDs while retaining the file modes and selected names.
@@ -579,7 +633,7 @@ the first name, or nil when it is absent."
            (if ngit-diff--zero "\0" "\n")))))
     (when (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats)
       (let (entries)
-        (dolist (c changes)
+        (dolist (c visible-changes)
           (let* ((sides (ngit-diff-no-index--sides c))
                  (one (or (car sides) "/dev/null")) (two (or (cadr sides) "/dev/null"))
                  (old (funcall data (aref c 3))) (new (funcall data (aref c 5)))
@@ -590,7 +644,7 @@ the first name, or nil when it is absent."
                                   (ngit-diff-no-index--path-bytes one))))
             (push (if binary
                       (vector display (length new) (length old) t)
-                    (let ((n (ngit--count-changed-lines old new)))
+                    (let ((n (ngit--count-changed-lines old new ctx)))
                       (vector display (car n) (cdr n) nil)))
                   entries)))
         (setq entries (nreverse entries))
@@ -617,7 +671,7 @@ the first name, or nil when it is absent."
       (let ((summary (seq-filter (lambda (c)
                                    (or (memq (aref c 1) '(?A ?D ?R))
                                        (/= (aref c 2) (aref c 4))))
-                                 changes)))
+                                   visible-changes)))
         (when summary
           (setq summary-output t)
           (ngit--emit-summary
@@ -632,7 +686,7 @@ the first name, or nil when it is absent."
                (or (seq-some (lambda (f) (memq f '(stat shortstat numstat raw))) formats)
                    summary-output))
       (ngit--emit (if ngit-diff--zero "\0" "\n")))
-    (dolist (c changes)
+    (dolist (c (if (memq out '(name-only name-status)) changes visible-changes))
       (let* ((sides (ngit-diff-no-index--sides c))
              (one (car sides)) (two (cadr sides)) (status (aref c 1)))
         (pcase out
