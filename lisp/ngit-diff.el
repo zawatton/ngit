@@ -64,7 +64,7 @@
   "Return PATH as emitted by diff name formats (see diff.c:diff_flush)."
   (if ngit-diff--zero path (ngit-quote-path path)))
 
-(defun ngit-diff--emit-raw (repo changes &optional new-zero hash-candidates)
+(defun ngit-diff--emit-raw (repo changes &optional new-zero hash-candidates old-zero reverse)
   "Emit CHANGES in Git's raw format, as diff_flush_raw in diff.c.
 NEW-ZERO marks work-tree sides whose IDs stay zero; HASH-CANDIDATES records
 whose IDs diffcore-rename.c:hash_filespec populated.  Raw records use mode
@@ -74,15 +74,25 @@ pairs, abbreviated object names, status and quoted paths."
            (old-mode (aref c 2)) (new-mode (aref c 4))
            ;; diff-lib.c:run_diff_files leaves work-tree object names zero;
            ;; gitlinks and diffcore rename candidates retain their IDs.
-           (old-bin (aref c 3))
-           (new-bin (and (or (not (or (eq new-zero t)
-                                     (and (hash-table-p new-zero)
-                                          (gethash (aref c 0) new-zero))))
+           (old-zero-p (or (eq old-zero t)
+                           (and (hash-table-p old-zero)
+                                (gethash (aref c 0) old-zero))))
+           (new-zero-p (or (eq new-zero t)
+                           (and (hash-table-p new-zero)
+                                (gethash (aref c 0) new-zero))))
+           (old-keep (or (and reverse hash-candidates
+                              (memq status '(?A ?D ?R)))
+                         (and reverse (= old-mode ngit-mode-gitlink)
+                              (not (and (listp (aref c 6))
+                                        (memq 'new-commits (aref c 6)))))))
+           (old-bin (if (and old-zero-p (not old-keep)) nil (aref c 3)))
+           (new-bin (and (or (not new-zero-p)
                              (and (= new-mode ngit-mode-gitlink)
                                   (not (and (listp (aref c 6))
                                             (memq 'new-commits (aref c 6)))))
+                             reverse
                              (and hash-candidates (memq status '(?A ?D ?R ?U))))
-                         (aref c 5)))
+                       (aref c 5)))
            (width ngit-diff--raw-no-abbrev))
       (ngit--emit
        (format ":%06o %06o %s %s %s"
@@ -91,7 +101,8 @@ pairs, abbreviated object names, status and quoted paths."
                (ngit--abbrev-bin repo new-bin width)
                (if (or (= status ?R) (and (= status ?U) (aref c 8)))
                    (format "%c%03d" status (ngit-similarity-percent c))
-                 (string (if (eq (aref c 6) 'ita) ?A status))))
+               (string (if (and (not reverse)
+                                  (eq (aref c 6) 'ita)) ?A status))))
        (if ngit-diff--zero "\0" "\t")
        (if (and (= status ?R) (aref c 8))
            (concat (ngit-diff--output-path (ngit-diff--display (aref c 8)))
@@ -122,10 +133,46 @@ pairs, abbreviated object names, status and quoted paths."
       (setq n (1+ n)))
     (substring path n)))
 
+(defun ngit-diff--reverse-change (repo change)
+  "Return CHANGE with its old and new sides swapped (diff.c:diff_change)."
+  (let* ((c (copy-sequence change))
+         (path (aref c 0)) (status (aref c 1))
+         (old-mode (aref c 2)) (old-bin (aref c 3))
+         (new-mode (aref c 4)) (new-bin (aref c 5))
+         (new-data (aref c 7))
+         (old-data nil)
+         (worktree-bin (or new-bin
+                           (and new-data
+                                (let ((bin (ngit-hash-blob new-data)))
+                                  (puthash bin new-data ngit--diff-blob-cache)
+                                  bin)))))
+    (when (and new-data worktree-bin ngit--spec-data-table)
+      (puthash worktree-bin new-data ngit--spec-data-table))
+    ;; diff_change swaps filespecs before diffcore; preserve a work-tree
+    ;; blob's data when it becomes the new side.
+    (aset c 0 (or (aref c 8) path))
+    (aset c 1 (cond ((= status ?A) ?D) ((= status ?D) ?A) (t status)))
+    (while (< (length c) 11) (setq c (vconcat c (vector nil))))
+    (aset c 10 new-data)
+    (aset c 2 new-mode) (aset c 3 worktree-bin)
+    (aset c 4 old-mode) (aset c 5 old-bin)
+    (when (or (eq (aref c 6) 'ita)
+              (and (listp (aref c 6)) (memq 'ita (aref c 6))))
+      (aset c 6 (if (listp (aref c 6))
+                    (delq 'ita (copy-sequence (aref c 6))) nil)))
+    (aset c 7 old-data)
+    (aset c 8 nil)
+    ;; For a rename pair, the two display paths exchange roles.
+    (when (and (= status ?R) (aref change 8))
+      (aset c 0 (aref change 8))
+      (aset c 8 path))
+    c))
+
 (defvar ngit--diff-blob-cache (make-hash-table :test 'equal)
   "Object id -> content of recent blobs read by `ngit--diff-blob'.")
 
 (defvar ngit--diff-blob-bytes 0)
+(defvar ngit--spec-data-table nil)
 
 (defconst ngit--diff-blob-limit (* 48 1024 1024)
   "Bytes of blob content `ngit--diff-blob' keeps before starting afresh.")
@@ -142,7 +189,9 @@ objects are otherwise read afresh), so `ngit-xdiff--split-shared' finds
 its records again; callers must not modify it."
   (cond ((null bin) "")
         ((= mode ngit-mode-gitlink) (concat "Subproject commit " (ngit-hex bin) "\n"))
-        (t (or (gethash bin ngit--diff-blob-cache)
+        (t (or (and ngit--spec-data-table
+                    (gethash bin ngit--spec-data-table))
+               (gethash bin ngit--diff-blob-cache)
                (let ((data (cdr (ngit-read-object repo bin))))
                  (when (> (+ ngit--diff-blob-bytes (length data)) ngit--diff-blob-limit)
                    (clrhash ngit--diff-blob-cache)
@@ -618,14 +667,14 @@ numbers of the blank lines git flags at the end of the new file
       (format "\0E %d %d\n" (1+ (- (ngit--count-lines old) l1))
               (1+ (- (ngit--count-lines new) l2))))))
 
-(defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin new-mode new-bin
-                                  new-data dirty rename ctx)
+(defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
+                                  new-data dirty rename ctx &optional reverse)
   "Emit one file pair; a nil BIN means that side is absent."
-  (let* ((a-name (ngit-quote-path (concat "a/" (ngit-diff--display path-a))))
-         (b-name (ngit-quote-path (concat "b/" (ngit-diff--display path-b))))
+  (let* ((a-name (ngit-quote-path (concat (if reverse "b/" "a/") (ngit-diff--display path-a))))
+         (b-name (ngit-quote-path (concat (if reverse "a/" "b/") (ngit-diff--display path-b))))
          (lbl-a (if old-bin a-name "/dev/null"))
          (lbl-b (if (or new-bin new-data) b-name "/dev/null"))
-         (old (ngit--diff-blob repo old-mode old-bin))
+         (old (or old-data (ngit--diff-blob repo old-mode old-bin)))
          (new (cond ((and new-bin (= new-mode ngit-mode-gitlink))
                      (concat "Subproject commit " (ngit-hex new-bin) (if dirty "-dirty" "") "\n"))
                     (new-data new-data)
@@ -895,23 +944,27 @@ whatever else a worker changes is lost."
                             nil log t 'silent))))
         (and ok texts)))))
 
-(defun ngit--emit-patch (repo c ctx)
+(defun ngit--emit-patch (repo c ctx &optional reverse)
   (let* ((path (aref c 0))
          (old-path (or (aref c 8) path))
          (old-mode (aref c 2)) (new-mode (aref c 4))
          (flags (aref c 6))
          (dirty (and (listp flags) (or (memq 'modified flags) (memq 'untracked flags))))
+         (new-dirty (and dirty (not reverse)))
+         (old-data (cond ((and reverse dirty (= old-mode ngit-mode-gitlink))
+                          (concat "Subproject commit " (ngit-hex (aref c 3)) "-dirty\n"))
+                         ((and (> (length c) 10) (aref c 10)) (aref c 10))))
          (new-bin (aref c 5)))
     (if (and (aref c 3) (or new-bin (aref c 7))
              (/= (logand old-mode #o170000) (logand new-mode #o170000)))
         (progn
-          (ngit--emit-patch-part repo old-path path old-mode (aref c 3) 0 nil nil nil nil ctx)
-          (ngit--emit-patch-part repo old-path path 0 nil new-mode new-bin (aref c 7) nil nil ctx))
-      (ngit--emit-patch-part repo old-path path old-mode (aref c 3) new-mode new-bin
-                             (aref c 7) dirty
+          (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data 0 nil nil nil nil ctx reverse)
+          (ngit--emit-patch-part repo old-path path 0 nil nil new-mode new-bin (aref c 7) nil nil ctx reverse))
+      (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data new-mode new-bin
+                             (aref c 7) new-dirty
                              (and (= (aref c 1) ?R)
                                   (if (> (length c) 9) (/ (* (aref c 9) 100) 60000) 100))
-                             ctx))))
+                             ctx reverse))))
 
 (defun ngit--unmerged-stages (c)
   (let ((extra (aref c 6)))
@@ -976,7 +1029,7 @@ whatever else a worker changes is lost."
                          (t ?M))
                    old-mode old-bin new-mode new-bin flags data))))
 
-(defun ngit--unmerged-name-queue (repo changes cached renames &optional minimum)
+(defun ngit--unmerged-name-queue (repo changes cached renames &optional minimum reverse)
   "Expand unmerged CHANGES as Git's non-combined name queue."
   (let (queue)
     (dolist (c changes)
@@ -994,7 +1047,7 @@ whatever else a worker changes is lost."
             (push placeholder queue))
           (unless cached
             (let ((ordinary (ngit--unmerged-stage2-change repo c)))
-              (when ordinary (push ordinary queue)))))))
+              (when ordinary (push (if reverse (ngit-diff--reverse-change repo ordinary) ordinary) queue)))))))
     (setq queue (nreverse queue))
     (when renames
       (require 'ngit-rename)
@@ -1158,10 +1211,10 @@ expression."
                (not (string-prefix-p "-z=" arg))
                (not (string-match-p "\\`-U[0-9]+\\'" arg)))
       (cond
-       ((and (string-match "\\`-\\(?:[zpsu]*\\)U\\(.+\\)\\'" arg)
+       ((and (string-match "\\`-\\(?:[zpsuR]*\\)U\\(.+\\)\\'" arg)
              (not (string-match-p "\\`[+-]?[0-9]+\\'" (match-string 1 arg))))
         (ngit--die-with 129 "error: --unified expects a numerical value"))
-       ((string-match "\\`-\\([zpsu]+\\)U\\([0-9]+\\)\\'" arg)
+       ((string-match "\\`-\\([zpsuR]+\\)U\\([0-9]+\\)\\'" arg)
         (setq args
               (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
                               (string-to-list (match-string 1 arg)))
@@ -1172,7 +1225,7 @@ expression."
                               (string-to-list (match-string 1 arg)))
                       (cons (concat "-M" (match-string 2 arg)) (cdr args)))))
        (t
-        (let ((i 1) (supported "zpsu") (known-unsupported "ablwBCDGIOSRWXU"))
+        (let ((i 1) (supported "zpsuR") (known-unsupported "ablwBCDGIOSWXU"))
           (while (and (< i (length arg))
                       (memq (aref arg i) (string-to-list supported)))
             (setq i (1+ i)))
@@ -1187,7 +1240,7 @@ expression."
                (t
                 (ngit--die-with 129 "error: invalid option: %s\n%s"
                                 arg ngit-diff--usage)))))))))
-    (ngit--short-options args nil "zpsu" "" nil)))
+    (ngit--short-options args nil "zpsuR" "" nil)))
 
 (defun ngit-cmd-diff (repo args)
   "git diff; --color[=WHEN] and color.diff / color.ui colour the output
@@ -1224,7 +1277,7 @@ a path outside the work tree, two paths are compared
 (defun ngit--cmd-diff-1 (repo args)
   (let ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil) (renames (ngit-config-get repo "diff.renames"))
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
-        (exit-code nil) (quiet nil) (combined-output nil)
+        (exit-code nil) (quiet nil) (combined-output nil) (reverse-diff nil)
         (raw-zero-paths nil) (ngit-diff--zero nil) (invalid-zero-option nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
@@ -1236,7 +1289,8 @@ a path outside the work tree, two paths are compared
         (ngit-diff--relative-prefix
          (let ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) "")))
            (if (string= prefix "") "" (concat prefix "/"))))
-        (ngit-rename-limit-warning nil))
+        (ngit-rename-limit-warning nil)
+        (ngit--spec-data-table nil))
     (setq renames (ngit-config-renames-p repo "diff.renames" t))
     (while args
       (setq args (ngit-diff--short-options args))
@@ -1244,6 +1298,7 @@ a path outside the work tree, two paths are compared
         (cond ((member a '("--cached" "--staged")) (setq cached t))
               ;; diff.c:diff_opt_parse treats -z as a boolean, not --null.
               ((string= a "-z") (setq ngit-diff--zero t))
+              ((string= a "-R") (setq reverse-diff t))
               ((or (string-prefix-p "-z=" a) (string= a "--null")
                    (string-prefix-p "--null=" a))
                (unless invalid-zero-option (setq invalid-zero-option a)))
@@ -1417,10 +1472,18 @@ a path outside the work tree, two paths are compared
         (setq changes (seq-filter (lambda (c)
                                     (string-prefix-p ngit-diff--relative-prefix (aref c 0)))
                                   changes)))
+      ;; diff_change/diff_addremove swap sides before diffcore.  Combined
+      ;; unmerged records stay combined, matching Git's combined diff path.
+      (when reverse-diff
+        (setq ngit--spec-data-table (make-hash-table :test 'equal))
+        (setq changes
+              (mapcar (lambda (c)
+                        (if (ngit--unmerged-stages c) c
+                          (ngit-diff--reverse-change repo c))) changes)))
       (cond
        ((or (memq out '(name-only name-status))
             (and (not (eq out 'patch)) (not (memq 'none formats))))
-        (setq changes (ngit--unmerged-name-queue repo changes cached renames minimum)
+        (setq changes (ngit--unmerged-name-queue repo changes cached renames minimum reverse-diff)
               expanded-unmerged t))
        ((and (eq out 'patch) (not cached) (null revs))
         (let (combined queued)
@@ -1428,7 +1491,7 @@ a path outside the work tree, two paths are compared
             (if (ngit--combined-change-p c) (push c combined) (push c queued)))
           (setq changes
                 (append (nreverse combined)
-                        (ngit--unmerged-name-queue repo (nreverse queued) nil renames minimum))
+                        (ngit--unmerged-name-queue repo (nreverse queued) nil renames minimum reverse-diff))
                 expanded-unmerged t)))
        (renames
         (require 'ngit-rename)
@@ -1456,13 +1519,15 @@ a path outside the work tree, two paths are compared
         (when (and (not quiet) (memq 'raw formats))
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
           (ngit-diff--emit-raw repo changes
-                               (and (not cached) raw-zero-paths)
+                               (and (not reverse-diff) (not cached) raw-zero-paths)
                                (and renames
                                     (or (seq-some (lambda (c)
                                                     (or (= (aref c 1) ?R)
                                                         (and (= (aref c 1) ?U) (aref c 8)))) changes)
                                         (and (seq-some (lambda (c) (= (aref c 1) ?A)) changes)
-                                             (seq-some (lambda (c) (= (aref c 1) ?D)) changes)))))
+                                             (seq-some (lambda (c) (= (aref c 1) ?D)) changes))))
+                               (and reverse-diff (not cached) raw-zero-paths)
+                               reverse-diff)
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end)
           (setq separator (and changes t)))
         (when (and (not quiet)
@@ -1495,7 +1560,7 @@ a path outside the work tree, two paths are compared
                          (progn
                            (require 'ngit-log)
                            (ngit-diff--parallel-texts
-                            (lambda (c) (ngit--emit-patch repo c ctx)) changes
+                            (lambda (c) (ngit--emit-patch repo c ctx reverse-diff)) changes
                             (lambda () (ngit--prewarm-diff-attrs repo changes)))))))
          (when texts
            (mapc #'ngit--emit texts)
@@ -1514,7 +1579,7 @@ a path outside the work tree, two paths are compared
                            (if (aref c 8) (concat (ngit-diff--output-path (ngit-diff--display (aref c 8))) (if ngit-diff--zero "\0" "\t")) "")
                            (ngit-diff--output-path (ngit-diff--display (aref c 0))) (if ngit-diff--zero "\0" "\n")))
               ('raw nil)
-              (_ (ngit--emit-patch repo c ctx)))
+              (_ (ngit--emit-patch repo c ctx reverse-diff)))
           (let* ((stages (ngit--unmerged-stages c))
                  (stage2 (and stages (aref stages 2)))
                  (stage3 (and stages (aref stages 3)))
@@ -1534,7 +1599,11 @@ a path outside the work tree, two paths are compared
                 ((and stage2 stage3) (ngit--emit-combined repo c stage2 stage3 ctx))
                 (t
                  (ngit--emit "* Unmerged path " (ngit-diff--display (or (aref c 8) (aref c 0))) "\n")
-                 (when ordinary (ngit--emit-patch repo ordinary ctx))))))))))
+                 (when ordinary (ngit--emit-patch repo
+                                                  (if reverse-diff
+                                                      (ngit-diff--reverse-change repo ordinary)
+                                                    ordinary)
+                                                  ctx reverse-diff))))))))))
        (when (memq out '(name-only name-status))
          (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end))
     (when ngit-rename-limit-warning

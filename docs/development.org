@@ -460,6 +460,7 @@ sh test/diff-binary.sh          # diff --binary/--no-binary output, binary patch
 sh test/diff-raw.sh             # diff --raw/--patch-with-raw records, ordering, abbreviations and no-index
 sh test/short-options.sh        # clustered short-option parsing across read and write commands
 sh test/diff-z.sh               # diff -z path bytes, NUL records and mixed patch output
+sh test/diff-reverse.sh         # diff -R side swapping across formats and path pairs
 sh test/status-branch.sh       # status branch headers, upstream counts, flags and path encoding against Git
 sh test/quotepath.sh            # core.quotePath output across log, show, tree, grep, blame and format-patch
 sh test/git-dir-worktree.sh     # GIT_DIR/GIT_WORK_TREE and core.worktree discovery, path interpretation, work-tree commands

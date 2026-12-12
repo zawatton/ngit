@@ -22,7 +22,8 @@
 (defun ngit-diff--stat-counts (repo c)
   "(ADDED DELETED BINARY) of the ordinary change C."
   (let* ((path (aref c 0)) (old-path (or (aref c 8) path))
-         (old (ngit--diff-blob repo (aref c 2) (aref c 3)))
+         (old (or (and (> (length c) 10) (aref c 10))
+                  (ngit--diff-blob repo (aref c 2) (aref c 3))))
          (new (or (aref c 7) (ngit--diff-blob repo (aref c 4) (aref c 5))))
          (binary (or (ngit--binary-p repo old-path old) (ngit--binary-p repo path new))))
     (if binary

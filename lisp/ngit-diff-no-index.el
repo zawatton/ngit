@@ -247,7 +247,7 @@ streams."
                     (directory-files file nil nil t))
         #'string<))
 
-(defun ngit-diff-no-index--walk (n1 n2 locate fail)
+(defun ngit-diff-no-index--walk (n1 n2 locate fail &optional reverse)
   "queue_diff for display names N1 and N2 (nil when absent).
 LOCATE maps a name to the file to read; FAIL reports a missing one.
 Return the file pairs as (ONE . TWO) sides, in output order."
@@ -274,11 +274,14 @@ Return the file pairs as (ONE . TWO) sides, in output order."
                              (ngit-diff-no-index--walk
                               (and (<= comp 0) (ngit-diff-no-index--join n1 (car e1)))
                               (and (>= comp 0) (ngit-diff-no-index--join n2 (car e2)))
-                              locate fail))
+                              locate fail reverse))
                             pairs))
               (when (<= comp 0) (setq e1 (cdr e1)))
               (when (>= comp 0) (setq e2 (cdr e2))))))
-      (push (cons (and n1 (cons n1 mode1)) (and n2 (cons n2 mode2))) pairs))
+      (push (if reverse
+                (cons (and n2 (cons n2 mode2)) (and n1 (cons n1 mode1)))
+              (cons (and n1 (cons n1 mode1)) (and n2 (cons n2 mode2))))
+            pairs))
     (nreverse pairs)))
 
 (defun ngit-diff-no-index--strip-slash (name)
@@ -317,7 +320,7 @@ Return nil for zero, or its clamped diff abbreviation width."
   "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
   (ngit-default-abbrev repo)
-  (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil) (ngit-diff--zero nil)
+  (let ((ctx 3) (formats nil) (quiet nil) (paths nil) (end nil) (reverse-diff nil) (ngit-diff--zero nil)
         (summary-requested nil) (relative-requested nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (ngit-diff--abbrev-length nil)
@@ -338,6 +341,7 @@ Return nil for zero, or its clamped diff abbreviation width."
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
+            ((string= a "-R") (setq reverse-diff t))
             ((string= a "-z") (setq ngit-diff--zero t))
             ((string-prefix-p "-z=" a)
              (ngit-native-write-stderr "error: unknown switch `='\n")
@@ -450,7 +454,7 @@ Return nil for zero, or its clamped diff abbreviation width."
       (when (equal p2 "/dev/null") (setq p2 nil))
       (catch 'ngit-diff-no-index--failed
         (let* ((blobs (make-hash-table :test 'equal))
-               (pairs (and (or p1 p2) (ngit-diff-no-index--walk p1 p2 locate fail)))
+               (pairs (and (or p1 p2) (ngit-diff-no-index--walk p1 p2 locate fail reverse-diff)))
                (changes (ngit-diff-no-index--changes pairs locate blobs)))
           (when renames
             (let ((ngit--spec-data-table blobs))
@@ -461,7 +465,8 @@ Return nil for zero, or its clamped diff abbreviation width."
              (and (memq 'raw formats) renames
                   (or (seq-some (lambda (c) (= (aref c 1) ?R)) changes)
                       (and (seq-some (lambda (c) (= (aref c 1) ?A)) changes)
-                           (seq-some (lambda (c) (= (aref c 1) ?D)) changes))))))
+                           (seq-some (lambda (c) (= (aref c 1) ?D)) changes))))
+             reverse-diff))
           (if changes 1 0))))))
 
 (defun ngit-diff-no-index--changes (pairs locate blobs)
@@ -499,12 +504,12 @@ the first name, or nil when it is absent."
       (ngit--binary-p repo (concat prefix name) data)
     (let ((nul (string-search "\0" data))) (and nul (< nul 8000) t))))
 
-(defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx)
+(defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx &optional reverse)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
   (let* ((a-name (ngit-diff-no-index--quote-path
-                  (concat "a/" (ngit-diff-no-index--strip-slash (or one two)))))
+                  (concat (if reverse "b/" "a/") (ngit-diff-no-index--strip-slash (or one two)))))
          (b-name (ngit-diff-no-index--quote-path
-                  (concat "b/" (ngit-diff-no-index--strip-slash (or two one)))))
+                  (concat (if reverse "a/" "b/") (ngit-diff-no-index--strip-slash (or two one)))))
          (lbl-a (if one a-name "/dev/null"))
          (lbl-b (if two b-name "/dev/null"))
          (old (or d1 "")) (new (or d2 ""))
@@ -539,7 +544,7 @@ the first name, or nil when it is absent."
                            "\n+++ " lbl-b (if (and two (string-search " " two)) "\t" "")
                            "\n" hunks)))))))
 
-(defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix &optional hash-candidates)
+(defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix &optional hash-candidates reverse)
   "Emit CHANGES in FORMATS as diff_flush does."
   (let* ((out (cond ((memq 'name-status formats) 'name-status)
                     ((memq 'name-only formats) 'name-only)
@@ -643,12 +648,12 @@ the first name, or nil when it is absent."
            (let ((d1 (funcall data (aref c 3))) (d2 (funcall data (aref c 5))))
              (if (= status ?T)
                  (progn
-                   (ngit-diff-no-index--part repo prefix one nil (aref c 2) 0 (aref c 3) nil d1 nil nil ctx)
-                   (ngit-diff-no-index--part repo prefix nil two 0 (aref c 4) nil (aref c 5) nil d2 nil ctx))
+                   (ngit-diff-no-index--part repo prefix one nil (aref c 2) 0 (aref c 3) nil d1 nil nil ctx reverse)
+                   (ngit-diff-no-index--part repo prefix nil two 0 (aref c 4) nil (aref c 5) nil d2 nil ctx reverse))
                (ngit-diff-no-index--part
                 repo prefix one two (aref c 2) (aref c 4) (aref c 3) (aref c 5)
                 (and one d1) (and two d2)
-                (and (= status ?R) (ngit-similarity-percent c)) ctx)))))))))
+                (and (= status ?R) (ngit-similarity-percent c)) ctx reverse)))))))))
 
 (provide 'ngit-diff-no-index)
 
