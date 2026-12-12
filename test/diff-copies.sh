@@ -169,6 +169,11 @@ check 'log follow copies on unsupported path' log --follow --find-copies-harder 
 check 'log double -C finds unchanged sources' log -C -C --name-status -1 "$copies"
 check 'show double -C finds unchanged sources' show -C -C --stat --summary "$copies"
 check 'log -C with diff.renames=copies finds unchanged sources' -c diff.renames=copies log -C --name-status -1 "$copies"
+check 'log -C -C then --no-find-copies-harder' log -C -C --no-find-copies-harder --name-status -1 "$copies"
+check 'show -C -C then -M keeps harder copies' show -C -C -M --name-status "$copies"
+check 'log -M then -C -C' log -M -C -C --name-status -1 "$copies"
+check 'diff.renames=copies with -C then --no-find-copies-harder' -c diff.renames=copies log -C --no-find-copies-harder --name-status -1 "$copies"
+check 'diff no-renames then -C -C' show --no-renames -C -C --name-status "$copies"
 
 # No-index directory diffs exercise copy detection on Git's two filesystem
 # trees; the file-pair controls also pin the conventional difference exit.

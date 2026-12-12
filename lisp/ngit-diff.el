@@ -1195,7 +1195,8 @@ whatever else a worker changes is lost."
   (require 'ngit-rename)
   (let ((changed (make-hash-table :test 'equal)) (out nil))
     (dolist (c changes) (puthash (aref c 0) t changed))
-    (cl-labels ((emit (path mode bin)
+    (let ((emit
+           (lambda (path mode bin)
          (when (and (or (ngit--regular-p mode) (= mode ngit-mode-symlink))
                     (not (gethash path changed))
                              (or (string= ngit-diff--relative-prefix "")
@@ -1205,14 +1206,14 @@ whatever else a worker changes is lost."
                                   items (list (vector path ?M mode bin mode bin nil nil nil)))))
                     (let ((spec (ngit--spec path mode bin))
                           (change (vector path ?M mode bin mode bin nil nil nil)))
-                      (push (vector spec change 1) out)))))
+                      (push (vector spec change 1) out))))))
       (if index-sources
           (let ((entries (ngit-index-entries repo)))
             (dotimes (i (length entries))
               (let ((entry (aref entries i)))
                 (when (= (aref entry 3) 0)
-                  (emit (aref entry 0) (aref entry 2) (aref entry 1))))))
-        (when tree (ngit--flatten-tree repo tree "" #'emit))))
+                  (funcall emit (aref entry 0) (aref entry 2) (aref entry 1))))))
+        (when tree (ngit--flatten-tree repo tree "" emit))))
     (nreverse out)))
 
 (defun ngit--diffcore-apply-options (repo changes renames minimum copies copy-sources break-scores)

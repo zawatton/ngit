@@ -3353,10 +3353,15 @@ of the file start, and are dropped."
           (setq ngit--ld-renames t ngit--ld-copies nil
                 ngit--ld-minimum (ngit--parse-rename-score (match-string 1 a))))
          ((member a '("-C" "--find-copies" "--find-copies="))
+          ;; diff.c diff_opt_find_copies: -C while copy detection is
+          ;; already on (a second -C, or diff.renames=copies) sets
+          ;; find_copies_harder.
+          (when ngit--ld-copies (setq ngit--ld-copies-harder t))
           (setq ngit--ld-renames t ngit--ld-copies (if ngit--ld-copies 2 1)
                 ngit--ld-minimum nil))
          ((or (string-match "\\`-C\\(.+\\)\\'" a)
               (string-match "\\`--find-copies=\\(.+\\)\\'" a))
+          (when ngit--ld-copies (setq ngit--ld-copies-harder t))
           (setq ngit--ld-renames t ngit--ld-copies (if ngit--ld-copies 2 1)
                 ngit--ld-minimum (ngit--log-copy-score (match-string 1 a))))
          ((string= a "--find-copies-harder")
@@ -3388,11 +3393,6 @@ of the file start, and are dropped."
                        (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
                    (setq paths (append paths (delete "--" args)) args nil))
                   (t (ngit--bad-revision a))))))))
-    ;; diff.c diff_opt_find_copies: a -C given while copy detection is
-    ;; already on (a second -C, or diff.renames=copies) also sets
-    ;; find_copies_harder.
-    (when (and ngit--ld-copies (> ngit--ld-copies 1))
-      (setq ngit--ld-copies-harder t))
     (when ngit--ld-copies-harder
       (setq ngit--ld-copies (max 1 (or ngit--ld-copies 0))))
     (when raw-requested
