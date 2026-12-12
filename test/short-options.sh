@@ -205,14 +205,7 @@ check_ngit_diff_reject 'diff --cc remains unsupported in ngit' --cc diff --cc
 check 'log -sp -1' log -sp -1
 check 'log -ps -1' log -ps -1
 check 'log -pU1 -1' log -pU1 -1
-"$ngit" -C "$out/base" log -pz -1 >"$out/no" 2>"$out/ne"; nr=$?
-printf 'fatal: unrecognized argument: -pz\n' >"$out/expected"
-if [ "$nr" -eq 128 ] && [ ! -s "$out/no" ] && cmp -s "$out/expected" "$out/ne"; then
-  pass=$((pass + 1))
-else
-  fail=$((fail + 1)); echo "FAIL log -pz -1 follows HEAD rejection (rc $nr)"
-  diff "$out/expected" "$out/ne" | head -6
-fi
+check 'log -pz -1' log -pz -1
 check 'log -1p' log -1p
 check 'log -n1p' log -n1p
 check 'log -p1' log -p1

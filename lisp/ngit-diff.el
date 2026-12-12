@@ -32,6 +32,10 @@
   "Non-nil when raw output must print full object names.")
 (defvar ngit-diff--zero nil
   "Non-nil when diff path records use unquoted NUL-terminated paths.")
+(defvar ngit-diff--tag-machine-records nil
+  "Non-nil when machine records are tagged for graph-aware log output.")
+(defvar ngit-diff--suppress-machine-graph-prefix nil
+  "Non-nil when a tagged record consumes but does not emit graph padding.")
 (defconst ngit-diff--color-opaque-start 'ngit-diff--color-opaque-start)
 (defconst ngit-diff--color-opaque-end 'ngit-diff--color-opaque-end)
 (defvar ngit-diff--color-opaque-used nil)
@@ -63,6 +67,26 @@
 (defun ngit-diff--output-path (path)
   "Return PATH as emitted by diff name formats (see diff.c:diff_flush)."
   (if ngit-diff--zero path (ngit-quote-path path)))
+
+(defun ngit-diff--emit-machine-record (record)
+  "Emit RECORD, tagging it when graph-aware log output is being built."
+  (if ngit-diff--tag-machine-records
+      (push (list 'ngit-diff-machine-record ngit-diff--suppress-machine-graph-prefix record)
+            ngit--out)
+    (ngit--emit record)))
+
+(defun ngit-diff--emit-name-record (status path &optional old-path)
+  "Emit a name-only or name-status record for PATH.
+STATUS is nil for name-only; OLD-PATH adds a rename or copy source."
+  (let ((term (if ngit-diff--zero "\0" "\n"))
+        (sep (if ngit-diff--zero "\0" "\t")))
+    (let ((record
+           (if (null status)
+               (concat (ngit-diff--output-path path) term)
+             (concat status sep
+                     (if old-path (concat (ngit-diff--output-path old-path) sep) "")
+                     (ngit-diff--output-path path) term))))
+      (ngit-diff--emit-machine-record record))))
 
 (defun ngit-diff--emit-raw (repo changes &optional new-zero hash-candidates old-zero reverse)
   "Emit CHANGES in Git's raw format, as diff_flush_raw in diff.c.
@@ -1570,14 +1594,25 @@ a path outside the work tree, two paths are compared
        (dolist (c (unless (or changes-emitted (eq out 'raw)) changes))
         (if (null (ngit--unmerged-stages c))
             (pcase out
-              ('name-only (ngit--emit (ngit-diff--output-path (ngit-diff--display (aref c 0))) (if ngit-diff--zero "\0" "\n")))
+              ('name-only
+               (if ngit-diff--zero
+                   (ngit-diff--emit-name-record nil (ngit-diff--display (aref c 0)))
+                 (ngit--emit (ngit-quote-path (ngit-diff--display (aref c 0))) "\n")))
               ('name-status
-               (ngit--emit (if (= (aref c 1) ?R)
-                               (format "R%03d" (ngit-similarity-percent c))
-                             (string (if (eq (aref c 6) 'ita) ?A (aref c 1))))
-                           (if ngit-diff--zero "\0" "\t")
-                           (if (aref c 8) (concat (ngit-diff--output-path (ngit-diff--display (aref c 8))) (if ngit-diff--zero "\0" "\t")) "")
-                           (ngit-diff--output-path (ngit-diff--display (aref c 0))) (if ngit-diff--zero "\0" "\n")))
+               (if ngit-diff--zero
+                   (ngit-diff--emit-name-record
+                    (if (= (aref c 1) ?R)
+                        (format "R%03d" (ngit-similarity-percent c))
+                      (string (if (eq (aref c 6) 'ita) ?A (aref c 1))))
+                    (ngit-diff--display (aref c 0))
+                    (and (aref c 8) (ngit-diff--display (aref c 8))))
+                 (ngit--emit (if (= (aref c 1) ?R)
+                                 (format "R%03d" (ngit-similarity-percent c))
+                               (string (if (eq (aref c 6) 'ita) ?A (aref c 1))))
+                             "\t"
+                             (if (aref c 8)
+                                 (concat (ngit-quote-path (ngit-diff--display (aref c 8))) "\t") "")
+                             (ngit-quote-path (ngit-diff--display (aref c 0))) "\n")))
               ('raw nil)
               (_ (ngit--emit-patch repo c ctx reverse-diff)))
           (let* ((stages (ngit--unmerged-stages c))
@@ -1587,10 +1622,15 @@ a path outside the work tree, two paths are compared
                                 (ngit--unmerged-stage2-change repo c))))
             (pcase out
               ('name-only
-               (ngit--emit (ngit-diff--output-path (ngit-diff--display (aref c 0))) (if ngit-diff--zero "\0" "\n")))
+               (if ngit-diff--zero
+                   (ngit-diff--emit-name-record nil (ngit-diff--display (aref c 0)))
+                 (ngit--emit (ngit-quote-path (ngit-diff--display (aref c 0))) "\n")))
               ('name-status
-               (ngit--emit (if (aref c 8) "U100" "U") (if ngit-diff--zero "\0" "\t")
-                           (ngit-diff--output-path (ngit-diff--display (or (aref c 8) (aref c 0)))) (if ngit-diff--zero "\0" "\n")))
+               (if ngit-diff--zero
+                   (ngit-diff--emit-name-record (if (aref c 8) "U100" "U")
+                                                 (ngit-diff--display (or (aref c 8) (aref c 0))))
+                 (ngit--emit (if (aref c 8) "U100" "U") "\t"
+                             (ngit-quote-path (ngit-diff--display (or (aref c 8) (aref c 0)))) "\n")))
               ('raw nil)
               (_
                (cond

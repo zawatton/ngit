@@ -14,6 +14,27 @@
 (defvar ngit-diff--color-opaque-start)
 (defvar ngit-diff--color-opaque-end)
 
+(defun ngit-diff--emit-numstat-entry (entry)
+  "Emit one [CHANGE ADDED DELETED BINARY] numstat record.
+Use NUL-separated raw paths when `ngit-diff--zero' is non-nil."
+  (let* ((change (aref entry 0))
+         (unmerged (eq (aref entry 3) 'unmerged))
+         (old-name (aref change 8))
+         (new-name (aref change 0))
+         (old-name (and old-name (if unmerged (ngit-diff--display old-name) old-name)))
+         (new-name (if unmerged (ngit-diff--display new-name) new-name))
+         (numbers (cond (unmerged "0\t0\t")
+                        ((aref entry 3) "-\t-\t")
+                        (t (format "%d\t%d\t" (aref entry 1) (aref entry 2))))))
+    (ngit-diff--emit-machine-record
+     (concat numbers
+             (if ngit-diff--zero
+                 (if (and old-name (not (equal old-name new-name)))
+                     (concat "\0" old-name "\0" new-name)
+                   new-name)
+               (ngit--stat-print-name change))
+             (if ngit-diff--zero "\0" "\n")))))
+
 (defun ngit-diff--stat-summary (entries adds dels)
   (let ((files 0))
     (dolist (e entries) (unless (eq (aref e 3) 'unmerged) (setq files (1+ files))))
@@ -132,24 +153,13 @@ NUL-terminated numstat records follow diff.c:show_numstat."
   (let ((entries (ngit-diff--stat-entries repo changes)))
     (when (memq 'numstat formats)
       (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
-      (dolist (e entries)
-        (let ((zero-name
-               (when ngit-diff--zero
-                 (let* ((unmerged (eq (aref e 3) 'unmerged))
-                        (old-name (aref (aref e 0) 8))
-                        (new-name (aref (aref e 0) 0))
-                        (old-name (and old-name (if unmerged (ngit-diff--display old-name) old-name)))
-                        (new-name (if unmerged (ngit-diff--display new-name) new-name)))
-                   (if (and old-name (not (equal old-name new-name)))
-                       (concat "\0" old-name "\0" new-name)
-                     new-name)))))
+      (if ngit-diff--zero
+          (dolist (e entries) (ngit-diff--emit-numstat-entry e))
+        (dolist (e entries)
           (ngit--emit (cond ((eq (aref e 3) 'unmerged) "0\t0\t")
-                           ((aref e 3) "-\t-\t")
-                           (t (format "%d\t%d\t" (aref e 1) (aref e 2))))
-                      (if ngit-diff--zero
-                          zero-name
-                        (ngit--stat-print-name (aref e 0)))
-                      (if ngit-diff--zero "\0" "\n"))))
+                            ((aref e 3) "-\t-\t")
+                            (t (format "%d\t%d\t" (aref e 1) (aref e 2))))
+                      (ngit--stat-print-name (aref e 0)) "\n")))
       (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end))
     (when (memq 'stat formats) (ngit-diff--emit-stat entries))
     (when (and (memq 'shortstat formats) entries)

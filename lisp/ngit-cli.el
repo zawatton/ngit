@@ -523,6 +523,11 @@ before it is a bad revision."
   (concat (make-string (max 0 (- 6 (length mode))) ?0) mode " " type " " hex
           "\t" (ngit-quote-path path) "\n"))
 
+(defun ngit--tree-line-zero (mode type hex path)
+  "Emit one -z record like builtin/ls-tree.c's show_tree_common_default_long."
+  (concat (make-string (max 0 (- 6 (length mode))) ?0) mode " " type " " hex
+          "\t" path "\0"))
+
 (defun ngit--emit-tree (repo hex prefix recursive show-trees name-only)
   (dolist (e (ngit-parse-tree (cdr (ngit-read-object repo (ngit-unhex hex)))))
     (let* ((mode (nth 0 e))
@@ -579,8 +584,9 @@ before it is a bad revision."
              (t (ngit--die "fatal: unsupported cat-file mode %s" mode))))
           0)))))
 
-(defun ngit--ls-tree-emit (repo hex prefix items display-prefix recursive show-trees name-only)
-  "Emit literal ITEMS from HEX; keep object paths separate from display paths."
+(defun ngit--ls-tree-emit (repo hex prefix items display-prefix recursive show-trees name-only zero)
+  "Emit literal ITEMS from HEX, following builtin/ls-tree.c's tree printers.
+The -z name-only path follows show_tree_name_only; paths stay raw bytes."
   (dolist (entry (ngit-parse-tree (cdr (ngit-read-object repo (ngit-unhex hex)))))
     (let* ((mode (nth 0 entry))
            (type (ngit-mode-type mode))
@@ -593,21 +599,25 @@ before it is a bad revision."
       (when (or (and selected (not descend))
                 (and tree show-trees (or selected ancestor)))
         (let ((display (ngit-paths-relative display-prefix path)))
-          (ngit--emit (if name-only (concat (ngit-quote-path display) "\n")
-                        (ngit--tree-line mode type ehex display)))))
+          (if zero
+              (ngit--emit (if name-only (concat display "\0")
+                            (ngit--tree-line-zero mode type ehex display)))
+            (ngit--emit (if name-only (concat (ngit-quote-path display) "\n")
+                          (ngit--tree-line mode type ehex display))))))
       (when descend
         (ngit--ls-tree-emit repo ehex (concat path "/") items display-prefix
-                            recursive show-trees name-only)))))
+                            recursive show-trees name-only zero)))))
 
 (defun ngit-cmd-ls-tree (repo args)
-  (let ((recursive nil) (show-trees nil) (name-only nil) (rev nil)
+  (let ((recursive nil) (show-trees nil) (name-only nil) (zero nil) (rev nil)
         (full-name nil) (full-tree nil) (paths nil) (literal nil))
     (while args
       (unless literal
-        (setq args (ngit--short-options args "ls-tree" "rt" "" nil)))
+        (setq args (ngit--short-options args "ls-tree" "rtz" "" nil)))
       (let ((a (pop args)))
       (cond (literal (if rev (push a paths) (setq rev a)))
             ((string= a "--") (setq literal t))
+            ((string= a "-z") (setq zero t))
             ((string= a "-r") (setq recursive t))
             ((string= a "-t") (setq show-trees t))
             ((member a '("--name-only" "--name-status")) (setq name-only t))
@@ -635,7 +645,7 @@ before it is a bad revision."
                     (list (if (or full-tree (string= invocation-prefix "")) ""
                             (concat invocation-prefix "/"))))))
       (ngit--ls-tree-emit repo (ngit-peel repo (ngit-rev-parse repo rev) 'tree) "" items
-                          (if full-name "" invocation-prefix) recursive show-trees name-only))
+                          (if full-name "" invocation-prefix) recursive show-trees name-only zero))
     0))
 
 ;;;; log

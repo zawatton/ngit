@@ -18,6 +18,9 @@
 
 ;;;; Commit objects
 
+(defvar ngit-diff--zero nil
+  "Non-nil when log diff records use literal NUL-terminated paths.")
+
 ;; A commit is [HEX FLAGS PARENTS DATE TREE DATA AUTHOR COMMITTER MESSAGE
 ;; AUX PARSED ORIG-PARENTS GRAPH-HINT].  PARENTS is a list of commits that
 ;; simplification and parent rewriting may change; ORIG-PARENTS keeps the
@@ -2570,6 +2573,33 @@ the new PENDING, or the symbol `not-a-rev'."
         (ngit--emit (substring text pos end))
         (setq pos end)))))
 
+(defun ngit--graph-prefix-plain (text)
+  "Emit ordinary TEXT with graph padding at line and NUL boundaries."
+  (when ngit--pp-color (setq text (ngit--color-log-diff text)))
+  (let ((pos 0) nul)
+    (while (setq nul (string-search "\0" text pos))
+      (ngit--graph-prefix-lines (substring text pos nul))
+      (ngit--emit "\0")
+      (setq pos (1+ nul)))
+    (ngit--graph-prefix-lines (substring text pos))))
+
+(defun ngit--graph-prefix-parts (parts)
+  "Emit tagged machine PARTS and ordinary text with graph padding.
+NUL path fields remain grouped in their record."
+  (let ((plain nil))
+    (dolist (part parts)
+      (if (and (consp part) (eq (car part) 'ngit-diff-machine-record))
+          (progn
+            (when plain
+              (ngit--graph-prefix-plain (apply #'concat (nreverse plain)))
+              (setq plain nil))
+            (if (cadr part)
+                (let ((ngit--out nil)) (ngit-graph-show-padding))
+              (ngit-graph-show-padding))
+            (ngit--emit (caddr part)))
+        (push part plain)))
+    (when plain (ngit--graph-prefix-plain (apply #'concat (nreverse plain))))))
+
 ;;;; Diff output for log (log-tree.c, diff.c diff_flush)
 
 (defvar ngit--ld-formats nil "Diff output formats requested for log.")
@@ -2809,24 +2839,37 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
                                  (ngit-quote-path path)))))))))
 
 (defun ngit--emit-log-diff (repo changes)
-  "diff_flush for the requested formats."
+  "Emit requested formats as log-tree.c:log_tree_diff_flush does."
   (let ((sep 0) (fmts ngit--ld-formats))
     (when (or (memq 'name-only fmts) (memq 'name-status fmts))
-      (dolist (c changes)
-        (if (memq 'name-status fmts)
-            (ngit--emit (if (memq (aref c 1) '(?R ?C))
-                            (format "%c%03d\t%s\t" (aref c 1) (ngit-similarity-percent c)
-                                    (ngit-quote-path (aref c 8)))
-                          (concat (string (aref c 1)) "\t"))
-                        (ngit-quote-path (aref c 0)) "\n")
-          (ngit--emit (ngit-quote-path (aref c 0)) "\n")))
+      (if ngit-diff--zero
+          (dolist (c changes)
+            (if (memq 'name-status fmts)
+                (ngit-diff--emit-name-record
+                 (if (memq (aref c 1) '(?R ?C))
+                     (format "%c%03d" (aref c 1) (ngit-similarity-percent c))
+                   (string (aref c 1)))
+                 (aref c 0) (and (memq (aref c 1) '(?R ?C)) (aref c 8)))
+              (ngit-diff--emit-name-record nil (aref c 0))))
+        (dolist (c changes)
+          (if (memq 'name-status fmts)
+              (ngit--emit (if (memq (aref c 1) '(?R ?C))
+                              (format "%c%03d\t%s\t" (aref c 1) (ngit-similarity-percent c)
+                                      (ngit-quote-path (aref c 8)))
+                            (concat (string (aref c 1)) "\t"))
+                          (ngit-quote-path (aref c 0)) "\n")
+            (ngit--emit (ngit-quote-path (aref c 0)) "\n"))))
       (setq sep (1+ sep)))
     (when (or (memq 'stat fmts) (memq 'shortstat fmts) (memq 'numstat fmts))
       (let ((entries (ngit--stat-entries repo changes)))
         (when (memq 'numstat fmts)
-          (dolist (e entries)
-            (ngit--emit (if (aref e 3) "-\t-\t" (format "%d\t%d\t" (aref e 1) (aref e 2)))
-                        (ngit--stat-print-name (aref e 0)) "\n")))
+          (if ngit-diff--zero
+              (progn
+                (require 'ngit-diff-stat)
+                (dolist (e entries) (ngit-diff--emit-numstat-entry e)))
+            (dolist (e entries)
+              (ngit--emit (if (aref e 3) "-\t-\t" (format "%d\t%d\t" (aref e 1) (aref e 2)))
+                          (ngit--stat-print-name (aref e 0)) "\n"))))
         (when (memq 'stat fmts) (ngit--emit-stat entries))
         (when (and (memq 'shortstat fmts) entries)
           (let ((adds 0) (dels 0))
@@ -2840,7 +2883,9 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
       (ngit--emit-summary changes)
       (setq sep (1+ sep)))
     (when (memq 'patch fmts)
-      (when (> sep 0) (ngit--emit "\n"))
+      (when (> sep 0)
+        (if ngit-diff--zero (ngit-diff--emit-machine-record "\0")
+          (ngit--emit "\n")))
       (let* ((emit-one
               (lambda (c)
                 (if (/= (aref c 1) ?C) (ngit--emit-patch repo c ngit--ld-context)
@@ -3044,6 +3089,7 @@ of the file start, and are dropped."
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
         (ngit--pp-color (ngit--diff-color repo args))
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
+        (ngit-diff--zero nil)
         (ngit--mailmap-cache nil)
         (ngit--cg-body nil))
     (setq ngit--rv-repo repo
@@ -3067,7 +3113,7 @@ of the file start, and are dropped."
           (setq args
                 (if (= (aref arg 1) ?q)
                     (ngit--short-options args nil "q" "" nil t)
-                    (ngit--short-options args nil "psu" ""
+                    (ngit--short-options args nil "psuz" ""
                                        '((?U . "--unified") (?M . "--find-renames")))))))
       (let* ((a (pop args)) (v nil))
         (cond
@@ -3092,6 +3138,7 @@ of the file start, and are dropped."
          ((member a '("--use-mailmap" "--mailmap")) (setq ngit--pp-mailmap t))
          ((member a '("--no-use-mailmap" "--no-mailmap")) (setq ngit--pp-mailmap nil))
          ((ngit--color-option-p a))
+         ((string= a "-z") (setq ngit-diff--zero t))
          ((string= a "-m") (setq ngit--ld-merge 'separate ngit--rv-simplify-history nil))
          ((member a '("--cc" "-c"))
           (require 'ngit-show)
@@ -3190,7 +3237,8 @@ of the file start, and are dropped."
          ((string= a "--no-graph") (setq graph nil))
          ((member a '("-p" "-u" "--patch")) (push 'patch ngit--ld-formats) (setq no-output nil))
          ((member a '("-s" "--no-patch")) (setq ngit--ld-formats nil no-output t))
-         ((member a '("-q" "--quiet")))
+         ((member a '("-q" "--quiet"))
+          (unless (memq 'patch ngit--ld-formats) (setq no-output t)))
          ((string= a "--stat") (push 'stat ngit--ld-formats))
          ((string= a "--shortstat") (push 'shortstat ngit--ld-formats))
          ((string= a "--numstat") (push 'numstat ngit--ld-formats))
@@ -3330,8 +3378,9 @@ of the file start, and are dropped."
               (when (or (null parent) changes)
               ;; show_log
               (when (and shown-one (not terminator))
-                (unless missing-newline (ngit-graph-show-padding))
-                (ngit--emit "\n"))
+                (unless (and ngit-diff--zero (not terminator))
+                  (unless missing-newline (ngit-graph-show-padding)))
+                (ngit--emit (if ngit-diff--zero "\0" "\n")))
               (setq shown-one t)
               (when ngit--log-show-state (aset ngit--log-show-state 0 t))
               (ngit-graph-show-commit)
@@ -3369,26 +3418,37 @@ of the file start, and are dropped."
                 (ngit-graph-show-commit-msg msg)
                 (when (and terminator (not (and user (string= user ""))))
                   (unless missing-newline (ngit-graph-show-padding))
-                  (ngit--emit "\n")))
+                  (ngit--emit (if ngit-diff--zero "\0" "\n"))))
               (when (or changes combined)
                 ;; log_tree_diff_flush: a separator after a verbose header,
                 ;; then the diff, each line behind the graph padding.
-                (let ((text (let ((ngit--out nil))
-                              (unless (or (and (not combined) (eq pretty 'oneline))
-                                          (and user (string= user "")))
-                                (ngit--emit (if (and (not combined) (memq 'stat ngit--ld-formats)
-                                                     (memq 'patch ngit--ld-formats))
-                                                "---" "")
-                                            "\n"))
-                              (cond (combined (ngit--show-merge-diff repo c))
-                                    ((cdr pre) (ngit--emit (cdr pre)))
-                                    (t (ngit--emit-log-diff repo changes)))
-                              (apply #'concat (nreverse ngit--out)))))
-                  (when ngit--pp-color (setq text (ngit--color-log-diff text)))
-                  (if ngit--graph (ngit--graph-prefix-lines text) (ngit--emit text)))))
+                (let* ((tag-records (and ngit--graph ngit-diff--zero))
+                       (parts (let ((ngit--out nil)
+                                    (ngit-diff--tag-machine-records tag-records))
+                                (unless (or (and (not combined) (eq pretty 'oneline))
+                                            (and user (string= user "")))
+                                  (let ((separator (if (and combined ngit-diff--zero) "\0" "\n")))
+                                    (ngit--emit (if (and (not combined) (memq 'stat ngit--ld-formats)
+                                                         (memq 'patch ngit--ld-formats))
+                                                    "---" ""))
+                                    (if (and combined ngit-diff--zero)
+                                        (ngit-diff--emit-machine-record separator)
+                                      (ngit--emit separator))))
+                                (cond (combined (ngit--show-merge-diff repo c))
+                                      ((cdr pre) (ngit--emit (cdr pre)))
+                                      (t (ngit--emit-log-diff repo changes)))
+                                (nreverse ngit--out)))
+                       (text (unless tag-records (apply #'concat parts))))
+                  (cond (ngit--graph
+                         (if tag-records (ngit--graph-prefix-parts parts)
+                           (when ngit--pp-color (setq text (ngit--color-log-diff text)))
+                           (ngit--graph-prefix-lines text)))
+                        (t
+                         (when ngit--pp-color (setq text (ngit--color-log-diff text)))
+                         (ngit--emit text)))))
               )))
             (setq c (if ngit--rv-reverse (pop commits) (ngit--log-next repo)))))))
-    0))
+    0)))
 
 (defvar ngit--log-pre nil
   "Commit -> (CHANGES . TEXT) precomputed by `ngit--log-next', or nil when

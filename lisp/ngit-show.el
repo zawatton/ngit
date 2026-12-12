@@ -10,6 +10,7 @@
 ;;; Code:
 
 (require 'ngit-log)
+(require 'ngit-diff)
 
 ;;;; Dense combined patches
 
@@ -284,12 +285,19 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
         (setq surviving (nreverse surviving))
         (when (or (memq 'name-only fmts) (memq 'name-status fmts))
           (dolist (pairs surviving)
-            (when (memq 'name-status fmts)
-              (ngit--emit (mapconcat (lambda (ch) (string (aref ch 1))) pairs "") "\t"))
-            (ngit--emit (ngit-quote-path (aref (car pairs) 0)) "\n")))
+            (if ngit-diff--zero
+                (let ((ngit-diff--suppress-machine-graph-prefix t))
+                  (ngit-diff--emit-name-record
+                   (and (memq 'name-status fmts)
+                        (mapconcat (lambda (ch) (string (aref ch 1))) pairs ""))
+                   (aref (car pairs) 0)))
+              (when (memq 'name-status fmts)
+                (ngit--emit (mapconcat (lambda (ch) (string (aref ch 1))) pairs "") "\t"))
+              (ngit--emit (ngit-quote-path (aref (car pairs) 0)) "\n"))))
         (when (memq 'patch fmts)
           (when (and surviving (seq-some (lambda (f) (memq f '(stat shortstat numstat name-only name-status))) fmts))
-            (ngit--emit "\n"))
+            (if ngit-diff--zero (ngit-diff--emit-machine-record "\0")
+              (ngit--emit "\n")))
           (dolist (pairs surviving) (ngit--cc-patch repo pairs)))))))
 
 ;;;; Object dispatch
@@ -337,6 +345,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
   "Display objects in command-line order, or walk an explicit range."
   (let ((ngit--attr-skip-index t)
         (opts nil) (objects nil) (paths nil) (walk nil) (diff-given nil)
+        (zero-option nil) (graph-option nil)
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
         (date-mode '(normal))
         (ngit--commit-table (make-hash-table :test 'equal))
@@ -349,7 +358,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
             (if (and (> (length (car args)) 2)
                      (string-prefix-p "-q" (car args)))
                 (ngit--short-options args nil "q" "" nil t)
-              (ngit--short-options args nil "psu" "" '((?U . "--unified")))))
+              (ngit--short-options args nil "psuz" "" '((?U . "--unified")))))
       (let ((a (pop args)))
         (cond
          ((string= a "--") (setq paths (cons "--" args) args nil))
@@ -358,6 +367,9 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
          ((string= a "--do-walk") (setq walk t))
          ((string-prefix-p "-" a)
           (push a opts)
+          (when (string= a "-z") (setq zero-option t))
+          (cond ((string= a "--graph") (setq graph-option t))
+                ((string= a "--no-graph") (setq graph-option nil)))
           (when (or (member a '("--all" "--branches" "--tags" "--remotes" "--not" "-n" "--max-count"))
                     (string-prefix-p "--max-count=" a) (string-prefix-p "-n" a)
                     (string-prefix-p "--branches=" a) (string-prefix-p "--tags=" a)
@@ -438,6 +450,8 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
               (ngit--die "fatal: bad object %s" name))
             (unless (gethash hex seen)
               (puthash hex t seen) (push (cons hex name) pending))))
+        (when (and zero-option graph-option (not walk))
+          (ngit--die "fatal: options '--no-walk' and '--graph' cannot be used together"))
         (dolist (entry (nreverse pending))
           (ngit--show-object repo (car entry) (cdr entry) opts paths tag-format date-mode))))
     0))
