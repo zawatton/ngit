@@ -403,18 +403,37 @@
       (if directory (ngit-seq-run repo (cdr todo) action opts t) 0)))))
 
 (defun ngit-seq-command (repo args action)
+  (when (and (equal action "cherry-pick") (equal args '("-h")))
+    (ngit--option-help "cherry-pick"))
   (let ((opts nil) (control nil) (revisions nil))
     (while args
-      (setq args (ngit--short-options args action "nx" "m" nil))
+      (setq args (ngit--short-options args (and (equal action "cherry-pick") action)
+                                      "nx" "m" nil))
       (let ((arg (pop args)))
         (cond
          ((member arg '("--continue" "--abort" "--skip" "--quit")) (setq control arg))
          ((member arg '("-n" "--no-commit")) (setq opts (plist-put opts :no-commit t)))
          ((equal arg "-x") (setq opts (plist-put opts :record t)))
-         ((member arg '("-m" "--mainline")) (setq opts (plist-put opts :mainline (string-to-number (or (pop args) "0")))))
+         ((equal arg "-m")
+          (setq opts (plist-put opts :mainline
+                                (string-to-number
+                                 (or (pop args)
+                                     (and (equal action "cherry-pick")
+                                          (ngit--option-missing action arg))
+                                     "0")))))
+         ((equal arg "--mainline")
+          (setq opts (plist-put opts :mainline
+                                (string-to-number (or (pop args)
+                                                      (and (equal action "cherry-pick")
+                                                           (ngit--option-missing action arg))
+                                                      "0")))))
          ((string-prefix-p "--mainline=" arg) (setq opts (plist-put opts :mainline (string-to-number (substring arg 11)))))
          ((equal arg "--no-edit") nil)
-         ((string-prefix-p "-" arg) (ngit--die "ngit: %s: unsupported argument %s" action arg))
+         ((string-prefix-p "-" arg)
+          (if (equal action "cherry-pick")
+              (or (ngit--option-error action arg nil)
+                  (ngit--die "ngit: %s: unsupported argument %s" action arg))
+            (ngit--die "ngit: %s: unsupported argument %s" action arg)))
          (t (push arg revisions)))))
     (if control (ngit-seq-control repo action control)
       (ngit-seq-unmerged repo action)
@@ -687,15 +706,20 @@
 
 ;;;###autoload
 (defun ngit-cmd-rebase (repo args)
+  (when (equal args '("-h")) (ngit--option-help "rebase"))
   (let ((onto-name nil) (control nil) (names nil) (no-verify nil))
     (while args
       (let ((arg (pop args)))
-        (cond ((equal arg "--onto") (setq onto-name (pop args)))
+        (cond ((equal arg "-h") (ngit--option-help "rebase"))
+              ((equal arg "--onto") (setq onto-name (or (pop args) (ngit--option-missing "rebase" "--onto"))))
               ((string-prefix-p "--onto=" arg) (setq onto-name (substring arg 7)))
               ((member arg '("--continue" "--skip" "--abort")) (setq control arg))
               ((string= arg "--no-verify") (setq no-verify t))
               ((string= arg "--verify") (setq no-verify nil))
-              ((string-prefix-p "-" arg) (ngit--die "ngit: rebase: unsupported argument %s" arg))
+              ((string-prefix-p "-" arg)
+               (or (ngit--option-error "rebase" arg "error: unknown option '%s'"
+                                       (string-remove-prefix "--" (string-remove-prefix "-" arg)))
+                   (ngit--die "ngit: rebase: unsupported argument %s" arg)))
               (t (push arg names)))))
     (if control (ngit-rebase-control repo control)
       (when (file-directory-p (ngit--merge-file repo "rebase-merge"))

@@ -38,8 +38,17 @@
     (sort records (lambda (a b) (string< (aref a 0) (aref b 0))))))
 
 (defun ngit-worktree-cmd--list (repo args)
+  (when (equal args '("-h")) (ngit--option-help "worktree list"))
+  (setq args (ngit--short-options args "worktree list" "v" "" nil))
   (unless (or (null args) (equal args '("--porcelain")))
-    (ngit--die-with 129 "error: unsupported worktree list option"))
+    (let ((arg (car args)))
+      (when (and (equal arg "--expire") (null (cdr args)))
+        (ngit--option-missing "worktree list" arg))
+      (if (string-prefix-p "-" arg)
+          (or (ngit--option-error "worktree list" arg "error: unknown option '%s'"
+                                  (string-remove-prefix "--" (string-remove-prefix "-" arg)))
+              (ngit--die-with 129 "error: unsupported worktree list option"))
+        (ngit--die-with 129 "error: unsupported worktree list option"))))
   (let* ((main (ngit-worktree-cmd--main-path repo))
          (main-view (vector (ngit-repo-commondir repo)
                             (ngit-repo-commondir repo) main
@@ -139,12 +148,13 @@
        (signal (car err) (cdr err))))))
 
 (defun ngit-worktree-cmd--add (repo args)
+  (when (equal args '("-h")) (ngit--option-help "worktree add"))
   (let ((new-branch nil) (detach nil) (positionals nil) (created-branch nil))
     (while args
-      (setq args (ngit--short-options args "worktree add" "d" "b" nil))
+      (setq args (ngit--short-options args "worktree add" "df" "b" nil))
       (let ((arg (pop args)))
         (cond ((member arg '("-b" "--branch"))
-               (unless args (ngit--die-with 129 "error: option `b' requires a value"))
+               (unless args (ngit--option-missing "worktree add" "-b"))
                (setq new-branch (pop args)))
               ((and (string-prefix-p "-b" arg) (> (length arg) 2))
                (setq new-branch (substring arg 2)))
@@ -152,7 +162,11 @@
               ((string= arg "--") (setq positionals (append (nreverse positionals) args)
                                           args nil))
               ((string-prefix-p "-" arg)
-               (ngit--die-with 129 "error: unknown option `%s'" arg))
+               (or (ngit--option-error "worktree add" arg "error: unknown option '%s'"
+                                       (string-remove-prefix "--" (string-remove-prefix "-" arg)))
+                   (when (and (null args) (equal arg "--reason"))
+                     (ngit--option-missing "worktree add" arg))
+                   (ngit--die-with 129 "error: unknown option `%s'" arg)))
               (t (push arg positionals)))))
     (setq positionals (nreverse positionals))
     (unless (memq (length positionals) '(1 2))
@@ -289,6 +303,7 @@
                             (directory-file-name admin))))))))
 
 (defun ngit-worktree-cmd--remove (repo args)
+  (when (equal args '("-h")) (ngit--option-help "worktree remove"))
   (let ((force 0) (path nil))
     (while args
       (setq args (ngit--short-options args "worktree remove" "f" "" nil))
@@ -296,7 +311,9 @@
       (cond ((member arg '("-f" "--force")) (setq force (1+ force)))
             ((string= arg "-ff") (setq force (+ force 2)))
             ((string-prefix-p "-" arg)
-             (ngit--die-with 129 "error: unknown option `%s'" arg))
+             (or (ngit--option-error "worktree remove" arg "error: unknown option '%s'"
+                                     (string-remove-prefix "--" (string-remove-prefix "-" arg)))
+                 (ngit--die-with 129 "error: unknown option `%s'" arg)))
             (path (ngit--die-with 129 "error: worktree remove needs one path"))
             (t (setq path arg)))))
     (unless path (ngit--die-with 129 "error: worktree remove needs one path"))
@@ -324,7 +341,16 @@
       0)))
 
 (defun ngit-worktree-cmd--prune (repo args)
-  (when args (ngit--die-with 129 "error: worktree prune options are not supported"))
+  (when (equal args '("-h")) (ngit--option-help "worktree prune"))
+  (when args
+    (let ((arg (car args)))
+      (when (and (equal arg "--expire") (null (cdr args)))
+        (ngit--option-missing "worktree prune" arg))
+      (if (string-prefix-p "-" arg)
+          (or (ngit--option-error "worktree prune" arg "error: unknown option '%s'"
+                                  (string-remove-prefix "--" (string-remove-prefix "-" arg)))
+              (ngit--die-with 129 "error: worktree prune options are not supported"))
+        (ngit--die-with 129 "error: worktree prune options are not supported"))))
   (let ((root (ngit-worktree-cmd--admin-root repo)))
     (when (file-directory-p root)
       (dolist (id (directory-files root nil "\\`[^.]"))
@@ -347,7 +373,12 @@
 ;;;###autoload
 (defun ngit-cmd-worktree (repo args)
   "Implement worktree add/list/remove/prune."
+  (when (equal args '("-h")) (ngit--option-help "worktree"))
+  (setq args (ngit--short-options args "worktree" "" "" nil))
   (let ((sub (pop args)))
+    (when (and sub (string-prefix-p "-" sub))
+      (ngit--option-error "worktree" sub "error: unknown option '%s'"
+                          (string-remove-prefix "--" (string-remove-prefix "-" sub))))
     (cond ((string= sub "add") (ngit-worktree-cmd--add repo args))
           ((string= sub "list") (ngit-worktree-cmd--list repo args))
           ((string= sub "remove") (ngit-worktree-cmd--remove repo args))

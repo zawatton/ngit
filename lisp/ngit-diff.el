@@ -1457,6 +1457,33 @@ otherwise exactly two paths trigger implicit mode when either is outside."
                           (ngit-diff-no-index--inside-p repo (cadr rest)))))
            'implicit))))
 
+(defun ngit-diff--reject-boolean-value (command arg)
+  "Reject `=VALUE' on a Git-known no-value option in COMMAND.
+parse-options.c's `do_get_value' rejects values on OPT_BOOL options."
+  (let ((equal-pos (and (stringp arg) (string-match "=" arg))))
+    (when equal-pos
+      (require 'ngit-cli-options)
+      (when (ngit-cli-options--known-option-p command arg)
+        (let* ((option (substring arg 0 equal-pos))
+               (description (ngit-cli-options--option-description command option))
+               (head (and description (car (split-string description "[ \t]\\{2,\\}"))))
+               (negated (string-prefix-p "--no-" option)))
+          (unless (and (not negated) head (string-match-p "[=<]" head))
+            (ngit--option-error command arg "error: option `%s' takes no value"
+                                (substring option 2))))))))
+
+(defun ngit-diff--cached-argument-p (args)
+  "Whether ARGS contains --cached or --staged before its path separator."
+  (catch 'found
+    (while args
+      (cond ((string= (car args) "--") (throw 'found nil))
+            ((member (car args) '("--cached" "--staged"))
+             (throw 'found t)))
+      (setq args (cdr args)))
+    nil))
+
+(defvar ngit-diff--original-arguments nil)
+
 (defun ngit-diff--short-options (args &optional no-index)
   "Expand a supported diff cluster in ARGS; NO-INDEX selects its diagnostics."
   (let ((arg (car args)))
@@ -1501,13 +1528,31 @@ otherwise exactly two paths trigger implicit mode when either is outside."
             (let ((letter (aref arg i)))
               (cond
                ((memq letter (string-to-list known-unsupported))
-                (ngit--die "unsupported diff option -%c" letter))
+                (require 'ngit-cli-options)
+                (let ((unknown
+                       (ngit-cli-options--unknown-cluster-letter
+                        (if no-index "diff --no-index" "diff") arg)))
+                  (cond
+                   ((and (not no-index)
+                         (ngit-diff--cached-argument-p ngit-diff--original-arguments))
+                    (ngit--option-error "diff" arg nil))
+                   (unknown
+                    (if no-index
+                        (progn
+                          (ngit-native-write-stderr
+                           (format "error: unknown switch `%c'\n" unknown))
+                          (ngit-diff-no-index--usage-die nil))
+                      (ngit--option-error "diff" arg
+                                          "error: invalid option: %s" arg)))
+                   (t (ngit--die "unsupported diff option -%c" letter))))
                (no-index
-                (ngit-native-write-stderr (format "error: unknown switch `%c'\n" letter))
+                (ngit-native-write-stderr
+                 (format "error: unknown switch `%c'\n" letter))
                 (ngit-diff-no-index--usage-die nil))
+               ((and (not no-index) (ngit-diff--cached-argument-p args))
+                (ngit--option-error "diff" arg nil))
                (t
-                (ngit--die-with 129 "error: invalid option: %s\n%s"
-                                arg ngit-diff--usage)))))))))
+                (ngit--option-error "diff" arg "error: invalid option: %s" arg))))))))))
     (ngit--short-options args nil "zpsuRwb" "" nil)))
 
 (defun ngit-cmd-diff (repo args)
@@ -1517,6 +1562,14 @@ colors.  REPO is nil outside a repository: then, and for --no-index or
 a path outside the work tree, two paths are compared
 \(`ngit-cmd-diff-no-index')."
   (let ((kind (ngit-diff-no-index-kind repo args)))
+    (when (or (equal args '("-h"))
+              (equal args '("--no-index" "-h"))
+              (and repo (member args '(("--cached" "-h")
+                                       ("--staged" "-h")))))
+      (ngit--option-help
+       (if (or (equal args '("--no-index" "-h"))
+               (and (equal args '("-h")) kind))
+           "diff --no-index" "diff")))
     (if kind (progn (require 'ngit-diff-no-index)
                     (ngit-cmd-diff-no-index repo args kind))
       (ngit-cmd-diff--repo repo args))))
@@ -1543,7 +1596,8 @@ a path outside the work tree, two paths are compared
         status))))
 
 (defun ngit--cmd-diff-1 (repo args)
-  (let* ((cached nil) (ctx 3) (out nil) (changes-emitted nil) (formats nil)
+  (let* ((ngit-diff--original-arguments args) (cached nil) (ctx 3) (out nil)
+         (changes-emitted nil) (formats nil)
          (rename-setting (ngit-config-get repo "diff.renames")) (renames nil)
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
         (copies nil) (copies-harder nil)
@@ -1590,6 +1644,9 @@ a path outside the work tree, two paths are compared
                      formats (cons 'patch (delq 'none formats))))
               ((string-prefix-p "--binary=" a)
                (ngit--die-with 129 "error: option `binary' takes no value"))
+              ((string= a "--output")
+               (if args (ngit--die "unsupported diff option --output")
+                 (ngit--option-missing "diff" "--output")))
               ((or (string= a "--no-binary") (string-prefix-p "--no-binary=" a))
                (ngit--die-with 129 "error: invalid option: %s\n%s" a ngit-diff--usage))
               ((string= a "--raw") (setq formats (cons 'raw (delq 'none formats))))
@@ -1669,7 +1726,15 @@ a path outside the work tree, two paths are compared
                (setq paths (ngit-diff--paths repo a args dashdash nil) args nil))
               ((string-prefix-p "-" a)
                (unless invalid-zero-option
-                 (ngit--die "unsupported diff option %s" a)))
+                 (require 'ngit-cli-options)
+                 (ngit-diff--reject-boolean-value "diff" a)
+                 (cond
+                  ((or (string= a "--cc")
+                       (ngit-cli-options--known-option-p "diff" a))
+                   (ngit--die "unsupported diff option %s" a))
+                  ((ngit-diff--cached-argument-p ngit-diff--original-arguments)
+                   (ngit--option-error "diff" a nil))
+                  (t (ngit--option-error "diff" a "error: invalid option: %s" a)))))
               ((let ((range (ngit-diff--range repo a)))
                  (cond ((null range) nil)
                        ((eq range 'unknown)

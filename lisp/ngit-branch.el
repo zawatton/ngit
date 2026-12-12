@@ -1304,7 +1304,9 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
          ((member a '("-t" "--track" "--track=direct")) (setq track 'explicit))
          ((string= a "--no-track") (setq track 'none))
          ((member a '("-i" "--ignore-case")) (setq icase t))
-         ((member a '("-u" "--set-upstream-to")) (setq new-upstream (pop args)))
+         ((member a '("-u" "--set-upstream-to"))
+          (unless args (ngit--option-missing "branch" a))
+          (setq new-upstream (pop args)))
          ((string-prefix-p "--set-upstream-to=" a) (setq new-upstream (substring a 18)))
          ((string-prefix-p "-u" a) (setq new-upstream (substring a 2)))
          ((string= a "--unset-upstream") (setq unset-upstream t))
@@ -1331,7 +1333,13 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
             (unless (member v '("always" "never" "auto")) (ngit--die "fatal: bad color value '%s' for variable 'command line option'" v))
             (setq color (equal v "always"))))
          ((string= a "--no-color") (setq color nil))
-         ((string-prefix-p "-" a) (ngit--die "error: unknown option `%s'" (string-remove-prefix "--" (string-remove-prefix "-" a))))
+         ((string-prefix-p "-" a)
+          (require 'ngit-cli-options)
+          (or (ngit-cli-options--option-error
+               "branch" a "error: unknown option `%s'"
+               (string-remove-prefix "--" (string-remove-prefix "-" a)))
+              (ngit--die "error: unknown option `%s'"
+                         (string-remove-prefix "--" (string-remove-prefix "-" a)))))
          (t (setq positional (append positional (list a)))))))
     (let* ((raw-head (ngit-read-ref repo "HEAD"))
            (head-ref (and raw-head (string-prefix-p "ref: refs/heads/" raw-head) (substring raw-head 5)))

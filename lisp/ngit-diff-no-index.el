@@ -396,7 +396,31 @@ Return nil for zero, or its clamped diff abbreviation width."
              (ngit-diff-no-index--usage-die nil))
             ((or (string= a "--relative") (string-prefix-p "--relative=" a))
              (setq relative-requested t))
-            (t (ngit--die "unsupported diff option %s" a)))))
+            ((string= a "--output")
+             (if args
+                 (ngit--die "unsupported diff option %s" a)
+               (ngit--option-missing "diff --no-index" a)))
+            (t
+             (require 'ngit-cli-options)
+             (ngit-diff--reject-boolean-value "diff --no-index" a)
+             (let ((unknown-short
+                    (ngit-cli-options--unknown-cluster-letter "diff --no-index" a)))
+               (cond
+                (unknown-short
+                 (ngit-native-write-stderr
+                  (format "error: unknown switch `%c'\n" unknown-short))
+                 (ngit-diff-no-index--usage-die nil))
+                ((or (ngit-cli-options--known-option-p "diff --no-index" a)
+                     (and (not (string= a "--cc"))
+                          (ngit-cli-options--known-option-p "diff" a)))
+                 (ngit--die "unsupported diff option %s" a))
+                ((and (= (length a) 2) (string-prefix-p "-" a)
+                      (not (string-prefix-p "--" a)))
+                 (ngit-native-write-stderr
+                  (format "error: unknown switch `%c'\n" (aref a 1)))
+                 (ngit-diff-no-index--usage-die nil))
+                (t (ngit--option-error "diff --no-index" a "error: unknown option `%s'"
+                                       (substring a 2)))))))))
     (setq paths (nreverse paths))
     (when (and relative-requested (not ngit-diff--zero) (not (memq 'raw formats)))
       (ngit--die "unsupported diff option --relative"))

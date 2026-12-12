@@ -181,6 +181,7 @@ was set, including an unset miss and a single-value write over duplicates."
 ;;;###autoload
 (defun ngit-cmd-config-write (repo args)
   "Implement config get/list/set/add/unset and --global."
+  (when (equal args '("-h")) (ngit--option-help "config"))
   (ngit--config-startup repo)
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
@@ -208,7 +209,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--local")
                (setq selection t file (ngit-config-cmd--local-file repo)))
               ((member arg '("--file" "-f"))
-               (unless args (ngit--die-with 129 "error: option `%s' requires a value" arg))
+               (unless args (ngit--option-missing "config" arg))
                (setq selection t explicit-file t file (pop args)))
               ((string-prefix-p "--file=" arg)
                (setq selection t explicit-file t file (substring arg 7)))
@@ -223,7 +224,9 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--add") (setq action 'add))
               ((string= arg "--") (setq rest (append (nreverse rest) args) args nil))
               ((string-prefix-p "-" arg)
-               (ngit--die-with 129 "error: unknown option `%s'" arg))
+               (or (ngit--option-error "config" arg "error: unknown option '%s'"
+                                       (string-remove-prefix "--" (string-remove-prefix "-" arg)))
+                   (ngit--die-with 129 "error: unknown option `%s'" arg)))
               (t (push arg rest)))))
     (setq rest (nreverse rest))
     (when (eq includes 'default) (setq includes (or (not selection) (equal file "-"))))

@@ -3094,7 +3094,10 @@ of the file start, and are dropped."
   (cond ((string-prefix-p (concat name "=") a)
          (cons (substring a (1+ (length name))) args))
         ((string= a name)
-         (unless args (ngit--die "fatal: option '%s' requires a value" (substring name 2)))
+         (unless args
+           (if (string= name "-n")
+               (ngit--die "error: -n requires an argument")
+             (ngit--die "fatal: Option '%s' requires a value" name)))
          (cons (car args) (cdr args)))))
 
 (defun ngit--log-count-value (value)
@@ -3378,7 +3381,16 @@ of the file start, and are dropped."
                 ngit--ld-renames t))
          ((string= a "--full-diff") (setq ngit--ld-full-diff t))
          ((string= a "--root") (setq ngit--ld-show-root t))
-         ((string-prefix-p "-" a) (ngit--die "fatal: unrecognized argument: %s" a))
+         ((string-prefix-p "-" a)
+          (when (and (string= a "--output") (null args))
+            (require 'ngit-cli-options)
+            (ngit-cli-options--missing-option-value "log" a))
+          (when (string-prefix-p "--quiet=" a)
+            (require 'ngit-cli-options)
+            (when (ngit-cli-options--known-option-p "log" a)
+              (ngit-cli-options--option-error
+               "log" a "fatal: unrecognized argument: %s" a)))
+          (ngit--die "fatal: unrecognized argument: %s" a))
          ((string-prefix-p ":(" a)
           (setq paths (append paths (cons a args)) args nil))
          (t

@@ -2,25 +2,199 @@
 
 ;;; Commentary:
 
-;; Loaded only when a command receives a multi-letter short-option token.
+;; Loaded on demand for clustered short options and parser diagnostics.
 
 ;;; Code:
 
-(declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
+(declare-function ngit-cli--completion-option-names "ngit-cli-usage" (command))
+(declare-function ngit-cli--option-error-usage "ngit-cli-usage" (command))
+(declare-function ngit-cli--option-catalogue-text "ngit-cli-usage" (command))
+
+(defun ngit-cli-options--option-description (command option)
+  "Return OPTION's synopsis line from COMMAND's static Git usage, if known."
+  (when (and command (require 'ngit-cli-usage nil t))
+    (let ((usage (ngit-cli--option-catalogue-text command))
+          (name (if (string-prefix-p "--" option) (substring option 2) option))
+          found)
+      (let ((case-fold-search nil))
+        (when usage
+          (dolist (line (split-string usage "\n"))
+            (when (and (not found)
+                       (if (and (string-prefix-p "-" option)
+                                (not (string-prefix-p "--" option)))
+                           (string-match-p
+                            (concat "\\(?:^\\|[[:space:],]\\)"
+                                    (regexp-quote option)
+                                    "\\(?:[, =[]\\|$\\)")
+                            line)
+                         (or (string-match-p (regexp-quote (concat "--" name)) line)
+                             (string-match-p
+                              (regexp-quote (concat "--[no-]" name)) line))))
+              (setq found line)))))
+      found)))
+
+(defun ngit-cli-options--known-option-p (command arg)
+  "Return non-nil when Git's static metadata lists option ARG for COMMAND."
+  (when (and (not (and (equal command "cherry-pick")
+                       (equal arg "--no-mainline")))
+             (stringp arg) (string-prefix-p "-" arg))
+    (let* ((long (string-prefix-p "--" arg))
+           (completion (and (require 'ngit-cli-usage nil t)
+                            (ngit-cli--completion-option-names command)))
+           (name (if long (car (split-string arg "="))
+                   (and (= (length arg) 2) arg))))
+      (or (and long name completion
+               (or (member name completion)
+                   (member (concat name "=") completion)))
+          (and long name
+               (ngit-cli-options--option-description command name))
+          (and (not long) (> (length arg) 2)
+               (not (ngit-cli-options--unknown-cluster-letter command arg)))
+          (and (not long) name
+               (or (member name completion)
+                   (ngit-cli-options--option-description command name)))))))
+
+(defun ngit-cli-options--takes-value-p (command option)
+  "Return non-nil when Git's parser declares OPTION value-taking.
+`parse_options_check' accepts both required values and optional values
+shown as `[=<value>]' in the command synopsis."
+  (let ((completion (and (require 'ngit-cli-usage nil t)
+                         (ngit-cli--completion-option-names command)))
+        (description (ngit-cli-options--option-description command option)))
+    (or (and (member command '("log" "show" "stash list"))
+             (member option '("--max-count" "--skip" "--since" "--since-as-filter"
+                              "--until" "--after" "--before" "--author"
+                              "--committer" "--grep" "--format" "--pretty"
+                              "--date" "--encoding" "--decorate-refs"
+                              "--decorate-refs-exclude" "--exclude" "--source"
+                              "--max-age" "--min-age" "--max-parents"
+                              "--min-parents" "--diff-filter" "--find-renames"
+                              "--find-copies" "--find-copies-harder")))
+        (and (string-prefix-p "--" option)
+             (member (concat option "=") completion))
+        (and description
+             (let* ((negatable (and (string-prefix-p "--" option)
+                                    (string-match-p
+                                     (regexp-quote
+                                      (concat "--[no-]" (substring option 2)))
+                                     description)))
+                    (synopsis-option
+                     (if negatable
+                         (concat "--[no-]" (substring option 2))
+                       option))
+                    (start (string-match (regexp-quote synopsis-option) description))
+                    (tail (and start
+                               (substring description
+                                          (+ start (length synopsis-option))))))
+               (and tail
+                    (or (string-prefix-p "=" tail)
+                        (string-prefix-p "[=<" tail)
+                        (string-prefix-p "[<" tail)
+                        (string-match-p "\\`[[:space:]]+<[^>]+>" tail))))))))
+
+(defun ngit-cli-options--unknown-cluster-letter (command arg)
+  "Return the first unknown short letter in ARG, or nil if Git accepts it.
+Short options with a value consume the remaining cluster, following
+parse_options_step() and parse_short_opt() in parse-options.c."
+  (when (and (stringp arg) (> (length arg) 2)
+             (string-prefix-p "-" arg) (not (string-prefix-p "--" arg)))
+    (let ((i 1) (n (length arg)) unknown)
+      (let ((case-fold-search nil))
+        (while (and (< i n) (not unknown))
+          (let ((short (concat "-" (char-to-string (aref arg i)))))
+            (if (not (or (ngit-cli-options--option-description command short)
+                         (member short (ngit-cli--completion-option-names command))))
+                (setq unknown (aref arg i))
+              (if (ngit-cli-options--takes-value-p command short)
+                  (setq i n)
+                (setq i (1+ i)))))))
+      unknown)))
+
+(defun ngit-cli-options--missing-if-required (command option args)
+  "Signal the Git missing-value error when OPTION has no remaining ARGS."
+  (let* ((description (ngit-cli-options--option-description command option))
+         (start (and description (string-match (regexp-quote option) description)))
+         (tail (and start (substring description (+ start (length option)))))
+         (required (and tail
+                        (not (string-prefix-p "[" tail))
+                        (or (and (string-prefix-p "=" tail)
+                                 (or (member (concat option "=")
+                                             (ngit-cli--completion-option-names command))
+                                     (and (member command '("log" "show" "stash list"))
+                                          (member option '("--max-count" "--skip" "--since"
+                                                           "--until" "--after" "--before"
+                                                           "--author" "--committer" "--grep"
+                                                           "--format" "--pretty" "--date")))))
+                            (and (not (member option
+                                              (ngit-cli--completion-option-names command)))
+                                 (string-match-p
+                                  "\\`[[:space:]]+<[^>]+>" tail))))))
+    (when (and (null args) required
+               (ngit-cli-options--known-option-p command option))
+      (ngit-cli-options--missing-option-value command option))))
+
+(defun ngit-cli-options--option-error (command arg format &rest args)
+  "Report an invalid ARG for COMMAND using FORMAT and ARGS.
+Return nil when ARG is a well-formed Git-known option, so the caller can
+retain its existing unsupported-option behavior. Unknown options and
+malformed known flags signal Git's parse-options diagnostic and status."
+  (let* ((long (and (stringp arg) (string-prefix-p "--" arg)))
+         (equals (and long (string-match "\\`\\(--[^=]+\\)=" arg)))
+         (name (and equals (match-string 1 arg)))
+         (cluster-letter (ngit-cli-options--unknown-cluster-letter command arg))
+         (known (ngit-cli-options--known-option-p command arg))
+         (takes-value (and name (ngit-cli-options--takes-value-p command name)))
+         (malformed (and known equals (not takes-value)))
+         (message
+          (cond
+           (malformed
+            (format "error: option `%s' takes no value"
+                    (substring name 2)))
+           (known nil)
+           ((equal command "cherry-pick") "")
+           ((null format) "")
+           ((member command '("diff" "diff --no-index" "blame"))
+            (apply #'format format args))
+           (cluster-letter
+            (if (equal command "blame")
+                (format "error: unknown option `-%c'" cluster-letter)
+              (format "error: unknown switch `%c'" cluster-letter)))
+           ((and long arg) (format "error: unknown option `%s'" (substring arg 2)))
+           ((and (stringp arg) (= (length arg) 2) (= (aref arg 0) ?-))
+            (format "error: unknown switch `%c'" (aref arg 1)))
+           (t (apply #'format format args))))
+         (usage (and message (not malformed) (require 'ngit-cli-usage nil t)
+                     (ngit-cli--option-error-usage command))))
+    (when message
+      (if usage
+          (progn
+            (ngit-native-write-stderr
+             (if (string= message "") usage (concat message "\n" usage)))
+            (ngit--die-with 129 ""))
+        (ngit--die-with 129 "%s" message)))))
+
+(defun ngit-cli-options--missing-option-value (command arg)
+  "Report Git's missing-value error for option ARG of COMMAND."
+  (ignore command)
+  (if (and (stringp arg) (string-match "\\`-\\([[:alnum:]]\\)\\'" arg))
+      (ngit--die-with 129 "error: switch `%s' requires a value" (match-string 1 arg))
+    (ngit--die-with 129 "error: option `%s' requires a value"
+                    (if (string-prefix-p "--" arg) (substring arg 2) arg))))
 
 (defun ngit-cli-options--missing-value (command letter)
   "Report a missing short option argument for COMMAND and LETTER."
-  (ignore command)
-  (ngit--die-with 129 "error: switch `%c' requires a value" letter))
+  (ngit-cli-options--missing-option-value command (concat "-" (char-to-string letter))))
 
 (defun ngit-cli-options--usage-error (command fmt &rest args)
   "Report a short-option error and append COMMAND's static usage, if any."
-  (let ((message (apply #'format fmt args))
+  (let ((message (if (equal command "cherry-pick") ""
+                   (apply #'format fmt args)))
         (usage (and (require 'ngit-cli-usage nil t)
-                    (ngit-cli--usage-text command))))
+                    (ngit-cli--option-error-usage command))))
     (if usage
         (progn
-          (ngit-native-write-stderr (concat message "\n" usage))
+          (ngit-native-write-stderr
+           (if (string= message "") usage (concat message "\n" usage)))
           (ngit--die-with 129 ""))
       (ngit--die-with 129 "%s" message))))
 
@@ -71,12 +245,18 @@ Required values consume the rest of a cluster or the next argv token."
                 (push (concat "-" (substring arg i)) expanded)
                 (setq i n))
             (if command
-                (ngit-cli-options--usage-error
-                 command
-                 (if (member command '("shortlog" "blame"))
-                     "error: unknown option `-%c'"
-                   "error: unknown switch `%c'")
-                 letter)
+                (let ((diagnostic-letter
+                       (if (member command '("stash" "stash push"))
+                           (or (ngit-cli-options--unknown-cluster-letter
+                                command (concat "-" (substring arg i)))
+                               letter)
+                         letter)))
+                  (ngit-cli-options--usage-error
+                   command
+                   (if (member command '("shortlog" "blame"))
+                       "error: unknown option `-%c'"
+                     "error: unknown switch `%c'")
+                   diagnostic-letter))
               (setq valid nil)))))))
     (if valid
         (append (nreverse expanded)

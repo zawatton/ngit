@@ -34,6 +34,35 @@
   "Like `ngit--die' but exit with STATUS (e.g. 129 for usage errors)."
   (signal 'ngit-fatal (list (apply #'format fmt args) status)))
 
+(declare-function ngit-cli-options--option-error "ngit-cli-options"
+                  (command arg fmt &rest args))
+(declare-function ngit-cli-options--missing-option-value "ngit-cli-options"
+                  (command arg))
+(declare-function ngit-cli-options--known-option-p "ngit-cli-options"
+                  (command arg))
+(declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
+(declare-function ngit-cli--usage-stream "ngit-cli-usage" (command))
+
+(defun ngit--option-error (command arg fmt &rest args)
+  "Report ARG as an invalid option for COMMAND using Git's usage text."
+  (require 'ngit-cli-options)
+  (apply #'ngit-cli-options--option-error command arg fmt args))
+
+(defun ngit--option-missing (command arg)
+  "Report the required value for ARG missing from COMMAND."
+  (require 'ngit-cli-options)
+  (ngit-cli-options--missing-option-value command arg))
+
+(defun ngit--option-help (command)
+  "Emit COMMAND's Git usage stream and stop with status 129."
+  (require 'ngit-cli-usage)
+  (let ((usage (ngit-cli--usage-text command)))
+    (when usage
+      (if (eq (ngit-cli--usage-stream command) 'stdout)
+          (princ usage)
+        (ngit-native-write-stderr usage)))
+    (ngit--die-with 129 "")))
+
 (declare-function ngit-cli-options--short-options "ngit-cli-options"
                   (args command flags required optional keep-unknown))
 
@@ -454,7 +483,19 @@ before it is a bad revision."
                    (ngit--emit (directory-file-name (file-truename top)) "\n")))
                 ((string= a "--is-inside-work-tree")
                  (ngit--emit (if (ngit-repo-invocation-inside-worktree-p repo) "true" "false") "\n"))
-                (t (ngit--die "unsupported rev-parse option %s" a))))
+                ((and (string= a "--prefix")
+                      (equal (last args) '("--prefix")))
+                 (ngit--die "fatal: --prefix requires an argument"))
+                ((progn
+                   (require 'ngit-cli-options)
+                   (ngit-cli-options--known-option-p "rev-parse" a))
+                 (ngit--die "unsupported rev-parse option %s" a))
+                (verify (funcall no-single))
+                ;; builtin/rev-parse.c's cmd_rev_parse passes unknown flags
+                ;; to show_flag, which prints them when --verify is absent.
+                ;; Keep Git-known-but-unimplemented flags on the existing
+                ;; unsupported-option path above.
+                (t (ngit--emit a "\n"))))
          (t
           (let* ((range (ngit-rev-range repo a))
                  (shorthand (and (not range) (ngit-rev-parent-shorthand repo a))))
@@ -638,8 +679,45 @@ fast paths, which use raw bytes."
         (setq scanning nil)))
     (let* ((mode (or parsed-mode (car args)))
            (name (if parsed-mode (car args) (cadr args))))
+      (when (and (not parsed-mode) (stringp mode) (string-prefix-p "-" mode))
+        (require 'ngit-cli-options)
+        (let* ((description (ngit-cli-options--option-description "cat-file" mode))
+               (takes-value (and description
+                                 (string-match-p
+                                  (concat (regexp-quote (if (string-match "=" mode)
+                                                            (substring mode 0 (match-beginning 0)) mode))
+                                          "\\(?:[ =]\\|\\[=\\)")
+                                  description))))
+          (cond
+           ((not (ngit-cli-options--known-option-p "cat-file" mode))
+            (ngit--option-error "cat-file" mode
+                                (if (and (= (length mode) 2) (= (aref mode 0) ?-))
+                                    "error: unknown switch `%c'"
+                                  "error: unknown option `%s'")
+                                (if (and (= (length mode) 2) (= (aref mode 0) ?-))
+                                    (aref mode 1) (substring mode 2))))
+           ((and (string-match-p "=" mode) (not takes-value))
+            (ngit--option-error "cat-file" mode "")))))
       (unless (and mode name)
-        (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))
+        (cond
+         ((and mode
+               parsed-mode)
+          (require 'ngit-cli-usage)
+          (ngit-native-write-stderr
+           (concat (format "fatal: <object> required with '%s'\n\n" mode)
+                   (ngit-cli--option-error-usage "cat-file")))
+          (ngit--die-with 129 ""))
+         ((and mode (member mode '("blob" "tree" "commit" "tag")))
+          (require 'ngit-cli-usage)
+          (ngit-native-write-stderr
+           (concat "fatal: only two arguments allowed in <type> <object> mode, not 1\n\n"
+                   (ngit-cli--option-error-usage "cat-file")))
+          (ngit--die-with 129 ""))
+         ((null args)
+          (require 'ngit-cli-usage)
+          (ngit-native-write-stderr (ngit-cli--option-error-usage "cat-file"))
+          (ngit--die-with 129 ""))
+         (t (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))))
       (let ((hex (condition-case err (ngit-rev-parse repo name)
                    (ngit-fatal (signal (car err) (cdr err)))
                    (error nil))))
@@ -813,7 +891,19 @@ that caused each mode so diagnostics match the user's option order."
                      name-only t))
               ((string= a "--full-name") (setq full-name t))
               ((string= a "--full-tree") (setq full-tree t full-name t))
-              ((string-prefix-p "-" a) (ngit--die "unsupported ls-tree option %s" a))
+                ((string-prefix-p "-" a)
+               (require 'ngit-cli-options)
+               (cond
+                ((and (string-match-p "=" a)
+                      (ngit-cli-options--known-option-p "ls-tree" a))
+                 (ngit--option-error "ls-tree" a "unsupported ls-tree option %s" a))
+                ((ngit-cli-options--known-option-p "ls-tree" a)
+                 (ngit--die "unsupported ls-tree option %s" a))
+                ((and (= (length a) 2) (= (aref a 0) ?-))
+                 (ngit--option-error "ls-tree" a "error: unknown switch `%c'" (aref a 1)))
+                (t
+                 (ngit--option-error "ls-tree" a "error: unknown option `%s'"
+                                     (if (string-prefix-p "--" a) (substring a 2) a)))))
               ((null rev) (setq rev a))
               (t (push a paths)))))
     (when (and format (or long object-only name-only))
@@ -1162,7 +1252,16 @@ before status prints anything."
                     (ngit-native-write-stderr
                      (format "ngit: unsupported command: %s\n" (car args)))
                     1)
-                (let* ((ngit--quote-policy-repo
+                (if (and (equal (cdr args) '("-h"))
+                         (member (car cmd)
+                                 '("log" "show" "rev-list" "describe" "ls-files"
+                                   "blame" "grep" "rev-parse" "cat-file" "ls-tree"
+                                   "status" "commit" "add" "rm" "mv" "restore"
+                                   "reset" "switch" "checkout" "branch" "tag" "clean"
+                                   "stash" "merge" "rebase" "cherry-pick" "fetch"
+                                   "push" "clone" "remote" "config" "init" "worktree")))
+                    (ngit--option-help (car cmd))
+                  (let* ((ngit--quote-policy-repo
                        (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config" "diff"))
                             ;; Only "not a repository" is optional
                             ;; (setup_git_directory_gently): a bad config or work tree still dies.
@@ -1178,7 +1277,7 @@ before status prints anything."
                     (funcall (cdr cmd)
                              ngit--quote-policy-repo
                              (cdr args))
-                  (ngit--flush)))))))
+                  (ngit--flush))))))))
       (error
        (ngit--flush)
        (unless (and (eq (car err) 'ngit-fatal) (equal (cadr err) ""))

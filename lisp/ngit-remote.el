@@ -68,6 +68,7 @@ repository.  Return its repository vector and do not print anything."
 
 (defun ngit-cmd-init (repo args)
   "Implement `git init' for ARGS, including invocation outside a repository."
+  (when (equal args '("-h")) (ngit--option-help "init"))
   (let ((bare nil) (quiet nil) (branch nil) (path nil) (template nil))
     (while args
       (setq args (ngit--short-options args "init" "q" "b" nil))
@@ -76,14 +77,17 @@ repository.  Return its repository vector and do not print anything."
          ((string= a "--bare") (setq bare t))
          ((member a '("-q" "--quiet")) (setq quiet t))
          ((member a '("-b" "--initial-branch"))
-          (unless args (ngit--die "error: option `%s' requires a value" a))
+          (unless args (ngit--option-missing "init" a))
           (setq branch (pop args)))
          ((string-prefix-p "--initial-branch=" a) (setq branch (substring a 17)))
          ((string= a "--template")
-          (unless args (ngit--die "error: option `template' requires a value"))
+          (unless args (ngit--option-missing "init" "--template"))
           (setq template (pop args)))
          ((string-prefix-p "--template=" a) (setq template (substring a 11)))
-         ((string-prefix-p "-" a) (ngit--die "error: unknown option `%s'" a))
+         ((string-prefix-p "-" a)
+          (or (ngit--option-error "init" a "error: unknown option '%s'"
+                                  (string-remove-prefix "--" (string-remove-prefix "-" a)))
+              (ngit--die "error: unknown option `%s'" a)))
          (path (ngit--die "fatal: cannot mkdir %s: File exists" a))
          (t (setq path a)))))
     (when (and (not path) repo (null (ngit-repo-toplevel repo))) (setq bare t))
@@ -286,6 +290,10 @@ repository.  Return its repository vector and do not print anything."
           (ngit-config-set repo (concat (substring key 0 -7) ".merge") nil))))))
 
 (defun ngit-remote--add (repo args)
+  (when (equal args '("-h")) (ngit--option-help "remote add"))
+  (when (and args (string-prefix-p "-" (car args)))
+    (ngit--option-error "remote add" (car args) "error: unknown option '%s'"
+                        (string-remove-prefix "--" (string-remove-prefix "-" (car args)))))
   (when (or (/= (length args) 2) (string-prefix-p "-" (car args)))
     (ngit--die "usage: git remote add <name> <url>"))
   (let ((name (car args)) (url (cadr args)))
@@ -298,18 +306,34 @@ repository.  Return its repository vector and do not print anything."
                      (concat "+refs/heads/*:refs/remotes/" name "/*"))))
 
 (defun ngit-remote--remove (repo args)
-  (unless (= (length args) 1) (ngit--die "usage: git remote remove <name>"))
+  (when (equal args '("-h")) (ngit--option-help "remote remove"))
+  (unless (= (length args) 1)
+    (when (and args (string-prefix-p "-" (car args)))
+      (ngit--option-error "remote remove" (car args) "error: unknown option '%s'"
+                          (string-remove-prefix "--" (string-remove-prefix "-" (car args)))))
+    (ngit--die "usage: git remote remove <name>"))
   (let ((name (car args)))
     (unless (ngit-remote--exists-p repo name)
+      (when (string-prefix-p "-" name)
+        (ngit--option-error "remote remove" name "error: unknown option '%s'"
+                            (string-remove-prefix "--" (string-remove-prefix "-" name))))
       (ngit--die-with 2 "error: No such remote: '%s'" name))
     (ngit-remote--replace-branch-links repo name nil)
     (ngit-remote--move-namespace repo name nil)
     (ngit-config-rename-section repo (concat "remote." name) nil)))
 
 (defun ngit-remote--rename (repo args)
-  (unless (= (length args) 2) (ngit--die "usage: git remote rename <old> <new>"))
+  (when (equal args '("-h")) (ngit--option-help "remote rename"))
+  (unless (= (length args) 2)
+    (when (and args (string-prefix-p "-" (car args)))
+      (ngit--option-error "remote rename" (car args) "error: unknown option '%s'"
+                          (string-remove-prefix "--" (string-remove-prefix "-" (car args)))))
+    (ngit--die "usage: git remote rename <old> <new>"))
   (let ((old (car args)) (new (cadr args)))
     (unless (ngit-remote--exists-p repo old)
+      (when (string-prefix-p "-" old)
+        (ngit--option-error "remote rename" old "error: unknown option '%s'"
+                            (string-remove-prefix "--" (string-remove-prefix "-" old))))
       (ngit--die-with 2 "error: No such remote: '%s'" old))
     (when (ngit-remote--exists-p repo new)
       (ngit--die-with 3 "error: remote %s already exists." new))
@@ -327,10 +351,15 @@ repository.  Return its repository vector and do not print anything."
     (ngit-remote--move-namespace repo old new)))
 
 (defun ngit-remote--get-url (repo args)
+  (when (equal args '("-h")) (ngit--option-help "remote get-url"))
   (let ((push nil) (all nil) positional)
     (dolist (a args)
       (cond ((string= a "--push") (setq push t))
             ((string= a "--all") (setq all t))
+            ((string-prefix-p "-" a)
+             (unless (ngit--option-error "remote get-url" a "error: unknown option '%s'"
+                                         (string-remove-prefix "--" (string-remove-prefix "-" a)))
+               (push a positional)))
             (t (push a positional))))
     (setq positional (nreverse positional))
     (unless (= (length positional) 1) (ngit--die "usage: git remote get-url [--push] [--all] <name>"))
@@ -342,11 +371,16 @@ repository.  Return its repository vector and do not print anything."
           (ngit--emit (concat url "\n")))))))
 
 (defun ngit-remote--set-url (repo args)
+  (when (equal args '("-h")) (ngit--option-help "remote set-url"))
   (let ((push nil) (add nil) (delete nil) positional)
     (dolist (a args)
       (cond ((string= a "--push") (setq push t))
             ((string= a "--add") (setq add t))
             ((string= a "--delete") (setq delete t))
+            ((string-prefix-p "-" a)
+             (unless (ngit--option-error "remote set-url" a "error: unknown option '%s'"
+                                         (string-remove-prefix "--" (string-remove-prefix "-" a)))
+               (push a positional)))
             (t (push a positional))))
     (setq positional (nreverse positional))
     (when (and add delete) (ngit--die "fatal: --add --delete doesn't make sense"))
@@ -376,6 +410,7 @@ repository.  Return its repository vector and do not print anything."
 
 (defun ngit-cmd-remote (repo args)
   "Implement local `git remote' operations for REPO and ARGS."
+  (when (equal args '("-h")) (ngit--option-help "remote"))
   (let ((verbose nil))
     (when (and args (member (car args) '("-v" "--verbose")))
       (setq verbose t args (cdr args)))
@@ -388,6 +423,9 @@ repository.  Return its repository vector and do not print anything."
                 (when push (ngit--emit (format "%s\t%s (push)\n" name push))))
             (ngit--emit (concat name "\n"))))
       (let ((sub (pop args)))
+        (when (string-prefix-p "-" sub)
+          (ngit--option-error "remote" sub "error: unknown option '%s'"
+                              (string-remove-prefix "--" (string-remove-prefix "-" sub))))
         (cond ((string= sub "add") (ngit-remote--add repo args))
               ((member sub '("remove" "rm")) (ngit-remote--remove repo args))
               ((string= sub "rename") (ngit-remote--rename repo args))

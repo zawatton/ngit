@@ -463,6 +463,7 @@ sh test/short-options.sh        # clustered short-option parsing across read and
 sh test/diff-z.sh               # diff -z path bytes, NUL records and mixed patch output
 sh test/diff-whitespace.sh      # diff whitespace-ignore modes, hunks, stats, callers, and no-index against Git
 sh test/log-z.sh                # log/show/ls-tree -z path bytes, NUL records and mixed output
+sh test/unknown-options.sh      # unknown, malformed, missing-value and -h option diagnostics against Git
 sh test/commit-dry-run.sh       # commit previews match Git without changing index, refs or objects
 sh test/log-raw.sh              # log/show --raw and --patch-with-raw, including combined merge records
 sh test/compat-fixes.sh         # Git 2.47.3 compatibility regressions for ls-tree, log, show and diff

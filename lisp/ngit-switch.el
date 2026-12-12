@@ -538,6 +538,10 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          ((member a '("-f" "--force")) (setq force t discard t))
          ((member a '("-m" "--merge")) (setq merge t))
          ((string-prefix-p "--conflict=" a) (setq merge t style (substring a 11)))
+         ((and (string= a "--conflict") (null args))
+          (require 'ngit-cli-options)
+          (ngit-cli-options--missing-option-value
+           (if checkout "checkout" "switch") a))
          ((string= a "--track=inherit") (setq track 'inherit))
          ((string= a "--discard-changes") (setq discard t))
          ((member a '("-d" "--detach")) (setq detach t))
@@ -547,10 +551,18 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          ((string= a "--no-track") (setq track 'none))
          ((or (and checkout (string= a "-b"))
               (and (not checkout) (member a '("-c" "--create"))))
-          (setq create (or (pop args) (ngit--die "error: switch `c' requires a value"))))
+          (setq create (or (pop args)
+                           (progn (require 'ngit-cli-options)
+                                  (ngit-cli-options--missing-option-value
+                                   (if checkout "checkout" "switch")
+                                   a)))))
          ((or (and checkout (string= a "-B"))
               (and (not checkout) (member a '("-C" "--force-create"))))
-          (setq force-create (or (pop args) (ngit--die "error: switch `C' requires a value"))))
+          (setq force-create (or (pop args)
+                                 (progn (require 'ngit-cli-options)
+                                        (ngit-cli-options--missing-option-value
+                                         (if checkout "checkout" "switch")
+                                         a)))))
          ((string-prefix-p "--create=" a) (setq create (substring a 9)))
          ((string-prefix-p "--force-create=" a) (setq force-create (substring a 15)))
          ((and checkout (string-prefix-p "-b" a) (> (length a) 2))
@@ -562,11 +574,18 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          ((and (not checkout) (string-prefix-p "-C" a) (> (length a) 2))
           (setq force-create (substring a 2)))
          ((string= a "--orphan")
-          (setq orphan (or (pop args) (ngit--die "error: option `orphan' requires a value"))))
+          (setq orphan (or (pop args)
+                            (progn (require 'ngit-cli-options)
+                                   (ngit-cli-options--missing-option-value
+                                    (if checkout "checkout" "switch") "--orphan")))))
          ((string-prefix-p "--orphan=" a) (setq orphan (substring a 9)))
          ((string-prefix-p "-" a)
-          (ngit--die-with 129 "error: unknown option `%s'"
-                          (string-remove-prefix "--" (string-remove-prefix "-" a))))
+          (require 'ngit-cli-options)
+          (or (ngit-cli-options--option-error
+               (if checkout "checkout" "switch") a "error: unknown option `%s'"
+               (string-remove-prefix "--" (string-remove-prefix "-" a)))
+              (ngit--die-with 129 "error: unknown option `%s'"
+                              (string-remove-prefix "--" (string-remove-prefix "-" a)))))
          (t (setq pos (append pos (list a)))))))
     (when (> (+ (if create 1 0) (if force-create 1 0) (if orphan 1 0)) 1)
       (ngit--die "fatal: branch creation options cannot be used together"))

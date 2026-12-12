@@ -573,7 +573,14 @@ protected entry checks and before the first work-tree deletion or write."
          ((member a '("--soft" "--mixed" "--hard" "--merge" "--keep")) (setq mode a))
          ((member a '("-p" "--patch"))
           (ngit--die "fatal: reset %s is not supported" a))
-         ((string-prefix-p "-" a) (ngit--die-with 129 "error: reset option '%s' is not supported" a))
+         ((and (string= a "--pathspec-from-file") (null args))
+          (require 'ngit-cli-options)
+          (ngit-cli-options--missing-option-value "reset" a))
+         ((string-prefix-p "-" a)
+          (require 'ngit-cli-options)
+          (or (ngit-cli-options--option-error
+               "reset" a "error: reset option '%s' is not supported" a)
+              (ngit--die-with 129 "error: reset option '%s' is not supported" a)))
          (t (push a rest)))))
     (unless explicit (setq rest (nreverse rest)))
     (cond

@@ -713,7 +713,7 @@ one concatenation for each byte that needs quoting."
         (ngit--status-untracked-mode (or (ngit-config-get repo "status.showuntrackedfiles") "normal"))
         (ngit--status-ignored-mode "no"))
     (while args
-      (setq args (ngit--short-options args nil "sbz" "" '((?u . "--untracked-files"))))
+      (setq args (ngit--short-options args "status" "sbz" "" '((?u . "--untracked-files"))))
       (let ((a (pop args)))
         (cond ((string= a "--") (setq paths (append paths args) args nil))
               ((member a '("-s" "--short")) (setq fmt 'short))
@@ -740,7 +740,11 @@ one concatenation for each byte that needs quoting."
               ((string= a "--no-show-stash") (setq show-stash-option nil))
               ((string= a "--no-renames") (setq ngit--status-rename-override nil))
               ((string= a "--renames") (setq ngit--status-rename-override t))
-              ((string-prefix-p "-" a) (ngit--die "unsupported status option %s" a))
+              ((string-prefix-p "-" a)
+               (require 'ngit-cli-options)
+               (or (ngit-cli-options--option-error
+                    "status" a "unsupported status option %s" a)
+                   (ngit--die "unsupported status option %s" a)))
               (t (setq paths (append paths (list a)))))))
     (when (and (equal ngit--status-untracked-mode "no") (equal ngit--status-ignored-mode "matching"))
       (ngit--die "fatal: Unsupported combination of ignored and untracked-files arguments"))
