@@ -481,6 +481,12 @@ before it is a bad revision."
                  (let ((top (ngit-repo-toplevel repo)))
                    (unless top (ngit--die "fatal: this operation must be run in a work tree"))
                    (ngit--emit (directory-file-name (file-truename top)) "\n")))
+                ;; ngit reads only SHA-1 object stores and the files ref
+                ;; backend, so these report git's defaults.
+                ((member a '("--show-object-format" "--show-object-format=storage"
+                             "--show-object-format=input" "--show-object-format=output"))
+                 (ngit--emit "sha1\n"))
+                ((string= a "--show-ref-format") (ngit--emit "files\n"))
                 ((string= a "--is-inside-work-tree")
                  (ngit--emit (if (ngit-repo-invocation-inside-worktree-p repo) "true" "false") "\n"))
                 ((and (string= a "--prefix")

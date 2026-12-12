@@ -161,6 +161,10 @@ check_local 'worktree prune missing expire' worktree prune --expire
 check_local 'clone missing short branch' clone -b
 check_local 'branch missing upstream value' branch --set-upstream-to
 check_local 'branch missing short upstream value' branch -u
+check_local 'rev-parse show ref format' rev-parse --show-ref-format
+check_local 'rev-parse show object format' rev-parse --show-object-format
+check_local 'rev-parse show object format storage' rev-parse --show-object-format=storage
+check_local 'rev-parse unknown flag echoed' rev-parse --frobnicate HEAD
 check_local 'clone missing short origin' clone -o
 check_local 'fetch missing short option' fetch -o
 check_local 'push missing short option' push -o
