@@ -133,11 +133,22 @@ graph lacks: the walk may already have rewritten its parents."
 ;; A priority queue ordered by date (ties in insertion order), or a stack
 ;; when there is no comparison, as git's prio_queue.  [ARRAY COUNT CTR DATEP]
 
-(defun ngit--pq-new (by-date) (vector (make-vector 64 nil) 0 0 by-date))
+(defun ngit--pq-new (date-mode) (vector (make-vector 64 nil) 0 0 date-mode))
 
-(defun ngit--pq-less (a b)
+(defun ngit--author-date (c)
+  "Return C's author timestamp, loading its commit object only if needed.
+`ngit--c-author' goes through `ngit--c-full', which fills commit-graph
+entries on demand; malformed or absent author identities have timestamp 0."
+  (ngit--ident-date (ngit--c-author c)))
+
+(defun ngit--pq-less (a b date-mode)
   "Non-nil when queue entry A comes out before B."
-  (let ((da (ngit--c-date (cdr a))) (db (ngit--c-date (cdr b))))
+  (let ((da (if (eq date-mode 'author)
+                (ngit--author-date (cdr a))
+              (ngit--c-date (cdr a))))
+        (db (if (eq date-mode 'author)
+                (ngit--author-date (cdr b))
+              (ngit--c-date (cdr b)))))
     (or (> da db) (and (= da db) (< (car a) (car b))))))
 
 (defun ngit--pq-put (q c)
@@ -154,7 +165,7 @@ graph lacks: the walk may already have rewritten its parents."
       (let ((i n))
         (while (> i 0)
           (let ((parent (ash (1- i) -1)))
-            (if (ngit--pq-less (aref arr i) (aref arr parent))
+            (if (ngit--pq-less (aref arr i) (aref arr parent) (aref q 3))
                 (let ((tmp (aref arr i)))
                   (aset arr i (aref arr parent))
                   (aset arr parent tmp)
@@ -177,8 +188,8 @@ graph lacks: the walk may already have rewritten its parents."
         (let ((i 0) (done nil))
           (while (not done)
             (let* ((l (1+ (* 2 i))) (r (1+ l)) (m i))
-              (when (and (< l n) (ngit--pq-less (aref arr l) (aref arr m))) (setq m l))
-              (when (and (< r n) (ngit--pq-less (aref arr r) (aref arr m))) (setq m r))
+              (when (and (< l n) (ngit--pq-less (aref arr l) (aref arr m) (aref q 3))) (setq m l))
+              (when (and (< r n) (ngit--pq-less (aref arr r) (aref arr m) (aref q 3))) (setq m r))
               (if (= m i)
                   (setq done t)
                 (let ((tmp (aref arr i)))
@@ -206,6 +217,8 @@ graph lacks: the walk may already have rewritten its parents."
 (defvar ngit--rv-simplify-history t)
 (defvar ngit--rv-rewrite-parents nil)
 (defvar ngit--rv-topo nil "nil, `graph' (topo order) or `date' (date order).")
+(defvar ngit--rv-author-date-order nil)
+(defvar ngit--rv-side nil "Symmetric-difference side to show: `left', `right', or nil.")
 (defvar ngit--rv-max-age nil)
 (defvar ngit--rv-min-age nil)
 (defvar ngit--rv-min-parents 0)
@@ -764,71 +777,49 @@ compete with exact renames before any inexact candidate is considered."
       (setq ngit--rv-commits (seq-filter (lambda (c) (eq (gethash c replacements) c)) ngit--rv-commits)))))
 
 (defun ngit--history-patch-key (c)
-  "Whitespace-insensitive patch identity used for cherry comparisons."
-  (when (= (length (ngit--c-orig-parents c)) 1)
-    (let ((p (car (ngit--c-orig-parents c))) (parts nil))
-      (ngit--parse p)
-      (dolist (ch (ngit-diff-trees ngit--rv-repo (ngit--tree-bin p) (ngit--tree-bin c)))
-        (push (concat (aref ch 0) (number-to-string (aref ch 2)) (number-to-string (aref ch 4))) parts)
-        (let* ((old (ngit--diff-blob ngit--rv-repo (aref ch 2) (aref ch 3)))
-               (new (ngit--diff-blob ngit--rv-repo (aref ch 4) (aref ch 5)))
-               (diff (cdr (assoc "diff" (ngit-attrs ngit--rv-repo (aref ch 0) '("diff")))))
-               ;; userdiff_find_by_path returns NULL for an unknown name;
-               ;; diff_filespec_load_driver then selects the default driver.
-               ;; Built-ins and any configured subsection are real drivers,
-               ;; even if their binary tristate has not been configured.
-               (driver (if (and (stringp diff)
-                                (or (member diff '("ada" "bash" "bibtex" "cpp" "csharp" "css"
-                                                   "dts" "elixir" "fortran" "fountain" "golang"
-                                                   "html" "java" "kotlin" "markdown" "matlab"
-                                                   "objc" "pascal" "perl" "php" "python"
-                                                   "ruby" "rust" "scheme" "tex" "default"))
-                                    (seq-some (lambda (e)
-                                                (let ((prefix (concat "diff." diff ".")))
-                                                  (and (string-prefix-p prefix (car e))
-                                                       (not (string-search "." (car e) (length prefix))))))
-                                              (ngit-config-entries ngit--rv-repo))))
-                           diff "default"))
-               (binary-key (concat "diff." driver ".binary"))
-               (driver-binary (unless (memq diff '(set unset))
-                                (ngit-config-get ngit--rv-repo binary-key)))
-               (binary (cond ((eq diff 'unset) t)
-                             ((eq diff 'set) nil)
-                             ;; userdiff's binary tristate overrides content
-                             ;; detection; patch IDs never run textconv.
-                             ((and driver-binary
-                                   (not (and (stringp driver-binary)
-                                             (string= (downcase driver-binary) "auto"))))
-                              (ngit--config-boolean-value driver-binary binary-key))
-                             ;; An unconfigured driver (even "binary") or
-                             ;; binary=auto uses ordinary content detection.
-                             (t (or (string-match-p "\0" (substring old 0 (min 8000 (length old))))
-                                    (string-match-p "\0" (substring new 0 (min 8000 (length new)))))))))
-          (if binary
-              ;; diff_get_patch_id hashes both object IDs for binary files,
-              ;; including a zero ID for a missing side. Do not strip bytes.
-              (push (concat "\0binary\0"
-                            (if (aref ch 3) (ngit-hex (aref ch 3)) (make-string 40 ?0))
-                            (if (aref ch 5) (ngit-hex (aref ch 5)) (make-string 40 ?0))) parts)
-            ;; Patch IDs omit hunk ranges, but include three lines of context.
-            (dolist (line (split-string (ngit-xdiff-unified old new 3) "\n"))
-              (when (and (> (length line) 0) (memq (aref line 0) '(?+ ?- ?\s)))
-                (push (replace-regexp-in-string "[ \t\r\n]" "" line) parts))))))
-      (and parts (apply #'concat (nreverse parts))))))
+  "Return C's patch identity for the current cherry comparison."
+  (ngit-commit-patch-key
+   ngit--rv-repo c
+   (when ngit--rv-paths
+     (lambda (file mode)
+       (eq (ngit--log-path-class file nil (= mode #o160000)) 'full)))))
 
 (defun ngit--history-cherry ()
-  "Mark patch-equivalent commits on opposite sides of a symmetric walk."
+  "Mark patch-equivalent commits on opposite sides of a symmetric walk.
+This follows revision.c:cherry_pick_list: pick sets SHOWN, mark sets PATCHSAME."
   (when ngit--rv-cherry
-    (let ((left (make-hash-table :test 'equal)) (right (make-hash-table :test 'equal)))
+    (let ((left nil) (right nil))
       (dolist (c ngit--rv-commits)
-        (let ((key (ngit--history-patch-key c)))
-          (when key (puthash key (cons c (gethash key (if (ngit--has c ngit-symmetric-left) left right)))
-                            (if (ngit--has c ngit-symmetric-left) left right)))))
-      (maphash (lambda (key cs)
-                 (when (gethash key right)
-                   (dolist (c (append cs (gethash key right))) (ngit--set c ngit-patchsame)))) left)
-      (when (eq ngit--rv-cherry 'pick)
-        (setq ngit--rv-commits (seq-filter (lambda (c) (not (ngit--has c ngit-patchsame))) ngit--rv-commits))))))
+        (if (ngit--has c ngit-symmetric-left) (push c left) (push c right)))
+      ;; Git returns immediately when either side is empty.  Index only the
+      ;; smaller side, as cherry_pick_list does, then probe it with the other.
+      (when (and left right)
+        (let* ((indexed (if (< (length left) (length right)) left right))
+               (probed (if (eq indexed left) right left))
+               (patches (make-hash-table :test 'equal)))
+          (dolist (c indexed)
+            (let ((key (ngit--history-patch-key c)))
+              (when key (puthash key (cons c (gethash key patches)) patches))))
+          (dolist (c probed)
+            (let ((key (ngit--history-patch-key c)))
+              (when (and key (gethash key patches))
+                (if (eq ngit--rv-cherry 'pick)
+                    (ngit--set c ngit-shown)
+                  (ngit--set c ngit-patchsame))
+                (dolist (matched (gethash key patches))
+                  (if (eq ngit--rv-cherry 'pick)
+                      (ngit--set matched ngit-shown)
+                    (ngit--set matched ngit-patchsame)))))))))))
+
+(defun ngit--history-left-right ()
+  "Mark commits outside a requested symmetric side as already shown.
+This follows revision.c:limit_left_right after cherry selection."
+  (when (and ngit--rv-side (not ngit--rv-no-walk))
+    (dolist (c ngit--rv-commits)
+      (when (if (eq ngit--rv-side 'left)
+                (not (ngit--has c ngit-symmetric-left))
+              (ngit--has c ngit-symmetric-left))
+        (ngit--set c ngit-shown)))))
 
 ;;;; Simplification (try_to_simplify_commit)
 
@@ -935,8 +926,10 @@ compete with exact renames before any inexact candidate is considered."
 
 ;;;; Topological order (sort_in_topological_order)
 
-(defun ngit--topo-sort (list)
-  (let ((q (ngit--pq-new (eq ngit--rv-topo 'date)))
+(defun ngit--topo-sort (list &optional force-graph-order)
+  (let ((q (ngit--pq-new (unless force-graph-order
+                           (cond (ngit--rv-author-date-order 'author)
+                                 ((eq ngit--rv-topo 'date) t)))))
         (out nil))
     (dolist (c list) (aset c 9 1))
     (dolist (c list)
@@ -945,7 +938,7 @@ compete with exact renames before any inexact candidate is considered."
           (when (and d (> d 0)) (aset p 9 (1+ d))))))
     (dolist (c list)
       (when (eql (ngit--c-aux c) 1) (ngit--pq-put q c)))
-    (unless (eq ngit--rv-topo 'date) (ngit--pq-reverse q))
+    (unless (aref q 3) (ngit--pq-reverse q))
     (let ((c (ngit--pq-get q)))
       (while c
         (dolist (p (ngit--c-parents c))
@@ -1070,6 +1063,7 @@ compete with exact renames before any inexact candidate is considered."
     (ngit--limit-list)
     (ngit--history-ancestry starts)
     (ngit--history-cherry)
+    (ngit--history-left-right)
     (ngit--history-simplify-merges)
     (when ngit--rv-topo
       (setq ngit--rv-commits (ngit--topo-sort ngit--rv-commits)))))
@@ -1079,7 +1073,7 @@ compete with exact renames before any inexact candidate is considered."
   (unless ngit--rv-boundary-phase
     (setq ngit--rv-boundary-phase t
           ngit--rv-boundary-list (ngit--topo-sort
-            (seq-filter (lambda (p) (not (ngit--has p ngit-shown))) ngit--rv-boundary-list))))
+            (seq-filter (lambda (p) (not (ngit--has p ngit-shown))) ngit--rv-boundary-list) t)))
   (let ((c (pop ngit--rv-boundary-list)))
     (when c (ngit--set c ngit-boundary) (ngit--set c ngit-shown)) c))
 
@@ -2385,11 +2379,7 @@ the new PENDING, or the symbol `not-a-rev'."
   (unless (ngit--g-needs-pre-commit-line) (ngit--g-update-state 'commit)))
 
 (defun ngit--g-output-commit-char ()
-  (ngit--gl-addstr (cond ((ngit--has ngit--g-commit ngit-boundary) "o")
-                         ((ngit--has ngit--g-commit ngit-patchsame) "=")
-                         (ngit--rv-left-right (if (ngit--has ngit--g-commit ngit-symmetric-left) "<" ">"))
-                         ((eq ngit--rv-cherry 'mark) "+")
-                         (t "*"))))
+  (ngit--gl-addstr (ngit--revision-mark ngit--g-commit t)))
 
 (defun ngit--g-draw-octopus-merge ()
   (let ((dashed (ngit--g-num-dashed-parents)))
@@ -3135,6 +3125,16 @@ of the file start, and are dropped."
                 (ngit--ps-item item))))
           paths))))
 
+(defun ngit--revision-mark (c &optional graph)
+  "Return C's marker as revision.c:get_revision_mark or graph.c:show_commit_line."
+  (cond ((ngit--has c ngit-boundary) (if graph "o" "-"))
+        ((ngit--has c ngit-patchsame) "=")
+        ((and ngit--rv-left-right (ngit--has c ngit-symmetric-left)) "<")
+        (ngit--rv-left-right ">")
+        (graph "*")
+        ((eq ngit--rv-cherry 'mark) "+")
+        (t "")))
+
 (defun ngit-cmd-log (repo args)
   (let ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
         (no-output (or (member "-q" args) (member "--quiet" args)))
@@ -3156,6 +3156,8 @@ of the file start, and are dropped."
         (ngit--rv-follow-changes nil)
         (ngit--rv-simplify-merges nil) (ngit--rv-ancestry nil)
         (ngit--rv-left-right nil) (ngit--rv-cherry nil)
+        (ngit--rv-side nil) (ngit--rv-author-date-order nil)
+        (cherry-pick-option nil) (cherry-mark-option nil)
         (ngit--rv-boundary nil) (ngit--rv-boundary-list nil) (ngit--rv-boundary-phase nil)
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
         (ngit--ld-minimum nil) (ngit--ld-copies nil) (ngit--ld-copies-harder nil)
@@ -3236,8 +3238,29 @@ of the file start, and are dropped."
             (setq ngit--rv-ancestry (cons c (and (listp ngit--rv-ancestry) ngit--rv-ancestry)))))
          ((string= a "--boundary") (setq ngit--rv-boundary t))
          ((string= a "--left-right") (setq ngit--rv-left-right t))
-         ((member a '("--cherry-pick" "--cherry-mark"))
-          (setq ngit--rv-cherry (if (string= a "--cherry-pick") 'pick 'mark)))
+         ((string= a "--left-only")
+          (when (eq ngit--rv-side 'right)
+            (ngit--die "fatal: options '--left-only' and '--right-only/--cherry' cannot be used together"))
+          (setq ngit--rv-side 'left))
+         ((string= a "--right-only")
+          (when (eq ngit--rv-side 'left)
+            (ngit--die "fatal: options '--right-only' and '--left-only' cannot be used together"))
+          (setq ngit--rv-side 'right))
+         ((string= a "--cherry")
+          (when (eq ngit--rv-side 'left)
+            (ngit--die "fatal: options '--cherry' and '--left-only' cannot be used together"))
+          ;; revision.c's --cherry shorthand selects the right side, marks
+          ;; patch equivalents, and excludes merge commits.
+          (setq ngit--rv-side 'right ngit--rv-cherry 'mark
+                ngit--rv-max-parents 1 cherry-mark-option t))
+         ((string= a "--cherry-pick")
+          (when cherry-mark-option
+            (ngit--die "fatal: options '--cherry-pick' and '--cherry-mark' cannot be used together"))
+          (setq ngit--rv-cherry 'pick cherry-pick-option t))
+         ((string= a "--cherry-mark")
+          (when cherry-pick-option
+            (ngit--die "fatal: options '--cherry-mark' and '--cherry-pick' cannot be used together"))
+          (setq ngit--rv-cherry 'mark cherry-mark-option t))
          ((string= a "--reverse") (setq ngit--rv-reverse t))
          ;; log accepts revision object-walk flags but only displays commits.
          ((string= a "--objects") nil)
@@ -3321,8 +3344,9 @@ of the file start, and are dropped."
          ((member a '("-E" "--extended-regexp")) (setq grep-mode 'extended))
          ((member a '("-F" "--fixed-strings")) (setq grep-mode 'fixed))
          ((member a '("-G" "--basic-regexp")) (setq grep-mode 'basic))
-         ((string= a "--topo-order") (setq ngit--rv-topo 'graph))
-         ((string= a "--date-order") (setq ngit--rv-topo 'date))
+         ((string= a "--topo-order") (setq ngit--rv-author-date-order nil ngit--rv-topo 'graph))
+         ((string= a "--date-order") (setq ngit--rv-author-date-order nil ngit--rv-topo 'date))
+         ((string= a "--author-date-order") (setq ngit--rv-author-date-order t ngit--rv-topo 'date))
          ((string= a "--full-history") (setq ngit--rv-simplify-history nil))
          ((string= a "--dense") (setq ngit--rv-dense t))
          ((string= a "--sparse") (setq ngit--rv-dense nil))
@@ -3536,12 +3560,10 @@ of the file start, and are dropped."
                 (ngit--emit
                  (if ngit--pp-color "\e[33m" "")
                  (if (eq pretty 'oneline) "" "commit ")
-                 (cond (ngit--graph "")
-                       ((ngit--has c ngit-boundary) "- ")
-                       ((ngit--has c ngit-patchsame) "= ")
-                       (ngit--rv-left-right (if (ngit--has c ngit-symmetric-left) "< " "> "))
-                       ((eq ngit--rv-cherry 'mark) "+ ")
-                       (t ""))
+                 (if (or ngit--graph
+                         (not (or ngit--rv-boundary ngit--rv-left-right ngit--rv-cherry))) ""
+                   (let ((mark (ngit--revision-mark c)))
+                     (if (string= mark "") "" (concat mark " "))))
                  (if commit-abbrev (ngit-abbrev repo hex commit-abbrev) hex)
                  (if print-parents
                      (mapconcat (lambda (p) (concat " " (if commit-abbrev

@@ -917,14 +917,17 @@ are blank-only changes and may be omitted when distant from real changes."
           (when next (setq prev next next (cdr next)))))
       (cons start last))))
 
-(defun ngit-xdiff-unified (old new context)
+(defun ngit-xdiff-unified (old new context &optional no-indent-heuristic)
   "Return git-style unified diff hunks between unibyte strings OLD and NEW.
-CONTEXT is the number of context lines.  Return \"\" when equal."
+CONTEXT is the number of context lines.  NO-INDENT-HEURISTIC disables
+xdiff's indent heuristic; existing callers keep it enabled.
+Return \"\" when equal."
   (if (string= old new)
       ""
     (let* ((recs1 (ngit-xdiff--split-shared old))
            (recs2 (ngit-xdiff--split-shared new))
-           (script (ngit-xdiff--diff-script recs1 recs2 t)))
+           (script (ngit-xdiff--diff-script recs1 recs2
+                                            (not no-indent-heuristic))))
         (if script
             (ngit-xdiff--emit recs1 recs2
                               script context)

@@ -377,7 +377,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
   "Display objects in command-line order, or walk an explicit range."
   (let ((ngit--attr-skip-index t)
         (opts nil) (objects nil) (paths nil) (walk nil) (graph-walk nil) (diff-given nil)
-        (graph-option nil)
+        (graph-option nil) (reverse-option nil)
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
         (date-mode '(normal))
         (ngit--commit-table (make-hash-table :test 'equal))
@@ -412,6 +412,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
           (push a opts)
           (cond ((string= a "--graph") (setq graph-option t))
                 ((string= a "--no-graph") (setq graph-option nil)))
+          (when (string= a "--reverse") (setq reverse-option t))
           (when (or (member a '("--not" "-n" "--max-count"))
                     (string-prefix-p "--max-count=" a) (string-prefix-p "-n" a)
                     (and (> (length a) 1) (>= (aref a 1) ?0) (<= (aref a 1) ?9)))
@@ -466,6 +467,10 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
                         (string-search "^-" a)) (setq walk t graph-walk t)))
             (push a objects))))))
     (setq opts (nreverse opts) objects (nreverse objects))
+    (when (and graph-option reverse-option)
+      (ngit--die "fatal: options '--graph' and '--reverse' cannot be used together"))
+    (when (and graph-option (not graph-walk))
+      (ngit--die "fatal: options '--no-walk' and '--graph' cannot be used together"))
     (unless diff-given (setq opts (cons "-p" opts)))
     (if (if graph-option graph-walk walk)
         (progn

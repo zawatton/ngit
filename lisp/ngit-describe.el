@@ -17,8 +17,11 @@
         ngit--rv-simplify-history t ngit--rv-rewrite-parents nil ngit--rv-topo nil
         ngit--rv-max-age nil ngit--rv-min-age nil ngit--rv-min-parents 0
         ngit--rv-max-parents -1 ngit--rv-grep nil ngit--rv-max-count -1
-        ngit--rv-skip 0 ngit--rv-reverse nil ngit--rv-no-walk nil)
-  (let ((pending nil) (seen nil) (flags 0) (commits nil) (c nil))
+        ngit--rv-skip 0 ngit--rv-reverse nil ngit--rv-no-walk nil
+        ngit--rv-left-right nil ngit--rv-side nil ngit--rv-cherry nil
+        ngit--rv-author-date-order nil ngit--rv-boundary nil)
+  (let ((pending nil) (seen nil) (flags 0) (commits nil) (c nil) (graph nil)
+        (cherry-pick-option nil) (cherry-mark-option nil))
     (while args
       (let* ((a (pop args)) (v nil))
         (cond
@@ -27,11 +30,44 @@
           (let ((h (ngit-resolve-ref repo "HEAD")))
             (when h (push (cons (ngit-commit h) flags) pending))))
          ((string= a "--not") (setq flags (logxor flags (logior ngit-uninteresting ngit-bottom))))
-         ((string= a "--reverse") (setq ngit--rv-reverse t))
+         ((string= a "--reverse")
+          (when graph (ngit--die "fatal: options '--graph' and '--reverse' cannot be used together"))
+          (setq ngit--rv-reverse t))
+         ((and require-revision (string= a "--graph"))
+          (when ngit--rv-reverse
+            (ngit--die "fatal: options '--graph' and '--reverse' cannot be used together"))
+          (setq graph t ngit--rv-topo 'graph ngit--rv-rewrite-parents t))
+         ((and require-revision (string= a "--left-right")) (setq ngit--rv-left-right t))
+         ((and require-revision (string= a "--boundary")) (setq ngit--rv-boundary t))
+         ((and require-revision (string= a "--left-only"))
+          (when (eq ngit--rv-side 'right)
+            (ngit--die "fatal: options '--left-only' and '--right-only/--cherry' cannot be used together"))
+          (setq ngit--rv-side 'left))
+         ((and require-revision (string= a "--right-only"))
+          (when (eq ngit--rv-side 'left)
+            (ngit--die "fatal: options '--right-only' and '--left-only' cannot be used together"))
+          (setq ngit--rv-side 'right))
+         ((and require-revision (string= a "--cherry"))
+          (when (eq ngit--rv-side 'left)
+            (ngit--die "fatal: options '--cherry' and '--left-only' cannot be used together"))
+          (setq ngit--rv-side 'right ngit--rv-cherry 'mark
+                ngit--rv-max-parents 1 cherry-mark-option t))
+         ((and require-revision (string= a "--cherry-pick"))
+          (when cherry-mark-option
+            (ngit--die "fatal: options '--cherry-pick' and '--cherry-mark' cannot be used together"))
+          (setq ngit--rv-cherry 'pick cherry-pick-option t))
+         ((and require-revision (string= a "--cherry-mark"))
+          (when cherry-pick-option
+            (ngit--die "fatal: options '--cherry-mark' and '--cherry-pick' cannot be used together"))
+          (setq ngit--rv-cherry 'mark cherry-mark-option t))
          ((string= a "--parents") (setq ngit--rv-rewrite-parents t))
          ((string= a "--first-parent") (setq ngit--rv-first-parent t))
-         ((string= a "--topo-order") (setq ngit--rv-topo 'graph))
-         ((string= a "--date-order") (setq ngit--rv-topo 'date))
+         ((string= a "--topo-order")
+          (setq ngit--rv-author-date-order nil ngit--rv-topo 'graph))
+         ((string= a "--date-order")
+          (setq ngit--rv-author-date-order nil ngit--rv-topo 'date))
+         ((and require-revision (string= a "--author-date-order"))
+          (setq ngit--rv-author-date-order t ngit--rv-topo 'date))
          ((string= a "--no-merges") (setq ngit--rv-max-parents 1))
          ((string= a "--merges") (setq ngit--rv-min-parents 2))
          ((and (string= a "-n") (null args))
@@ -39,7 +75,8 @@
          ((setq v (or (ngit--log-opt-value a "--max-count" args)
                       (ngit--log-opt-value a "-n" args)))
           (setq ngit--rv-max-count (string-to-number (car v)) args (cdr v)))
-         ((string-match "\\`-\\([0-9]+\\)\\'" a)
+         ((and (string-match "\\`-n?\\([0-9]+\\)\\'" a)
+               (or require-revision (not (string-prefix-p "-n" a))))
           (setq ngit--rv-max-count (string-to-number (match-string 1 a))))
          ((string= a "--")
           (setq ngit--rv-paths (ngit--log-pathspec repo args) args nil))
@@ -112,8 +149,23 @@ list-objects instead requires a matching tree name or a literal prefix."
                              (ngit--log-path-class name nil nil))))
               (ngit-inspect--objects repo (ngit-hex (nth 2 e)) name seen emit))))))))
 
+(defun ngit--rev-list-count-columns (commits)
+  "Count COMMIT classes as builtin/rev-list.c does for --count."
+  (if (not (or ngit--rv-left-right (eq ngit--rv-cherry 'mark)))
+      (list (length commits))
+    (let ((left 0) (right 0) (same 0))
+      (dolist (c commits)
+        (cond ((ngit--has c ngit-patchsame) (setq same (1+ same)))
+              ((ngit--has c ngit-symmetric-left) (setq left (1+ left)))
+              (t (setq right (1+ right)))))
+      (cond ((and ngit--rv-left-right (eq ngit--rv-cherry 'mark)) (list left right same))
+            (ngit--rv-left-right (list left right))
+            (t (list (+ left right) same))))))
+
 (defun ngit-cmd-rev-list (repo args)
   (let* ((count (member "--count" args)) (objects (member "--objects" args))
+         (graph (member "--graph" args))
+         (ngit--graph graph)
          (parents (member "--parents" args))
          (walk-args (delete "--objects" (delete "--count" (copy-sequence args))))
          (commits (ngit-inspect--walk repo walk-args t))
@@ -129,13 +181,33 @@ list-objects instead requires a matching tree name or a literal prefix."
                                   (t (let ((copy (copy-sequence item)))
                                        (aset copy 8 nil) copy))))
                           (caar ngit--rv-paths))))))
+    (when graph
+      (dolist (c commits) (ngit--clear c ngit-shown))
+      (ngit-graph-init))
     (if count
-        (ngit--emit (number-to-string (length commits)) "\n")
+        (progn
+          (when graph
+            ;; builtin/rev-list.c show_commit runs graph_show_commit before
+            ;; the --count fast path, preserving columns and merge marks.
+            (dolist (c commits)
+              (ngit--set c ngit-shown)
+              (ngit-graph-update c)
+              (ngit-graph-show-commit)))
+          (ngit--emit (mapconcat #'number-to-string
+                                 (ngit--rev-list-count-columns commits) "\t") "\n"))
       (dolist (c commits)
+        (when graph
+          ;; list commits are pre-marked SHOWN by get_revision; restore each
+          ;; selected commit as it enters show_commit's graph transition.
+          (ngit--set c ngit-shown)
+          (ngit-graph-update c)
+          (ngit-graph-show-commit))
+        (unless graph (ngit--emit (ngit--revision-mark c)))
         (ngit--emit (ngit--c-hex c))
         (when parents
           (dolist (p (ngit--c-parents c)) (ngit--emit " " (ngit--c-hex p))))
-        (ngit--emit "\n"))
+        (ngit--emit "\n")
+        (when (and graph (ngit-graph-show-remainder)) (ngit--emit "\n")))
       (when objects
         (let ((seen (make-hash-table :test 'equal)) (excluded nil)
               (cs (make-hash-table :test 'equal)))

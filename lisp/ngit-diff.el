@@ -13,6 +13,7 @@
 (require 'ngit-status)
 (require 'ngit-xdiff)
 (declare-function ngit-commit "ngit-log" (hex))
+(declare-function ngit-parse-commit-object "ngit-log" (repo commit))
 (declare-function ngit-merge-bases "ngit-log" (repo one twos))
 (declare-function ngit-native-write-stderr "ngit-native" (string))
 (declare-function ngit-verify-filename "ngit-cli" (repo arg diagnose failure))
@@ -21,6 +22,91 @@
                   (command arg))
 
 (defvar ngit-rename-limit-warning)
+
+(defun ngit--commit-file-patch-key (repo change)
+  "Return CHANGE's normalized patch-key contribution in REPO."
+  (let* ((path (aref change 0))
+         (old-mode (aref change 2))
+         (old-bin (aref change 3))
+         (new-mode (aref change 4))
+         (new-bin (aref change 5))
+         (old (ngit--diff-blob repo old-mode old-bin))
+         (new (ngit--diff-blob repo new-mode new-bin))
+         (diff (cdr (assoc "diff" (ngit-attrs repo path '("diff")))))
+         ;; Match diff_filespec_load_driver: unknown names use the default,
+         ;; while configured driver subsections select a real driver.
+         (driver
+          (if (and (stringp diff)
+                   (or (member diff '("ada" "bash" "bibtex" "cpp" "csharp" "css"
+                                      "dts" "elixir" "fortran" "fountain" "golang"
+                                      "html" "java" "kotlin" "markdown" "matlab"
+                                      "objc" "pascal" "perl" "php" "python"
+                                      "ruby" "rust" "scheme" "tex" "default"))
+                       (seq-some
+                        (lambda (entry)
+                          (let ((prefix (concat "diff." diff ".")))
+                            (and (string-prefix-p prefix (car entry))
+                                 (not (string-search "." (car entry) (length prefix))))))
+                        (ngit-config-entries repo))))
+              diff "default"))
+         (binary-key (concat "diff." driver ".binary"))
+         (driver-binary (ngit-config-get repo binary-key))
+         (binary
+          (cond ((eq diff 'unset) t)
+                ((eq diff 'set) nil)
+                ((and driver-binary
+                      (not (and (stringp driver-binary)
+                                (string= (downcase driver-binary) "auto"))))
+                 (ngit--config-boolean-value driver-binary binary-key))
+                (t (or (string-match-p "\0" (substring old 0 (min 8000 (length old))))
+                       (string-match-p "\0" (substring new 0 (min 8000 (length new))))))))
+         (parts nil))
+    ;; File paths and mode changes are metadata in diff_get_patch_id.  Strip
+    ;; the ASCII whitespace which patch_id_consume_line removes from headers.
+    (push (concat "\0file\0"
+                  (replace-regexp-in-string "[ \t\r\n\013\014]" "" path)
+                  "\0") parts)
+    (unless (= old-mode new-mode)
+      (push (format "\0mode\0%d\0%d\0" old-mode new-mode) parts))
+    (if binary
+        (push (concat "\0binary\0"
+                      (if old-bin (ngit-hex old-bin) (make-string 40 ?0)) "\0"
+                      (if new-bin (ngit-hex new-bin) (make-string 40 ?0))) parts)
+      (dolist (line (split-string
+                     (let ((ngit-xdiff--whitespace-options nil))
+                       (ngit-xdiff-unified old new 3 t)) "\n"))
+        (when (and (> (length line) 0) (memq (aref line 0) '(?+ ?- ?\s)))
+          (push (replace-regexp-in-string "[ \t\r\n\013\014]" "" line) parts))))
+    ;; Stable patch IDs sort normalized file keys, not raw tree paths.
+    (apply #'concat (sort parts #'string<))))
+
+(defun ngit-commit-patch-key (repo commit &optional path-match-predicate)
+  "Return Git-style patch identity for single-parent COMMIT in REPO.
+Return nil for merges, which patch_id_defined in patch-ids.c skips; return
+the non-nil empty string for an empty patch.
+PATH-MATCH-PREDICATE, when non-nil, receives each changed path and mode and
+scopes the diff as cherry_pick_list does.  Root commits compare against the
+empty tree.  The stable normalization follows commit_patch_id and
+diff_get_patch_id: rename detection is not run, hunk coordinates are omitted,
+and ASCII whitespace is removed from paths and text lines."
+  (require 'ngit-log)
+  (ngit-parse-commit-object repo commit)
+  (let ((parents (aref commit 11)))
+    (when (<= (length parents) 1)
+      (let ((parent (car parents)) (parts nil))
+        (when parent (ngit-parse-commit-object repo parent))
+        (let* ((old-tree (and parent (ngit-unhex (aref parent 4))))
+               (new-tree (ngit-unhex (aref commit 4)))
+               (changes (sort (ngit-diff-trees repo old-tree new-tree)
+                              (lambda (a b) (string< (aref a 0) (aref b 0))))))
+          (dolist (change changes)
+            (when (or (null path-match-predicate)
+                      (funcall path-match-predicate
+                               (aref change 0)
+                               (if (= (aref change 4) 0)
+                                   (aref change 2) (aref change 4))))
+              (push (ngit--commit-file-patch-key repo change) parts)))
+          (if parts (apply #'concat (sort parts #'string<)) ""))))))
 
 (defvar ngit-diff--relative-prefix ""
   "Root-relative display prefix for the current diff command.")
