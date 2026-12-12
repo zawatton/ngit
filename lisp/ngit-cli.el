@@ -48,6 +48,39 @@
   (require 'ngit-cli-options)
   (apply #'ngit-cli-options--option-error command arg fmt args))
 
+(defvar ngit-cli--option-retry-args nil
+  "Argv of the command being re-run with expanded long-option prefixes.")
+(defvar ngit-cli--option-dispatch-command nil
+  "Name of the command whose parser may request a prefix retry.")
+
+(defun ngit-cli--option-retry-label (command args)
+  "Return the option parser label for COMMAND and ARGS."
+  (unless (member command '("add" "commit" "rm" "mv" "status" "reset"
+                            "restore" "switch" "checkout" "branch" "tag"
+                            "clean" "grep" "blame" "describe" "cat-file"
+                            "ls-files" "ls-tree" "config" "init" "worktree"
+                            "remote" "merge" "rebase" "fetch" "push" "clone"
+                            "stash" "diff"))
+    (setq command nil))
+  (when (and (equal command "diff") (equal (car args) "--no-index"))
+    (setq command "diff --no-index"))
+  (let* ((sub (and (member command '("stash" "config" "remote" "worktree"))
+                   (car args)))
+         (label (and sub (concat command " " sub))))
+    (cond
+     ((and label
+           (member label '("stash push" "stash apply"
+                             "stash pop" "stash drop" "config get" "config list"
+                             "config set" "config unset" "config rename-section"
+                             "config remove-section" "config edit" "remote add"
+                             "remote remove" "remote rename" "remote get-url"
+                             "remote set-url" "worktree add" "worktree list"
+                             "worktree remove" "worktree prune" "diff --no-index")))
+      label)
+     ((and (equal command "stash") (member sub '("show" "list"))) nil)
+     ((equal command "stash") "stash push")
+     (t command))))
+
 (defun ngit--option-missing (command arg)
   "Report the required value for ARG missing from COMMAND."
   (require 'ngit-cli-options)
@@ -1278,11 +1311,17 @@ before status prints anything."
                                    nil
                                  (signal (car err) (cdr err)))))
                           (ngit-discover)))
-                       (ngit--quote-high-bytes 'config))
+                       (ngit--quote-high-bytes 'config)
+                       (cmd-args (cdr args))
+                       (ngit-cli--option-retry-args cmd-args)
+                       (ngit-cli--option-dispatch-command (car cmd)))
                   (prog1
-                    (funcall (cdr cmd)
-                             ngit--quote-policy-repo
-                             (cdr args))
+                    (condition-case retry
+                        (funcall (cdr cmd) ngit--quote-policy-repo cmd-args)
+                      (ngit-option-prefix-retry
+                       (setq cmd-args (car (cdr retry))
+                             ngit-cli--option-retry-args nil)
+                       (funcall (cdr cmd) ngit--quote-policy-repo cmd-args)))
                   (ngit--flush))))))))
       (error
        (ngit--flush)

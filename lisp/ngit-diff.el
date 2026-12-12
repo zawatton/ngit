@@ -17,6 +17,8 @@
 (declare-function ngit-native-write-stderr "ngit-native" (string))
 (declare-function ngit-verify-filename "ngit-cli" (repo arg diagnose failure))
 (declare-function ngit-verify-non-filename "ngit-cli" (repo arg))
+(declare-function ngit-cli-options--long-option-prefix-p "ngit-cli-options"
+                  (command arg))
 
 (defvar ngit-rename-limit-warning)
 
@@ -1729,6 +1731,10 @@ a path outside the work tree, two paths are compared
                  (require 'ngit-cli-options)
                  (ngit-diff--reject-boolean-value "diff" a)
                  (cond
+                  ((and (string-prefix-p "--" a)
+                        (ngit-cli-options--long-option-prefix-p "diff" a))
+                   (unless invalid-zero-option
+                     (setq invalid-zero-option a)))
                   ((or (string= a "--cc")
                        (ngit-cli-options--known-option-p "diff" a))
                    (ngit--die "unsupported diff option %s" a))

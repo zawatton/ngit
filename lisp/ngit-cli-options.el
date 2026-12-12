@@ -6,15 +6,236 @@
 
 ;;; Code:
 
+(require 'seq)
+(require 'subr-x)
+
+(define-error 'ngit-option-prefix-retry "Retry command with expanded option")
+
 (declare-function ngit-cli--completion-option-names "ngit-cli-usage" (command))
 (declare-function ngit-cli--option-error-usage "ngit-cli-usage" (command))
 (declare-function ngit-cli--option-catalogue-text "ngit-cli-usage" (command))
+(defvar ngit-cli--option-retry-args)
+(defvar ngit-cli--option-dispatch-command)
+
+(defun ngit-cli-options--required-long-value-p (command option)
+  "Return non-nil when COMMAND requires a separate value after OPTION."
+  (let* ((completion (and (require 'ngit-cli-usage nil t)
+                          (ngit-cli--completion-option-names command)))
+         (description (ngit-cli-options--option-description command option))
+         (start (and description (string-match (regexp-quote option) description)))
+         (tail (and start (substring description (+ start (length option))))))
+    (cond
+     (tail (and (not (string-prefix-p "[" tail))
+                (or (string-prefix-p "=" tail)
+                    (string-match-p "\\`[[:space:]]+<[^>]+>" tail))))
+     ((and description (string-match-p "\\[=<" description)) nil)
+     (t (member (concat option "=") completion)))))
+
+(defun ngit-cli-options--short-needs-next-value-p (command arg)
+  "Return non-nil when a short option in ARG consumes the next argv item."
+  (and (string-match-p "\\`-[[:alnum:]]+\\'" arg)
+       (let ((i 1) (n (length arg)) found seen-value)
+         (while (and (< i n) (not seen-value))
+           (let ((option (concat "-" (char-to-string (aref arg i)))))
+             (let ((required (ngit-cli-options--required-short-value-p
+                              command option)))
+               (when (or required (ngit-cli-options--takes-value-p command option))
+               (setq seen-value t
+                       found (and required (= (1+ i) n))))))
+           (setq i (1+ i)))
+         found)))
+
+(defun ngit-cli-options--required-short-value-p (command option)
+  "Return non-nil when short OPTION requires a separate value."
+  (let* ((description (ngit-cli-options--option-description command option))
+         (start (and description (string-match (regexp-quote option) description)))
+         (tail (and start (substring description (+ start (length option)))))
+         (case-fold-search nil))
+    (and tail (string-match-p "\\(?:^\\|[[:space:],]\\)<[^>]+>" tail))))
+
+(defun ngit-cli-options--long-option-candidates (command)
+  "Return COMMAND's canonical long option names in parser order."
+  (let ((completion (and (require 'ngit-cli-usage nil t)
+                         (ngit-cli--completion-option-names command)))
+        (usage (and (require 'ngit-cli-usage nil t)
+                    (ngit-cli--option-catalogue-text command)))
+        names)
+    (dolist (option completion)
+      (when (string-prefix-p "--" option)
+        (let ((name (string-remove-suffix "=" option)))
+          (unless (member name names) (push name names)))))
+    ;; Completion metadata is intentionally incomplete for a few commands
+    ;; (notably config); synopsis spellings fill only those missing names.
+    (when (and usage
+               (not (and completion
+                         (member command '("config" "config get" "config list"
+                                           "config set" "config unset"
+                                           "config rename-section" "config remove-section"
+                                           "config edit")))))
+      (let ((case-fold-search nil) (explicit-negatives nil))
+        (dolist (line (split-string usage "\n"))
+          (let* ((field (car (split-string (string-trim-left line)
+                                           "[ \t]\\{2,\\}")))
+                 (start 0))
+            (while (string-match
+                    "--\\(\\[no-\\]\\)?\\([[:alnum:]][[:alnum:]-]*\\)"
+                    field start)
+              (let* ((negatable (match-string 1 field))
+                     (suffix (match-string 2 field))
+                     (name (concat "--" suffix))
+                     (negative (concat "--no-" suffix)))
+                (unless (member name names) (push name names))
+                (when (and negatable (not (member negative names)))
+                  (push negative names))
+                (when (and (not negatable) (string-prefix-p "no-" suffix))
+                  (push name explicit-negatives)))
+              (setq start (match-end 0)))))
+        (dolist (negative explicit-negatives)
+          (let ((positive (concat "--" (substring negative 5))))
+            (when (member positive names)
+              (let ((inverse (concat "--no-" (substring negative 2))))
+                (unless (member inverse names) (push inverse names))))))))
+    (nreverse names)))
+
+(defun ngit-cli-options--long-option-prefix-p (command arg)
+  "Return non-nil when ARG abbreviates a known long option of COMMAND."
+  (let* ((equal-pos (and (stringp arg)
+                         (string-match "\\`\\(--[^=]+\\)=" arg)))
+         (prefix (if equal-pos (match-string 1 arg) arg)))
+    (and (stringp prefix) (string-prefix-p "--" prefix)
+         (> (length prefix) 2)
+         (not (member prefix (ngit-cli-options--long-option-candidates command)))
+         (seq-some (lambda (name) (string-prefix-p prefix name))
+                  (ngit-cli-options--long-option-candidates command)))))
+
+(defun ngit-cli-options--short-negation-candidates (command prefix equal-value)
+  "Return Git's registered candidates for the very short negation PREFIX."
+  (let* ((metadata-command (if (equal command "diff --no-index") "diff" command))
+         (completion (and (require 'ngit-cli-usage nil t)
+                          (ngit-cli--completion-option-names metadata-command)))
+         (negations (mapcar (lambda (name) (string-remove-suffix "=" name))
+                            (seq-filter
+                             (lambda (name) (string-prefix-p "--no-" name))
+                             completion))))
+    (when (equal command "status")
+      (setq negations (append (delete "--no-renames" negations)
+                              '("--no-renames"))))
+    (when (equal command "merge")
+      (setq negations (append (delete "--no-verify" negations)
+                              '("--no-verify"))))
+    (cond
+     ((and equal-value (member prefix '("--n" "--no")))
+      (seq-remove (lambda (name) (string-prefix-p "--no-" name))
+                    (seq-filter (lambda (name) (string-prefix-p prefix name))
+                                      (ngit-cli-options--long-option-candidates
+                                       metadata-command))))
+     ((and equal-value (equal prefix "--no-")) (last negations 2))
+     ((equal prefix "--no-")
+      (when negations
+        (let ((last-name (car (last negations))))
+          (list last-name last-name))))
+     ((member prefix '("--n" "--no")) (last negations 2)))))
+
+(defun ngit-cli-options--normalize-long-prefixes
+    (command args &optional stop-at-non-option diagnostic-command)
+  "Expand unique leading long-option prefixes in ARGS for COMMAND.
+The scan stops at `--', consumes only required separate values, and
+continues past operands unless STOP-AT-NON-OPTION is non-nil.  Ambiguous
+prefixes use Git's usage diagnostic."
+  (if (not command) args
+    (let ((names (ngit-cli-options--long-option-candidates command))
+          (display-command (or diagnostic-command command))
+          (rest args) (result nil) stopped)
+      (while (and rest (not stopped))
+        (let* ((arg (car rest))
+               (equal-pos (and (stringp arg) (string-match "\\`\\(--[^=]+\\)=" arg)))
+               (prefix (if equal-pos (match-string 1 arg) arg))
+               (special-prefix (member prefix '("--n" "--no" "--no-")))
+               (matches (if special-prefix
+                            (ngit-cli-options--short-negation-candidates
+                             command prefix equal-pos)
+                          (and (stringp prefix) (> (length prefix) 2)
+                               (seq-filter
+                                (lambda (name) (string-prefix-p prefix name))
+                                names))))
+               (resolved-name
+                (cond ((member prefix names) prefix)
+                      ((= (length matches) 1) (car matches))
+                      ((and (equal command "clone")
+                            (equal matches
+                                   '("--recurse-submodules" "--recursive")))
+                       "--recurse-submodules")
+                      ((and (equal command "clone")
+                            (equal matches
+                                   '("--no-recurse-submodules" "--no-recursive")))
+                       "--no-recurse-submodules")))
+               (canonical (if (and resolved-name
+                                   (string-prefix-p "--no-no-" resolved-name))
+                              (concat "--" (substring resolved-name 8))
+                            resolved-name)))
+          (cond
+           ((equal arg "--") (push arg result) (setq rest (cdr rest) stopped t))
+           ((and (stringp arg) (string-prefix-p "--" arg))
+            (cond
+               ((and equal-pos resolved-name
+                     (string-prefix-p "--no-no-" resolved-name))
+                (ngit--die-with 129 "error: option `%s' takes no value"
+                                (substring resolved-name 2)))
+               ((and (null canonical) (> (length matches) 1))
+                (let* ((shown (substring arg 2))
+                       (choices (mapconcat (lambda (name) name)
+                                           (last matches 2) " or ")))
+                  (ngit-native-write-stderr
+                   (format "error: ambiguous option: %s (could be %s)\n"
+                           shown choices))
+                  (let ((usage (and (require 'ngit-cli-usage nil t)
+                                    (ngit-cli--option-error-usage display-command))))
+                    (when usage (princ usage)))
+                  (ngit--die-with 129 "")))
+               (t
+                (let* ((abbreviated (and canonical (not (equal prefix canonical))))
+                       (join-commit-value
+                        (and abbreviated (equal command "commit")
+                             (member canonical '("--message" "--file"))
+                             (not equal-pos) (cdr rest)
+                             (ngit-cli-options--required-long-value-p command canonical))))
+                  (push (cond
+                         (join-commit-value (concat canonical "=" (cadr rest)))
+                         ((and abbreviated)
+                          (concat canonical (if equal-pos
+                                                (substring arg (length prefix)) "")))
+                         (t arg))
+                        result)
+                  (setq rest (cdr rest))
+                  (when join-commit-value (setq rest (cdr rest)))
+                  (when (and canonical (not equal-pos) (not join-commit-value)
+                             (ngit-cli-options--required-long-value-p command canonical)
+                             rest)
+                    (push (car rest) result)
+                    (setq rest (cdr rest)))
+                  (when (and (null canonical) (null matches))
+                    (setq stopped t))))))
+           ((and (stringp arg) (> (length arg) 1)
+                 (= (aref arg 0) ?-) (/= (aref arg 1) ?-))
+            (push arg result)
+            (setq rest (cdr rest))
+            (when (and rest (ngit-cli-options--short-needs-next-value-p
+                             command arg))
+              (push (car rest) result)
+              (setq rest (cdr rest))))
+           ((not stop-at-non-option)
+            (push arg result)
+            (setq rest (cdr rest)))
+           (t (setq stopped t)))))
+      (append (nreverse result) rest))))
 
 (defun ngit-cli-options--option-description (command option)
   "Return OPTION's synopsis line from COMMAND's static Git usage, if known."
   (when (and command (require 'ngit-cli-usage nil t))
-    (let ((usage (ngit-cli--option-catalogue-text command))
-          (name (if (string-prefix-p "--" option) (substring option 2) option))
+    (let* ((usage (ngit-cli--option-catalogue-text command))
+           (long (string-prefix-p "--" option))
+           (raw-name (if long (substring option 2) option))
+           (name (if (string-prefix-p "no-" raw-name) (substring raw-name 3) raw-name))
           found)
       (let ((case-fold-search nil))
         (when usage
@@ -27,9 +248,13 @@
                                     (regexp-quote option)
                                     "\\(?:[, =[]\\|$\\)")
                             line)
-                         (or (string-match-p (regexp-quote (concat "--" name)) line)
-                             (string-match-p
-                              (regexp-quote (concat "--[no-]" name)) line))))
+                         (let ((boundary "\\(?:[, =[]\\|$\\)"))
+                           (or (string-match-p
+                                (concat (regexp-quote (concat "--" raw-name)) boundary)
+                                line)
+                               (string-match-p
+                                (concat (regexp-quote (concat "--[no-]" name)) boundary)
+                                line)))))
               (setq found line)))))
       found)))
 
@@ -165,13 +390,62 @@ malformed known flags signal Git's parse-options diagnostic and status."
            (t (apply #'format format args))))
          (usage (and message (not malformed) (require 'ngit-cli-usage nil t)
                      (ngit-cli--option-error-usage command))))
+    ;; parse_long_opt in parse-options.c accepts unique long-option prefixes. Retry only from
+    ;; its unknown-option path, before this function emits diagnostics or the
+    ;; caller can perform work based on a rejected argument.
+    (let* ((active-command
+            (and (boundp 'ngit-cli--option-dispatch-command)
+                 (fboundp 'ngit-cli--option-retry-label)
+                 (ngit-cli--option-retry-label
+                  ngit-cli--option-dispatch-command
+                  ngit-cli--option-retry-args)))
+           (retry-command
+            (cond ((equal command active-command) active-command)
+                  ((and (equal command "config") active-command
+                        (string-prefix-p "config " active-command))
+                   active-command)
+                  ((and (equal command "stash")
+                        (equal active-command "stash push"))
+                   active-command)
+                  ((and (equal command "diff --no-index")
+                        (equal active-command "diff"))
+                   command))))
+    (when (and long retry-command (not known)
+               (bound-and-true-p ngit-cli--option-retry-args)
+               (ngit-cli-options--long-option-prefix-p retry-command arg))
+      (let* ((subcommand (and (string-match "\\`[^ ]+ \\(.+\\)\\'"
+                                            retry-command)
+                              (match-string 1 retry-command)))
+             (skip-token
+              (cond ((and subcommand ngit-cli--option-retry-args
+                          (equal (car ngit-cli--option-retry-args) subcommand))
+                     subcommand)
+                    ((and (equal retry-command "diff --no-index")
+                          (equal (car ngit-cli--option-retry-args) "--no-index"))
+                     "--no-index")))
+             (scan-args (if skip-token
+                            (cdr ngit-cli--option-retry-args)
+                          ngit-cli--option-retry-args))
+             (normalized
+              (ngit-cli-options--normalize-long-prefixes
+               retry-command scan-args
+               (member retry-command '("grep" "config" "config get"
+                                       "config list" "config set" "config unset"
+                                       "config rename-section" "config remove-section"
+                                       "config edit"))
+               (and (equal retry-command "stash push")
+                    (not (equal (car ngit-cli--option-retry-args) "push"))
+                    "stash")))
+             (expanded (if skip-token (cons skip-token normalized) normalized)))
+        (unless (equal expanded ngit-cli--option-retry-args)
+          (signal 'ngit-option-prefix-retry (list expanded)))))
     (when message
       (if usage
           (progn
             (ngit-native-write-stderr
              (if (string= message "") usage (concat message "\n" usage)))
             (ngit--die-with 129 ""))
-        (ngit--die-with 129 "%s" message)))))
+        (ngit--die-with 129 "%s" message))))))
 
 (defun ngit-cli-options--missing-option-value (command arg)
   "Report Git's missing-value error for option ARG of COMMAND."
