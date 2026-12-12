@@ -242,8 +242,8 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
         (setq hunks (ngit--cc-hunks flags lost cnt parents)))
       (when (or binary mode-diff hunks)
         (ngit--emit (if (eq ngit--ld-merge 'combined) "diff --combined " "diff --cc ") (ngit-quote-path path) "\nindex "
-                    (mapconcat (lambda (c) (ngit--abbrev-bin repo (aref c 3))) pairs ",")
-                    ".." (ngit--abbrev-bin repo bin) "\n")
+                    (mapconcat (lambda (c) (ngit--abbrev-bin repo (aref c 3) ngit-diff--full-index)) pairs ",")
+                    ".." (ngit--abbrev-bin repo bin ngit-diff--full-index) "\n")
         (when mode-diff
           (if added (ngit--emit "new file mode " (ngit--octal6 mode))
             (ngit--emit (if bin "mode " "deleted file mode ")
@@ -283,6 +283,21 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
           (let ((pairs (gethash path table)))
             (when (= (length pairs) nparents) (push (nreverse pairs) surviving))))
         (setq surviving (nreverse surviving))
+        ;; combine-diff.c:show_raw_diff prints one colon and one parent mode/OID
+        ;; per parent, followed by the result side and a status column. Combined
+        ;; output flushes statistics before this queue.
+        (when (memq 'raw fmts)
+          (dolist (pairs surviving)
+            (ngit-diff--emit-machine-record
+             (concat (make-string nparents ?:)
+                     (mapconcat (lambda (ch) (format "%06o" (aref ch 2))) pairs " ") " "
+                     (format "%06o" (aref (car pairs) 4)) " "
+                     (mapconcat (lambda (ch) (ngit--abbrev-bin repo (aref ch 3) ngit-diff--raw-no-abbrev)) pairs " ") " "
+                     (ngit--abbrev-bin repo (aref (car pairs) 5) ngit-diff--raw-no-abbrev) " "
+                     (mapconcat (lambda (ch) (string (aref ch 1))) pairs "")
+                     (if ngit-diff--zero "\0" "\t")
+                     (ngit-diff--output-path (aref (car pairs) 0))
+                     (if ngit-diff--zero "\0" "\n")))))
         (when (or (memq 'name-only fmts) (memq 'name-status fmts))
           (dolist (pairs surviving)
             (if ngit-diff--zero
@@ -295,7 +310,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
                 (ngit--emit (mapconcat (lambda (ch) (string (aref ch 1))) pairs "") "\t"))
               (ngit--emit (ngit-quote-path (aref (car pairs) 0)) "\n"))))
         (when (memq 'patch fmts)
-          (when (and surviving (seq-some (lambda (f) (memq f '(stat shortstat numstat name-only name-status))) fmts))
+          (when (and surviving (seq-some (lambda (f) (memq f '(raw stat shortstat numstat name-only name-status))) fmts))
             (if ngit-diff--zero (ngit-diff--emit-machine-record "\0")
               (ngit--emit "\n")))
           (dolist (pairs surviving) (ngit--cc-patch repo pairs)))))))
@@ -345,7 +360,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
   "Display objects in command-line order, or walk an explicit range."
   (let ((ngit--attr-skip-index t)
         (opts nil) (objects nil) (paths nil) (walk nil) (diff-given nil)
-        (zero-option nil) (graph-option nil)
+        (zero-option nil) (raw-option nil) (graph-option nil)
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
         (date-mode '(normal))
         (ngit--commit-table (make-hash-table :test 'equal))
@@ -376,10 +391,12 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
                     (string-prefix-p "--remotes=" a)
                     (and (> (length a) 1) (>= (aref a 1) ?0) (<= (aref a 1) ?9)))
             (setq walk t))
-          (when (or (member a '("-p" "-u" "--patch" "-s" "--no-patch" "-q" "--quiet"
+          (when (or (member a '("-p" "-u" "--patch" "--raw" "--patch-with-raw"
+                                 "-s" "--no-patch" "-q" "--quiet"
                                  "--stat" "--shortstat" "--numstat" "--name-only" "--name-status" "--summary"))
                     (string-prefix-p "-U" a) (string-prefix-p "--unified=" a))
             (setq diff-given t))
+          (when (member a '("--raw" "--patch-with-raw")) (setq raw-option t))
           (cond
            ((string= a "--oneline") (setq tag-format 'oneline))
            ((member a '("--pretty" "--format")) (setq tag-format 'medium))
@@ -450,7 +467,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
               (ngit--die "fatal: bad object %s" name))
             (unless (gethash hex seen)
               (puthash hex t seen) (push (cons hex name) pending))))
-        (when (and zero-option graph-option (not walk))
+        (when (and (or zero-option raw-option) graph-option (not walk))
           (ngit--die "fatal: options '--no-walk' and '--graph' cannot be used together"))
         (dolist (entry (nreverse pending))
           (ngit--show-object repo (car entry) (cdr entry) opts paths tag-format date-mode))))

@@ -1748,7 +1748,10 @@ oneline) for commit C, as git's pretty_print_commit."
 (defvar ngit--merge-abbrev 'default)
 
 (defun ngit--abbrev-merge (hex)
-  (if (eq ngit--merge-abbrev 'full) hex (ngit-abbrev ngit--rv-repo hex)))
+  (cond ((eq ngit--merge-abbrev 'full) hex)
+        ((integerp ngit--merge-abbrev)
+         (ngit-abbrev ngit--rv-repo hex ngit--merge-abbrev))
+        (t (ngit-abbrev ngit--rv-repo hex))))
 
 (defun ngit--person-part (ident part date-mode)
   "Expand %aX / %cX for IDENT; return (STRING . CONSUMED) or nil."
@@ -2841,6 +2844,11 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
 (defun ngit--emit-log-diff (repo changes)
   "Emit requested formats as log-tree.c:log_tree_diff_flush does."
   (let ((sep 0) (fmts ngit--ld-formats))
+    ;; log-tree.c:log_tree_diff_flush calls diff_flush, whose raw pass
+    ;; precedes name, stat and patch output (diff.c:diff_flush).
+    (when (memq 'raw fmts)
+      (ngit-diff--emit-raw repo changes)
+      (setq sep (1+ sep)))
     (when (or (memq 'name-only fmts) (memq 'name-status fmts))
       (if ngit-diff--zero
           (dolist (c changes)
@@ -3092,9 +3100,14 @@ of the file start, and are dropped."
         (ngit--rv-left-right nil) (ngit--rv-cherry nil)
         (ngit--rv-boundary nil) (ngit--rv-boundary-list nil) (ngit--rv-boundary-phase nil)
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
+        (ngit--merge-abbrev 'default)
         (ngit--pp-color (ngit--diff-color repo args))
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
         (ngit-diff--zero nil)
+        (ngit-diff--abbrev-length nil)
+        (ngit-diff--full-index nil)
+        (ngit-diff--raw-no-abbrev nil)
+        (raw-requested nil) (full-index-requested nil) (no-abbrev-requested nil)
         (ngit--mailmap-cache nil)
         (ngit--cg-body nil))
     (setq ngit--rv-repo repo
@@ -3169,8 +3182,13 @@ of the file start, and are dropped."
           (setq fmt (list 'spec (substring a (1+ (string-search "=" a))))))
          ((string= a "--abbrev-commit") (setq abbrev-commit t abbrev-given t))
          ((string= a "--no-abbrev-commit") (setq abbrev-commit nil abbrev-given t))
-         ((string-prefix-p "--abbrev=" a) (setq ngit--pp-abbrev (string-to-number (substring a 9))))
-         ((string= a "--no-abbrev") (setq ngit--merge-abbrev 'full))
+         ((string-prefix-p "--abbrev=" a)
+          (setq ngit--pp-abbrev (string-to-number (substring a 9))
+                ngit-diff--abbrev-length (ngit-diff--parse-abbrev (substring a 9))
+                ngit-diff--raw-no-abbrev nil no-abbrev-requested nil))
+         ((string= a "--no-abbrev")
+          (setq ngit--merge-abbrev 'full ngit-diff--abbrev-length nil
+                ngit-diff--raw-no-abbrev t no-abbrev-requested t))
          ((setq v (ngit--log-opt-value a "--date" args))
           (setq date-mode (ngit-parse-date-mode (car v)) date-given t args (cdr v)))
          ((string= a "--decorate") (setq decorate 'short decorate-given t))
@@ -3241,6 +3259,11 @@ of the file start, and are dropped."
          ((string= a "--graph") (setq graph t))
          ((string= a "--no-graph") (setq graph nil))
          ((member a '("-p" "-u" "--patch")) (push 'patch ngit--ld-formats) (setq no-output nil))
+         ((string= a "--raw") (setq raw-requested t) (push 'raw ngit--ld-formats))
+         ((string= a "--patch-with-raw")
+          (setq raw-requested t)
+          (push 'patch ngit--ld-formats) (push 'raw ngit--ld-formats) (setq no-output nil))
+         ((string= a "--full-index") (setq full-index-requested t ngit-diff--full-index t))
          ((member a '("-s" "--no-patch")) (setq ngit--ld-formats nil no-output t))
          ((member a '("-q" "--quiet"))
           (unless (memq 'patch ngit--ld-formats) (setq no-output t)))
@@ -3272,6 +3295,18 @@ of the file start, and are dropped."
                        (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
                    (setq paths (append paths (delete "--" args)) args nil))
                   (t (ngit--bad-revision a))))))))
+    (when (and full-index-requested (not raw-requested))
+      (ngit--die "fatal: unrecognized argument: --full-index"))
+    (when raw-requested
+      (when no-abbrev-requested
+        (setq abbrev-commit nil ngit--pp-abbrev 40))
+      (unless no-abbrev-requested
+        (when ngit-diff--abbrev-length
+          (setq ngit--pp-abbrev ngit-diff--abbrev-length
+                ngit--merge-abbrev ngit-diff--abbrev-length)))
+      (when no-abbrev-requested (setq ngit--merge-abbrev 'full)))
+    (unless raw-requested
+      (setq ngit-diff--abbrev-length nil ngit-diff--raw-no-abbrev nil))
     (when (and (memq ngit--ld-merge '(dense combined)) (not ngit--ld-formats) (not no-output))
       (push 'patch ngit--ld-formats))
     (when (or (memq 'name-only ngit--ld-formats) (memq 'name-status ngit--ld-formats))

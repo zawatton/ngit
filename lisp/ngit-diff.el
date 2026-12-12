@@ -118,23 +118,24 @@ pairs, abbreviated object names, status and quoted paths."
                              (and hash-candidates (memq status '(?A ?D ?R ?U))))
                        (aref c 5)))
            (width ngit-diff--raw-no-abbrev))
-      (ngit--emit
-       (format ":%06o %06o %s %s %s"
-               old-mode new-mode
-               (ngit--abbrev-bin repo old-bin width)
-               (ngit--abbrev-bin repo new-bin width)
-               (if (or (= status ?R) (and (= status ?U) (aref c 8)))
-                   (format "%c%03d" status (ngit-similarity-percent c))
-               (string (if (and (not reverse)
-                                  (eq (aref c 6) 'ita)) ?A status))))
-       (if ngit-diff--zero "\0" "\t")
-       (if (and (= status ?R) (aref c 8))
-           (concat (ngit-diff--output-path (ngit-diff--display (aref c 8)))
-                   (if ngit-diff--zero "\0" "\t")
-                   (ngit-diff--output-path (ngit-diff--display (aref c 0))))
-         (ngit-diff--output-path (ngit-diff--display
-                                  (if (and (= status ?U) (aref c 8)) (aref c 8) (aref c 0)))))
-       (if ngit-diff--zero "\0" "\n")))))
+      (ngit-diff--emit-machine-record
+       (concat
+        (format ":%06o %06o %s %s %s"
+                old-mode new-mode
+                (ngit--abbrev-bin repo old-bin width)
+                (ngit--abbrev-bin repo new-bin width)
+                (if (or (= status ?R) (and (= status ?U) (aref c 8)))
+                    (format "%c%03d" status (ngit-similarity-percent c))
+                  (string (if (and (not reverse)
+                                   (eq (aref c 6) 'ita)) ?A status))))
+        (if ngit-diff--zero "\0" "\t")
+        (if (and (= status ?R) (aref c 8))
+            (concat (ngit-diff--output-path (ngit-diff--display (aref c 8)))
+                    (if ngit-diff--zero "\0" "\t")
+                    (ngit-diff--output-path (ngit-diff--display (aref c 0))))
+          (ngit-diff--output-path (ngit-diff--display
+                                   (if (and (= status ?U) (aref c 8)) (aref c 8) (aref c 0)))))
+        (if ngit-diff--zero "\0" "\n"))))))
 
 (defun ngit-diff--emit-combined-raw (repo c)
   "Emit combined raw record C, as combine-diff.c:show_raw_diff does."
