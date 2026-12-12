@@ -8,6 +8,8 @@
 ;;; Code:
 
 (declare-function ngit--status-config "ngit-status" (repo))
+(defvar ngit-commit-replay-date nil)
+(defvar ngit-commit-fixup nil)
 
 (defun ngit-editor-command (repo)
   "Resolve Git's editor precedence, preserving explicitly empty values."
@@ -187,7 +189,8 @@
          (a (ngit--split-ident author)) (c (ngit--split-ident committer))
          (ident (unless (equal (car a) (car c))
                   (concat comment " Author:    " (car a) "\n")))
-         (date (when amend
+         (date (when (or ngit-commit-replay-date
+                         (and amend (not ngit-commit-fixup)))
                  (concat comment " Date:      "
                          (ngit-format-date (nth 1 a) (nth 2 a)) "\n")))
          (committer-line (when ngit-commit-implicit-ident

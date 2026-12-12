@@ -15,6 +15,8 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+
 (defvar ngit-editor-comment-character nil)
 
 (require 'ngit-add)
@@ -33,6 +35,9 @@
 (defvar ngit-commit-index-publish nil
   "Optional partial-commit callback publishing the real index before post hooks.")
 
+(defvar ngit-commit-reword-partial nil
+  "Non-nil while --fixup=reword is committing its prepared index.")
+
 (defun ngit-commit-author-env (author)
   "Return the GIT_AUTHOR_* environment represented by AUTHOR."
   (let (env)
@@ -44,6 +49,70 @@
                           (concat "GIT_AUTHOR_EMAIL=" (substring author (+ open 2) close))
                           (concat "GIT_AUTHOR_DATE=@" (substring author (+ close 2))))))))
     env))
+
+(defun ngit-commit--date-ident (value)
+  "Return VALUE as an ident date, accepting Git's approximate date forms."
+  (condition-case nil
+      (ngit--parse-date value)
+    (error
+     (let ((stamp (condition-case nil
+                      (ngit-rev--approxidate value)
+                    (error nil))))
+       (if (numberp stamp)
+           (concat (number-to-string stamp) " " (ngit--tz-string (ngit-local-offset stamp)))
+         (ngit--die "fatal: invalid date format: %s" value))))))
+
+(defun ngit-commit--author-nickname (repo pattern)
+  "Find an existing commit author matching PATTERN across refs reachable history."
+  (let ((starts nil) (queue nil) (seen (make-hash-table :test 'equal)) (found nil))
+    (let ((head (ngit-resolve-ref repo "HEAD")))
+      (when head (push head starts)))
+    (dolist (ref (ngit-list-refs repo "refs/"))
+      (push (nth 1 ref) starts))
+    (setq queue (nreverse starts))
+    (let ((case-fold-search t))
+      (while (and queue (not found))
+        (let ((hex (pop queue)))
+          (unless (gethash hex seen)
+            (puthash hex t seen)
+            (let* ((oid (condition-case nil
+                            (ngit-peel repo hex 'commit)
+                          (error nil)))
+                   (data (and oid (cdr (ngit-read-object repo (ngit-unhex oid)))))
+                   (parsed (and data (ngit-parse-commit data)))
+                   (author (and parsed (ngit-header parsed "author"))))
+              (when (and author (string-match-p pattern (car (ngit--split-ident author))))
+                (setq found author))
+              (when (and parsed (not found))
+                (setq queue (append queue (ngit-header-all parsed "parent")))))))))
+    (or found
+        (ngit--die "fatal: --author '%s' is not 'Name <email>' and matches no existing author"
+                   pattern))))
+
+(defun ngit-commit--author-ident (repo inherited author-option date-option)
+  "Return the AUTHOR ident, deriving from INHERITED and command overrides.
+AUTHOR-OPTION accepts Git's explicit `Name <email>' form."
+  (if (not (or author-option date-option))
+      (or inherited (ngit-ident repo "AUTHOR"))
+    (let* ((inherited-env (and inherited (ngit-commit-author-env inherited)))
+           (author-parts
+            (if author-option
+                (if (string-match "\\`\\(.*?\\) *<\\([^<>]+\\)>\\'" author-option)
+                    (list (concat "GIT_AUTHOR_NAME=" (match-string 1 author-option))
+                          (concat "GIT_AUTHOR_EMAIL=" (match-string 2 author-option)))
+                  (let ((nickname-env
+                         (ngit-commit-author-env
+                          (ngit-commit--author-nickname repo author-option))))
+                    (list (nth 0 nickname-env) (nth 1 nickname-env))))
+              (and inherited-env (list (nth 0 inherited-env) (nth 1 inherited-env)))))
+           (date-env (or (and date-option
+                              (list (concat "GIT_AUTHOR_DATE=@"
+                                            (ngit-commit--date-ident date-option))))
+                         (and inherited-env (list (nth 2 inherited-env)))))
+           (process-environment
+            (progn (require 'ngit-editor)
+                   (ngit-editor-environment (append author-parts date-env)))))
+      (ngit-ident repo "AUTHOR"))))
 
 (defun ngit-commit-hook-env (index-file author &optional reflog-action)
   "Return Git's commit-hook environment for INDEX-FILE and AUTHOR."
@@ -315,6 +384,35 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
   "Return the message of commit DATA (after the header)."
   (let ((i (string-match "\n\n" data)))
     (if i (substring data (+ i 2)) "")))
+
+(defun ngit--commit-message-args (messages)
+  "Build repeated -m MESSAGES as builtin/commit.c opt_parse_m does."
+  (let ((buffer ""))
+    (dolist (message (reverse messages))
+      (when (> (length buffer) 0) (setq buffer (concat buffer "\n")))
+      (setq buffer (concat buffer message))
+      (when (and (> (length buffer) 0) (not (string-suffix-p "\n" buffer)))
+        (setq buffer (concat buffer "\n"))))
+    buffer))
+
+(defun ngit--commit-subject (message)
+  "Return the first nonblank paragraph of MESSAGE, like Git's %s formatter."
+  (let ((start 0))
+    (while (and (< start (length message))
+                (memq (aref message start) '(?\s ?\t ?\r ?\v ?\f ?\n)))
+      (setq start (1+ start)))
+    (ngit--subject (substring message start))))
+
+(defun ngit--commit-after-subject (message)
+  "Return MESSAGE after its first nonblank paragraph."
+  (let ((start 0))
+    (while (and (< start (length message))
+                (let ((end (or (ngit--byte-pos message ?\n start) (length message))))
+                  (string-match-p "\\`[ \t\r\v\f]*\\'" (substring message start end))))
+      (setq start (let ((end (ngit--byte-pos message ?\n start)))
+                    (if end (1+ end) (length message)))))
+    (let ((separator (string-match "\n[ \t\r\v\f]*\n" message start)))
+      (if separator (substring message (match-end 0)) ""))))
 
 (defun ngit--subject (msg)
   "Return the first paragraph of MSG with its lines joined by spaces."
@@ -718,6 +816,21 @@ INCLUDE use the existing partial-index selector in dry-run mode."
 (defun ngit--commit-tree-of (repo hex)
   (ngit-unhex (ngit-peel repo hex 'tree)))
 
+(defun ngit-commit--resolve-commit (repo revision)
+  "Resolve REVISION to a commit, matching read_commit_message diagnostics."
+  (let ((hex (condition-case nil (ngit-rev-parse repo revision) (error nil))))
+    (unless hex (ngit--die "fatal: could not lookup commit '%s'" revision))
+    (condition-case err
+        (ngit-peel repo hex 'commit)
+      (error
+       (let ((message (if (eq (car err) 'ngit-fatal)
+                          (cadr err)
+                        (error-message-string err))))
+         (ngit-native-write-stderr
+          (concat "error: " (if (string-prefix-p "fatal: " message)
+                                (substring message 7) message) "\n"))
+         (ngit--die "fatal: could not lookup commit '%s'" revision))))))
+
 (defun ngit--commit-check-unmerged (repo entries)
   "Refuse a commit of unmerged ENTRIES with git's refresh diagnostics."
   (let ((i 0) (n (length entries)) (unmerged nil))
@@ -785,6 +898,63 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                                  comment " An empty message aborts the commit.\n"))))
              comment "\n" (apply #'concat status)))))
 
+(defun ngit-commit--pathspec-records (data nul)
+  "Split pathspec DATA from --pathspec-from-file.
+NUL selects NUL-delimited records; otherwise records use LF and C quoting."
+  (if nul
+      (split-string data "\0" t)
+    (require 'ngit-match)
+    (let ((records (split-string data "\n" t)) (paths nil))
+      (dolist (record records)
+        (if (string-prefix-p "\"" record)
+            (let ((quoted (ngit--attr-unquote record)))
+              (unless (and quoted (= (cdr quoted) (length record)))
+                (ngit--die "fatal: error parsing pathspec file: %s" record))
+              (push (car quoted) paths))
+          (push record paths)))
+      (nreverse paths))))
+
+(defun ngit-commit--trailer-parts (line)
+  "Parse a commit trailer LINE as (TOKEN VALUE), or nil if it is not one."
+  (when (string-match "\\`\\([^:=]+?\\)[ \t]*[:=][ \t]*\\(.*?\\)[ \t]*\\'" line)
+    (let ((token (string-trim (match-string 1 line)))
+          (value (string-trim (match-string 2 line))))
+      (and (not (string= token "")) (list token value)))))
+
+(defun ngit-commit--apply-trailers (message trailers)
+  "Append TRAILERS to MESSAGE using Git's default adjacent deduplication."
+  (let* ((base (string-remove-suffix "\n" message))
+         (lines (split-string base "\n" nil))
+         (last-nonblank (1- (length lines)))
+         (last-blank (let ((i (1- (length lines))))
+                       (while (and (>= i 0) (not (string= (nth i lines) "")))
+                         (setq i (1- i)))
+                       (and (>= i 0) i)))
+         (paragraph-start (if last-blank (1+ last-blank) (length lines)))
+         (trailer-start (length lines))
+         (previous nil) (added nil))
+    (while (and (>= last-nonblank paragraph-start)
+                (ngit-commit--trailer-parts (nth last-nonblank lines)))
+      (setq trailer-start last-nonblank
+            previous (or previous (ngit-commit--trailer-parts (nth last-nonblank lines)))
+            last-nonblank (1- last-nonblank)))
+    (dolist (raw (nreverse trailers))
+      (let* ((parts (or (ngit-commit--trailer-parts raw)
+                        (let ((token (string-trim raw))) (and (not (string= token "")) (list token "")))))
+             (line (and parts (concat (car parts) ":" (if (string= (cadr parts) "") "" (concat " " (cadr parts)))))))
+        (unless parts (ngit--die "fatal: invalid trailer format: %s" raw))
+        (unless (and previous
+                     (equal (downcase (car previous)) (downcase (car parts)))
+                     (string= (cadr previous) (cadr parts)))
+          (push line added)
+          (setq previous parts))))
+    (setq added (nreverse added))
+    (if (null added) message
+      (concat base
+              (if (string= base "") ""
+                (if (< trailer-start (length lines)) "\n" "\n\n"))
+              (mapconcat #'identity added "\n") "\n"))))
+
 (defun ngit-cmd-commit (repo args)
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
   (ngit--status-config repo)
@@ -793,15 +963,18 @@ INCLUDE use the existing partial-index selector in dry-run mode."
         (dry-untracked nil) (dry-verbose 0) (preview-only-option nil)
         (allow-empty-message nil) (amend nil) (no-edit nil)
         (no-verify nil) (no-post-rewrite nil) (reuse nil)
-        (edit nil) (cleanup nil) (template nil)
+        (edit nil) (reedit nil) (reuse-seen nil) (reedit-seen nil)
+        (cleanup nil) (template nil) (author nil) (date nil)
+        (fixup nil) (squash nil) (trailers nil)
+        (pathspec-file nil) (pathspec-file-nul nil)
         (paths nil) (only nil) (include nil) (forward nil))
     (while args
       (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
                  (member (substring (car args) 2) '("all" "normal" "no")))
         (setq args (cons (concat "--untracked-files=" (substring (car args) 2)) (cdr args))))
-      (setq args (ngit--short-options args "commit" "qaenoi" "mFCt" nil))
+      (setq args (ngit--short-options args "commit" "qaenoi" "mFCct" nil))
       (let* ((start args) (a (pop args)) (path-option nil))
-        (cond ((string= a "-m") (push (or (pop args)
+        (cond ((member a '("-m" "--message")) (push (or (pop args)
                             (progn (require 'ngit-cli-options)
                                    (ngit-cli-options--missing-option-value "commit" a))) messages))
               ((string= a "--dry-run") (setq dry-run t))
@@ -819,25 +992,65 @@ INCLUDE use the existing partial-index selector in dry-run mode."
               ((member a '("-v" "--verbose"))
                (setq dry-verbose (1+ dry-verbose)
                      preview-only-option (or preview-only-option a)))
-              ((and (string= a "--message") (null args))
-               (require 'ngit-cli-options)
-               (ngit-cli-options--missing-option-value "commit" a))
               ((string-prefix-p "--message=" a) (push (substring a 10) messages))
               ((and (string-prefix-p "-m" a) (> (length a) 2)) (push (substring a 2) messages))
               ((string= a "-F") (setq file (or (pop args)
                               (progn (require 'ngit-cli-options)
                                      (ngit-cli-options--missing-option-value "commit" a)))))
-              ((and (string= a "--file") (null args))
-               (require 'ngit-cli-options)
-               (ngit-cli-options--missing-option-value "commit" a))
+              ((string= a "--file")
+               (setq file (or (pop args)
+                              (progn (require 'ngit-cli-options)
+                                     (ngit-cli-options--missing-option-value "commit" a)))))
               ((string-prefix-p "--file=" a) (setq file (substring a 7)))
-              ((string= a "-C") (setq reuse (or (pop args)
+              ((string= a "-C") (setq reuse-seen t reuse (or (pop args)
                                (progn (require 'ngit-cli-options)
                                       (ngit-cli-options--missing-option-value "commit" a)))))
-              ((and (string= a "--reuse-message") (null args))
-               (require 'ngit-cli-options)
-               (ngit-cli-options--missing-option-value "commit" a))
-              ((string-prefix-p "--reuse-message=" a) (setq reuse (substring a 16)))
+              ((string= a "-c") (setq reedit-seen t reedit t edit t
+                               reuse (or (pop args)
+                               (progn (require 'ngit-cli-options)
+                                      (ngit-cli-options--missing-option-value "commit" a)))))
+              ((string= a "--reuse-message")
+               (setq reuse-seen t reuse (or (pop args)
+                               (progn (require 'ngit-cli-options)
+                                      (ngit-cli-options--missing-option-value "commit" a)))))
+              ((string= a "--reedit-message")
+               (setq reedit-seen t reedit t edit t
+                     reuse (or (pop args)
+                               (progn (require 'ngit-cli-options)
+                                      (ngit-cli-options--missing-option-value "commit" a)))
+                     ))
+              ((string-prefix-p "--reedit-message=" a)
+               (setq reuse (substring a 17) reedit-seen t reedit t edit t))
+              ((string-prefix-p "--reuse-message=" a)
+               (setq reuse (substring a 16) reuse-seen t))
+              ((member a '("--author" "--date"))
+               (let ((value (or (pop args)
+                                (progn (require 'ngit-cli-options)
+                                       (ngit-cli-options--missing-option-value "commit" a)))))
+                 (if (string= a "--author") (setq author value) (setq date value))))
+              ((string-prefix-p "--author=" a) (setq author (substring a 9)))
+              ((string-prefix-p "--date=" a) (setq date (substring a 7)))
+              ((member a '("--fixup" "--squash"))
+               (let ((value (or (pop args)
+                                (progn (require 'ngit-cli-options)
+                                       (ngit-cli-options--missing-option-value "commit" a)))))
+                 (if (string= a "--fixup") (setq fixup value) (setq squash value))))
+              ((string-prefix-p "--fixup=" a) (setq fixup (substring a 8)))
+              ((string-prefix-p "--squash=" a) (setq squash (substring a 9)))
+              ((string= a "--trailer")
+               (push (or (pop args)
+                         (progn (require 'ngit-cli-options)
+                                (ngit-cli-options--missing-option-value "commit" a))) trailers))
+              ((string-prefix-p "--trailer=" a) (push (substring a 10) trailers))
+              ((string= a "--pathspec-from-file")
+               (setq path-option t)
+               (setq pathspec-file (or (pop args)
+                                       (progn (require 'ngit-cli-options)
+                                              (ngit-cli-options--missing-option-value "commit" a)))))
+              ((string-prefix-p "--pathspec-from-file=" a)
+               (setq path-option t)
+               (setq pathspec-file (substring a 21)))
+              ((string= a "--pathspec-file-nul") (setq pathspec-file-nul t path-option t))
               ((member a '("-a" "--all")) (setq all t))
               ((member a '("-q" "--quiet")) (setq quiet t))
               ((string= a "--allow-empty") (setq allow-empty t))
@@ -870,20 +1083,67 @@ INCLUDE use the existing partial-index selector in dry-run mode."
           (while (not (eq start args))
             (push (car start) forward)
             (setq start (cdr start))))))
+    ;; Git validates ordinary argv paths before it opens the pathspec file.
+    (when (and pathspec-file-nul (not pathspec-file))
+      (ngit--die "fatal: the option '--pathspec-file-nul' requires '--pathspec-from-file'"))
+    (when (and fixup squash)
+      (ngit--die "fatal: options '--squash' and '--fixup' cannot be used together"))
+    (when (and fixup (or file reuse))
+      (ngit--die "fatal: options '%s' and '--fixup' cannot be used together"
+                 (if file "-F" "-C")))
+    (when (and fixup messages (not dry-run)
+               (or (string-prefix-p "reword:" fixup)
+                   (string-prefix-p "amend:" fixup)))
+      (ngit--die "fatal: options '-m' and '%s' cannot be used together"
+                 (cond ((string-prefix-p "reword:" fixup) "--fixup:reword")
+                       ((string-prefix-p "amend:" fixup) "--fixup:amend")
+                       (t "--fixup"))))
+    (when (and fixup (or (string-prefix-p "amend:" fixup)
+                         (string-prefix-p "reword:" fixup)))
+      (setq allow-empty t))
+    (when (and reuse-seen reedit-seen)
+      (ngit--die "fatal: options '-C' and '-c' cannot be used together"))
+    ;; builtin/commit.c parse_and_validate_options() calls
+    ;; check_fixup_reword_options() before prepare_index() handles paths.
+    (when (and fixup (string-prefix-p "reword:" fixup))
+      (when paths
+        (ngit--die "fatal: reword option of '--fixup' and path '%s' cannot be used together"
+                   (car paths)))
+      (when (or all include only)
+        (ngit--die "fatal: reword option of '--fixup' and '--patch/--interactive/--all/--include/--only' cannot be used together")))
     (when (and all only)
       (ngit--die "fatal: options '-o/--only' and '-a/--all' cannot be used together"))
     (when (and all include)
       (ngit--die "fatal: options '-i/--include' and '-a/--all' cannot be used together"))
-    (when (and all paths)
-      (ngit--die "fatal: paths '%s ...' with -a does not make sense" (car paths)))
     (when (and only include)
       (ngit--die "fatal: options '-i/--include' and '-o/--only' cannot be used together"))
+    ;; builtin/commit.c prepare_index() checks raw argv paths before loading
+    ;; the --pathspec-from-file records.
+    (when (and pathspec-file paths)
+      (ngit--die "fatal: '--pathspec-from-file' and pathspec arguments cannot be used together"))
+    (when (and all pathspec-file)
+      (ngit--die "fatal: options '--pathspec-from-file' and '-a' cannot be used together"))
+    (when pathspec-file
+      (let* ((file-name (and (not (string= pathspec-file "-"))
+                             (expand-file-name pathspec-file)))
+             (_ (when (and file-name (not (file-exists-p file-name)))
+                  (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
+                             pathspec-file)))
+             (data (if (string= pathspec-file "-")
+                       (ngit-native-read-stdin)
+                     (ngit--read-file file-name)))
+             (paths-from-file (ngit-commit--pathspec-records (or data "") pathspec-file-nul)))
+        (setq paths paths-from-file)))
     (when (and include (not paths))
       (ngit--die "fatal: No paths with --include/--only does not make sense."))
+    (when (and all paths)
+      (ngit--die "fatal: paths '%s ...' with -a does not make sense" (car paths)))
     (when (> (+ (if messages 1 0) (if file 1 0) (if reuse 1 0)) 1)
       (ngit--die
        (if (not dry-run)
-           "fatal: options '-m', '-F', and '-C' cannot be used together"
+           (cond ((and messages file) "fatal: options '-m' and '-F' cannot be used together")
+                 ((and messages reuse) "fatal: options '-m' and '-C' cannot be used together")
+                 (t "fatal: options '-F' and '-C' cannot be used together"))
          (cond ((and messages file) "fatal: options '-m' and '-F' cannot be used together")
                ((and messages reuse) "fatal: options '-m' and '-C' cannot be used together")
                (t "fatal: options '-F' and '-C' cannot be used together")))))
@@ -912,12 +1172,20 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                        (when dry-untracked (list (concat "--untracked-files=" dry-untracked))))))
           ;; No hooks, editor, index lock, message file or objects are created
           ;; by dry-run.  All status work uses a prospective in-memory index.
-          (ngit--commit-dry-status repo all paths include only amend dry-untracked dry-verbose status-args))
-    (if (or paths include only)
+          (ngit--commit-dry-status
+           repo all paths include
+           (or only (and fixup (string-prefix-p "reword:" fixup)))
+           amend dry-untracked dry-verbose status-args))
+    (if (and (not ngit-commit-reword-partial)
+             (or paths include only
+                 (and fixup (string-prefix-p "reword:" fixup))))
         (progn
           (require 'ngit-editor)
           (ngit-editor-path-commit repo paths include
-                                   (lambda () (ngit-cmd-commit repo (nreverse forward)))))
+                                   (lambda ()
+                                     (let ((ngit-commit-reword-partial
+                                            (and fixup (string-prefix-p "reword:" fixup) t)))
+                                       (ngit-cmd-commit repo (nreverse forward))))))
     (progn
     (unless all
       (when (aref (ngit-read-index repo) 9)
@@ -926,11 +1194,29 @@ INCLUDE use the existing partial-index selector in dry-run mode."
            (pick-head (ngit-resolve-ref repo "CHERRY_PICK_HEAD"))
            (revert-head (ngit-resolve-ref repo "REVERT_HEAD"))
            (pick-parsed (and pick-head (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex pick-head))))))
-           (reuse-hex (and reuse (ngit-peel repo (ngit-rev-parse repo reuse) 'commit)))
+           (reuse-hex (and reuse (ngit-commit--resolve-commit repo reuse)))
            (reuse-data (and reuse-hex (cdr (ngit-read-object repo (ngit-unhex reuse-hex)))))
            (reuse-parsed (and reuse-data (ngit-parse-commit reuse-data)))
+           ;; builtin/commit.c prepare_to_commit() formats fixup and squash
+           ;; messages from their resolved commit subjects.
+           (fixup-mode (and fixup (if (string-match "\\`\\([[:alpha:]]+\\):" fixup)
+                                      (match-string 1 fixup) "fixup")))
+           (fixup-rev (and fixup
+                           (if (string-match "\\`[[:alpha:]]+:" fixup)
+                               (substring fixup (match-end 0)) fixup)))
+           (fixup-hex (and fixup (not dry-run) fixup-rev
+                           (ngit-commit--resolve-commit repo fixup-rev)))
+           (fixup-data (and fixup-hex (cdr (ngit-read-object repo (ngit-unhex fixup-hex)))))
+           (squash-hex (and squash (not dry-run)
+                            (ngit-commit--resolve-commit repo squash)))
+           (squash-data (and squash-hex (cdr (ngit-read-object repo (ngit-unhex squash-hex)))))
+           (fixup-subject (and fixup-data (ngit--commit-subject (ngit--message-body fixup-data))))
+           (squash-subject (and squash-data (ngit--commit-subject (ngit--message-body squash-data))))
+           (author-option author)
+           (date-option date)
            (ngit-commit-replay-action (and pick-head "commit (cherry-pick)"))
-           (ngit-commit-replay-date (or pick-head reuse-parsed))
+           (ngit-commit-replay-date (or pick-head reuse-parsed date-option))
+           (ngit-commit-fixup fixup)
            (merge-head (let ((path (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
                          (and (file-exists-p path) (ngit--read-file path))))
            (head-data (and head (cdr (ngit-read-object repo (ngit-unhex head)))))
@@ -938,18 +1224,49 @@ INCLUDE use the existing partial-index selector in dry-run mode."
            (parents (cond ((not head) nil)
                           (amend (ngit-header-all parsed "parent"))
                           (t (cons head (and merge-head (split-string merge-head "\n" t))))))
-           (editing (and (not no-edit) (or edit (not (or messages file reuse)))))
+           (editing (and (not no-edit)
+                         (or edit reedit (and (not fixup) (not (or messages file reuse)))
+                             (member fixup-mode '("amend" "reword")))))
            (ngit-commit-editing editing)
-           (template (and (not (or messages file reuse amend merge-head pick-head revert-head))
+           (template (and (not (or messages file reuse amend merge-head pick-head revert-head fixup squash))
                           (or template (ngit-config-get repo "commit.template"))))
            (template-data (and template (ngit--read-file (expand-file-name template))))
            (cleanup (if (or editing cleanup (ngit-config-get repo "commit.cleanup"))
                         (progn (require 'ngit-editor)
                                (ngit-editor-cleanup-mode repo cleanup editing)) "whitespace"))
-           (message (cond (messages
-                           (mapconcat (lambda (m) (if (string-suffix-p "\n" m) m (concat m "\n")))
-                                      (reverse messages) "\n"))
-                          (file (ngit--read-file (expand-file-name file)))
+           (message (cond
+                          ;; builtin/commit.c prepare_amend_commit() uses only
+                          ;; the prior message body when its subject is amend!.
+                          (fixup
+                           (if (member fixup-mode '("amend" "reword"))
+                               (if (and (equal fixup-mode "amend")
+                                        (string-prefix-p "amend! " fixup-subject))
+                                   (concat "amend! " fixup-subject "\n\n"
+                                           (ngit--commit-after-subject
+                                            (ngit--message-body fixup-data)))
+                                 (concat "amend! " fixup-subject "\n\n"
+                                         (ngit--message-body fixup-data)))
+                             (concat "fixup! " fixup-subject "\n"
+                                     (when messages
+                                       (concat "\n" (ngit--commit-message-args messages))))))
+                          (squash
+                           (let* ((source-commit (or reuse (and amend "HEAD")))
+                                  (body (cond (messages (ngit--commit-message-args messages))
+                                             (file (if (string= file "-")
+                                                       (ngit-native-read-stdin)
+                                                     (ngit--read-file (expand-file-name file))))
+                                             (reuse-data (ngit--message-body reuse-data))
+                                             ((and amend head)
+                                              (ngit--message-body head-data))))
+                                  (same-source (and source-commit (equal squash source-commit))))
+                             (if same-source
+                                 (concat "squash! " (or body ""))
+                               (concat "squash! " squash-subject
+                                       (if body (concat "\n\n" body) "\n")))))
+                          (messages (ngit--commit-message-args messages))
+                          (file (if (string= file "-")
+                                    (ngit-native-read-stdin)
+                                  (ngit--read-file (expand-file-name file))))
                           (reuse-data (ngit--message-body reuse-data))
                           ((and amend head) (ngit--message-body head-data))
                           ((or merge-head pick-head revert-head)
@@ -961,6 +1278,7 @@ INCLUDE use the existing partial-index selector in dry-run mode."
            (message-source (cond ((or messages file) "message")
                                  (reuse-data "commit")
                                  ((and amend head) "commit")
+                                 ((or fixup squash) "message")
                                  ((file-exists-p (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo))) "squash")
                                  ((or merge-head
                                       (file-exists-p (expand-file-name "MERGE_MSG" (ngit-repo-gitdir repo)))) "merge")
@@ -970,15 +1288,22 @@ INCLUDE use the existing partial-index selector in dry-run mode."
            (message-source-id (and (equal message-source "commit")
                                    (cond (reuse reuse)
                                          ((and amend head) "HEAD")
+                                         (fixup fixup-rev)
+                                         (squash squash)
                                          (pick-head "CHERRY_PICK_HEAD")
                                          (revert-head "REVERT_HEAD"))))
            (message (let ((bytes (if (multibyte-string-p message)
                                      (encode-coding-string message 'utf-8) message)))
-                      (if (equal cleanup "verbatim") bytes (ngit-stripspace bytes)))))
+                      (if (equal cleanup "verbatim") bytes (ngit-stripspace bytes))))
+           ;; builtin/commit.c run_add_trailer() applies trailers to the
+           ;; prepared message in prepare_to_commit().
+           (message (if trailers (ngit-commit--apply-trailers message trailers) message)))
       (when (and amend (not head))
         (ngit--die "fatal: You have nothing to amend."))
       (when (and amend merge-head)
         (ngit--die "fatal: You are in the middle of a merge -- cannot amend."))
+      (when (and fixup (not (member fixup-mode '("fixup" "amend" "reword"))))
+        (ngit--die "fatal: unknown option: --fixup=%s:%s" fixup-mode fixup-rev))
       (let* ((index (ngit-read-index repo))
              (entries (copy-sequence (aref index 0)))
              (root (or (ngit-ct-root index) (ngit-ct-new)))
@@ -1011,12 +1336,14 @@ INCLUDE use the existing partial-index selector in dry-run mode."
             ;; collection happens after pre-commit has run.
             (setq status-index (ngit-commit-read-hook-index repo (or lock index-file))))
           ;; Git establishes the author environment before pre-commit.
-          (setq author (cond (amend (ngit-header parsed "author"))
-                             (reuse-parsed (ngit-header reuse-parsed "author"))
-                             (pick-parsed (ngit-header pick-parsed "author"))
-                             (t
-                         (condition-case err (ngit-ident repo "AUTHOR")
-                           (error (when lock (ngit-unlock lock)) (signal (car err) (cdr err)))))))
+          (setq author
+                (condition-case err
+                    (ngit-commit--author-ident
+                     repo (cond (reuse-parsed (ngit-header reuse-parsed "author"))
+                                ((and amend (not fixup) parsed) (ngit-header parsed "author"))
+                                (pick-parsed (ngit-header pick-parsed "author")))
+                     author-option date-option)
+                  (error (when lock (ngit-unlock lock)) (signal (car err) (cdr err)))))
           ;; determine_author_info exports these for every later hook, including
           ;; reference-transaction hooks reached through the ref update.  Avoid
           ;; rebuilding the process environment when no hook directory exists.
@@ -1091,6 +1418,11 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                           (ngit-stripspace (ngit--read-file message-file))
                         (progn (require 'ngit-editor)
                                (ngit-editor-clean repo (ngit--read-file message-file) cleanup editing))))
+                (when (and (not allow-empty-message)
+                           (string-prefix-p "amend! " (ngit--commit-subject message))
+                           (string= (ngit--commit-after-subject message) ""))
+                  (when lock (ngit-unlock lock))
+                  (ngit--die-with 1 "Aborting commit due to empty commit message body."))
                 (when (and template-data (not allow-empty-message)
                            (equal message (ngit-editor-clean repo template-data cleanup editing)))
                   (when lock (ngit-unlock lock))
@@ -1110,6 +1442,7 @@ INCLUDE use the existing partial-index selector in dry-run mode."
 
 (defvar ngit-commit-replay-action nil)
 (defvar ngit-commit-replay-date nil)
+(defvar ngit-commit-fixup nil)
 
 (defun ngit--finish-commit (repo head parents tree message amend quiet lock index-file
                                    committer author &optional no-post-rewrite no-post-commit
@@ -1148,7 +1481,7 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                     (ngit--subject (ngit-stripspace message)) "\n")
         (unless (string= (car a) (car c))
           (ngit--emit " Author: " (car a) "\n"))
-        (when (or amend ngit-commit-replay-date)
+        (when (or ngit-commit-replay-date (and amend (not ngit-commit-fixup)))
           (ngit--emit " Date: " (ngit-format-date (nth 1 a) (nth 2 a)) "\n"))
         (when ngit-commit-implicit-ident
           (ngit--emit " Committer: " (car c) "\n")
