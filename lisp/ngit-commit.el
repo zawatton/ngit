@@ -540,6 +540,181 @@ an entry was replaced."
 
 ;;;; The command
 
+(defun ngit--commit-reprefix-diff (data changes old-a new-a old-b new-b)
+  "Rewrite only known file headers in DATA according to CHANGES.
+OLD-A and OLD-B are the emitted source and destination prefixes;
+NEW-A and NEW-B are their replacements.  Match quoted path labels from
+each change so spaces inside filenames cannot be mistaken for separators."
+  (let* ((newline (string-suffix-p "\n" data))
+         (body (if newline (substring data 0 -1) data))
+         (lines (split-string body "\n"))
+         (hunk nil) (out nil))
+    (dolist (line lines)
+      (when (string-prefix-p "diff --git " line) (setq hunk nil))
+      (when (string-prefix-p "@@" line) (setq hunk t))
+      (unless hunk
+        (dolist (change changes)
+          (let* ((path (aref change 0))
+                 (old-path (or (aref change 8) path))
+                 (old-name (ngit-quote-path
+                            (concat old-a "/" (ngit-diff--display old-path))))
+                 (new-name (ngit-quote-path
+                            (concat old-b "/" (ngit-diff--display path))))
+                 (old-target (ngit-quote-path
+                              (concat new-a "/" (ngit-diff--display old-path))))
+                 (new-target (ngit-quote-path
+                              (concat new-b "/" (ngit-diff--display path))))
+                 (old-label (if (= (aref change 1) ?A) "/dev/null" old-name))
+                 (new-label (if (= (aref change 1) ?D) "/dev/null" new-name))
+                 (old-target-label (if (= (aref change 1) ?A) "/dev/null" old-target))
+                 (new-target-label (if (= (aref change 1) ?D) "/dev/null" new-target)))
+            (cond
+             ((string-prefix-p (concat "diff --git " old-name " " new-name) line)
+              (setq line (concat "diff --git " old-target " " new-target
+                                 (substring line (+ 12 (length old-name) (length new-name))))))
+             ((string-prefix-p (concat "--- " old-label) line)
+              (setq line (concat "--- " old-target-label
+                                 (substring line (+ 4 (length old-label))))))
+             ((string-prefix-p (concat "+++ " new-label) line)
+              (setq line (concat "+++ " new-target-label
+                                 (substring line (+ 4 (length new-label))))))))))
+      (push line out))
+    (concat (mapconcat #'identity (nreverse out) "\n") (if newline "\n" ""))))
+
+(defun ngit--commit-dry-status (repo all paths include only amend dry-untracked dry-verbose status-args)
+  "Show the prospective commit status without changing REPO.
+ALL stages tracked work-tree changes into an in-memory index.  PATHS and
+INCLUDE use the existing partial-index selector in dry-run mode."
+  (let* ((ngit--no-untracked-cache t)
+         (ngit--dry-object-data (make-hash-table :test 'equal))
+         (comment-prefix
+          (when (and (equal (car status-args) "--long")
+                     (ngit-config-bool repo "status.displaycommentprefix" nil))
+            (require 'ngit-editor)
+            (ngit-editor-comment repo)))
+         (head (and amend (ngit-resolve-ref repo "HEAD")))
+         (ngit--status-comparison-head-active amend)
+         (ngit--status-comparison-head
+          (and head (car (ngit-commit-parents repo head))))
+         (ngit--status-initial-commit (or (null (ngit-resolve-ref repo "HEAD"))
+                                          (and amend head (null ngit--status-comparison-head))))
+         (ngit--status-amend-p amend)
+         (rendered nil) (status-state nil) (rc 1)
+         (render (lambda ()
+                   (let ((ngit--out nil))
+                     ;; Match run_status(): the preview is committable when it
+                     ;; has staged changes or a fully resolved merge.
+                     (setq status-state (ngit-status-collect repo)
+                           rc (if (or (plist-get status-state :staged)
+                                      (and (plist-get status-state :merging)
+                                           (null (plist-get status-state :unmerged)))) 0 1))
+                     (ngit-cmd-status repo status-args)
+                     (setq rendered (apply #'concat (nreverse ngit--out)))
+                     (when comment-prefix
+                       (let* ((summary (and (> dry-verbose 1)
+                                            (string-match
+                                             "\n\\(?:no changes added to commit\\|No changes\\)"
+                                             rendered)))
+                              (body-end (if summary (1+ summary) (length rendered)))
+                              (body (substring rendered 0 body-end))
+                              (suffix (substring rendered body-end)))
+                         (setq rendered
+                               (concat
+                                (mapconcat (lambda (line)
+                                             (concat (cond ((string= line "") comment-prefix)
+                                                           ((string-prefix-p "\t" line) comment-prefix)
+                                                           (t (concat comment-prefix " "))) line))
+                                           (split-string (substring body 0 -1) "\n") "\n")
+                                "\n" suffix))))
+                     (when (and (equal (car status-args) "--long")
+                                (plist-get status-state :staged)
+                                (equal (or dry-untracked (ngit-config-get repo "status.showuntrackedfiles")) "no"))
+                       (setq rendered
+                             (concat rendered
+                                     (if comment-prefix (concat comment-prefix " ") "")
+                                     "Untracked files not listed (use -u option to show untracked files)\n")))
+                     (when (and (equal (car status-args) "--long")
+                                (> dry-verbose 0) (plist-get status-state :staged))
+                       ;; builtin/commit.c calls wt_longstatus_print_verbose
+                       ;; after its long status rendering.
+                       (let ((ngit--out nil))
+                         (if amend
+                             (let ((tree (and ngit--status-comparison-head
+                                              (ngit--commit-tree-of
+                                               repo ngit--status-comparison-head))))
+                               (dolist (change (ngit-diff-tree-index repo tree))
+                                 (ngit--emit-patch repo change 3)))
+                           (ngit-cmd-diff repo '("--cached")))
+                         (let ((patch (apply #'concat (nreverse ngit--out))))
+                           (when (> dry-verbose 1)
+                             (setq patch
+                                   (ngit--commit-reprefix-diff
+                                    patch (plist-get status-state :staged) "a" "c" "b" "i")))
+                           (setq rendered
+                                 (concat rendered
+                                         (if (> dry-verbose 1)
+                                             (concat (if comment-prefix (concat comment-prefix " ") "")
+                                                     "Changes to be committed:\n")
+                                           "")
+                                         patch)))))
+                     (when (and (equal (car status-args) "--long")
+                                (> dry-verbose 1) (plist-get status-state :unstaged))
+                       (let ((ngit--out nil))
+                         (ngit-cmd-diff repo nil)
+                         (let ((patch (apply #'concat (nreverse ngit--out))))
+                           (setq patch
+                                 (ngit--commit-reprefix-diff
+                                  patch (plist-get status-state :unstaged) "a" "i" "b" "w"))
+                           (if (plist-get status-state :staged)
+                               (setq rendered
+                                     (concat rendered
+                                             (if comment-prefix (concat comment-prefix " ") "")
+                                             "--------------------------------------------------\n"
+                                             (if comment-prefix (concat comment-prefix " ") "")
+                                             "Changes not staged for commit:\n" patch))
+                             (let ((summary (string-match
+                                             "\n\\(?:# ?\\)?\\(?:no changes added to commit\\|No changes\\)"
+                                             rendered)))
+                               (if summary
+                                   (setq rendered
+                                         (concat (substring rendered 0 (1+ summary))
+                                                 (if comment-prefix (concat comment-prefix " ") "")
+                                                 "--------------------------------------------------\n"
+                                                 (if comment-prefix (concat comment-prefix " ") "")
+                                                 "Changes not staged for commit:\n" patch
+                                                 (substring rendered (1+ summary))))
+                                 (setq rendered
+                                       (concat rendered
+                                               (if comment-prefix (concat comment-prefix " ") "")
+                                               "--------------------------------------------------\n"
+                                               (if comment-prefix (concat comment-prefix " ") "")
+                                               "Changes not staged for commit:\n" patch))))))))))))
+    (if (or paths include only)
+        (progn
+          (require 'ngit-editor)
+          ;; The path selector builds the partial preview index, as
+          ;; prepare_index() does for dry_run_commit().
+          (ngit-editor-path-commit repo paths include render t))
+      (let* ((index (ngit-read-index repo))
+               (preview (copy-sequence index))
+               (entries (copy-sequence (aref index 0))))
+          ;; Mirror prepare_index()/dry_run_commit(): install the prospective
+          ;; index only for rendering, then restore the repository's index.
+          (when all
+            (let ((root (or (ngit-ct-root index) (ngit-ct-new))))
+              ;; add_tracked() hashes blobs in memory when DRY-RUN is non-nil.
+              (ngit-add-tracked repo index entries '("") root
+                                (make-hash-table :test 'eql) #'ignore t)
+              (setq entries (vconcat (delq nil (append entries nil))))))
+          (aset preview 0 entries)
+          (aset preview 3 nil)
+          (aset preview 9 (seq-filter (lambda (e) (> (aref e 3) 0)) (append entries nil)))
+          (aset repo 6 preview)
+        (unwind-protect (funcall render) (aset repo 6 index))))
+    (let ((data rendered))
+      (ngit--emit data)
+      rc)))
+
 (defun ngit--commit-tree-of (repo hex)
   (ngit-unhex (ngit-peel repo hex 'tree)))
 
@@ -614,17 +789,37 @@ an entry was replaced."
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
   (ngit--status-config repo)
   (let ((messages nil) (file nil) (all nil) (quiet nil) (allow-empty nil)
+        (dry-run nil) (dry-format nil) (dry-zero nil) (dry-branch nil)
+        (dry-untracked nil) (dry-verbose 0) (preview-only-option nil)
         (allow-empty-message nil) (amend nil) (no-edit nil)
         (no-verify nil) (no-post-rewrite nil) (reuse nil)
         (edit nil) (cleanup nil) (template nil)
         (paths nil) (only nil) (include nil) (forward nil))
     (while args
+      (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
+                 (member (substring (car args) 2) '("all" "normal" "no")))
+        (setq args (cons (concat "--untracked-files=" (substring (car args) 2)) (cdr args))))
       (setq args (ngit--short-options args "commit" "qaenoi" "mFCt" nil))
       (let* ((start args) (a (pop args)) (path-option nil))
         (cond ((string= a "-m") (push (or (pop args) (ngit--die "error: switch `m' requires a value")) messages))
+              ((string= a "--dry-run") (setq dry-run t))
+              ((member a '("--short" "--porcelain" "--long"))
+               (setq dry-run t dry-format a))
+              ((member a '("--porcelain=v1" "--porcelain=v2"))
+               (ngit--die-with 129 "error: option `porcelain' takes no value"))
+              ((string= a "-z") (setq dry-zero t))
+              ((string= a "--branch") (setq dry-branch t preview-only-option (or preview-only-option a)))
+              ((or (string= a "-u") (string= a "--untracked-files"))
+               (setq dry-untracked "all" preview-only-option (or preview-only-option a)))
+              ((or (string-prefix-p "-u" a) (string-prefix-p "--untracked-files=" a))
+               (setq dry-untracked (substring a (if (string-prefix-p "--" a) 18 2))
+                     preview-only-option (or preview-only-option a)))
+              ((member a '("-v" "--verbose"))
+               (setq dry-verbose (1+ dry-verbose)
+                     preview-only-option (or preview-only-option a)))
               ((string-prefix-p "--message=" a) (push (substring a 10) messages))
               ((and (string-prefix-p "-m" a) (> (length a) 2)) (push (substring a 2) messages))
-              ((string= a "-F") (setq file (pop args)))
+              ((string= a "-F") (setq file (or (pop args) (ngit--die-with 129 "error: switch `F' requires a value"))))
               ((string-prefix-p "--file=" a) (setq file (substring a 7)))
               ((string= a "-C") (setq reuse (or (pop args) (ngit--die "error: switch `C' requires a value"))))
               ((string-prefix-p "--reuse-message=" a) (setq reuse (substring a 16)))
@@ -663,9 +858,38 @@ an entry was replaced."
     (when (and include (not paths))
       (ngit--die "fatal: No paths with --include/--only does not make sense."))
     (when (> (+ (if messages 1 0) (if file 1 0) (if reuse 1 0)) 1)
-      (ngit--die "fatal: options '-m', '-F', and '-C' cannot be used together"))
+      (ngit--die
+       (if (not dry-run)
+           "fatal: options '-m', '-F', and '-C' cannot be used together"
+         (cond ((and messages file) "fatal: options '-m' and '-F' cannot be used together")
+               ((and messages reuse) "fatal: options '-m' and '-C' cannot be used together")
+               (t "fatal: options '-F' and '-C' cannot be used together")))))
     (when (and only (not paths) (not (or amend allow-empty)))
       (ngit--die "fatal: No paths with --include/--only does not make sense."))
+    ;; Git's format switches select the dry-run status presentation even when
+    ;; --dry-run was omitted (builtin/commit.c finalize_deferred_config).
+    (when dry-zero (setq dry-run t))
+    (when (and dry-run dry-zero (not dry-format)) (setq dry-format "--porcelain"))
+    (when (and dry-run (equal dry-format "--long") dry-zero)
+      (ngit--die-with 128 "fatal: options '--long' and '-z' cannot be used together"))
+    (when (and (not dry-run) (or dry-branch dry-untracked (> dry-verbose 0)))
+      (ngit--die "ngit: commit: unsupported argument %s" preview-only-option))
+    (when (and dry-run amend (not (ngit-resolve-ref repo "HEAD")))
+      (ngit--die-with 128 "fatal: You have nothing to amend."))
+    (when (and dry-run amend
+               (file-exists-p (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
+      (ngit--die-with 128 "fatal: You are in the middle of a merge -- cannot amend."))
+    (when (and dry-run (ngit-config-bool repo "commit.verbose" nil))
+      (setq dry-verbose (max dry-verbose 1)))
+    (if dry-run
+        (let ((status-args
+               (append (list (or dry-format "--long"))
+                       (when dry-zero '("-z"))
+                       (when dry-branch '("--branch"))
+                       (when dry-untracked (list (concat "--untracked-files=" dry-untracked))))))
+          ;; No hooks, editor, index lock, message file or objects are created
+          ;; by dry-run.  All status work uses a prospective in-memory index.
+          (ngit--commit-dry-status repo all paths include only amend dry-untracked dry-verbose status-args))
     (if (or paths include only)
         (progn
           (require 'ngit-editor)
@@ -859,7 +1083,7 @@ an entry was replaced."
                       (ngit--finish-commit repo head parents tree message amend quiet lock
                                            index-file committer author no-post-rewrite))
                   (error (when lock (ngit-unlock lock))
-                         (signal (car err) (cdr err)))))))))))))))
+                         (signal (car err) (cdr err))))))))))))))))
 
 (defvar ngit-commit-replay-action nil)
 (defvar ngit-commit-replay-date nil)

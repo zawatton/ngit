@@ -199,9 +199,13 @@ STAGES is a four-slot vector indexed by stage, with nil for absent sides."
 
 (defun ngit-index-stat (index entry)
   "Return the cached stat data of ENTRY as [CTIME MTIME MTIME-NS INO SIZE]."
-  (let ((raw (aref index 1)) (pos (aref entry 4)))
-    (vector (ngit--be32 raw pos) (ngit--be32 raw (+ pos 8)) (ngit--be32 raw (+ pos 12))
-            (ngit--be32 raw (+ pos 20)) (ngit--be32 raw (+ pos 36)))))
+  (let ((raw (aref index 1)) (pos (aref entry 4))
+        (stat (and (> (length entry) 6) (aref entry 6))))
+    (if pos
+        (vector (ngit--be32 raw pos) (ngit--be32 raw (+ pos 8)) (ngit--be32 raw (+ pos 12))
+                (ngit--be32 raw (+ pos 20)) (ngit--be32 raw (+ pos 36)))
+      (vector (ngit--be32 stat 0) (ngit--be32 stat 8) (ngit--be32 stat 12)
+              (ngit--be32 stat 20) (ngit--be32 stat 36)))))
 
 (defun ngit-index-find (entries name)
   "Return the position of the first entry >= NAME in sorted ENTRIES."

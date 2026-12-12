@@ -263,6 +263,14 @@ one concatenation for each byte that needs quoting."
 
 (defvar ngit--status-untracked-mode "normal")
 (defvar ngit--status-ignored-mode "no")
+(defvar ngit--status-comparison-head-active nil
+  "Non-nil when status compares against `ngit--status-comparison-head'.")
+(defvar ngit--status-comparison-head nil
+  "Commit hash used as the status comparison base when the active flag is set.")
+(defvar ngit--status-initial-commit nil
+  "Non-nil to label a root commit preview as an initial commit.")
+(defvar ngit--status-amend-p nil
+  "Non-nil when long status is being shown for an amend preview.")
 
 (defun ngit--status-other-files (repo items ignored)
   "Collect expanded or collapsed other paths for this status invocation."
@@ -287,7 +295,10 @@ one concatenation for each byte that needs quoting."
          (branch (and head-raw (string-prefix-p "ref: refs/heads/" head-raw)
                       (substring head-raw 16)))
          (head (ngit-resolve-ref repo "HEAD"))
-         (tree (and head (ngit-unhex (ngit-peel repo head 'tree))))
+         (comparison-head (if ngit--status-comparison-head-active
+                              ngit--status-comparison-head head))
+         (tree (and comparison-head
+                    (ngit-unhex (ngit-peel repo comparison-head 'tree))))
          (renames (ngit--status-renames-p repo))
          (staged (ngit-paths-filter-changes items (ngit-diff-tree-index repo tree)))
          (unstaged (ngit-paths-filter-changes items (ngit-wt-changes repo renames t)))
@@ -513,7 +524,9 @@ one concatenation for each byte that needs quoting."
             (ngit--emit (if (cdr d) "HEAD detached at " "HEAD detached from ") (car d) "\n")
           (ngit--emit "Not currently on any branch.\n"))))
     (unless head
-      (ngit--emit "\nNo commits yet\n\n"))
+      (ngit--emit "\n" (if ngit--status-initial-commit "Initial commit\n\n" "No commits yet\n\n")))
+    (when (and head ngit--status-initial-commit)
+      (ngit--emit "\nInitial commit\n\n"))
     (when merging
       (ngit--emit
        (if unmerged
@@ -534,7 +547,12 @@ one concatenation for each byte that needs quoting."
     (when staged
       (ngit--emit "Changes to be committed:\n"
                   (cond (merging "")
-                        (head "  (use \"git restore --staged <file>...\" to unstage)\n")
+                  ((and head ngit--status-amend-p
+                        (not ngit--status-initial-commit))
+                   "  (use \"git restore --source=HEAD^1 --staged <file>...\" to unstage)\n")
+                  ((and head ngit--status-amend-p ngit--status-initial-commit)
+                   "  (use \"git rm --cached <file>...\" to unstage)\n")
+                  (head "  (use \"git restore --staged <file>...\" to unstage)\n")
                         (t "  (use \"git rm --cached <file>...\" to unstage)\n")))
       (dolist (c staged)
         (ngit--emit (ngit--status-line (aref c 1) (aref c 0) (aref c 8) "")))
@@ -592,7 +610,8 @@ one concatenation for each byte that needs quoting."
       (ngit--emit "\n"))
     (unless (or staged (and merging (null unmerged)))
       (ngit--emit
-       (cond ((or unstaged unmerged) "no changes added to commit (use \"git add\" and/or \"git commit -a\")\n")
+       (cond (ngit--status-amend-p "No changes\n")
+             ((or unstaged unmerged) "no changes added to commit (use \"git add\" and/or \"git commit -a\")\n")
              (untracked "nothing added to commit but untracked files present (use \"git add\" to track)\n")
              ((equal ngit--status-untracked-mode "no")
               "nothing to commit (use -u to show untracked files)\n")

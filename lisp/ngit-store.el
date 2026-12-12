@@ -718,10 +718,12 @@ table in NeLisp, so callers look lists up instead of iterating)."
 Packs are searched before loose objects, as in git; the order only
 affects speed, since an object's content is fixed."
   (let* ((hex (ngit-hex bin))
+         (memory (and (boundp 'ngit--dry-object-data) ngit--dry-object-data
+                      (gethash bin ngit--dry-object-data)))
          ;; A listed loose object skips probing every pack.
          (loose (and (gethash (substring hex 2) (ngit-loose-names repo (substring hex 0 2)))
                      (ngit--read-loose repo hex))))
-    (or loose
+    (or memory loose
         (let ((hit (ngit--find-packed repo bin)))
           (and hit (ngit--pack-entry repo (car hit) (ngit--pack-offset (car hit) (cdr hit)))))
         (ngit--read-loose repo hex)

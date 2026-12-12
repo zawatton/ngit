@@ -348,7 +348,7 @@
            (off (or zone (ngit-local-offset (- local (ngit-local-offset local))))))
       (concat (number-to-string (- local off)) " " (ngit--tz-string off)))))
 
-(defun ngit-editor-path-commit (repo paths include thunk)
+(defun ngit-editor-path-commit (repo paths include thunk &optional dry-run)
   "Run THUNK with the commit index for PATHS, publishing the real index on success."
   (let* ((saved (getenv "GIT_INDEX_FILE"))
          (index-file (ngit-index-file repo))
@@ -394,12 +394,24 @@
                        (t (ngit--die "error: '%s' does not have a commit checked out\nfatal: updating files failed" path)))))
               ((and st (or (/= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
                            (and entry (= (aref entry 2) ngit-mode-gitlink))))
-               (push (ngit--new-entry repo path st filemode (and entry (aref entry 2)) nil) updates)))))
+               (push (ngit--new-entry repo path st filemode (and entry (aref entry 2)) dry-run) updates)))))
     (setq real (vconcat (sort (append (seq-remove (lambda (e) (member (aref e 0) selected))
                                                 (append old nil)) (copy-sequence updates)) #'ngit--entry-less))
           partial (if include real
                     (vconcat (sort (append (seq-remove (lambda (e) (member (aref e 0) selected)) head-entries)
                                           (copy-sequence updates)) #'ngit--entry-less))))
+    (if dry-run
+        (let ((saved-index (aref repo 6))
+              (preview (copy-sequence index)))
+          ;; status must see the prospective index while all repository files
+          ;; remain untouched.  Dropping TREE also prevents stale cache reuse.
+          (aset preview 0 partial)
+          (aset preview 3 nil)
+          (aset preview 9 (seq-filter (lambda (e) (> (aref e 3) 0)) (append partial nil)))
+          (aset preview 7 nil)
+          (aset preview 8 nil)
+          (aset repo 6 preview)
+          (unwind-protect (funcall thunk) (aset repo 6 saved-index)))
     (unwind-protect
         (progn
           (setq lock (ngit-lock index-file))
@@ -421,7 +433,7 @@
       (aset repo 6 nil)
       (when lock (ngit-unlock lock))
       (when (file-exists-p temp) (ngit-delete-file temp))
-      (when (file-exists-p (concat temp ".lock")) (ngit-delete-file (concat temp ".lock"))))))
+      (when (file-exists-p (concat temp ".lock")) (ngit-delete-file (concat temp ".lock")))))))
 
 (provide 'ngit-editor)
 ;;; ngit-editor.el ends here

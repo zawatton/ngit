@@ -213,10 +213,11 @@ parsed.  Commits usually change a few entries of a large tree."
 Compares mtime, ctime, size and inode (a file replaced within the same
 second keeps the first three)."
   ;; Arithmetic instead of bit operations: see `ngit--be32'.
-  (let* ((raw (aref index 1)) (pos (aref e 4))
-         (mtime (+ (* (aref raw (+ pos 8)) 16777216) (* (aref raw (+ pos 9)) 65536)
-                   (* (aref raw (+ pos 10)) 256) (aref raw (+ pos 11)))))
-    (and (= mtime (aref st 3))
+  (let* ((raw (aref index 1)) (pos (aref e 4)))
+    (and pos
+         (let ((mtime (+ (* (aref raw (+ pos 8)) 16777216) (* (aref raw (+ pos 9)) 65536)
+                         (* (aref raw (+ pos 10)) 256) (aref raw (+ pos 11)))))
+           (and (= mtime (aref st 3))
          (< mtime (aref index 4))
          (= (+ (* (aref raw (+ pos 36)) 16777216) (* (aref raw (+ pos 37)) 65536)
                (* (aref raw (+ pos 38)) 256) (aref raw (+ pos 39)))
@@ -226,7 +227,7 @@ second keeps the first three)."
             (aref st 5))
          (= (+ (* (aref raw (+ pos 20)) 16777216) (* (aref raw (+ pos 21)) 65536)
                (* (aref raw (+ pos 22)) 256) (aref raw (+ pos 23)))
-            (% (aref st 1) 4294967296)))))
+            (% (aref st 1) 4294967296)))))))
 
 (defun ngit-submodule-state (repo path index-bin)
   "Return (HEAD-BIN . FLAGS) for the submodule checked out at PATH."
@@ -282,7 +283,7 @@ element is the certified core.filemode boolean; nil reads current config."
               (push (ngit-change name ?U 0 nil wmode nil (cdr group) data) out)
               (setq k (1- (car group))))
           (when (not (memq 'skip-worktree (aref e 5)))
-          (let ((st (if native
+          (let ((st (if (and native (aref e 4))
                         (let ((pos (aref e 4)))
                           (ngit-wt-lstat-at
                            (+ native pos (if (< (% (aref raw (+ pos 60)) 128) 64) 62 64))))
@@ -341,6 +342,8 @@ element is the certified core.filemode boolean; nil reads current config."
     names))
 
 (defvar ngit--no-excludes nil "Non-nil to ignore .gitignore rules (add -f).")
+(defvar ngit--no-untracked-cache nil
+  "Non-nil to prevent status scans from writing the optional untracked cache.")
 (defvar ngit--untracked-pathspecs nil
   "Attribute pathspecs limiting untracked directory traversal, when bound.")
 
@@ -353,7 +356,7 @@ With STOP-AT-FIRST, return as soon as one is found."
   (let* ((top (file-name-as-directory (ngit-repo-toplevel repo)))
          (entries (ngit-index-entries repo))
          (global (ngit-ignore-global-patterns repo))
-         (cache (and (not stop-at-first) (not ngit--untracked-pathspecs)
+         (cache (and (not ngit--no-untracked-cache) (not stop-at-first) (not ngit--untracked-pathspecs)
                      (not ngit--no-excludes) (ngit--untracked-cache-enabled-p repo)
                      (list (ngit--untracked-cache-read repo))))
          (names (and cache (ngit--untracked-cache-names repo entries (car cache))))

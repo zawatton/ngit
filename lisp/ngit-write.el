@@ -73,6 +73,8 @@ With MODE, set final permissions after writing, before the rename."
 ;;;; Objects
 
 (defconst ngit-empty-tree-bin (ngit-unhex "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))
+(defvar ngit--dry-object-data nil
+  "Dry-run-only table of computed blob bytes, keyed by binary object name.")
 
 (defun ngit--loose-level (repo)
   (ngit-config-compression-level repo "core.loosecompression"
@@ -85,6 +87,9 @@ With DRY-RUN, only compute the name."
          (bin (ngit-native-sha1 obj))
          (hex (ngit-hex bin))
          (level (unless dry-run (ngit--loose-level repo))))
+    (when (and dry-run (boundp 'ngit--dry-object-data) ngit--dry-object-data
+               (string= type "blob"))
+      (puthash bin (cons type data) ngit--dry-object-data))
     (unless (or dry-run (ngit-object-exists-p repo bin))
       (let* ((path (ngit--loose-path repo hex))
              (dir (file-name-directory path))
