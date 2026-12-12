@@ -115,6 +115,12 @@ one concatenation for each byte that needs quoting."
                       (when (string= src merge) (setq found dst))))))))
           found)))))
 
+(defun ngit--status-upstream (repo branch)
+  "Resolve BRANCH's upstream with UTF-8 config-key decoding for status."
+  (ngit--upstream repo (if (multibyte-string-p branch)
+                           branch
+                         (decode-coding-string branch 'utf-8))))
+
 (defun ngit-shorten-ref (repo ref)
   "Shorten REF unambiguously, like git's shorten_unambiguous_ref."
   (let ((rules (reverse ngit--ref-rules)) (result nil) (n (length ngit--ref-rules)))
@@ -179,9 +185,15 @@ one concatenation for each byte that needs quoting."
 
 (defun ngit--plural (n one many) (if (= n 1) one many))
 
-(defun ngit-tracking-info (repo branch)
-  "Return the tracking paragraph for BRANCH, or nil."
-  (let ((up (ngit--upstream repo branch)))
+(defun ngit--status-tracking-counts (repo ours theirs quick)
+  "Return counts for byte OIDs OURS and THEIRS, skipping graphs in QUICK mode."
+  (cond ((equal ours theirs) (cons 0 0))
+        (quick 'different)
+        (t (ngit-ahead-behind repo ours theirs))))
+
+(defun ngit-tracking-info (repo branch &optional quick)
+  "Return tracking text for BRANCH; QUICK avoids a graph walk for unequal refs."
+  (let ((up (ngit--status-upstream repo branch)))
     (when up
       (let ((base (ngit-shorten-ref repo up))
             (theirs (ngit-resolve-ref repo up))
@@ -189,26 +201,32 @@ one concatenation for each byte that needs quoting."
         (if (null theirs)
             (concat "Your branch is based on '" base "', but the upstream is gone.\n"
                     "  (use \"git branch --unset-upstream\" to fixup)\n")
-          (let* ((ab (ngit-ahead-behind repo (ngit-unhex ours) (ngit-unhex theirs)))
-                 (a (car ab)) (b (cdr ab)))
-            (cond
-             ((and (= a 0) (= b 0))
-              (concat "Your branch is up to date with '" base "'.\n"))
-             ((= b 0)
-              (concat "Your branch is ahead of '" base "' by " (number-to-string a)
-                      (ngit--plural a " commit.\n" " commits.\n")
-                      "  (use \"git push\" to publish your local commits)\n"))
-             ((= a 0)
-              (concat "Your branch is behind '" base "' by " (number-to-string b)
-                      (ngit--plural b " commit, and can be fast-forwarded.\n"
-                                    " commits, and can be fast-forwarded.\n")
-                      "  (use \"git pull\" to update your local branch)\n"))
-             (t
-              (concat "Your branch and '" base "' have diverged,\n"
-                      "and have " (number-to-string a) " and " (number-to-string b)
-                      (ngit--plural (+ a b) " different commit each, respectively.\n"
-                                    " different commits each, respectively.\n")
-                      "  (use \"git pull\" if you want to integrate the remote branch with yours)\n")))))))))
+          (when ours
+            (let* ((ab (ngit--status-tracking-counts repo (ngit-unhex ours) (ngit-unhex theirs) quick))
+                   (a (car-safe ab)) (b (cdr-safe ab)))
+              (cond
+               ((eq ab 'different)
+                (concat "Your branch and '" base "' refer to different commits.\n"
+                        (if (ngit-config-bool repo "advice.statusHints" t)
+                            "  (use \"git status --ahead-behind\" for details)\n"
+                          "")))
+               ((and (= a 0) (= b 0))
+                (concat "Your branch is up to date with '" base "'.\n"))
+               ((= b 0)
+                (concat "Your branch is ahead of '" base "' by " (number-to-string a)
+                        (ngit--plural a " commit.\n" " commits.\n")
+                        "  (use \"git push\" to publish your local commits)\n"))
+               ((= a 0)
+                (concat "Your branch is behind '" base "' by " (number-to-string b)
+                        (ngit--plural b " commit, and can be fast-forwarded.\n"
+                                      " commits, and can be fast-forwarded.\n")
+                        "  (use \"git pull\" to update your local branch)\n"))
+               (t
+                (concat "Your branch and '" base "' have diverged,\n"
+                        "and have " (number-to-string a) " and " (number-to-string b)
+                        (ngit--plural (+ a b) " different commit each, respectively.\n"
+                                      " different commits each, respectively.\n")
+                        "  (use \"git pull\" if you want to integrate the remote branch with yours)\n"))))))))))
 
 (defun ngit-detached-from (repo head)
   "Return (NAME . AT-P) describing a detached HEAD from the HEAD reflog."
@@ -382,8 +400,10 @@ one concatenation for each byte that needs quoting."
 
 ;;;; Short and porcelain formats
 
-(defun ngit--status-short (st porcelain)
-  (let ((table (make-hash-table :test 'equal)) (paths nil))
+(defun ngit--status-short (st porcelain &optional zero)
+  "Emit short status; PORCELAIN fixes submodule markers and ZERO ends paths with NUL."
+  (let ((table (make-hash-table :test 'equal)) (paths nil)
+        (eol (if zero "\0" "\n")))
     (dolist (c (plist-get st :staged))
       (puthash (aref c 0) (vector (aref c 1) ?\s (aref c 8)) table)
       (push (aref c 0) paths))
@@ -409,13 +429,39 @@ one concatenation for each byte that needs quoting."
         (push (aref c 0) paths)))
     (dolist (p (sort paths #'string<))
       (let ((v (gethash p table)))
-        (ngit--emit (string (aref v 0) (aref v 1)) " "
-                    (if (aref v 2) (concat (ngit--status-quote (ngit--status-path (aref v 2))) " -> ") "")
-                    (ngit--status-quote (ngit--status-path p)) "\n")))
+        (if zero
+            ;; wt_shortstatus_status uses raw paths with -z,
+            ;; emitting the destination then source as separate NUL fields.
+            (progn (ngit--emit (string (aref v 0) (aref v 1)) " " p "\0")
+                   (when (aref v 2) (ngit--emit (aref v 2) "\0")))
+          (ngit--emit (string (aref v 0) (aref v 1)) " "
+                      (if (aref v 2) (concat (ngit--status-quote (ngit--status-path (aref v 2))) " -> ") "")
+                      (ngit--status-quote (ngit--status-path p)) eol))))
     (dolist (u (plist-get st :untracked))
-      (ngit--emit "?? " (ngit--status-quote (ngit--status-path u)) "\n"))
+      (ngit--emit "?? " (if zero u (ngit--status-quote (ngit--status-path u))) eol))
     (dolist (u (plist-get st :ignored))
-      (ngit--emit "!! " (ngit--status-quote (ngit--status-path u)) "\n"))))
+      (ngit--emit "!! " (if zero u (ngit--status-quote (ngit--status-path u))) eol))))
+
+(defun ngit--status-branch-line (repo st ahead &optional zero)
+  "Emit the branch header via `wt_shortstatus_print_tracking' rules."
+  (let ((branch (plist-get st :branch)) (head (plist-get st :head)))
+    (if branch
+        (let* ((up (ngit--status-upstream repo branch))
+               (theirs (and up (ngit-resolve-ref repo up)))
+               (ours (and head (ngit-unhex head)))
+               ;; stat_branch_pair compares OIDs before any graph walk.
+               (ab (and theirs ours (ngit--status-tracking-counts repo ours (ngit-unhex theirs) (not ahead))))
+               (rel (if (null head) (concat "No commits yet on " branch) branch))
+               (counts (cond ((eq ab 'different) " [different]")
+                             ((and ab (or (> (car ab) 0) (> (cdr ab) 0)))
+                              (concat " [" (if (> (car ab) 0) (format "ahead %d" (car ab)) "")
+                                      (if (and (> (car ab) 0) (> (cdr ab) 0)) ", " "")
+                                      (if (> (cdr ab) 0) (format "behind %d" (cdr ab)) "") "]")))))
+          (ngit--emit "## " rel
+                      (if (and up (or (null theirs) (null ours))) (concat "..." (ngit-shorten-ref repo up) " [gone]")
+                        (if up (concat "..." (ngit-shorten-ref repo up) (or counts "")) ""))
+                      (if zero "\0" "\n")))
+      (ngit--emit "## HEAD (no branch)" (if zero "\0" "\n")))))
 
 ;;;; Long format
 
@@ -438,7 +484,8 @@ one concatenation for each byte that needs quoting."
         (concat " (" (mapconcat #'identity (nreverse parts) ", ") ")"))
     ""))
 
-(defun ngit--status-long (repo st)
+(defun ngit--status-long (repo st &optional quick)
+  "Emit long status from ST; QUICK avoids graph walks for tracking differences."
   (let* ((branch (plist-get st :branch))
          (head (plist-get st :head))
          (staged (plist-get st :staged))
@@ -459,7 +506,7 @@ one concatenation for each byte that needs quoting."
         (progn
           (ngit--emit "On branch " branch "\n")
           (when head
-            (let ((info (ngit-tracking-info repo branch)))
+            (let ((info (ngit-tracking-info repo branch quick)))
               (when info (ngit--emit info "\n")))))
       (let ((d (ngit-detached-from repo head)))
         (if d
@@ -552,11 +599,26 @@ one concatenation for each byte that needs quoting."
              ((null head) "nothing to commit (create/copy files and use \"git add\" to track)\n")
              (t "nothing to commit, working tree clean\n"))))))
 
-(defun ngit--status-v2 (repo st)
-  "Emit porcelain v2 records from the same collected status as v1."
+(defun ngit--status-v2 (repo st &optional zero show-branch show-ab)
+  "Emit porcelain v2 records; ZERO selects NUL separators and branch flags control headers."
   (let ((staged (make-hash-table :test 'equal))
         (unstaged (make-hash-table :test 'equal)) (paths nil)
-        (entries (ngit-index-entries repo)) (zero (make-string 40 ?0)))
+        (entries (ngit-index-entries repo)) (zero-oid (make-string 40 ?0))
+        (eol (if zero "\0" "\n")))
+    (when show-branch
+      (let* ((branch (plist-get st :branch)) (head (plist-get st :head))
+             (up (and branch (ngit--status-upstream repo branch)))
+             (theirs (and up (ngit-resolve-ref repo up)))
+             (ours (and head (ngit-unhex head))))
+        (ngit--emit "# branch.oid " (or head "(initial)") eol
+                    "# branch.head " (or branch "(detached)") eol)
+        (when up (ngit--emit "# branch.upstream " (ngit-shorten-ref repo up) eol))
+        (when (and up theirs ours)
+          ;; wt_porcelain_v2_print_tracking reports unknown counts in quick mode.
+          (let ((ab (ngit--status-tracking-counts repo ours (ngit-unhex theirs) (not show-ab))))
+            (ngit--emit (if (eq ab 'different) "# branch.ab +? -?"
+                          (format "# branch.ab +%d -%d" (car ab) (cdr ab)))
+                        eol)))))
     (dolist (c (plist-get st :staged))
       (puthash (aref c 0) c staged) (push (aref c 0) paths))
     (dolist (c (plist-get st :unstaged))
@@ -579,11 +641,12 @@ one concatenation for each byte that needs quoting."
         (ngit--emit (if old "2 " "1 ")
                     (string (if x (aref x 1) ?.) (if ita ?A (if y (aref y 1) ?.)))
                     " " sub " " (ngit--octal6 hm) " " (ngit--octal6 im) " " (ngit--octal6 wm)
-                    " " (if hb (ngit-hex hb) zero) " " (if ib (ngit-hex ib) zero) " "
+                    " " (if hb (ngit-hex hb) zero-oid) " " (if ib (ngit-hex ib) zero-oid) " "
                     (if old (let ((rename (if (and x (aref x 8)) x y)))
                               (concat (string (aref rename 1)) (number-to-string (ngit-similarity-percent rename)) " ")) "")
-                    (ngit-quote-path path)
-                    (if old (concat "\t" (ngit-quote-path old)) "") "\n")))
+                    (if zero path (ngit-quote-path path))
+                    ;; wt_porcelain_v2_print_changed_entry uses NUL between rename paths.
+                    (if old (concat (if zero "\0" "\t") (if zero old (ngit-quote-path old))) "") eol)))
     (dolist (c (plist-get st :unmerged))
       (let* ((g (aref c 6)) (path (aref c 0)) (stat (ngit-wt-lstat path))
              (xy (aref [nil "DD" "AU" "UD" "UA" "DU" "AA" "UU"] (ngit-index-stage-mask g))))
@@ -592,20 +655,27 @@ one concatenation for each byte that needs quoting."
           (ngit--emit " " (ngit--octal6 (if (aref g stage) (aref (aref g stage) 2) 0))))
         (ngit--emit " " (ngit--octal6 (if stat (ngit-wt-mode stat) 0)))
         (dolist (stage '(1 2 3))
-          (ngit--emit " " (if (aref g stage) (ngit-hex (aref (aref g stage) 1)) zero)))
-        (ngit--emit " " (ngit-quote-path path) "\n")))
-    (dolist (p (plist-get st :untracked)) (ngit--emit "? " (ngit-quote-path p) "\n"))
-    (dolist (p (plist-get st :ignored)) (ngit--emit "! " (ngit-quote-path p) "\n"))))
+          (ngit--emit " " (if (aref g stage) (ngit-hex (aref (aref g stage) 1)) zero-oid)))
+        (ngit--emit " " (if zero path (ngit-quote-path path)) eol)))
+    (dolist (p (plist-get st :untracked)) (ngit--emit "? " (if zero p (ngit-quote-path p)) eol))
+    (dolist (p (plist-get st :ignored)) (ngit--emit "! " (if zero p (ngit-quote-path p)) eol))))
 
 (defun ngit-cmd-status (repo args)
-  (let ((fmt 'long) (paths nil) (ngit--status-rename-override 'default)
+  (let ((fmt nil) (paths nil) (branch-option 'default) (ahead-option 'default) (zero nil)
+        (ngit--status-rename-override 'default)
         (ngit--status-untracked-mode (or (ngit-config-get repo "status.showuntrackedfiles") "normal"))
         (ngit--status-ignored-mode "no"))
     (while args
-      (setq args (ngit--short-options args nil "s" "" '((?u . "--untracked-files"))))
+      (setq args (ngit--short-options args nil "sbz" "" '((?u . "--untracked-files"))))
       (let ((a (pop args)))
         (cond ((string= a "--") (setq paths (append paths args) args nil))
               ((member a '("-s" "--short")) (setq fmt 'short))
+              ((string= a "-b") (setq branch-option t))
+              ((string= a "-z") (setq zero t))
+              ((string= a "--branch") (setq branch-option t))
+              ((string= a "--no-branch") (setq branch-option 'no))
+              ((string= a "--ahead-behind") (setq ahead-option t))
+              ((string= a "--no-ahead-behind") (setq ahead-option 'no))
               ((member a '("--porcelain" "--porcelain=v1")) (setq fmt 'porcelain))
               ((string= a "--porcelain=v2") (setq fmt 'v2))
               ((member a '("-u" "--untracked-files")) (setq ngit--status-untracked-mode "all"))
@@ -624,15 +694,32 @@ one concatenation for each byte that needs quoting."
               (t (setq paths (append paths (list a)))))))
     (when (and (equal ngit--status-untracked-mode "no") (equal ngit--status-ignored-mode "matching"))
       (ngit--die "fatal: Unsupported combination of ignored and untracked-files arguments"))
+    (when (and zero (eq fmt 'long))
+      (ngit--die-with 128 "fatal: options '--long' and '-z' cannot be used together"))
+    (setq fmt (or fmt (if zero 'porcelain 'long)))
     (unless (ngit-repo-toplevel repo)
       (ngit--die "fatal: this operation must be run in a work tree"))
     (let ((st (ngit-status-collect repo (ngit-pathspec-items repo paths)))
           (ngit--status-prefix
-           (if (or (memq fmt '(porcelain v2)) (not (ngit-config-bool repo "status.relativepaths" t)))
+           (if (or zero (memq fmt '(porcelain v2)) (not (ngit-config-bool repo "status.relativepaths" t)))
                "" (ngit-paths-prefix repo))))
-      (cond ((eq fmt 'long) (ngit--status-long repo st))
-            ((eq fmt 'v2) (ngit--status-v2 repo st))
-            (t (ngit--status-short st (eq fmt 'porcelain)))))
+      (let* ((configured-branch (ngit-config-bool repo "status.branch" nil))
+             (configured-ahead (ngit-config-bool repo "status.aheadBehind" t))
+             (show-branch (if (eq branch-option 'default)
+                              (and (not zero) (eq fmt 'short) configured-branch)
+                            (eq branch-option t)))
+             (show-ab (cond ((eq ahead-option 'no) nil)
+                            ((eq ahead-option t) t)
+                            ;; finalize_deferred_config defers these defaults;
+                            ;; -z chooses porcelain only when no format was explicit,
+                            ;; and suppresses these config defaults in every format.
+                            ((or zero (memq fmt '(porcelain v2))) t)
+                            (t configured-ahead))))
+        (cond ((eq fmt 'long) (ngit--status-long repo st (not show-ab)))
+              ((eq fmt 'v2) (ngit--status-v2 repo st zero show-branch show-ab))
+              (t (when (and show-branch (memq fmt '(short porcelain)))
+                 (ngit--status-branch-line repo st show-ab zero))
+                 (ngit--status-short st (eq fmt 'porcelain) zero)))))
     0))
 
 (provide 'ngit-status)
