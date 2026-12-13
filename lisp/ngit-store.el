@@ -285,7 +285,11 @@ HEAD, and objects and refs in the common directory.  An empty or partial
                    dir)))
     (and (or (file-exists-p (expand-file-name "HEAD" dir))
              (file-symlink-p (expand-file-name "HEAD" dir)))
-         (file-directory-p (expand-file-name "objects" common))
+         ;; is_git_directory checks GIT_OBJECT_DIRECTORY when it is set.
+         (file-directory-p (let ((objects (getenv "GIT_OBJECT_DIRECTORY")))
+                             (if (and objects (not (string= objects "")))
+                                 (expand-file-name objects)
+                               (expand-file-name "objects" common))))
          (file-directory-p (expand-file-name "refs" common)))))
 
 (defun ngit-discover (&optional dir)
@@ -314,7 +318,8 @@ Honors GIT_DIR.  Signals an error outside a repository."
                                                    (file-name-directory gitfile))
                          path))
                (repo (ngit--make-repo gitdir nil)))
-          (when (and ngit--bare-option (not (ngit--git-directory-p gitdir)))
+          ;; setup_explicit_git_dir: an explicit GIT_DIR must be a repository.
+          (unless (ngit--git-directory-p gitdir)
             (error "%s" (format "fatal: not a git repository: '%s'" env)))
           (aset repo 2 (ngit--discovery-worktree repo cwd t))
           repo)

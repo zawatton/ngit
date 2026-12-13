@@ -359,5 +359,21 @@ check_main_with_aliases alias,main
 check 'list alias command-line override' -c alias.ngit-list-global=version --list-cmds=alias
 check 'alias command-line override behavior' -c alias.ngit-list-global=version ngit-list-global --version
 
+# setup_explicit_git_dir: GIT_DIR must name a repository (is_git_directory).
+GIT_DIR="$out/missing-gitdir" check 'missing GIT_DIR status' status --short
+GIT_DIR="$out/missing-gitdir" check 'missing GIT_DIR rev-parse' rev-parse --is-inside-work-tree
+GIT_DIR="$out/empty" check 'non-repository GIT_DIR' rev-parse --git-dir
+# Without --exec-path or GIT_EXEC_PATH, ngit must not export its own bin
+# directory: a real git run from a hook would look for its helpers there.
+git init -q "$out/hookrepo" || exit 1
+cat >"$out/hookrepo/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+printf '%s|%s\n' "${GIT_EXEC_PATH-unset}" "${PATH%%:*}" >"$HOOK_ENV_OUT"
+HOOK
+chmod +x "$out/hookrepo/.git/hooks/pre-commit"
+expected="unset|${PATH%%:*}"
+(unset GIT_EXEC_PATH; HOOK_ENV_OUT="$out/hook-env.out" "$ngit" -C "$out/hookrepo" commit -q --allow-empty -m hook >/dev/null 2>&1)
+if [ "$(cat "$out/hook-env.out" 2>/dev/null)" = "$expected" ]; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL plain hook environment: $(cat "$out/hook-env.out" 2>/dev/null) (want $expected)"; fi
 echo "global-options: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

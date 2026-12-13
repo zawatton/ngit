@@ -470,11 +470,19 @@ before it is a bad revision."
                             (or (member arg '("--sq" "--sq-quote" "--local-env-vars"
                                               "--symbolic" "--symbolic-full-name" "--not"
                                               "--all" "--branches" "--tags" "--remotes"))
-                                (string-match-p "\\`--abbrev-ref\\(?:=\\|\\'\\)" arg)
+                                (string-prefix-p "--abbrev-ref=" arg)
                                 (string-match-p "\\`--\\(?:branches\\|tags\\|remotes\\)=" arg)))
                    (setq extended t)))
                (setq rest (cdr rest)))
-             extended))
+             ;; Plain --abbrev-ref stays here for HEAD and @ (the common
+             ;; prompt query); other names need the ambiguity rules there.
+             (or extended
+                 (and (member "--abbrev-ref" args)
+                      (seq-find (lambda (arg)
+                                  (not (or (string-prefix-p "-" arg)
+                                           (member arg '("HEAD" "@")))))
+                                args)
+                      t))))
       (progn
         (require 'ngit-rev-parse)
         (ngit-cmd-rev-parse-extended repo args))

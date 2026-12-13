@@ -28,10 +28,19 @@
             environment
           (expand-file-name "../bin" ngit-native--dir))))))
 
+(defun ngit-exec-path-user-value-p ()
+  "Return non-nil if --exec-path=DIR or a non-empty GIT_EXEC_PATH was given."
+  (or (and (boundp 'ngit--exec-path-option) ngit--exec-path-option)
+      (let ((environment (getenv "GIT_EXEC_PATH")))
+        (and environment (not (string= environment ""))))))
+
 (defun ngit-exec-path-setup ()
   "Export Git's effective executable path and prepend it to PATH.
-Git's setup_path() adds the exec directory before other PATH entries."
-  (unless ngit-exec-path--prepared
+Git's setup_path() adds the exec directory before other PATH entries.
+Only a user-supplied path (--exec-path=DIR or GIT_EXEC_PATH) is exported:
+ngit's own default directory is not a git exec directory, and exporting it
+would make a real git run from a hook look for its helpers there."
+  (unless (or ngit-exec-path--prepared (not (ngit-exec-path-user-value-p)))
     (let* ((explicit (and (boundp 'ngit--exec-path-option)
                           ngit--exec-path-option))
            (path (ngit-exec-path-value))
