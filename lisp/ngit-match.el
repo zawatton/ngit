@@ -21,7 +21,32 @@
 (defsubst ngit--wm-at (s i)
   (if (< i (length s)) (aref s i) 0))
 
-(defun ngit--wm-class-p (name c)
+(defun ngit--wm-ascii-fold (text)
+  "Fold ASCII uppercase bytes in TEXT for Git's WM_CASEFOLD flag."
+  (apply #'string
+         (mapcar (lambda (char) (if (and (>= char ?A) (<= char ?Z)) (+ char 32) char))
+                 (string-to-list text))))
+
+(defun ngit--wm-ascii-fold-char (char)
+  "Fold ASCII uppercase CHAR as Git's `tolower' in wildmatch.c does."
+  (if (and (>= char ?A) (<= char ?Z)) (+ char 32) char))
+
+(defun ngit--wm-char-equal (pattern text ignore-case)
+  "Compare ordinary wildmatch characters, honoring WM_CASEFOLD."
+  (or (= pattern text)
+      (and ignore-case
+           (= (ngit--wm-ascii-fold-char pattern)
+              (ngit--wm-ascii-fold-char text)))))
+
+(defun ngit--wm-range-p (low high char ignore-case)
+  "Test CHAR against bracket range LOW..HIGH with Git casefold rules."
+  (or (and (<= low char) (<= char high))
+      (and ignore-case
+           (let ((other (cond ((and (>= char ?A) (<= char ?Z)) (+ char 32))
+                              ((and (>= char ?a) (<= char ?z)) (- char 32)))))
+             (and other (<= low other) (<= other high))))))
+
+(defun ngit--wm-class-p (name c &optional ignore-case)
   (pcase name
     ("alnum" (or (and (>= c ?0) (<= c ?9)) (and (>= c ?a) (<= c ?z)) (and (>= c ?A) (<= c ?Z))))
     ("alpha" (or (and (>= c ?a) (<= c ?z)) (and (>= c ?A) (<= c ?Z))))
@@ -29,17 +54,19 @@
     ("cntrl" (or (< c 32) (= c 127)))
     ("digit" (and (>= c ?0) (<= c ?9)))
     ("graph" (and (> c 32) (< c 127)))
-    ("lower" (and (>= c ?a) (<= c ?z)))
+    ("lower" (or (and (>= c ?a) (<= c ?z))
+                  (and ignore-case (>= c ?A) (<= c ?Z))))
     ("print" (and (>= c 32) (< c 127)))
     ("punct" (and (> c 32) (< c 127)
                   (not (or (and (>= c ?0) (<= c ?9)) (and (>= c ?a) (<= c ?z))
                            (and (>= c ?A) (<= c ?Z))))))
     ("space" (memq c '(?\s ?\t ?\n ?\r ?\f ?\v)))
-    ("upper" (and (>= c ?A) (<= c ?Z)))
+    ("upper" (or (and (>= c ?A) (<= c ?Z))
+                  (and ignore-case (>= c ?a) (<= c ?z))))
     ("xdigit" (or (and (>= c ?0) (<= c ?9)) (and (>= c ?a) (<= c ?f)) (and (>= c ?A) (<= c ?F))))
     (_ 'malformed)))
 
-(defun ngit--dowild (pat p text ti pathname)
+(defun ngit--dowild (pat p text ti pathname &optional ignore-case)
   "Match PAT from P against TEXT from TI.
 Return one of `match', `nomatch', `abort-all', `abort-to-starstar'."
   (let ((result nil) (plen (length pat)))
@@ -64,7 +91,7 @@ Return one of `match', `nomatch', `abort-all', `abort-to-starstar'."
                                    (and (= c ?\\) (= (ngit--wm-at pat (1+ p)) ?/)))))
                         (progn
                           (when (and (= (ngit--wm-at pat p) ?/)
-                                     (eq (ngit--dowild pat (1+ p) text ti pathname) 'match))
+                                     (eq (ngit--dowild pat (1+ p) text ti pathname ignore-case) 'match))
                             (setq result 'match))
                           (setq match-slash t))
                       (setq match-slash (not pathname))))
@@ -95,14 +122,14 @@ Return one of `match', `nomatch', `abort-all', `abort-to-starstar'."
                           (unless (memq pc '(?* ?? ?\[ ?\\))
                             (while (and (/= (setq t-ch (ngit--wm-at text ti)) 0)
                                         (or match-slash (/= t-ch ?/))
-                                        (/= t-ch pc))
+                                        (not (ngit--wm-char-equal pc t-ch ignore-case)))
                               (setq ti (1+ ti)))
-                            (when (/= t-ch pc)
+                            (when (not (ngit--wm-char-equal pc t-ch ignore-case))
                               (setq fail t done t
                                     result (if (or match-slash (= t-ch 0))
                                                'abort-all 'abort-to-starstar))))
                           (unless fail
-                            (let ((m (ngit--dowild pat p text ti pathname)))
+                            (let ((m (ngit--dowild pat p text ti pathname ignore-case)))
                               (cond
                                ((and (not (eq m 'nomatch))
                                      (or (not match-slash) (not (eq m 'abort-to-starstar))))
@@ -128,7 +155,7 @@ Return one of `match', `nomatch', `abort-all', `abort-to-starstar'."
                   (setq p (1+ p) pc (ngit--wm-at pat p))
                   (when (= pc ?\\) (setq p (1+ p) pc (ngit--wm-at pat p)))
                   (if (= pc 0) (setq result 'abort-all stop t)
-                    (when (and (<= t-ch pc) (>= t-ch prev)) (setq matched t))
+                    (when (ngit--wm-range-p prev pc t-ch ignore-case) (setq matched t))
                     (setq pc 0)))
                  ((and (= pc ?\[) (= (ngit--wm-at pat (1+ p)) ?:))
                   (let* ((s (+ p 2)) (q s))
@@ -140,7 +167,7 @@ Return one of `match', `nomatch', `abort-all', `abort-to-starstar'."
                       (when (= t-ch ?\[) (setq matched t))
                       (setq pc ?\[))
                      (t
-                      (let ((r (ngit--wm-class-p (substring pat s (1- q)) t-ch)))
+                      (let ((r (ngit--wm-class-p (substring pat s (1- q)) t-ch ignore-case)))
                         (if (eq r 'malformed)
                             (setq result 'abort-all stop t)
                           (when r (setq matched t))
@@ -153,15 +180,22 @@ Return one of `match', `nomatch', `abort-all', `abort-to-starstar'."
                 (when (or (eq matched negated) (and pathname (= t-ch ?/)))
                   (setq result 'nomatch)))))
            (t
-            (when (= p-ch ?\\)
-              (setq p (1+ p) p-ch (ngit--wm-at pat p)))
-            (unless (= t-ch p-ch) (setq result 'nomatch))))
+            (let ((escaped (= p-ch ?\\)))
+              (when escaped
+                (setq p (1+ p) p-ch (ngit--wm-at pat p)))
+              (unless (if (and ignore-case (not escaped))
+                          (ngit--wm-char-equal p-ch t-ch t)
+                        (= t-ch p-ch))
+                (setq result 'nomatch)))))
           (setq p (1+ p) ti (1+ ti)))))
     (or result (if (< ti (length text)) 'nomatch 'match))))
 
-(defun ngit-wildmatch (pattern text &optional pathname)
-  "Non-nil when PATTERN matches all of TEXT (WM_PATHNAME when PATHNAME)."
-  (eq (ngit--dowild pattern 0 text 0 pathname) 'match))
+(defun ngit-wildmatch (pattern text &optional pathname ignore-case)
+  "Non-nil when PATTERN matches TEXT as Git's `wildmatch' does.
+WM-PATHNAME enables pathname rules; IGNORE-CASE requests WM_CASEFOLD."
+  (eq (ngit--dowild pattern 0 (if ignore-case (ngit--wm-ascii-fold text) text)
+                    0 pathname ignore-case)
+      'match))
 
 ;;;; Patterns
 

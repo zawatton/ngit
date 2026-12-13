@@ -759,6 +759,10 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 
 (defvar ngit--ref-color nil)
 (defvar ngit--ref-quote-style nil)
+(defvar ngit--ref-color-parser nil
+  "Optional command-specific parser used for ref-filter color atoms.")
+(defvar ngit--ref-quote-color-reset nil
+  "When non-nil, quote the automatic color reset as ref-filter quotes atoms.")
 
 (defun ngit--ref-quote-value (value)
   "Quote VALUE in the selected style using quote.c's quote helpers."
@@ -849,6 +853,12 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
   (let ((nul (string-search "\0" s)))
     (ngit--ref-alignment-width (if nul (substring s 0 nul) s))))
 
+(defun ngit--ref-color-format (mod)
+  "Format ref-filter color MOD using `color_parse_mem' diagnostics."
+  (if ngit--ref-color-parser
+      (funcall ngit--ref-color-parser mod)
+    (ngit--format-color mod)))
+
 (defun ngit--ref-atom (repo ref hex atom)
   "Expand one ref-filter ATOM, reading object data only when needed."
   (let* ((colon (string-search ":" atom))
@@ -927,7 +937,8 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
          ((and mod (string-prefix-p "track" mod))
           (ngit--die "fatal: unrecognized %%(push) argument: %s" mod))
          (t (ngit--refname-format repo push-ref mod)))))
-     ((string= name "color") (if ngit--ref-color (ngit--format-color mod) ""))
+     ((string= name "color")
+      (if ngit--ref-color (ngit--ref-color-format mod) ""))
      ((string= name "objectname")
       (cond ((null mod) hex)
             ((equal mod "short") (ngit-abbrev repo hex (ngit-default-abbrev repo)))
@@ -1019,7 +1030,9 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                          (not (member name '("refname" "symref" "upstream" "push" "color"
                                              "objectname" "contents")))
                          (not (string-suffix-p "date" name)))
-                (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod)))
+                (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod))
+              (when (and for-each-ref (string= name "color"))
+                (ngit--ref-color-format mod)))
             (setq i (1+ end)))))))))))
 
 (defun ngit--ref-format-structure-error (message)
@@ -1151,7 +1164,10 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
       (funcall append-text (substring fmt start))
       (when stack
         (ngit--ref-format-structure-error "%(end) atom missing"))
-      (if reset (concat buf "\e[m") buf))))
+      (if reset
+          (concat buf (if ngit--ref-quote-color-reset
+                          (ngit--ref-quote-value "\e[m") "\e[m"))
+        buf))))
 
 (defun ngit--column-options (repo command option)
   "Resolve column.* configuration and an optional command line override."

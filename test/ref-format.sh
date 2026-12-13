@@ -273,6 +273,107 @@ check 'for-each-ref --stdin blank patterns' --stdin-file "$out/ref-patterns-blan
 git switch -q main || exit 1
 check 'for-each-ref count before omit-empty' for-each-ref --count=1 --sort=refname --omit-empty --format='%(if)%(HEAD)%(then)H%(end)' refs/heads
 check 'for-each-ref count before omit-empty reversed sort' for-each-ref --count=1 --sort=-refname --omit-empty --format='%(if)%(HEAD)%(then)H%(end)' refs/heads
+# Filtering, case folding, root pseudo-refs, and color controls.
+git update-ref refs/heads/Alpha "$root_commit" || exit 1
+git update-ref refs/heads/alpha-topic "$feature" || exit 1
+git update-ref refs/heads/Alphabet "$main_commit" || exit 1
+git update-ref refs/heads/aLPHa "$root_commit" || exit 1
+git update-ref 'refs/heads/Ä' "$root_commit" || exit 1
+git update-ref refs/heads/Team/One "$feature" || exit 1
+git update-ref refs/heads/Team/Sub/Two "$main_commit" || exit 1
+git update-ref refs/remotes/Origin/Alpha "$main_commit" || exit 1
+git update-ref ORIG_HEAD "$root_commit" || exit 1
+printf '%s\t\tbranch ' "$root_commit" >.git/FETCH_HEAD
+printf '%s\n' "$root_commit" >.git/MERGE_HEAD
+printf '%s\n' "$feature" >.git/PICK_HEAD
+printf '%s\n' "$main_commit" >.git/OTHER_HEAD
+printf '%s\n' "$main_commit" >.git/A1_HEAD
+for exclusion in \
+  refs/heads/main refs/heads/Alpha 'refs/heads/alpha*' 'refs/heads/*topic' \
+  'refs/remotes/*/Alpha' refs/tags/light refs/heads/no-match; do
+  check "for-each-ref exclude $exclusion" for-each-ref "--exclude=$exclusion" --format='%(refname)' refs
+done
+check 'for-each-ref repeated excludes prefix and glob' for-each-ref --exclude=refs/heads/main '--exclude=refs/heads/alpha*' --format='%(refname)' refs
+check 'for-each-ref repeated excludes glob and prefix' for-each-ref '--exclude=refs/heads/*topic' --exclude=refs/tags --format='%(refname)' refs
+check 'for-each-ref exclude slash prefix without Team leaf' for-each-ref --exclude=refs/heads/Team --format='%(refname)' refs/heads
+check 'for-each-ref exclude single-star nested refs' for-each-ref '--exclude=refs/heads/Team/*' --format='%(refname)' refs/heads
+check 'for-each-ref exclude double-star nested refs' for-each-ref '--exclude=refs/heads/Team/**' --format='%(refname)' refs/heads
+check 'for-each-ref exclude prefix then no-exclude' for-each-ref --exclude=refs/heads/Team --no-exclude --format='%(refname)' refs/heads
+check 'for-each-ref no-exclude then exclude' for-each-ref --no-exclude --exclude=refs/heads/Team --format='%(refname)' refs/heads
+check 'for-each-ref empty exclude leaves refs' for-each-ref --exclude= --format='%(refname)' refs/heads
+check 'for-each-ref exclude with sort and count' for-each-ref --exclude=refs/heads/main --sort=refname --count=3 --format='%(refname:short)' refs
+check 'for-each-ref excludes with reverse sort and count' for-each-ref '--exclude=refs/heads/alpha*' --sort=-refname --count=2 --format='%(refname:short)' refs
+check 'for-each-ref nested exclude before count' for-each-ref '--exclude=refs/heads/Team/**' --sort=refname --count=4 --format='%(refname)' refs/heads
+check 'for-each-ref exclude with positional pattern' for-each-ref --exclude=refs/heads/main --format='%(refname)' refs/heads
+check 'for-each-ref exclude and stdin patterns' --stdin-file "$out/ref-patterns" for-each-ref --stdin --exclude=refs/heads/main --format='%(refname:short)'
+for pattern in refs/heads/alpha refs/heads/ALPHA refs/heads/ALP refs/remotes/origin/alpha; do
+  check "for-each-ref case-sensitive pattern $pattern" for-each-ref --format='%(refname)' "$pattern"
+  check "for-each-ref ignore-case pattern $pattern" for-each-ref --ignore-case --format='%(refname)' "$pattern"
+done
+check 'for-each-ref ignore-case branch prefix' for-each-ref --ignore-case --format='%(refname)' refs/heads/aLpHa
+check 'for-each-ref ignore-case glob pattern' for-each-ref --ignore-case --format='%(refname)' 'refs/heads/a*'
+check 'for-each-ref ignore-case with excludes' for-each-ref --ignore-case --exclude=refs/heads/ALPHA --format='%(refname)' refs/heads/alpha
+check 'for-each-ref ignore-case with sort' for-each-ref --ignore-case --sort=refname --format='%(refname)' refs/heads
+check 'for-each-ref ignore-case reverse sort' for-each-ref --ignore-case --sort=-refname --format='%(refname)' refs/heads
+check 'for-each-ref ignore-case sort count pattern' for-each-ref --ignore-case --sort=refname --count=2 --format='%(refname)' refs/heads/a
+check 'for-each-ref ignore-case excludes sort count pattern' for-each-ref --ignore-case --exclude=refs/heads/ALPHA --sort=refname --count=2 --format='%(refname)' refs/heads/a
+check 'for-each-ref ignore-case glob sort count pattern' for-each-ref --ignore-case --sort=refname --count=4 --format='%(refname)' 'refs/heads/a*'
+check 'for-each-ref no-ignore-case sort pattern' for-each-ref --no-ignore-case --sort=refname --format='%(refname)' refs/heads/A
+check 'for-each-ref ignore-case then no-ignore-case pattern' for-each-ref --ignore-case --no-ignore-case --format='%(refname)' refs/heads/a
+check 'for-each-ref no-ignore-case then ignore-case pattern' for-each-ref --no-ignore-case --ignore-case --format='%(refname)' refs/heads/a
+check 'for-each-ref ignore-case remains ASCII-only for Unicode pattern' for-each-ref --ignore-case --format='%(refname)' 'refs/heads/ä'
+check 'for-each-ref ignore-case sort count with equal-case refs' for-each-ref --ignore-case --sort=refname --count=4 --format='%(refname)' refs/heads/a
+check 'for-each-ref ignore-case reverse sort count with equal-case refs' for-each-ref --ignore-case --sort=-refname --count=4 --format='%(refname)' refs/heads/a
+check 'for-each-ref ignore-case default ordering' for-each-ref --ignore-case --format='%(refname)' refs/heads
+check 'for-each-ref ignore-case duplicate object sort fallback' for-each-ref --ignore-case --sort=objectname --sort=refname --format='%(refname)' refs/heads
+check 'for-each-ref case-sensitive duplicate object sort fallback' for-each-ref --no-ignore-case --sort=objectname --sort=refname --format='%(refname)' refs/heads
+check 'for-each-ref ignore-case tied sort keys refname fallback' for-each-ref --ignore-case --sort=objectname --sort=subject --format='%(refname)' refs/heads
+check 'for-each-ref case-sensitive tied sort keys refname fallback' for-each-ref --no-ignore-case --sort=objectname --sort=subject --format='%(refname)' refs/heads
+check 'for-each-ref no-sort clears reverse sort' for-each-ref --sort=-refname --no-sort --format='%(refname)' refs/heads
+check 'for-each-ref no-sort clears sort before count' for-each-ref --sort=-refname --no-sort --count=3 --format='%(refname)' refs/heads
+check 'for-each-ref no-points-at clears selector' for-each-ref --points-at=HEAD --no-points-at --format='%(refname)' refs
+check 'for-each-ref no-points-at before selector' for-each-ref --no-points-at --points-at=HEAD --format='%(refname)' refs
+check 'for-each-ref no-points-at with sort and count' for-each-ref --points-at=HEAD --no-points-at --sort=refname --count=3 --format='%(refname)' refs
+check 'for-each-ref invalid sort with singleton pattern' for-each-ref --sort=not-a-field --format='%(refname)' refs/heads/Alpha
+check 'for-each-ref include root refs' for-each-ref --include-root-refs --format='%(refname)|%(objectname)|%(objecttype)'
+check 'for-each-ref include root refs explicit roots' for-each-ref --include-root-refs --format='%(refname)' HEAD ORIG_HEAD
+check 'for-each-ref include root refs with root pseudo content' for-each-ref --include-root-refs --format='%(refname)|%(objectname)|%(symref)'
+check 'for-each-ref root refs skip fetch and merge heads' for-each-ref --include-root-refs --format='%(refname)' FETCH_HEAD MERGE_HEAD A1_HEAD
+check 'for-each-ref root refs accept pick head' for-each-ref --include-root-refs --format='%(refname)' PICK_HEAD
+check 'for-each-ref root refs accept arbitrary other head' for-each-ref --include-root-refs --format='%(refname)' OTHER_HEAD
+printf 'ref: BAD_HEAD\n' >.git/BAD_HEAD
+check 'for-each-ref root refs skip bad self-symref' for-each-ref --include-root-refs --format='%(refname)|%(symref)'
+check 'for-each-ref include root refs with sort' for-each-ref --include-root-refs --sort=refname --format='%(refname)' refs/heads
+check 'for-each-ref include root refs with count' for-each-ref --include-root-refs --sort=refname --count=4 --format='%(refname)'
+check 'for-each-ref include root refs with exclude' for-each-ref --include-root-refs --exclude=ORIG_HEAD --format='%(refname)'
+check 'for-each-ref root refs disabled after enabling' for-each-ref --include-root-refs --no-include-root-refs --format='%(refname)'
+check 'for-each-ref include root refs ignore-case pattern' for-each-ref --include-root-refs --ignore-case --format='%(refname)' head
+check 'for-each-ref color atom default non-tty' for-each-ref --format='a%(color:red)b%(refname:short)%(color:reset)c' refs/heads
+check 'for-each-ref color always non-tty' for-each-ref --color=always --format='a%(color:red)b%(refname:short)%(color:reset)c' refs/heads
+check 'for-each-ref color never' for-each-ref --color=never --format='a%(color:red)b%(refname:short)%(color:reset)c' refs/heads
+check 'for-each-ref color auto non-tty' for-each-ref --color=auto --format='a%(color:red)b%(refname:short)%(color:reset)c' refs/heads
+check 'for-each-ref color bare non-tty' for-each-ref --color --format='a%(color:red)b%(refname:short)%(color:reset)c' refs/heads
+check 'for-each-ref no color' for-each-ref --no-color --format='a%(color:red)b%(refname:short)%(color:reset)c' refs/heads
+check 'for-each-ref no-color after always' for-each-ref --color=always --no-color --format='%(color:red)red%(color:reset)' refs/heads
+check 'for-each-ref color auto with line ending reset' for-each-ref --color=auto --format='%(color:green)%(refname:short)%(color:reset)\n' refs/heads
+check 'for-each-ref color always auto-reset at end of line' for-each-ref --color=always --format='%(color:green)%(refname:short)\n' refs/heads
+check 'for-each-ref shell quote implicit color reset' for-each-ref --shell --color=always --format='%(color:red)%(refname:short)' refs/heads
+check 'for-each-ref invalid color atom' for-each-ref --color=always --format='%(color:not-a-real-color)%(refname)'
+check 'for-each-ref invalid color atom with no matches' for-each-ref --color=always --format='%(color:not-a-real-color)%(refname)' refs/no-match
+check 'for-each-ref color always sort count pattern' for-each-ref --color=always --sort=refname --count=2 --format='%(color:green)%(refname)%(color:reset)' refs/heads/a
+check 'for-each-ref color always with exclude' for-each-ref --color=always --exclude=refs/heads/Alpha --format='%(color:yellow)%(refname)%(color:reset)' refs/heads
+git config color.ui always || exit 1
+check 'for-each-ref color configured default non-tty' for-each-ref --format='%(color:cyan)%(refname)%(color:reset)' refs/heads
+check 'for-each-ref color configured auto' for-each-ref --color=auto --format='%(color:cyan)%(refname)%(color:reset)' refs/heads
+check 'for-each-ref color configured always' for-each-ref --color=always --format='%(color:cyan)%(refname)%(color:reset)' refs/heads
+git config --unset color.ui
+check 'for-each-ref include root refs attached HEAD' for-each-ref --include-root-refs --format='%(refname)|%(symref)' HEAD
+: >.git/MERGE_HEAD
+git checkout -q --detach "$merge_commit" || exit 1
+check 'for-each-ref include root refs detached HEAD' for-each-ref --include-root-refs --format='%(refname)|%(symref)' HEAD
+git symbolic-ref HEAD refs/heads/unborn || exit 1
+check 'for-each-ref include root refs unborn HEAD' for-each-ref --include-root-refs --format='%(refname)|%(symref)' HEAD
+git symbolic-ref HEAD refs/heads/main || exit 1
 check 'for-each-ref help stdout' for-each-ref -h
 printf 'ref-format: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
