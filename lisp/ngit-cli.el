@@ -57,7 +57,7 @@
   "Return the option parser label for COMMAND and ARGS."
   (unless (member command '("add" "commit" "rm" "mv" "status" "reset"
                             "restore" "switch" "checkout" "branch" "tag"
-                            "clean" "grep" "blame" "describe" "cat-file"
+                            "clean" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
                             "stash" "diff"))
@@ -1258,7 +1258,8 @@ Each object is also verified against its SHA-1 before it is printed."
     ("restore" . ngit-cmd-restore)
     ("stash" . ngit-cmd-stash)
     ("branch" . ngit-cmd-branch)
-    ("tag" . ngit-cmd-tag)))
+    ("tag" . ngit-cmd-tag)
+    ("for-each-ref" . ngit-cmd-for-each-ref)))
 
 (defun ngit-cli-list-files (repo args)
   "Load the index listing implementation only for ls-files."
@@ -1500,7 +1501,8 @@ before status prints anything."
                                    "status" "commit" "add" "rm" "mv" "restore"
                                    "reset" "switch" "checkout" "branch" "tag" "clean"
                                    "stash" "merge" "rebase" "cherry-pick" "fetch"
-                                   "push" "clone" "remote" "config" "init" "worktree")))
+                                   "push" "clone" "remote" "config" "init" "worktree"
+                                   "for-each-ref")))
                     (ngit--option-help (car cmd))
                   (let* ((ngit--quote-policy-repo
                        (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config" "diff"))

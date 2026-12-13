@@ -39,6 +39,9 @@
           (setq graph t ngit--rv-topo 'graph ngit--rv-rewrite-parents t))
          ((and require-revision (string= a "--left-right")) (setq ngit--rv-left-right t))
          ((and require-revision (string= a "--boundary")) (setq ngit--rv-boundary t))
+         ((and require-revision
+               (or (member a '("--oneline" "--pretty" "--format" "--no-commit-header" "--abbrev-commit"))
+                   (string-prefix-p "--pretty=" a) (string-prefix-p "--format=" a))) nil)
          ((and require-revision (string= a "--left-only"))
           (when (eq ngit--rv-side 'right)
             (ngit--die "fatal: options '--left-only' and '--right-only/--cherry' cannot be used together"))
@@ -162,11 +165,57 @@ list-objects instead requires a matching tree name or a literal prefix."
             (ngit--rv-left-right (list left right))
             (t (list (+ left right) same))))))
 
+(defun ngit-inspect--option-args (args)
+  "Return command options before the path separator in ARGS."
+  (let (options)
+    (while (and args (not (string= (car args) "--")))
+      (push (pop args) options))
+    (nreverse options)))
+
+(defun ngit-inspect--pretty-option (args)
+  "Return (KIND . USER-FORMAT) selected by rev-list pretty options.
+KIND is a built-in pretty symbol or `user'; nil means raw object names."
+  (let ((spec nil) (selected nil))
+    (dolist (arg args)
+      (cond ((string= arg "--oneline") (setq spec "oneline" selected t))
+            ((string= arg "--pretty") (setq spec "medium" selected t))
+            ((string= arg "--format")
+             (ngit--die-with 129 "usage: git rev-list [options] <commit>..."))
+            ((or (string-prefix-p "--pretty=" arg) (string-prefix-p "--format=" arg))
+             (setq spec (substring arg (1+ (string-search "=" arg))) selected t))))
+    (when selected
+      (cond
+       ((string= spec "") (cons 'user ""))
+       ((string-prefix-p "format:" spec) (cons 'user (substring spec 7)))
+       ((string-prefix-p "tformat:" spec) (cons 'user (substring spec 8)))
+       ((string-search "%" spec) (cons 'user spec))
+       (t
+        (let ((found nil))
+          (dolist (name '("raw" "medium" "short" "email" "mboxrd" "fuller" "full" "oneline" "reference"))
+            (when (and (string-prefix-p (downcase spec) name)
+                       (or (null found) (< (length name) (length found))))
+              (setq found name)))
+          (pcase found
+            ((or "raw" "medium" "short" "fuller" "full") (cons (intern found) nil))
+            ("oneline" (cons 'oneline nil))
+            ("reference" (cons 'reference nil))
+            (_ (ngit--die "fatal: invalid --pretty format: %s" spec)))))))))
+
 (defun ngit-cmd-rev-list (repo args)
-  (let* ((count (member "--count" args)) (objects (member "--objects" args))
-         (graph (member "--graph" args))
+  (let* ((option-args (ngit-inspect--option-args args))
+         (count (member "--count" option-args)) (objects (member "--objects" option-args))
+         (abbrev-commit (or (member "--abbrev-commit" option-args) (member "--oneline" option-args)))
+         (no-commit-header (member "--no-commit-header" option-args))
+         (pretty-option (ngit-inspect--pretty-option option-args))
+         (pretty (car-safe pretty-option))
+         (user-format (or (cdr-safe pretty-option)
+                          (and (eq (car-safe pretty-option) 'reference)
+                               "%C(auto)%h (%s, %ad)")))
+         (date-mode (if (eq (car-safe pretty-option) 'reference) '(short) '(normal)))
+         (ngit--decorations nil) (ngit--decorate-full nil)
+         (graph (member "--graph" option-args))
          (ngit--graph graph)
-         (parents (member "--parents" args))
+         (parents (member "--parents" option-args))
          (walk-args (delete "--objects" (delete "--count" (copy-sequence args))))
          (commits (ngit-inspect--walk repo walk-args t))
          (ngit-inspect--object-directories
@@ -202,11 +251,63 @@ list-objects instead requires a matching tree name or a literal prefix."
           (ngit--set c ngit-shown)
           (ngit-graph-update c)
           (ngit-graph-show-commit))
-        (unless graph (ngit--emit (ngit--revision-mark c)))
-        (ngit--emit (ngit--c-hex c))
-        (when parents
-          (dolist (p (ngit--c-parents c)) (ngit--emit " " (ngit--c-hex p))))
-        (ngit--emit "\n")
+        (unless (or graph pretty-option) (ngit--emit (ngit--revision-mark c)))
+        (if pretty-option
+            (progn
+              (ngit-parse-commit-object repo c)
+              (let* ((hex (ngit--c-hex c))
+                     (abbr (or ngit--pp-abbrev (ngit-default-abbrev repo)))
+                     (body nil))
+                (when (and user-format
+                           (or (string-search "%d" user-format) (string-search "%D" user-format)
+                               (string-search "%+d" user-format) (string-search "%-d" user-format)
+                               (string-search "% d" user-format) (string-search "%+D" user-format)
+                               (string-search "%-D" user-format) (string-search "% D" user-format)))
+                  ;; builtin/rev-list.c show_commit prepares ref decorations
+                  ;; before pretty_print_commit consumes the USERFORMAT.
+                  (unless ngit--decorations (ngit--load-decorations repo)))
+                (setq body (if user-format
+                               (ngit-format-user c user-format date-mode)
+                             (ngit-pretty-builtin c pretty date-mode)))
+              (cond
+               ((eq pretty 'oneline)
+                (unless graph (ngit--emit (ngit--revision-mark c)))
+                (ngit--emit (if (or (member "--oneline" option-args) (member "--abbrev-commit" option-args))
+                                (ngit-abbrev repo hex abbr) hex)
+                            (if parents
+                                (mapconcat (lambda (p) (concat " " (ngit--c-hex p)))
+                                           (ngit--c-parents c) "")
+                              "")
+                            " " (ngit--subject (ngit--c-message c)) "\n"))
+               (t
+                ;; builtin/rev-list.c's show_commit prints the commit header
+                ;; before pretty_print_commit; log-tree.c's show_log follows
+                ;; the same lower-level pretty functions but owns its header.
+                (let ((header (or (not user-format) (not no-commit-header))))
+                  (when header
+                    (ngit--emit "commit ")
+                    (unless graph
+                      (let ((mark (ngit--revision-mark c)))
+                        (unless (string= mark "") (ngit--emit mark))))
+                    (ngit--emit (if abbrev-commit (ngit-abbrev repo hex abbr) hex)))
+                  (when parents
+                    (dolist (p (ngit--c-parents c)) (ngit--emit " " (ngit--c-hex p))))
+                  (when header (ngit--emit "\n")))
+                (unless (string= body "")
+                  (when (and graph (not (eq pretty 'oneline))) (ngit-graph-show-oneline))
+                  (if graph
+                      (progn
+                        (ngit-graph-show-commit-msg body)
+                        (when (string-suffix-p "\n" body) (ngit-graph-show-padding)))
+                    (ngit--emit body))
+                  (ngit--emit "\n"))))))
+          (progn
+            (ngit--emit (if abbrev-commit
+                            (ngit-abbrev repo (ngit--c-hex c) (ngit-default-abbrev repo))
+                          (ngit--c-hex c)))
+            (when parents
+              (dolist (p (ngit--c-parents c)) (ngit--emit " " (ngit--c-hex p))))
+            (ngit--emit "\n")))
         (when (and graph (ngit-graph-show-remainder)) (ngit--emit "\n")))
       (when objects
         (let ((seen (make-hash-table :test 'equal)) (excluded nil)

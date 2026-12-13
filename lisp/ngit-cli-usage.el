@@ -1233,6 +1233,37 @@
 
 (defconst ngit-cli--captured-usage-texts
   '(
+    ("for-each-ref"
+     "usage: git for-each-ref [<options>] [<pattern>]\n"
+     "   or: git for-each-ref [--points-at <object>]\n"
+     "   or: git for-each-ref [--merged [<commit>]] [--no-merged [<commit>]]\n"
+     "   or: git for-each-ref [--contains [<commit>]] [--no-contains [<commit>]]\n"
+     "\n"
+     "    -s, --[no-]shell      quote placeholders suitably for shells\n"
+     "    -p, --[no-]perl       quote placeholders suitably for perl\n"
+     "    --[no-]python         quote placeholders suitably for python\n"
+     "    --[no-]tcl            quote placeholders suitably for Tcl\n"
+     "    --[no-]omit-empty     do not output a newline after empty formatted refs\n"
+     "\n"
+     "    --[no-]count <n>      show only <n> matched refs\n"
+     "    --[no-]format <format>\n"
+     "                          format to use for the output\n"
+     "    --[no-]color[=<when>] respect format colors\n"
+     "    --[no-]exclude <pattern>\n"
+     "                          exclude refs which match pattern\n"
+     "    --[no-]sort <key>     field name to sort on\n"
+     "    --[no-]points-at <object>\n"
+     "                          print only refs which points at the given object\n"
+     "    --merged <commit>     print only refs that are merged\n"
+     "    --no-merged <commit>  print only refs that are not merged\n"
+     "    --contains <commit>   print only refs which contain the commit\n"
+     "    --no-contains <commit>\n"
+     "                          print only refs which don't contain the commit\n"
+     "    --[no-]ignore-case    sorting and filtering are case insensitive\n"
+     "    --[no-]stdin          read reference patterns from stdin\n"
+     "    --[no-]include-root-refs\n"
+     "                          also include HEAD ref and pseudorefs\n"
+     "\n")
     ("status"
      "usage: git status [<options>] [--] [<pathspec>...]\n"
      "\n"
@@ -2644,6 +2675,7 @@
     ("restore" . stdout)
     ("switch" . stdout)
     ("checkout" . stdout)
+    ("for-each-ref" . stdout)
     ("branch" . stderr)
     ("tag" . stdout)
     ("clean" . stdout)
@@ -2706,6 +2738,7 @@
     ("restore" "--source=" "--staged" "--worktree" "--ignore-unmerged" "--overlay" "--quiet" "--recurse-submodules" "--progress" "--merge" "--conflict=" "--ours" "--theirs" "--patch" "--ignore-skip-worktree-bits" "--pathspec-from-file=" "--pathspec-file-nul" "--no-source" "--no-staged" "--no-worktree" "--no-ignore-unmerged" "--no-overlay" "--no-quiet" "--no-recurse-submodules" "--no-progress" "--no-merge" "--no-conflict" "--no-patch" "--no-ignore-skip-worktree-bits" "--no-pathspec-from-file" "--no-pathspec-file-nul")
     ("switch" "--create=" "--force-create=" "--guess" "--discard-changes" "--quiet" "--recurse-submodules" "--progress" "--merge" "--conflict=" "--detach" "--track" "--force" "--orphan=" "--overwrite-ignore" "--ignore-other-worktrees" "--no-create" "--no-force-create" "--no-guess" "--no-discard-changes" "--no-quiet" "--no-recurse-submodules" "--no-progress" "--no-merge" "--no-conflict" "--no-detach" "--no-track" "--no-force" "--no-orphan" "--no-overwrite-ignore" "--no-ignore-other-worktrees")
     ("checkout" "--guess" "--overlay" "--quiet" "--recurse-submodules" "--progress" "--merge" "--conflict=" "--detach" "--track" "--force" "--orphan=" "--overwrite-ignore" "--ignore-other-worktrees" "--ours" "--theirs" "--patch" "--ignore-skip-worktree-bits" "--pathspec-from-file=" "--pathspec-file-nul" "--no-guess" "--no-overlay" "--no-quiet" "--no-recurse-submodules" "--no-progress" "--no-merge" "--no-conflict" "--no-detach" "--no-track" "--no-force" "--no-orphan" "--no-overwrite-ignore" "--no-ignore-other-worktrees" "--no-patch" "--no-ignore-skip-worktree-bits" "--no-pathspec-from-file" "--no-pathspec-file-nul")
+    ("for-each-ref" "--count" "--count=" "--no-count" "--shell" "--no-shell" "--perl" "--no-perl" "--python" "--no-python" "--tcl" "--no-tcl" "--stdin" "--no-stdin" "--format" "--format=" "--sort" "--sort=" "--omit-empty" "--no-omit-empty" "--points-at" "--points-at=" "--contains" "--contains=" "--no-contains" "--no-contains=" "--merged" "--merged=" "--no-merged" "--no-merged=")
     ("branch" "--verbose" "--quiet" "--track" "--set-upstream" "--set-upstream-to=" "--unset-upstream" "--color" "--remotes" "--contains" "--no-contains" "--with" "--without" "--abbrev" "--all" "--delete" "--move" "--omit-empty" "--copy" "--list" "--show-current" "--create-reflog" "--edit-description" "--force" "--merged" "--no-merged" "--column" "--sort=" "--points-at=" "--ignore-case" "--recurse-submodules" "--format=" "--no-verbose" "--no-quiet" "--no-track" "--no-set-upstream" "--no-set-upstream-to" "--no-unset-upstream" "--no-color" "--no-abbrev" "--no-delete" "--no-move" "--no-omit-empty" "--no-copy" "--no-list" "--no-show-current" "--no-create-reflog" "--no-edit-description" "--no-force" "--no-column" "--no-sort" "--no-points-at" "--no-ignore-case" "--no-recurse-submodules" "--no-format")
     ("tag" "--list" "--delete" "--verify" "--annotate" "--message=" "--file=" "--trailer=" "--edit" "--sign" "--cleanup=" "--local-user=" "--force" "--create-reflog" "--column" "--contains" "--no-contains" "--with" "--without" "--merged" "--no-merged" "--omit-empty" "--sort=" "--points-at" "--format=" "--color" "--ignore-case" "--no-annotate" "--no-file" "--no-edit" "--no-sign" "--no-cleanup" "--no-local-user" "--no-force" "--no-create-reflog" "--no-column" "--no-omit-empty" "--no-sort" "--no-points-at" "--no-format" "--no-color" "--no-ignore-case")
     ("clean" "--quiet" "--dry-run" "--force" "--interactive" "--exclude=" "--no-quiet" "--no-dry-run" "--no-force" "--no-interactive")

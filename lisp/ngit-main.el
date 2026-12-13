@@ -66,7 +66,8 @@
     ("mv" "ngit-rename" "ngit-log" "ngit-checkout" "ngit-rm")
     ("restore" "ngit-rename" "ngit-log" "ngit-checkout" "ngit-restore")
     ("stash" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-stash")
-    ("tag" "ngit-rename" "ngit-log" "ngit-branch" "ngit-tag"))
+    ("tag" "ngit-rename" "ngit-log" "ngit-branch" "ngit-tag")
+    ("for-each-ref" "ngit-rename" "ngit-log" "ngit-branch" "ngit-for-each-ref"))
   "Commands whose large modules load only when an argument names them.
 A false hit (a path argument spelled like a command) only costs time.")
 

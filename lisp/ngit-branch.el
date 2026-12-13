@@ -590,21 +590,21 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 (defun ngit--track-string (repo branch brackets)
   "%(upstream:track): \"[ahead N, behind M]\", \"[gone]\" or \"\"."
   (let ((up (ngit--upstream repo branch)))
-    (if (null up)
-        ""
-      (let ((theirs (ngit-resolve-ref repo up))
-            (ours (ngit-resolve-ref repo (concat "refs/heads/" branch))))
-        (let ((s (if (null theirs)
-                     "gone"
-                   (let* ((ab (ngit-ahead-behind repo (ngit-unhex ours) (ngit-unhex theirs)))
-                          (a (car ab)) (b (cdr ab)))
-                     (cond ((and (= a 0) (= b 0)) nil)
-                           ((= b 0) (format "ahead %d" a))
-                           ((= a 0) (format "behind %d" b))
-                           (t (format "ahead %d, behind %d" a b)))))))
-          (cond ((null s) "")
-                (brackets (concat "[" s "]"))
-                (t s)))))))
+    (if up (ngit--track-ref-string repo up
+                                   (ngit-resolve-ref repo (concat "refs/heads/" branch)) brackets)
+      "")))
+
+(defun ngit--track-ref-string (repo ref ours brackets)
+  "Format tracking state for REF against OURS, as fill_remote_ref_details."
+  (let* ((theirs (and ref (ngit-resolve-ref repo ref)))
+         (s (if (null theirs) "gone"
+              (let* ((ab (ngit-ahead-behind repo (ngit-unhex ours) (ngit-unhex theirs)))
+                     (ahead (car ab)) (behind (cdr ab)))
+                (cond ((and (= ahead 0) (= behind 0)) nil)
+                      ((= behind 0) (format "ahead %d" ahead))
+                      ((= ahead 0) (format "behind %d" behind))
+                      (t (format "ahead %d, behind %d" ahead behind)))))))
+    (cond ((null s) "") (brackets (concat "[" s "]")) (t s))))
 
 (defun ngit--pad-to (s width)
   (let ((w (ngit--display-width s)))
@@ -661,6 +661,8 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
          (items (ngit--branch-items repo kinds detached))
          (remote-prefix (if (equal kinds '(remote)) "" "remotes/"))
          (abbrev (plist-get opts :abbrev)))
+    (when (plist-get opts :format)
+      (ngit--ref-format-validate (plist-get opts :format)))
     ;; Name patterns (match on the name without refs/heads/ or refs/remotes/).
     (when patterns
       (setq items (seq-filter
@@ -756,6 +758,30 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 ;;;; Shared ref formatting and column output
 
 (defvar ngit--ref-color nil)
+(defvar ngit--ref-quote-style nil)
+
+(defun ngit--ref-quote-value (value)
+  "Quote VALUE in the selected style using quote.c's quote helpers."
+  (if (null ngit--ref-quote-style) value
+    (let* ((nul (and (not (eq ngit--ref-quote-style 'perl)) (string-search "\0" value)))
+           (value (if nul (substring value 0 nul) value))
+           (i 0) (parts nil) (style ngit--ref-quote-style))
+      (push (if (eq style 'tcl) "\"" "'") parts)
+      (while (< i (length value))
+        (let* ((c (aref value i)) (raw (substring value i (1+ i))))
+          (push
+           (pcase style
+             ('shell (if (memq c '(?\' ?!)) (concat "'\\" raw "'") raw))
+             ('perl (if (memq c '(?\' ?\\)) (concat "\\" raw) raw))
+             ('python (cond ((= c ?\n) "\\n")
+                            ((memq c '(?\' ?\\)) (concat "\\" raw))
+                            (t raw)))
+             ('tcl (pcase c (?\f "\\f") (?\r "\\r") (?\n "\\n") (?\t "\\t") (?\v "\\v")
+                             ((or ?\\ ?\[ ?\] ?\{ ?\} ?$ ?\") (concat "\\" raw))
+                             (_ raw)))) parts))
+        (setq i (1+ i)))
+      (push (if (eq style 'tcl) "\"" "'") parts)
+      (apply #'concat (nreverse parts)))))
 
 (defun ngit--refname-short (repo ref)
   "Shorten a formatted ref with ref-filter's strict ambiguity checks."
@@ -773,18 +799,55 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
               (unless ambiguous (setq result short))))))
       (or result ref))))
 
+(defun ngit--refname-strip-count (modifier)
+  "Validate ref-filter.c's lstrip/rstrip/strip MODIFIER and return its count."
+  (unless (string-match "\\`\\(lstrip\\|rstrip\\|strip\\)=\\([ \t]*[+-]?[0-9]+\\)\\'" modifier)
+    (ngit--die "fatal: Integer value expected refname:%s"
+               (if (string-prefix-p "strip=" modifier)
+                   (concat "lstrip=" (substring modifier 6)) modifier)))
+  (let ((number (string-to-number (string-trim (match-string 2 modifier)))))
+    (when (or (> number 2147483647) (< number -2147483648))
+      (ngit--die "fatal: Integer value expected refname:%s"
+                 (if (string-prefix-p "strip=" modifier)
+                     (concat "lstrip=" (substring modifier 6)) modifier)))
+    number))
+
 (defun ngit--refname-format (repo ref modifier)
+  "Format REF using ref-filter.c's refname_atom_parser_internal rules."
   (cond ((equal modifier "short") (ngit--refname-short repo ref))
-        ((and modifier (string-match "\\`[lr]strip:\\(-?[0-9]+\\)\\'" modifier))
-         (let* ((n (string-to-number (match-string 1 modifier)))
+        ((and modifier (string-match-p "\\`\\(lstrip\\|rstrip\\|strip\\)=" modifier))
+         (let* ((kind (cond ((string-prefix-p "rstrip=" modifier) "rstrip")
+                            ((string-prefix-p "strip=" modifier) "strip")
+                            (t "lstrip")))
+                (n (ngit--refname-strip-count modifier))
                 (parts (split-string ref "/")) (len (length parts))
-                (left (= (aref modifier 0) ?l))
-                (drop (min len (max 0 (if (< n 0) (+ len n) n)))))
-           (mapconcat #'identity (if left (nthcdr drop parts) (butlast parts drop)) "/")))
+                (drop (min len (max 0 (if (< n 0) (+ len n) n))))
+                ;; ref-filter treats strip as an alias for lstrip.
+                (left (member kind '("lstrip" "strip")))
+                (right (equal kind "rstrip"))
+                (from (if left drop 0))
+                (to (if right (- len drop) len)))
+           (mapconcat #'identity (seq-subseq parts from (max from to)) "/")))
         ((null modifier) ref)
         (t (ngit--die "fatal: unrecognized %%(%s) argument: %s" "refname" modifier))))
 
 (defvar ngit--ref-detached-description nil)
+
+(defun ngit--ref-push-remote-details (repo branch)
+  "Return (EXPLICIT REMOTE) for branch BRANCH's ref-filter push atoms."
+  (let ((explicit (or (ngit-config-get repo (concat "branch." branch ".pushremote"))
+                      (ngit-config-get repo "remote.pushdefault")
+                      (ngit-config-get repo (concat "branch." branch ".remote")))))
+    (if explicit (list explicit explicit)
+      (require 'ngit-remote)
+      (let ((names (ngit-remote--names repo)))
+        (list nil (if (= (length names) 1) (car names) "origin"))))))
+
+(defun ngit--ref-align-width (s)
+  "Git ref-filter display width for alignment string S."
+  (require 'ngit-ref-width)
+  (let ((nul (string-search "\0" s)))
+    (ngit--ref-alignment-width (if nul (substring s 0 nul) s))))
 
 (defun ngit--ref-atom (repo ref hex atom)
   "Expand one ref-filter ATOM, reading object data only when needed."
@@ -792,7 +855,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
          (name (if colon (substring atom 0 colon) atom))
          (mod (and colon (substring atom (1+ colon)))))
     (when (and mod (not (string-prefix-p "*" name))
-               (not (member name '("refname" "symref" "upstream" "color" "objectname" "contents")))
+               (not (member name '("refname" "symref" "upstream" "push" "color" "objectname" "contents")))
                (not (string-suffix-p "date" name)))
       (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod))
     (cond
@@ -802,17 +865,18 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
      ((member name '("refname" "symref"))
       (let ((value (if (string= name "refname")
                       (if (and (equal ref "HEAD") ngit--ref-detached-description)
-                          ngit--ref-detached-description ref)
+                      ngit--ref-detached-description ref)
                      (let ((raw (ngit-read-ref repo ref)))
                        (and raw (string-prefix-p "ref: " raw) (substring raw 5))))))
-        (if value (ngit--refname-format repo value mod) "")))
+        (if value (if (and (string= ref "HEAD") ngit--ref-detached-description)
+                      value (ngit--refname-format repo value mod)) "")))
      ((string= name "upstream")
       (let* ((branch (and (string-prefix-p "refs/heads/" ref) (substring ref 11)))
-             (up (and branch (ngit--upstream repo branch))))
+             (up (and branch (ngit--upstream repo branch t))))
         (cond
          ((null up) "")
-         ((equal mod "track") (ngit--track-string repo branch t))
-         ((equal mod "track,nobracket") (ngit--track-string repo branch nil))
+         ((equal mod "track") (ngit--track-ref-string repo up (ngit-resolve-ref repo ref) t))
+         ((equal mod "track,nobracket") (ngit--track-ref-string repo up (ngit-resolve-ref repo ref) nil))
          ((equal mod "trackshort")
           (let ((other (ngit-resolve-ref repo up)))
             (if (null other) ""
@@ -820,8 +884,49 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                 (cond ((and (= (car ab) 0) (= (cdr ab) 0)) "=")
                       ((= (cdr ab) 0) ">") ((= (car ab) 0) "<") (t "<>"))))))
          ((equal mod "remotename") (or (ngit-config-get repo (concat "branch." branch ".remote")) ""))
-         ((equal mod "remoteref") (or (ngit-config-get repo (concat "branch." branch ".merge")) ""))
+         ((equal mod "remoteref")
+          (or (car (ngit-config-get-all repo (concat "branch." branch ".merge"))) ""))
+         ((or (null mod) (equal mod "nobracket")) (ngit--refname-format repo up nil))
+         ((and mod (string-prefix-p "track" mod))
+          (ngit--die "fatal: unrecognized %%(upstream) argument: %s" mod))
          (t (ngit--refname-format repo up mod)))))
+     ((string= name "push")
+      (let* ((branch (and (string-prefix-p "refs/heads/" ref) (substring ref 11)))
+             (remotes (and branch (ngit--ref-push-remote-details repo branch)))
+             (explicit-remote (car remotes))
+             (remote (cadr remotes))
+             (push-ref (and branch (condition-case nil
+                                       (ngit-rev-push-ref repo branch remote t)
+                                     (error nil))))
+             (local (and branch (ngit-resolve-ref repo ref)))
+             )
+        (cond
+         ((equal mod "remotename") (or explicit-remote ""))
+         ((equal mod "remoteref")
+          (let* ((specs (and remote (ngit-config-get-all repo (concat "remote." remote ".push"))))
+                 (mapped (and specs (ngit-rev--apply-refspecs specs ref))))
+            (or mapped "")))
+         ((null push-ref) "")
+         ((equal mod "short") (ngit--refname-short repo push-ref))
+         ((equal mod "trackshort")
+          (let ((other (ngit-resolve-ref repo push-ref)))
+            (if (null other) ""
+              (let ((ab (ngit-ahead-behind repo (ngit-unhex local) (ngit-unhex other))))
+                (cond ((and (= (car ab) 0) (= (cdr ab) 0)) "=")
+                      ((= (cdr ab) 0) ">") ((= (car ab) 0) "<") (t "<>"))))))
+         ((or (equal mod "track") (equal mod "track,nobracket"))
+          (let* ((other (ngit-resolve-ref repo push-ref))
+                 (ab (and other (ngit-ahead-behind repo (ngit-unhex local) (ngit-unhex other))))
+                 (text (if (null ab) "gone" (cond
+                       ((and (= (car ab) 0) (= (cdr ab) 0)) "")
+                       ((= (cdr ab) 0) (format "ahead %d" (car ab)))
+                       ((= (car ab) 0) (format "behind %d" (cdr ab)))
+                       (t (format "ahead %d, behind %d" (car ab) (cdr ab)))))))
+            (if (equal mod "track,nobracket") text (if (string= text "") "" (concat "[" text "]")))))
+         ((or (null mod) (equal mod "nobracket")) (ngit--refname-format repo push-ref nil))
+         ((and mod (string-prefix-p "track" mod))
+          (ngit--die "fatal: unrecognized %%(push) argument: %s" mod))
+         (t (ngit--refname-format repo push-ref mod)))))
      ((string= name "color") (if ngit--ref-color (ngit--format-color mod) ""))
      ((string= name "objectname")
       (cond ((null mod) hex)
@@ -864,29 +969,189 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                     (t (let* ((start (string-search "<" ident)) (end (and start (string-search ">" ident start)))) (if end (substring ident start (1+ end)) "")))))))
          (t (ngit--die "fatal: unknown field name: %s" atom))))))))
 
-(defun ngit--ref-format (repo ref hex fmt)
-  "Expand ref-filter placeholders and percent-encoded literal bytes."
-  (let ((i 0) (start 0) (out nil) (n (length fmt)) (reset nil))
+(defun ngit--ref-format-validate (fmt &optional for-each-ref)
+  "Validate ref-filter atom names and modifiers in FMT without reading refs."
+  (catch 'ngit--ref-format-invalid
+   (let ((i 0) (n (length fmt)))
     (while (< i n)
-      (if (/= (aref fmt i) ?%) (setq i (1+ i))
-        (push (substring fmt start i) out)
+      (if (or (/= (aref fmt i) ?%) (>= (1+ i) n))
+          (setq i (1+ i))
         (cond
-         ((and (< (1+ i) n) (= (aref fmt (1+ i)) ?\())
-          (let ((end (string-search ")" fmt (+ i 2))))
-            (unless end (ngit--die "fatal: malformed format string %s" fmt))
-            (let ((atom (substring fmt (+ i 2) end)))
-              (when (and ngit--ref-color (string-prefix-p "color:" atom))
-                (setq reset (not (equal atom "color:reset"))))
-              (push (ngit--ref-atom repo ref hex atom) out))
-            (setq i (1+ end))))
-         ((and (< (+ i 2) n) (string-match-p "\\`[0-9a-fA-F][0-9a-fA-F]\\'" (substring fmt (1+ i) (+ i 3))))
-          (push (string (string-to-number (substring fmt (1+ i) (+ i 3)) 16)) out) (setq i (+ i 3)))
-         ((and (< (1+ i) n) (= (aref fmt (1+ i)) ?%)) (push "%" out) (setq i (+ i 2)))
-         (t (push "%" out) (setq i (1+ i))))
-        (setq start i)))
-    (push (substring fmt start) out)
-    (when reset (push "\e[m" out))
-    (apply #'concat (nreverse out))))
+         ((= (aref fmt (1+ i)) ?%) (setq i (+ i 2)))
+         ((/= (aref fmt (1+ i)) ?\() (setq i (1+ i)))
+         (t
+        (let ((end (string-search ")" fmt (+ i 2))))
+          (unless end
+            (let ((atom (substring fmt (+ i 2))))
+              (if for-each-ref (throw 'ngit--ref-format-invalid (concat "%(" atom))
+                (ngit--die-with 128 "error: malformed format string %s\nfatal: unable to parse format string"
+                                (concat "%(" atom)))))
+          (let* ((atom (substring fmt (+ i 2) end))
+                 (colon (string-search ":" atom))
+                 (name (if colon (substring atom 0 colon) atom))
+                 (mod (and colon (substring atom (1+ colon))))
+                 (control (or (member atom '("if" "then" "else" "end"))
+                              (and (string-match "\\`\\(then\\|else\\|end\\):" atom)
+                                   (match-string 1 atom)))))
+            (when (and mod (member name '("refname" "symref" "upstream" "push"))
+                       (string-match-p "\\`\\(lstrip\\|rstrip\\|strip\\)=" mod))
+              (ngit--refname-strip-count mod))
+            (when (or (string= atom "align") (string-prefix-p "align:" atom))
+              (ngit--ref-parse-align atom))
+            (when (and (string-prefix-p "if:" atom)
+                       (not (or (string-prefix-p "if:equals=" atom)
+                                (string-prefix-p "if:notequals=" atom))))
+              (ngit--die "fatal: unrecognized %%(if) argument: %s" (substring atom 3)))
+            (unless (or control
+                        (string-prefix-p "if:equals=" atom)
+                        (string-prefix-p "if:notequals=" atom)
+                        (string= atom "align")
+                        (string-prefix-p "align:" atom))
+              (when (or (string= atom "") (string= atom "*"))
+                (ngit--die "fatal: malformed field name: %s" (if (string= atom "*") "*" "")))
+              (unless (or (member name '("HEAD" "refname" "symref" "upstream" "push" "color"
+                                         "objectname" "objecttype" "objectsize" "subject" "body"
+                                         "contents" "tree" "parent" "tag" "type" "object"))
+                          (string-prefix-p "*" name)
+                          (string-match-p "\\`\\(author\\|committer\\|tagger\\|creator\\)\\(name\\|email\\|date\\)?\\'" name))
+                (ngit--die "fatal: unknown field name: %s" atom))
+              (when (and mod (not (string-prefix-p "*" name))
+                         (not (member name '("refname" "symref" "upstream" "push" "color"
+                                             "objectname" "contents")))
+                         (not (string-suffix-p "date" name)))
+                (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod)))
+            (setq i (1+ end)))))))))))
+
+(defun ngit--ref-format-structure-error (message)
+  (ngit--die "fatal: format: %s" message))
+
+(defun ngit--ref-parse-align (atom)
+  "Parse Git v2.47.3 ALIGN atom into [WIDTH POSITION], signaling diagnostics."
+  (unless (string-prefix-p "align:" atom)
+    (ngit--die "fatal: expected format: %%(align:<width>,<position>)"))
+  (let ((parts (split-string (substring atom 6) ",")) (width nil) (position "left"))
+    (dolist (part parts)
+      (cond
+       ((string-prefix-p "width=" part)
+        (let ((value (substring part 6)))
+          (unless (string-match "\\`[ \t\n\r\f\v]*\\+?\\([0-9]+\\)\\'" value)
+            (ngit--die "fatal: unrecognized width:%s" value))
+          (setq width (string-to-number (match-string 1 value)))
+          (when (>= width #xffffffff)
+            (ngit--die "fatal: positive width expected with the %%(align) atom"))))
+       ((string-prefix-p "position=" part)
+        (setq position (substring part 9))
+        (unless (member position '("left" "middle" "right"))
+          (ngit--die "fatal: unrecognized position:%s" position)))
+       ((string-match-p "\\`[ \t\n\r\f\v]*\\+?[0-9]+\\'" part)
+        (string-match "\\`[ \t\n\r\f\v]*\\+?\\([0-9]+\\)\\'" part)
+        (setq width (string-to-number (match-string 1 part)))
+        (when (>= width #xffffffff)
+          (ngit--die "fatal: positive width expected with the %%(align) atom")))
+       ((string-prefix-p "-" part)
+        (ngit--die "fatal: unrecognized %%(align) argument: %s" part))
+       ((member part '("left" "middle" "right")) (setq position part))
+       (t (ngit--die "fatal: unrecognized %%(align) argument: %s" part))))
+    (when (string-suffix-p "," (substring atom 6))
+      (ngit--die "fatal: unrecognized %%(align) argument: %s" ""))
+    (unless width
+      (ngit--die "fatal: positive width expected with the %%(align) atom"))
+    (vector width position)))
+
+(defun ngit--ref-format (repo ref hex fmt)
+  "Expand ref-filter placeholders and percent-encoded literal bytes.
+
+Control parsing follows Git v2.47.3 ref-filter.c's
+parse_ref_filter_atom(), if_atom_handler(), then_atom_handler(),
+else_atom_handler(), end_atom_handler(), and align_atom_handler()."
+  (let ((i 0) (start 0) (n (length fmt)) (buf "") (stack nil) (reset nil))
+    (let ((append-text (lambda (s) (setq buf (concat buf s))))
+          (truncate-buffer (lambda (length) (setq buf (substring buf 0 length)))))
+      (while (< i n)
+        (if (/= (aref fmt i) ?%) (setq i (1+ i))
+          (funcall append-text (substring fmt start i))
+          (cond
+           ((and (< (1+ i) n) (= (aref fmt (1+ i)) ?\())
+            (let ((end (string-search ")" fmt (+ i 2))))
+              (unless end (ngit--die "fatal: malformed format string %s" fmt))
+              (let ((atom (substring fmt (+ i 2) end)))
+                (cond
+                 ((string= atom "")
+                  (ngit--die "fatal: malformed field name: "))
+                 ((or (string= atom "if") (string-prefix-p "if:" atom))
+                  (push (vector 'if atom (length buf) nil nil) stack))
+                 ((or (string= atom "align") (string-prefix-p "align:" atom))
+                  (push (vector 'align atom (length buf) (ngit--ref-parse-align atom) nil) stack))
+                 ((or (string= atom "then") (string-prefix-p "then:" atom))
+                  (unless (and stack (eq (aref (car stack) 0) 'if))
+                    (ngit--ref-format-structure-error "%(then) atom used without a %(if) atom"))
+                  (unless (null (aref (car stack) 3))
+                    (ngit--ref-format-structure-error "%(then) atom used more than once"))
+                  (let ((frame (car stack)))
+                    (aset frame 3 (substring buf (aref frame 2)))
+                    (funcall truncate-buffer (aref frame 2))))
+                 ((or (string= atom "else") (string-prefix-p "else:" atom))
+                  (unless (and stack (eq (aref (car stack) 0) 'if))
+                    (ngit--ref-format-structure-error "%(else) atom used without a %(if) atom"))
+                  (unless (stringp (aref (car stack) 3))
+                    (ngit--ref-format-structure-error "%(else) atom used without a %(then) atom"))
+                  (when (stringp (aref (car stack) 4))
+                    (ngit--ref-format-structure-error "%(else) atom used more than once"))
+                  (let ((frame (car stack)))
+                    (aset frame 4 (substring buf (aref frame 2)))
+                    (funcall truncate-buffer (aref frame 2))))
+                 ((or (string= atom "end") (string-prefix-p "end:" atom))
+                  (unless stack
+                    (ngit--ref-format-structure-error "%(end) atom used without corresponding atom"))
+                  (when (and (eq (aref (car stack) 0) 'if)
+                             (null (aref (car stack) 3)))
+                    (ngit--ref-format-structure-error "%(if) atom used without a %(then) atom"))
+                  (let* ((frame (pop stack)) (body (substring buf (aref frame 2))))
+                    (funcall truncate-buffer (aref frame 2))
+                    (if (eq (aref frame 0) 'if)
+                        (let* ((test (or (aref frame 3) body))
+                               (has-else (stringp (aref frame 4)))
+                               (yes (if has-else (aref frame 4) body))
+                               (mode (aref frame 1))
+                               (condition (cond
+                                           ((string= mode "if")
+                                            (not (string= (string-trim test "[\t-\r ]") "")))
+                                           ((string-prefix-p "if:equals=" mode)
+                                            (string= test (substring mode 10)))
+                                           ((string-prefix-p "if:notequals=" mode)
+                                            (not (string= test (substring mode 13))))
+                                           (t (ngit--die "fatal: malformed format string %s" fmt)))))
+                          (let ((value (if condition yes (if has-else body ""))))
+                            (funcall append-text (if stack value (ngit--ref-quote-value value)))))
+                        (let* ((parsed (aref frame 3))
+                               (width (aref parsed 0)) (position (aref parsed 1))
+                               (body (if (eq ngit--ref-quote-style 'perl) body
+                                       (substring body 0 (or (string-search "\0" body) (length body)))))
+                               (pad (max 0 (- width (ngit--ref-align-width body))))
+                               (left (cond ((equal position "right") pad)
+                                           ((equal position "middle") (/ pad 2)) (t 0))))
+                          (let ((value (concat (make-string left ?\s) body
+                                               (make-string (- pad left) ?\s))))
+                            (funcall append-text (if stack value (ngit--ref-quote-value value))))))))
+                 (t
+                  (when (and ngit--ref-color (string-prefix-p "color:" atom))
+                    (setq reset (not (equal atom "color:reset"))))
+                  (let ((value (ngit--ref-atom repo ref hex atom)))
+                    (funcall append-text
+                             (if stack value (ngit--ref-quote-value value)))))))
+              (setq i (1+ end))))
+           ((and (< (+ i 2) n)
+                 (string-match-p "\\`[0-9a-fA-F][0-9a-fA-F]\\'" (substring fmt (1+ i) (+ i 3))))
+            (funcall append-text (string (string-to-number (substring fmt (1+ i) (+ i 3)) 16)))
+            (setq i (+ i 3)))
+           ((and (< (1+ i) n) (= (aref fmt (1+ i)) ?%))
+            (funcall append-text "%") (setq i (+ i 2)))
+           (t (funcall append-text "%") (setq i (1+ i))))
+          (setq start i)))
+      (funcall append-text (substring fmt start))
+      (when stack
+        (ngit--ref-format-structure-error "%(end) atom missing"))
+      (if reset (concat buf "\e[m") buf))))
 
 (defun ngit--column-options (repo command option)
   "Resolve column.* configuration and an optional command line override."
@@ -983,6 +1248,8 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                                             (ngit--subject-of repo hex))
                           (if (aref it 3) (concat " -> " (ngit-shorten-ref repo (aref it 3))) "")))) lines)))
     (setq lines (nreverse lines))
+    (when (and fmt (plist-get opts :omit-empty))
+      (setq lines (seq-remove (lambda (line) (string= line "")) lines)))
     (if (and columns (not verbose)) (ngit--print-columns lines columns 1)
       (dolist (line lines) (ngit--emit line "\n")))
     0))
@@ -1280,7 +1547,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 (defun ngit-cmd-branch (repo args)
   (let ((delete 0) (rename 0) (copy 0) (list nil) (show-current nil) (force nil)
         (quiet nil) (verbose 0) (kinds '(local)) (track 'default) (new-upstream nil)
-        (unset-upstream nil) (patterns nil) (positional nil) (opts nil) (icase nil)
+        (unset-upstream nil) (patterns nil) (positional nil) (opts nil) (icase nil) (omit-empty nil)
         (abbrev nil) (sort-keys nil) (format nil) (column nil) (color 'default) (edit-description nil))
     (while args
       (setq args (ngit--short-options args "branch" "dDmMcCfqvarli" "u" nil))
@@ -1325,6 +1592,8 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
          ((or (string= a "--format") (string-prefix-p "--format=" a))
           (setq format (if (string= a "--format") (pop args) (substring a 9)) list t)
           (unless format (ngit--die-with 129 "error: option `format' requires a value")))
+         ((string= a "--omit-empty") (setq omit-empty t))
+         ((string= a "--no-omit-empty") (setq omit-empty nil))
          ((or (string= a "--column") (string-prefix-p "--column=" a))
           (setq column (if (string= a "--column") "always" (concat "always," (substring a 9)))))
          ((string= a "--no-column") (setq column "never"))
@@ -1356,6 +1625,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
         (ngit--die "fatal: options '--column' and '--verbose' cannot be used together"))
       (when (eq color 'default)
         (setq color (equal (or (ngit-config-get repo "color.branch") (ngit-config-get repo "color.ui")) "always")))
+      (when (and list format) (ngit--ref-format-validate format))
       (cond
        (edit-description (ngit--branch-edit-description repo positional head-name))
        ((> delete 0)
@@ -1378,7 +1648,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
           (ngit--branch-list
            repo
            (list :kinds kinds :verbose (and (> verbose 0) verbose) :patterns positional
-                 :icase icase :sort sort-keys :format format :column column :color color
+                 :icase icase :sort sort-keys :format format :omit-empty omit-empty :column column :color color
                  :abbrev (or abbrev (ngit-default-abbrev repo))
                  :contains (funcall resolve (plist-get opts :contains))
                  :no-contains (funcall resolve (plist-get opts :no-contains))

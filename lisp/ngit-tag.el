@@ -127,6 +127,7 @@
 (defun ngit--tag-list (repo patterns lines keys icase filters &optional format column color omit-empty)
   (let ((items nil) (resolved nil)
         (ngit--ref-color (if (eq color 'default) (equal (ngit-config-get repo "color.ui") "always") color)))
+    (when format (ngit--ref-format-validate format))
     (setq ngit--rv-repo repo)
     (dolist (key '(:contains :no-contains :merged :no-merged :points-at))
       (let ((values nil))

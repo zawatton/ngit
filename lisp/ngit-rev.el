@@ -287,7 +287,7 @@ ones and refs that do not resolve are left out."
 
 (declare-function ngit-config-get "ngit-config" (repo key))
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
-(declare-function ngit--upstream "ngit-status" (repo branch))
+(declare-function ngit--upstream "ngit-status" (repo branch &optional first-merge))
 
 (defun ngit-rev-nth-prior (repo n)
   "The branch (or object name) checked out N switches ago, or nil.
@@ -340,8 +340,11 @@ Refspecs without a destination and negative ones are skipped
                                   dst))))))))))
     found))
 
-(defun ngit-rev-push-ref (repo branch)
+(defun ngit-rev-push-ref (repo branch &optional selected-remote first-merge)
   "The ref BRANCH@{push} names, or die as git does (branch_get_push_1).
+When SELECTED-REMOTE is non-nil, use it for ref-filter's remote fallback;
+FIRST-MERGE selects the first branch.merge value for remote.c's
+remote_ref_for_branch() behavior in ref-filter.
 The push remote is branch.B.pushRemote, remote.pushDefault,
 branch.B.remote or origin; remote.R.push, remote.R.mirror and
 push.default choose the destination, which must map to a
@@ -350,7 +353,8 @@ remote-tracking ref through remote.R.fetch."
   (require 'ngit-config)
   (let* ((get (lambda (key) (let ((v (ngit-config-get repo key))) (and (stringp v) v))))
          (refname (concat "refs/heads/" branch))
-         (remote (or (funcall get (concat "branch." branch ".pushremote"))
+         (remote (or selected-remote
+                     (funcall get (concat "branch." branch ".pushremote"))
                      (funcall get "remote.pushdefault")
                      (funcall get (concat "branch." branch ".remote"))
                      "origin"))
@@ -373,26 +377,29 @@ remote-tracking ref through remote.R.fetch."
       (pcase (downcase (or (funcall get "push.default") "simple"))
         ("nothing" (ngit--die "fatal: push has no destination (push.default is 'nothing')"))
         ((or "matching" "current") (funcall tracking refname))
-        ((or "upstream" "tracking") (ngit-rev-upstream-ref repo branch))
-        (_ (let ((up (ngit-rev-upstream-ref repo branch))
+        ((or "upstream" "tracking") (ngit-rev-upstream-ref repo branch first-merge))
+        (_ (let ((up (ngit-rev-upstream-ref repo branch first-merge))
                  (cur (funcall tracking refname)))
              (unless (string= up cur)
                (ngit--die "fatal: cannot resolve 'simple' push to a single destination"))
              cur)))))))
 
-(defun ngit-rev-upstream-ref (repo branch)
+(defun ngit-rev-upstream-ref (repo branch &optional first-merge)
   "The upstream ref of BRANCH for BRANCH@{upstream}, or die as git does.
-An empty BRANCH or HEAD is the current branch (branch_get_upstream)."
+An empty BRANCH or HEAD is the current branch (branch_get_upstream).
+With FIRST-MERGE, use remote.c's first branch.merge value for ref-filter."
   (setq branch (ngit-rev--branch-name repo branch))
   (require 'ngit-config)
   (let ((remote (ngit-config-get repo (concat "branch." branch ".remote")))
-        (merge (ngit-config-get repo (concat "branch." branch ".merge"))))
+        (merge (if first-merge
+                   (car (ngit-config-get-all repo (concat "branch." branch ".merge")))
+                 (ngit-config-get repo (concat "branch." branch ".merge")))))
     (unless (and (stringp remote) (stringp merge))
       (if (ngit-resolve-ref repo (concat "refs/heads/" branch))
           (ngit--die "fatal: no upstream configured for branch '%s'" branch)
         (ngit--die "fatal: no such branch: '%s'" branch)))
     (require 'ngit-status)
-    (or (ngit--upstream repo branch)
+    (or (ngit--upstream repo branch first-merge)
         (ngit--die "fatal: upstream branch '%s' not stored as a remote-tracking branch"
                    merge))))
 
