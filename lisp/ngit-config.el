@@ -728,6 +728,16 @@ Git's repository setup reads the local primary config without following includes
 (defvar ngit--config-cache nil "(REPO . ENTRIES) of the last config read.")
 (defvar ngit--config-entry-origins nil "Origins of entries in the config cache.")
 
+(defun ngit--config-finish-global-options (cwd)
+  "Apply deferred global option state after parsing all options at CWD."
+  (when ngit--exec-path-option
+    (let* ((raw ngit--exec-path-option)
+           (path (if (or (string= raw "") (file-name-absolute-p raw))
+                     raw
+                   (concat (file-name-as-directory cwd) raw))))
+      (unless (string= raw "")
+        (ngit-hook-setenv "PATH" (concat path ":" (or (getenv "PATH") "")))))))
+
 (defun ngit--config-main (original args)
   "Handle global options backed by ngit's existing command paths."
   (condition-case err
@@ -735,6 +745,8 @@ Git's repository setup reads the local primary config without following includes
          (pager-choice nil)
          (ngit--no-advice ngit--no-advice)
          (default-directory default-directory)
+         (ngit--bare-option nil)
+         (ngit--exec-path-option nil)
          (ngit--config-text-cache (make-hash-table :test 'equal))
          (ngit--config-cache nil)
          (ngit--config-entry-origins nil)
@@ -759,7 +771,8 @@ Git's repository setup reads the local primary config without following includes
          ((string= option "--shallow-file")
           (require 'ngit-config-parameters)
           (ngit-config-parameters--usage (concat "unknown option: " option)))
-         ((and (not equal) (string-prefix-p "--exec-path" option))
+         ((and (string-prefix-p "--exec-path" option)
+               (not (string-prefix-p "--exec-path=" option)))
           (setq args (cons 'ngit--global-exec-path args)))
          ((member option '("--html-path" "--man-path" "--info-path"))
           (setq args
@@ -768,35 +781,7 @@ Git's repository setup reads the local primary config without following includes
                                            ("--info-path" . ngit--global-info-path))))
                       args)))
          ((and equal (string= name "--list-cmds"))
-          (let* ((types (if (string= value "") nil (split-string value "," nil)))
-                 (unknown-index
-                  (seq-position types
-                                (seq-find (lambda (type)
-                                            (not (member type '("alias" "builtins" "main"
-                                                                "others" "nohelpers"))))
-                                          types)))
-                 (expensive (seq-find (lambda (type)
-                                        (member type '("builtins" "main" "others")))
-                                      types)))
-            (when (and types (string-prefix-p "list-" (car types)))
-              (ngit--die "fatal: unsupported command listing category '%s'"
-                         (substring (car types) 5)))
-            (when unknown-index
-              (ngit--die "fatal: unsupported command listing type '%s'"
-                         (mapconcat #'identity (seq-drop types unknown-index) ",")))
-            (when expensive
-              (ngit--die "fatal: unsupported command listing type '%s'"
-                         (mapconcat #'identity (seq-drop types
-                                                        (seq-position types expensive)) ",")))
-            (cond
-             ((null types) (setq args (cons 'ngit--global-list-cmds-nohelpers args)))
-             ((member "alias" types)
-              (setq args (cons 'ngit--global-list-cmds-alias args)))
-             ((equal types '("nohelpers"))
-              (setq args (cons 'ngit--global-list-cmds-nohelpers args)))
-             (t
-              (ngit--die "fatal: unsupported command listing type '%s'"
-                         (car types))))))
+          (setq args (list (list 'ngit--global-list-cmds value))))
          ((or environment (member option '("-c" "-C" "--config-env"))
               (string= name "--config-env"))
           (unless equal (setq value (pop args)))
@@ -814,20 +799,22 @@ Git's repository setup reads the local primary config without following includes
            ;; give non-namespaced refs or worktree attributes.
            ((member name '("--namespace" "--attr-source"))
             (ngit--die "ngit: unsupported option %s" name))
+           ((string= name "--exec-path")
+            (setq ngit--exec-path-option value)
+            (ngit-hook-setenv "GIT_EXEC_PATH" value))
            (environment (ngit-hook-setenv environment value))
            ((string= name "-C")
             (unless (string= value "")
-              (let ((directory (expand-file-name value)))
-                (unless (file-directory-p directory)
+              (let ((result (ngit--discovery-chdir value default-directory)))
+                (unless (aref result 0)
                   (ngit--die "fatal: cannot change to '%s': %s" value
-                             (if (file-exists-p directory)
-                                 "Not a directory"
-                               "No such file or directory")))
-                (setq default-directory (file-name-as-directory directory)))))
+                             (ngit--discovery-errno-string (aref result 1))))
+                (setq default-directory (file-name-as-directory (aref result 1))))))
            (t (require 'ngit-config-parameters)
               (if (string= name "-c") (ngit-config-parameters--push value)
                 (ngit-config-parameters--push-env value)))))
          ((string= option "--bare")
+          (setq ngit--bare-option t)
           (unless (getenv "GIT_DIR")
             (ngit-hook-setenv "GIT_DIR" (directory-file-name default-directory)))
           (ngit-hook-setenv "GIT_IMPLICIT_WORK_TREE" "0"))
@@ -858,6 +845,9 @@ Git's repository setup reads the local primary config without following includes
                                   "0" "1"))))
          (t (require 'ngit-config-parameters)
             (ngit-config-parameters--usage (concat "unknown option: " option))))))
+    (unless (and (consp (car args))
+                 (eq (caar args) 'ngit--global-list-cmds))
+      (ngit--config-finish-global-options default-directory))
     (when (member (car args) '("--version" "-v"))
       (setq args (cons "version" (cdr args))))
     (let* ((command (car args))

@@ -522,6 +522,24 @@ before it is a bad revision."
                 ((string= a "--show-ref-format") (ngit--emit "files\n"))
                 ((string= a "--is-inside-work-tree")
                  (ngit--emit (if (ngit-repo-invocation-inside-worktree-p repo) "true" "false") "\n"))
+                ((string= a "--is-bare-repository")
+                 (let ((bare
+                        (and (not (ngit-repo-toplevel repo))
+                             (ngit--discovery-bool
+                              repo "core.bare"
+                              (or (and (boundp 'ngit--bare-option)
+                                       ngit--bare-option)
+                                  (not (getenv "GIT_DIR")))))))
+                   (ngit--emit (if bare "true" "false") "\n")))
+                ((string= a "--is-inside-git-dir")
+                 (let* ((gitdir (file-name-as-directory
+                                 (file-truename (ngit-repo-gitdir repo))))
+                        (cwd (file-name-as-directory
+                              (file-truename
+                               (or (and (boundp 'ngit--invocation-directory)
+                                        ngit--invocation-directory)
+                                   default-directory)))))
+                   (ngit--emit (if (string-prefix-p gitdir cwd) "true" "false") "\n")))
                 ((and (string= a "--prefix")
                       (equal (last args) '("--prefix")))
                  (ngit--die "fatal: --prefix requires an argument"))
@@ -1279,10 +1297,11 @@ before status prints anything."
   (ngit-version-main args))
 
 (defun ngit-cli--exec-path ()
-  "Print the configured Git exec path, or derive the standard install path."
-  (let* ((path (or (getenv "GIT_EXEC_PATH")
-                   (expand-file-name "../bin" ngit-native--dir)
-                   "")))
+  "Print ngit's own executable prefix, matching git --exec-path's query."
+  (let* ((path (or (and (boundp 'ngit--exec-path-option)
+                        ngit--exec-path-option)
+                   (getenv "GIT_EXEC_PATH")
+                   (expand-file-name "../bin" ngit-native--dir) "")))
     (princ path)
     (princ "\n")
     0))
@@ -1297,20 +1316,6 @@ before status prints anything."
     (princ "\n")
     0))
 
-(defun ngit-cli--list-cmds-alias ()
-  "Print configured alias names for Git's `--list-cmds=alias' query."
-  (let ((repo (condition-case nil (ngit-discover) (error nil))) (names nil))
-    (dolist (entry (ngit-config-entries repo))
-      (when (string-prefix-p "alias." (car entry))
-        (push (substring (car entry) 6) names)))
-    (dolist (name (nreverse names))
-      (princ name)
-      (princ "\n"))
-    0))
-
-(defun ngit-cli--list-cmds-nohelpers ()
-  "Return success for Git's empty `nohelpers' command-list group."
-  0)
 
 (defun ngit-cli--split-alias (name value)
   "Split VALUE using Git's split_cmdline rules for alias NAME."
@@ -1338,6 +1343,46 @@ before status prints anything."
 
 (defvar ngit-cli--alias-paginate nil "Pager choice accumulated during alias expansion.")
 (defvar ngit--config-pager-command-child)
+
+(defun ngit-cli--external-command-path (name)
+  "Find the executable for external Git command NAME, if one is visible."
+  (when (and (stringp name) (boundp 'ngit--exec-path-option)
+             ngit--exec-path-option)
+    (let ((exec-path (parse-colon-path (or (getenv "PATH") ""))))
+      (executable-find (concat "git-" name)))))
+
+(defun ngit-cli--run-external-command (args)
+  "Run external command ARGS with inherited standard streams and argv bytes."
+  (require 'ngit-transport-process)
+  (let* ((name (car args))
+         (program (ngit-cli--external-command-path name))
+         (argv (cons program (cdr args)))
+         (environment process-environment)
+         (cwd default-directory))
+    (unless program
+      (ngit--die "ngit: unsupported command: %s" name))
+    (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
+        (progn
+          (require 'ngit-windows-process)
+          (ngit-win-process-close
+           (ngit-win-process-spawn argv environment cwd 'inherit 'inherit nil)))
+      (let* ((av (ngit-transport--cstring-vector argv))
+             (ev (ngit-transport--cstring-vector environment))
+             (cv (ngit-transport--cstring-vector (list cwd)))
+             (pid (syscall-direct ngit-transport--sys-fork 0 0 0 0 0 0)))
+        (when (= pid 0)
+          (when (< (syscall-direct ngit-transport--sys-chdir
+                                  (ptr-read-u64 (cdr cv) 0) 0 0 0 0 0) 0)
+            (syscall-direct ngit-transport--sys-exit 128 0 0 0 0 0))
+          (syscall-direct ngit-transport--sys-execve
+                          (ptr-read-u64 (cdr av) 0) (cdr av) (cdr ev) 0 0 0)
+          (syscall-direct ngit-transport--sys-exit 127 0 0 0 0 0))
+        (nl-ffi-memory-release (car av))
+        (nl-ffi-memory-release (car ev))
+        (nl-ffi-memory-release (car cv))
+        (when (< pid 0) (ngit--die "fatal: fork failed (errno %d)" (- pid)))
+        (ngit-transport-close
+         (vector ngit-transport--tag pid -1 -1 nil nil))))))
 
 (defun ngit-cli--alias-options (name args)
   "Consume safe global options in alias NAME's ARGS."
@@ -1426,8 +1471,10 @@ before status prints anything."
   (let ((original (car args)) seen alias repo result)
     (while (and (listp args) (not (assoc (car args) ngit--commands))
                 (progn
-                  (setq repo (condition-case nil (ngit-discover) (error nil))
-                        alias (ngit-config-get repo (concat "alias." (car args))))
+                  (setq alias nil)
+                  (unless (ngit-cli--external-command-path (car args))
+                    (setq repo (condition-case nil (ngit-discover) (error nil))
+                          alias (ngit-config-get repo (concat "alias." (car args)))))
                   alias))
       (let ((name (car args)))
         (when (member name seen)
@@ -1456,7 +1503,8 @@ before status prints anything."
             (setq args (append expanded (cdr args)))))))
     (cond
      (result result)
-     ((and seen (not (assoc (car args) ngit--commands)))
+     ((and seen (not (assoc (car args) ngit--commands))
+           (not (ngit-cli--external-command-path (car args))))
       (ngit-native-write-stderr
        (format "expansion of alias '%s' failed; '%s' is not a git command\n" original (car args)))
       1)
@@ -1490,10 +1538,12 @@ before status prints anything."
           (if (numberp args) args
             (let ((cmd (assoc (car args) ngit--commands)))
               (if (null cmd)
-                  (progn
-                    (ngit-native-write-stderr
-                     (format "ngit: unsupported command: %s\n" (car args)))
-                    1)
+                  (if (ngit-cli--external-command-path (car args))
+                      (ngit-cli--run-external-command args)
+                    (progn
+                      (ngit-native-write-stderr
+                       (format "ngit: unsupported command: %s\n" (car args)))
+                      1))
                 (if (and (equal (cdr args) '("-h"))
                          (member (car cmd)
                                  '("log" "show" "rev-list" "describe" "ls-files"
@@ -1548,10 +1598,10 @@ before status prints anything."
      (cdr (assq (car args) '((ngit--global-html-path . html)
                              (ngit--global-man-path . man)
                              (ngit--global-info-path . info))))))
-   ((eq (car args) 'ngit--global-list-cmds-alias)
-    (ngit-cli--list-cmds-alias))
-   ((eq (car args) 'ngit--global-list-cmds-nohelpers)
-    (ngit-cli--list-cmds-nohelpers))
+   ((and (consp (car args))
+         (eq (caar args) 'ngit--global-list-cmds))
+    (require 'ngit-command-list)
+    (ngit-cli--list-cmds (cadar args)))
    ((equal (car args) "version")
     (ngit-cli-version nil (cdr args)))
    (t (ngit-cli--dispatch-command args))))

@@ -24,6 +24,39 @@ printf 'one\n' >"$out/repo/file"
 git -C "$out/repo" add file && git -C "$out/repo" commit -qm initial || exit 1
 printf 'untracked\n' >"$out/repo/loose"
 
+# Isolated discovery fixtures: aliases and external helpers must not depend
+# on the user's config or installed Git command set.
+mkdir -p "$out/exec" "$out/path" "$out/repo/sub/deep" || exit 1
+git init -q --bare "$out/bare.git" || exit 1
+git -C "$out/repo" config core.bare false || exit 1
+git config --file "$GIT_CONFIG_GLOBAL" alias.ngit-list-global '!echo alias-first' || exit 1
+git config --file "$GIT_CONFIG_GLOBAL" alias.ngit-list-second version || exit 1
+git config --file "$GIT_CONFIG_GLOBAL" alias.ngit-alias-exec '!git-ngit-exec-probe' || exit 1
+git config --file "$GIT_CONFIG_GLOBAL" alias.ngit-path-order '!case "$PATH" in "$NGIT_TEST_EXEC_PREFIX":*) echo exec-path-first;; *) echo other-first;; esac' || exit 1
+git config --file "$GIT_CONFIG_GLOBAL" completion.commands 'ngit-config-one +ngit-config-two -status' || exit 1
+export NGIT_TEST_EXEC_PREFIX="$out/exec"
+cat >"$out/exec/git-ngit-exec-probe" <<'EOF'
+#!/bin/sh
+printf 'exec-helper\n'
+EOF
+cat >"$out/path/git-ngit-path-probe" <<'EOF'
+#!/bin/sh
+printf 'path-helper\n'
+EOF
+cat >"$out/path/git-ngit-list-global" <<'EOF'
+#!/bin/sh
+printf 'competing-helper\n'
+EOF
+cat >"$out/path/git-ngit-exec-probe" <<'EOF'
+#!/bin/sh
+printf 'path-helper\n'
+EOF
+cat >"$out/path/git-ngit--path-probe" <<'EOF'
+#!/bin/sh
+printf 'path-dash-helper\n'
+EOF
+chmod +x "$out/exec/git-ngit-exec-probe" "$out/path/git-ngit-path-probe" "$out/path/git-ngit-list-global" "$out/path/git-ngit-exec-probe" "$out/path/git-ngit--path-probe" || exit 1
+
 pass=0 fail=0
 check() {
   label=$1; shift
@@ -181,6 +214,112 @@ check 'no pager after -C' -C "$out/repo" --no-pager status --short
 check 'config after -C' -C "$out/repo" -c core.quotepath=false status --short
 check 'global options before and after command' -C "$out/repo" status --no-optional-locks --short
 check 'global-looking option after command is command option' -C "$out/repo" status --no-renames --short
+
+# --bare selects repository setup behavior; check bare and non-bare locations,
+# explicit paths, and option order against Git.
+check 'bare query from bare cwd' -C "$out/bare.git" --bare rev-parse --is-bare-repository
+check 'bare query inside work tree' -C "$out/bare.git" --bare rev-parse --is-inside-work-tree
+check 'bare query inside git dir' -C "$out/bare.git" --bare rev-parse --is-inside-git-dir
+check 'bare query show top level' -C "$out/bare.git" --bare rev-parse --show-toplevel
+check 'bare query honors core.bare true' --git-dir="$out/bare.git" rev-parse --is-bare-repository
+check 'non-bare query honors core.bare false' --git-dir="$out/repo/.git" rev-parse --is-bare-repository
+check 'bare query from ordinary repo' --bare -C "$out/repo" rev-parse --is-bare-repository
+check 'ordinary repo then bare query' -C "$out/repo" --bare rev-parse --is-bare-repository
+check 'bare status from ordinary repo' --bare -C "$out/repo" status --short
+# Under a UTF-8 locale, Lisp `error' would curve the quotes (format-message);
+# git prints the path between plain apostrophes.
+LC_ALL=C.UTF-8 git -C "$out/repo" --bare rev-parse --is-bare-repository >/dev/null 2>"$out/ge"
+LC_ALL=C.UTF-8 "$ngit" -C "$out/repo" --bare rev-parse --is-bare-repository >/dev/null 2>"$out/ne"
+if cmp -s "$out/ge" "$out/ne"; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL bare not-a-repo quotes under UTF-8"; diff "$out/ge" "$out/ne" | head -4; fi
+check 'bare with explicit bare git-dir' --bare --git-dir="$out/bare.git" rev-parse --is-bare-repository
+check 'bare with explicit non-bare git-dir' --bare --git-dir="$out/repo/.git" rev-parse --is-bare-repository
+check 'explicit git-dir then bare' --git-dir="$out/repo/.git" --bare rev-parse --is-bare-repository
+check 'work-tree then bare' --work-tree="$out/repo" --git-dir="$out/repo/.git" --bare status --short
+check 'bare then work-tree' --bare --work-tree="$out/repo" --git-dir="$out/repo/.git" status --short
+mv "$out/bare.git/config" "$out/bare.git/config.saved" || exit 1
+check 'bare query seeds missing core.bare config' -C "$out/bare.git" --bare rev-parse --is-bare-repository
+
+# -C accepts literal values, repeated directory changes, and path types that
+# fail during setup. FIFO and symlink fixtures are kept under the test TMPDIR.
+check 'C literal parent traversal' -C "$out/repo/sub/deep/../.." status --short
+check 'C parent traversal to valid repo' -C "$out/repo/sub/.." status --short
+check 'C missing component before parent traversal' -C "$out/missing/../repo" status --short
+check 'C repeated parent traversal' -C "$out/repo/sub" -C .. status --short
+check 'C empty path' -C '' --version
+check 'C empty path with command' -C '' status --short
+mkfifo "$out/cwd-fifo" || exit 1
+check 'C FIFO path' -C "$out/cwd-fifo" --version
+ln -s "$out/repo" "$out/repo-link" || exit 1
+check 'C symlink path' -C "$out/repo-link" status --short
+check 'C symlink with relative follow-up' -C "$out" -C repo-link status --short
+
+# Exec-path controls both the displayed path and external Git helpers. PATH
+# remains a separate lookup route for shell aliases and helper discovery.
+check 'exec-path external command' --exec-path="$out/exec" ngit-exec-probe
+check 'exec-path external command after C' -C "$out/repo" --exec-path="$out/exec" ngit-exec-probe
+check 'exec-path external command relative' --exec-path=./exec ngit-exec-probe
+PATH="$out/path:$PATH" check 'shell alias invokes helper under exec-path override' --exec-path="$out/exec" ngit-alias-exec
+PATH="$out/path:$PATH" check 'shell alias sees explicit exec-path first' --exec-path="$out/exec" ngit-path-order
+
+# Git's category selectors other than main are compared exactly. Main is
+# intentionally project-specific for ngit, whose command set differs from the
+# installed Git build; the dedicated assertion checks stable ngit commands.
+check 'list aliases from isolated global config' --list-cmds=alias
+check 'list config commands' --list-cmds=config
+check 'list config with plus and minus tokens' -c completion.commands='ngit-config-one +ngit-config-two -ngit-config-one' --list-cmds=config
+check 'list others from isolated exec path' --exec-path="$out/exec" --list-cmds=others
+PATH="$out/path:$PATH" check 'list others helper filtered' --exec-path="$out/exec" --list-cmds=others,nohelpers
+check 'list nohelpers only' --list-cmds=nohelpers
+check 'list builtins category' --list-cmds=builtins
+check 'list parseopt category' --list-cmds=parseopt
+check 'list mainporcelain category' --list-cmds=list-mainporcelain
+check 'list guide category' --list-cmds=list-guide
+check 'list info category' --list-cmds=list-info
+check 'list alias and config order' --list-cmds=alias,config
+check 'list config and alias order' --list-cmds=config,alias
+check 'list repeated aliases' --list-cmds=alias,alias
+check 'list trailing empty category' --list-cmds=alias,
+check 'list category with nohelpers filter' --list-cmds=alias,nohelpers
+check 'list nohelpers before aliases' --list-cmds=nohelpers,alias
+check 'list builtin with nohelpers' --list-cmds=builtins,nohelpers
+check 'list unknown list category' --list-cmds=list-foo
+check 'list unknown list category after valid category' --list-cmds=alias,list-foo
+check 'list leading empty category' --list-cmds=,alias
+check 'list interior empty category' --list-cmds=alias,,config
+
+check_main_project() {
+  sed -n '/^(defconst ngit--commands$/,/^(defun /p' "$root/lisp/ngit-cli.el" |
+    awk 'match($0, /"[^"]+"/) { print substr($0, RSTART + 1, RLENGTH - 2) }' |
+    LC_ALL=C sort >"$out/main-expected"
+  "$ngit" --list-cmds=main >"$out/no" 2>"$out/ne"; nr=$?
+  if [ "$nr" -eq 0 ] && [ ! -s "$out/ne" ] && [ -s "$out/main-expected" ] &&
+     cmp -s "$out/main-expected" "$out/no"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo 'FAIL project main command listing: output differs from the ngit dispatch table'
+    cat "$out/no" "$out/ne"
+  fi
+}
+check_main_project
+check_main_with_aliases() {
+  selector=$1
+  "$ngit" --list-cmds="$selector" >"$out/no" 2>"$out/ne"; nr=$?
+  case $selector in
+    main,alias) { cat "$out/main-expected"; git --list-cmds=alias; } >"$out/main-alias-expected" ;;
+    alias,main) { git --list-cmds=alias; cat "$out/main-expected"; } >"$out/main-alias-expected" ;;
+  esac
+  if [ "$nr" -eq 0 ] && [ ! -s "$out/ne" ] && cmp -s "$out/main-alias-expected" "$out/no"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL project command listing $selector: output differs from ngit commands plus configured aliases"
+    cat "$out/no" "$out/ne"
+  fi
+}
+check_main_with_aliases main,alias
+check_main_with_aliases alias,main
+check 'list alias command-line override' -c alias.ngit-list-global=version --list-cmds=alias
+check 'alias command-line override behavior' -c alias.ngit-list-global=version ngit-list-global --version
 
 echo "global-options: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
