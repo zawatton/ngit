@@ -145,8 +145,6 @@ check 'config-env absent variable' --config-env=core.quotepath=NGIT_GLOBAL_CONFI
 check 'config changes status output' -c status.showUntrackedFiles=no -C "$out/repo" status --short
 export NGIT_GLOBAL_STATUS_VALUE=no
 check 'config-env changes status output' --config-env=status.showUntrackedFiles=NGIT_GLOBAL_STATUS_VALUE -C "$out/repo" status --short
-check 'attribute source equals form' --attr-source=HEAD -C "$out/repo" status --short
-check 'attribute source separate form' --attr-source HEAD -C "$out/repo" status --short
 check 'exec-path with command' --exec-path="$out" -C "$out/repo" status --short
 check 'exec-path set and displayed' --exec-path="$out/override" --exec-path
 check 'empty command listing selector' --list-cmds=
@@ -160,14 +158,12 @@ check 'no replace objects' --no-replace-objects -C "$out/repo" status --short
 check 'no lazy fetch' --no-lazy-fetch -C "$out/repo" status --short
 check 'no optional locks' --no-optional-locks -C "$out/repo" status --short
 check 'no advice' --no-advice -C "$out/repo" status --short
-check 'option environment propagation' -C "$out/repo" -c 'alias.option-env=!printf "%s\n" "$GIT_EXEC_PATH" "$GIT_PAGER" "$GIT_NAMESPACE" "$GIT_ADVICE" "$GIT_NO_LAZY_FETCH" "$GIT_NO_REPLACE_OBJECTS" "$GIT_OPTIONAL_LOCKS"' --exec-path=. -P --namespace foo --no-advice --no-lazy-fetch --no-replace-objects --no-optional-locks option-env
+check 'option environment propagation' -C "$out/repo" -c 'alias.option-env=!printf "%s\n" "$GIT_EXEC_PATH" "$GIT_PAGER" "$GIT_ADVICE" "$GIT_NO_LAZY_FETCH" "$GIT_NO_REPLACE_OBJECTS" "$GIT_OPTIONAL_LOCKS"' --exec-path=. -P --no-advice --no-lazy-fetch --no-replace-objects --no-optional-locks option-env
 check 'bare' --bare --version
 check 'git-dir equals form' --git-dir="$out/repo/.git" status --short
 check 'git-dir separate form' --git-dir "$out/repo/.git" status --short
 check 'work-tree equals form' --git-dir="$out/repo/.git" --work-tree="$out/repo" status --short
 check 'work-tree separate form' --git-dir "$out/repo/.git" --work-tree "$out/repo" status --short
-check 'namespace equals form' --git-dir="$out/repo/.git" --namespace=probe status --short
-check 'namespace separate form' --git-dir "$out/repo/.git" --namespace probe status --short
 check 'bare with git-dir' --bare --git-dir="$out/repo/.git" status --short
 check 'config-env equals form' --config-env=core.quotepath=NGIT_GLOBAL_CONFIG_VALUE -C "$out/repo" status --short
 check 'literal pathspecs' --literal-pathspecs -C "$out/repo" ls-files -- 'f*'

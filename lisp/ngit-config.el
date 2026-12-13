@@ -809,6 +809,11 @@ Git's repository setup reads the local primary config without following includes
                    ((string= name "--attr-source") "no attribute source given for --attr-source")
                    (t (format "no directory given for '%s' option" name)))))
           (cond
+           ;; ngit's ref and attribute code honors neither a namespace nor
+           ;; an alternate attribute tree, so accepting these would silently
+           ;; give non-namespaced refs or worktree attributes.
+           ((member name '("--namespace" "--attr-source"))
+            (ngit--die "ngit: unsupported option %s" name))
            (environment (ngit-hook-setenv environment value))
            ((string= name "-C")
             (unless (string= value "")
