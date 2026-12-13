@@ -29,6 +29,8 @@
 (defvar ngit--config-input-lines nil)
 (defvar ngit--config-source-kind 'file)
 (defvar ngit--config-refs-repo nil)
+(defvar ngit--no-advice nil
+  "Non-nil when the current command was invoked with --no-advice.")
 
 (defun ngit--config-bad-line ()
   (if (eq ngit--config-source-kind 'stdin)
@@ -730,23 +732,71 @@ Git's repository setup reads the local primary config without following includes
   "Handle global options backed by ngit's existing command paths."
   (condition-case err
    (let ((ngit--config-cli-parameters nil)
-         (paginate nil)
+         (pager-choice nil)
+         (ngit--no-advice ngit--no-advice)
          (default-directory default-directory)
          (ngit--config-text-cache (make-hash-table :test 'equal))
          (ngit--config-cache nil)
          (ngit--config-entry-origins nil)
          (ngit--config-validated-cache 'unvalidated))
-    (while (and args (string-prefix-p "-" (car args)))
+    (while (and args (stringp (car args))
+                (not (member (car args) '("--version" "-v")))
+                (string-prefix-p "-" (car args)))
       (let* ((option (pop args))
              (equal (string-search "=" option))
              (name (if equal (substring option 0 equal) option))
              (value (and equal (substring option (1+ equal))))
              (environment
               (cdr (assoc name '(("--git-dir" . "GIT_DIR")
-                                 ("--work-tree" . "GIT_WORK_TREE"))))))
+                                 ("--work-tree" . "GIT_WORK_TREE")
+                                 ("--namespace" . "GIT_NAMESPACE")
+                                 ("--attr-source" . "GIT_ATTR_SOURCE")
+                                 ("--exec-path" . "GIT_EXEC_PATH"))))))
         (cond
-         ((member option '("-p" "--paginate")) (setq paginate t))
-         ((member option '("-P" "--no-pager")) (setq paginate nil))
+         ((member option '("-p" "--paginate")) (setq pager-choice t))
+         ((member option '("-P" "--no-pager"))
+          (setq pager-choice 'disabled))
+         ((string= option "--shallow-file")
+          (require 'ngit-config-parameters)
+          (ngit-config-parameters--usage (concat "unknown option: " option)))
+         ((and (not equal) (string-prefix-p "--exec-path" option))
+          (setq args (cons 'ngit--global-exec-path args)))
+         ((member option '("--html-path" "--man-path" "--info-path"))
+          (setq args
+                (cons (cdr (assoc option '(("--html-path" . ngit--global-html-path)
+                                           ("--man-path" . ngit--global-man-path)
+                                           ("--info-path" . ngit--global-info-path))))
+                      args)))
+         ((and equal (string= name "--list-cmds"))
+          (let* ((types (if (string= value "") nil (split-string value "," nil)))
+                 (unknown-index
+                  (seq-position types
+                                (seq-find (lambda (type)
+                                            (not (member type '("alias" "builtins" "main"
+                                                                "others" "nohelpers"))))
+                                          types)))
+                 (expensive (seq-find (lambda (type)
+                                        (member type '("builtins" "main" "others")))
+                                      types)))
+            (when (and types (string-prefix-p "list-" (car types)))
+              (ngit--die "fatal: unsupported command listing category '%s'"
+                         (substring (car types) 5)))
+            (when unknown-index
+              (ngit--die "fatal: unsupported command listing type '%s'"
+                         (mapconcat #'identity (seq-drop types unknown-index) ",")))
+            (when expensive
+              (ngit--die "fatal: unsupported command listing type '%s'"
+                         (mapconcat #'identity (seq-drop types
+                                                        (seq-position types expensive)) ",")))
+            (cond
+             ((null types) (setq args (cons 'ngit--global-list-cmds-nohelpers args)))
+             ((member "alias" types)
+              (setq args (cons 'ngit--global-list-cmds-alias args)))
+             ((equal types '("nohelpers"))
+              (setq args (cons 'ngit--global-list-cmds-nohelpers args)))
+             (t
+              (ngit--die "fatal: unsupported command listing type '%s'"
+                         (car types))))))
          ((or environment (member option '("-c" "-C" "--config-env"))
               (string= name "--config-env"))
           (unless equal (setq value (pop args)))
@@ -755,6 +805,8 @@ Git's repository setup reads the local primary config without following includes
             (ngit-config-parameters--usage
              (cond ((string= name "-c") "-c expects a configuration string")
                    ((string= name "--config-env") "no config key given for --config-env")
+                   ((string= name "--namespace") "no namespace given for --namespace")
+                   ((string= name "--attr-source") "no attribute source given for --attr-source")
                    (t (format "no directory given for '%s' option" name)))))
           (cond
            (environment (ngit-hook-setenv environment value))
@@ -762,7 +814,10 @@ Git's repository setup reads the local primary config without following includes
             (unless (string= value "")
               (let ((directory (expand-file-name value)))
                 (unless (file-directory-p directory)
-                  (ngit--die "fatal: cannot change to '%s': No such file or directory" value))
+                  (ngit--die "fatal: cannot change to '%s': %s" value
+                             (if (file-exists-p directory)
+                                 "Not a directory"
+                               "No such file or directory")))
                 (setq default-directory (file-name-as-directory directory)))))
            (t (require 'ngit-config-parameters)
               (if (string= name "-c") (ngit-config-parameters--push value)
@@ -771,8 +826,35 @@ Git's repository setup reads the local primary config without following includes
           (unless (getenv "GIT_DIR")
             (ngit-hook-setenv "GIT_DIR" (directory-file-name default-directory)))
           (ngit-hook-setenv "GIT_IMPLICIT_WORK_TREE" "0"))
+         ;; These setup.c flags affect behavior through environment consumed
+         ;; by repository and pathspec code.  Keep their order with other
+         ;; globals, as Git's handle_options does.
+         ((member option '("--no-replace-objects" "--no-lazy-fetch"
+                           "--no-optional-locks" "--no-advice"
+                           "--literal-pathspecs" "--no-literal-pathspecs"
+                           "--glob-pathspecs" "--noglob-pathspecs"
+                           "--icase-pathspecs"))
+          (when (string= option "--no-advice") (setq ngit--no-advice t))
+          (let ((setting
+                 (cdr (assoc option
+                             '(("--no-replace-objects" . "GIT_NO_REPLACE_OBJECTS")
+                               ("--no-lazy-fetch" . "GIT_NO_LAZY_FETCH")
+                               ("--no-optional-locks" . "GIT_OPTIONAL_LOCKS")
+                               ("--no-advice" . "GIT_ADVICE")
+                               ("--literal-pathspecs" . "GIT_LITERAL_PATHSPECS")
+                               ("--no-literal-pathspecs" . "GIT_LITERAL_PATHSPECS")
+                               ("--glob-pathspecs" . "GIT_GLOB_PATHSPECS")
+                               ("--noglob-pathspecs" . "GIT_NOGLOB_PATHSPECS")
+                               ("--icase-pathspecs" . "GIT_ICASE_PATHSPECS"))))))
+            (ngit-hook-setenv setting
+                              (if (member option '("--no-optional-locks"
+                                                  "--no-advice"
+                                                  "--no-literal-pathspecs"))
+                                  "0" "1"))))
          (t (require 'ngit-config-parameters)
             (ngit-config-parameters--usage (concat "unknown option: " option))))))
+    (when (member (car args) '("--version" "-v"))
+      (setq args (cons "version" (cdr args))))
     (let* ((command (car args))
            (handler (cdr (assoc command ngit--commands)))
            (ngit--commands
@@ -796,7 +878,9 @@ Git's repository setup reads the local primary config without following includes
                                 (funcall handler repo arguments))))
                       ngit--commands)
               ngit--commands)))
-      (if (and paginate (ngit--config-pager-tty-p 1))
+      (when (eq pager-choice 'disabled)
+        (ngit-hook-setenv "GIT_PAGER" "cat"))
+      (if (and (eq pager-choice t) (ngit--config-pager-tty-p 1))
           (ngit--config-with-pager original args)
         (funcall original args))))
    (ngit-fatal
@@ -954,7 +1038,10 @@ Validate every occurrence in source order, like Git's config callback."
   "Return KEY as a Git boolean, DEFAULT when unset."
   (let* ((key (ngit--config-normalize key))
          (value (ngit-config-get repo key)))
-    (if (null value) default (ngit--config-boolean-value value key))))
+    (cond
+     ((and ngit--no-advice (string-prefix-p "advice." key)) nil)
+     ((null value) default)
+     (t (ngit--config-boolean-value value key)))))
 
 (defun ngit-config-renames-p (repo key default)
   "Read rename KEY, accepting Git's case-insensitive copy synonyms."

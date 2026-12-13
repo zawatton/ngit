@@ -252,7 +252,9 @@ so the walk reports it under its own name."""
     (setq revisions (nreverse revisions))
     (let* ((items (and paths (ngit-pathspec-items
                              repo (mapcar (lambda (path)
-                                            (if (string-prefix-p ":" path) path
+                                            (if (or (string-prefix-p ":" path)
+                                                    (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
+                                                path
                                               (concat ":()" path))) paths))))
            (commits
             ;; format-patch walks as rev-list does: max_parents = 1 drops

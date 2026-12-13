@@ -26,10 +26,13 @@
               ;; Recompile ordinary arguments from their original spelling,
               ;; so ../ retains only the prefix that survives normalization.
               (compiled (if (vectorp item) item
-                          (and arg (ngit-pathspec-compile repo (concat ":()" arg)))))
+                          (and arg
+                               (not (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
+                               (ngit-pathspec-compile repo (concat ":()" arg)))))
               (path (if compiled (aref compiled 0) item))
               (prefix (if compiled (aref compiled 7) 0))
-              (wild (and compiled (not (aref compiled 1))
+              (wild (and (not (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
+                         compiled (not (aref compiled 1))
                          (ngit--glob-special-p path prefix))))
          (cond
           ((or shared
@@ -44,19 +47,25 @@
 
 (defun ngit-command-path-origin (repo arg)
   "Return ARG with Git's prefix-origin magic for stash diagnostics."
-  (let* ((item (or (ngit-pathspec-compile repo arg)
-                   (ngit-pathspec-compile repo (concat ":()" arg))))
-         (magic (or (aref item 1) (aref item 2) (aref item 3)
-                    (aref item 4) (aref item 8)
-                    (string-prefix-p ":/" arg)
-                    (and (string-prefix-p ":(" arg)
-                         (member "top" (split-string (substring arg 2 (string-search ")" arg)) ",")))))
-         (head (cond
-                ((not magic) ":(")
-                ((string-prefix-p ":(" arg) (substring arg 0 (string-search ")" arg)))
-                (t (concat ":(" (if (string-prefix-p ":/" arg) "top" "exclude"))))))
-    (concat head (if magic "," "")
-            (format "prefix:%d)" (aref item 7)) (aref item 0))))
+  (if (equal (getenv "GIT_LITERAL_PATHSPECS") "1")
+    (progn
+      ;; Git pathspec.c:parse_element_magic treats colon-leading arguments
+      ;; as ordinary literal paths under the global literal setting.
+      (ngit-pathspec-compile repo arg) ; evaluate global-option conflicts
+      arg)
+    (let* ((item (or (ngit-pathspec-compile repo arg)
+		   (ngit-pathspec-compile repo (concat ":()" arg))))
+	    (magic (or (aref item 1) (aref item 2) (aref item 3)
+		     (aref item 4) (aref item 8)
+		     (string-prefix-p ":/" arg)
+		     (and (string-prefix-p ":(" arg)
+		       (member "top" (split-string (substring arg 2 (string-search ")" arg)) ",")))))
+	    (head (cond
+		    ((not magic) ":(")
+		    ((string-prefix-p ":(" arg) (substring arg 0 (string-search ")" arg)))
+		    (t (concat ":(" (if (string-prefix-p ":/" arg) "top" "exclude"))))))
+      (concat head (if magic "," "")
+	(format "prefix:%d)" (aref item 7)) (aref item 0)))))
 
 (defun ngit-command-path-class (items path dirp)
   "Classify PATH using literal ranges or the shared magic matcher."

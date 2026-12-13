@@ -9,6 +9,8 @@
 
 ;;; Code:
 
+(defvar ngit--invocation-directory)
+
 (defun ngit-pathspec-magic-p (items)
   "Whether ITEMS contains an explicitly compiled magic selector."
   (seq-some #'vectorp items))
@@ -27,58 +29,100 @@
                       compiled)
                   item))) items)))
 
+(defun ngit-pathspec-global-literal-item (repo arg)
+  "Compile ARG as a literal item when Git global literal mode is active."
+  (let* ((default-directory (or ngit--invocation-directory default-directory))
+         (path (ngit--pathspec-item repo arg))
+         (prefix (ngit-pathspec-prefix-length repo arg path nil)))
+    (vector path t nil nil nil (string-suffix-p "/" arg) arg prefix nil path)))
+
 (defun ngit-pathspec-compile (repo arg)
-  "Compile explicit magic in ARG, or return nil for an ordinary path."
-  (when (and (string-prefix-p ":" arg) (not (string= arg ":")))
-    (let ((rest (substring arg 1)) (flags nil) (names nil) (attrs nil)
-          (attr-seen nil) (attr-flag nil) (missing-end nil))
-      (if (string-prefix-p "(" rest)
-          (let* ((closing (ngit-pathspec-magic-delimiter rest 1 ")"))
-                 (end (or closing (length rest))))
-            (setq missing-end (null closing))
-            (let ((start 1) next)
-              (while (< start end)
-                (setq next (or (ngit-pathspec-magic-delimiter rest start ",)") end))
-                (when (> next start) (push (substring rest start next) names))
-                (setq start (1+ next)))
-              (setq names (nreverse names)
-                    rest (if closing (substring rest (1+ end)) ""))))
-        (while (and (> (length rest) 0) (memq (aref rest 0) '(?/ ?! ?^)))
-          (push (if (= (aref rest 0) ?/) "top" "exclude") names)
-          (setq rest (substring rest 1)))
-        (when (string-prefix-p ":" rest) (setq rest (substring rest 1))))
-      (dolist (name names)
-        (cond ((string= name "attr") (setq attr-flag t))
-         ((string-prefix-p "attr:" name)
-            (progn
-              (when attr-seen (ngit--die "fatal: Only one 'attr:' specification is allowed."))
-              (setq attr-seen t)
-              (unless (featurep 'ngit-pathspec-attr) (require 'ngit-pathspec-attr))
-              (setq attrs (ngit-pathspec-attr-compile repo (substring name 5)))))
-         (t
-          (unless (member name '("top" "literal" "glob" "icase" "exclude"))
-            (ngit--die "fatal: Invalid pathspec magic '%s' in '%s'" name arg))
-          (push name flags))))
-      (when missing-end
-        (ngit--die "fatal: Missing ')' at the end of pathspec magic in '%s'" arg))
-      (when (and attr-flag (not attrs))
-        (unless (featurep 'ngit-pathspec-attr) (require 'ngit-pathspec-attr))
-        (setq attrs (ngit-pathspec-attr-compile repo " ")))
-      (when (and (member "glob" flags) (member "literal" flags))
-        (ngit--die "fatal: %s: 'literal' and 'glob' are incompatible" arg))
-      (let* ((default-directory
-              (if (member "top" flags)
-                  (file-name-as-directory (ngit-repo-toplevel repo))
-                (or ngit--invocation-directory default-directory)))
-             (path (ngit--pathspec-item repo (if (string= rest "") "." rest)))
-             (prefix (ngit-pathspec-prefix-length repo rest path (member "top" flags)))
-             (wild (and (not (member "literal" flags))
-                        (string-match "[*?\\\\[]" path prefix))))
-        (vector path (and (member "literal" flags) t)
-                (and (member "glob" flags) t) (and (member "icase" flags) t)
-                (and (member "exclude" flags) t) (string-suffix-p "/" rest) arg
-                prefix attrs
-                (if wild (substring path 0 wild) path))))))
+  "Compile explicit or global pathspec magic in ARG, or return nil.
+Git's setup.c global pathspec flags apply the same defaults to every item."
+  (let* ((original arg)
+	  (global-literal (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
+	  (global-glob (equal (getenv "GIT_GLOB_PATHSPECS") "1"))
+	  (global-noglob (equal (getenv "GIT_NOGLOB_PATHSPECS") "1"))
+	  (global-icase (equal (getenv "GIT_ICASE_PATHSPECS") "1")))
+    ;; Git pathspec.c:get_global_magic checks these conflicts at evaluation
+    ;; time. Keep the ordinary path case allocation-free when globals are off.
+    (when (and global-glob global-noglob)
+      (ngit--die "fatal: global 'glob' and 'noglob' pathspec settings are incompatible"))
+    (when (and global-literal (or global-glob global-icase))
+      (ngit--die "fatal: global 'literal' pathspec setting is incompatible with all other global pathspec settings"))
+    (if global-literal
+        (ngit-pathspec-global-literal-item repo original)
+      (progn
+    ;; Git pathspec.c:parse_element_magic ignores even a colon-leading item
+    ;; under GIT_LITERAL_PATHSPECS; callers retain the original literal string.
+    (when (and (> (length arg) 0) (not (string-prefix-p ":" arg)))
+      (let ((magic nil))
+	(when global-glob (push "glob" magic))
+	(when global-icase (push "icase" magic))
+	(when global-noglob (push "literal" magic))
+	(when magic
+	  (setq arg (concat ":(" (mapconcat #'identity (nreverse magic) ",") ")" arg)))))
+    (when (and (string-prefix-p ":" arg) (not (string= arg ":")))
+      (let ((rest (substring arg 1)) (flags nil) (names nil) (attrs nil)
+	     (attr-seen nil) (attr-flag nil) (missing-end nil))
+	(if (string-prefix-p "(" rest)
+	  (let* ((closing (ngit-pathspec-magic-delimiter rest 1 ")"))
+		  (end (or closing (length rest))))
+	    (setq missing-end (null closing))
+	    (let ((start 1) next)
+	      (while (< start end)
+		(setq next (or (ngit-pathspec-magic-delimiter rest start ",)") end))
+		(when (> next start) (push (substring rest start next) names))
+		(setq start (1+ next)))
+	      (setq names (nreverse names)
+		rest (if closing (substring rest (1+ end)) ""))))
+	  (while (and (> (length rest) 0) (memq (aref rest 0) '(?/ ?! ?^)))
+	    (push (if (= (aref rest 0) ?/) "top" "exclude") names)
+	    (setq rest (substring rest 1)))
+	  (when (string-prefix-p ":" rest) (setq rest (substring rest 1))))
+	;; Git pathspec.c:get_global_magic: explicit literal suppresses global
+	;; glob, explicit glob suppresses global noglob, and icase composes.
+	(when (and global-glob (not (member "literal" names))
+		(not (member "glob" names)))
+	  (push "glob" names))
+	(when (and global-noglob (not (member "glob" names))
+		(not (member "literal" names)))
+	  (push "literal" names))
+	(when (and global-icase
+		(not (member "icase" names)))
+	  (push "icase" names))
+	(dolist (name names)
+	  (cond ((string= name "attr") (setq attr-flag t))
+	    ((string-prefix-p "attr:" name)
+	      (progn
+		(when attr-seen (ngit--die "fatal: Only one 'attr:' specification is allowed."))
+		(setq attr-seen t)
+		(unless (featurep 'ngit-pathspec-attr) (require 'ngit-pathspec-attr))
+		(setq attrs (ngit-pathspec-attr-compile repo (substring name 5)))))
+	    (t
+	      (unless (member name '("top" "literal" "glob" "icase" "exclude"))
+		(ngit--die "fatal: Invalid pathspec magic '%s' in '%s'" name original))
+	      (push name flags))))
+	(when missing-end
+	  (ngit--die "fatal: Missing ')' at the end of pathspec magic in '%s'" original))
+	(when (and attr-flag (not attrs))
+	  (unless (featurep 'ngit-pathspec-attr) (require 'ngit-pathspec-attr))
+	  (setq attrs (ngit-pathspec-attr-compile repo " ")))
+	(when (and (member "glob" flags) (member "literal" flags))
+	  (ngit--die "fatal: %s: 'literal' and 'glob' are incompatible" original))
+	(let* ((default-directory
+		 (if (member "top" flags)
+		   (file-name-as-directory (ngit-repo-toplevel repo))
+		   (or ngit--invocation-directory default-directory)))
+		(path (ngit--pathspec-item repo (if (string= rest "") "." rest)))
+		(prefix (ngit-pathspec-prefix-length repo rest path (member "top" flags)))
+		(wild (and (not (member "literal" flags))
+			(string-match "[*?\\\\[]" path prefix))))
+	  (vector path (and (member "literal" flags) t)
+	    (and (member "glob" flags) t) (and (member "icase" flags) t)
+	    (and (member "exclude" flags) t) (string-suffix-p "/" rest) original
+	    prefix attrs
+                (if wild (substring path 0 wild) path)))))))))
 
 (defun ngit-pathspec-magic-delimiter (text start delimiters)
   "Find the first unescaped DELIMITERS character in TEXT after START."

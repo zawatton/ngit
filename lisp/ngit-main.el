@@ -7,6 +7,18 @@
 
 ;;; Code:
 
+;; git.c handle_options() exits for a leading --version/-v (and the
+;; version command) before command discovery: load only ngit-version.el.
+;; This file runs as source on every invocation, so keep the check small;
+;; --version after other global options goes through the normal dispatch.
+(let ((argv (member "--" command-line-args)))
+  (when (member (nth 2 argv) '("@--version" "@-v" "@version"))
+    (let ((dir (file-name-directory (or load-file-name buffer-file-name))))
+      (setq load-path (cons dir load-path))
+      (load (expand-file-name "ngit-version.el" dir) nil t)
+      (kill-emacs (ngit-version-main
+                   (mapcar (lambda (a) (substring a 1)) (nthcdr 3 argv)))))))
+
 (defconst ngit-main--lazy-modules
   '(("status-server" "ngit-status-watch" "ngit-status-session")
     ("init" "ngit-rename" "ngit-log" "ngit-branch" "ngit-remote")

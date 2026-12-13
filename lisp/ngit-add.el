@@ -344,7 +344,9 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
             (if (and (null paths) (not all) (not update))
                 (progn
           (ngit-native-write-stderr
-           "Nothing specified, nothing added.\nhint: Maybe you wanted to say 'git add .'?\nhint: Disable this message with \"git config set advice.addEmptyPathspec false\"\n")
+           (if ngit--no-advice
+               "Nothing specified, nothing added.\n"
+             "Nothing specified, nothing added.\nhint: Maybe you wanted to say 'git add .'?\nhint: Disable this message with \"git config set advice.addEmptyPathspec false\"\n"))
           0)
               (let* ((ngit--no-excludes force)
              (items (if paths (ngit-pathspec-write-items repo paths) '("")))

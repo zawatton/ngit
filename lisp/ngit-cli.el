@@ -1197,7 +1197,8 @@ Each object is also verified against its SHA-1 before it is printed."
 ;;;; Dispatch
 
 (defconst ngit--commands
-  '(("init" . ngit-cmd-init)
+  '(("version" . ngit-cli-version)
+    ("init" . ngit-cmd-init)
     ("clone" . ngit-cmd-clone)
     ("fetch" . ngit-cmd-fetch)
     ("pull" . ngit-cmd-pull)
@@ -1270,6 +1271,45 @@ Read core.quotePath eagerly: git_default_core_config() rejects a bad value
 before status prints anything."
   (let ((ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t)))
     (ngit-cmd-status repo args)))
+
+(defun ngit-cli-version (_repo args)
+  "Handle the version command and its optional build report ARGS."
+  (require 'ngit-version)
+  (ngit-version-main args))
+
+(defun ngit-cli--exec-path ()
+  "Print the configured Git exec path, or derive the standard install path."
+  (let* ((path (or (getenv "GIT_EXEC_PATH")
+                   (expand-file-name "../bin" ngit-native--dir)
+                   "")))
+    (princ path)
+    (princ "\n")
+    0))
+
+(defun ngit-cli--doc-path (kind)
+  "Print the ngit installation documentation path of KIND."
+  (let* ((prefix (expand-file-name ".." ngit-native--dir))
+         (relative (cdr (assq kind '((html . "share/doc/git/html")
+                                     (man . "share/man")
+                                     (info . "share/info"))))))
+    (princ (expand-file-name relative prefix))
+    (princ "\n")
+    0))
+
+(defun ngit-cli--list-cmds-alias ()
+  "Print configured alias names for Git's `--list-cmds=alias' query."
+  (let ((repo (condition-case nil (ngit-discover) (error nil))) (names nil))
+    (dolist (entry (ngit-config-entries repo))
+      (when (string-prefix-p "alias." (car entry))
+        (push (substring (car entry) 6) names)))
+    (dolist (name (nreverse names))
+      (princ name)
+      (princ "\n"))
+    0))
+
+(defun ngit-cli--list-cmds-nohelpers ()
+  "Return success for Git's empty `nohelpers' command-list group."
+  0)
 
 (defun ngit-cli--split-alias (name value)
   "Split VALUE using Git's split_cmdline rules for alias NAME."
@@ -1425,7 +1465,7 @@ before status prints anything."
           (require (intern module))))
       args))))
 
-(defun ngit-cli--main (args)
+(defun ngit-cli--dispatch-command (args)
   "Dispatch command line ARGS after global configuration processing."
   (let ((default-directory default-directory)
         (ngit--invocation-directory nil)
@@ -1495,6 +1535,25 @@ before status prints anything."
                   "\n")))
        (or (and (eq (car err) 'ngit-fatal) (nth 2 err)) 128)))))
 
+(defun ngit-cli--main (args)
+  "Handle early global queries, then dispatch command ARGS."
+  (cond
+   ((eq (car args) 'ngit--global-exec-path)
+    (ngit-cli--exec-path))
+   ((memq (car args) '(ngit--global-html-path ngit--global-man-path
+                       ngit--global-info-path))
+    (ngit-cli--doc-path
+     (cdr (assq (car args) '((ngit--global-html-path . html)
+                             (ngit--global-man-path . man)
+                             (ngit--global-info-path . info))))))
+   ((eq (car args) 'ngit--global-list-cmds-alias)
+    (ngit-cli--list-cmds-alias))
+   ((eq (car args) 'ngit--global-list-cmds-nohelpers)
+    (ngit-cli--list-cmds-nohelpers))
+   ((equal (car args) "version")
+    (ngit-cli-version nil (cdr args)))
+   (t (ngit-cli--dispatch-command args))))
+
 (defun ngit-main (args)
   "Run the git-style command line ARGS; return the exit status."
   ;; Config may load before or after the CLI.  Resolve the boundary on each
@@ -1506,7 +1565,8 @@ before status prints anything."
       (let ((option (pop scan)))
         (unless (member option '("-p" "--paginate" "-P" "--no-pager"))
           (push option kept)
-          (when (member option '("-C" "-c" "--config-env" "--git-dir" "--work-tree"))
+          (when (member option '("-C" "-c" "--config-env" "--git-dir"
+                                 "--work-tree" "--namespace" "--attr-source"))
             (when scan (push (pop scan) kept))))))
     (setq server (equal (car scan) "status-server"))
     (when server (setq args (append (nreverse kept) scan)))
