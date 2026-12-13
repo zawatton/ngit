@@ -27,6 +27,8 @@ printf 'untracked\n' >"$out/repo/loose"
 # Isolated discovery fixtures: aliases and external helpers must not depend
 # on the user's config or installed Git command set.
 mkdir -p "$out/exec" "$out/path" "$out/repo/sub/deep" || exit 1
+mkdir -p "$out/exec-target/child" "$out/exec-target/exec" || exit 1
+ln -s "$out/exec-target/child" "$out/exec-link" || exit 1
 git init -q --bare "$out/bare.git" || exit 1
 git -C "$out/repo" config core.bare false || exit 1
 git config --file "$GIT_CONFIG_GLOBAL" alias.ngit-list-global '!echo alias-first' || exit 1
@@ -55,7 +57,25 @@ cat >"$out/path/git-ngit--path-probe" <<'EOF'
 #!/bin/sh
 printf 'path-dash-helper\n'
 EOF
+cat >"$out/exec/git-status" <<'EOF'
+#!/bin/sh
+printf 'wrong external status\n'
+EOF
+cat >"$out/exec-target/exec/git-ngit-exec-probe" <<'EOF'
+#!/bin/sh
+printf 'raw-dotdot-helper\n'
+EOF
 chmod +x "$out/exec/git-ngit-exec-probe" "$out/path/git-ngit-path-probe" "$out/path/git-ngit-list-global" "$out/path/git-ngit-exec-probe" "$out/path/git-ngit--path-probe" || exit 1
+chmod +x "$out/exec/git-status" || exit 1
+chmod +x "$out/exec-target/exec/git-ngit-exec-probe" || exit 1
+cat >"$out/repo/.git/hooks/pre-commit" <<'EOF'
+#!/bin/sh
+case "$PATH" in
+  "$NGIT_TEST_EXEC_PREFIX":*) exit 0 ;;
+  *) exit 77 ;;
+esac
+EOF
+chmod +x "$out/repo/.git/hooks/pre-commit" || exit 1
 
 pass=0 fail=0
 check() {
@@ -259,6 +279,24 @@ check 'C symlink with relative follow-up' -C "$out" -C repo-link status --short
 check 'exec-path external command' --exec-path="$out/exec" ngit-exec-probe
 check 'exec-path external command after C' -C "$out/repo" --exec-path="$out/exec" ngit-exec-probe
 check 'exec-path external command relative' --exec-path=./exec ngit-exec-probe
+GIT_EXEC_PATH="$out/exec" check 'environment exec-path external command' ngit-exec-probe
+GIT_EXEC_PATH="$out/exec" PATH="$out/path:$PATH" check 'environment exec-path precedes PATH helper' ngit-exec-probe
+GIT_EXEC_PATH="$out/exec" check 'environment exec-path query' --exec-path
+GIT_EXEC_PATH=./exec check 'relative environment exec-path query' --exec-path
+GIT_EXEC_PATH=./exec check 'relative environment exec-path helper' ngit-exec-probe
+GIT_EXEC_PATH="$out/exec-link/../exec" check 'exec-path preserves symlink parent traversal' ngit-exec-probe
+GIT_EXEC_PATH=../../../exec check 'relative environment exec-path after C' -C "$out/repo/sub/deep" ngit-exec-probe
+GIT_EXEC_PATH=../../../exec PATH="$out/path:$PATH" check 'relative environment exec-path shell alias after C' -C "$out/repo/sub/deep" ngit-alias-exec
+GIT_EXEC_PATH= check_shape 'empty environment exec-path query' path --exec-path
+GIT_EXEC_PATH="$out/exec" check 'empty explicit exec-path query' --exec-path= --exec-path
+GIT_EXEC_PATH="$out/path" check 'explicit exec-path overrides environment' --exec-path="$out/exec" ngit-exec-probe
+GIT_EXEC_PATH="$out/exec" PATH="$out/path:$PATH" check 'empty explicit exec-path leaves PATH helper visible' --exec-path= ngit-exec-probe
+GIT_EXEC_PATH="$out/exec" PATH="$out/path:$PATH" check 'empty explicit exec-path does not prepend exec path' --exec-path= ngit-path-order
+GIT_EXEC_PATH="$out/exec" PATH="$out/path:$PATH" check 'environment exec-path shell alias' ngit-alias-exec
+GIT_EXEC_PATH="$out/exec" PATH="$out/path:$PATH" check 'environment exec-path prefixes alias PATH' ngit-path-order
+GIT_EXEC_PATH="$out/exec" check 'builtin wins over external helper' -C "$out/repo" status --short
+GIT_EXEC_PATH="$out/exec" check 'environment exec-path after C' -C "$out/repo" ngit-exec-probe
+GIT_EXEC_PATH="$out/exec" check 'hook sees environment exec path in PATH' -C "$out/repo" commit --allow-empty --quiet -m hook-path
 PATH="$out/path:$PATH" check 'shell alias invokes helper under exec-path override' --exec-path="$out/exec" ngit-alias-exec
 PATH="$out/path:$PATH" check 'shell alias sees explicit exec-path first' --exec-path="$out/exec" ngit-path-order
 

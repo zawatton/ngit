@@ -468,6 +468,8 @@ sh test/global-options.sh       # top-level options, version aliases, environmen
 sh test/missing-options.sh      # add --chmod, blame --line-porcelain, describe --contains, cat-file --batch-all-objects, worktree --lock, merge --into-name and more
 sh test/ref-format.sh          # ref-filter conditional formats, alignment, selectors and rev-list headers against Git
 sh test/ref-order.sh           # upstream with several branch.merge, versionsort.suffix, email/mboxrd pretty, cat-file --unordered
+sh test/rev-parse-paths.sh     # rev-parse --git-dir/--git-common-dir/--git-path/--show-prefix/--show-cdup across repo setups
+sh test/rev-parse-names.sh     # rev-parse --symbolic/--symbolic-full-name/--abbrev-ref, ref listing, --sq/--sq-quote, --local-env-vars
 sh test/option-prefixes.sh      # long-option abbreviations and ambiguity diagnostics against Git
 sh test/commit-options.sh       # commit message sources, metadata, fixup/squash, paths and option errors
 sh test/commit-dry-run.sh       # commit previews match Git without changing index, refs or objects

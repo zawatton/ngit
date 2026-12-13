@@ -132,9 +132,13 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
     (apply #'concat (nreverse parts))))
 
 (defun ngit-transport--executable (name)
+  (when (featurep 'ngit-config)
+    (require 'ngit-exec-path)
+    (ngit-exec-path-setup))
   (or (and (fboundp 'ngit-windows-p) (ngit-windows-p)
            (ngit-win-process-executable name))
       (and (file-name-absolute-p name) (file-executable-p name) name)
+      (and (featurep 'ngit-config) (ngit-exec-path-find-command name))
       (executable-find name)
       (ngit-transport--fail "fatal: cannot run %s: No such file or directory" name)))
 

@@ -63,6 +63,8 @@
 (defun ngit-credential--exchange (command input deadline)
   "Exchange bounded INPUT with COMMAND and return stdout, irrespective of status.
 Kill only this invocation's owned process group, including pipe descendants."
+  (require 'ngit-exec-path)
+  (ngit-exec-path-setup)
   (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
       (condition-case nil
           (ngit-credential--windows-exchange command input deadline)

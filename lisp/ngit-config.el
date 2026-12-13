@@ -573,6 +573,8 @@ Git's repository setup reads the local primary config without following includes
       (setq pager (or pager (getenv "PAGER") "less")))
     (if (member pager '("" "cat")) (funcall original args)
       (require 'ngit-transport-process)
+      (require 'ngit-exec-path)
+      (ngit-exec-path-setup)
       (let ((environment nil)
             (saved-environment process-environment)
             (saved-in-use (getenv "GIT_PAGER_IN_USE"))
@@ -727,16 +729,8 @@ Git's repository setup reads the local primary config without following includes
 
 (defvar ngit--config-cache nil "(REPO . ENTRIES) of the last config read.")
 (defvar ngit--config-entry-origins nil "Origins of entries in the config cache.")
-
-(defun ngit--config-finish-global-options (cwd)
-  "Apply deferred global option state after parsing all options at CWD."
-  (when ngit--exec-path-option
-    (let* ((raw ngit--exec-path-option)
-           (path (if (or (string= raw "") (file-name-absolute-p raw))
-                     raw
-                   (concat (file-name-as-directory cwd) raw))))
-      (unless (string= raw "")
-        (ngit-hook-setenv "PATH" (concat path ":" (or (getenv "PATH") "")))))))
+(defvar ngit-exec-path--prepared nil
+  "Non-nil after this invocation's subprocess search path was prepared.")
 
 (defun ngit--config-main (original args)
   "Handle global options backed by ngit's existing command paths."
@@ -747,6 +741,7 @@ Git's repository setup reads the local primary config without following includes
          (default-directory default-directory)
          (ngit--bare-option nil)
          (ngit--exec-path-option nil)
+         (ngit-exec-path--prepared ngit-exec-path--prepared)
          (ngit--config-text-cache (make-hash-table :test 'equal))
          (ngit--config-cache nil)
          (ngit--config-entry-origins nil)
@@ -805,6 +800,7 @@ Git's repository setup reads the local primary config without following includes
            (environment (ngit-hook-setenv environment value))
            ((string= name "-C")
             (unless (string= value "")
+              (require 'ngit-discovery-kernel)
               (let ((result (ngit--discovery-chdir value default-directory)))
                 (unless (aref result 0)
                   (ngit--die "fatal: cannot change to '%s': %s" value
@@ -845,9 +841,6 @@ Git's repository setup reads the local primary config without following includes
                                   "0" "1"))))
          (t (require 'ngit-config-parameters)
             (ngit-config-parameters--usage (concat "unknown option: " option))))))
-    (unless (and (consp (car args))
-                 (eq (caar args) 'ngit--global-list-cmds))
-      (ngit--config-finish-global-options default-directory))
     (when (member (car args) '("--version" "-v"))
       (setq args (cons "version" (cdr args))))
     (let* ((command (car args))

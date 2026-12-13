@@ -8,6 +8,8 @@
 ;;; Code:
 
 (declare-function ngit--status-config "ngit-status" (repo))
+(declare-function ngit-exec-path-setup "ngit-exec-path" ())
+(declare-function ngit-exec-path-find-command "ngit-exec-path" (name))
 (defvar ngit-commit-replay-date nil)
 (defvar ngit-commit-fixup nil)
 
@@ -22,13 +24,15 @@
 
 (defun ngit-editor-process (repo argv)
   "Run editor ARGV with inherited terminal descriptors; return (STATUS . ERRNO)."
+  (require 'ngit-exec-path)
+  (ngit-exec-path-setup)
   (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
       (let ((conn (ngit-win-process-spawn argv process-environment
                                            (or (ngit-repo-toplevel repo) default-directory)
                                            'inherit 'inherit nil)))
         (cons (ngit-win-process-close conn) nil))
   (let* ((program (or (and (string-search "/" (car argv)) (car argv))
-                      (executable-find (car argv)) (car argv)))
+                      (ngit-exec-path-find-command (car argv)) (car argv)))
          (av (ngit-transport--cstring-vector argv))
          (ev (ngit-transport--cstring-vector process-environment))
          (pv (ngit-transport--cstring-vector (list program)))

@@ -79,6 +79,8 @@ An entry `KEY=value' sets KEY and a bare `KEY' removes it."
 
 (defun ngit-hook--run (repo name args input env)
   "Implementation for the lazy `ngit-hook-run' entry point."
+  (require 'ngit-exec-path)
+  (ngit-exec-path-setup)
   (let* ((absolute (ngit--hook-path repo name))
          (environment (ngit-hook--env-apply
                        (ngit-hook--env-apply process-environment

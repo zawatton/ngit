@@ -449,6 +449,7 @@ directory."
 Use '--' to separate paths from revisions, like this:
 'git <command> [<revision>...] -- [<file>...]'" arg)))
 
+(declare-function ngit-rev-parse-paths--option "ngit-rev-parse-paths" (repo option remaining))
 (defun ngit-cmd-rev-parse (repo args)
   "builtin/rev-parse.c's argument loop, for the options ngit supports.
 Options act where they appear.  A non-option is A..B or A...B
@@ -460,7 +461,25 @@ silent with -q.  The first argument that is no revision is a path: it
 and all later arguments are printed and must exist (verify_filename).
 After \"--\" arguments are printed as they are, and an unknown name
 before it is a bad revision."
+  (if (and (or (cdr args)
+               (and args (string-prefix-p "--" (car args))))
+           (let ((rest args) (extended nil))
+             (while (and rest (not extended))
+               (let ((arg (car rest)))
+                 (when (and (string-prefix-p "--" arg)
+                            (or (member arg '("--sq" "--sq-quote" "--local-env-vars"
+                                              "--symbolic" "--symbolic-full-name" "--not"
+                                              "--all" "--branches" "--tags" "--remotes"))
+                                (string-match-p "\\`--abbrev-ref\\(?:=\\|\\'\\)" arg)
+                                (string-match-p "\\`--\\(?:branches\\|tags\\|remotes\\)=" arg)))
+                   (setq extended t)))
+               (setq rest (cdr rest)))
+             extended))
+      (progn
+        (require 'ngit-rev-parse)
+        (ngit-cmd-rev-parse-extended repo args))
   (let ((short nil) (abbrev-ref nil) (verify nil) (quiet nil)
+        (path-argument-next nil) (path-scan args)
         (as-is nil) (end-of-options nil) (has-dashdash (member "--" args))
         (count 0) (last nil))
     (let* ((show (lambda (hex excluded)
@@ -494,7 +513,10 @@ before it is a bad revision."
            (verify-filename (lambda (arg diagnose failure)
                               (ngit-verify-filename repo arg diagnose failure))))
       (dolist (a args)
+        (setq path-scan (cdr path-scan))
         (cond
+         (path-argument-next
+          (setq path-argument-next nil))
          ;; --verify (and --short) stop show_file printing paths and "--".
          (as-is
           (unless verify
@@ -514,6 +536,16 @@ before it is a bad revision."
                  (let ((top (ngit-repo-toplevel repo)))
                    (unless top (ngit--die "fatal: this operation must be run in a work tree"))
                    (ngit--emit (directory-file-name (file-truename top)) "\n")))
+                ((let ((handled
+                        (when (member a '("--git-dir" "--absolute-git-dir"
+                                          "--git-common-dir" "--git-path"
+                                          "--show-prefix" "--show-cdup"
+                                          "--shared-index-path"))
+                          (require 'ngit-rev-parse-paths)
+                          (ngit-rev-parse-paths--option repo a path-scan))))
+                   (when (eq handled :consume) (setq path-argument-next t))
+                   handled)
+                 nil)
                 ;; ngit reads only SHA-1 object stores and the files ref
                 ;; backend, so these report git's defaults.
                 ((member a '("--show-object-format" "--show-object-format=storage"
@@ -543,6 +575,11 @@ before it is a bad revision."
                 ((and (string= a "--prefix")
                       (equal (last args) '("--prefix")))
                  (ngit--die "fatal: --prefix requires an argument"))
+                ;; Git 2.47.3 has no --git-path=PATH spelling: show_flag
+                ;; treats it like any other unknown flag.
+                ((and (string-prefix-p "--git-path=" a) (not verify))
+                 (ngit--emit a "\n"))
+                ((string-prefix-p "--git-path=" a) (funcall no-single))
                 ((progn
                    (require 'ngit-cli-options)
                    (ngit-cli-options--known-option-p "rev-parse" a))
@@ -600,7 +637,7 @@ before it is a bad revision."
                   (funcall verify-filename a t failure))))))))))
       (when verify
         (if (= count 1) (apply show-rev last) (funcall no-single))))
-    0))
+    0)))
 
 (defun ngit-cmd-symbolic-ref (repo args)
   (let* ((short (member "--short" args))
@@ -1297,13 +1334,10 @@ before status prints anything."
 
 (defun ngit-cli--exec-path ()
   "Print ngit's own executable prefix, matching git --exec-path's query."
-  (let* ((path (or (and (boundp 'ngit--exec-path-option)
-                        ngit--exec-path-option)
-                   (getenv "GIT_EXEC_PATH")
-                   (expand-file-name "../bin" ngit-native--dir) "")))
-    (princ path)
-    (princ "\n")
-    0))
+  (require 'ngit-exec-path)
+  (princ (ngit-exec-path-value))
+  (princ "\n")
+  0)
 
 (defun ngit-cli--doc-path (kind)
   "Print the ngit installation documentation path of KIND."
@@ -1343,45 +1377,8 @@ before status prints anything."
 (defvar ngit-cli--alias-paginate nil "Pager choice accumulated during alias expansion.")
 (defvar ngit--config-pager-command-child)
 
-(defun ngit-cli--external-command-path (name)
-  "Find the executable for external Git command NAME, if one is visible."
-  (when (and (stringp name) (boundp 'ngit--exec-path-option)
-             ngit--exec-path-option)
-    (let ((exec-path (parse-colon-path (or (getenv "PATH") ""))))
-      (executable-find (concat "git-" name)))))
-
-(defun ngit-cli--run-external-command (args)
-  "Run external command ARGS with inherited standard streams and argv bytes."
-  (require 'ngit-transport-process)
-  (let* ((name (car args))
-         (program (ngit-cli--external-command-path name))
-         (argv (cons program (cdr args)))
-         (environment process-environment)
-         (cwd default-directory))
-    (unless program
-      (ngit--die "ngit: unsupported command: %s" name))
-    (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
-        (progn
-          (require 'ngit-windows-process)
-          (ngit-win-process-close
-           (ngit-win-process-spawn argv environment cwd 'inherit 'inherit nil)))
-      (let* ((av (ngit-transport--cstring-vector argv))
-             (ev (ngit-transport--cstring-vector environment))
-             (cv (ngit-transport--cstring-vector (list cwd)))
-             (pid (syscall-direct ngit-transport--sys-fork 0 0 0 0 0 0)))
-        (when (= pid 0)
-          (when (< (syscall-direct ngit-transport--sys-chdir
-                                  (ptr-read-u64 (cdr cv) 0) 0 0 0 0 0) 0)
-            (syscall-direct ngit-transport--sys-exit 128 0 0 0 0 0))
-          (syscall-direct ngit-transport--sys-execve
-                          (ptr-read-u64 (cdr av) 0) (cdr av) (cdr ev) 0 0 0)
-          (syscall-direct ngit-transport--sys-exit 127 0 0 0 0 0))
-        (nl-ffi-memory-release (car av))
-        (nl-ffi-memory-release (car ev))
-        (nl-ffi-memory-release (car cv))
-        (when (< pid 0) (ngit--die "fatal: fork failed (errno %d)" (- pid)))
-        (ngit-transport-close
-         (vector ngit-transport--tag pid -1 -1 nil nil))))))
+(declare-function ngit-cli--external-command-path "ngit-exec-path" (name))
+(declare-function ngit-cli--run-external-command "ngit-external-command" (args))
 
 (defun ngit-cli--alias-options (name args)
   "Consume safe global options in alias NAME's ARGS."
@@ -1415,6 +1412,8 @@ before status prints anything."
 (defun ngit-cli--shell-alias (repo value args)
   "Run shell alias VALUE with appended ARGS in REPO's worktree."
   (require 'ngit-hook)
+  (require 'ngit-exec-path)
+  (ngit-exec-path-setup)
   (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
       (progn
         (when (and args (member (getenv "NGIT_WINDOWS_SHELL") '(nil "")))
@@ -1471,6 +1470,7 @@ before status prints anything."
     (while (and (listp args) (not (assoc (car args) ngit--commands))
                 (progn
                   (setq alias nil)
+                  (require 'ngit-exec-path)
                   (unless (ngit-cli--external-command-path (car args))
                     (setq repo (condition-case nil (ngit-discover) (error nil))
                           alias (ngit-config-get repo (concat "alias." (car args)))))
@@ -1537,8 +1537,12 @@ before status prints anything."
           (if (numberp args) args
             (let ((cmd (assoc (car args) ngit--commands)))
               (if (null cmd)
-                  (if (ngit-cli--external-command-path (car args))
-                      (ngit-cli--run-external-command args)
+                  (if (progn
+                        (require 'ngit-exec-path)
+                        (ngit-cli--external-command-path (car args)))
+                      (progn
+                        (require 'ngit-external-command)
+                        (ngit-cli--run-external-command args))
                     (progn
                       (ngit-native-write-stderr
                        (format "ngit: unsupported command: %s\n" (car args)))
@@ -1554,16 +1558,22 @@ before status prints anything."
                                    "for-each-ref")))
                     (ngit--option-help (car cmd))
                   (let* ((ngit--quote-policy-repo
-                       (if (member (car cmd) '("init" "clone" "ls-remote" "merge-file" "index-pack" "verify-pack" "config" "diff"))
-                            ;; Only "not a repository" is optional
-                            ;; (setup_git_directory_gently): a bad config or work tree still dies.
-                            (condition-case err (ngit-discover)
-                              (error
-                               (if (and (stringp (cadr err))
-                                        (string-prefix-p "fatal: not a git repository" (cadr err)))
-                                   nil
-                                 (signal (car err) (cdr err)))))
-                          (ngit-discover)))
+                          (if (and (equal (car cmd) "rev-parse")
+                                   (member (cadr args)
+                                           '("--sq-quote" "--local-env-vars")))
+                              nil
+                            (if (member (car cmd)
+                                        '("init" "clone" "ls-remote" "merge-file"
+                                          "index-pack" "verify-pack" "config" "diff"))
+                                ;; Only "not a repository" is optional.
+                                (condition-case err (ngit-discover)
+                                  (error
+                                   (if (and (stringp (cadr err))
+                                            (string-prefix-p
+                                             "fatal: not a git repository" (cadr err)))
+                                       nil
+                                     (signal (car err) (cdr err)))))
+                              (ngit-discover))))
                        (ngit--quote-high-bytes 'config)
                        (cmd-args (cdr args))
                        (ngit-cli--option-retry-args cmd-args)

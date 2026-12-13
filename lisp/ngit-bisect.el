@@ -408,6 +408,8 @@ count, matching bisect.c's cheap path for ordinary history."
     (ngit-bisect--clean repo)))
 
 (defun ngit-bisect--run-command (args)
+  (require 'ngit-exec-path)
+  (ngit-exec-path-setup)
   (let* ((display (mapconcat #'ngit-bisect--quote args " "))
          (stdout (make-temp-file "ngit-bisect-out-"))
          (stderr (make-temp-file "ngit-bisect-err-"))
