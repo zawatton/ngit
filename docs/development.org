@@ -467,6 +467,7 @@ sh test/unknown-options.sh      # unknown, malformed, missing-value and -h optio
 sh test/global-options.sh       # top-level options, version aliases, environment effects and diagnostics
 sh test/missing-options.sh      # add --chmod, blame --line-porcelain, describe --contains, cat-file --batch-all-objects, worktree --lock, merge --into-name and more
 sh test/ref-format.sh          # ref-filter conditional formats, alignment, selectors and rev-list headers against Git
+sh test/ref-order.sh           # upstream with several branch.merge, versionsort.suffix, email/mboxrd pretty, cat-file --unordered
 sh test/option-prefixes.sh      # long-option abbreviations and ambiguity diagnostics against Git
 sh test/commit-options.sh       # commit message sources, metadata, fixup/squash, paths and option errors
 sh test/commit-dry-run.sh       # commit previews match Git without changing index, refs or objects

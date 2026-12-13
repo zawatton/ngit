@@ -65,7 +65,7 @@ When IGNORE-CASE is non-nil, compare string values without case."
                           ((numberp av) (if (< av bv) -1 1))
                           (version
                            (require 'ngit-tag)
-                           (ngit--tag-version-cmp
+                           (ngit--tag-version-cmp-repo repo
                             (ngit--tag-version-key av)
                             (ngit--tag-version-key bv)))
                           (ignore-case

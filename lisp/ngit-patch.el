@@ -111,7 +111,7 @@ current line already taken; ADDRESS selects the stricter phrase set."
   (let ((nl (let ((i (1- (length s)))) (while (and (>= i 0) (/= (aref s i) ?\n)) (setq i (1- i))) i)))
     (- (length s) (1+ nl))))
 
-(defun ngit-patch--from (ident)
+(defun ngit-patch--from (ident &optional no-rfc2047)
   "pp_user_info's From: header for \"NAME <MAIL>\" IDENT."
   (let* ((lt (string-search "<" ident))
          (gt (and lt (string-search ">" ident lt)))
@@ -121,7 +121,7 @@ current line already taken; ADDRESS selects the stricter phrase set."
          (head
           (concat
            "From: "
-           (cond ((ngit-patch--needs-rfc2047 name)
+           (cond ((and (not no-rfc2047) (ngit-patch--needs-rfc2047 name))
                   (setq max-length 76)
                   (ngit-patch--rfc2047 name 6 t))
                  ((string-match-p "[]()<>[:;@,.\"\\]" name)

@@ -1722,9 +1722,50 @@ one pass over the whole message."
       ('fuller (concat out what "Date: " (ngit-show-date (nth 1 split) (nth 2 split) date-mode) "\n"))
       (_ out))))
 
-(defun ngit-pretty-builtin (c fmt date-mode)
-  "Message part of a built-in format FMT (medium, short, full, fuller, raw,
-oneline) for commit C, as git's pretty_print_commit."
+(defun ngit--pretty-email (c mboxrd rev-list)
+  "Format commit C as Git's email or mboxrd pretty output.
+MBOXRD selects pp_remainder's From-line quoting; REV-LIST omits log-tree's
+mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
+  ;; log-tree.c:log_write_email_headers owns the envelope.  pretty.c's
+  ;; pp_user_info, pp_email_subject and pp_remainder format its payload.
+  (let* ((author (ngit--split-ident (ngit--c-author c)))
+         (name-email (car author))
+         (subject (ngit--subject (ngit--c-message c)))
+         (body (ngit--rtrim (ngit--body-text c)))
+         (headers (concat
+                   (if rev-list ""
+                     (concat "From " (ngit--c-hex c) " Mon Sep 17 00:00:00 2001\n"))
+                   (ngit-patch--from name-email rev-list)
+                   "Date: " (ngit-show-date (nth 1 author) (nth 2 author) '(rfc)) "\n"
+                   (if rev-list (concat "Subject: "
+                                        (ngit-patch--wrap subject -9 1 78) "\n")
+                     (ngit-patch--subject-prefix subject 1 1 nil)))))
+    (concat headers
+            (if (ngit-patch--non-ascii-p (ngit-patch--bytes (ngit--c-message c)))
+                "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
+              "")
+            "\n"
+            (if (string= body "") ""
+              (concat
+               (if mboxrd
+                   (let ((lines (split-string body "\n" nil)) (out nil)
+                         (case-fold-search nil))
+                     (dolist (line lines)
+                       (setq line (ngit--rtrim line))
+                       (when (string-match-p "\\`>*From .+" line)
+                         (setq line (concat ">" line)))
+                       (push line out))
+                     (mapconcat #'identity (nreverse out) "\n"))
+                 (mapconcat (lambda (line) (ngit--rtrim line))
+                            (split-string body "\n" nil) "\n"))
+               "\n")))))
+
+(defun ngit-pretty-builtin (c fmt date-mode &optional rev-list)
+  "Message part of a built-in format FMT for commit C, as pretty.c does."
+  (when (memq fmt '(email mboxrd))
+    (require 'ngit-patch))
+  (if (memq fmt '(email mboxrd))
+      (ngit--pretty-email c (eq fmt 'mboxrd) rev-list)
   (if (eq fmt 'oneline)
       (ngit--subject (ngit--c-message c))
     (let ((head
@@ -1748,7 +1789,7 @@ oneline) for commit C, as git's pretty_print_commit."
                       (ngit--pp-remainder (ngit--skip-blank (ngit--message-lines msg))
                                           "    " (eq fmt 'short)
                                           (memq fmt '(medium full fuller))))))
-        (concat (ngit--rtrim (concat head "\n" body)) "\n")))))
+        (concat (ngit--rtrim (concat head "\n" body)) "\n"))))))
 
 (defvar ngit--merge-abbrev 'default)
 
@@ -3502,7 +3543,7 @@ of the file start, and are dropped."
                        (or (null found) (< (length name) (length found))))
               (setq found name)))
           (pcase found
-            ((or "raw" "medium" "short" "fuller" "full") (setq pretty (intern found)))
+            ((or "raw" "medium" "short" "email" "mboxrd" "fuller" "full") (setq pretty (intern found)))
             ("oneline" (setq pretty 'oneline terminator t))
             ("reference" (setq user "%C(auto)%h (%s, %ad)" terminator t)
              (unless date-given (setq date-mode '(short))))
@@ -3556,7 +3597,7 @@ of the file start, and are dropped."
               (setq shown-one t)
               (when ngit--log-show-state (aset ngit--log-show-state 0 t))
               (ngit-graph-show-commit)
-              (unless user
+              (unless (or user (memq pretty '(email mboxrd)))
                 (ngit--emit
                  (if ngit--pp-color "\e[33m" "")
                  (if (eq pretty 'oneline) "" "commit ")

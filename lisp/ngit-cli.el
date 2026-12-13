@@ -831,7 +831,7 @@ fast paths, which use raw bytes."
   ;; define the batch record formats and the object metadata atoms.
   (require 'ngit-objects)
   (require 'ngit-cli-usage)
-  (let ((check nil) (format nil) (batch-mode nil))
+  (let ((check nil) (format nil) (batch-mode nil) (unordered nil))
       (dolist (a args)
         (cond ((or (equal a "--batch") (string-prefix-p "--batch=" a))
                (when batch-mode
@@ -844,8 +844,7 @@ fast paths, which use raw bytes."
                (setq batch-mode "--batch-check" check t
                      format (and (string-match "=" a) (substring a (1+ (string-match "=" a))))))
               ((equal a "--batch-all-objects"))
-              ((equal a "--unordered")
-               (ngit--die-with 129 "fatal: unsupported option --unordered"))
+              ((equal a "--unordered") (setq unordered t))
               ((string-prefix-p "-" a)
                (ngit--option-error "cat-file" a "unsupported cat-file option %s" a))
               (t
@@ -861,7 +860,7 @@ fast paths, which use raw bytes."
                  (apply #'concat (cdr (assoc "cat-file" ngit-cli--usage-texts)))))
         (ngit--die-with 129 ""))
       (when format (ngit--cat-file-batch-format-validate format))
-      (let ((objects (ngit-pack-all-oids repo)))
+      (let ((objects (ngit-pack-all-oids repo unordered)))
         ;; Git's batch-all-objects path enumerates object IDs directly; it does
         ;; not resolve them as revision names (builtin/cat-file.c).
         (dolist (hex objects)

@@ -196,7 +196,7 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
                        (or (null found) (< (length name) (length found))))
               (setq found name)))
           (pcase found
-            ((or "raw" "medium" "short" "fuller" "full") (cons (intern found) nil))
+            ((or "raw" "medium" "short" "email" "mboxrd" "fuller" "full") (cons (intern found) nil))
             ("oneline" (cons 'oneline nil))
             ("reference" (cons 'reference nil))
             (_ (ngit--die "fatal: invalid --pretty format: %s" spec)))))))))
@@ -268,7 +268,7 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
                   (unless ngit--decorations (ngit--load-decorations repo)))
                 (setq body (if user-format
                                (ngit-format-user c user-format date-mode)
-                             (ngit-pretty-builtin c pretty date-mode)))
+                             (ngit-pretty-builtin c pretty date-mode t)))
               (cond
                ((eq pretty 'oneline)
                 (unless graph (ngit--emit (ngit--revision-mark c)))

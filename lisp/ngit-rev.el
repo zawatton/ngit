@@ -384,22 +384,20 @@ remote-tracking ref through remote.R.fetch."
                (ngit--die "fatal: cannot resolve 'simple' push to a single destination"))
              cur)))))))
 
-(defun ngit-rev-upstream-ref (repo branch &optional first-merge)
+(defun ngit-rev-upstream-ref (repo branch &optional _first-merge)
   "The upstream ref of BRANCH for BRANCH@{upstream}, or die as git does.
 An empty BRANCH or HEAD is the current branch (branch_get_upstream).
-With FIRST-MERGE, use remote.c's first branch.merge value for ref-filter."
+Use remote.c's first branch.merge value when several are configured."
   (setq branch (ngit-rev--branch-name repo branch))
   (require 'ngit-config)
   (let ((remote (ngit-config-get repo (concat "branch." branch ".remote")))
-        (merge (if first-merge
-                   (car (ngit-config-get-all repo (concat "branch." branch ".merge")))
-                 (ngit-config-get repo (concat "branch." branch ".merge")))))
+        (merge (car (ngit-config-get-all repo (concat "branch." branch ".merge")))))
     (unless (and (stringp remote) (stringp merge))
       (if (ngit-resolve-ref repo (concat "refs/heads/" branch))
           (ngit--die "fatal: no upstream configured for branch '%s'" branch)
         (ngit--die "fatal: no such branch: '%s'" branch)))
     (require 'ngit-status)
-    (or (ngit--upstream repo branch first-merge)
+    (or (ngit--upstream repo branch)
         (ngit--die "fatal: upstream branch '%s' not stored as a remote-tracking branch"
                    merge))))
 

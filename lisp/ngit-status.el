@@ -86,14 +86,11 @@ one concatenation for each byte that needs quoting."
 
 ;;;; Branch and tracking information
 
-(defun ngit--upstream (repo branch &optional first-merge)
+(defun ngit--upstream (repo branch &optional _first-merge)
   "Return BRANCH's upstream ref or nil.
-With FIRST-MERGE, use the first branch.merge value as remote.c does for
-ref-filter atoms; existing callers retain config-get's last-value behavior."
+Git's remote.c uses the first branch.merge value when a branch has several."
   (let ((remote (ngit-config-get repo (concat "branch." branch ".remote")))
-        (merge (if first-merge
-                   (car (ngit-config-get-all repo (concat "branch." branch ".merge")))
-                 (ngit-config-get repo (concat "branch." branch ".merge")))))
+        (merge (car (ngit-config-get-all repo (concat "branch." branch ".merge")))))
     (when (and (stringp merge) (stringp remote))
       (if (string= remote ".")
           merge

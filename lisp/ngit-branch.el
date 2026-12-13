@@ -621,6 +621,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
            (pcase key
              ("refname" (aref item 1))
              ("objectname" (aref item 2))
+             ((or "version:refname" "v:refname") (aref item 1))
              ((or "committerdate" "creatordate")
               (let ((c (ngit--commit-of repo (aref item 2))))
                 (if c (ngit--c-date (ngit-parse-commit-object repo c)) 0)))
@@ -641,7 +642,13 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                             (name (if rev (substring k 1) k))
                             (va (funcall key-value a name))
                             (vb (funcall key-value b name))
+                            (version (member name '("version:refname" "v:refname")))
                             (c (cond ((equal va vb) 0)
+                                     (version
+                                      (require 'ngit-tag)
+                                      (ngit--tag-version-cmp-repo
+                                       repo (ngit--tag-version-key va)
+                                       (ngit--tag-version-key vb)))
                                      ((if (stringp va) (string< va vb) (< va vb)) -1)
                                      (t 1))))
                        (unless (= c 0)
@@ -695,8 +702,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                         (or (null no-merged) (not (seq-find (lambda (m) (ngit--in-merge-bases repo c m)) no-merged))))))
                items))))
     (setq items (ngit--branch-sort repo items (or (plist-get opts :sort)
-                                                  (let ((v (ngit-config-get repo "branch.sort")))
-                                                    (and (stringp v) (list v)))
+                                                  (ngit-config-get-all repo "branch.sort")
                                                   '("refname"))))
     (when (or (plist-get opts :format) (plist-get opts :color)
               (and (not verbose) (ngit--column-options repo "branch" (plist-get opts :column))))

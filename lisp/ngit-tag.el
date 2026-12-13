@@ -78,6 +78,56 @@
               (- (aref rx 1) (aref ry 1)))))
          (t result))))))
 
+(defun ngit--tag-version-suffixes (repo)
+  "Return configured `versionsort.suffix' values, including its legacy alias.
+The deprecated `versionsort.prereleasesuffix' values are used only when no
+modern suffix is configured, matching Git's versioncmp.c configuration."
+  (let ((suffixes (ngit-config-get-all repo "versionsort.suffix"))
+        (legacy (ngit-config-get-all repo "versionsort.prereleasesuffix")))
+    (when (and suffixes legacy
+               (not (equal (cons suffixes legacy) ngit--tag-version-warning-state)))
+      (setq ngit--tag-version-warning-state (cons suffixes legacy))
+      (ngit-native-write-stderr
+       "warning: ignoring versionsort.prereleasesuffix because versionsort.suffix is set\n"))
+    (if suffixes suffixes legacy)))
+
+(defvar ngit--tag-version-warning-state nil
+  "Last modern and legacy suffix pair diagnosed by versioncmp sorting.")
+
+(defun ngit--tag-version-suffix-match (name off suffixes)
+  "Find the preferred configured suffix in NAME around differing byte OFF.
+This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
+  (let ((best-start nil) (best-length -1) (best-index -1) (index 0))
+    (dolist (suffix suffixes)
+      (let ((len (length suffix)))
+        (when (>= len 0)
+          (let ((start (max 0 (- off len)))
+                (limit (if (> len best-length) best-start
+                         (and best-start (1- best-start)))))
+            (setq limit (or limit off))
+            (while (and (<= start limit)
+                        (or (> (+ start len) (length name))
+                            (not (string= suffix (substring name start (+ start len))))))
+              (setq start (1+ start)))
+            (when (and (<= start limit) (<= (+ start len) (length name)))
+              (setq best-start start best-length len best-index index)))))
+      (setq index (1+ index)))
+    (and best-start (cons best-index best-start))))
+
+(defun ngit--tag-version-cmp-repo (repo a b)
+  "Compare version keys A and B using REPO's versionsort suffix config."
+  (let* ((x (aref a 0)) (y (aref b 0))
+         (common (compare-strings x nil nil y nil nil)))
+    (if (eq common t) 0
+      (let* ((off (1- (abs common)))
+             (suffixes (ngit--tag-version-suffixes repo))
+             (mx (ngit--tag-version-suffix-match x off suffixes))
+             (my (ngit--tag-version-suffix-match y off suffixes)))
+        (cond ((and (null mx) (null my)) (ngit--tag-version-cmp a b))
+              ((null mx) 1) ((null my) -1)
+              ((< (car mx) (car my)) -1) ((> (car mx) (car my)) 1)
+              (t (ngit--tag-version-cmp a b)))))))
+
 (defun ngit--tag-sort (repo items keys icase)
   "Sort ITEMS by KEYS, last key primary; cache values before sorting."
   (let ((specs nil))
@@ -95,7 +145,7 @@
             (push
              (cond
               ((member key '("version:refname" "v:refname"))
-               (ngit--tag-version-key (aref it 0)))
+               (ngit--tag-version-key (concat "refs/tags/" (aref it 0))))
               ((member key '("creatordate" "taggerdate"))
                  (let* ((parsed (ngit--tag-object repo it))
                         (header (cond ((eq (aref it 2) 'tag) "tagger")
@@ -115,8 +165,8 @@
                   (unless (equal x y)
                     (setq decided t
                           result (if (member (car spec) '("version:refname" "v:refname"))
-                                     (if (cdr spec) (> (ngit--tag-version-cmp x y) 0)
-                                       (< (ngit--tag-version-cmp x y) 0))
+                                     (if (cdr spec) (> (ngit--tag-version-cmp-repo repo x y) 0)
+                                       (< (ngit--tag-version-cmp-repo repo x y) 0))
                                    (if (cdr spec)
                                        (if (stringp x) (string< y x) (< y x))
                                      (if (stringp x) (string< x y) (< x y))))))))
@@ -166,8 +216,7 @@
             ;; NAME HEX TYPE PARSED SORT-NAME SORT-VALUES.
             (push (vector name hex nil nil folded nil) items)))))
     (setq items (ngit--tag-sort repo items
-                                (or keys (let ((v (ngit-config-get repo "tag.sort")))
-                                           (and (stringp v) (list v)))
+                                (or keys (ngit-config-get-all repo "tag.sort")
                                     '("refname")) icase))
     (if (or format (and (null lines) (ngit--column-options repo "tag" column)))
         (let ((output (mapcar (lambda (it) (if format (ngit--ref-format repo (concat "refs/tags/" (aref it 0)) (aref it 1) format) (aref it 0))) items))

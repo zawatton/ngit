@@ -80,30 +80,52 @@ Gitlinks point into another repository and are not graph edges here."
         (when hex (push (cons (and kind (intern kind)) hex) out)))))
     (nreverse out)))
 
-(defun ngit-pack-loose-oids (repo)
-  "Return sorted names of the loose objects in REPO."
-  (let ((dir (ngit--objects-dir repo)) out)
-    (dolist (sub (directory-files dir nil nil t))
-      (when (and (ngit-hex-p sub 2) (file-directory-p (concat dir sub)))
-        (dolist (name (directory-files (concat dir sub) nil nil t))
-          (when (ngit-hex-p name 38) (push (concat sub name) out)))))
-    (sort out #'string<)))
+(defun ngit-pack-loose-oids (repo &optional unordered)
+  "Return loose object names in REPO; UNORDERED uses Git traversal order."
+  (let* ((dir (ngit--objects-dir repo))
+         (subs (seq-filter (lambda (name) (and (ngit-hex-p name 2)
+                                               (file-directory-p (concat dir name))))
+                           (directory-files dir nil nil t)))
+         (out nil))
+    ;; for_each_loose_object walks fanout directories by byte value, then
+    ;; leaves order within each directory to readdir.
+    (when unordered (setq subs (sort subs #'string<)))
+    (dolist (sub subs)
+      (dolist (name (directory-files (concat dir sub) nil nil unordered))
+        (when (ngit-hex-p name 38) (push (concat sub name) out))))
+    (if unordered (nreverse out) (sort out #'string<))))
 
-(defun ngit-pack-all-oids (repo)
-  "Return sorted distinct names of loose and packed objects in REPO."
+(defun ngit-pack-all-oids (repo &optional unordered)
+  "Return distinct object names in REPO; UNORDERED follows Git traversal."
   (let ((seen (make-hash-table :test 'equal)) out)
-    (dolist (pack (ngit-repo-packs repo))
-      (let* ((n (aref pack 2))
-             (names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 n)))
-             (i 0))
-        (while (< i n)
-          (let ((hex (ngit-hex (substring names (* i 20) (* (1+ i) 20)))))
-            (unless (gethash hex seen)
-              (puthash hex t seen) (push hex out)))
-          (setq i (1+ i)))))
-    (dolist (hex (ngit-pack-loose-oids repo))
-      (unless (gethash hex seen) (puthash hex t seen) (push hex out)))
-    (sort out #'string<)))
+    (if unordered
+        (progn
+          ;; builtin/cat-file.c visits loose objects before packed objects.
+          (let ((loose (ngit-pack-loose-oids repo t)))
+            (setq out (reverse loose))
+            (dolist (hex loose) (puthash hex t seen)))
+          ;; PACK_ORDER is pack-file offset order; index names are oid-sorted.
+          (dolist (pack (ngit-repo-packs repo))
+            (let* ((n (aref pack 2))
+                   (names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 n)))
+                   (entries nil))
+              (dotimes (i n)
+                (push (cons (ngit--pack-offset pack i)
+                            (ngit-hex (substring names (* i 20) (* (1+ i) 20)))) entries))
+              (dolist (entry (sort entries (lambda (a b) (< (car a) (car b)))))
+                (unless (gethash (cdr entry) seen)
+                  (puthash (cdr entry) t seen) (push (cdr entry) out)))))
+          (nreverse out))
+      (progn
+        (dolist (hex (ngit-pack-loose-oids repo))
+          (unless (gethash hex seen) (puthash hex t seen) (push hex out)))
+        (dolist (pack (ngit-repo-packs repo))
+          (let* ((n (aref pack 2))
+                 (names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 n))))
+            (dotimes (i n)
+              (let ((hex (ngit-hex (substring names (* i 20) (* (1+ i) 20)))))
+                (unless (gethash hex seen) (puthash hex t seen) (push hex out))))))
+        (sort out #'string<)))))
 
 (defun ngit-object-log-files (repo)
   "Return (REFNAME . PATH) entries for REPO's reflogs, in name order."
