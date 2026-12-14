@@ -268,36 +268,48 @@ entries on demand; malformed or absent author identities have timestamp 0."
 (defvar ngit--notes-resolved nil)
 (defvar ngit--notes-active-refs nil)
 
+(defun ngit--log-default-notes-present-p (repo)
+  "Return non-nil when REPO may have default notes refs or notes config."
+  (let ((entries (ngit-config-entries repo)) configured)
+    (dolist (entry entries)
+      (when (member (car entry) '("core.notesref" "notes.displayref"))
+        (setq configured t)))
+    ;; Scan the environment once: getenv is costly on NeLisp.
+    (dolist (var process-environment)
+      (when (and (> (length var) 10) (eq (aref var 0) ?G) (eq (aref var 4) ?N)
+                 (or (string-prefix-p "GIT_NOTES_REF=" var)
+                     (string-prefix-p "GIT_NOTES_DISPLAY_REF=" var)))
+        (setq configured t)))
+    (or configured
+        (file-regular-p (ngit--ref-file repo "refs/notes/commits"))
+        (ngit--packed-ref repo "refs/notes/commits"))))
+
 (defun ngit--log-notes-text (repo c &optional formatted)
   "Return notes text for commit C when enabled, lazily loading notes.c support."
   (unless ngit--notes-disabled
     (unless ngit--notes-resolved
-      (setq ngit--notes-resolved t
-            ngit--notes-active-refs
-            (or ngit--notes-refs (ngit--log-default-note-refs repo)))
-      (setq ngit--notes-active-refs
-            (apply #'append
-                   (mapcar
-                    (lambda (ref)
-                      (if (ngit--glob-special-p ref 0)
-                          (let (matches)
-                            (dolist (entry (ngit-list-refs repo "refs/notes/"))
-                              (when (ngit--ref-glob-match ref (car entry))
-                                (push (car entry) matches)))
-                            (nreverse matches))
-                        (list ref)))
-                    ngit--notes-active-refs)))
-      (setq ngit--notes-active-refs
-            (seq-filter
-             (lambda (ref)
-               (if (ngit-resolve-ref repo ref) t
-                 (unless (string= ref (or (getenv "GIT_NOTES_REF")
-                                          (ngit-config-get repo "core.notesRef")
-                                          "refs/notes/commits"))
-                   (ngit-native-write-stderr
-                    (format "warning: notes ref %s is invalid\n" ref)))
-                 nil))
-             ngit--notes-active-refs)))
+      (setq ngit--notes-resolved t)
+      (when (or ngit--notes-refs (ngit--log-default-notes-present-p repo))
+        (let ((refs nil) (base nil))
+          ;; notes.c expands globbed display refs, then drops refs that do
+          ;; not resolve, warning for all but the default one.
+          (dolist (ref (or ngit--notes-refs (ngit--log-default-note-refs repo)))
+            (if (ngit--glob-special-p ref 0)
+                (dolist (entry (ngit-list-refs repo "refs/notes/"))
+                  (when (ngit--ref-glob-match ref (car entry))
+                    (push (car entry) refs)))
+              (push ref refs)))
+          (dolist (ref (nreverse refs))
+            (if (ngit-resolve-ref repo ref)
+                (push ref ngit--notes-active-refs)
+              (unless base
+                (setq base (or (getenv "GIT_NOTES_REF")
+                               (ngit-config-get repo "core.notesRef")
+                               "refs/notes/commits")))
+              (unless (string= ref base)
+                (ngit-native-write-stderr
+                 (format "warning: notes ref %s is invalid\n" ref)))))
+          (setq ngit--notes-active-refs (nreverse ngit--notes-active-refs)))))
     (when ngit--notes-active-refs
       (require 'ngit-notes)
       (ngit-notes-for-object repo (ngit--c-hex c) ngit--notes-active-refs formatted))))
