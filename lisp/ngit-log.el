@@ -21,6 +21,7 @@
 (declare-function ngit-log-diff-options--prepare-changes "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--run "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--status "ngit-log-diff-options")
+(declare-function ngit--show-merge-diff "ngit-show-merge" (repo commit))
 (declare-function ngit-diff--stat-entries "ngit-diff-stat-layout"
                   (repo changes &optional context))
 
@@ -1815,7 +1816,7 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
 (defun ngit-pretty-builtin (c fmt date-mode &optional rev-list)
   "Message part of a built-in format FMT for commit C, as pretty.c does."
   (when (memq fmt '(email mboxrd))
-    (require 'ngit-patch))
+    (require 'ngit-format-patch))
   (if (memq fmt '(email mboxrd))
       (ngit--pretty-email c (eq fmt 'mboxrd) rev-list)
   (if (eq fmt 'oneline)
@@ -3679,7 +3680,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                                     (if (and combined ngit-diff--zero)
                                         (ngit-diff--emit-machine-record separator)
                                       (ngit--emit separator))))
-                                (cond (combined (ngit--show-merge-diff repo c))
+                                (cond (combined
+                                       (require 'ngit-show-merge)
+                                       (ngit--show-merge-diff repo c))
                                       ((cdr pre) (ngit--emit (cdr pre)))
                                       (t (ngit--emit-log-diff repo changes)))
                                 (nreverse ngit--out)))
