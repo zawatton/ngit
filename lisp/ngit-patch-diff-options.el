@@ -66,10 +66,10 @@
                     "--submodule" "--check" "--ws-error-highlight" "--diff-filter"
                     "--rotate-to" "--skip-to" "--inter-hunk-context"
                     "-S" "-G" "--pickaxe-string" "--find-object"
-                    "--stat" "--no-stat" "--stat-width" "--stat-name-width"
+                    "--stat" "--no-stat" "--numstat" "--summary" "--stat-width" "--stat-name-width"
                     "--stat-graph-width" "--stat-count" "--dirstat"
                     "--dirstat-by-file" "--cumulative" "--compact-summary"
-                    "--no-compact-summary"))
+                    "--no-compact-summary" "-M" "-p"))
       (seq-some (lambda (prefix) (string-prefix-p prefix arg))
                 '("--src-prefix=" "--dst-prefix=" "--line-prefix="
                   "--output-indicator-new=" "--output-indicator-old="
@@ -85,7 +85,12 @@
 (defun ngit-patch-diff-options--parse (arg args)
   "Parse format-patch diff ARG and return the option result pair."
   (cond
-   ((string= arg "--no-stat")
+   ;; diff.c defaults to rename detection in this implementation; -M only
+   ;; makes the caller's intent explicit for format-patch.
+   ((string= arg "-M") (cons t args))
+   ;; builtin/log.c: format-patch documents -p as a synonym of --no-stat
+   ;; (both set DIFF_FORMAT_PATCH, which drops the default diffstat).
+   ((member arg '("-p" "--no-stat"))
     (setq ngit-patch--no-stat t)
     (cons t args))
    ((ngit-diff-format--shared-option-p arg)

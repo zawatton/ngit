@@ -189,7 +189,7 @@ log, format-patch ignores color.ui and color.diff.")
 
 (defun ngit-patch--diff-option-candidate-p (arg)
   "Cheaply identify ARG as a possible format-patch diff option."
-  (or (member arg '("-W" "-D" "-a" "-S" "-G"))
+  (or (member arg '("-W" "-D" "-a" "-S" "-G" "-M" "-p"))
       (string-prefix-p "-I" arg)
       (and (> (length arg) 2)
            (or (and (memq (aref arg 0) '(?-))
@@ -200,6 +200,7 @@ log, format-patch ignores color.ui and color.diff.")
                       (pcase ch
                         (?s (or (string-prefix-p "--src-prefix" arg)
                                 (string-prefix-p "--stat" arg)
+                                (string-prefix-p "--summary" arg)
                                 (string-prefix-p "--skip-to" arg)
                                 (string-prefix-p "--submodule" arg)))
                         (?d (or (string-prefix-p "--dst-prefix" arg)
@@ -208,7 +209,7 @@ log, format-patch ignores color.ui and color.diff.")
                                 (string-prefix-p "--default-prefix" arg)))
                         (?l (string-prefix-p "--line-prefix" arg))
                         (?n (member arg '("--no-prefix" "--no-function-context"
-                                          "--no-stat"
+                                          "--no-stat" "--numstat"
                                           "--no-text" "--no-ext-diff"
                                           "--no-textconv" "--no-rename-empty"
                                           "--no-compact-summary")))

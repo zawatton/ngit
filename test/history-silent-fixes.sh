@@ -138,16 +138,17 @@ check 'format-patch invalid note ref' format-patch --stdout --notes=refs/notes/m
 check 'log invalid note ref' log --notes=refs/notes/missing --format='%N' -1 "$change"
 check 'log mboxrd empty message' log -1 --format=mboxrd "$empty_message"
 
+# These summary formats are implemented by format-patch and match Git's
+# diff body placement, including colored diffs.
+check 'format-patch notes summary' format-patch --stdout --notes --color=always --summary -1 "$change"
+check 'format-patch notes numstat' format-patch --stdout --notes --color=always --numstat -1 "$change"
+
 # Unsupported cases must fail explicitly instead of silently producing a
-# plausible but incomplete mail. Git supports these; ngit currently documents
-# them as exclusions until cover-letter generation is implemented.
-for args in '--cover-letter' '--notes --color=always --summary' \
-  '--notes --color=always --numstat'; do
-  set -- $args
-  run_ngit format-patch --stdout "$@" -1 >"$out/unsupported.out" 2>"$out/unsupported.err"; rc=$?
-  if [ "$rc" -ne 0 ] && [ -s "$out/unsupported.err" ]; then pass=$((pass + 1))
-  else fail=$((fail + 1)); echo "FAIL unsupported format-patch $args was not rejected"; fi
-done
+# plausible but incomplete mail.  Git supports --cover-letter; ngit
+# rejects it until cover-letter generation is implemented.
+run_ngit format-patch --stdout --cover-letter -1 >"$out/unsupported.out" 2>"$out/unsupported.err"; rc=$?
+if [ "$rc" -ne 0 ] && [ -s "$out/unsupported.err" ]; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL unsupported format-patch --cover-letter was not rejected"; fi
 
 echo "history-silent-fixes: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
