@@ -352,7 +352,12 @@ Return nil for zero, or its clamped diff abbreviation width."
                                                 (require 'ngit-diff-options)
                                                 (ngit-diff-options--parse a args "diff"))))
       (cond (end (push a paths))
-            (option-result (setq args (cdr option-result)))
+            (option-result
+             ;; Word diff is not wired into the no-index renderer; keep the
+             ;; error rather than print an ordinary patch.
+             (when ngit-diff--word-diff-mode
+               (ngit--die "unsupported diff option %s" a))
+             (setq args (cdr option-result)))
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))

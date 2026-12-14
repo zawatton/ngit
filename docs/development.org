@@ -474,6 +474,7 @@ sh test/diff-output-options.sh # diff prefixes, --output, indicators, --stat-*/-
 sh test/diff-algorithms.sh     # minimal/patience/histogram/anchored, indent heuristic, -I, word diff, --color-moved=plain
 sh test/apply-options.sh       # apply include/exclude/directory, numstat/summary, whitespace, --reject, --3way
 sh test/verify-pack-options.sh # verify-pack -s/--stat-only, --object-format, verbosity
+sh test/diff-apply-guards.sh   # apply --whitespace=fix default rules; errors kept for zebra/blocks colour-moved, --submodule=log|diff, no-index word diff
 sh test/option-prefixes.sh      # long-option abbreviations and ambiguity diagnostics against Git
 sh test/commit-options.sh       # commit message sources, metadata, fixup/squash, paths and option errors
 sh test/commit-dry-run.sh       # commit previews match Git without changing index, refs or objects

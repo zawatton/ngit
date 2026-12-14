@@ -244,7 +244,10 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
       ("--submodule"
        (setq value (or value "short"))
        (unless (member value '("short" "log" "diff"))
-         (ngit--die-with 129 "error: failed to parse --submodule option parameter: '%s'" value)))
+         (ngit--die-with 129 "error: failed to parse --submodule option parameter: '%s'" value))
+       ;; Submodule log and diff rendering (submodule.c) is not implemented.
+       (unless (equal value "short")
+         (ngit--die "unsupported diff option %s" arg)))
       ("--check" (setq ngit-diff--check t))
       ("--ws-error-highlight"
        (unless value

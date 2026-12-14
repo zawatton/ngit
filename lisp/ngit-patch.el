@@ -944,7 +944,7 @@ so the walk reports it under its own name."""
                    ((and (= kind ?+) (not no-add))
                     (let ((data (ngit-patch--line-data line)))
                       (when (equal ngit-patch--whitespace-mode "fix")
-                        (setq data (replace-regexp-in-string "[ \t]+\\(\r?\n\\)?\\'" "\\1" data)))
+                        (setq data (ngit-patch--ws-fix-line data)))
                       (push data replacement))))))
               (setq replacement (vconcat (nreverse replacement))
                     lines (vconcat (seq-subseq lines 0 pos) replacement
@@ -954,6 +954,61 @@ so the walk reports it under its own name."""
                                      (seq-subseq patched (+ pos count)))))))))
     (if (and failed (not reject)) nil
       (cons (mapconcat #'identity lines "") (nreverse offsets)))))
+
+(defun ngit-patch--ws-error-string (text)
+  "Describe TEXT's errors under Git's default rules, or return nil.
+TEXT is a line without its newline.  Like ws.c:ws_check_emit_1, the
+indent is checked only before trailing whitespace, and the names follow
+whitespace_error_string."
+  (let* ((end (length text)) (trail end) (i 0) (space nil) (before-tab nil))
+    (when (and (> end 0) (= (aref text (1- end)) ?\r))
+      (setq trail (1- end)))
+    (while (and (> trail 0) (memq (aref text (1- trail)) '(?\s ?\t ?\r ?\f ?\v)))
+      (setq trail (1- trail)))
+    (while (and (< i trail) (memq (aref text i) '(?\s ?\t)))
+      (if (= (aref text i) ?\s) (setq space t)
+        (when space (setq before-tab t)))
+      (setq i (1+ i)))
+    (let ((trailing (< trail end)))
+      (cond ((and trailing before-tab) "trailing whitespace, space before tab in indent")
+            (trailing "trailing whitespace")
+            (before-tab "space before tab in indent")))))
+
+(defun ngit-patch--ws-fix-line (data)
+  "Return DATA fixed under Git's default whitespace rules.
+This is ws.c:ws_fix_copy with blank-at-eol and space-before-tab: the
+newline is kept, a CR before it and trailing whitespace are dropped, and
+spaces in the indent up to its last tab are removed unless eight of them
+make a tab."
+  (let* ((len (length data))
+         (nl (and (> len 0) (= (aref data (1- len)) ?\n)))
+         (end (if nl (1- len) len)))
+    (when (and nl (> end 0) (= (aref data (1- end)) ?\r))
+      (setq end (1- end)))
+    (while (and (> end 0) (memq (aref data (1- end)) '(?\s ?\t ?\r ?\n ?\f ?\v)))
+      (setq end (1- end)))
+    (let ((i 0) (last-tab -1) (last-space -1) (need-fix nil) (out nil))
+      (while (and (< i end) (memq (aref data i) '(?\s ?\t)))
+        (if (= (aref data i) ?\t)
+            (progn (setq last-tab i)
+                   (when (>= last-space 0) (setq need-fix t)))
+          (setq last-space i))
+        (setq i (1+ i)))
+      (if (not need-fix)
+          (concat (substring data 0 end) (if nl "\n" ""))
+        (let ((spaces 0) (j 0))
+          (while (<= j last-tab)
+            (if (/= (aref data j) ?\s)
+                (setq spaces 0 out (cons (aref data j) out))
+              (setq spaces (1+ spaces))
+              (when (= spaces 8)
+                (setq out (cons ?\t out) spaces 0)))
+            (setq j (1+ j)))
+          (while (> spaces 0)
+            (setq out (cons ?\s out) spaces (1- spaces)))
+          (concat (apply #'string (nreverse out))
+                  (substring data (1+ last-tab) end)
+                  (if nl "\n" "")))))))
 
 (defun ngit-patch--target-path (patch reverse)
   (if reverse (plist-get patch :old) (plist-get patch :new)))
@@ -1530,7 +1585,7 @@ so the walk reports it under its own name."""
       (apply #'concat (nreverse parts)))))
 
 (defun ngit-patch--warn-whitespace (data label reverse mode &optional quiet)
-  (let ((line-no 0) (count 0) (details 0) (pending-blank nil)
+  (let ((line-no 0) (count 0) (fixed 0) (details 0) (pending-blank nil)
         (marker (if reverse ?- ?+)) (header (if reverse "--- " "+++ ")))
     (dolist (line (append (ngit-xdiff--split data) (list "")))
       (setq line-no (1+ line-no))
@@ -1539,6 +1594,10 @@ so the walk reports it under its own name."""
                            (string= (ngit-patch--strip-line (substring line 1)) ""))))
         (when (or (string= line "") (string-prefix-p "-- " line)
                   (string-prefix-p "diff --git " line))
+          ;; apply.c removes such lines when fixing; ngit does not, so keep
+          ;; the error rather than write a different file.
+          (when (equal mode "fix")
+            (ngit--die "ngit: apply: unsupported argument --whitespace=fix for a new blank line at EOF"))
           (setq count (1+ count))
           (when (< details 5)
             (setq details (1+ details))
@@ -1554,18 +1613,20 @@ so the walk reports it under its own name."""
                (text (if (string-suffix-p "\n" text) (substring text 0 -1) text)))
           (cond
            ((string= text "") (unless pending-blank (setq pending-blank line-no)))
-           ((or (and (> (length text) 0)
-                     (memq (aref text (1- (length text))) '(?\s ?\t)))
-                (string-match-p "\\` +\t" text))
+           ((ngit-patch--ws-error-string text)
             (setq count (1+ count))
+            ;; ws.c:ws_fix_copy does not report a line as fixed when only
+            ;; the CR before its newline goes.
+            (when (ngit-patch--ws-error-string
+                   (if (string-suffix-p "\r" text) (substring text 0 -1) text))
+              (setq fixed (1+ fixed)))
             (when (< details 5)
               (setq details (1+ details))
               (unless quiet
                 (ngit-native-write-stderr
                  (concat label ":" (number-to-string line-no) ": "
-                         (if (string-match-p "\\` +\t" text)
-                             "space before tab in indent." "trailing whitespace.")
-                         "\n" text "\n")))))))))
+                         (ngit-patch--ws-error-string text) ".\n"
+                         text "\n")))))))))
       (when (> count 0)
       (when (> count details)
         (unless quiet
@@ -1574,9 +1635,9 @@ so the walk reports it under its own name."""
                    (- count details) (if (= (- count details) 1) "" "s")))))
       (unless quiet
         (ngit-native-write-stderr
-         (if (equal mode "fix")
+         (if (and (equal mode "fix") (> fixed 0))
              (format "warning: %d line%s applied after fixing whitespace errors.\n"
-                     count (if (= count 1) "" "s"))
+                     fixed (if (= fixed 1) "" "s"))
            (format "%s: %d line%s add%s whitespace errors.\n"
                    (if (member mode '("error" "error-all")) "error" "warning")
                    count (if (= count 1) "" "s") (if (= count 1) "s" ""))))))
@@ -1701,6 +1762,12 @@ so the walk reports it under its own name."""
                 (if (and check (not apply-requested)) "nowarn" "warn")))
       (when (equal ngit-patch--whitespace-mode "strip")
         (setq ngit-patch--whitespace-mode "fix")))
+    ;; Fixing follows only Git's default whitespace rules
+    ;; (ngit-patch--ws-fix-line); other core.whitespace rule sets keep the
+    ;; error rather than rewrite lines differently from ws.c.
+    (when (and (equal ngit-patch--whitespace-mode "fix")
+               (ngit-config-get repo "core.whitespace"))
+      (ngit--die "ngit: apply: unsupported argument --whitespace=fix with core.whitespace"))
     (let* ((data (or input (ngit-patch--read-inputs files)))
            (patches (ngit-patch--parse data p-value reject)) all-patches)
       (unless (or patches allow-empty)

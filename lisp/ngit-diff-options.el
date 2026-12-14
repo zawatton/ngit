@@ -6,6 +6,8 @@
 (defvar ngit-diff--word-diff-regex)
 (defvar ngit-diff--color-moved-mode)
 (defvar ngit-diff--color-moved-ws)
+(defvar ngit-color-moved--unsupported-option nil
+  "The --color-moved argument naming a mode ngit does not render, or nil.")
 (defvar ngit-diff--aggregate-moved-output nil)
 (defvar ngit-xdiff-algorithm)
 (defvar ngit-xdiff-anchors)
@@ -228,9 +230,14 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
             ((member value '("false" "no" "off" "0")) (setq value nil))
             ((not (member value '("default" "zebra" "blocks" "plain" "dimmed-zebra")))
              (ngit--die-with 129 "error: bad --color-moved argument: %s" value)))
+      ;; Only plain moved-line colouring matches diff.c; the block and zebra
+      ;; modes fail when colour output would use them (ngit-color-moved-apply).
+      (setq ngit-color-moved--unsupported-option
+            (and (member value '("default" "zebra" "blocks" "dimmed-zebra")) arg))
       (setq ngit-diff--color-moved-mode value handled t))
      ((string= arg "--no-color-moved")
-      (setq ngit-diff--color-moved-mode nil handled t))
+      (setq ngit-diff--color-moved-mode nil
+            ngit-color-moved--unsupported-option nil handled t))
      ((string-prefix-p "--color-moved-ws=" arg)
       (setq value (string-trim (substring arg 17)))
       (if (string= value "no")

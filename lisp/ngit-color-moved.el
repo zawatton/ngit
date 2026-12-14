@@ -10,6 +10,8 @@
 
 (defconst ngit-color-moved--sgr-regexp "\e\\[[0-9;]*m")
 
+(defvar ngit-color-moved--unsupported-option)
+
 (defun ngit-color-moved--plain (line)
   "Return LINE with ANSI SGR sequences removed."
   (replace-regexp-in-string ngit-color-moved--sgr-regexp "" line))
@@ -113,6 +115,8 @@ WHITESPACE selects `ignore-all-space', `ignore-space-change',
 `ignore-space-at-eol', or `allow-indentation-change'.
 Returns ANSI strings using Git's bold magenta deletion and bold cyan
 insertion colors for plain mode."
+  (when ngit-color-moved--unsupported-option
+    (ngit--die "unsupported diff option %s" ngit-color-moved--unsupported-option))
   (setq mode (if (stringp mode) (intern mode) mode)
         whitespace (ngit-color-moved--whitespace-mode whitespace))
   (if (or (null mode) (eq mode 'none) (string-empty-p hunks)
