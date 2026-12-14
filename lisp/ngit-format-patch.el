@@ -105,21 +105,25 @@ current line already taken; ADDRESS selects the stricter phrase set."
             (if (< max-length (+ (ngit-patch--last-line-length head) 2 (length mail) 1)) "\n" "")
             " <" mail ">\n")))
 
-(defun ngit-patch--subject-prefix (subject number total numbered)
+(defun ngit-patch--subject-prefix (subject number total numbered &optional keep-subject)
   "pp_email_subject: the Subject: header, wrapped or RFC 2047 encoded."
-  (let ((prefix (concat "Subject: [PATCH"
-                        (if numbered
+  (let ((prefix (concat "Subject: " (unless keep-subject "[PATCH")
+                        (if (and numbered (not keep-subject))
                             (format (concat " %0" (number-to-string
                                                     (length (number-to-string total)))
                                             "d/%d")
                                     number total)
                           "")
-                        "] ")))
-    (concat prefix
-            (if (ngit-patch--needs-rfc2047 subject)
-                (ngit-patch--rfc2047 subject (length prefix) nil)
-              (ngit-patch--wrap subject (- (length prefix)) 1 78))
-            "\n")))
+                        (unless keep-subject "]")
+                        (unless keep-subject " "))))
+    (concat (if (string= subject "") (string-remove-suffix " " prefix) prefix)
+            (if (string= subject "")
+                "\n"
+              (concat
+               (if (ngit-patch--needs-rfc2047 subject)
+                   (ngit-patch--rfc2047 subject (length prefix) nil)
+                 (ngit-patch--wrap subject (- (length prefix)) 1 78))
+               "\n")))))
 
 (declare-function ngit-diff-format--line-prefix-text "ngit-diff-format")
 (declare-function ngit-history-output-write-file "ngit-history-output")
@@ -162,6 +166,14 @@ log, format-patch ignores color.ui and color.diff.")
 (defvar ngit-diff-stat--dirstat)
 (defvar ngit-patch--explicit-diff-format nil)
 (defvar ngit-patch--diff-formats nil)
+(defvar ngit-patch--notes-refs :disabled
+  "Notes refs requested by format-patch, or :disabled when notes are off.")
+(defvar ngit-patch--notes-default nil
+  "Non-nil when format-patch should include configured notes refs.")
+(defvar ngit-patch--keep-subject nil
+  "Non-nil when format-patch should omit its [PATCH] subject prefix.")
+(defvar ngit-patch--no-stat nil
+  "Non-nil when format-patch suppresses its default diffstat.")
 
 (defun ngit-patch--color-moved-output (diff repo)
   "Apply format-patch moved-line coloring to the complete DIFF."
@@ -196,6 +208,7 @@ log, format-patch ignores color.ui and color.diff.")
                                 (string-prefix-p "--default-prefix" arg)))
                         (?l (string-prefix-p "--line-prefix" arg))
                         (?n (member arg '("--no-prefix" "--no-function-context"
+                                          "--no-stat"
                                           "--no-text" "--no-ext-diff"
                                           "--no-textconv" "--no-rename-empty"
                                           "--no-compact-summary")))
@@ -258,6 +271,9 @@ log, format-patch ignores color.ui and color.diff.")
          (message (ngit--c-message c))
          (subject (ngit--subject message))
          (body (ngit--body-text c))
+         (note (when (not (eq ngit-patch--notes-refs :disabled))
+                 (require 'ngit-notes)
+                 (ngit-notes-for-object repo hex ngit-patch--notes-refs t)))
          (ngit--out nil)
          (ngit-diff--binary-patch-function
           (lambda (old new) (ngit-patch--binary repo old new))))
@@ -277,17 +293,18 @@ log, format-patch ignores color.ui and color.diff.")
     (ngit--emit "From " hex " Mon Sep 17 00:00:00 2001\n"
                 (ngit-patch--from (car author))
                 "Date: " (ngit-show-date (nth 1 author) (nth 2 author) '(rfc)) "\n"
-                (ngit-patch--subject-prefix subject number total numbered)
+                (ngit-patch--subject-prefix subject number total numbered
+                                            ngit-patch--keep-subject)
                 ;; need_8bit_cte: any non-ASCII byte in the message.
                 (if (ngit-patch--non-ascii-p (ngit-patch--bytes message))
                     "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
                   "")
                 "\n")
     (unless (string= body "")
-      (ngit--emit (string-trim-right body) "\n"))
-    (when (or changes
-              (and (not select-pairs)
-                   (not ngit-patch--explicit-diff-format)))
+      (ngit--emit (ngit-patch--email-body body)))
+    ;; log-tree.c:show_log emits this separator only when a diff or an
+    ;; explicitly requested diff summary exists.
+    (when (or changes ngit-patch--explicit-diff-format note)
       ;; Only the diff output is colored, never the headers, the message or
       ;; the signature.
       (let* ((ngit--pp-color ngit-patch--color)
@@ -297,19 +314,25 @@ log, format-patch ignores color.ui and color.diff.")
         (if (not ngit-patch--explicit-diff-format)
             ;; Preserve the baseline accumulator layout for the common path.
             (let* ((diff (let ((ngit--out nil))
-                           (let ((entries (ngit--stat-entries repo changes))
-                                 (ngit--stat-width-fixed 72))
-                             (ngit--emit-stat entries)
-                             (ngit--emit-summary changes))
-                           (ngit--emit "\n")
+                           (unless ngit-patch--no-stat
+                             (let ((entries (ngit--stat-entries repo changes))
+                                   (ngit--stat-width-fixed 72))
+                               (ngit--emit-stat entries)
+                               (ngit--emit-summary changes)))
+                           (when changes (ngit--emit "\n"))
                            (dolist (change changes)
                              (ngit--emit-patch repo change 3))
                            (apply #'concat (nreverse ngit--out)))))
-              (ngit--emit "---\n"
-                          (if ngit-patch--color
+            (ngit--emit (if (or note (not ngit-patch--no-stat)) "---\n" "")
+                        note
+                        (if (and note changes) "\n" "")
+                          (let ((diff (if (and note ngit-patch--no-stat
+                                               (string-prefix-p "\n" diff))
+                                          (substring diff 1) diff)))
+                            (if ngit-patch--color
                               (ngit-patch--color-moved-output
                                (ngit--color-log-diff diff) repo)
-                            diff)))
+                              diff))))
           (let* ((stats (let ((ngit--out nil))
                           (when (memq 'stat ngit-patch--diff-formats)
                             (require 'ngit-diff-stat)
@@ -333,10 +356,16 @@ log, format-patch ignores color.ui and color.diff.")
                                  patch))
                         ((string-empty-p stats) patch)
                         (t (concat "---\n" stats "\n" patch)))))
-            (ngit--emit (if ngit-patch--color
+            (ngit--emit (if note
+                            (concat "---\n" note (if changes "\n" "")
+                                    (if (string-prefix-p "---\n" diff)
+                                        (substring diff 4)
+                                      (if (string-prefix-p "\n" diff)
+                                          (substring diff 1) diff)))
+                          (if ngit-patch--color
                             (ngit-patch--color-moved-output
                              (ngit--color-log-diff diff) repo)
-                          diff))))))
+                          diff)))))))
     (ngit--emit "-- \n" ngit-patch--version "\n\n")
     (let ((mail (apply #'concat (nreverse ngit--out))))
       (if (and ngit-diff-format--line-prefix
@@ -352,6 +381,13 @@ log, format-patch ignores color.ui and color.diff.")
 
 (defun ngit-patch--filename-subject (subject)
   (ngit--sanitized-subject subject))
+
+(defun ngit-patch--email-body (body)
+  "Format BODY like pretty.c's pp_remainder before the mail signature."
+  (let ((lines (mapcar #'ngit--rtrim (split-string body "\n"))))
+    (while (and lines (string= (car (last lines)) ""))
+      (setq lines (butlast lines)))
+    (if lines (concat (mapconcat #'identity lines "\n") "\n") "")))
 
 (defun ngit-patch--single-pending (repo rev)
   "Return what to exclude when REV puts exactly one object in pending.
@@ -388,6 +424,9 @@ so the walk reports it under its own name."""
         (ngit-patch--color nil) (stdout nil) (output-file nil)
         (ngit-patch--moved-settings nil) (ngit-patch--moved-palette nil)
         (numbered nil) (outdir nil) (revisions nil) (max-count nil)
+        (ngit-patch--notes-refs :disabled)
+        (ngit-patch--notes-default nil)
+        (ngit-patch--keep-subject nil)
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil) (ngit-diff--word-diff-regex nil)
         (ngit-diff--color-moved-mode nil) (ngit-diff--color-moved-config-mode nil)
@@ -429,6 +468,23 @@ so the walk reports it under its own name."""
                        (ngit-diff-options--parse arg args "format-patch")))))
         (cond (option-result (setq args (cdr option-result)))
               ((string= arg "--stdout") (setq stdout t))
+              ((member arg '("-k" "--keep-subject"))
+               (setq ngit-patch--keep-subject t))
+              ((string= arg "--notes")
+               (setq ngit-patch--notes-default t
+                     ngit-patch--notes-refs
+                     (if (eq ngit-patch--notes-refs :disabled) nil
+                       ngit-patch--notes-refs)))
+              ((string-prefix-p "--notes=" arg)
+               (require 'ngit-notes)
+               (setq ngit-patch--notes-refs
+                     (append (and (listp ngit-patch--notes-refs)
+                                  ngit-patch--notes-refs)
+                             (list (ngit-notes-normalize-ref
+                                    (substring arg (length "--notes=")))))))
+              ((string= arg "--no-notes")
+               (setq ngit-patch--notes-refs :disabled
+                     ngit-patch--notes-default nil))
               ((string= arg "--output")
                (unless args (ngit--option-missing "format-patch" arg))
                (setq output-file (pop args))
@@ -459,6 +515,22 @@ so the walk reports it under its own name."""
               ((string-prefix-p "-" arg)
                (ngit--die "ngit: format-patch: unsupported argument %s" arg))
               (t (push arg revisions)))))
+    (when (and ngit-patch--keep-subject (eq numbered t))
+      (ngit--die-with 128 "fatal: options '-n' and '-k' cannot be used together"))
+    ;; notes.c resolves refs once before output, warning once for invalid
+    ;; explicit refs rather than repeating the warning for every commit.
+    (when (not (eq ngit-patch--notes-refs :disabled))
+      (require 'ngit-notes)
+      (setq ngit-patch--notes-refs
+            (or (ngit-notes-resolve-refs
+                 repo (if (and ngit-patch--notes-default
+                                (null ngit-patch--notes-refs))
+                          nil
+                        (append (and ngit-patch--notes-default
+                                     (ngit-notes--refs repo nil))
+                                ngit-patch--notes-refs))
+                 (not (null ngit-patch--notes-refs)))
+                :disabled)))
     (when ngit-patch--color
       (let ((moved-requested
              (or (seq-some (lambda (entry)

@@ -262,6 +262,58 @@ entries on demand; malformed or absent author identities have timestamp 0."
 ;;;; Walk state (git's rev_info)
 
 (defvar ngit--rv-repo nil)
+(defvar ngit--notes-refs nil "Explicit note refs for log formatting, or nil for defaults.")
+(defvar ngit--notes-disabled t)
+(defvar ngit--notes-explicit nil)
+(defvar ngit--notes-resolved nil)
+(defvar ngit--notes-active-refs nil)
+
+(defun ngit--log-notes-text (repo c &optional formatted)
+  "Return notes text for commit C when enabled, lazily loading notes.c support."
+  (unless ngit--notes-disabled
+    (unless ngit--notes-resolved
+      (setq ngit--notes-resolved t
+            ngit--notes-active-refs
+            (or ngit--notes-refs (ngit--log-default-note-refs repo)))
+      (setq ngit--notes-active-refs
+            (apply #'append
+                   (mapcar
+                    (lambda (ref)
+                      (if (ngit--glob-special-p ref 0)
+                          (let (matches)
+                            (dolist (entry (ngit-list-refs repo "refs/notes/"))
+                              (when (ngit--ref-glob-match ref (car entry))
+                                (push (car entry) matches)))
+                            (nreverse matches))
+                        (list ref)))
+                    ngit--notes-active-refs)))
+      (setq ngit--notes-active-refs
+            (seq-filter
+             (lambda (ref)
+               (if (ngit-resolve-ref repo ref) t
+                 (unless (string= ref (or (getenv "GIT_NOTES_REF")
+                                          (ngit-config-get repo "core.notesRef")
+                                          "refs/notes/commits"))
+                   (ngit-native-write-stderr
+                    (format "warning: notes ref %s is invalid\n" ref)))
+                 nil))
+             ngit--notes-active-refs)))
+    (when ngit--notes-active-refs
+      (require 'ngit-notes)
+      (ngit-notes-for-object repo (ngit--c-hex c) ngit--notes-active-refs formatted))))
+
+(defun ngit--log-notes-block (repo c)
+  "Return the fully formatted notes block for commit C, or nil."
+  (ngit--log-notes-text repo c t))
+
+(defun ngit--log-default-note-refs (repo)
+  "Return Git's base and additional configured notes display refs."
+  (append (list (or (getenv "GIT_NOTES_REF")
+                    (ngit-config-get repo "core.notesRef")
+                    "refs/notes/commits"))
+          (or (and (getenv "GIT_NOTES_DISPLAY_REF")
+                   (split-string (getenv "GIT_NOTES_DISPLAY_REF") "[ :]+" t))
+              (ngit-config-get-all repo "notes.displayRef"))))
 (defvar ngit--rv-commits nil "Pending commits, newest first.")
 (defvar ngit--rv-limited nil)
 (defvar ngit--rv-first-parent nil)
@@ -1946,6 +1998,8 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
               (and s (cons s 2)))))
       (?e '("" . 1))
       (?B (cons (ngit--c-message c) 1))
+      (?N (cons (if ngit--notes-disabled "%N"
+                  (or (ngit--log-notes-text ngit--rv-repo c) "")) 1))
       (?s (cons (ngit--subject (ngit--c-message c)) 1))
       (?f (cons (ngit--sanitized-subject
                  (let* ((m (ngit--c-message c))
@@ -3128,6 +3182,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
 (defun ngit--cmd-log-impl (repo args)
   (let* ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
         (original-args args)
+        (ngit--notes-refs nil) (ngit--notes-disabled nil) (ngit--notes-explicit nil)
+        (pretty-given nil)
+        (ngit--notes-resolved nil) (ngit--notes-active-refs nil)
         (config-entries (ngit-config-entries repo))
         (diff-config-present
          (seq-some (lambda (entry)
@@ -3334,12 +3391,32 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
             (ngit--die "fatal: options '--cherry-mark' and '--cherry-pick' cannot be used together"))
           (setq ngit--rv-cherry 'mark cherry-mark-option t))
          ((string= a "--reverse") (setq ngit--rv-reverse t))
+         ((string= a "--no-notes")
+          (setq ngit--notes-disabled t ngit--notes-explicit t
+                ngit--notes-refs nil))
+         ((member a '("--notes" "--show-notes"))
+          (setq ngit--notes-disabled nil ngit--notes-explicit t
+                ngit--notes-refs (delete-dups
+                                  (append (ngit--log-default-note-refs repo)
+                                          ngit--notes-refs))))
+         ((or (string-prefix-p "--notes=" a) (string-prefix-p "--show-notes=" a))
+          (require 'ngit-notes)
+          (let* ((show-notes (string-prefix-p "--show-notes=" a))
+                 (ref (ngit-notes-normalize-ref
+                       (substring a (1+ (string-search "=" a))))))
+            (setq ngit--notes-disabled nil ngit--notes-explicit t
+                  ngit--notes-refs
+                  (append (or ngit--notes-refs
+                              (and show-notes
+                                   (ngit--log-default-note-refs repo)))
+                          (list ref)))))
          ;; log accepts revision object-walk flags but only displays commits.
          ((string= a "--objects") nil)
-         ((string= a "--oneline") (setq fmt '(oneline) abbrev-commit t))
-         ((member a '("--pretty" "--format")) (setq fmt '(medium)))
+         ((string= a "--oneline") (setq fmt '(oneline) abbrev-commit t pretty-given t))
+         ((member a '("--pretty" "--format")) (setq fmt '(medium) pretty-given t))
          ((or (string-prefix-p "--pretty=" a) (string-prefix-p "--format=" a))
-          (setq fmt (list 'spec (substring a (1+ (string-search "=" a))))))
+          (setq fmt (list 'spec (substring a (1+ (string-search "=" a))))
+                pretty-given t))
          ((string= a "--abbrev-commit") (setq abbrev-commit t abbrev-given t))
          ((string= a "--no-abbrev-commit") (setq abbrev-commit nil abbrev-given t))
          ((string= a "--abbrev")
@@ -3657,8 +3734,12 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                     (ngit--emit " ")
                   (ngit--emit "\n")
                   (ngit-graph-show-oneline)))
-              (let ((msg (if user (ngit-format-user c user date-mode)
-                           (ngit-pretty-builtin c pretty date-mode))))
+              (let* ((notes (and (not user) (or ngit--notes-explicit (not pretty-given))
+                                 (ngit--log-notes-block repo c)))
+                     (msg (if user (ngit-format-user c user date-mode)
+                            (ngit-pretty-builtin c pretty date-mode))))
+                (when notes
+                  (setq msg (concat msg (if (eq pretty 'email) "---\n" "") notes)))
                 (setq missing-newline (or (= (length msg) 0)
                                           (/= (aref msg (1- (length msg))) ?\n)))
                 (ngit-graph-show-commit-msg msg)

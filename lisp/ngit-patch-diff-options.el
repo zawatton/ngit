@@ -5,6 +5,7 @@
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 
 (require 'ngit-diff-format)
+(defvar ngit-patch--no-stat)
 
 (declare-function ngit--cmd-format-patch-impl "ngit-format-patch")
 
@@ -65,7 +66,7 @@
                     "--submodule" "--check" "--ws-error-highlight" "--diff-filter"
                     "--rotate-to" "--skip-to" "--inter-hunk-context"
                     "-S" "-G" "--pickaxe-string" "--find-object"
-                    "--stat" "--stat-width" "--stat-name-width"
+                    "--stat" "--no-stat" "--stat-width" "--stat-name-width"
                     "--stat-graph-width" "--stat-count" "--dirstat"
                     "--dirstat-by-file" "--cumulative" "--compact-summary"
                     "--no-compact-summary"))
@@ -84,6 +85,9 @@
 (defun ngit-patch-diff-options--parse (arg args)
   "Parse format-patch diff ARG and return the option result pair."
   (cond
+   ((string= arg "--no-stat")
+    (setq ngit-patch--no-stat t)
+    (cons t args))
    ((ngit-diff-format--shared-option-p arg)
     (when (string= arg "--check")
       (ngit--die "fatal: --check does not make sense"))
@@ -131,6 +135,7 @@
         (ngit-diff-stat--compact-summary nil) (ngit-diff-stat--dirstat nil)
         (ngit-diff-stat--dirstat-cumulative nil)
         (ngit-patch--diff-formats nil) (ngit-patch--explicit-diff-format nil)
+        (ngit-patch--no-stat nil)
         (scan args) (end nil) (has-output nil))
     (while (and scan (not end) (not has-output))
       (let ((arg (pop scan)))
