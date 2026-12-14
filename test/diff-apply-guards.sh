@@ -1,8 +1,7 @@
 #!/bin/sh
-# apply --whitespace=fix against Git under the default whitespace rules,
-# and the guards that keep unsupported rendering modes loud: block and
-# zebra --color-moved with colour, --submodule=log|diff, --no-index word
-# diff, and --whitespace=fix with core.whitespace or a new blank line at EOF.
+# apply --whitespace=fix against Git under configured whitespace rules,
+# and the guards that keep unsupported rendering modes loud:
+# --submodule=log|diff and --no-index word diff.
 
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -99,9 +98,32 @@ same() {
     fi
 }
 
+same_apply() {
+    label=$1
+    shift
+    git checkout -q w
+    set +e
+    git "$@" > "$tmp/g.out" 2> "$tmp/g.err"
+    g=$?
+    cp w "$tmp/g.w"
+    git checkout -q w
+    "$ngit" "$@" > "$tmp/n.out" 2> "$tmp/n.err"
+    n=$?
+    set -e
+    if [ "$g" -eq "$n" ] && cmp -s "$tmp/g.out" "$tmp/n.out" && \
+       cmp -s "$tmp/g.err" "$tmp/n.err" && cmp -s "$tmp/g.w" w; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        echo "FAIL $label (git=$g ngit=$n)"
+        diff "$tmp/g.err" "$tmp/n.err" || true
+        diff "$tmp/g.w" w || true
+    fi
+    git checkout -q w
+}
+
 for mode in "" =default =zebra =blocks =dimmed-zebra; do
-    reject "color-moved$mode with colour" "unsupported diff option --color-moved$mode" \
-        diff --color=always --color-moved$mode HEAD~1 HEAD
+    same "color-moved$mode with colour" diff --color=always --color-moved$mode HEAD~1 HEAD
     same "color-moved$mode without colour" diff --color-moved$mode HEAD~1 HEAD
     same "color-moved$mode reset" diff --color=always --color-moved$mode --no-color-moved HEAD~1 HEAD
 done
@@ -119,16 +141,15 @@ same "no-index plain" diff --no-index "$tmp/o1" "$tmp/o2"
 printf 'a\n\tb  \nc\n' > w
 git diff > "$tmp/p.diff"
 git checkout -q w
-reject "fix with core.whitespace" "unsupported argument --whitespace=fix with core.whitespace" \
+same_apply "fix with core.whitespace" \
     -c core.whitespace=tab-in-indent apply --whitespace=fix "$tmp/p.diff"
-reject "fix with apply.whitespace and core.whitespace" "with core.whitespace" \
+same_apply "fix with apply.whitespace and core.whitespace" \
     -c apply.whitespace=fix -c core.whitespace=trailing-space apply "$tmp/p.diff"
 git checkout -q w
 printf 'a\n\tb\nc\n\n\n' > w
 git diff > "$tmp/p.diff"
 git checkout -q w
-reject "fix with new blank line at EOF" "for a new blank line at EOF" apply --whitespace=fix "$tmp/p.diff"
-if git diff --quiet -- w; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL blank-at-EOF rejection wrote w"; fi
+same_apply "fix with new blank line at EOF" apply --whitespace=fix "$tmp/p.diff"
 
 echo "diff-apply-guards: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

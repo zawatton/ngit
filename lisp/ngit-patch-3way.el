@@ -34,9 +34,20 @@ Return nil when the patch's preimage blob is unavailable."
           (list (if (string= source base) theirs source) nil mode))
          ((string= base theirs) (list source nil mode))
          (t
+          ;; Git v2.47.3 merge-ll.c: ll_merge selects a low-level driver from
+          ;; `merge' and obtains marker width from `conflict-marker-size'.
           (let* ((attrs (ngit-attrs repo (or (plist-get patch :new)
-                                             (plist-get patch :old)) '("merge")))
+                                             (plist-get patch :old))
+                                   '("merge" "conflict-marker-size")))
                  (driver (cdr (assoc "merge" attrs)))
+                 (marker (cdr (assoc "conflict-marker-size" attrs)))
+                 (marker-size (if (stringp marker)
+                                  (let ((n (string-to-number marker)))
+                                    (if (> n 0) n 7))
+                                7))
+                 ;; Git v2.47.3 merge-ll.c: ll_union_merge copies the merge
+                 ;; options and unconditionally selects XDL_MERGE_FAVOR_UNION.
+                 (effective-favor (if (equal driver "union") 'union favor))
                  (binary (or (eq driver 'unset) (equal driver "binary")
                              (seq-some
                               (lambda (data)
@@ -46,8 +57,8 @@ Return nil when the patch's preimage blob is unavailable."
                               (list base source theirs))))
                  (merged
                   (if binary
-                      (cons (if (eq favor 'theirs) theirs source)
-                            (if (memq favor '(ours theirs)) 0 1))
+                      (cons (if (eq effective-favor 'theirs) theirs source)
+                            (if (memq effective-favor '(ours theirs)) 0 1))
                     (ngit-merge-file
                      base source theirs
                      :labels '("base" "ours" "theirs")
@@ -55,9 +66,10 @@ Return nil when the patch's preimage blob is unavailable."
                               (cond ((equal style "diff3") 'diff3)
                                     ((equal style "zdiff3") 'zdiff3)
                                     (t 'merge)))
-                     :favor (or favor 'none) :level 2)))
+                     :favor (or effective-favor 'none) :level 2
+                     :marker-size marker-size)))
                  (stages nil))
-            (when (and binary (not (memq favor '(ours theirs))) (not quiet))
+            (when (and binary (not (memq effective-favor '(ours theirs))) (not quiet))
               (ngit-native-write-stderr
                (format "warning: Cannot merge binary files: %s (ours vs. theirs)\n"
                        (or (plist-get patch :new) (plist-get patch :old)))))

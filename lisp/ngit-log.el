@@ -2928,10 +2928,28 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 
 ;;;; log
 
+(defvar ngit--ld-moved-settings nil)
+(defvar ngit--ld-moved-palette nil)
+(defvar ngit-diff--aggregate-moved-output)
+(defvar ngit-diff--word-diff-mode)
+(defvar ngit-diff--color-moved-config-mode)
+(defvar ngit--ld-formats)
+
 (defun ngit--color-log-diff (text)
-  "Color diff TEXT according to Git patch coloring options."
+  "Color diff TEXT according to Git patch coloring options.
+When moved-line coloring is active, classify the complete commit patch
+after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
   (require 'ngit-diff-format)
-  (ngit-diff-format--color-log-diff text))
+  (setq text (ngit-diff-format--color-log-diff text))
+  (when (and ngit--ld-moved-settings (car ngit--ld-moved-settings)
+             (memq 'patch ngit--ld-formats)
+             (not ngit-diff--word-diff-mode))
+    (require 'ngit-color-moved)
+    (setq text
+          (ngit-color-moved-apply
+           text (car ngit--ld-moved-settings) (cdr ngit--ld-moved-settings)
+           ngit--ld-moved-palette ngit--rv-repo)))
+  text)
 
 (defun ngit--log-opt-value (a name args)
   "Value of option NAME given as A (\"NAME=V\" or \"NAME\" V); return
@@ -2992,12 +3010,14 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 
 (defun ngit-cmd-log (repo args)
   (let* ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
+        (original-args args)
+        (config-entries (ngit-config-entries repo))
         (diff-config-present
          (seq-some (lambda (entry)
                      (member (car entry)
                              '("diff.algorithm" "diff.colormoved" "diff.colormovedws"
                                "diff.wordregex" "diff.indentheuristic")))
-                   (ngit-config-entries repo)))
+                   config-entries))
         (no-output (or (member "-q" args) (member "--quiet" args)))
         (fmt (let ((cfg (ngit-config-get repo "format.pretty"))) (if cfg (list 'spec cfg) nil)))
         (abbrev-commit (ngit-config-bool repo "log.abbrevCommit" nil))
@@ -3041,7 +3061,9 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil)
         (ngit-diff--word-diff-regex nil)
+        (ngit-diff--aggregate-moved-output t)
         (ngit-diff--color-moved-mode nil)
+        (ngit-diff--color-moved-config-mode nil)
         (ngit-diff--color-moved-ws nil)
         (ngit-xdiff-algorithm nil)
         (ngit-xdiff-anchors nil)
@@ -3052,6 +3074,23 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
         (raw-requested nil) (no-abbrev-requested nil)
         (ngit--mailmap-cache nil)
         (ngit--cg-body nil))
+    (let ((moved-requested
+           (or (seq-some (lambda (entry)
+                           (member (car entry) '("diff.colormoved" "diff.colormovedws")))
+                         config-entries)
+               (seq-some (lambda (arg) (or (string= arg "--color-moved")
+                                           (string-prefix-p "--color-moved=" arg)
+                                           (string= arg "--no-color-moved")
+                                           (string-prefix-p "--color-moved-ws=" arg)
+                                           (string= arg "--no-color-moved-ws")))
+                         original-args))))
+      (when moved-requested (require 'ngit-diff-options))
+    (let* ((ngit--ld-moved-settings
+           (and moved-requested
+                (ngit-diff-options--moved-settings repo original-args)))
+          (ngit--ld-moved-palette (and moved-requested
+                                       (car ngit--ld-moved-settings)
+                                       (ngit-diff-options--moved-palette repo))))
     (setq ngit--rv-repo repo
           ngit--rv-no-walk (and ngit--log-show-state (aref ngit--log-show-state 1))
           ngit--rv-commits nil ngit--rv-limited nil ngit--rv-first-parent nil
@@ -3068,7 +3107,9 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
           ngit--ld-full-diff nil
           ngit--ld-show-root (ngit-config-bool repo "log.showRoot" t))
     (when diff-config-present
-      (let ((algorithm (ngit-config-get repo "diff.algorithm")))
+      (let ((algorithm (ngit-config-get repo "diff.algorithm"))
+            (moved-config (ngit-config-get repo "diff.colormoved")))
+        (when moved-config (require 'ngit-diff-options))
         (when algorithm
           (require 'ngit-diff-options)
           (ngit-diff-options--validate-algorithm-config repo)
@@ -3076,7 +3117,10 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
             (ngit--die "error: unknown value for config 'diff.algorithm': %s" algorithm))
           (unless (member (downcase algorithm) '("myers" "default"))
             (setq ngit-xdiff-algorithm (intern (downcase algorithm)))))
-        (setq ngit-diff--color-moved-mode (ngit-config-get repo "diff.colormoved")
+        (setq ngit-diff--color-moved-mode
+              (and moved-config (ngit-diff-options--color-moved-config moved-config))
+              ngit-diff--color-moved-config-mode
+              (and moved-config (ngit-diff-options--color-moved-config moved-config))
               ngit-diff--color-moved-ws (ngit-config-get repo "diff.colormovedws")
               ngit-diff--word-diff-regex
               (let ((regexp (ngit-config-get repo "diff.wordregex")))
@@ -3525,7 +3569,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                          (ngit--emit text)))))
               )))
             (setq c (if ngit--rv-reverse (pop commits) (ngit--log-next repo)))))))
-    0)))
+    0)))))
 
 (defvar ngit--log-pre nil
   "Commit -> (CHANGES . TEXT) precomputed by `ngit--log-next', or nil when
@@ -3559,6 +3603,8 @@ the walk's state as each commit is shown)."
         (and (or (memq 'patch ngit--ld-formats) (memq 'stat ngit--ld-formats)
                  (memq 'numstat ngit--ld-formats) (memq 'shortstat ngit--ld-formats))
              (not ngit--rv-follow) (not ngit--rv-reverse)
+             (not (and ngit--ld-moved-settings
+                       (car ngit--ld-moved-settings)))
              (not ngit--graph) (not ngit--rv-boundary)
              (eq system-type 'gnu/linux)
              (not (eq (ngit-diff--parallel-mode) 'off))

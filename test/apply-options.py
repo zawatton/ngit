@@ -40,7 +40,7 @@ def init(repo, env):
         "commit", "-qm", "base")
 
 
-def patch_for(parent, env, label, edits, executable_paths=(), base_edits=None):
+def patch_for(parent, env, label, edits, executable_paths=(), base_edits=None, unified=3):
     src = parent / ("src-" + label)
     init(src, env)
     if base_edits:
@@ -62,7 +62,7 @@ def patch_for(parent, env, label, edits, executable_paths=(), base_edits=None):
     for name in executable_paths:
         p = src / name
         p.chmod(p.stat().st_mode | 0o111)
-    return git(src, env, "diff", "--binary", "HEAD")
+    return git(src, env, "diff", "--binary", f"-U{unified}", "HEAD")
 
 
 def state(repo, env):
@@ -97,6 +97,9 @@ def compare(parent, env, label, opts, patch, stdin=False, case_env=None, setup=N
         repo = parent / "repo"
         if repo.exists():
             shutil.rmtree(repo)
+        outside = parent / "apply-escape.txt"
+        if label.startswith("unsafe traversal"):
+            outside.write_bytes(b"before\n")
         init(repo, env)
         if setup:
             setup(repo)
@@ -112,6 +115,8 @@ def compare(parent, env, label, opts, patch, stdin=False, case_env=None, setup=N
             result = run([*argv, str(pf)], repo, case_env)
         results.append(result)
         observed = [state(repo, env)]
+        if label.startswith("unsafe traversal"):
+            observed.append(outside.read_bytes() if outside.exists() else None)
         if any("--build-fake-ancestor=" in a for a in opts):
             auxenv = env.copy()
             auxenv["GIT_INDEX_FILE"] = str(ancestor_file)
@@ -150,6 +155,8 @@ def main():
         context_patch = patch_for(
             parent, env, "context", {"a.txt": b"alpha word\nBETA\ngamma\n"},
             base_edits={"a.txt": b"alpha word\nbeta\ngamma\n"})
+        zero_context = patch_for(parent, env, "zero-context",
+                                 {"a.txt": b"alpha\nBETA\ngamma\n"}, unified=0)
         partial = patch_for(parent, env, "partial", {
             "a.txt": b"ALPHA\nbeta\ngamma\n", "d/b.txt": b"one\nTWO\nthree\n"})
         many_base = b"".join(f"line-{i:02d}\n".encode() for i in range(30))
@@ -167,6 +174,13 @@ def main():
                                   executable_paths=("keep.txt",))
         missing_preimage = patch_for(parent, env, "missing-preimage", {
             "a.txt": b"alpha\nBETA\ngamma\n"})
+        rename_copy_src = parent / "src-rename-copy"
+        init(rename_copy_src, env)
+        git(rename_copy_src, env, "mv", "keep.txt", "renamed.txt")
+        shutil.copyfile(rename_copy_src / "a.txt", rename_copy_src / "copied.txt")
+        git(rename_copy_src, env, "add", "copied.txt")
+        rename_copy = git(rename_copy_src, env, "diff", "--binary", "-M", "-C",
+                          "--find-copies-harder", "HEAD")
         cases = []
         def add(label, opts, data=normal, stdin=False, setup=None):
             cases.append((label, opts, data, stdin, None, setup))
@@ -180,11 +194,25 @@ def main():
                    ["--stat", "--include=a.txt"], ["--exclude=d/*", "--numstat"],
                    ["--numstat", "--exclude=d/*"]]
         for x in filters: add("filter " + " ".join(x), x)
-        # Strip count and directory prefix options. Git's -C is currently unsupported.
+        # Strip count and directory prefix options.
         paths = [["--directory=x"], ["--directory", "x"], ["-p0"], ["-p1"], ["-p", "1"],
                  ["-p2"], ["--directory=x", "-p1"], ["-p1", "--directory=x"],
                  ["--directory=x", "--include=a.txt"], ["--include=a.txt", "--directory=x"]]
         for x in paths: add("paths " + " ".join(x), x)
+        # Context search controls. Exercise exact and shortened context, line
+        # counts reconstructed from damaged headers, and zero-context hunks.
+        for opts in (["-C0"], ["-C1"], ["-C2"], ["-C3"], ["-C10"],
+                     ["-C", "0"], ["-C", "2"], ["-C0", "--unidiff-zero"],
+                     ["-C2", "--unidiff-zero"], ["--unidiff-zero", "-C1"]):
+            add("context control " + " ".join(opts), opts, normal)
+        for opts in (["--recount"], ["--recount", "-C1"], ["-C2", "--recount"],
+                     ["--inaccurate-eof"], ["--recount", "--inaccurate-eof"],
+                     ["--unidiff-zero"], ["--unidiff-zero", "--recount"]):
+            add("hunk control " + " ".join(opts), opts, normal)
+        for opts in (["-C0", "--unidiff-zero"], ["-C1", "--unidiff-zero"],
+                     ["-C0", "--unidiff-zero", "--recount"],
+                     ["--unidiff-zero"], ["--recount", "--unidiff-zero"]):
+            add("zero context " + " ".join(opts), opts, zero_context)
         # Report modes, --apply precedence and option combinations.
         reports = [["--stat"], ["--numstat"], ["--summary"], ["--stat", "--apply"],
                    ["--apply", "--stat"], ["--numstat", "--apply"], ["--summary", "--apply"],
@@ -193,6 +221,8 @@ def main():
                    ["--stat", "--cached"], ["--cached", "--stat"], ["--stat", "-p1"],
                    ["--numstat", "--include=a.txt"], ["--summary", "--exclude=a.txt"]]
         for x in reports: add("report " + " ".join(x), x)
+        for opts in (["--summary"], ["--summary", "--apply"], ["--apply", "--summary"]):
+            add("summary rename and copy " + " ".join(opts), opts, rename_copy)
         for label, opts, data in [("empty allow", ["--allow-empty"], b""),
                                   ("empty default", [], b""), ("empty quiet", ["--allow-empty", "-q"], b""),
                                   ("no-add", ["--no-add"], added), ("add", ["--add"], added),
@@ -219,6 +249,98 @@ def main():
                               GIT_CONFIG_VALUE_0=action)
             cases.append(("configured whitespace " + action, [], whitespace_patch, False,
                           configured, None))
+        # Git 2.47.3 whitespace rule matrix. Each rule gets isolated input,
+        # every action, and both core.whitespace and path gitattribute sources.
+        ws_rules = {
+            "trailing-space": b"alpha\nbeta \ngamma\n",
+            "blank-at-eol": b"alpha\nbeta \ngamma\n",
+            "space-before-tab": b"alpha\n \tbeta\ngamma\n",
+            "indent-with-non-tab": b"alpha\n        beta\ngamma\n",
+            "tab-in-indent": b"alpha\n\tbeta\ngamma\n",
+            "blank-at-eof": b"alpha\nbeta\ngamma\n\n",
+            "cr-at-eol": b"alpha\nbeta\r\ngamma\n",
+            "tabwidth=4": b"alpha\n    beta\ngamma\n",
+            "tabwidth=8": b"alpha\n        beta\ngamma\n",
+        }
+        ws_context_patch = patch_for(
+            parent, env, "ws-context",
+            {"a.txt": b"alpha \nBETA\ngamma\n"},
+            base_edits={"a.txt": b"alpha \nbeta\ngamma\n"})
+        ws_context_setup = lambda repo: (repo / "a.txt").write_bytes(
+            b"alpha \nbeta\ngamma\n")
+        many_ws_lines = b"alpha\n" + b"".join(
+            f"bad-{i} \n".encode() for i in range(1, 9)) + b"gamma\n"
+        many_ws_patch = patch_for(parent, env, "ws-many-errors", {"a.txt": many_ws_lines})
+        add("whitespace error stops early", ["--whitespace=error"], many_ws_patch)
+        add("whitespace error-all reports all", ["--whitespace=error-all"], many_ws_patch)
+        for action in ("fix", "warn", "error", "error-all"):
+            add("whitespace context " + action, ["--whitespace=" + action],
+                ws_context_patch, setup=ws_context_setup)
+        for rule, changed in ws_rules.items():
+            data = patch_for(parent, env, "ws-" + rule.replace("=", "-"),
+                             {"a.txt": changed})
+            for action in ("nowarn", "warn", "fix", "error", "error-all"):
+                opts = ["--whitespace=" + action]
+                configured = env.copy()
+                configured.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.whitespace",
+                                  GIT_CONFIG_VALUE_0=rule)
+                cases.append((f"core whitespace {rule} {action}", opts, data, False,
+                              configured, None))
+                def attr_setup(repo, r=rule):
+                    (repo / ".gitattributes").write_text(f"a.txt whitespace={r}\n")
+                    git(repo, env, "add", ".gitattributes")
+                cases.append((f"attribute whitespace {rule} {action}", opts, data, False,
+                              None, attr_setup))
+        # The fix mode's interaction with context is distinct from added-line
+        # diagnostics. Include CRLF, blank-at-EOF, and each configurable tab width.
+        for rule in ("trailing-space", "blank-at-eof", "space-before-tab",
+                     "indent-with-non-tab", "tab-in-indent", "cr-at-eol",
+                     "tabwidth=2", "tabwidth=3", "tabwidth=4", "tabwidth=8"):
+            configured = env.copy()
+            configured.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.whitespace",
+                              GIT_CONFIG_VALUE_0=rule)
+            for action in ("fix", "warn", "error", "error-all"):
+                opts = ["--whitespace=" + action]
+                cases.append((f"whitespace diagnostic {rule} {action}", opts,
+                              whitespace_patch, False, configured, None))
+        # Damaged hunk counts and EOF handling: the flags should retain Git's
+        # byte-for-byte diagnostics and resulting tree for LF and CRLF patches.
+        for opts in (["--recount"], ["--inaccurate-eof"], ["--recount", "--inaccurate-eof"],
+                     ["--unidiff-zero"], ["--recount", "--unidiff-zero"]):
+            for data in (normal, whitespace_patch):
+                damaged = data.replace(b"@@ -1,3 +1,3 @@", b"@@ -1,99 +1,99 @@", 1)
+                add("damaged hunk " + " ".join(opts), opts, damaged)
+            crlf = patch_for(parent, env, "crlf-" + "-".join(o.strip("-") for o in opts),
+                             {"a.txt": b"alpha\r\nBETA\r\ngamma\r\n"})
+            add("CRLF EOF " + " ".join(opts), opts, crlf)
+        # Overlap behavior and unsafe path acceptance are checked on both
+        # ordinary and three-way modes, including reject/error outcomes.
+        for opts in (["--allow-overlap"], ["--allow-overlap", "--reject"],
+                     ["--allow-overlap", "--3way"]):
+            add("security/overlap " + " ".join(opts), opts, normal)
+        overlap_patch = (b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n"
+                         b"@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma\n"
+                         b"@@ -2,2 +2,2 @@\n beta\n-gamma\n+GAMMA\n")
+        add("overlapping hunks allowed", ["--allow-overlap"], overlap_patch)
+        unsafe_patch = (b"diff --git a/../apply-escape.txt b/../apply-escape.txt\n"
+                        b"--- a/../apply-escape.txt\n+++ b/../apply-escape.txt\n"
+                        b"@@ -1 +1 @@\n-before\n+after\n")
+        add("unsafe traversal blocked", [], unsafe_patch)
+        add("unsafe traversal enabled", ["--unsafe-paths"], unsafe_patch)
+        add("unsafe traversal enabled with strip", ["--unsafe-paths", "-p1"], unsafe_patch)
+        # Three-way merge drivers: union, binary and text attributes, plus
+        # conflict marker sizing. Git config/attributes must reach the merge.
+        for attr in ("merge=union", "-merge", "merge=binary", "merge", "merge=text",
+                     "conflict-marker-size=9", "merge=union conflict-marker-size=12tail",
+                     "conflict-marker-size=0", "conflict-marker-size=invalid"):
+            def merge_setup(repo, value=attr):
+                (repo / ".gitattributes").write_text(f"a.txt {value}\n")
+                git(repo, env, "add", ".gitattributes")
+                stage_partial_state(repo, "a.txt", b"alpha\nOURS\ngamma\n")
+            for opts in (["--3way"], ["--3way", "--union"], ["--3way", "--ours"],
+                         ["--3way", "--theirs"]):
+                add(f"merge attribute {attr} " + " ".join(opts), opts, conflict_patch,
+                    setup=merge_setup)
         add("fake ancestor changed files", ["--build-fake-ancestor=@@INDEX@@"], normal)
         add("fake ancestor mode-only fallback", ["--build-fake-ancestor=@@INDEX@@"], mode_change)
         add("fake ancestor added file omission", ["--build-fake-ancestor=@@INDEX@@"], added)
@@ -412,9 +534,6 @@ def main():
                             ("mode stat", ["--stat"]), ("mode check", ["--check"]),
                             ("mode cached", ["--cached"])]:
             add(label, opts, mode_change)
-        # Explicit implementation gaps omitted from this exact-pass set:
-        # -C; --unsafe-paths; --recount; --unidiff-zero; --inaccurate-eof;
-        # --allow-overlap.
         # Binary is accepted as a no-op and is still checked below.
         for x in [["--binary"], ["--binary", "--stat"], ["--stat", "--binary"]]:
             add("binary " + " ".join(x), x)
