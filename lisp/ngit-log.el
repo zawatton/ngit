@@ -3227,9 +3227,10 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
       (let ((algorithm (ngit-config-get repo "diff.algorithm"))
             (moved-config (ngit-config-get repo "diff.colormoved")))
         (when moved-config (require 'ngit-diff-options))
-        (when algorithm
+        (when (or algorithm (ngit-config-get repo "diff.colormovedws"))
           (require 'ngit-diff-options)
-          (ngit-diff-options--validate-algorithm-config repo)
+          (ngit-diff-options--validate-algorithm-config repo))
+        (when algorithm
           (unless (member (downcase algorithm) '("myers" "minimal" "patience" "histogram" "default"))
             (ngit--die "error: unknown value for config 'diff.algorithm': %s" algorithm))
           (unless (member (downcase algorithm) '("myers" "default"))

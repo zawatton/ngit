@@ -1,7 +1,8 @@
 #!/bin/sh
 # apply --whitespace=fix against Git under configured whitespace rules,
 # and the guards that keep unsupported rendering modes loud:
-# --submodule=log|diff and --no-index word diff.
+# --submodule=log|diff, --no-index word diff, and history --line-prefix
+# with -z; --color-moved-ws diagnostics follow diff.c.
 
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -138,6 +139,35 @@ reject "no-index word-diff" "unsupported diff option --word-diff" diff --no-inde
 reject "no-index color-words" "unsupported diff option --color-words" diff --no-index --color-words "$tmp/o1" "$tmp/o2"
 same "no-index plain" diff --no-index "$tmp/o1" "$tmp/o2"
 
+# diff.c:parse_color_moved_ws diagnostics, for the option and the config.
+for v in "bogus,no" "ignore-all-space," "no,allow-indentation-change" \
+         " ignore-space-change , allow-indentation-change" \
+         "allow-indentation-change,no,ignore-all-space" IGNORE-ALL-SPACE \
+         "allow-indentation-change,ignore-space-change" bogus; do
+    for cmd in "diff HEAD~1 HEAD" "log -1 -p" "show" "format-patch --stdout -1"; do
+        # shellcheck disable=SC2086
+        same "color-moved-ws=$v $cmd" $cmd --color=always --color-moved "--color-moved-ws=$v"
+    done
+done
+for v in bogus "bogus,no" "allow-indentation-change,ignore-all-space" " ignore-space-change"; do
+    for cmd in "diff HEAD~1 HEAD" "log -1 -p" "show" "format-patch --stdout -1"; do
+        # shellcheck disable=SC2086
+        same "diff.colorMovedWS=$v $cmd" -c "diff.colorMovedWS=$v" $cmd
+    done
+done
+git config diff.colorMovedWS bogus
+same "diff.colorMovedWS in file" diff HEAD~1 HEAD
+same "diff.colorMovedWS in file, log" log -1 -p
+git config --unset diff.colorMovedWS
+
+# History output puts --line-prefix after a -z record's NUL; ngit refuses.
+for cmd in "log -1 --raw" "log -1 --name-only" "log -2 -p" "show --raw"; do
+    # shellcheck disable=SC2086
+    reject "$cmd -z --line-prefix" "unsupported argument --line-prefix with -z" $cmd -z --line-prefix=XX
+    # shellcheck disable=SC2086
+    same "$cmd --line-prefix" $cmd --line-prefix=XX
+done
+
 printf 'a\n\tb  \nc\n' > w
 git diff > "$tmp/p.diff"
 git checkout -q w
@@ -150,6 +180,33 @@ printf 'a\n\tb\nc\n\n\n' > w
 git diff > "$tmp/p.diff"
 git checkout -q w
 same_apply "fix with new blank line at EOF" apply --whitespace=fix "$tmp/p.diff"
+
+# Moved-indent matching with a per-file whitespace tab width
+# (diff.c:fill_es_indent_data via ws.c:whitespace_rule): ngit refuses it.
+tw="$tmp/tw"
+git init -q "$tw"
+cd "$tw"
+git config user.name T
+git config user.email t@example.com
+printf 'head\n\tfirst moved line here\n\t\tsecond moved line here\n\tthird moved line here\n\t\tfourth moved line here\ntail\n' > a.c
+printf 'other\n' > b.c
+printf 'a.c whitespace=tabwidth=4\n' > .gitattributes
+git add . && git commit -q -m one
+printf 'head\ntail\n' > a.c
+printf 'other\n    first moved line here\n        second moved line here\n    third moved line here\n        fourth moved line here\n' > b.c
+git commit -q -a -m two
+aic="--color=always --color-moved=zebra --color-moved-ws=allow-indentation-change"
+for cmd in "diff HEAD~1 HEAD" "log -1 -p" "show" "format-patch --stdout -1"; do
+    # shellcheck disable=SC2086
+    reject "$cmd per-file tabwidth" "with a whitespace attribute tab width" $cmd $aic
+done
+# shellcheck disable=SC2086
+same "core.whitespace tabwidth matches" -c core.whitespace=tabwidth=4 diff HEAD~1 HEAD $aic
+# shellcheck disable=SC2086
+same "unaffected path" diff HEAD~1 HEAD $aic -- b.c
+git config core.whitespace tabwidth=4
+# shellcheck disable=SC2086
+same "repository tabwidth matches" log -1 -p $aic
 
 echo "diff-apply-guards: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

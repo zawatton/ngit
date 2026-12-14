@@ -22,6 +22,7 @@
 (defvar ngit--config-entry-origins)
 (declare-function ngit--option-missing "ngit-cli-options" (command option))
 (declare-function ngit--die-with "ngit-cli" (status format-string &rest args))
+(declare-function ngit-native-write-stderr "ngit-native" (string))
 (declare-function ngit--cmd-diff-1 "ngit-diff" (repo args))
 (declare-function ngit--color-log-diff "ngit-log" (text))
 (declare-function ngit--emit "ngit-cli" (&rest parts))
@@ -127,14 +128,36 @@
             (ngit-diff--validate-ere regexp "diff.wordRegex")))
     (setq ngit-diff--color-moved-mode
           (ngit-diff-options--color-moved-config (gethash "diff.colormoved" values))
-          ngit-diff--color-moved-ws (gethash "diff.colormovedws" values)
+          ngit-diff--color-moved-ws (let ((ws (gethash "diff.colormovedws" values)))
+                                      (and (stringp ws) (cdr (ngit-diff-options--parse-moved-ws ws t))))
           ngit-xdiff-indent-heuristic
           (if indent (ngit--config-boolean-value indent "diff.indentheuristic") t))))
+
+(defun ngit-diff-options--validate-moved-ws-entry (entry)
+  "Die as git_diff_ui_config does when diff.colorMovedWS ENTRY is invalid."
+  (let* ((value (cdr entry))
+         (origin (and ngit--config-entry-origins
+                      (gethash entry ngit--config-entry-origins)))
+         (where (if (consp origin) (car origin) origin))
+         (line (and (consp origin) (cdr origin)))
+         (bad (if (eq value t)
+                  (progn (ngit-native-write-stderr
+                          "error: missing value for 'diff.colormovedws'\n")
+                         t)
+                (car (ngit-diff-options--parse-moved-ws value)))))
+    (when bad
+      (if (equal where "command line:")
+          (ngit--die "fatal: unable to parse 'diff.colormovedws' from command-line config")
+        (ngit--die "fatal: bad config variable 'diff.colormovedws' in file '%s' at line %s"
+                   (if (and where (string-prefix-p "file:" where)) (substring where 5) where)
+                   (or line "?"))))))
 
 (defun ngit-diff-options--validate-algorithm-config (repo)
   "Validate every diff.algorithm entry in REPO in source order."
   ;; Match config_error_nonbool and git_default_config in config.c.
   (dolist (entry (ngit-config-entries repo))
+    (when (string= (car entry) "diff.colormovedws")
+      (ngit-diff-options--validate-moved-ws-entry entry))
     (when (string= (car entry) "diff.algorithm")
       (let* ((value (cdr entry))
              (origin (and ngit--config-entry-origins
@@ -185,28 +208,35 @@
         ((member value '("default" "zebra" "blocks" "plain" "dimmed-zebra")) value)
         (t (ngit--die-with 129 "error: bad --color-moved argument: %s" value))))
 
-(defun ngit-diff-options--color-moved-ws (value)
-  "Normalize comma-separated --color-moved-ws VALUE, where no resets."
-  (let ((modes (split-string value "," nil)) normalized)
-    (when (or (string= value "")
-              (string-suffix-p "," value)
-              (not (equal (length modes) (length (split-string value ","))))
-              (string-prefix-p "," value)
-              (string-match-p ",," value))
-      (ngit--die-with 129 "error: invalid mode in --color-moved-ws: %s" value))
-    (dolist (mode modes)
-      (setq mode (string-trim mode))
-      (unless (member mode '("no" "ignore-space-at-eol" "ignore-space-change"
-                              "ignore-all-space" "allow-indentation-change"))
-        (ngit--die-with 129 "error: invalid mode '%s' in --color-moved-ws" mode))
-      (if (string= mode "no")
-          (setq normalized nil)
-        (unless (member mode normalized) (push mode normalized))))
-    (setq normalized (nreverse normalized))
-    (when (and (member "allow-indentation-change" normalized)
-               (> (length normalized) 1))
-      (ngit--die-with 129 "error: allow-indentation-change cannot be combined with other modes"))
-    (and normalized (mapconcat #'identity normalized ","))))
+(defun ngit-diff-options--parse-moved-ws (value &optional quiet)
+  "Parse comma-separated --color-moved-ws VALUE like diff.c's parse_color_moved_ws.
+Return (ERROR . MODES), MODES a comma-joined string or nil.  Unknown
+tokens and an allow-indentation-change conflict are reported on stderr
+unless QUIET; `no' resets everything parsed so far, the error included."
+  (let ((modes nil) (error nil) (messages nil))
+    (dolist (token (split-string value ","))
+      (setq token (string-trim token))
+      (cond ((string= token "no") (setq modes nil error nil))
+            ((member token '("ignore-space-change" "ignore-space-at-eol"
+                             "ignore-all-space" "allow-indentation-change"))
+             (unless (member token modes) (setq modes (append modes (list token)))))
+            (t (setq error t)
+               (push (format "error: unknown color-moved-ws mode '%s', possible values are 'ignore-space-change', 'ignore-space-at-eol', 'ignore-all-space', 'allow-indentation-change'\n" token)
+                     messages))))
+    (when (and (member "allow-indentation-change" modes) (> (length modes) 1))
+      (setq error t)
+      (push "error: color-moved-ws: allow-indentation-change cannot be combined with other whitespace modes\n"
+            messages))
+    (unless quiet
+      (dolist (m (nreverse messages)) (ngit-native-write-stderr m)))
+    (cons error (and modes (mapconcat #'identity modes ",")))))
+
+(defun ngit-diff-options--color-moved-ws (value &optional quiet)
+  "Normalize a --color-moved-ws option VALUE or exit as parse-options does."
+  (let ((parsed (ngit-diff-options--parse-moved-ws value quiet)))
+    (when (car parsed)
+      (ngit--die-with 129 "error: invalid mode '%s' in --color-moved-ws" value))
+    (cdr parsed)))
 
 (defun ngit-diff--ignore-option (arg args command)
   "Parse --ignore-matching-lines ARG, consuming ARGS when it lacks `=' ."
@@ -341,7 +371,7 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
                        (ngit-config-get repo "diff.colormoved")))
          (mode config-mode)
          (ws-value (ngit-config-get repo "diff.colormovedws"))
-         (ws (and ws-value (ngit-diff-options--color-moved-ws ws-value)))
+         (ws (and (stringp ws-value) (cdr (ngit-diff-options--parse-moved-ws ws-value t))))
          (end nil))
     (while args
       (let ((arg (pop args)))
@@ -360,7 +390,12 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
                                   (or (pop args)
                                       (ngit--die "fatal: Option '--color-moved-ws' requires a value"))
                                 (substring arg 17))
-                     ws (ngit-diff-options--color-moved-ws ws-value)))
+                     ;; A value the option handler accepted was already
+                     ;; reported there; report and exit for a bad one.
+                     ws (let ((parsed (ngit-diff-options--parse-moved-ws ws-value t)))
+                          (if (car parsed)
+                              (ngit-diff-options--color-moved-ws ws-value)
+                            (cdr parsed)))))
               ((string= arg "--no-color-moved-ws") (setq ws nil)))))
     (cons mode ws)))
 

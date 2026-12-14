@@ -7,6 +7,9 @@
 ;;; Code:
 
 (declare-function ngit-diff-check--tabwidth "ngit-diff-check" (repo))
+(declare-function ngit-attrs "ngit-match" (repo path names))
+(declare-function ngit--die "ngit-cli" (fmt &rest args))
+(declare-function ngit-patch--parse-whitespace-rules "ngit-patch-whitespace" (value &optional base-rules base-tabwidth))
 
 (defconst ngit-color-moved--sgr-regexp "\e\\[[0-9;]*m")
 (defconst ngit-color-moved--palette
@@ -137,6 +140,34 @@ The positions identify only the wrapper emitted around SIGN and its content."
                        (cdr (assq kind ngit-color-moved--palette)))))
     (or (and row (nth (+ (if alt 1 0) (if dim 2 0)) (cdr row))) default)))
 
+(defun ngit-color-moved--check-path-tabwidth (repo header tabw)
+  "Die unless every path HEADER may name uses tab width TABW.
+diff.c:fill_es_indent_data takes each line's width from its file's
+whitespace attribute (ws.c:whitespace_rule); this pass only knows the
+configured width, so refuse rather than match indentation differently."
+  (let ((rest (substring header (length "diff --git ")))
+        (start 0) (candidates nil))
+    (while (setq start (string-search " " rest start))
+      (setq start (1+ start))
+      (let* ((name (substring rest start))
+             (slash (string-search "/" name)))
+        (push name candidates)
+        (when slash (push (substring name (1+ slash)) candidates))))
+    (when (string-match-p "\"" rest)
+      (ngit--die "ngit: unsupported --color-moved-ws=allow-indentation-change for a quoted path"))
+    (dolist (path candidates)
+      (unless (string-empty-p path)
+        (let* ((attr (cdr (assoc "whitespace" (ngit-attrs repo path '("whitespace")))))
+               ;; ws.c:whitespace_rule keeps core.whitespace's width for an
+               ;; unspecified or set attribute; unset yields width 0.
+               (width (cond ((memq attr '(nil unspecified set)) tabw)
+                            ((stringp attr)
+                             (require 'ngit-patch-whitespace)
+                             (cdr (ngit-patch--parse-whitespace-rules attr)))
+                            (t nil))))
+          (unless (eql width tabw)
+            (ngit--die "ngit: unsupported --color-moved-ws=allow-indentation-change with a whitespace attribute tab width")))))))
+
 (defun ngit-color-moved-apply (hunks mode &optional whitespace palette repo)
   "Color moved lines in unified HUNKS according to MODE and WHITESPACE.
 PALETTE is an optional alist mapping old/new to Git's four moved slots."
@@ -161,6 +192,9 @@ PALETTE is an optional alist mapping old/new to Git's four moved slots."
                                 (or (string-prefix-p "--- " plain) (string-prefix-p "+++ " plain)))))
                (text (and in-hunk (memq sign '(?- ?+)) (not header) (substring plain 1))))
           (when (string-prefix-p "diff --" plain) (setq in-hunk nil combined nil))
+          (when (and repo (eq whitespace 'allow-indentation-change)
+                     (string-prefix-p "diff --git " plain))
+            (ngit-color-moved--check-path-tabwidth repo plain tabw))
           (when (string-prefix-p "@@@" plain) (setq in-hunk t combined t))
           (when (string-prefix-p "@@ " plain) (setq in-hunk t combined nil))
           (when (and in-hunk (not combined) text)
