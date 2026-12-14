@@ -8,9 +8,117 @@
 (declare-function ngit--broken-down "ngit-log" (stamp offset))
 (declare-function ngit--days-from-civil "ngit-log" (year month day))
 (declare-function ngit--parse-date "ngit-log" (date))
+(declare-function ngit--read-file "ngit-store" (path))
+(declare-function ngit--be32 "ngit-store" (s pos))
+(declare-function ngit--byte-pos "ngit-store" (s byte start))
+(declare-function ngit--be32s "ngit-commit" (s pos))
+(declare-function ngit--be64s "ngit-commit" (s pos))
+(declare-function ngit--posix-tz-offset "ngit-commit" (s time))
+(declare-function ngit--posix-offset "ngit-commit" (s pos))
+(declare-function ngit--posix-name-end "ngit-commit" (s pos))
 
-(defvar ngit--approxidate-tz nil
-  "Current approxidate mktime offset, preserving date.c's tm_isdst behavior.")
+(defvar ngit--approxidate-isdst 'unset
+  "The tm_isdst flag date.c's approxidate_str carries into mktime.
+It starts as NOW's flag and follows each update_tm's localtime_r.")
+
+(defvar ngit--approxidate-zone 'unread
+  "The local zone's TZif data, POSIX TZ string or nil, read once.")
+
+(defun ngit--approxidate-zone ()
+  "Return the local zone as TZif data, a POSIX TZ string, or nil.
+This resolves TZ the way `ngit-local-offset' does."
+  (when (eq ngit--approxidate-zone 'unread)
+    (let* ((tz (getenv "TZ"))
+           (tz (if (and tz (string-prefix-p ":" tz)) (substring tz 1) tz))
+           (file (cond ((null tz) "/etc/localtime")
+                       ((string= tz "") nil)
+                       ((file-name-absolute-p tz) tz)
+                       ((file-exists-p (concat "/usr/share/zoneinfo/" tz))
+                        (concat "/usr/share/zoneinfo/" tz))))
+           (data (and file (file-readable-p file) (ngit--read-file file))))
+      (setq ngit--approxidate-zone
+            (cond ((and data (> (length data) 44) (string= (substring data 0 4) "TZif"))
+                   data)
+                  ((and tz (not (string= tz ""))) tz)))))
+  ngit--approxidate-zone)
+
+(defun ngit--approxidate-posix-info (rule time)
+  "Return (OFFSET . ISDST) for POSIX TZ string RULE at TIME."
+  (let ((off (ngit--posix-tz-offset rule time))
+        (std (- (car (ngit--posix-offset rule (ngit--posix-name-end rule 0))))))
+    (cons off (/= off std))))
+
+(defun ngit--approxidate-zone-info (time)
+  "Return (OFFSET . ISDST) of the local zone at TIME, as localtime_r does."
+  (let ((zone (ngit--approxidate-zone)))
+    (cond
+     ((null zone) (cons 0 nil))
+     ((not (string-prefix-p "TZif" zone))
+      (ngit--approxidate-posix-info zone time))
+     (t
+      (let* ((data zone)
+             (v2 (/= (aref data 4) 0))
+             (counts (lambda (p) (mapcar (lambda (i) (ngit--be32 data (+ p 20 (* 4 i))))
+                                         '(0 1 2 3 4 5))))
+             (c (funcall counts 0)) (base 44) (tsize 4))
+        (when v2
+          (setq base (+ 44 (* 5 (nth 3 c)) (* 6 (nth 4 c)) (nth 5 c) (* 8 (nth 2 c))
+                        (nth 1 c) (nth 0 c)))
+          (setq c (funcall counts base) base (+ base 44) tsize 8))
+        (let* ((timecnt (nth 3 c)) (typecnt (nth 4 c))
+               (idxs (+ base (* tsize timecnt)))
+               (types (+ idxs timecnt))
+               (last -1) (i 0))
+          (while (and (< i timecnt)
+                      (<= (if v2 (ngit--be64s data (+ base (* 8 i)))
+                            (ngit--be32s data (+ base (* 4 i))))
+                          time))
+            (setq last i i (1+ i)))
+          (let ((footer (and v2 (= last (1- timecnt))
+                             (let ((p (+ types (* 6 typecnt) (nth 5 c) (* 12 (nth 2 c))
+                                         (nth 1 c) (nth 0 c))))
+                               (and (< (1+ p) (length data)) (= (aref data p) ?\n)
+                                    (let ((e (ngit--byte-pos data ?\n (1+ p))))
+                                      (and e (> e (1+ p)) (substring data (1+ p) e))))))))
+            (if footer
+                (ngit--approxidate-posix-info footer time)
+              (let ((ti (+ types (* 6 (if (>= last 0) (aref data (+ idxs last)) 0)))))
+                (cons (ngit--be32s data ti) (/= (aref data (+ ti 4)) 0)))))))))))
+
+(defun ngit--approxidate-isdst-at (time)
+  "Whether TIME falls in daylight saving time in the local zone."
+  (cdr (ngit--approxidate-zone-info time)))
+
+(defun ngit--approxidate-mktime (raw isdst)
+  "Convert local wall-clock seconds RAW to epoch seconds as glibc mktime does.
+ISDST is the tm_isdst flag date.c leaves in the struct tm, or `unset'.
+When the date's DST state differs, mktime probes in 601200-second
+strides, nearest first, for a time in the requested state and reads the
+wall clock with its offset; with none within 228621600 seconds it
+assumes a one-hour difference (glibc mktime.c __mktime_internal)."
+  (let* ((guess (- raw (car (ngit--approxidate-zone-info raw))))
+         (info (ngit--approxidate-zone-info guess))
+         (guess (- raw (car info)))
+         (info (ngit--approxidate-zone-info guess)))
+    (if (or (eq isdst 'unset) (eq (cdr info) isdst))
+        (- raw (car info))
+      (let ((stride 601200) (bound (+ (/ 457243200 2) 601200))
+            (delta 601200) (found nil))
+        (while (and (not found) (< delta bound))
+          (let ((before (ngit--approxidate-zone-info (- guess delta))))
+            (if (eq (cdr before) isdst)
+                (setq found (car before))
+              (let ((after (ngit--approxidate-zone-info (+ guess delta))))
+                (when (eq (cdr after) isdst) (setq found (car after))))))
+          (setq delta (+ delta stride)))
+        (- raw (or found (+ (car info) (if isdst 3600 -3600))))))))
+
+(defun ngit--approxidate-now ()
+  "Return the test clock or current time without loading ngit-log."
+  (if (fboundp 'ngit--date-now)
+      (ngit--date-now)
+    (let ((test (getenv "GIT_TEST_DATE_NOW")))
+      (if test (string-to-number test) (floor (float-time))))))
 
 (defun ngit--approxidate-date-valid-p (year month day)
   "Whether YEAR, MONTH, DAY form a Gregorian calendar date."
@@ -78,9 +186,11 @@
 
 (defun ngit--approxidate-stamp (tm)
   "Convert the local broken-down date TM to epoch seconds."
-  (let* ((raw (+ (* 86400 (ngit--days-from-civil (aref tm 0) (aref tm 1) (aref tm 2)))
-                 (* 3600 (aref tm 3)) (* 60 (aref tm 4)) (aref tm 5))))
-    (- raw (or ngit--approxidate-tz (ngit-local-offset raw)))))
+  (let ((raw (+ (* 86400 (ngit--days-from-civil (aref tm 0) (aref tm 1) (aref tm 2)))
+                (* 3600 (aref tm 3)) (* 60 (aref tm 4)) (aref tm 5))))
+    ;; date.c:update_tm calls mktime with the tm_isdst bit inherited from
+    ;; NOW or from the previous localtime_r.
+    (ngit--approxidate-mktime raw ngit--approxidate-isdst)))
 
 (defun ngit--approxidate-update (tm now seconds)
   "Apply date.c:update_tm to TM using NOW and relative SECONDS."
@@ -95,7 +205,7 @@
          (date (ngit--civil days)))
     (aset tm 0 (nth 0 date)) (aset tm 1 (nth 1 date)) (aset tm 2 (nth 2 date))
     (aset tm 3 (/ secs 3600)) (aset tm 4 (/ (% secs 3600) 60)) (aset tm 5 (% secs 60))
-    (setq ngit--approxidate-tz (ngit-local-offset stamp))
+    (setq ngit--approxidate-isdst (ngit--approxidate-isdst-at stamp))
     stamp))
 
 (defun ngit--approxidate-pending (tm number)
@@ -120,6 +230,11 @@
                        ((< year 38) (+ year 2000))))
            (raw (and year (+ (* 86400 (ngit--days-from-civil year month day))
                              (* 3600 (aref tm 3)) (* 60 (aref tm 4)) (aref tm 5)))))
+      ;; date.c:is_date without a "now" (the explicit-year forms) writes
+      ;; tm_mon and tm_mday before it checks the year, so a refused year
+      ;; such as 1969 leaves them set for pending_number.
+      (unless (or raw refuse-future)
+        (aset tm 1 month) (aset tm 2 day))
       (when (and raw (or (not refuse-future) (<= raw (+ now-stamp 864000))))
         ;; date.c:set_date uses the check year only for the future guard; a
         ;; yearless date leaves tm_year unset for update_tm's local rollover.
@@ -147,10 +262,10 @@
 
 (defun ngit--approximate-seconds (s)
   "Parse S using Git v2.47.3 date.c's approxidate_str token loop."
-  (let* ((now-stamp (ngit--date-now))
+  (let* ((now-stamp (ngit--approxidate-now))
          (now (ngit--broken-down now-stamp (ngit-local-offset now-stamp)))
          (tm (copy-sequence now)) (pos 0) (len (length s))
-         (ngit--approxidate-tz (ngit-local-offset now-stamp))
+         (ngit--approxidate-isdst (ngit--approxidate-isdst-at now-stamp))
          (number 0) (touched nil)
          (months '("january" "february" "march" "april" "may" "june" "july" "august" "september" "october" "november" "december"))
          (weekdays '("sunday" "monday" "tuesday" "wednesday" "thursday" "friday" "saturday")))
@@ -219,7 +334,8 @@
                     (when has-number (aset tm 4 0) (aset tm 5 0))))
                  ((string= word "never")
                   (setq tm (ngit--broken-down 0 (ngit-local-offset 0))
-                        ngit--approxidate-tz (ngit-local-offset 0) number 0))
+                        ngit--approxidate-isdst (ngit--approxidate-isdst-at 0)
+                        number 0))
                  ((string= word "now")
                   (setq number 0) (ngit--approxidate-update tm now 0))))
                ((= number 0)
@@ -302,12 +418,20 @@ v2.47.3."
                        (let ((parsed (ngit--parse-date number-prefix)))
                          (string-to-number (car (split-string parsed " "))))
                      (error nil)))
-              compact
-              (and basic (string-to-number (car (split-string basic " "))))
+              ;; date.c:parse_date_basic fails on a time before the
+              ;; epoch, so approxidate_str reads the words (and ignores
+              ;; the zone) instead.
+              (and compact (>= compact 0) compact)
+              (and basic
+                   (let ((v (string-to-number (car (split-string basic " ")))))
+                     (and (>= v 0) v)))
               (ngit--approximate-seconds (downcase clean)))))
-    (cond (stamp stamp)
+    ;; date.c returns timestamp_t.  Conversion of a pre-epoch time therefore
+    ;; wraps modulo 2^64, including values used by revision age limits.
+    (cond ((and stamp (< stamp 0)) (+ stamp 18446744073709551616))
+          (stamp stamp)
           (careful nil)
-          (t (ngit--date-now)))))
+          (t (ngit--approxidate-now)))))
 
 (provide 'ngit-date)
 ;;; ngit-date.el ends here

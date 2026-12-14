@@ -245,6 +245,18 @@ before it is a bad revision."
                              "--show-object-format=input" "--show-object-format=output"))
                  (ngit--emit "sha1\n"))
                 ((string= a "--show-ref-format") (ngit--emit "files\n"))
+                ;; rev-parse.c:show_datestring prints the parsed limit, not
+                ;; the original date option spelling.
+                ((or (string-prefix-p "--since=" a) (string-prefix-p "--after=" a)
+                     (string-prefix-p "--until=" a) (string-prefix-p "--before=" a))
+                 (require 'ngit-date)
+                 (require 'ngit-log)
+                 (let* ((since (or (string-prefix-p "--since=" a)
+                                   (string-prefix-p "--after=" a)))
+                        (eqpos (string-match "=" a))
+                        (stamp (ngit--parse-approxidate (substring a (1+ eqpos)))))
+                   (funcall emit-arg (if since "--max-age=" "--min-age=")
+                            (number-to-string stamp) "\n")))
                 ((string= a "--is-inside-work-tree")
                  (ngit--emit (if (ngit-repo-invocation-inside-worktree-p repo) "true" "false") "\n"))
                 ((string= a "--is-bare-repository")

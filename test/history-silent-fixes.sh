@@ -37,6 +37,16 @@ whitespace=$(git -c user.name=Test -c user.email=test@example.com commit-tree \
 printf '\n\n' >"$out/empty-message"
 empty_message=$(git -c user.name=Test -c user.email=test@example.com commit-tree \
   "$(git rev-parse "$base^{tree}")" -p "$base" -F "$out/empty-message") || exit 1
+# A noted commit with a moved block and a new blank line at EOF: its colored
+# diff depends on the color flags format-patch binds around the notes diff.
+git checkout -q -b colors "$base" || exit 1
+printf 'alpha line number one\nbravo line number two\ncharlie line number three\ndelta line number four\necho line number five\nfoxtrot line number six\n' >moved
+git add moved && git commit -qm 'moved base' || exit 1
+printf 'delta line number four\necho line number five\nfoxtrot line number six\nalpha line number one\nbravo line number two\ncharlie line number three\n\n' >moved
+git commit -qam 'move a block' || exit 1
+colors=$(git rev-parse HEAD)
+git notes add -m 'color note' "$colors" || exit 1
+git checkout -q main || exit 1
 if [ "${NGIT_SKIP_ELC_BUILD:-0}" != 1 ]; then
   sh "$root/tools/build-elc.sh" >/dev/null || exit 1
 fi
@@ -89,6 +99,10 @@ check 'format-patch empty notes no-stat colored' format-patch --stdout -1 --note
 check 'format-patch notes dirstat colored' format-patch --stdout -1 --notes --dirstat --color=always "$change"
 check 'format-patch empty notes dirstat colored' format-patch --stdout -1 --notes --dirstat --color=always "$empty"
 check 'format-patch empty notes no-stat' format-patch --stdout --notes --no-stat -1 "$empty"
+check 'format-patch notes color moved' format-patch --stdout -1 --notes --color=always --color-moved "$colors"
+check 'format-patch notes color moved no-stat' format-patch --stdout -1 --notes --no-stat --color=always --color-moved=zebra "$colors"
+check 'format-patch notes color blank eof' format-patch --stdout -1 --notes --color=always "$colors"
+check 'format-patch notes color blank eof stat' format-patch --stdout -1 --notes --stat --color=always "$colors"
 git format-patch --output="$out/one.patch" -1 "$empty" >"$out/git-file.out" 2>"$out/git-file.err"; gs=$?
 mv "$out/one.patch" "$out/git-one.patch" 2>/dev/null || :
 run_ngit format-patch --output="$out/one.patch" -1 "$empty" >"$out/ngit-file.out" 2>"$out/ngit-file.err"; ns=$?
