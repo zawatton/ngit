@@ -445,52 +445,9 @@ branch without a usable upstream dies with git's message."
 (declare-function ngit-show-date "ngit-log" (stamp tz mode))
 
 (defun ngit-rev--approxidate (spec)
-  "The time SPEC names, as approxidate_careful, or nil when it names none.
-Only forms compared with git are read: now, yesterday, midnight, noon,
-tea, never, \"last <weekday>\", chains of \"<number> <unit>\" with an
-optional \"ago\", a date alone (keeping the current local time of day),
-an ISO 8601 date and time, and @<epoch>.  A bare weekday, or a spec with
-no digit and no date word, names no date, as in git.  Any other spec
-dies \"ngit: unsupported date\" rather than give a wrong time."
+  "Return the time SPEC names, or nil if it names no date."
   (require 'ngit-log)
-  (let* ((s (downcase (string-trim spec))) (case-fold-search nil)
-         (norm (mapconcat #'identity (split-string s "[ .]+" t) " "))
-         (day "\\(?:sun\\|mon\\|tues\\|wednes\\|thurs\\|fri\\|satur\\)day")
-         (num "\\(?:[0-9]+\\|zero\\|one\\|two\\|three\\|four\\|five\\|six\\|seven\\|eight\\|nine\\|ten\\|last\\)")
-         (unit "\\(?:second\\|minute\\|hour\\|day\\|week\\|month\\|year\\)s?")
-         (term (concat num " " unit)))
-    (cond
-     ((string-match "\\`\\([0-9]\\{4\\}\\)-\\([0-9][0-9]\\)-\\([0-9][0-9]\\)\\'" s)
-      (let* ((now (ngit--date-now)) (off (ngit-local-offset now))
-             (local (+ (* 86400 (ngit--days-from-civil (string-to-number (match-string 1 s))
-                                                       (string-to-number (match-string 2 s))
-                                                       (string-to-number (match-string 3 s))))
-                       (mod (+ now off) 86400))))
-        ;; git's mktime keeps now's DST flag, so now's offset applies.
-        (- local off)))
-     ((string-match-p (concat "\\`" day "\\'") norm) nil)
-     ((not (or (string-match-p "[0-9]" s)
-               (seq-some (lambda (w)
-                           (or (member w '("now" "never" "yesterday" "midnight" "noon" "tea"
-                                           "last" "zero" "one" "two" "three" "four" "five"
-                                           "six" "seven" "eight" "nine" "ten" "am" "pm"))
-                               (member (string-remove-suffix "s" w)
-                                       '("second" "minute" "hour" "day" "week" "month" "year"))
-                               (string-match-p (concat "\\`" day "\\'") w)
-                               (and (>= (length w) 3)
-                                    (seq-some (lambda (m) (string-prefix-p w m))
-                                              '("january" "february" "march" "april" "may"
-                                                "june" "july" "august" "september" "october"
-                                                "november" "december")))))
-                         (split-string s "[^a-z]+" t))))
-      nil)
-     ((or (string-match-p "\\`\\(?:now\\|yesterday\\|midnight\\|noon\\|tea\\|never\\)\\'" norm)
-          (string-match-p (concat "\\`last " day "\\'") norm)
-          (string-match-p (concat "\\`" term "\\(?: " term "\\)*\\(?: ago\\)?\\'") norm)
-          (string-match-p "\\`@[0-9]+\\'" s)
-          (condition-case nil (ngit--parse-date spec) (error nil)))
-      (ngit--parse-approxidate spec))
-     (t (ngit--die "fatal: ngit: unsupported date '%s'" spec)))))
+  (ngit--parse-approxidate spec t))
 
 (defun ngit-rev--entry-time (line)
   "(STAMP . TZ) of reflog LINE."

@@ -9,15 +9,16 @@
 #   gives the oldest entry's old value, or its new one if the old is null.
 # - A gap between entries, and a ref that moved without a log entry, warn
 #   as git does.
-# - Date forms ngit does not parse yet (slashes, month names, am/pm, times
-#   without a date, mixed words) die "ngit: unsupported date" instead of
-#   giving a wrong entry.
+# - Supported numeric, month-name, weekday, and clock forms are compared
+#   directly with Git. Two existing out-of-scope forms retain their explicit
+#   unsupported-date guard below.
 # GIT_TEST_DATE_NOW fixes "now" for both git and ngit.
 # Usage: sh test/rev-date.sh
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 sh "$root/tools/build-elc.sh" >/dev/null || exit 1
-out=$(mktemp -d)
+: "${TMPDIR:=/tmp}"
+out=$(mktemp -d "$TMPDIR/ngit-rev-date.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 export LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null TZ=UTC
 export HOME="$out" XDG_CONFIG_HOME="$out/xdg"
@@ -85,15 +86,16 @@ for d in now 1.day.ago 1700432000 1700431999 6.days.ago; do check rev-parse "mai
 git reflog expire --expire=all refs/heads/side || exit 1
 check rev-parse "side@{1.day.ago}"
 check rev-parse -q "side@{1.day.ago}"
+# Date-only forms keep the current local time of day and offset.
 # A date alone keeps the time of day and now's UTC offset, even across a
 # DST change ("now" in July): git's mktime keeps the DST flag.
 export TZ=America/New_York GIT_TEST_DATE_NOW=1688246000
 for d in 2023-11-16 2023-11-17 2023-11-18; do check rev-parse "main@{$d}"; check rev-parse "HEAD@{$d}"; done
-for d in 2023/11/17 17.11.2023 12:00 "yesterday noon" "2023-11-17 12" "Nov 17" \
-         "1 friday" "10am"; do
-  "$ngit" rev-parse "main@{$d}" > "$out/no" 2> "$out/ne"
-  if grep -q "ngit: unsupported date" "$out/ne"; then pass=$((pass + 1))
-  else fail=$((fail + 1)); echo "FAIL main@{$d} should be unsupported"; cat "$out/no" "$out/ne"; fi
+for d in 2023/11/17 17.11.2023 "Nov 17" "Nov 17 2023" "November 17 2023" \
+         Monday "last friday" "yesterday 10:00" "yesterday noon" 12:00 \
+         noon midnight tea 10am 3pm "1 friday" "2023-11-17 12" \
+         2023-11-17T12:00:00Z 2023-11-17T12:00:00+0900 @1700259200; do
+  check rev-parse "main@{$d}"
 done
 echo "rev-date: $pass passed, $fail failed"
 [ $fail = 0 ]
