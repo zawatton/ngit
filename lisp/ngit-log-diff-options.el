@@ -223,7 +223,7 @@
                              (ngit-diff-format--extract-output args "log")))
          (output (car-safe output-option))
          (args (or (cdr-safe output-option) args))
-         (prefix nil) (nul nil) (scan args) (end nil))
+         (prefix nil) (scan args) (end nil))
     (while scan
       (let ((arg (pop scan)))
         (cond
@@ -231,13 +231,7 @@
          ((and (not end) (string-prefix-p "--line-prefix=" arg))
           (setq prefix (substring arg (length "--line-prefix="))))
          ((and (not end) (equal arg "--line-prefix") scan)
-          (setq prefix (pop scan)))
-         ((and (not end) (equal arg "-z")) (setq nul t)))))
-    ;; log-tree.c prefixes each NUL-terminated raw/name record and puts the
-    ;; prefix after a record's NUL; the captured-text prefixer cannot see
-    ;; those boundaries, so refuse rather than print different bytes.
-    (when (and prefix nul)
-      (ngit--die "ngit: unsupported argument --line-prefix with -z"))
+          (setq prefix (pop scan))))))
     (let* ((captured
             (let* ((ngit--log-diff-options-active t)
                    (ngit-diff--check nil) (ngit-diff--check-lines nil)
@@ -265,6 +259,8 @@
            (status (car captured))
            (text (cdr captured)))
       (when prefix
+        ;; log-tree.c puts the prefix after a -z record's NUL.
+        (ngit-diff-format--check-nul-prefix text prefix)
         (setq text (ngit-diff-format--line-prefix-text text prefix)))
       (if output
           (progn

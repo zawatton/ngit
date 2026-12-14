@@ -127,6 +127,7 @@ run_diff_files, run_diff_index, and builtin_diff_tree entry points."
          (status (car captured))
          (text (cdr captured)))
     (when ngit-diff-format--line-prefix
+      (ngit-diff-format--check-nul-prefix text ngit-diff-format--line-prefix)
       (setq text (ngit-diff-format--line-prefix-text
                   text ngit-diff-format--line-prefix)))
     (if output
@@ -304,6 +305,13 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
         (setq start (1+ end)))
     )
     text))
+
+(defun ngit-diff-format--check-nul-prefix (text prefix)
+  "Die when PREFIX would be applied to TEXT holding NUL-terminated records.
+diff.c and log-tree.c emit the line prefix around -z records, which a
+newline-based prefixer cannot place."
+  (when (and (not (string-empty-p prefix)) (string-search "\0" text))
+    (ngit--die "ngit: unsupported argument --line-prefix with -z")))
 
 (defun ngit-diff-format--line-prefix-text (text prefix)
   "Prepend PREFIX to every newline-terminated or unterminated TEXT line."

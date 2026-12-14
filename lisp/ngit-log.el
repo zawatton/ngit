@@ -3227,7 +3227,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
       (let ((algorithm (ngit-config-get repo "diff.algorithm"))
             (moved-config (ngit-config-get repo "diff.colormoved")))
         (when moved-config (require 'ngit-diff-options))
-        (when (or algorithm (ngit-config-get repo "diff.colormovedws"))
+        (when (or algorithm moved-config (ngit-config-get repo "diff.colormovedws"))
           (require 'ngit-diff-options)
           (ngit-diff-options--validate-algorithm-config repo))
         (when algorithm

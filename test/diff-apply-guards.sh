@@ -160,7 +160,31 @@ same "diff.colorMovedWS in file" diff HEAD~1 HEAD
 same "diff.colorMovedWS in file, log" log -1 -p
 git config --unset diff.colorMovedWS
 
-# History output puts --line-prefix after a -z record's NUL; ngit refuses.
+# diff.c:parse_color_moved and git_diff_ui_config errors for bad values.
+for cmd in "diff HEAD~1 HEAD" "log -1 -p" "show" "format-patch --stdout -1" "log -1"; do
+    # shellcheck disable=SC2086
+    same "color-moved=Bogus $cmd" $cmd --color=always --color-moved=Bogus
+    # shellcheck disable=SC2086
+    same "diff.colorMoved=bogus $cmd" -c diff.colorMoved=bogus $cmd
+done
+git config diff.colorMoved bogus
+same "diff.colorMoved in file" diff HEAD~1 HEAD
+same "diff.colorMoved in file, log" log -1 -p
+git config --unset diff.colorMoved
+
+# diff/log put --line-prefix around -z records' NULs; ngit refuses.
+for opts in "--raw" "--name-only" "--name-status" "--numstat" "--raw -p"; do
+    # shellcheck disable=SC2086
+    reject "diff $opts -z --line-prefix" "unsupported argument --line-prefix with -z" diff HEAD~1 HEAD $opts -z --line-prefix=XX
+done
+for opts in "-p" "--stat" "--summary"; do
+    # shellcheck disable=SC2086
+    same "diff $opts -z --line-prefix" diff HEAD~1 HEAD $opts -z --line-prefix=XX
+done
+for cmd in "log -1 --raw -pz" "log -1 --raw -zp" "show --raw -pz"; do
+    # shellcheck disable=SC2086
+    reject "$cmd --line-prefix" "unsupported argument --line-prefix with -z" $cmd --line-prefix=XX
+done
 for cmd in "log -1 --raw" "log -1 --name-only" "log -2 -p" "show --raw"; do
     # shellcheck disable=SC2086
     reject "$cmd -z --line-prefix" "unsupported argument --line-prefix with -z" $cmd -z --line-prefix=XX
@@ -199,6 +223,10 @@ aic="--color=always --color-moved=zebra --color-moved-ws=allow-indentation-chang
 for cmd in "diff HEAD~1 HEAD" "log -1 -p" "show" "format-patch --stdout -1"; do
     # shellcheck disable=SC2086
     reject "$cmd per-file tabwidth" "with a whitespace attribute tab width" $cmd $aic
+done
+for extra in "--no-prefix" "--src-prefix=p/q/ --dst-prefix=x/y/" "--color-moved=plain" "--color-moved=blocks" "--color-moved=dimmed-zebra"; do
+    # shellcheck disable=SC2086
+    reject "per-file tabwidth $extra" "with a whitespace attribute tab width" diff HEAD~1 HEAD $aic $extra
 done
 # shellcheck disable=SC2086
 same "core.whitespace tabwidth matches" -c core.whitespace=tabwidth=4 diff HEAD~1 HEAD $aic

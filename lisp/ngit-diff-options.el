@@ -145,12 +145,30 @@
                           "error: missing value for 'diff.colormovedws'\n")
                          t)
                 (car (ngit-diff-options--parse-moved-ws value)))))
-    (when bad
-      (if (equal where "command line:")
-          (ngit--die "fatal: unable to parse 'diff.colormovedws' from command-line config")
-        (ngit--die "fatal: bad config variable 'diff.colormovedws' in file '%s' at line %s"
-                   (if (and where (string-prefix-p "file:" where)) (substring where 5) where)
-                   (or line "?"))))))
+    (when bad (ngit-diff-options--config-fatal "diff.colormovedws" where line))))
+
+(defun ngit-diff-options--config-fatal (key where line)
+  "Die with config.c's fatal line for KEY from origin WHERE at LINE."
+  (if (equal where "command line:")
+      (ngit--die "fatal: unable to parse '%s' from command-line config" key)
+    (ngit--die "fatal: bad config variable '%s' in file '%s' at line %s"
+               key (if (and where (string-prefix-p "file:" where)) (substring where 5) where)
+               (or line "?"))))
+
+(defun ngit-diff-options--validate-moved-entry (entry)
+  "Die as git_diff_ui_config does when diff.colorMoved ENTRY is invalid."
+  (let ((value (cdr entry)))
+    (unless (or (eq value t)
+                (member (downcase value)
+                        '("true" "yes" "on" "1" "false" "no" "off" "0" ""
+                          "default" "zebra" "blocks" "plain" "dimmed-zebra" "dimmed_zebra")))
+      (let* ((origin (and ngit--config-entry-origins
+                          (gethash entry ngit--config-entry-origins))))
+        (ngit-native-write-stderr
+         "error: color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'\n")
+        (ngit-diff-options--config-fatal "diff.colormoved"
+                                         (if (consp origin) (car origin) origin)
+                                         (and (consp origin) (cdr origin)))))))
 
 (defun ngit-diff-options--validate-algorithm-config (repo)
   "Validate every diff.algorithm entry in REPO in source order."
@@ -158,6 +176,8 @@
   (dolist (entry (ngit-config-entries repo))
     (when (string= (car entry) "diff.colormovedws")
       (ngit-diff-options--validate-moved-ws-entry entry))
+    (when (string= (car entry) "diff.colormoved")
+      (ngit-diff-options--validate-moved-entry entry))
     (when (string= (car entry) "diff.algorithm")
       (let* ((value (cdr entry))
              (origin (and ngit--config-entry-origins
@@ -197,16 +217,26 @@
                  '("default" "zebra" "blocks" "plain" "dimmed-zebra" "dimmed_zebra"))
          (if (string= (downcase value) "dimmed_zebra") "dimmed-zebra"
            (downcase value)))
-        (t (ngit--die "error: color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'"))))
+        (t
+         ;; Report through the entry's origin, as git_diff_ui_config does.
+         (when ngit--config-entry-origins
+           (maphash (lambda (entry _origin)
+                      (when (and (equal (car entry) "diff.colormoved")
+                                 (equal (cdr entry) value))
+                        (ngit-diff-options--validate-moved-entry entry)))
+                    ngit--config-entry-origins))
+         (ngit--die "error: color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'"))))
 
 (defun ngit-diff-options--color-moved-option (value)
   "Normalize a --color-moved VALUE or signal Git's option error."
-  (setq value (downcase value))
-  (cond ((member value '("true" "yes" "on" "1")) "default")
-        ((member value '("false" "no" "off" "0")) nil)
-        ((equal value "dimmed_zebra") "dimmed-zebra")
-        ((member value '("default" "zebra" "blocks" "plain" "dimmed-zebra")) value)
-        (t (ngit--die-with 129 "error: bad --color-moved argument: %s" value))))
+  (let ((original value))
+    (setq value (downcase value))
+    (cond ((member value '("true" "yes" "on" "1")) "default")
+          ((member value '("false" "no" "off" "0")) nil)
+          ((equal value "dimmed_zebra") "dimmed-zebra")
+          ((member value '("default" "zebra" "blocks" "plain" "dimmed-zebra")) value)
+          ;; diff.c:diff_opt_color_moved reports parse_color_moved's error first.
+          (t (ngit--die-with 129 "error: color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'\nerror: bad --color-moved argument: %s" original)))))
 
 (defun ngit-diff-options--parse-moved-ws (value &optional quiet)
   "Parse comma-separated --color-moved-ws VALUE like diff.c's parse_color_moved_ws.
