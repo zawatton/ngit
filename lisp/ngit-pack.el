@@ -231,7 +231,7 @@
               (syscall-direct ngit-pack--sys-close op 0 0 0 0 0))))
         (syscall-direct ngit-pack--sys-close sock 0 0 0 0 0)))))
 
-(defun ngit-pack--parse-header-bytes (h offset)
+(defun ngit-pack--parse-header-bytes (h offset &optional hash-width)
   "Parse entry bytes H at absolute OFFSET; return [TYPE SIZE DATA-OFF BASE]."
   (let* ((c (aref h 0)) (type (aref ngit--type-names (logand (ash c -4) 7)))
          (size (logand c 15)) (shift 4) (p 1) base)
@@ -246,12 +246,13 @@
               base (+ (ash (1+ base) 7) (logand c 127))))
       (setq base (- offset base)))
      ((eq type 'ref-delta)
-      (setq base (substring h p (+ p 20)) p (+ p 20))))
+      (let ((width (or hash-width 20)))
+        (setq base (substring h p (+ p width)) p (+ p width)))))
     (vector type size (+ offset p) base)))
 
-(defun ngit-pack--parse-header (path offset)
+(defun ngit-pack--parse-header (path offset &optional hash-width)
   "Return [TYPE SIZE DATA-OFF BASE] for the entry at OFFSET in PATH."
-  (ngit-pack--parse-header-bytes (ngit-native-read-bytes path offset 64) offset))
+  (ngit-pack--parse-header-bytes (ngit-native-read-bytes path offset 64) offset hash-width))
 
 (defconst ngit-pack--header-window (* 4 1024 1024))
 
@@ -323,9 +324,19 @@ CACHE is [OWNER ADDR START LENGTH FILE-SIZE]."
             (error "fatal: pack index checksum mismatch in %s" idx-path)))
         (puthash pack-path t ngit-pack--validated-sources)))))
 
-(defun ngit-pack--idx-bytes (records pack-sum)
+(defun ngit-pack--hash-bytes (algorithm bytes)
+  "Return BINARY hash of BYTES using Git hash ALGORITHM."
+  (if (equal algorithm "sha1")
+      (ngit-native-sha1 bytes)
+    (secure-hash 'sha256 bytes nil nil t)))
+
+(defun ngit-pack--hash-width (algorithm)
+  (if (equal algorithm "sha256") 32 20))
+
+(defun ngit-pack--idx-bytes (records pack-sum &optional object-format)
   "Return an exact v2 index for RECORDS [BIN CRC OFFSET] and PACK-SUM."
-  (let* ((radix (if (>= (length records) 16384) 65536 256))
+  (let* ((algorithm (or object-format "sha1"))
+         (radix (if (>= (length records) 16384) 65536 256))
          (buckets (make-vector radix nil)) (fan (make-vector 256 0))
          names crcs offs large (large-i 0))
     (dolist (r records)
@@ -362,7 +373,7 @@ CACHE is [OWNER ADDR START LENGTH FILE-SIZE]."
                         (apply #'concat (nreverse crcs))
                         (apply #'concat (nreverse offs))
                         (apply #'concat (nreverse large)) pack-sum)))
-      (concat body (ngit-native-sha1 body)))))
+      (concat body (ngit-pack--hash-bytes algorithm body)))))
 
 (defun ngit-pack--deflate (data level)
   (let ((tmp (make-temp-file "ngit-pack-zlib-")))
@@ -939,23 +950,31 @@ TRUSTED skips textual OID validation for a caller-provided graph closure."
 
 ;;;; Pack scanning and commands
 
-(defun ngit-pack--object-id (type data)
-  (ngit-native-object-id type data))
+(defun ngit-pack--object-id (type data &optional object-format)
+  (if (equal object-format "sha256")
+      (secure-hash 'sha256
+                   (concat (encode-coding-string
+                            (format "%s %d\0" type (length data)) 'binary)
+                           (string-as-unibyte data))
+                   nil nil t)
+    (ngit-native-object-id type data)))
 
-(defun ngit-pack--scan (path)
+(defun ngit-pack--scan (path &optional object-format)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
 DEPTH BASE-OID CRC]."
-  (let* ((size (ngit-native-file-size path))
+  (let* ((algorithm (or object-format "sha1"))
+         (hash-width (ngit-pack--hash-width algorithm))
+         (size (ngit-native-file-size path))
          (head (ngit-native-read-bytes path 0 12)))
-    (unless (and (>= size 32) (string= (substring head 0 4) "PACK")
+    (unless (and (>= size (+ 12 hash-width)) (string= (substring head 0 4) "PACK")
                  (= (ngit--be32 head 4) 2))
       (error "fatal: pack is not a version 2 pack file"))
     (let* ((count (ngit--be32 head 8)) (position 12) records
            (by-offset (make-hash-table :test 'eql))
            (by-oid (make-hash-table :test 'equal)))
       (dotimes (_ count)
-        (let* ((off position) (h (ngit-pack--parse-header path off))
+        (let* ((off position) (h (ngit-pack--parse-header path off hash-width))
                (type (aref h 0)) (stored-size (aref h 1)) (data-at (aref h 2))
                (inflated (ngit-native-inflate-file path data-at stored-size))
                (payload (car inflated)) (end (+ data-at (cdr inflated)))
@@ -963,10 +982,13 @@ DEPTH BASE-OID CRC]."
                           nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
           (push r records) (puthash off r by-offset) (setq position end)))
       (setq records (nreverse records))
-      (unless (= position (- size 20))
+      (unless (= position (- size hash-width))
         (error "fatal: pack has junk at the end"))
-      (let ((expected (ngit-native-read-bytes path position 20))
-            (actual (ngit-pack--sha1-file path position)))
+      (let ((expected (ngit-native-read-bytes path position hash-width))
+            (actual (if (equal algorithm "sha1")
+                        (ngit-pack--sha1-file path position)
+                      (ngit-pack--hash-bytes algorithm
+                                             (ngit-native-read-bytes path 0 position)))))
         (unless (string= expected actual) (error "fatal: pack checksum mismatch")))
       ;; Resolve direct entries first.  Delta resolution below is a fixed
       ;; point: a legal OFS delta may depend on an earlier REF delta whose
@@ -975,7 +997,7 @@ DEPTH BASE-OID CRC]."
         (let ((stored (aref r 2)))
           (when (memq stored '(commit tree blob tag))
             (aset r 6 stored) (aset r 7 (aref r 4)) (aset r 9 0)
-            (aset r 8 (ngit-pack--object-id stored (aref r 7)))
+            (aset r 8 (ngit-pack--object-id stored (aref r 7) algorithm))
             (puthash (aref r 8) r by-oid))))
       (let ((progress t))
         (while progress
@@ -989,7 +1011,7 @@ DEPTH BASE-OID CRC]."
                   (when (aref base 8)
                     (aset r 6 (aref base 6))
                     (aset r 7 (ngit--apply-delta (aref base 7) (aref r 4)))
-                    (aset r 8 (ngit-pack--object-id (aref r 6) (aref r 7)))
+                    (aset r 8 (ngit-pack--object-id (aref r 6) (aref r 7) algorithm))
                     (aset r 9 (1+ (aref base 9))) (aset r 10 (aref base 8))
                     (puthash (aref r 8) r by-oid)
                     (setq progress t)))))))
@@ -1111,48 +1133,83 @@ DEPTH BASE-OID CRC]."
 (defun ngit-pack--plural (n)
   (if (= n 1) "object" "objects"))
 
-(defun ngit-cmd-verify-pack (_repo args)
-  (let ((verbose nil) files)
-    (dolist (a args)
-      (cond ((or (string= a "-v") (string= a "--verbose")) (setq verbose t))
-            ((string= a "--") nil)
+(defun ngit-cmd-verify-pack (repo args)
+  ;; Match parse_options() and verify_pack_file() in builtin/verify-pack.c.
+  (let ((verbose nil) (stat-only nil)
+        (repo-format (or (and repo (ngit-config-get repo "extensions.objectformat")) "sha1"))
+        (object-format nil) (end-options nil) files)
+    (while args
+      (let ((a (car args)))
+      (setq args (cdr args))
+      (cond (end-options (push a files))
+            ((string= a "--") (setq end-options t))
+            ((or (string= a "-v") (string= a "--verbose")) (setq verbose t))
+            ((and (string-prefix-p "-" a) (not (string-prefix-p "--" a))
+                  (> (length a) 2))
+             (let ((shorts (substring a 1)))
+               (while (> (length shorts) 0)
+                 (pcase (aref shorts 0)
+                   (?v (setq verbose t))
+                   (?s (setq stat-only t))
+                   (_ (ngit--die "fatal: unsupported verify-pack option -%c" (aref shorts 0))))
+                 (setq shorts (substring shorts 1)))))
+            ((or (string= a "-s") (string= a "--stat-only")) (setq stat-only t))
+            ((or (string= a "--no-verbose") (string= a "--no-stat-only"))
+             (if (string= a "--no-verbose") (setq verbose nil) (setq stat-only nil)))
+            ((string-prefix-p "--object-format=" a)
+             (setq object-format (substring a (length "--object-format="))))
+            ((string= a "--object-format")
+             (unless args (ngit--die "fatal: option '--object-format' requires a value"))
+             (setq object-format (car args) args (cdr args)))
+            ((string= a "--no-object-format") (setq object-format nil))
             ((string-prefix-p "-" a) (ngit--die "fatal: unsupported verify-pack option %s" a))
-            (t (push a files))))
+            (t (push a files)))))
+    (setq object-format (or object-format repo-format))
+    (unless (member object-format '("sha1" "sha256"))
+      (ngit--die "fatal: unknown hash algorithm '%s'" object-format))
     (dolist (arg (nreverse files))
       (let* ((display-pack (if (string-suffix-p ".idx" arg)
                                (concat (substring arg 0 -4) ".pack") arg))
              (idx (expand-file-name arg))
              (pack (if (string-suffix-p ".idx" idx) (concat (substring idx 0 -4) ".pack") idx))
-             (records (ngit-pack--scan pack))
+             (records (ngit-pack--scan pack object-format))
              (non 0) (chains (make-hash-table :test 'eql)) (max-depth 0))
         (when (string-suffix-p ".idx" idx)
-          (let* ((sum (ngit-native-read-bytes pack (- (ngit-native-file-size pack) 20) 20))
+          (let* ((hash-width (ngit-pack--hash-width object-format))
+                 (sum (ngit-native-read-bytes pack (- (ngit-native-file-size pack) hash-width)
+                                              hash-width))
                  index)
             (dolist (r records)
               (push (vector (aref r 8) (aref r 11) (aref r 0)) index))
-            (unless (string= (ngit--read-file idx) (ngit-pack--idx-bytes index sum))
+            (unless (string= (ngit--read-file idx)
+                             (ngit-pack--idx-bytes index sum object-format))
               (error "fatal: pack index %s is corrupt" idx))))
-        (when verbose
+        (when (or verbose stat-only)
           (dolist (r records)
             (let ((depth (aref r 9)))
-              (ngit--emit (ngit-hex (aref r 8)) " "
-                          (format "%-6s %d %d %d" (symbol-name (aref r 6))
-                                  (if (> depth 0) (aref r 3) (length (aref r 7)))
-                                  (- (aref r 1) (aref r 0)) (aref r 0)))
+              (when (and verbose (not stat-only))
+                (ngit--emit (ngit-hex (aref r 8)) " "
+                            (format "%-6s %d %d %d" (symbol-name (aref r 6))
+                                    (if (> depth 0) (aref r 3) (length (aref r 7)))
+                                    (- (aref r 1) (aref r 0)) (aref r 0)))
+                (if (> depth 0)
+                    (ngit--emit " " (number-to-string depth) " "
+                                (ngit-hex (aref r 10)) "\n")
+                  (ngit--emit "\n")))
               (if (> depth 0)
-                  (progn (ngit--emit " " (number-to-string depth) " "
-                                     (ngit-hex (aref r 10)) "\n")
-                         (puthash depth (1+ (or (gethash depth chains) 0)) chains)
-                         (setq max-depth (max max-depth depth)))
-                (ngit--emit "\n") (setq non (1+ non)))))
-          (ngit--emit "non delta: " (number-to-string non) " " (ngit-pack--plural non) "\n")
-          (let ((d 1))
-            (while (<= d max-depth)
-              (let ((n (gethash d chains)))
-                (when n (ngit--emit "chain length = " (number-to-string d) ": "
-                                    (number-to-string n) " " (ngit-pack--plural n) "\n")))
-              (setq d (1+ d)))))
-        (ngit--emit display-pack ": ok\n")))
+                  (progn
+                    (puthash depth (1+ (or (gethash depth chains) 0)) chains)
+                    (setq max-depth (max max-depth depth)))
+                (setq non (1+ non)))))
+          (when records
+            (ngit--emit "non delta: " (number-to-string non) " " (ngit-pack--plural non) "\n")
+            (let ((d 1))
+              (while (<= d max-depth)
+                (let ((n (gethash d chains)))
+                  (when n (ngit--emit "chain length = " (number-to-string d) ": "
+                                      (number-to-string n) " " (ngit-pack--plural n) "\n")))
+                (setq d (1+ d))))))
+        (when (and verbose (not stat-only)) (ngit--emit display-pack ": ok\n"))))
     0))
 
 (provide 'ngit-pack)

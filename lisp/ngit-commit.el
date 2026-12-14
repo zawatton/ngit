@@ -545,9 +545,11 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
   "Return (ADDED . DELETED) lines between OLD and NEW, as git's diffstat
 \(`ngit-xdiff-changed-lines'; a missing side only counts lines)."
   (cond ((string= old new) (cons 0 0))
-        ((and (not ngit-xdiff--whitespace-options) (string= old ""))
+        ((and (not ngit-xdiff--whitespace-options) (not ngit-xdiff-ignore-regexes)
+              (string= old ""))
          (cons (ngit--count-lines new) 0))
-        ((and (not ngit-xdiff--whitespace-options) (string= new ""))
+        ((and (not ngit-xdiff--whitespace-options) (not ngit-xdiff-ignore-regexes)
+              (string= new ""))
          (cons 0 (ngit--count-lines old)))
         (t (ngit-xdiff-changed-lines old new context))))
 

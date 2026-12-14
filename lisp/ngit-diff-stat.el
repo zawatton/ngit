@@ -7,9 +7,95 @@
 
 ;;; Code:
 
-(require 'ngit-log)
+(require 'ngit-diff-stat-layout)
 
 (defvar ngit-diff--zero nil)
+(defvar ngit-mode-symlink)
+(defvar ngit-diff-stat--width nil)
+(defvar ngit-diff-stat--name-width nil)
+(defvar ngit-diff-stat--graph-width nil)
+(defvar ngit-diff-stat--count nil)
+(defvar ngit-diff-stat--compact-summary nil)
+(defvar ngit-diff-stat--dirstat nil)
+(defvar ngit-diff-stat--dirstat-cumulative nil)
+
+(defun ngit-diff-stat--parse-number (value _option)
+  "Parse an integer VALUE for _OPTION, or signal Git's usage error."
+  (unless (string-match-p "\\`-?[0-9]+\\'" value)
+    (ngit--die-with 129 "error: invalid --stat value: %s" value))
+  (string-to-number value))
+
+(defun ngit-diff-stat--parse-stat-option (value)
+  "Parse --stat VALUE (nil means bare --stat) into dynamic stat fields."
+  (if (null value)
+      nil
+    (let ((parts (split-string value "," nil))
+          (index 0))
+      (when (> (length parts) 3)
+        (ngit--die-with 129 "error: invalid --stat value: %s" value))
+      (dolist (part parts)
+        (let ((n (and (not (string= part ""))
+                      (ngit-diff-stat--parse-number part "--stat"))))
+          (pcase index
+            (0 (setq ngit-diff-stat--width (and n (> n 0) n)))
+            (1 (setq ngit-diff-stat--name-width (and n (> n 0) n)))
+            (2 (setq ngit-diff-stat--count (and n (/= n 0) (max 0 n))))))
+        (setq index (1+ index))))))
+
+(defun ngit-diff-stat--set-width-option (kind value)
+  "Set stat width KIND from VALUE."
+  (let ((n (if (string-match-p "\\`-?[0-9]+\\'" value)
+               (string-to-number value)
+             (ngit--die-with
+              129 "error: stat-%s expects a numerical value"
+              (pcase kind ('stat "width") ('name "name-width")
+                ('graph "graph-width") (_ "count"))))))
+    (pcase kind
+      ('stat (setq ngit-diff-stat--width (and (> n 0) n)))
+      ('name (setq ngit-diff-stat--name-width (and (> n 0) n)))
+      ('graph (setq ngit-diff-stat--graph-width (and (> n 0) n)))
+      ('count (setq ngit-diff-stat--count (and (/= n 0) (max 0 n))))
+      (_ (ngit--die-with 129 "fatal: invalid stat width kind")))))
+
+(defun ngit-diff-stat--parse-dirstat-option (value)
+  "Parse dirstat VALUE into (MODE PERMILLE CUMULATIVE-SETTING).
+When VALUE is nil, preserve the current setting or use Git's defaults."
+  (let* ((current (or ngit-diff-stat--dirstat '(changes 30)))
+         (mode (if (memq (nth 0 current) '(changes files lines))
+                   (nth 0 current) 'changes))
+         (current-threshold (or (nth 1 current) 30))
+         (permille (if (floatp current-threshold)
+                       (round (* current-threshold 10))
+                     current-threshold))
+         (cumulative (or (nth 2 current)
+                         (and (eq (nth 0 current) 'cumulative) 'cumulative)))
+         (parts (if (and value (not (string= value "")))
+                    (split-string value "," nil) nil))
+         (errors nil))
+    (dolist (part parts)
+      (cond
+       ((equal part "changes") (setq mode 'changes))
+       ((equal part "lines") (setq mode 'lines))
+       ((equal part "files") (setq mode 'files))
+       ((equal part "cumulative") (setq cumulative 'cumulative))
+       ((equal part "noncumulative") (setq cumulative 'noncumulative))
+       ((and (string-match "\\`\\([0-9]+\\)\\(?:\\.\\([0-9]+\\)\\)?\\'" part))
+        (setq permille (* 10 (string-to-number (match-string 1 part))))
+        (when (match-string 2 part)
+          (setq permille (+ permille (- (aref (match-string 2 part) 0) ?0)))))
+       ((and (> (length part) 0) (>= (aref part 0) ?0) (<= (aref part 0) ?9))
+        (push (cons 'cutoff part) errors))
+       ((not (string= part "")) (push (cons 'unknown part) errors))))
+    (when errors
+      (ngit--die-with
+       128 "fatal: Failed to parse --dirstat/-X option parameter:\n%s"
+       (mapconcat
+        (lambda (error)
+          (if (eq (car error) 'cutoff)
+              (format " Failed to parse dirstat cut-off percentage '%s'\n" (cdr error))
+            (format " Unknown dirstat parameter '%s'\n" (cdr error))))
+        (nreverse errors) "")))
+    (list mode permille cumulative)))
 (declare-function ngit-diff--color-opaque-mark "ngit-diff" (marker))
 (defvar ngit-diff--color-opaque-start)
 (defvar ngit-diff--color-opaque-end)
@@ -39,6 +125,28 @@ Use NUL-separated raw paths when `ngit-diff--zero' is non-nil."
   (let ((files 0))
     (dolist (e entries) (unless (eq (aref e 3) 'unmerged) (setq files (1+ files))))
     (if (= files 0) " 0 files changed\n" (ngit--stat-summary-line files adds dels))))
+
+(defun ngit-diff-stat--compact-name (change)
+  "Return CHANGE's diffstat label with compact summary markers."
+  (let* ((status (aref change 1))
+         (name (ngit--stat-print-name change))
+         (old-mode (aref change 2)) (new-mode (aref change 4)))
+    (concat name
+            (cond ((= status ?A)
+                   (cond ((= new-mode ngit-mode-symlink) " (new +l)")
+                         ((= (logand new-mode #o777) #o755) " (new +x)")
+                         (t " (new)")))
+                  ((= status ?D) " (gone)")
+                  ((and (= old-mode ngit-mode-symlink)
+                        (/= new-mode ngit-mode-symlink)) " (mode -l)")
+                  ((and (/= old-mode ngit-mode-symlink)
+                        (= new-mode ngit-mode-symlink)) " (mode +l)")
+                  ((/= old-mode new-mode)
+                   (cond ((and (= (logand old-mode #o777) #o644)
+                               (= (logand new-mode #o777) #o755)) " (mode +x)")
+                         ((and (= (logand old-mode #o777) #o755)
+                               (= (logand new-mode #o777) #o644)) " (mode -x)")))
+                  (t "")))))
 
 (defun ngit-diff--stat-counts (repo c context)
   "(ADDED DELETED BINARY) of the ordinary change C."
@@ -94,10 +202,14 @@ Without unmerged paths, large runs are counted in workers
 (defun ngit-diff--emit-stat (entries)
   "git's show_stats for ENTRIES."
   (when entries
-    (let ((max-change 0) (max-len 0) (bin-width 0) (number-width 0)
+    (let* ((display-entries (if ngit-diff-stat--count
+                                (seq-take entries ngit-diff-stat--count) entries))
+           (max-change 0) (max-len 0) (bin-width 0) (number-width 0)
           (names (make-hash-table :test 'eq)))
-      (dolist (e entries)
-        (let ((name (ngit--stat-print-name (aref e 0))))
+      (dolist (e display-entries)
+        (let ((name (if ngit-diff-stat--compact-summary
+                        (ngit-diff-stat--compact-name (aref e 0))
+                      (ngit--stat-print-name (aref e 0)))))
           (puthash e name names)
           (setq max-len (max max-len (ngit--display-width name)))
           (if (eq (aref e 3) 'unmerged)
@@ -107,11 +219,18 @@ Without unmerged paths, large runs are counted in workers
                                                 (ngit--decimal-width (aref e 2))))
                     number-width 3)
             (setq max-change (max max-change (+ (aref e 1) (aref e 2))))))))
-      (let* ((width (ngit--stat-width))
+      (let* ((width (or ngit-diff-stat--width (ngit--stat-width)))
              (number-width (max number-width (ngit--decimal-width max-change)))
              (width (max width (+ 16 6 number-width)))
              (graph-width (if (> (+ max-change 4) bin-width) max-change (- bin-width 4)))
-             (name-width max-len))
+             (graph-width (if (and ngit-diff-stat--graph-width
+                                   (> ngit-diff-stat--graph-width 0))
+                              (min graph-width ngit-diff-stat--graph-width) graph-width))
+             (name-width (if (and ngit-diff-stat--name-width
+                                  (> ngit-diff-stat--name-width 0))
+                             (min max-len ngit-diff-stat--name-width) max-len)))
+        (setq graph-width (max 0 graph-width)
+              name-width (max 0 name-width))
         (when (> (+ name-width number-width 6 graph-width) width)
           (when (> graph-width (- (/ (* width 3) 8) number-width 6))
             (setq graph-width (max 6 (- (/ (* width 3) 8) number-width 6))))
@@ -120,6 +239,10 @@ Without unmerged paths, large runs are counted in workers
             (setq graph-width (- width number-width 6 name-width))))
         (let ((adds 0) (dels 0))
           (dolist (e entries)
+            (unless (aref e 3)
+              (setq adds (+ adds (aref e 1)) dels (+ dels (aref e 2)))))
+          (let ((remaining (- (length entries) (length display-entries))))
+          (dolist (e display-entries)
             (let* ((name (gethash e names))
                    (len name-width)
                    (prefix "")
@@ -153,14 +276,31 @@ Without unmerged paths, large runs are counted in workers
                                 (format (format "%%%dd" number-width) (+ added deleted))
                                 (if (> (+ added deleted) 0) " " "")
                                 (make-string (max 0 add) ?+) (make-string (max 0 del) ?-) "\n")))))
-              (unless (aref e 3)
-                (setq adds (+ adds added) dels (+ dels deleted)))))
+              ))
+          (when (> remaining 0) (ngit--emit " ...\n")))
           (ngit--emit (ngit-diff--stat-summary entries adds dels)))))))
+
+(defun ngit-diff--emit-dirstat (repo changes)
+  "Emit line, file or cumulative dirstat for CHANGES in REPO."
+  (require 'ngit-diff-format)
+  (ngit-diff-format--emit-dirstat repo changes))
 
 (defun ngit-diff--emit-stats (repo changes formats &optional context)
   "Emit requested FORMATS in Git's numstat, stat, shortstat order.
 NUL-terminated numstat records follow diff.c:show_numstat."
-  (let ((entries (ngit-diff--stat-entries repo changes context)))
+  (let* ((ngit-diff-stat--name-width
+          (or ngit-diff-stat--name-width
+              (let ((v (ngit-config-get repo "diff.statNameWidth")))
+                (and v (string-to-number v)))))
+         (ngit-diff-stat--graph-width
+          (or ngit-diff-stat--graph-width
+              (let ((v (ngit-config-get repo "diff.statGraphWidth")))
+                (and v (string-to-number v)))))
+         (ngit-diff-stat--dirstat
+          (or ngit-diff-stat--dirstat
+              (let ((v (ngit-config-get repo "diff.dirstat")))
+                (when v (ngit-diff-stat--parse-dirstat-option v)))))
+         (entries (ngit-diff--stat-entries repo changes context)))
     (when (memq 'numstat formats)
       (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
       (if ngit-diff--zero
@@ -177,7 +317,9 @@ NUL-terminated numstat records follow diff.c:show_numstat."
         (dolist (e entries)
           (unless (aref e 3)
             (setq adds (+ adds (aref e 1)) dels (+ dels (aref e 2)))))
-        (ngit--emit (ngit-diff--stat-summary entries adds dels))))))
+        (ngit--emit (ngit-diff--stat-summary entries adds dels))))
+    (when (memq 'dirstat formats)
+      (ngit-diff--emit-dirstat repo changes))))
 
 (provide 'ngit-diff-stat)
 ;;; ngit-diff-stat.el ends here

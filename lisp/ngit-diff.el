@@ -22,6 +22,48 @@
                   (command arg))
 
 (defvar ngit-rename-limit-warning)
+(defvar ngit-diff-format--src-prefix nil)
+(defvar ngit-diff-format--dst-prefix nil)
+(defvar ngit-diff-format--line-prefix nil)
+(defvar ngit-diff-format--indicator-new nil)
+(defvar ngit-diff-format--indicator-old nil)
+(defvar ngit-diff-format--indicator-context nil)
+(defvar ngit-diff-stat--width nil)
+(defvar ngit-diff-stat--name-width nil)
+(defvar ngit-diff-stat--graph-width nil)
+(defvar ngit-diff-stat--count nil)
+(defvar ngit-diff-stat--compact-summary nil)
+(defvar ngit-diff-stat--dirstat nil)
+(defvar ngit-diff-stat--dirstat-cumulative nil)
+(defvar ngit-diff--irreversible-delete nil)
+(defvar ngit-diff--force-text nil)
+(defvar ngit-diff--filter nil)
+(defvar ngit-diff--rotate-to nil)
+(defvar ngit-diff--skip-to nil)
+(defvar ngit-diff--function-context nil)
+(defvar ngit-diff--inter-hunk-context 0)
+(defvar ngit-diff--pickaxe nil)
+(defvar ngit-diff--pickaxe-regex nil)
+(defvar ngit-diff--pickaxe-all nil)
+(defvar ngit-diff--ita-visible nil)
+(defvar ngit-diff--check nil)
+(defvar ngit-diff--check-lines nil)
+(defvar ngit-diff--rename-empty t)
+(defvar ngit-diff--ignore-submodules nil)
+(defvar ngit-diff--ws-error-highlight nil)
+
+(defun ngit-diff--prefix-config (repo)
+  "Return (NOPREFIX MNEMONIC SRCPREFIX DSTPREFIX) from REPO's config."
+  (let ((noprefix nil) (mnemonic nil) (src nil) (dst nil))
+    (dolist (entry (ngit-config-entries repo))
+      (pcase (car entry)
+        ("diff.noprefix"
+         (setq noprefix (ngit--config-boolean-value (cdr entry) "diff.noprefix")))
+        ("diff.mnemonicprefix"
+         (setq mnemonic (ngit--config-boolean-value (cdr entry) "diff.mnemonicPrefix")))
+        ("diff.srcprefix" (setq src (cdr entry)))
+        ("diff.dstprefix" (setq dst (cdr entry)))))
+    (list noprefix mnemonic src dst)))
 
 (defun ngit--commit-file-patch-key (repo change)
   "Return CHANGE's normalized patch-key contribution in REPO."
@@ -127,30 +169,11 @@ and ASCII whitespace is removed from paths and text lines."
 (defconst ngit-diff--color-opaque-start 'ngit-diff--color-opaque-start)
 (defconst ngit-diff--color-opaque-end 'ngit-diff--color-opaque-end)
 (defvar ngit-diff--color-opaque-used nil)
-
 (defun ngit-diff--color-opaque-mark (marker)
   "Mark an opaque -z output boundary (diff.c:diff_flush)."
   (when (and ngit--pp-color ngit-diff--zero)
     (setq ngit-diff--color-opaque-used t)
     (push marker ngit--out)))
-
-(defun ngit-diff--color-output (parts)
-  "Color text segments in queued PARTS, preserving marked -z byte records."
-  (let ((opaque nil) (chunk nil) out)
-    (dolist (part parts)
-      (if (or (eq part ngit-diff--color-opaque-start)
-              (eq part ngit-diff--color-opaque-end))
-          (progn
-            (when chunk
-              (push (let ((text (apply #'concat (nreverse chunk))))
-                      (if opaque text (ngit--color-log-diff text))) out)
-              (setq chunk nil))
-            (setq opaque (eq part ngit-diff--color-opaque-start)))
-        (push part chunk)))
-    (when chunk
-      (let ((text (apply #'concat (nreverse chunk))))
-        (push (if opaque text (ngit--color-log-diff text)) out)))
-    (apply #'concat (nreverse out))))
 
 (defun ngit-diff--output-path (path)
   "Return PATH as emitted by diff name formats (see diff.c:diff_flush)."
@@ -192,75 +215,14 @@ STATUS is nil for name-only; OLD-PATH adds a rename or copy source."
       (ngit-diff--emit-machine-record record))))
 
 (defun ngit-diff--emit-raw (repo changes &optional new-zero hash-candidates old-zero reverse)
-  "Emit CHANGES in Git's raw format, as diff_flush_raw in diff.c.
-NEW-ZERO marks work-tree sides whose IDs stay zero; HASH-CANDIDATES records
-whose IDs diffcore-rename.c:hash_filespec populated.  Raw records use mode
-pairs, abbreviated object names, status and quoted paths."
-  (dolist (c changes)
-    (let* ((status (aref c 1))
-           (old-mode (aref c 2)) (new-mode (aref c 4))
-           ;; diff-lib.c:run_diff_files leaves work-tree object names zero;
-           ;; gitlinks and diffcore rename candidates retain their IDs.
-           (old-zero-p (or (eq old-zero t)
-                           (and (hash-table-p old-zero)
-                                (gethash (aref c 0) old-zero))))
-           (new-zero-p (or (eq new-zero t)
-                           (and (hash-table-p new-zero)
-                                (gethash (aref c 0) new-zero))))
-           (old-keep (or (and reverse hash-candidates
-                              (memq status '(?A ?D ?R ?C)))
-                         (and reverse (= old-mode ngit-mode-gitlink)
-                              (not (and (listp (aref c 6))
-                                        (memq 'new-commits (aref c 6)))))))
-           (old-bin (if (and old-zero-p (not old-keep)) nil (aref c 3)))
-           (new-bin (and (or (not new-zero-p)
-                             (and (= new-mode ngit-mode-gitlink)
-                                  (not (and (listp (aref c 6))
-                                            (memq 'new-commits (aref c 6)))))
-                             reverse
-                             (and hash-candidates
-                                  (or (memq status '(?A ?D ?R ?C ?U))
-                                      (and (= status ?M) (ngit--rewrite-percent c)))))
-                       (or (aref c 5)
-                           (and (memq status '(?C ?M)) (aref c 7)
-                                (ngit-hash-blob (aref c 7))))))
-           (width ngit-diff--raw-no-abbrev))
-      (ngit-diff--emit-machine-record
-       (concat
-        (format ":%06o %06o %s %s %s"
-                old-mode new-mode
-                (ngit--abbrev-bin repo old-bin width)
-                (ngit--abbrev-bin repo new-bin width)
-                (if (or (memq status '(?R ?C))
-                        (ngit--rewrite-percent c)
-                        (and (= status ?U) (aref c 8)))
-                    (format "%c%03d" status
-                            (or (ngit--rewrite-percent c) (ngit-similarity-percent c)))
-                  (string (if (and (not reverse)
-                                   (eq (aref c 6) 'ita)) ?A status))))
-        (if ngit-diff--zero "\0" "\t")
-        (if (and (memq status '(?R ?C)) (aref c 8))
-            (concat (ngit-diff--output-path (ngit-diff--display (aref c 8)))
-                    (if ngit-diff--zero "\0" "\t")
-                    (ngit-diff--output-path (ngit-diff--display (aref c 0))))
-          (ngit-diff--output-path (ngit-diff--display
-                                   (if (and (= status ?U) (aref c 8)) (aref c 8) (aref c 0)))))
-        (if ngit-diff--zero "\0" "\n"))))))
+  "Lazily emit CHANGES in Git's raw format."
+  (require 'ngit-diff-format)
+  (ngit-diff-format--emit-raw repo changes new-zero hash-candidates old-zero reverse))
 
-(defun ngit-diff--emit-combined-raw (repo c)
-  "Emit combined raw record C, as combine-diff.c:show_raw_diff does."
-  (let* ((stages (ngit--unmerged-stages c))
-         (one (aref stages 2)) (two (aref stages 3))
-         (width ngit-diff--raw-no-abbrev)
-         (zeros (ngit--abbrev-bin repo nil width)))
-    (ngit--emit
-     (format "::%06o %06o %06o %s %s %s MM"
-             (if one (aref one 2) 0) (if two (aref two 2) 0) (aref c 4)
-             (ngit--abbrev-bin repo (and one (aref one 1)) width)
-             (ngit--abbrev-bin repo (and two (aref two 1)) width)
-             zeros)
-     (if ngit-diff--zero "\0" "\t")
-     (ngit-diff--output-path (aref c 0)) (if ngit-diff--zero "\0" "\n"))))
+(defun ngit-diff--emit-combined-raw (repo change)
+  "Lazily emit combined raw record CHANGE."
+  (require 'ngit-diff-format)
+  (ngit-diff-format--emit-combined-raw repo change))
 
 (defun ngit-diff--display (path)
   (let ((n (length ngit-diff--relative-prefix)))
@@ -427,52 +389,6 @@ Return (VALUE . OVERFLOW), where OVERFLOW marks a value above LIMIT."
       (ngit-xdiff--change-compact xdf2 xdf1))
     (vector recs1 recs2 (ngit-xdiff--build-script rchg1 n1 rchg2 n2))))
 
-(defun ngit--combined-line (rec)
-  "Return REC without its line feed, as combine-diff stores it."
-  (if (and (> (length rec) 0) (= (aref rec (1- (length rec))) 10))
-      (substring rec 0 (1- (length rec)))
-    rec))
-
-(defun ngit--combined-whitespace-key (line)
-  "Normalize LINE as combine-diff.c:match_string_spaces does.
-For combined coalescing, -b takes precedence over -w and any whitespace
-flag trims trailing XDL whitespace before comparing the remaining bytes."
-  (let* ((all (memq 'ignore-all-space ngit-xdiff--whitespace-options))
-         (change (memq 'ignore-space-change ngit-xdiff--whitespace-options))
-         (trim (or all change
-                   (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options)
-                   (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options)))
-         (equal-mode trim)
-         (collapse (and change equal-mode))
-         (end (length line)) (i 0) (j 0) (out (make-string (length line) 0))
-         in-space ch)
-    ;; combine-diff.c applies the trailing trim before its selected internal
-    ;; comparison rule.  In particular --ignore-cr-at-eol trims all trailing
-    ;; XDL whitespace here, and -b wins when both -b and -w are set.
-    (when trim
-      (while (and (> end 0) (memq (aref line (1- end)) '(32 9 13)))
-        (setq end (1- end))))
-    (if (not equal-mode)
-        line
-      (while (< i end)
-        (setq ch (aref line i))
-        (cond
-         ((and collapse (memq ch '(32 9 13)))
-          (unless in-space (aset out j 32) (setq j (1+ j)))
-          (setq in-space t))
-         ((and all (not collapse) (memq ch '(32 9 13))))
-         (t (aset out j ch) (setq j (1+ j) in-space nil)))
-        (setq i (1+ i)))
-      ;; Raw-byte characters in a multibyte OUT become plain bytes again.
-      (with-no-warnings (string-as-unibyte (substring out 0 j))))))
-
-(defun ngit--combined-equality-keys-p ()
-  "Whether current whitespace options alter combined lost-line equality."
-  (or (memq 'ignore-all-space ngit-xdiff--whitespace-options)
-      (memq 'ignore-space-change ngit-xdiff--whitespace-options)
-      (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options)
-      (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options)))
-
 (defun ngit-diff--whitespace-visible-changes-p (repo changes &optional context)
   "Whether CHANGES contain patch-visible changes under xdiff whitespace flags.
 This check is only needed for exit-code and quiet handling; diff.c's
@@ -498,7 +414,8 @@ diff_flush bases these results on content after whitespace matching."
   "Whether diff changes should set --exit-code for FORMATS and OUT."
   (cond ((memq out '(name-only name-status))
          (or changes nil))
-        ((or (memq 'stat formats) (memq 'shortstat formats) (memq 'numstat formats))
+        ((or (memq 'stat formats) (memq 'shortstat formats) (memq 'numstat formats)
+             (memq 'dirstat formats))
          (ngit-diff--whitespace-visible-changes-p repo changes context))
         ((memq 'raw formats) (or changes nil))
         ((or (memq 'patch formats)
@@ -506,295 +423,6 @@ diff_flush bases these results on content after whitespace matching."
          (ngit-diff--whitespace-visible-changes-p repo changes context))
         ;; diff_flush does not use the content queue for summary-only output.
         (t nil)))
-
-(defun ngit--combined-coalesce (base new parent)
-  "Coalesce lost lines NEW into BASE for PARENT using git's LCS ties."
-  (cond
-   ((null new) base)
-   ((null base) new)
-   (t
-    (let* ((a (vconcat base)) (b (vconcat new))
-           (na (length a)) (nb (length b))
-           (compare-keys (ngit--combined-equality-keys-p))
-           (keys-a (and compare-keys (make-vector na nil)))
-           (keys-b (and compare-keys (make-vector nb nil)))
-           (lcs (make-vector (1+ na) nil))
-           (dir (make-vector (1+ na) nil))
-           (i 0) j)
-      (when compare-keys
-        (while (< i na)
-          (aset keys-a i (ngit--combined-whitespace-key (aref (aref a i) 0)))
-          (setq i (1+ i)))
-        (setq i 0)
-        (while (< i nb)
-          (aset keys-b i (ngit--combined-whitespace-key (aref (aref b i) 0)))
-          (setq i (1+ i)))
-        (setq i 0))
-      (while (<= i na)
-        (aset lcs i (make-vector (1+ nb) 0))
-        (aset dir i (make-vector (1+ nb) 'base))
-        (setq i (1+ i)))
-      (setq j 1)
-      (while (<= j nb)
-        (aset (aref dir 0) j 'new)
-        (setq j (1+ j)))
-      (setq i 1)
-      (while (<= i na)
-        (setq j 1)
-        (while (<= j nb)
-          (cond
-           ;; combine-diff.c:match_string_spaces uses these same whitespace
-           ;; flags when it coalesces lines deleted by each parent.
-           ((if compare-keys
-                (equal (aref keys-a (1- i)) (aref keys-b (1- j)))
-              (string= (aref (aref a (1- i)) 0) (aref (aref b (1- j)) 0)))
-            (aset (aref lcs i) j (1+ (aref (aref lcs (1- i)) (1- j))))
-            (aset (aref dir i) j 'match))
-           ((>= (aref (aref lcs i) (1- j))
-                (aref (aref lcs (1- i)) j))
-            (aset (aref lcs i) j (aref (aref lcs i) (1- j)))
-            (aset (aref dir i) j 'new))
-           (t
-            (aset (aref lcs i) j (aref (aref lcs (1- i)) j))
-            (aset (aref dir i) j 'base)))
-          (setq j (1+ j)))
-        (setq i (1+ i)))
-      (setq i na j nb)
-      (let (actions out)
-        (while (or (> i 0) (> j 0))
-          (let ((d (aref (aref dir i) j)))
-            (push d actions)
-            (cond ((eq d 'match) (setq i (1- i) j (1- j)))
-                  ((eq d 'new) (setq j (1- j)))
-                  (t (setq i (1- i))))))
-        (setq i 0 j 0)
-        (dolist (d actions)
-          (cond
-           ((eq d 'match)
-            (let ((line (copy-sequence (aref a i))))
-              (aset line 1 (logior (aref line 1) (ash 1 parent)))
-              (push line out))
-            (setq i (1+ i) j (1+ j)))
-           ((eq d 'new)
-            (push (aref b j) out)
-            (setq j (1+ j)))
-           (t
-            (push (aref a i) out)
-            (setq i (1+ i)))))
-        (nreverse out))))))
-
-(defun ngit--combined-find (lines mark i cnt want-clear)
-  (while (and (<= i cnt)
-              (if want-clear
-                  (/= 0 (logand (aref (aref lines i) 1) mark))
-                (= 0 (logand (aref (aref lines i) 1) mark))))
-    (setq i (1+ i)))
-  i)
-
-(defun ngit--combined-adjust-tail (lines all begin i)
-  (if (and (<= (1+ begin) i)
-           (= 0 (logand (aref (aref lines (1- i)) 1) all)))
-      (1- i)
-    i))
-
-(defun ngit--combined-give-context (lines cnt ctx)
-  (let* ((mark 4) (no-pre 8)
-         (i (ngit--combined-find lines mark 0 cnt nil)))
-    (if (> i cnt)
-        nil
-      (while (<= i cnt)
-        (let ((j (max 0 (- i ctx))) k)
-          (while (< j i)
-            (when (= 0 (logand (aref (aref lines j) 1) mark))
-              (aset (aref lines j) 1
-                    (logior (aref (aref lines j) 1) no-pre)))
-            (aset (aref lines j) 1 (logior (aref (aref lines j) 1) mark))
-            (setq j (1+ j)))
-          (let ((again t))
-            (while again
-              (setq again nil)
-              (setq j (ngit--combined-find lines mark i cnt t))
-              (if (> j cnt)
-                  (setq i (1+ cnt))
-                (setq k (ngit--combined-find lines mark j cnt nil))
-                (setq j (ngit--combined-adjust-tail lines 3 i j))
-                (if (< k (+ j ctx))
-                    (progn
-                      (while (< j k)
-                        (aset (aref lines j) 1
-                              (logior (aref (aref lines j) 1) mark))
-                        (setq j (1+ j)))
-                      (setq i k again t))
-                  (setq i k k (min (1+ cnt) (+ j ctx)))
-                  (while (< j k)
-                    (aset (aref lines j) 1
-                          (logior (aref (aref lines j) 1) mark))
-                    (setq j (1+ j)))))))))
-      t)))
-
-(defun ngit--combined-make-hunks (lines cnt ctx)
-  "Mark dense combined hunks in LINES and add CTX context."
-  (let ((i 0) (mark 4) (all 3))
-    (while (<= i cnt)
-      (if (or (/= 0 (logand (aref (aref lines i) 1) all))
-              (aref (aref lines i) 2))
-          (aset (aref lines i) 1 (logior (aref (aref lines i) 1) mark))
-        (aset (aref lines i) 1 (logand (aref (aref lines i) 1) (lognot mark))))
-      (setq i (1+ i)))
-    (setq i 0)
-    (while (<= i cnt)
-      (while (and (<= i cnt) (= 0 (logand (aref (aref lines i) 1) mark)))
-        (setq i (1+ i)))
-      (when (<= i cnt)
-        (let ((begin i) (j (1+ i)) end (same 0) interesting)
-          (catch 'end
-            (while (<= j cnt)
-              (when (= 0 (logand (aref (aref lines j) 1) mark))
-                (let* ((la (ngit--combined-adjust-tail lines all begin j))
-                       (limit (min (1+ cnt) (+ la ctx))) (found nil))
-                  (setq la limit)
-                  (while (and (> la 0) (<= j (1- la)) (not found))
-                    (setq la (1- la))
-                    (when (/= 0 (logand (aref (aref lines la) 1) mark))
-                      (setq found t)))
-                  (unless found (throw 'end nil))
-                  (setq j la)))
-              (setq j (1+ j))))
-          (setq end j j begin)
-          (while (and (< j end) (not interesting))
-            (let ((d (logand (aref (aref lines j) 1) all)))
-              (when (/= d 0)
-                (if (= same 0) (setq same d)
-                  (unless (= same d) (setq interesting t)))))
-            (dolist (lost (aref (aref lines j) 2))
-              (let ((d (aref lost 1)))
-                (if (= same 0) (setq same d)
-                  (unless (= same d) (setq interesting t)))))
-            (setq j (1+ j)))
-          (when (and (not interesting) (/= same all))
-            (setq j begin)
-            (while (< j end)
-              (aset (aref lines j) 1
-                    (logand (aref (aref lines j) 1) (lognot mark)))
-              (setq j (1+ j))))
-          (setq i end))))
-    (ngit--combined-give-context lines cnt ctx)))
-
-(defun ngit--combined-output-line (line)
-  (if (and (> (length line) 0) (= (aref line (1- (length line))) 13))
-      (concat (substring line 0 (1- (length line))) "\r\n")
-    (concat line "\n")))
-
-(defun ngit--combined-u64 (n)
-  "Return N interpreted as an unsigned 64-bit counter."
-  (if (< n 0) (+ n 18446744073709551616) n))
-
-(defun ngit--combined-dump (lines cnt ctx)
-  (let ((lno 0) (mark 4) (no-pre 8) (all 3) out comment)
-    (while (<= lno cnt)
-      (while (and (<= lno cnt) (= 0 (logand (aref (aref lines lno) 1) mark)))
-        (let ((line (aref (aref lines lno) 0)))
-          (when (and line (> (length line) 0)
-                     (let ((c (aref line 0)))
-                       (or (and (>= c ?a) (<= c ?z))
-                           (and (>= c ?A) (<= c ?Z)) (memq c '(?_ ?$)))))
-            (setq comment line)))
-        (setq lno (1+ lno)))
-      (when (<= lno cnt)
-        (let ((end (1+ lno)) (null-context 0) rlines i)
-          (while (and (<= end cnt)
-                      (/= 0 (logand (aref (aref lines end) 1) mark)))
-            (setq end (1+ end)))
-          (setq rlines (- end lno))
-          (when (< cnt end) (setq rlines (1- rlines)))
-          (when (= ctx 0)
-            (setq i lno)
-            (while (< i end)
-              (when (= 0 (logand (aref (aref lines i) 1) all))
-                (setq null-context (1+ null-context)))
-              (setq i (1+ i)))
-            (setq rlines (- rlines null-context)))
-          (let ((p0 (aref (aref (aref lines lno) 3) 0))
-                (p1 (aref (aref (aref lines lno) 3) 1))
-                (e0 (aref (aref (aref lines end) 3) 0))
-                (e1 (aref (aref (aref lines end) 3) 1))
-                (comment-limit (and comment (min 40 (length comment))))
-                (comment-pos 0) (comment-end 0))
-            (while (and comment-limit (< comment-pos comment-limit))
-              (unless (memq (aref comment comment-pos) '(9 10 11 12 13 32))
-                (setq comment-end comment-pos))
-              (setq comment-pos (1+ comment-pos)))
-            (push (concat "@@@ -" (number-to-string p0) ","
-                          (number-to-string (ngit--combined-u64 (- e0 p0 null-context)))
-                          " -" (number-to-string p1) ","
-                          (number-to-string (ngit--combined-u64 (- e1 p1 null-context)))
-                          " +" (number-to-string (1+ lno)) ","
-                          (number-to-string (ngit--combined-u64 rlines)) " @@@"
-                          (if (> comment-end 0)
-                              (concat " " (substring comment 0 comment-end))
-                            "")
-                          "\n") out))
-          (while (< lno end)
-            (let* ((sl (aref lines lno))
-                   (lost (if (/= 0 (logand (aref sl 1) no-pre)) nil (aref sl 2))))
-              (dolist (ll lost)
-                (push (concat (if (/= 0 (logand (aref ll 1) 1)) "-" " ")
-                              (if (/= 0 (logand (aref ll 1) 2)) "-" " ")
-                              (ngit--combined-output-line (aref ll 0))) out))
-              (setq lno (1+ lno))
-              (when (<= lno cnt)
-                (unless (and (= ctx 0) (= 0 (logand (aref sl 1) all)))
-                  (push (concat (if (/= 0 (logand (aref sl 1) 1)) "+" " ")
-                                (if (/= 0 (logand (aref sl 1) 2)) "+" " ")
-                                (ngit--combined-output-line (aref sl 0))) out)))))
-          (setq comment nil))))
-    (apply #'concat (nreverse out))))
-
-(defun ngit--combined-hunks (parent0 parent1 result ctx)
-  "Return dense combined hunks for two PARENT strings and RESULT."
-  (let* ((d0 (ngit--xdiff-script parent0 result))
-         (d1 (ngit--xdiff-script parent1 result))
-         (result-lines (aref d0 1)) (cnt (length result-lines))
-         (lines (make-vector (+ cnt 2) nil)) (i 0))
-    (while (<= i (1+ cnt))
-      (aset lines i (vector (and (< i cnt) (ngit--combined-line (aref result-lines i)))
-                            0 nil (vector 0 0)))
-      (setq i (1+ i)))
-    (let ((parent 0))
-      (dolist (d (list d0 d1))
-        (let (per-bucket)
-          (dolist (h (aref d 2))
-            (let ((pi (aref h 0)) (ri (aref h 1))
-                  (pn (aref h 2)) (rn (aref h 3)) lost)
-              (while (< pi (+ (aref h 0) pn))
-                (push (vector (ngit--combined-line (aref (aref d 0) pi))
-                              (ash 1 parent)) lost)
-                (setq pi (1+ pi)))
-              (when lost
-                (let ((cell (assoc ri per-bucket)))
-                  (if cell (setcdr cell (append (cdr cell) (nreverse lost)))
-                    (push (cons ri (nreverse lost)) per-bucket))))
-              (while (< ri (+ (aref h 1) rn))
-                (aset (aref lines ri) 1
-                      (logior (aref (aref lines ri) 1) (ash 1 parent)))
-                (setq ri (1+ ri)))))
-          (dolist (bucket per-bucket)
-            (let ((sl (aref lines (car bucket))))
-              (aset sl 2 (ngit--combined-coalesce (aref sl 2) (cdr bucket) parent)))))
-        (let ((p-line 1) (mask (ash 1 parent)))
-          (setq i 0)
-          (while (<= i cnt)
-            (aset (aref (aref lines i) 3) parent p-line)
-            (dolist (ll (aref (aref lines i) 2))
-              (when (/= 0 (logand (aref ll 1) mask))
-                (setq p-line (1+ p-line))))
-            (when (and (< i cnt) (= 0 (logand (aref (aref lines i) 1) mask)))
-              (setq p-line (1+ p-line)))
-            (setq i (1+ i)))
-          (aset (aref (aref lines (1+ cnt)) 3) parent p-line))
-        (setq parent (1+ parent))))
-    (ngit--combined-make-hunks lines cnt ctx)
-    (ngit--combined-dump lines cnt ctx)))
 
 (defun ngit--unmerged-raw-mode (repo path)
   "Return PATH's raw work-tree mode, or zero when it is absent."
@@ -815,6 +443,7 @@ diff_flush bases these results on content after whitespace matching."
 
 (defun ngit--emit-combined (repo c stage2 stage3 ctx)
   "Emit a two-parent combined work-tree diff for unmerged change C."
+  (require 'ngit-diff-format)
   (ngit-wt-setup (ngit-repo-toplevel repo))
   ;; combine-diff.c's show_combined_header honors full-index, but ignores the
   ;; numeric --abbrev value and otherwise uses the configured width.
@@ -869,29 +498,6 @@ preceded by a line \"\\0E PRE POST\", the first old and new line
 numbers of the blank lines git flags at the end of the new file
 \(check_blank_at_eof), for `ngit--color-log-diff' to read and drop.")
 
-(defun ngit-diff--count-trailing-blank (s)
-  "Port of count_trailing_blank: blank lines at the end of S."
-  (let ((size (length s)) (cnt 0))
-    (if (= size 0) 0
-      (let ((ptr (1- size)))
-        (when (= (aref s ptr) ?\n) (setq ptr (1- ptr)))
-        (catch 'done
-          (while (< 0 ptr)
-            (let ((prev ptr))
-              (while (and (<= 0 prev) (/= (aref s prev) ?\n)) (setq prev (1- prev)))
-              (unless (string-match-p "\\`[ \t\n\r]*\\'" (substring s (1+ prev) (1+ ptr)))
-                (throw 'done nil))
-              (setq cnt (1+ cnt) ptr (1- prev)))))
-        cnt))))
-
-(defun ngit-diff--blank-eof-mark (old new)
-  "The \\0E marker line of `ngit-diff--mark-blank-eof' for OLD and NEW."
-  (let ((l1 (ngit-diff--count-trailing-blank old))
-        (l2 (ngit-diff--count-trailing-blank new)))
-    (if (<= l2 l1) "\0E 0 0\n"
-      (format "\0E %d %d\n" (1+ (- (ngit--count-lines old) l1))
-              (1+ (- (ngit--count-lines new) l2))))))
-
 (defun ngit--rewrite-hunks (old new)
   "Return a complete deletion and insertion diff for OLD and NEW."
   (let* ((recs1 (ngit-xdiff--split-shared old))
@@ -902,8 +508,16 @@ numbers of the blank lines git flags at the end of the new file
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
                                   new-data dirty rename ctx &optional reverse rewrite-score)
   "Emit one file pair; a nil BIN means that side is absent."
-  (let* ((a-name (ngit-quote-path (concat (if reverse "b/" "a/") (ngit-diff--display path-a))))
-         (b-name (ngit-quote-path (concat (if reverse "a/" "b/") (ngit-diff--display path-b))))
+  (let* ((a-name (ngit-quote-path
+                  (if (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
+                      (ngit-diff-format--patch-path
+                       (if reverse 'dst 'src) (ngit-diff--display path-a))
+                    (concat (if reverse "b/" "a/") (ngit-diff--display path-a)))))
+         (b-name (ngit-quote-path
+                  (if (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
+                      (ngit-diff-format--patch-path
+                       (if reverse 'src 'dst) (ngit-diff--display path-b))
+                    (concat (if reverse "a/" "b/") (ngit-diff--display path-b)))))
          (lbl-a (if old-bin a-name "/dev/null"))
          (lbl-b (if (or new-bin new-data) b-name "/dev/null"))
          (old (or old-data (ngit--diff-blob repo old-mode old-bin)))
@@ -911,15 +525,32 @@ numbers of the blank lines git flags at the end of the new file
                      (concat "Subproject commit " (ngit-hex new-bin) (if dirty "-dirty" "") "\n"))
                     (new-data new-data)
                     (t (ngit--diff-blob repo new-mode new-bin))))
-         (binary (and (or (and old-bin (/= old-mode ngit-mode-gitlink))
+         (binary (and (not ngit-diff--force-text)
+                      (or (and old-bin (/= old-mode ngit-mode-gitlink))
                           (and new-bin (/= new-mode ngit-mode-gitlink)))
                       (or (ngit--binary-p repo path-a old) (ngit--binary-p repo path-b new))))
-         (hunks (and (not binary) (if rewrite-score
-                                      (ngit--rewrite-hunks old new)
-                                    (ngit-xdiff-unified old new ctx))))
+         (hunks (and (not binary)
+                     (not (and ngit-diff--irreversible-delete old-bin
+                               (null new-bin) (null new-data)))
+                     (if (or ngit-diff--function-context
+                             (> ngit-diff--inter-hunk-context 0))
+                         (progn
+                           (require 'ngit-diff-context)
+                           (ngit-xdiff--emit-with-context
+                            old new ctx ngit-diff--inter-hunk-context
+                            ngit-diff--function-context))
+                       (if rewrite-score
+                           (ngit--rewrite-hunks old new)
+                         (ngit-xdiff-unified old new ctx)))))
+         (hunks (if (and hunks
+                         (or ngit-diff--word-diff-mode ngit-diff--color-moved-mode))
+                    (progn (require 'ngit-diff-options)
+                           (ngit-diff--render-hunks hunks))
+                  hunks))
          (whitespace-empty
-          (and ngit-xdiff--whitespace-options
-               old-bin (or new-bin new-data) (= old-mode new-mode)
+          (and (or (and ngit-xdiff-ignore-regexes old new)
+                   (and ngit-xdiff--whitespace-options old-bin (or new-bin new-data)))
+               (= old-mode new-mode)
                (not rename) (not rewrite-score) (not binary) (string= hunks "")))
          (full-index (or ngit-diff--full-index
                          (and binary ngit-diff--binary-patch-function)))
@@ -959,30 +590,31 @@ numbers of the blank lines git flags at the end of the new file
               (funcall ngit-diff--binary-patch-function old new)
             (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
        (t
-        (unless (string= hunks "")
+        (when (and hunks (not (string= hunks "")))
             ;; diff.c appends a tab to a name containing a space.
-            (ngit--emit "--- " lbl-a (if (and old-bin (string-search " " path-a)) "\t" "")
+            (ngit--emit "--- " lbl-a (if (and old-bin (string-search " " a-name)) "\t" "")
                         "\n+++ " lbl-b
-                        (if (and (or new-bin new-data) (string-search " " path-b)) "\t" "")
+                        (if (and (or new-bin new-data) (string-search " " b-name)) "\t" "")
                         "\n"
-                        (if ngit-diff--mark-blank-eof (ngit-diff--blank-eof-mark old new) "")
-                        hunks)))))))
+                        (if ngit-diff--mark-blank-eof
+                            (progn (require 'ngit-diff-options)
+                                   (ngit-diff--blank-eof-mark old new))
+                          "")
+                        (if (and hunks
+                                 (or ngit-diff-format--indicator-new
+                                     ngit-diff-format--indicator-old
+                                     ngit-diff-format--indicator-context))
+                            (ngit-diff-format--indicators hunks)
+                          hunks))))))))
 
-;;;; Patches in parallel
-
-(defconst ngit-diff--parallel-min 8
-  "Fewest files a patch run splits among workers (see
-`ngit-diff--parallel-texts'); fewer cost more to fork than they save.")
-
-(defconst ngit-diff--parallel-max 4
-  "Most processes, the caller included, that compute one patch run.")
+;;;; Optional parallel patch worker
 
 (defvar ngit-diff--parallel-off nil
   "Non-nil inside a worker: its own runs stay serial.")
-
 (defvar ngit-diff--parallel-least nil
-  "When set, the fewest items a run splits, in place of
-`ngit-diff--parallel-min' (for items heavier than one file).")
+  "When set, the fewest items a run splits, in place of the module default.")
+(defconst ngit-diff--parallel-min 8
+  "Fewest files a patch run splits among workers.")
 
 (defun ngit-diff--parallel-mode ()
   "NGIT_DIFF_PARALLEL: \"0\" never splits, \"force\" splits any run of two
@@ -993,201 +625,19 @@ worker (`ngit-diff--parallel-off') nothing splits."
     (let ((v (getenv "NGIT_DIFF_PARALLEL")))
       (cond ((equal v "0") 'off) ((equal v "force") 'force) (t 'auto)))))
 
-(defun ngit-diff--cpus ()
-  "The number of CPUs in this process's affinity mask (sched_getaffinity)."
-  (let* ((owner (nl-ffi-memory-allocate 128))
-         (mask (nl-ffi-memory-address owner))
-         (n (syscall-direct 204 0 128 mask 0 0 0))
-         (count 0) (i 0))
-    (while (< i (max n 0))
-      (let ((b (ptr-read-u8 mask i)))
-        (while (> b 0) (setq count (+ count (% b 2)) b (/ b 2))))
-      (setq i (1+ i)))
-    (nl-ffi-memory-release owner)
-    (max count 1)))
-
-(defvar ngit-diff--cpu-count nil "Cached `ngit-diff--cpus'.")
-
-(defun ngit-diff--parallel-shares (n)
-  "How many processes should compute N patches, or nil to stay serial.
-The cheap tests come first: a run pinned to one CPU pays one syscall."
-  (let ((mode (ngit-diff--parallel-mode)))
-    (and (not (eq mode 'off))
-         (eq system-type 'gnu/linux)
-         (>= n (if (eq mode 'force) 2 (or ngit-diff--parallel-least ngit-diff--parallel-min)))
-         (or (eq mode 'force)
-             (>= (or ngit-diff--cpu-count (setq ngit-diff--cpu-count (ngit-diff--cpus))) 2))
-         (file-directory-p "/proc/self/fd")
-         ;; fork is safe only while this process has one thread.
-         (= (length (directory-files (concat "/proc/" (number-to-string (emacs-pid)) "/task")
-                                     nil "\\`[0-9]"))
-            1)
-         (let ((shares (if (eq mode 'force) 3
-                         (require 'ngit-transport-memory)
-                         (min ngit-diff--parallel-max ngit-diff--cpu-count (/ n 2)
-                              (1+ (ngit-transport-memory-workers ngit-diff--parallel-max))))))
-           (and (>= shares 2) (min shares n))))))
-
-(defun ngit-diff--item-text (fn item)
-  "The output FN emits for ITEM, as one string."
-  (let ((ngit--out nil))
-    (funcall fn item)
-    (apply #'concat (nreverse ngit--out))))
-
-(defun ngit-diff--take (queue buf)
-  "The next item index from pipe QUEUE (read through the 4-byte native
-BUF), or nil once it is empty.  All indexes are written before any
-reader starts, so each 4-byte read returns one whole index."
-  (let ((n -4))
-    (while (= n -4) (setq n (syscall-direct 0 queue buf 4 0 0 0)))
-    (and (= n 4) (ptr-read-u32 buf 0))))
-
-(defun ngit-diff--work (fn items queue)
-  "Compute the texts of FN for the ITEMS (a vector) taken from QUEUE.
-Return a list of (INDEX . TEXT)."
-  (let* ((owner (nl-ffi-memory-allocate 4)) (buf (nl-ffi-memory-address owner))
-         (done nil) k)
-    (while (setq k (ngit-diff--take queue buf))
-      (push (cons k (ngit-diff--item-text fn (aref items k))) done))
-    (nl-ffi-memory-release owner)
-    done))
-
-(defun ngit-diff--parallel-child (fn items queue fd)
-  "A worker: write the texts of the ITEMS it takes from QUEUE to memfd FD
-as INDEX, a space, the length in bytes, a newline and the bytes; exit."
-  (let ((code 1))
-    (unwind-protect
-        (condition-case nil
-            (let ((out nil))
-              ;; PR_SET_PDEATHSIG SIGKILL: die with an interrupted parent.
-              (syscall-direct 157 1 9 0 0 0 0)
-              (dolist (r (ngit-diff--work fn items queue))
-                (when (multibyte-string-p (cdr r)) (error "multibyte patch text"))
-                ;; OUT ends up in reverse order, each header before its text.
-                (push (cdr r) out)
-                (push (concat (number-to-string (car r)) " "
-                              (number-to-string (length (cdr r))) "\n")
-                      out))
-              (let ((coding-system-for-write 'no-conversion))
-                (write-region (apply #'concat out) nil
-                              (concat "/proc/self/fd/" (number-to-string fd)) nil 'silent))
-              (setq code 0))
-          (error nil))
-      (syscall-direct 60 code 0 0 0 0 0))))
-
-(defun ngit-diff--parallel-read (fd texts)
-  "Store the texts a worker wrote to memfd FD into the vector TEXTS."
-  (let ((data (with-temp-buffer
-                (set-buffer-multibyte nil)
-                (insert-file-contents-literally
-                 (concat "/proc/self/fd/" (number-to-string fd)))
-                (buffer-string)))
-        (pos 0))
-    (while (< pos (length data))
-      (let* ((sp (string-search " " data pos))
-             (nl (string-search "\n" data sp))
-             (k (string-to-number (substring data pos sp)))
-             (len (string-to-number (substring data (1+ sp) nl))))
-        (aset texts k (substring data (1+ nl) (+ nl 1 len)))
-        (setq pos (+ nl 1 len))))))
 
 (defun ngit-diff--parallel-texts (fn items &optional prewarm own)
-  "Return the outputs of FN (which emits with `ngit--emit') for ITEMS, as a
-vector in ITEMS order, computed by forked workers; nil to run serially.
-PREWARM, when given, runs before the fork: what it caches the workers
-share, and its diagnostics come out once.  OWN lists indexes of ITEMS
-the caller computes itself, first, keeping what it caches: work whose
-inputs are in its caches, or will be wanted again (except under
-NGIT_DIFF_PARALLEL=force, which shares everything).
-Every process, the caller included, takes the next item from a pipe
-holding all item indexes, so one large file does not hold back a fixed
-share.  Workers fork without exec and return their texts through a memfd
-each, so nothing is left behind when a pager quits early.  Any worker
-failure returns nil, and the caller redoes everything serially, so errors
-and exit codes are those of a serial run.  FN must only emit output:
-whatever else a worker changes is lost."
-  (when (eq (ngit-diff--parallel-mode) 'force) (setq own nil))
-  (let ((shares (ngit-diff--parallel-shares (- (length items) (length own)))))
-    (when shares
-      (when prewarm (funcall prewarm))
-      (let* ((items (vconcat items)) (n (length items))
-             (mine (make-vector n nil))
-             (fds nil) (pids nil) (texts (make-vector n nil)) (ok nil)
-             (status-owner (nl-ffi-memory-allocate 8))
-             (sa (nl-ffi-memory-address status-owner))
-             (queue nil))
-        (unwind-protect
-            (catch 'ngit-diff--serial
-              ;; A non-blocking pipe (pipe2 O_NONBLOCK) holding every index;
-              ;; keep only its read end.  Once the write end is closed an
-              ;; empty pipe reads as end of file.  A pipe too small for all
-              ;; indexes (pipe-user-pages-soft) falls back to serial.
-              (when (< (syscall-direct 293 sa #o4000 0 0 0 0) 0)
-                (throw 'ngit-diff--serial nil))
-              (setq queue (ptr-read-u32 sa 0))
-              (let* ((w (ptr-read-u32 sa 4))
-                     (owner (nl-ffi-memory-allocate (* 4 n)))
-                     (a (nl-ffi-memory-address owner)) (i 0) (done 0) (full nil))
-                (dolist (k own) (aset mine k t))
-                (let ((m 0))
-                  (while (< i n)
-                    (unless (aref mine i) (ptr-write-u32 a (* 4 m) i) (setq m (1+ m)))
-                    (setq i (1+ i)))
-                  (setq n m))
-                (while (and (not full) (< done (* 4 n)))
-                  (let ((r (syscall-direct 1 w (+ a done) (- (* 4 n) done) 0 0 0)))
-                    (cond ((> r 0) (setq done (+ done r)))
-                          ((/= r -4) (setq full t)))))
-                (syscall-direct ngit-native--sys-close w 0 0 0 0 0)
-                (nl-ffi-memory-release owner)
-                (setq n (length items))
-                (when full (throw 'ngit-diff--serial nil)))
-              (let ((share 1))
-                (while (< share shares)
-                  (let* ((name (ngit-native--buffer-address 3 16))
-                         (fd (progn (ptr-write-bytes name "ngit-diff\0")
-                                    (syscall-direct ngit-native--sys-memfd-create name 1 0 0 0 0))))
-                    (when (< fd 0) (throw 'ngit-diff--serial nil))
-                    (push fd fds)
-                    (let ((pid (syscall-direct 57 0 0 0 0 0 0)))
-                      (cond ((= pid 0) (ngit-diff--parallel-child fn items queue fd))
-                            ((< pid 0) (throw 'ngit-diff--serial nil))
-                            (t (push pid pids)))))
-                  (setq share (1+ share))))
-              (dolist (k own)
-                (aset texts k (ngit-diff--item-text fn (aref items k))))
-              (dolist (r (ngit-diff--work fn items queue))
-                (aset texts (car r) (cdr r)))
-              (setq ok t)
-              (while pids
-                (let ((w -4))
-                  (while (= w -4) (setq w (syscall-direct 61 (car pids) sa 0 0 0 0)))
-                  (unless (and (= w (car pids)) (= (ptr-read-u32 sa 0) 0)) (setq ok nil)))
-                (setq pids (cdr pids)))
-              (when ok
-                (condition-case nil
-                    (dolist (fd fds) (ngit-diff--parallel-read fd texts))
-                  (error (setq ok nil)))
-                (let ((i 0))
-                  (while (< i n)
-                    (unless (aref texts i) (setq ok nil))
-                    (setq i (1+ i))))))
-          ;; Interrupted: no worker may outlive the call.
-          (dolist (pid pids)
-            (syscall-direct 62 pid 9 0 0 0 0)
-            (let ((w -4))
-              (while (= w -4) (setq w (syscall-direct 61 pid sa 0 0 0 0)))))
-          (when queue (syscall-direct ngit-native--sys-close queue 0 0 0 0 0))
-          (dolist (fd fds) (syscall-direct ngit-native--sys-close fd 0 0 0 0 0))
-          (nl-ffi-memory-release status-owner))
-        (let ((log (getenv "NGIT_DIFF_PARALLEL_LOG")))
-          ;; Lets tests see whether the workers ran and succeeded: a
-          ;; fallback still prints the right output, only slower.
-          (when log
-            (let ((coding-system-for-write 'no-conversion))
-              (write-region (format "%s %d %d\n" (if ok "ok" "fallback") shares n)
-                            nil log t 'silent))))
-        (and ok texts)))))
+  "Return patch texts for ITEMS using the optional parallel worker module."
+  (let* ((mode (ngit-diff--parallel-mode))
+         (eligible-count (- (length items)
+                            (if (eq mode 'force) 0 (length own)))))
+    (when (and (not (eq mode 'off))
+               (eq system-type 'gnu/linux)
+               (>= eligible-count
+                   (if (eq mode 'force) 2
+                     (or ngit-diff--parallel-least ngit-diff--parallel-min))))
+      (require 'ngit-diff-parallel)
+      (ngit-diff-parallel--texts fn items prewarm own))))
 
 (defun ngit--emit-patch (repo c ctx &optional reverse)
   (let* ((path (aref c 0))
@@ -1536,6 +986,16 @@ otherwise exactly two paths trigger implicit mode when either is outside."
       (let ((a (car rest)))
         (cond ((string= a "--") (setq rest (cdr rest) done t))
               ((not (string-prefix-p "-" a)) (setq done t))
+              ((member a '("--src-prefix" "--dst-prefix" "--line-prefix"
+                           "--output-indicator-new" "--output-indicator-old"
+                           "--output-indicator-context" "--stat-width"
+                           "--stat-name-width" "--stat-graph-width" "--stat-count"))
+               (setq rest (if (cdr rest) (cddr rest) nil)))
+              ((member a '("--rotate-to" "--skip-to" "--diff-filter"))
+               (setq rest (if (cdr rest) (cddr rest) nil)))
+              ((member a '("-S" "-G" "--pickaxe-string" "--find-object"
+                           "--inter-hunk-context"))
+               (setq rest (if (cdr rest) (cddr rest) nil)))
               (t (when (string= a "--no-index") (setq explicit t))
                  (setq rest (cdr rest))))))
     (cond (explicit 'explicit)
@@ -1575,19 +1035,33 @@ parse-options.c's `do_get_value' rejects values on OPT_BOOL options."
 (defun ngit-diff--short-options (args &optional no-index)
   "Expand a supported diff cluster in ARGS; NO-INDEX selects its diagnostics."
   (let ((arg (car args)))
-    (when (and (stringp arg) (> (length arg) 2)
+      (when (and (stringp arg) (or (> (length arg) 2) (string= arg "-I"))
                (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
                (not (string-prefix-p "-z=" arg))
                (not (string-match-p "\\`-U[0-9]+\\'" arg)))
       (cond
-       ((and (string-match "\\`-\\(?:[zpsuRwb]*\\)U\\(.+\\)\\'" arg)
+       ((string-match "\\`-\\([zpsuRwbDaW]*\\)I\\(.*\\)\\'" arg)
+        (let ((tail (match-string 2 arg)))
+          (setq args
+                (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
+                                (string-to-list (match-string 1 arg)))
+                        (cons (if (string= tail "") "--ignore-matching-lines"
+                                (concat "--ignore-matching-lines=" tail))
+                              (cdr args))))))
+       ((and (string-match "\\`-\\(?:[zpsuRwbDaW]*\\)U\\(.+\\)\\'" arg)
              (not (string-match-p "\\`[+-]?[0-9]+\\'" (match-string 1 arg))))
         (ngit--die-with 129 "error: --unified expects a numerical value"))
-       ((string-match "\\`-\\([zpsuRwb]+\\)U\\([0-9]+\\)\\'" arg)
+       ((string-match "\\`-\\([zpsuRwbDaW]+\\)U\\([0-9]+\\)\\'" arg)
         (setq args
               (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
                               (string-to-list (match-string 1 arg)))
                       (cons (concat "-U" (match-string 2 arg)) (cdr args)))))
+       ((string-match "\\`-\\([zpsuRwbDaW]*\\)\\([SG]\\)\\(.*\\)\\'" arg)
+        (setq args
+              (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
+                              (string-to-list (match-string 1 arg)))
+                      (cons (concat "-" (match-string 2 arg) (match-string 3 arg))
+                            (cdr args)))))
        ((string-match "\\`-\\([zpsuwb]*\\)M\\(.*\\)\\'" arg)
         (setq args
               (append (mapcar (lambda (ch) (concat "-" (char-to-string ch)))
@@ -1608,7 +1082,7 @@ parse-options.c's `do_get_value' rejects values on OPT_BOOL options."
                                 (string-to-list (match-string 1 arg)))
                         (cons (concat "-B" tail) (cdr args))))))
        (t
-        (let ((i 1) (supported "zpsuRwb") (known-unsupported "alBCDGIOSWXU"))
+        (let ((i 1) (supported "zpsuRwbDaW") (known-unsupported "lBCIOSXU"))
           (while (and (< i (length arg))
                       (memq (aref arg i) (string-to-list supported)))
             (setq i (1+ i)))
@@ -1641,7 +1115,7 @@ parse-options.c's `do_get_value' rejects values on OPT_BOOL options."
                 (ngit--option-error "diff" arg nil))
                (t
                 (ngit--option-error "diff" arg "error: invalid option: %s" arg))))))))))
-    (ngit--short-options args nil "zpsuRwb" "" nil)))
+    (ngit--short-options args nil "zpsuRwbDaW" "" nil)))
 
 (defun ngit-cmd-diff (repo args)
   "git diff; --color[=WHEN] and color.diff / color.ui colour the output
@@ -1649,7 +1123,23 @@ as log does.  Output is never a terminal here, so only \"always\"
 colors.  REPO is nil outside a repository: then, and for --no-index or
 a path outside the work tree, two paths are compared
 \(`ngit-cmd-diff-no-index')."
-  (let ((kind (ngit-diff-no-index-kind repo args)))
+  (let* ((ngit-diff-format--line-prefix nil)
+         (ngit-diff--ws-error-highlight nil)
+         (has-output (seq-some (lambda (arg)
+                                 (or (equal arg "--output")
+                                     (string-prefix-p "--output=" arg))) args))
+         (has-line-prefix
+          (let* ((end (seq-position args "--"))
+                 (options (if end (seq-take args end) args)))
+            (seq-some (lambda (arg)
+                        (or (equal arg "--line-prefix")
+                            (string-prefix-p "--line-prefix=" arg))) options)))
+         (output-args (when has-output
+                        (require 'ngit-diff-format)
+                        (ngit-diff-format--extract-output args "diff")))
+         (output (car-safe output-args))
+         (args (or (cdr-safe output-args) args))
+         (kind (ngit-diff-no-index-kind repo args)))
     (when (or (equal args '("-h"))
               (equal args '("--no-index" "-h"))
               (and repo (member args '(("--cached" "-h")
@@ -1658,33 +1148,32 @@ a path outside the work tree, two paths are compared
        (if (or (equal args '("--no-index" "-h"))
                (and (equal args '("-h")) kind))
            "diff --no-index" "diff")))
-    (if kind (progn (require 'ngit-diff-no-index)
-                    (ngit-cmd-diff-no-index repo args kind))
-      (ngit-cmd-diff--repo repo args))))
+    (if (not (or output has-line-prefix))
+        (if kind (progn (require 'ngit-diff-no-index)
+                        (ngit-cmd-diff-no-index repo args kind))
+          (ngit-cmd-diff--repo repo args))
+      (require 'ngit-diff-format)
+      (ngit-diff-format--capture-output repo args kind output))))
 
 (defun ngit-cmd-diff--repo (repo args)
   "git diff within REPO (see `ngit-cmd-diff')."
-  (let ((color (ngit--diff-color repo args)) (rest nil) (end nil))
+  (let* ((base-color (ngit--diff-color repo args))
+         (advanced (seq-some #'ngit-diff--advanced-option-p args))
+         (rest nil) (end nil))
     (dolist (a args)
       (cond (end (push a rest))
             ((string= a "--") (setq end t) (push a rest))
             ((ngit--color-option-p a))
             (t (push a rest))))
-    (if (not color)
-        (ngit--cmd-diff-1 repo (nreverse rest))
-      (require 'ngit-log)
-      (let* ((ngit--pp-color t) (ngit-diff--mark-blank-eof t)
-             (ngit-diff--color-opaque-used nil) (status nil)
-             (text (let ((ngit--out nil))
-                     (setq status (ngit--cmd-diff-1 repo (nreverse rest)))
-                     (if ngit-diff--color-opaque-used
-                         (ngit-diff--color-output (nreverse ngit--out))
-                       (ngit--color-log-diff (apply #'concat (nreverse ngit--out)))))))
-        (ngit--emit text)
-        status))))
+    (if (or base-color advanced)
+        (progn
+          (require 'ngit-diff-options)
+          (ngit-diff-options--run-diff repo args (nreverse rest) base-color))
+      (ngit--cmd-diff-1 repo (nreverse rest)))))
 
 (defun ngit--cmd-diff-1 (repo args)
-  (let* ((ngit-diff--original-arguments args) (cached nil) (ctx 3) (out nil)
+  (let* ((config-entries (ngit-config-entries repo))
+         (ngit-diff--original-arguments args) (cached nil) (ctx 3) (out nil)
          (changes-emitted nil) (formats nil)
          (rename-setting (ngit-config-get repo "diff.renames")) (renames nil)
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
@@ -1692,19 +1181,78 @@ a path outside the work tree, two paths are compared
         (break-rewrites nil) (break-scores '(30000 . 36000))
         (exit-code nil) (quiet nil) (combined-output nil) (reverse-diff nil)
         (raw-zero-paths nil) (ngit-diff--zero nil) (invalid-zero-option nil)
+        (ngit-diff--irreversible-delete nil)
+        (ngit-diff--function-context nil) (ngit-diff--inter-hunk-context 0)
+        (ngit-diff--force-text nil)
+        (ngit-diff--pickaxe nil) (ngit-diff--pickaxe-regex nil)
+        (ngit-diff--pickaxe-all nil)
+        (ngit-diff--ita-visible nil)
+        (ngit-diff--rename-empty t)
+        (ngit-diff--check nil) (ngit-diff--check-lines nil)
+        (ngit-diff--ignore-submodules
+         (let ((value (ngit-config-get repo "diff.ignoreSubmodules")))
+           (and value (not (equal (downcase value) "none")) (intern (downcase value)))))
+        (ngit-diff--filter nil) (ngit-diff--rotate-to nil) (ngit-diff--skip-to nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
+        (ngit-diff-stat--width nil) (ngit-diff-stat--name-width nil)
+        (ngit-diff-stat--graph-width nil) (ngit-diff-stat--count nil)
+        (ngit-diff-stat--compact-summary nil)
+        (ngit-diff-stat--dirstat
+         (let ((value (ngit-config-get repo "diff.dirstat")))
+           (when value
+             (require 'ngit-diff-stat)
+             (ngit-diff-stat--parse-dirstat-option value))))
+        (ngit-diff-stat--dirstat-cumulative nil)
         ;; Eager, as git_default_core_config() rejects a bad value up front.
         (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
         (ngit-diff--binary-patch-function nil)
         (ngit-xdiff--whitespace-options nil)
+        (ngit-xdiff-ignore-regexes nil)
+        (ngit-diff--word-diff-mode nil)
+        (ngit-diff--word-diff-regex nil)
+        (ngit-diff--color-moved-mode nil)
+        (ngit-diff--color-moved-ws nil)
+        (ngit-xdiff-algorithm nil)
+        (ngit-xdiff-anchors nil)
+        (ngit-xdiff-indent-heuristic t)
         (relative (ngit-config-bool repo "diff.relative" nil))
         (ngit-diff--relative-prefix
          (let ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) "")))
            (if (string= prefix "") "" (concat prefix "/"))))
+        (prefix-config (ngit-diff--prefix-config repo))
+        (config-noprefix (nth 0 prefix-config))
+        (config-mnemonic-prefix (nth 1 prefix-config))
+        (config-src-prefix (nth 2 prefix-config))
+        (config-dst-prefix (nth 3 prefix-config))
+        (ngit-diff-format--src-prefix
+         (cond (config-noprefix (require 'ngit-diff-format) "")
+               (config-mnemonic-prefix
+                (require 'ngit-diff-format) 'ngit-diff-format--mnemonic-src)
+               ((and config-src-prefix (not (equal config-src-prefix "a/")))
+                (require 'ngit-diff-format) config-src-prefix)))
+        (ngit-diff-format--dst-prefix
+         (cond (config-noprefix (require 'ngit-diff-format) "")
+               (config-mnemonic-prefix
+                (require 'ngit-diff-format) 'ngit-diff-format--mnemonic-dst)
+               ((and config-dst-prefix (not (equal config-dst-prefix "b/")))
+                (require 'ngit-diff-format) config-dst-prefix)))
+        (ngit-diff-format--indicator-new nil)
+        (ngit-diff-format--indicator-old nil)
+        (ngit-diff-format--indicator-context nil)
         (ngit-rename-limit-warning nil)
         (ngit--spec-data-table nil))
+    (when (and config-entries
+               (seq-some (lambda (entry)
+                      (member (car entry) '("diff.wordregex" "diff.colormoved"
+                                            "diff.colormovedws" "diff.algorithm"
+                                            "diff.indentheuristic")))
+                          config-entries))
+      (require 'ngit-diff-options)
+      (ngit-diff-options--validate-algorithm-config repo)
+      (ngit-diff-options--apply-config
+       (ngit-diff-options--config-table config-entries)))
     (setq renames (or (and (stringp rename-setting)
                            (member (downcase rename-setting) '("copy" "copies")))
                       (if (null rename-setting) t
@@ -1713,12 +1261,44 @@ a path outside the work tree, two paths are compared
                (member (downcase rename-setting) '("copy" "copies")))
       (setq copies 1))
     (while args
-      (setq args (ngit-diff--short-options args))
-      (let ((a (pop args)))
-        (cond ((member a '("--cached" "--staged")) (setq cached t))
+      (unless (and (stringp (car args))
+                   (or (string-prefix-p "-S" (car args))
+                       (string-prefix-p "-G" (car args))))
+        (setq args (ngit-diff--short-options args)))
+        (let* ((a (pop args))
+               (option-result
+                (and (ngit-diff--advanced-option-p a)
+                     (require 'ngit-diff-options)
+                     (ngit-diff-options--parse a args "diff"))))
+        (cond (option-result (setq args (cdr option-result)))
+              ((member a '("--cached" "--staged")) (setq cached t))
               ;; diff.c:diff_opt_parse treats -z as a boolean, not --null.
               ((string= a "-z") (setq ngit-diff--zero t))
               ((string= a "-R") (setq reverse-diff t))
+              ((or (member a '("-W" "-D" "-a" "--text" "--no-text"
+                               "--function-context" "--no-function-context"
+                               "--irreversible-delete" "--ext-diff" "--no-ext-diff"
+                               "--textconv" "--no-textconv" "--pickaxe-regex"
+                               "--pickaxe-all" "--ita-visible-in-index"
+                               "--ita-invisible-in-index" "--rename-empty" "--no-rename-empty"
+                               "--ignore-submodules" "--submodule" "--check"
+                               "--ws-error-highlight" "--diff-filter" "--rotate-to"
+                               "--skip-to" "--inter-hunk-context" "-S" "-G"
+                               "--pickaxe-string" "--find-object"))
+                   (string-prefix-p "-S" a) (string-prefix-p "-G" a)
+                   (string-prefix-p "--inter-hunk-context=" a)
+                   (string-prefix-p "--ignore-submodules=" a)
+                   (string-prefix-p "--submodule=" a)
+                   (string-prefix-p "--ws-error-highlight=" a)
+                   (string-prefix-p "--diff-filter=" a)
+                   (string-prefix-p "--rotate-to=" a)
+                   (string-prefix-p "--skip-to=" a)
+                   (string-prefix-p "--pickaxe-string=" a)
+                   (string-prefix-p "--find-object=" a))
+               (require 'ngit-diff-format)
+               (let ((result (ngit-diff-format--parse-shared-option
+                              "diff" a args formats)))
+                 (setq args (car result) formats (cdr result))))
               ((ngit-xdiff--whitespace-option a)
                (push (ngit-xdiff--whitespace-option a) ngit-xdiff--whitespace-options))
               ((or (string-prefix-p "-z=" a) (string= a "--null")
@@ -1735,6 +1315,18 @@ a path outside the work tree, two paths are compared
               ((string= a "--output")
                (if args (ngit--die "unsupported diff option --output")
                  (ngit--option-missing "diff" "--output")))
+              ((or (member a '("--src-prefix" "--dst-prefix" "--line-prefix"
+                               "--no-prefix" "--default-prefix"
+                               "--output-indicator-new" "--output-indicator-old"
+                               "--output-indicator-context"))
+                   (string-prefix-p "--src-prefix=" a)
+                   (string-prefix-p "--dst-prefix=" a)
+                   (string-prefix-p "--line-prefix=" a)
+                   (string-prefix-p "--output-indicator-new=" a)
+                   (string-prefix-p "--output-indicator-old=" a)
+                   (string-prefix-p "--output-indicator-context=" a))
+               (require 'ngit-diff-format)
+               (setq args (ngit-diff-format--parse-option "diff" a args)))
               ((or (string= a "--no-binary") (string-prefix-p "--no-binary=" a))
                (ngit--die-with 129 "error: invalid option: %s\n%s" a ngit-diff--usage))
               ((string= a "--raw") (setq formats (cons 'raw (delq 'none formats))))
@@ -1776,8 +1368,24 @@ a path outside the work tree, two paths are compared
               ((member a '("-s" "--no-patch")) (setq formats '(none)))
               ((string= a "--patch-with-stat")
                (setq formats (append '(patch stat) (delq 'none formats))))
-              ((member a '("--stat" "--shortstat" "--numstat" "--summary"))
-               (setq formats (cons (intern (substring a 2)) (delq 'none formats))))
+              ((string= a "--stat")
+               (setq formats (cons 'stat (delq 'none formats))))
+              ((member a '("--shortstat" "--numstat" "--summary"))
+               (setq formats (cons (intern (substring a 2))
+                                   (delq 'none formats))))
+              ((or (member a '("--dirstat" "--dirstat-by-file" "--cumulative"
+                               "--compact-summary" "--no-compact-summary"
+                               "--stat-width" "--stat-name-width" "--stat-graph-width"
+                               "--stat-count"))
+                   (string-prefix-p "--stat=" a)
+                   (string-prefix-p "--stat-width=" a)
+                   (string-prefix-p "--stat-name-width=" a)
+                   (string-prefix-p "--stat-graph-width=" a)
+                   (string-prefix-p "--stat-count=" a)
+                   (string-prefix-p "--dirstat=" a))
+               (require 'ngit-diff-format)
+               (let ((result (ngit-diff-format--parse-stat-option a args formats "diff")))
+                 (setq args (car result) formats (cdr result))))
               ((string= a "--name-only") (push 'name-only formats))
               ((string= a "--name-status") (push 'name-status formats))
               ((string= a "--no-renames") (setq renames nil copies nil))
@@ -1895,6 +1503,14 @@ a path outside the work tree, two paths are compared
     (setq revs (if (cdr (cadr revs))
                    (list (car (cadr revs)) (car (car revs)))
                  (mapcar #'car revs)))
+    (when (or (eq ngit-diff-format--src-prefix 'ngit-diff-format--mnemonic-src)
+              (eq ngit-diff-format--dst-prefix 'ngit-diff-format--mnemonic-dst))
+      (require 'ngit-diff-format)
+      ;; Git diff-lib.c selects run_diff_files/run_diff_index prefixes here;
+      ;; builtin/diff.c's builtin_diff_tree uses a/b for tree comparisons.
+      (ngit-diff-format--resolve-mnemonic-prefixes
+       (cond (cached 'cached) ((= (length revs) 2) 'tree)
+             ((= (length revs) 1) 'worktree) (t 'index))))
     (setq formats (delete-dups (or formats '(patch))))
     ;; diff_setup_done: name formats override every ordinary output bit,
     ;; independently of argument order.  -s resets the accumulated formats.
@@ -1902,6 +1518,9 @@ a path outside the work tree, two paths are compared
                 (if (memq 'name-status formats) 1 0)
                 (if (memq 'none formats) 1 0)) 1)
       (ngit--die "fatal: options '--name-only', '--name-status', '--check', and '-s' cannot be used together"))
+    (when (and ngit-diff--check (or (memq 'name-only formats)
+                                    (memq 'name-status formats) (memq 'none formats)))
+      (ngit--die "fatal: options '--check' and output format cannot be used together"))
     (setq out (cond ((memq 'name-status formats) 'name-status)
                     ((memq 'name-only formats) 'name-only)
                     ((memq 'patch formats) 'patch)
@@ -1947,6 +1566,26 @@ a path outside the work tree, two paths are compared
         (setq changes (seq-filter (lambda (c)
                                     (string-prefix-p ngit-diff--relative-prefix (aref c 0)))
                                   changes)))
+      (when ngit-diff--ignore-submodules
+        (require 'ngit-diff-format)
+        (setq changes (ngit-diff--ignore-submodule-changes
+                       changes ngit-diff--ignore-submodules)))
+      (when (and ngit-diff--ita-visible (null revs))
+        (if cached
+            (let ((empty-bin (ngit-hash-blob "")) (ita nil))
+              (dolist (change (ngit-wt-changes repo t))
+                (when (or (eq (aref change 6) 'ita)
+                          (and (listp (aref change 6)) (memq 'ita (aref change 6))))
+                  (push (ngit-change (aref change 0) ?A 0 nil
+                                     (aref change 4) empty-bin 'ita "") ita)))
+              (setq changes (append changes (nreverse ita))))
+          (dolist (change changes)
+            (when (or (eq (aref change 6) 'ita)
+                      (and (listp (aref change 6)) (memq 'ita (aref change 6))))
+              (aset change 1 ?M)
+              (aset change 2 (if (= (aref change 4) 0) #o100644 (aref change 4)))
+              (aset change 3 (ngit-hash-blob ""))
+              (aset change 6 nil)))))
       ;; diff_change/diff_addremove swap sides before diffcore.  Combined
       ;; unmerged records stay combined, matching Git's combined diff path.
       (when reverse-diff
@@ -1977,6 +1616,10 @@ a path outside the work tree, two paths are compared
         (setq changes
               (ngit--diffcore-apply-options repo changes renames minimum copies copy-source-list
                                             (and break-rewrites break-scores)))))
+      (when (or ngit-diff--filter ngit-diff--pickaxe
+                ngit-diff--rotate-to ngit-diff--skip-to ngit-diff--check)
+        (require 'ngit-diff-format)
+        (setq changes (ngit-diff-format--prepare-changes repo changes)))
       ;; Combined work-tree diffs flush immediately, before diff_flush emits
       ;; the ordinary queue's stats, summary and patch (combine-diff.c).
       (when (and (eq out 'patch) (not cached) (null revs))
@@ -2012,12 +1655,12 @@ a path outside the work tree, two paths are compared
                                reverse-diff)
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end)
           (setq separator (and changes t)))
-        (when (and (not quiet)
-                   (seq-some (lambda (format) (memq format '(stat shortstat numstat))) formats))
+        (when (and (not quiet) (not ngit-diff--check)
+                   (seq-some (lambda (format) (memq format '(stat shortstat numstat dirstat))) formats))
           (require 'ngit-diff-stat)
           (ngit-diff--emit-stats repo changes formats ctx)
           (setq separator (and changes t)))
-        (when (and (not quiet) (memq 'summary formats))
+        (when (and (not quiet) (not ngit-diff--check) (memq 'summary formats))
           (require 'ngit-log)
           (let ((summary (seq-filter
                           (lambda (c)
@@ -2031,26 +1674,31 @@ a path outside the work tree, two paths are compared
               (ngit--emit-summary summary)
               (setq separator t))))
         ;; diff.c:diff_flush inserts the auxiliary-output separator.
-        (when (and (not quiet) separator (eq out 'patch))
+        (when (and (not quiet) (not ngit-diff--check) separator (eq out 'patch))
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)
           (ngit--emit (if ngit-diff--zero "\0" "\n"))
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end)))
       (when (and (not quiet) out (not (memq 'none formats)))
        ;; Between two trees every change is an ordinary pair: compute the
        ;; patches in workers when there are enough of them.
-       (let ((texts (and (eq out 'patch) (= (length revs) 2) (cdr changes)
+       (let ((texts (and (not ngit-diff--check)
+                         (eq out 'patch) (= (length revs) 2) (cdr changes)
                          (not (seq-some #'ngit--unmerged-stages changes))
-                         (progn
-                           (require 'ngit-log)
-                           (ngit-diff--parallel-texts
-                            (lambda (c) (ngit--emit-patch repo c ctx reverse-diff)) changes
-                            (lambda () (ngit--prewarm-diff-attrs repo changes)))))))
+                         (ngit-diff--parallel-texts
+                          (lambda (c) (ngit--emit-patch repo c ctx reverse-diff)) changes
+                          (lambda ()
+                            (require 'ngit-log)
+                            (ngit--prewarm-diff-attrs repo changes))))))
          (when texts
            (mapc #'ngit--emit texts)
            (setq changes-emitted t)))
        (when (memq out '(name-only name-status))
          (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start))
-       (dolist (c (unless (or changes-emitted (eq out 'raw)) changes))
+       (when (and ngit-diff--check ngit-diff--check-lines)
+         (dolist (line ngit-diff--check-lines)
+           (if (string-suffix-p "\n" line) (ngit--emit line)
+             (ngit--emit line "\n"))))
+       (dolist (c (unless (or changes-emitted (eq out 'raw) ngit-diff--check) changes))
         (if (null (ngit--unmerged-stages c))
             (pcase out
               ('name-only
@@ -2105,12 +1753,13 @@ a path outside the work tree, two paths are compared
       (ngit-native-write-stderr
        (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n"
                ngit-rename-limit-warning)))
-    (if (and exit-code
-             (if ngit-xdiff--whitespace-options
-                 (ngit-diff--exit-visible-changes-p
-                  repo changes (if quiet '(none) formats) (if quiet nil out) ctx)
-               (or changes combined-output)))
-        1 0))))
+    (+ (if (and ngit-diff--check ngit-diff--check-lines (not quiet)) 2 0)
+       (if (and exit-code
+                (if (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
+                    (ngit-diff--exit-visible-changes-p
+                     repo changes (if quiet '(none) formats) (if quiet nil out) ctx)
+                  (or changes combined-output)))
+           1 0)))))
 
 (provide 'ngit-diff)
 

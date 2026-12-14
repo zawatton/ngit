@@ -9,6 +9,8 @@
 
 ;;; Code:
 
+(require 'ngit-diff-stat-layout)
+
 (require 'ngit-sequencer)
 
 (defconst ngit-patch--version "2.47.3")
@@ -17,10 +19,23 @@
 (defvar ngit--stat-width-fixed)
 (defvar ngit--pp-color)
 (defvar ngit-diff--mark-blank-eof)
+(defvar ngit-diff--word-diff-mode)
+(defvar ngit-diff--word-diff-regex)
+(defvar ngit-diff--color-moved-mode)
+(defvar ngit-diff--color-moved-ws)
+(defvar ngit-xdiff-algorithm)
+(defvar ngit-xdiff-anchors)
+(defvar ngit-xdiff-ignore-regexes)
+(defvar ngit-xdiff-indent-heuristic)
 
 (defvar ngit-patch--color nil
   "Non-nil when format-patch was given --color[=always].  Unlike diff and
 log, format-patch ignores color.ui and color.diff.")
+
+(defvar ngit-patch--ignore-space-mode nil
+  "Whitespace comparison mode for the current apply invocation.")
+(defvar ngit-patch--whitespace-mode "warn"
+  "Whitespace error policy for the current apply invocation.")
 
 (defun ngit-patch--binary (repo old new)
   "Load the literal binary patch encoder only for a selected binary pair."
@@ -179,6 +194,7 @@ current line already taken; ADDRESS selects the stricter phrase set."
     ;; the signature.
     (let* ((ngit--pp-color ngit-patch--color)
            (ngit-diff--mark-blank-eof ngit-patch--color)
+           (_options (when ngit-patch--color (require 'ngit-diff-options)))
            (diff (let ((ngit--out nil))
                    (let ((entries (ngit--stat-entries repo changes))
                          (ngit--stat-width-fixed 72))
@@ -223,12 +239,39 @@ so the walk reports it under its own name."""
 
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
-  (let ((ngit--attr-skip-index t) (ngit-patch--color nil) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
+  (require 'ngit-diff)
+  (let ((config-entries (ngit-config-entries repo))
+        (ngit--attr-skip-index t) (ngit-patch--color nil) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
+        (ngit-xdiff-ignore-regexes nil)
+        (ngit-diff--word-diff-mode nil) (ngit-diff--word-diff-regex nil)
+        (ngit-diff--color-moved-mode nil) (ngit-diff--color-moved-ws nil)
+        (ngit-xdiff-algorithm nil) (ngit-xdiff-anchors nil)
+        (ngit-xdiff-indent-heuristic (ngit-config-bool repo "diff.indentheuristic" t))
         (paths nil))
+    (when (and config-entries
+               (seq-some (lambda (entry)
+                           (member (car entry) '("diff.wordregex" "diff.colormoved"
+                                                 "diff.colormovedws" "diff.algorithm"
+                                                 "diff.indentheuristic")))
+                         config-entries))
+      (require 'ngit-diff-options)
+      (ngit-diff-options--validate-algorithm-config repo)
+      (ngit-diff-options--apply-config
+       (ngit-diff-options--config-table config-entries)))
     (while args
+      (when (string-prefix-p "-I" (car args))
+        (let ((tail (substring (car args) 2)))
+          (setq args (cons (if (string= tail "") "--ignore-matching-lines"
+                             (concat "--ignore-matching-lines=" tail))
+                           (cdr args)))))
       (setq args (ngit--short-options args nil "nN" "o" nil t))
-      (let ((arg (pop args)))
-        (cond ((string= arg "--stdout") (setq stdout t))
+      (let* ((arg (pop args))
+             (option-result
+              (and (ngit-diff--advanced-option-p arg)
+                   (require 'ngit-diff-options)
+                   (ngit-diff-options--parse arg args "format-patch"))))
+        (cond (option-result (setq args (cdr option-result)))
+              ((string= arg "--stdout") (setq stdout t))
               ((string= arg "--") (setq paths args args nil))
               ((member arg '("-n" "--numbered")) (setq numbered t))
               ((member arg '("-N" "--no-numbered")) (setq numbered 'never))
@@ -242,7 +285,10 @@ so the walk reports it under its own name."""
                  (unless (member value '("always" "never" "auto"))
                    (ngit--die-with 129 "error: option `color' expects \"always\", \"auto\", or \"never\""))
                  ;; Never a terminal here: auto is off.
-                 (setq ngit-patch--color (string= value "always"))))
+                 (setq ngit-patch--color (string= value "always")
+                       ngit-diff--word-color-no-ansi
+                       (and (equal ngit-diff--word-diff-mode "color")
+                            (not ngit-patch--color)))))
               ((string-prefix-p "--output-directory=" arg) (setq outdir (substring arg 19)))
               ((string-prefix-p "-" arg)
                (ngit--die "ngit: format-patch: unsupported argument %s" arg))
@@ -442,12 +488,13 @@ so the walk reports it under its own name."""
 (defun ngit-patch--hunk-header (line)
   (when (and (string-suffix-p "\n" line)
              (string-match "\\`@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@" line))
-    (vector (string-to-number (match-string 1 line))
+    (let ((section (substring line (match-end 0) (1- (length line)))))
+      (vector (string-to-number (match-string 1 line))
             (string-to-number (or (match-string 2 line) "1"))
             (string-to-number (match-string 3 line))
-            (string-to-number (or (match-string 4 line) "1")) nil 0 0)))
+            (string-to-number (or (match-string 4 line) "1")) nil 0 0 section nil))))
 
-(defun ngit-patch--parse (data &optional p-value)
+(defun ngit-patch--parse (data &optional p-value retain-hunks)
   "Parse DATA into patch plists, ignoring mail and diffstat headers."
   (let* ((lines (ngit-xdiff--split data)) (n (length lines)) (i 0)
          (ngit-patch--p-value (or p-value 1)) (p-known (not (null p-value)))
@@ -665,6 +712,8 @@ so the walk reports it under its own name."""
               (when (and body (string-suffix-p "\n" (car body)))
                 (setcar body (substring (car body) 0 -1)))
               (setq j (1+ j) no-newlines (1+ no-newlines)))
+            (when retain-hunks
+              (aset hunk 8 (mapconcat #'identity (seq-subseq lines i j) "")))
             (aset hunk 4 (nreverse body))
             (aset hunk 5 (aref hunk 1))
             (aset hunk 6 (aref hunk 3))
@@ -775,6 +824,20 @@ so the walk reports it under its own name."""
 
 (defun ngit-patch--line-data (line) (substring line 1))
 
+(defun ngit-patch--normalize-space (text mode)
+  "Normalize whitespace in TEXT according to apply MODE."
+  (let ((out nil) (i 0) (space nil))
+    (while (< i (length text))
+      (let ((byte (aref text i)))
+        (if (and (/= byte ?\n) (memq byte '(9 11 12 13 32)))
+            (setq space t)
+          (when (and space (eq mode 'change)) (push " " out))
+          (setq space nil)
+          (unless (and space (eq mode 'all)) (push (string byte) out)))
+        (setq i (1+ i))))
+    (when (and space (eq mode 'change)) (push " " out))
+    (apply #'concat (nreverse out))))
+
 (defun ngit-patch--match-at (source pos body reverse &optional patched ending)
   (let ((at pos) (ok t) (different nil) preimage target)
     (dolist (line body)
@@ -799,7 +862,11 @@ so the walk reports it under its own name."""
                             (setq hash (logand #xffffffff (+ (* hash 3) byte)))))
                         (setq i (1+ i)))
                       (push hash hashes)))
-                  (unless (= (car hashes) (cadr hashes)) (setq ok nil)))))
+              (unless (if ngit-patch--ignore-space-mode
+                          (string= (ngit-patch--normalize-space old ngit-patch--ignore-space-mode)
+                                   (ngit-patch--normalize-space actual ngit-patch--ignore-space-mode))
+                        (= (car hashes) (cadr hashes)))
+                (setq ok nil)))))
             (setq at (1+ at))))))
     (and ok
          (or (not different)
@@ -807,7 +874,8 @@ so the walk reports it under its own name."""
                    (actual (apply #'concat (nreverse target))))
                ;; An incomplete final preimage can match a prefix of its
                ;; last line. update_image still removes that whole line.
-               (if ending (string= old actual) (string-prefix-p old actual)))))))
+               (or ngit-patch--ignore-space-mode
+                   (if ending (string= old actual) (string-prefix-p old actual))))))))
 
 (defun ngit-patch--find-hunk (source expected body reverse beginning ending count patched)
   "Find a fragment using apply.c's find_pos and match_fragment order."
@@ -827,12 +895,14 @@ so the walk reports it under its own name."""
       (setq distance (1+ distance)))
     found))
 
-(defun ngit-patch--apply-one (source patch reverse)
+(defun ngit-patch--apply-one (source patch reverse &optional no-add reject quiet)
+  ;; apply.c's `apply_fragments' emits each reject diagnostic before moving
+  ;; on to the next hunk.
   (let* ((lines (ngit-xdiff--split source))
          (patched (make-vector (length lines) nil))
          (hunks (plist-get patch :hunks)) (failed nil) (offsets nil))
     (dolist (h hunks)
-      (unless failed
+      (unless (and failed (not reject))
         (let* ((start (if reverse (aref h 2) (aref h 0)))
                (new-start (if reverse (aref h 0) (aref h 2)))
                (expected (if (= new-start 0) 0 (1- new-start)))
@@ -843,21 +913,46 @@ so the walk reports it under its own name."""
                (found (ngit-patch--find-hunk lines expected (aref h 4) reverse
                                              (<= start 1) (= trailing 0) count patched)))
           (if (not found)
-              (progn (setq failed t) (plist-put patch :failed-start start))
-            (let ((pos (car found)) (replacement nil))
+              (progn
+                (setq failed t)
+                (plist-put patch :failed-start start)
+                (when reject
+                  (unless quiet
+                    (ngit-native-write-stderr "error: while searching for:\n")
+                    (dolist (line (aref h 4))
+                      (when (memq (aref line 0)
+                                  (if reverse '(?\s ?+) '(?\s ?-)))
+                        (ngit-native-write-stderr (substring line 1))))
+                    (ngit-native-write-stderr "\n")
+                    (ngit-native-write-stderr
+                     (format "error: patch failed: %s:%d\n"
+                             (plist-get patch (if reverse :new :old)) start)))
+                  (plist-put patch :rejected-hunks
+                             (append (plist-get patch :rejected-hunks) (list h)))))
+            (let ((pos (car found)) (source-at (car found)) (replacement nil))
               (when (/= (cdr found) 0) (push (cons start (cdr found)) offsets))
               (dolist (line (aref h 4))
                 (let ((kind (aref line 0)))
                   (when reverse (setq kind (cond ((= kind ?+) ?-) ((= kind ?-) ?+) (t kind))))
-                  (unless (= kind ?-)
-                    (push (ngit-patch--line-data line) replacement))))
+                  (cond
+                   ((= kind ?\s)
+                    (push (if ngit-patch--ignore-space-mode
+                              (aref lines source-at)
+                            (ngit-patch--line-data line)) replacement)
+                    (setq source-at (1+ source-at)))
+                   ((= kind ?-) (setq source-at (1+ source-at)))
+                   ((and (= kind ?+) (not no-add))
+                    (let ((data (ngit-patch--line-data line)))
+                      (when (equal ngit-patch--whitespace-mode "fix")
+                        (setq data (replace-regexp-in-string "[ \t]+\\(\r?\n\\)?\\'" "\\1" data)))
+                      (push data replacement))))))
               (setq replacement (vconcat (nreverse replacement))
                     lines (vconcat (seq-subseq lines 0 pos) replacement
                                    (seq-subseq lines (+ pos count)))
                     patched (vconcat (seq-subseq patched 0 pos)
                                      (make-vector (length replacement) t)
                                      (seq-subseq patched (+ pos count)))))))))
-    (if failed nil
+    (if (and failed (not reject)) nil
       (cons (mapconcat #'identity lines "") (nreverse offsets)))))
 
 (defun ngit-patch--target-path (patch reverse)
@@ -908,7 +1003,7 @@ so the walk reports it under its own name."""
             (ngit--die-with 1 "error: affected file '%s' is beyond a symbolic link" path)))
         (setq start (1+ slash))))))
 
-(defun ngit-patch--prepare (repo patches cached reverse index-check)
+(defun ngit-patch--prepare (repo patches cached reverse index-check &optional no-add quiet reject threeway favor verbose)
   (let ((prepared nil) (modes (make-hash-table :test 'equal))
         (results (make-hash-table :test 'equal))
         (removed (make-hash-table :test 'equal)) errors)
@@ -946,13 +1041,47 @@ so the walk reports it under its own name."""
       (let* ((old-path (if reverse (plist-get patch :new) (plist-get patch :old)))
              (path (ngit-patch--target-path patch reverse))
              (mode (ngit-patch--target-mode patch reverse))
+             (add-add (and threeway (not old-path) path
+                           (if reverse (plist-get patch :is-delete)
+                             (plist-get patch :is-new))))
              ;; previous_patch ignores copies and renames, whose sources
              ;; describe the original tree rather than an incremental diff.
              (previous (and old-path (not (plist-get patch :copy))
                             (not (plist-get patch :rename))
                             (or (not path) (equal old-path path))
                             (gethash old-path results)))
-             source result)
+             source result merge-result)
+        (when add-add
+          (let ((entry (and (or cached index-check)
+                            (ngit-patch--index-entry repo path)))
+                (st (and (not cached)
+                         (progn (ngit-wt-setup (ngit-repo-toplevel repo))
+                                (ngit-wt-lstat path)))))
+            (cond
+             (entry nil)
+             ((and st (/= (ngit-wt-mode st) ngit-mode-tree))
+              (unless quiet
+                (ngit-native-write-stderr "Performing three-way merge...\n")
+                (ngit-native-write-stderr
+                 (format "error: %s: does not exist in index\n" path))
+                (ngit-native-write-stderr
+                 (format "error: cannot read the current contents of '%s'\n" path)))
+              (ngit--die-with 1 "error: %s: patch does not apply" path))
+             (t (setq add-add nil)))))
+        (when add-add
+          (setq old-path path)
+          (let ((entry (and (or cached index-check)
+                            (ngit-patch--index-entry repo path)))
+                (stat (and (not (or cached index-check))
+                           (ngit-wt-lstat path))))
+            (plist-put patch :old-mode
+                       (if entry (aref entry 2) (ngit-wt-mode stat)))
+            (plist-put patch :mode-known t)))
+        (when (and (not quiet) (or reject (and threeway verbose))
+                   (not (plist-get patch :skip)))
+          (ngit-native-write-stderr
+           (format "Checking patch %s...\n"
+                   (ngit-quote-path (or (plist-get patch :new) (plist-get patch :old))))))
         (ngit-patch--safe-path repo old-path nil cached)
         (ngit-patch--safe-path repo path modes cached)
         (when (and previous (not (plist-get previous :path)))
@@ -1023,8 +1152,20 @@ so the walk reports it under its own name."""
                          (string= (ngit-wt-content repo old-path st)
                                   (cdr (ngit-read-object repo (aref entry 1))))))
                 (ngit--die-with 1 "error: %s: does not match index" old-path)))))
-        (setq source (if previous (plist-get previous :data)
-                       (ngit-patch--source repo patch (or cached index-check) reverse)))
+        (setq source
+              (if previous (plist-get previous :data)
+                (if add-add
+                    (let* ((stat (and (not (or cached index-check))
+                                      (ngit-wt-lstat path)))
+                           (entry (and (or cached index-check)
+                                       (ngit-patch--index-entry repo path)))
+                           (copy (copy-sequence patch)))
+                      (setq copy (plist-put copy :old path)
+                            copy (plist-put copy :old-mode
+                                            (if entry (aref entry 2) (ngit-wt-mode stat)))
+                            copy (plist-put copy :mode-known t))
+                      (ngit-patch--source repo copy (or cached index-check) reverse))
+                  (ngit-patch--source repo patch (or cached index-check) reverse))))
         (when (and path (not (equal path old-path)) (not (gethash path removed)))
           (let ((entry (and (or cached index-check) (ngit-patch--index-entry repo path))))
             (when entry
@@ -1073,11 +1214,30 @@ so the walk reports it under its own name."""
         (when (and old-path (not cached) (not index-check)
                    (= (if reverse (plist-get patch :new-mode) (plist-get patch :old-mode)) #o160000))
           (setq patch (plist-put patch :hunks nil)))
-        (setq result (if (plist-get patch :binary)
-                         (ngit-binary-patch-apply repo source patch reverse)
-                       (ngit-patch--apply-one source patch reverse)))
+        (when (and threeway (not reject) (or old-path add-add)
+                   (not (plist-get patch (if reverse :is-new :is-delete)))
+                   (not (and (plist-get patch :rename)
+                             (null (plist-get patch :hunks))))
+                   (/= (logand mode #o170000) #o160000))
+          (when (and add-add (not quiet))
+            (ngit-native-write-stderr "Performing three-way merge...\n"))
+          (setq merge-result (ngit-patch--threeway repo patch source reverse favor quiet))
+          (when merge-result
+            (setq result (cons (nth 0 merge-result) nil))
+            (unless quiet
+              (ngit-native-write-stderr
+               (format (if (nth 1 merge-result)
+                           "Applied patch to '%s' with conflicts.\n"
+                         "Applied patch to '%s' cleanly.\n")
+                       (or path old-path))))))
+        (when (and threeway (not reject) (null merge-result) (not quiet))
+          (ngit-native-write-stderr "Falling back to direct application...\n"))
         (unless result
-          (unless (plist-get patch :binary)
+          (setq result (if (plist-get patch :binary)
+                           (ngit-binary-patch-apply repo source patch reverse)
+                         (ngit-patch--apply-one source patch reverse no-add reject quiet))))
+        (unless (or result (and reject (plist-get patch :rejected-hunks)))
+          (unless (or quiet (plist-get patch :binary))
             (ngit-native-write-stderr (format "error: patch failed: %s:%d\n"
                                             (or old-path path) (or (plist-get patch :failed-start)
                                                                   (aref (car (plist-get patch :hunks))
@@ -1086,17 +1246,28 @@ so the walk reports it under its own name."""
         (when (and (null path) (not (equal (car result) "")))
           (ngit-native-write-stderr "error: removal patch leaves file contents\n")
           (ngit--die-with 1 "error: %s: patch does not apply" old-path))
-        (let ((one (list :old old-path :path path :mode mode
-                         :data (car result) :offsets (cdr result) :patch patch)))
+        (let ((one (list :old old-path :path path :mode (or (nth 2 merge-result) mode)
+                         :data (car result) :offsets (cdr result) :patch patch
+                         :conflict-stages (nth 1 merge-result))))
           (when (and old-path (not (equal old-path path)) (not (plist-get patch :copy)))
             (puthash old-path (list :path nil) results))
           (when path (puthash path one results))
           (push one prepared)))
         (ngit-fatal
-         (ngit-native-write-stderr (concat (cadr err) "\n"))
+         (unless quiet (ngit-native-write-stderr (concat (cadr err) "\n")))
+         (plist-put patch :apply-error t)
          (setq errors t))))
-    (when errors (ngit--die-with 1 ""))
+    (when (and errors (not reject)) (ngit--die-with 1 ""))
     (nreverse prepared)))
+
+(defun ngit-patch--quiet-fatal (quiet function)
+  "Call FUNCTION, suppressing only `ngit-fatal' diagnostics when QUIET."
+  (condition-case err
+      (funcall function)
+    (ngit-fatal
+     (if quiet
+         (signal 'ngit-fatal (list "" (nth 2 err)))
+       (signal (car err) (cdr err))))))
 
 (defun ngit-patch--remove-or-warn (file path directory)
   "Remove FILE, warning on failure as remove_or_warn does; return success."
@@ -1201,12 +1372,14 @@ so the walk reports it under its own name."""
                                      ((not (file-writable-p (file-name-directory file))) "Permission denied")
                                      (t (error-message-string err))))))))))))
 
-(defun ngit-patch--write-index (repo prepared &optional worktree)
-  (let* ((index (ngit-read-index repo)) (entries (aref index 0))
+(defun ngit-patch--write-index (repo prepared &optional worktree intent-to-add)
+  (let* ((index (ngit-read-index repo)) (entries (if intent-to-add [] (aref index 0)))
          (targets nil) (latest (make-hash-table :test 'equal))
+         (conflict-targets nil)
          (directories (make-hash-table :test 'equal))
          (dropped (make-hash-table :test 'equal))
-         (root (or (ngit-ct-root index) (ngit-ct-new))))
+         (root (if intent-to-add (ngit-ct-new)
+                 (or (ngit-ct-root index) (ngit-ct-new)))))
     (dolist (one prepared)
       (let ((old (plist-get one :old)) (path (plist-get one :path)))
         (when (and old (not (plist-get (plist-get one :patch) :copy)))
@@ -1217,7 +1390,16 @@ so the walk reports it under its own name."""
     ;; discard an unrelated ancestor or descendant of a result.
     (dolist (one prepared)
       (let ((path (plist-get one :path)) (mode (plist-get one :mode)))
-        (when (and path (/= mode 0))
+        (when (plist-get one :conflict-stages)
+          (dolist (spec (plist-get one :conflict-stages))
+            (let* ((stage (car spec)) (oid (cadr spec)) (stage-mode (or (nth 2 spec) mode))
+                   (entry (ngit-make-entry path oid stage-mode
+                                           (concat (make-string 24 0)
+                                                   (ngit--be32-bytes stage-mode)
+                                                   (make-string 12 0)))))
+              (aset entry 3 stage)
+              (push entry conflict-targets))))
+        (when (and path (/= mode 0) (not (plist-get one :conflict-stages)))
           (let* ((prefix (concat path "/")) (pos (ngit-index-find entries prefix))
                  (start 0) slash (conflict (gethash path directories)))
             (while (and (not conflict) (< pos (length entries))
@@ -1243,19 +1425,26 @@ so the walk reports it under its own name."""
               (setq start (1+ slash))))
           (let* ((data (plist-get one :data))
                  (gitlink (= mode #o160000))
-                 (oid (if gitlink
+                 (intent (and intent-to-add path (not gitlink)))
+                 (oid (if intent
+                          (ngit-write-object repo "blob" "")
+                        (if gitlink
                           (progn
                             (unless (string-match "\\`Subproject commit \\([0-9a-fA-F]\\{40\\}\\)" data)
                               (ngit--die-with 1 "error: corrupt patch for submodule %s" path))
                             (ngit-unhex (match-string 1 data)))
-                        (ngit-write-object repo "blob" data)))
+                        (ngit-write-object repo "blob" data))))
                  (stat (if (and worktree (not gitlink)
+                                (not intent)
                                 (progn (ngit-wt-setup (ngit-repo-toplevel repo))
                                        (ngit-wt-lstat path)))
                            (ngit-wt-stat-block mode)
                          (concat (make-string 24 0) (ngit--be32-bytes mode)
                                  (make-string 12 0)))))
-            (puthash path (ngit-make-entry path oid mode stat) latest)))))
+          (unless (plist-get one :conflict-stages)
+            (puthash path (if intent
+                              (ngit-make-entry path oid mode stat '(ita))
+                            (ngit-make-entry path oid mode stat)) latest))))))
     (maphash (lambda (_path entry) (push entry targets)) latest)
     (let ((conflicts (make-hash-table :test 'equal)) (old entries))
       (setq entries
@@ -1273,6 +1462,9 @@ so the walk reports it under its own name."""
                          (not (gethash name latest)) (not (gethash name dropped)))
                 (push entry retained))))
           (setq entries (vconcat (sort (append entries retained) #'ngit--entry-less))))))
+    (when conflict-targets
+      (setq entries (vconcat (sort (append (append entries conflict-targets) nil)
+                                   #'ngit--entry-less))))
     (ngit-write-index repo index entries root)))
 
 (defun ngit-patch--emit-offsets (prepared)
@@ -1286,7 +1478,7 @@ so the walk reports it under its own name."""
   (let ((files 0) (adds 0) (dels 0) (entries nil)
         (max-len 0) (max-change 0))
     (dolist (patch patches)
-      (let ((a 0) (d 0))
+      (let ((a 0) (d 0) (binary (plist-get patch :binary)))
         (dolist (h (plist-get patch :hunks))
           (dolist (line (aref h 4))
             (cond ((= (aref line 0) ?+) (setq a (1+ a)))
@@ -1300,18 +1492,21 @@ so the walk reports it under its own name."""
                (total (+ a d)))
           (dolist (candidate (delq nil (list old new)))
             (setq max-len (max max-len (length (ngit-quote-path candidate)))))
-          (setq max-change (max max-change total))
-          (push (list quoted a d total) entries))))
+          (unless binary (setq max-change (max max-change total)))
+          (push (list quoted a d total binary) entries))))
     (setq max-len (min max-len 50))
     (let ((max-bar (min max-change (- 70 max-len))))
       (dolist (entry (nreverse entries))
         (let* ((name (car entry))
-               (a (nth 1 entry)) (d (nth 2 entry)) (total (nth 3 entry)))
+               (a (nth 1 entry)) (d (nth 2 entry)) (total (nth 3 entry))
+               (binary (nth 4 entry)))
           (when (> (length name) max-len)
             (let* ((start (+ (length name) 3 (- max-len)))
                    (slash (string-search "/" name start)))
               (setq name (concat "..." (substring name (or slash start))))))
-          (let* ((scaled-total (if (> max-change 0)
+          (if binary
+              (ngit--emit " " name (make-string (- max-len (length name)) ?\s) " |  Bin\n")
+            (let* ((scaled-total (if (> max-change 0)
                                    (/ (+ (* total max-bar) (/ max-change 2)) max-change)
                                  total))
                  (scaled-add (if (> max-change 0)
@@ -1320,7 +1515,7 @@ so the walk reports it under its own name."""
                  (scaled-del (- scaled-total scaled-add)))
             (ngit--emit " " name (make-string (- max-len (length name)) ?\s) " |"
                         (format "%5d " total)
-                        (make-string scaled-add ?+) (make-string scaled-del ?-) "\n")))))
+                        (make-string scaled-add ?+) (make-string scaled-del ?-) "\n"))))))
     (ngit--emit (ngit--stat-summary-line files adds dels))))
 
 (defun ngit-patch--read-inputs (args)
@@ -1334,7 +1529,7 @@ so the walk reports it under its own name."""
                 (t (push (ptr-read-bytes addr n) parts)))))
       (apply #'concat (nreverse parts)))))
 
-(defun ngit-patch--warn-whitespace (data label reverse)
+(defun ngit-patch--warn-whitespace (data label reverse mode &optional quiet)
   (let ((line-no 0) (count 0) (details 0) (pending-blank nil)
         (marker (if reverse ?- ?+)) (header (if reverse "--- " "+++ ")))
     (dolist (line (append (ngit-xdiff--split data) (list "")))
@@ -1347,9 +1542,10 @@ so the walk reports it under its own name."""
           (setq count (1+ count))
           (when (< details 5)
             (setq details (1+ details))
-            (ngit-native-write-stderr
-             (concat label ":" (number-to-string pending-blank)
-                     ": new blank line at EOF.\n+\n"))))
+            (unless quiet
+              (ngit-native-write-stderr
+               (concat label ":" (number-to-string pending-blank)
+                       ": new blank line at EOF.\n+\n")))))
         (setq pending-blank nil))
       (when (and (> (length line) 0) (= (aref line 0) marker)
                  (not (string-prefix-p header line))
@@ -1364,19 +1560,27 @@ so the walk reports it under its own name."""
             (setq count (1+ count))
             (when (< details 5)
               (setq details (1+ details))
-              (ngit-native-write-stderr
-               (concat label ":" (number-to-string line-no) ": "
-                       (if (string-match-p "\\` +\t" text)
-                           "space before tab in indent." "trailing whitespace.")
-                       "\n" text "\n"))))))))
-    (when (> count 0)
+              (unless quiet
+                (ngit-native-write-stderr
+                 (concat label ":" (number-to-string line-no) ": "
+                         (if (string-match-p "\\` +\t" text)
+                             "space before tab in indent." "trailing whitespace.")
+                         "\n" text "\n")))))))))
+      (when (> count 0)
       (when (> count details)
+        (unless quiet
+          (ngit-native-write-stderr
+           (format "warning: squelched %d whitespace error%s\n"
+                   (- count details) (if (= (- count details) 1) "" "s")))))
+      (unless quiet
         (ngit-native-write-stderr
-         (format "warning: squelched %d whitespace error%s\n"
-                 (- count details) (if (= (- count details) 1) "" "s"))))
-      (ngit-native-write-stderr
-       (format "warning: %d line%s add%s whitespace errors.\n"
-               count (if (= count 1) "" "s") (if (= count 1) "s" ""))))))
+         (if (equal mode "fix")
+             (format "warning: %d line%s applied after fixing whitespace errors.\n"
+                     count (if (= count 1) "" "s"))
+           (format "%s: %d line%s add%s whitespace errors.\n"
+                   (if (member mode '("error" "error-all")) "error" "warning")
+                   count (if (= count 1) "" "s") (if (= count 1) "s" ""))))))
+    count))
 
 (defun ngit-patch--preflight-windows (repo prepared index-write)
   "Validate the complete Windows patch result before any mutation."
@@ -1402,16 +1606,82 @@ so the walk reports it under its own name."""
 
 ;;;###autoload
 (defun ngit-cmd-apply (repo args &optional input)
-  (let ((check nil) (cached nil) (index nil) (reverse nil) (stat nil) (files nil) p-value
+  (let ((check nil) (cached nil) (index nil) (reverse nil) (reject nil) (threeway nil)
+        (favor nil) (stat nil) (numstat nil)
+        (summary nil) (quiet nil) (verbose nil) (nul nil) (allow-empty nil)
+        (intent-to-add nil) (directory nil)
+        (ngit-patch--ignore-space-mode nil) (ngit-patch--whitespace-mode "warn")
+        (whitespace-explicit nil)
+        (filters nil) (apply-requested nil) (no-add nil) (dry-report nil) (fake-ancestor nil) (files nil) p-value
+        (apply-status 0)
         (case-fold-search nil))
     (while args
       (setq args (ngit--short-options args "apply" "R" "p" nil))
       (let ((arg (pop args)))
         (cond ((string= arg "--check") (setq check t))
+              ((string= arg "--reject") (setq reject t))
+              ((string= arg "--no-reject") (setq reject nil))
+              ((member arg '("--3way" "-3")) (setq threeway t))
+              ((string= arg "--no-3way") (setq threeway nil))
+              ((string= arg "--ours") (setq favor 'ours))
+              ((string= arg "--theirs") (setq favor 'theirs))
+              ((string= arg "--union") (setq favor 'union))
               ((string= arg "--cached") (setq cached t))
               ((string= arg "--index") (setq index t))
               ((member arg '("-R" "--reverse")) (setq reverse t))
-              ((string= arg "--stat") (setq stat t))
+              ((string= arg "--stat") (setq stat t dry-report t))
+              ((string= arg "--numstat") (setq numstat t dry-report t))
+              ((string= arg "--summary") (setq summary t dry-report t))
+              ((string= arg "-z") (setq nul t))
+              ((string= arg "--apply") (setq apply-requested t))
+              ((string= arg "--no-apply") (setq apply-requested nil))
+              ((member arg '("--quiet" "-q")) (setq quiet t verbose nil))
+              ((member arg '("--verbose" "-v")) (setq verbose t quiet nil))
+              ((string= arg "--no-quiet") (setq quiet nil))
+              ((string= arg "--no-verbose") (setq verbose nil))
+              ((string= arg "--no-directory") (setq directory nil))
+              ((member arg '("--allow-binary-replacement" "--no-allow-binary-replacement")) nil)
+              ((string= arg "--allow-empty") (setq allow-empty t))
+              ((string= arg "--no-allow-empty") (setq allow-empty nil))
+              ((string-prefix-p "--build-fake-ancestor=" arg)
+               (setq fake-ancestor (substring arg 22)))
+              ((string= arg "--build-fake-ancestor")
+               (unless args (ngit--die "ngit: apply: --build-fake-ancestor requires a value"))
+               (setq fake-ancestor (pop args)))
+              ((string= arg "--no-build-fake-ancestor") (setq fake-ancestor nil))
+              ((string-prefix-p "--whitespace=" arg)
+               (let ((value (substring arg 13)))
+                 (when (equal value "strip") (setq value "fix"))
+                 (unless (member value '("nowarn" "warn" "fix" "error" "error-all"))
+                   (ngit--die "ngit: apply: invalid whitespace mode %s" value))
+                 (setq ngit-patch--whitespace-mode value whitespace-explicit t)))
+              ((string= arg "--no-whitespace") (setq ngit-patch--whitespace-mode "warn" whitespace-explicit t))
+              ((string-prefix-p "--no-whitespace=" arg)
+               (setq ngit-patch--whitespace-mode "nowarn" whitespace-explicit t))
+              ((string= arg "--ignore-space-change") (setq ngit-patch--ignore-space-mode 'change))
+              ((string= arg "--ignore-whitespace") (setq ngit-patch--ignore-space-mode 'change))
+              ((member arg '("--no-ignore-space-change" "--no-ignore-whitespace"))
+               (setq ngit-patch--ignore-space-mode nil))
+              ((member arg '("--intent-to-add" "-N")) (setq intent-to-add t))
+              ((string= arg "--add") (setq no-add nil))
+              ((string= arg "--no-add") (setq no-add t))
+              ((string= arg "--binary") nil)
+              ((string= arg "--no-binary") nil)
+              ((string-prefix-p "--include=" arg) (push (cons t (substring arg 10)) filters))
+              ((string-prefix-p "--exclude=" arg) (push (cons nil (substring arg 10)) filters))
+              ((string-prefix-p "--directory=" arg) (setq directory (substring arg 12)))
+              ((string= arg "--directory")
+               (unless args (ngit--die "ngit: apply: --directory requires a value"))
+               (setq directory (pop args)))
+              ((string= arg "--no-stat") (setq stat nil))
+              ((string= arg "--no-summary") (setq summary nil))
+              ((string= arg "--no-numstat") (setq numstat nil))
+              ((string= arg "--no-check") (setq check nil))
+              ((string= arg "--no-cached") (setq cached nil))
+              ((string= arg "--no-index") (setq index nil))
+              ((string= arg "--no-reverse") (setq reverse nil))
+              ((string= arg "--no-reject") (setq reject nil))
+              ((string= arg "--no-intent-to-add") (setq intent-to-add nil))
               ((string-match "\\`-p\\([0-9]+\\)\\'" arg)
                (setq p-value (string-to-number (match-string 1 arg))))
               ((and (string= arg "-p") args)
@@ -1419,22 +1689,113 @@ so the walk reports it under its own name."""
               ((string= arg "--") (setq files (append files args) args nil))
               ((string-prefix-p "-" arg) (ngit--die "ngit: apply: unsupported argument %s" arg))
               (t (setq files (append files (list arg)))))))
+    (setq filters (nreverse filters))
+    (when (and favor (not threeway))
+      (ngit--die-with 128 "fatal: --ours, --theirs, and --union require --3way"))
+    (when (and reject threeway)
+      (ngit--die-with 128 "error: options '--reject' and '--3way' cannot be used together"))
+    (setq dry-report (or stat numstat summary))
+    (unless whitespace-explicit
+      (setq ngit-patch--whitespace-mode
+            (or (ngit-config-get repo "apply.whitespace")
+                (if (and check (not apply-requested)) "nowarn" "warn")))
+      (when (equal ngit-patch--whitespace-mode "strip")
+        (setq ngit-patch--whitespace-mode "fix")))
     (let* ((data (or input (ngit-patch--read-inputs files)))
-           (patches (ngit-patch--parse data p-value)))
-      (unless patches (ngit--die-with 128 "error: No valid patches in input"))
+           (patches (ngit-patch--parse data p-value reject)) all-patches)
+      (unless (or patches allow-empty)
+        (ngit--die-with 128 "error: No valid patches in input (allow with \"--allow-empty\")"))
+      (when directory
+        (setq patches (mapcar (lambda (patch)
+          (dolist (key '(:old :new))
+            (when (plist-get patch key)
+              (setq patch (plist-put patch key (concat (file-name-as-directory directory) (plist-get patch key))))))
+          patch) patches)))
+      (setq all-patches patches)
+      (when filters
+        (require 'ngit-patch-options)
+        (setq patches (ngit-patch--apply-filter patches filters)))
+      (when threeway (require 'ngit-patch-3way))
+      (setq all-patches (if reverse (reverse all-patches) all-patches))
       (when reverse (setq patches (reverse patches)))
-      (if stat (ngit-patch--stat patches reverse)
-        (let ((prepared (ngit-patch--prepare repo patches cached reverse index)))
-          (ngit-patch--preflight-windows repo prepared (or cached index))
-          (unless check
-            (ngit-patch--warn-whitespace data
-                                         (if (= (length files) 1) (car files) "<stdin>")
-                                         reverse))
-          (unless check
+      (when fake-ancestor
+        (require 'ngit-patch-ancestor)
+        (ngit-patch-build-fake-ancestor repo patches reverse fake-ancestor))
+      (when (and dry-report patches)
+        (when stat (ngit-patch--stat patches reverse))
+        (when (or numstat summary) (require 'ngit-patch-options))
+        (when numstat (ngit-patch--apply-numstat patches reverse nul))
+        (when summary (ngit-patch--apply-summary patches reverse)))
+      (when (or check
+                (and (or (not dry-report) apply-requested)
+                     (or (not fake-ancestor) apply-requested)))
+        (when (and verbose (or reject threeway))
+          (dolist (patch all-patches)
+            (unless (memq patch patches)
+              (ngit-native-write-stderr
+               (format "Skipped patch '%s'.\n" (or (plist-get patch :new) ""))))))
+        (let* ((apply-patches patches)
+               (prepared (if quiet
+                             (ngit-patch--quiet-fatal
+                              t (lambda ()
+                                  (ngit-patch--prepare repo apply-patches cached reverse (or index threeway) no-add t reject threeway favor verbose)))
+                           (ngit-patch--prepare repo apply-patches cached reverse (or index threeway) no-add nil reject threeway favor verbose))))
+          (when (and threeway (or (not check) apply-requested)
+                     (seq-some (lambda (one) (plist-get one :conflict-stages)) prepared))
+            (setq apply-status 1))
+          (if quiet
+              (ngit-patch--quiet-fatal
+               t (lambda () (ngit-patch--preflight-windows repo prepared (or cached index threeway))))
+            (ngit-patch--preflight-windows repo prepared (or cached index threeway)))
+          (when (and verbose (not reject) (not threeway))
+            (dolist (patch all-patches)
+              (if (not (memq patch apply-patches))
+                (ngit-native-write-stderr
+                 (format "Skipped patch '%s'.\n" (or (plist-get patch :new) "")))
+                (ngit-native-write-stderr
+                 (format "Checking patch %s...\n"
+                         (ngit-quote-path (or (plist-get patch :new) (plist-get patch :old))))))))
+          (let ((ws-errors
+                 (unless (equal ngit-patch--whitespace-mode "nowarn")
+                   (ngit-patch--warn-whitespace
+                    data (if (= (length files) 1) (car files) "<stdin>")
+                    reverse ngit-patch--whitespace-mode quiet))))
+            (when (and (> (or ws-errors 0) 0)
+                       (member ngit-patch--whitespace-mode '("error" "error-all")))
+              (ngit--die-with 128 "")))
+          (unless (and check (not apply-requested))
             (unless cached (ngit-patch--write-worktree repo prepared))
-            (when (or cached index)
-              (ngit-patch--write-index repo prepared (not cached))))))
-      0)))
+            (when reject
+              (require 'ngit-apply-reject)
+              (ngit-patch--write-rejects repo prepared quiet))
+            (when (and (or cached index intent-to-add threeway)
+                       (not (and reject
+                                 (seq-some (lambda (patch) (or (plist-get patch :rejected-hunks)
+                                                               (plist-get patch :apply-error)))
+                                           apply-patches))))
+              (ngit-patch--write-index
+               repo prepared
+               (not cached) (and intent-to-add (not cached) (not index))))
+            (when (and verbose (not quiet) (not reject))
+              (ngit-patch--emit-offsets prepared)
+              (dolist (one prepared)
+                (ngit-native-write-stderr
+                 (format "Applied patch %s cleanly.\n"
+                         (ngit-quote-path (or (plist-get one :path) (plist-get one :old)))))))
+          (when (and threeway (or (not check) apply-requested) (not quiet))
+            (dolist (path (sort (delq nil
+                                     (mapcar (lambda (one)
+                                               (and (plist-get one :conflict-stages)
+                                                    (or (plist-get one :path)
+                                                        (plist-get one :old))))
+                                             prepared))
+                                #'string<))
+              (ngit-native-write-stderr (format "U %s\n" (ngit-quote-path path)))))
+          (when (and reject (or (not check) apply-requested)
+                     (seq-some (lambda (patch) (or (plist-get patch :rejected-hunks)
+                                                    (plist-get patch :apply-error))) patches))
+            (setq apply-status 1))))
+      apply-status))))
 
 ;;;; am
 

@@ -1,0 +1,391 @@
+;;; ngit-diff-options.el --- lazy diff option helpers -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(defvar ngit-diff--word-diff-mode)
+(defvar ngit-diff--word-diff-regex)
+(defvar ngit-diff--color-moved-mode)
+(defvar ngit-diff--color-moved-ws)
+(defvar ngit-diff--aggregate-moved-output nil)
+(defvar ngit-xdiff-algorithm)
+(defvar ngit-xdiff-anchors)
+(defvar ngit-xdiff-ignore-regexes)
+(defvar ngit-xdiff-indent-heuristic)
+(defvar ngit--pp-color)
+(defvar ngit-patch--color)
+(defvar ngit-diff--color-opaque-used)
+(defvar ngit-diff--color-opaque-start)
+(defvar ngit-diff--color-opaque-end)
+(defvar ngit-diff--mark-blank-eof)
+(defvar ngit--out)
+(defvar ngit--config-entry-origins)
+(declare-function ngit--option-missing "ngit-cli-options" (command option))
+(declare-function ngit--die-with "ngit-cli" (status format-string &rest args))
+(declare-function ngit--cmd-diff-1 "ngit-diff" (repo args))
+(declare-function ngit--color-log-diff "ngit-log" (text))
+(declare-function ngit--emit "ngit-cli" (&rest parts))
+
+(defun ngit-diff--color-output (parts)
+  "Color text segments in queued PARTS, preserving marked -z byte records."
+  (let ((opaque nil) (chunk nil) out)
+    (dolist (part parts)
+      (if (or (eq part ngit-diff--color-opaque-start)
+              (eq part ngit-diff--color-opaque-end))
+          (progn
+            (when chunk
+              (push (let ((text (apply #'concat (nreverse chunk))))
+                      (if opaque text (ngit--color-log-diff text))) out)
+              (setq chunk nil))
+            (setq opaque (eq part ngit-diff--color-opaque-start)))
+        (push part chunk)))
+    (when chunk
+      (let ((text (apply #'concat (nreverse chunk))))
+        (push (if opaque text (ngit--color-log-diff text)) out)))
+    (apply #'concat (nreverse out))))
+
+(defun ngit-diff--count-trailing-blank (s)
+  "Port of count_trailing_blank: blank lines at the end of S."
+  (let ((size (length s)) (cnt 0))
+    (if (= size 0) 0
+      (let ((ptr (1- size)))
+        (when (= (aref s ptr) ?\n) (setq ptr (1- ptr)))
+        (catch 'done
+          (while (< 0 ptr)
+            (let ((prev ptr))
+              (while (and (<= 0 prev) (/= (aref s prev) ?\n)) (setq prev (1- prev)))
+              (unless (string-match-p "\\`[ \t\n\r]*\\'" (substring s (1+ prev) (1+ ptr)))
+                (throw 'done nil))
+              (setq cnt (1+ cnt) ptr (1- prev)))))
+        cnt))))
+
+(defun ngit-diff--blank-eof-mark (old new)
+  "The \\0E marker line of `ngit-diff--mark-blank-eof' for OLD and NEW."
+  (let ((l1 (ngit-diff--count-trailing-blank old))
+        (l2 (ngit-diff--count-trailing-blank new)))
+    (if (<= l2 l1) "\0E 0 0\n"
+      (format "\0E %d %d\n" (1+ (- (ngit--count-lines old) l1))
+              (1+ (- (ngit--count-lines new) l2))))))
+
+(defun ngit-diff--ere-to-emacs (regexp)
+  "Translate the basic ERE operators in REGEXP to Emacs regexp syntax."
+  (let ((i 0) (n (length regexp)) (in-class nil) (out nil) ch)
+    (while (< i n)
+      (setq ch (aref regexp i))
+      (cond
+       ((= ch ?\\)
+        (setq i (1+ i))
+        (when (< i n)
+          (setq ch (aref regexp i))
+          (push (cond ((memq ch '(?+ ??)) (concat "[" (char-to-string ch) "]"))
+                      ((memq ch '(?| ?\( ?\) ?\{ ?\})) (char-to-string ch))
+                      (t (concat "\\" (char-to-string ch)))) out)))
+       ((= ch ?\[) (setq in-class t) (push "[" out))
+       ((and in-class (= ch ?\])) (setq in-class nil) (push "]" out))
+       ((and (not in-class) (memq ch '(?| ?\( ?\) ?\{ ?\})))
+        (push (concat "\\" (char-to-string ch)) out))
+       (t (push (char-to-string ch) out)))
+      (setq i (1+ i)))
+    (apply #'concat (nreverse out))))
+
+(defun ngit-diff--validate-ere (regexp option)
+  "Validate ERE REGEXP and return its Emacs translation for OPTION."
+  (let ((translated (ngit-diff--ere-to-emacs regexp)))
+    (condition-case nil
+        (progn (string-match translated "") translated)
+      (invalid-regexp
+       (ngit--die-with 129 "error: invalid regex given to %s: '%s'" option regexp)))))
+
+(defun ngit-diff--algorithm-option (arg)
+  "Parse ARG as a diff algorithm option, returning non-nil when recognized."
+  (let ((value (cond ((member arg '("--minimal" "--patience" "--histogram"))
+                     (substring arg 2))
+                    ((string-prefix-p "--diff-algorithm=" arg)
+                     (substring arg 17)))))
+    (when value
+      (setq value (downcase value))
+      (unless (member value '("myers" "minimal" "patience" "histogram" "default"))
+        (ngit--die-with 129 "error: option diff-algorithm accepts \"myers\", \"minimal\", \"patience\" and \"histogram\""))
+      (setq ngit-xdiff-algorithm (unless (string= value "default") (intern value)))
+      (when (and (member arg '("--minimal" "--patience" "--histogram"))
+                 (string= value "patience"))
+        (setq ngit-xdiff-anchors nil))
+      t)))
+
+(defun ngit-diff-options--apply-config (values)
+  "Apply the new diff settings from the config hash table VALUES."
+  (let ((algorithm (gethash "diff.algorithm" values))
+        (regexp (gethash "diff.wordregex" values))
+        (indent (gethash "diff.indentheuristic" values)))
+    (when algorithm
+      (unless (member (downcase algorithm) '("myers" "minimal" "patience" "histogram" "default"))
+        (ngit--die "error: unknown value for config 'diff.algorithm': %s" algorithm))
+      (unless (member (downcase algorithm) '("myers" "default"))
+        (setq ngit-xdiff-algorithm (intern (downcase algorithm)))))
+    (when regexp
+      (setq ngit-diff--word-diff-regex
+            (ngit-diff--validate-ere regexp "diff.wordRegex")))
+    (setq ngit-diff--color-moved-mode (gethash "diff.colormoved" values)
+          ngit-diff--color-moved-ws (gethash "diff.colormovedws" values)
+          ngit-xdiff-indent-heuristic
+          (if indent (ngit--config-boolean-value indent "diff.indentheuristic") t))))
+
+(defun ngit-diff-options--validate-algorithm-config (repo)
+  "Validate every diff.algorithm entry in REPO in source order."
+  ;; Match config_error_nonbool and git_default_config in config.c.
+  (dolist (entry (ngit-config-entries repo))
+    (when (string= (car entry) "diff.algorithm")
+      (let* ((value (cdr entry))
+             (origin (and ngit--config-entry-origins
+                          (gethash entry ngit--config-entry-origins)))
+             (where (if (consp origin) (car origin) origin))
+             (line (and (consp origin) (cdr origin)))
+             (message (if (eq value t) "error: missing value for 'diff.algorithm'"
+                        (format "error: unknown value for config 'diff.algorithm': %s" value))))
+        (unless (and (stringp value)
+                     (member (downcase value)
+                             '("myers" "minimal" "patience" "histogram" "default")))
+          (if (equal where "command line:")
+              (ngit--die "%s\nfatal: unable to parse 'diff.algorithm' from command-line config"
+                         message)
+            (ngit--die "%s\nfatal: bad config variable 'diff.algorithm' in file '%s' at line %s"
+                       message
+                       (if (and where (string-prefix-p "file:" where))
+                           (substring where 5) where)
+                       (or line "?"))))))))
+
+(defun ngit-diff-options--config-table (entries)
+  "Build a config table from relevant ENTRIES after the lazy config gate."
+  (let ((table (make-hash-table :test 'equal)))
+    (dolist (entry entries table)
+      (when (member (car entry) '("diff.wordregex" "diff.colormoved"
+                                  "diff.colormovedws" "diff.algorithm"
+                                  "diff.indentheuristic"))
+        (puthash (car entry) (cdr entry) table)))))
+
+(defun ngit-diff--ignore-option (arg args command)
+  "Parse --ignore-matching-lines ARG, consuming ARGS when it lacks `=' ."
+  (let ((value (if (string-match "\\`--ignore-matching-lines=\\(.*\\)\\'" arg)
+                   (match-string 1 arg)
+                 (when (string= arg "--ignore-matching-lines")
+                   (unless args (ngit--option-missing command arg))
+                   (pop args)))))
+    (when (or value (string= arg "--ignore-matching-lines"))
+      (push (ngit-diff--validate-ere value "-I") ngit-xdiff-ignore-regexes)
+      (cons 'parsed args))))
+
+(defun ngit-diff-options--parse (arg args command)
+  "Parse shared diff presentation and algorithm ARG for COMMAND.
+Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
+  (let ((rest args) handled value)
+    (cond
+     ((ngit-diff--algorithm-option arg) (setq handled t))
+     ((string= arg "--diff-algorithm")
+      (unless rest (ngit--option-missing command arg))
+      (ngit-diff--algorithm-option (concat "--diff-algorithm=" (pop rest)))
+      (setq handled t))
+     ((member arg '("--indent-heuristic" "--no-indent-heuristic"))
+      (setq ngit-xdiff-indent-heuristic (string= arg "--indent-heuristic") handled t))
+     ((string-prefix-p "--anchored=" arg)
+      (push (substring arg 11) ngit-xdiff-anchors)
+      (setq ngit-xdiff-algorithm 'patience handled t))
+     ((string= arg "--anchored")
+      (unless rest (ngit--option-missing command arg))
+      (push (pop rest) ngit-xdiff-anchors)
+      (setq ngit-xdiff-algorithm 'patience handled t))
+     ((string-prefix-p "--ignore-matching-lines" arg)
+      (let ((parsed (ngit-diff--ignore-option arg rest command)))
+        (when parsed
+          (setq rest (cdr parsed)
+                handled t))))
+     ((or (string= arg "--word-diff") (string-prefix-p "--word-diff=" arg)
+          (string= arg "--color-words") (string-prefix-p "--color-words=" arg))
+      (setq value (cond ((string= arg "--word-diff")
+                         (or ngit-diff--word-diff-mode "plain"))
+                        ((string= arg "--color-words") "color")
+                        ((string-prefix-p "--color-words=" arg) "color")
+                        (t (substring arg 12))))
+      (unless (member value '("color" "plain" "porcelain" "none"))
+        (ngit--die-with 129 "error: bad --word-diff argument: %s" value))
+      (when (string-prefix-p "--color-words=" arg)
+        (setq ngit-diff--word-diff-regex
+              (ngit-diff--validate-ere (substring arg 14) "--word-diff-regex")))
+      (setq ngit-diff--word-diff-mode (unless (string= value "none") value)
+            handled t)
+      (when (and (equal command "format-patch") (equal value "color"))
+        (setq ngit-patch--color t))
+      )
+     ((or (string-prefix-p "--word-diff-regex=" arg) (string= arg "--word-diff-regex"))
+      (setq value (if (string= arg "--word-diff-regex")
+                      (progn (unless rest (ngit--option-missing command arg)) (pop rest))
+                    (substring arg 18))
+            ngit-diff--word-diff-regex
+            (ngit-diff--validate-ere value "--word-diff-regex")
+            ngit-diff--word-diff-mode (or ngit-diff--word-diff-mode "plain")
+            handled t))
+     ((or (string= arg "--color-moved") (string-prefix-p "--color-moved=" arg))
+      (setq value (if (string= arg "--color-moved") "zebra" (substring arg 14)))
+      (cond ((member value '("true" "yes" "on" "1")) (setq value "zebra"))
+            ((member value '("false" "no" "off" "0")) (setq value nil))
+            ((not (member value '("default" "zebra" "blocks" "plain" "dimmed-zebra")))
+             (ngit--die-with 129 "error: bad --color-moved argument: %s" value)))
+      (setq ngit-diff--color-moved-mode value handled t))
+     ((string= arg "--no-color-moved")
+      (setq ngit-diff--color-moved-mode nil handled t))
+     ((string-prefix-p "--color-moved-ws=" arg)
+      (setq value (string-trim (substring arg 17)))
+      (if (string= value "no")
+          (setq ngit-diff--color-moved-ws nil)
+        (let ((modes (split-string value "," nil)) normalized)
+          (when (or (string= value "")
+                    (string-suffix-p "," value)
+                    (not (equal (length modes) (length (split-string value ",")))))
+            (ngit--die-with 129 "error: invalid mode in --color-moved-ws: %s" value))
+          (dolist (mode modes)
+            (setq mode (string-trim mode))
+            (unless (member mode '("no" "ignore-space-at-eol" "ignore-space-change"
+                                    "ignore-all-space" "allow-indentation-change"))
+              (ngit--die-with 129 "error: invalid mode '%s' in --color-moved-ws" mode))
+            (if (string= mode "no")
+                (setq normalized nil)
+              (unless (member mode normalized) (push mode normalized))))
+          (setq normalized (nreverse normalized))
+          (when (and (member "allow-indentation-change" normalized)
+                     (> (length normalized) 1))
+            (ngit--die-with 129 "error: allow-indentation-change cannot be combined with other modes"))
+          (setq ngit-diff--color-moved-ws (mapconcat #'identity normalized ","))))
+      (setq handled t))
+     ((string= arg "--no-color-moved-ws")
+      (setq ngit-diff--color-moved-ws nil handled t)))
+    (and handled (cons t rest))))
+
+(defun ngit-diff--render-hunks (hunks)
+  "Apply requested word and moved-line presentation to HUNKS."
+  (when (and (not (string= hunks ""))
+             (or ngit-diff--word-diff-mode ngit-diff--color-moved-mode))
+    (when ngit-diff--word-diff-mode
+      (require 'ngit-word-diff)
+      (setq hunks
+            (ngit-word-diff-apply
+             hunks
+             (cond ((and (equal ngit-diff--word-diff-mode "plain") ngit--pp-color)
+                    "plain-color")
+                   ((and (equal ngit-diff--word-diff-mode "porcelain") ngit--pp-color)
+                    "porcelain-color")
+                   ((and (equal ngit-diff--word-diff-mode "color")
+                         (not ngit--pp-color)) "color-no-ansi")
+                   (t ngit-diff--word-diff-mode))
+             ngit-diff--word-diff-regex)))
+    (when (and ngit-diff--color-moved-mode
+               (not ngit-diff--aggregate-moved-output)
+               (boundp 'ngit--pp-color) ngit--pp-color)
+      (require 'ngit-color-moved)
+      (setq hunks (ngit-color-moved-apply hunks ngit-diff--color-moved-mode
+                                          ngit-diff--color-moved-ws)))
+    )
+  hunks)
+
+(defun ngit-diff-options--moved-settings (repo args)
+  "Return the final color-moved mode and whitespace setting in ARGS."
+  (let ((mode (ngit-config-get repo "diff.colormoved"))
+        (ws (ngit-config-get repo "diff.colormovedws")) (end nil))
+    (dolist (arg args)
+      (cond (end)
+            ((string= arg "--") (setq end t))
+            ((or (string= arg "--color-moved")
+                 (string-prefix-p "--color-moved=" arg))
+             (setq mode (if (string= arg "--color-moved") "zebra"
+                          (substring arg 14))))
+            ((string= arg "--no-color-moved") (setq mode nil))
+            ((string-prefix-p "--color-moved-ws=" arg) (setq ws (substring arg 17)))
+            ((string= arg "--no-color-moved-ws") (setq ws nil))))
+    (cons mode ws)))
+
+(defun ngit-diff-options--word-color-state (repo args)
+  "Return (WORD-COLOR . ENABLED) after positional color options in ARGS."
+  (let ((color (or (ngit-config-get repo "color.diff")
+                   (ngit-config-get repo "color.ui")))
+        (word-color nil) (end nil))
+    (dolist (arg args)
+      (cond (end)
+            ((string= arg "--") (setq end t))
+            ((ngit--color-option-p arg)
+             (setq color (cond ((string= arg "--color") "always")
+                               ((string= arg "--no-color") "never")
+                               (t (substring arg 8)))))
+            ((or (string= arg "--color-words")
+                 (string-prefix-p "--color-words=" arg)
+                 (string= arg "--word-diff=color"))
+             (setq word-color t color "always"))
+            ((or (string= arg "--word-diff=plain")
+                 (string= arg "--word-diff=porcelain")
+                 (string= arg "--word-diff=none"))
+             (setq word-color nil))))
+    (cons word-color (equal color "always"))))
+
+(defun ngit-diff-options--run-diff (repo original-args args base-color)
+  "Run diff ARGS and render output using ORIGINAL-ARGS color settings."
+  (let* ((has-word-color
+          (and original-args
+               (seq-some (lambda (arg) (or (string= arg "--color-words")
+                                      (string-prefix-p "--color-words=" arg)
+                                      (string= arg "--word-diff=color")))
+                         original-args)))
+         (word-state (and has-word-color
+                          (ngit-diff-options--word-color-state repo original-args)))
+         (color (if word-state (cdr word-state) base-color))
+         (_log (when color (require 'ngit-log)))
+         (ngit--pp-color color)
+         (ngit-diff--mark-blank-eof color)
+         (ngit-diff--aggregate-moved-output color)
+         (moved-settings (and color (ngit-diff-options--moved-settings repo original-args)))
+         (ngit-diff--color-opaque-used nil) (status nil)
+         (text (let ((ngit--out nil))
+                 (setq status (ngit--cmd-diff-1 repo args))
+                 (if (and color ngit-diff--color-opaque-used)
+                     (ngit-diff--color-output (nreverse ngit--out))
+                   (let ((plain (apply #'concat (nreverse ngit--out))))
+                     (if color (ngit--color-log-diff plain) plain))))))
+    (when (and color (car moved-settings))
+      (require 'ngit-color-moved)
+      (setq text (ngit-color-moved-apply text (car moved-settings) (cdr moved-settings))))
+    (ngit--emit text)
+    status))
+
+(defun ngit-diff-options--line-ignored-p (line regexes)
+  "Whether LINE matches one of REGEXES used by diff -I.
+Like xdiff/xdiffi.c:record_matches_regex, matching is case-sensitive."
+  (let ((case-fold-search nil))
+    (catch 'matched
+      (dolist (regexp regexes)
+        (when (string-match regexp line) (throw 'matched t)))
+      nil)))
+
+(defun ngit-diff-options--range-ignored-p (records start count regexes)
+  "Whether all COUNT records from START in RECORDS match diff -I REGEXES."
+  (let ((i start) (end (+ start count)) (matched t))
+    (while (and matched (< i end))
+      (unless (ngit-diff-options--line-ignored-p (aref records i) regexes)
+        (setq matched nil))
+      (setq i (1+ i)))
+    matched))
+
+(defun ngit-diff-options--filter-ignored-script (old new script regexes)
+  "Mark ignored-only changes in SCRIPT using REGEXES."
+  (mapcar
+   (lambda (change)
+     (let ((old-start (aref change 0)) (new-start (aref change 1))
+           (old-count (aref change 2)) (new-count (aref change 3)))
+       (if (and (or (= old-count 0)
+                    (ngit-diff-options--range-ignored-p old old-start old-count regexes))
+                (or (= new-count 0)
+                    (ngit-diff-options--range-ignored-p new new-start new-count regexes)))
+           (let ((marked (if (= (length change) 4)
+                             (vconcat change [nil]) (copy-sequence change))))
+             (aset marked 4 t)
+             marked)
+         (if (= (length change) 4) (vconcat change [nil]) change))))
+   script))
+
+(provide 'ngit-diff-options)
+
+;;; ngit-diff-options.el ends here

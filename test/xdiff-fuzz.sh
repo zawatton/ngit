@@ -4,6 +4,8 @@
 #
 # Usage: sh test/xdiff-fuzz.sh [N]
 # Environment: NGIT_NELISP (default: nelisp), NGIT_FUZZ_SEED0 (default: 1),
+# NGIT_FUZZ_ALGORITHM to run one algorithm (default: all four),
+# NGIT_KEEP_FUZZ=1 to retain generated cases after a failure,
 # NGIT_FUZZ_NUMSTAT=1 to compare line counts (git's diffstat, from
 # `ngit-xdiff-changed-lines') against `git diff --no-index --numstat'.
 # Exit status 0 iff every case matches.
@@ -14,8 +16,26 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 nelisp=${NGIT_NELISP:-nelisp}
 
+if [ -z "${NGIT_FUZZ_ALGORITHM:-}" ]; then
+    fail=0
+    for algorithm in myers minimal patience histogram; do
+        if ! NGIT_FUZZ_ALGORITHM="$algorithm" sh "$here/xdiff-fuzz.sh" "$@"; then
+            fail=$((fail + 1))
+        fi
+    done
+    [ "$fail" -eq 0 ]
+    exit $?
+fi
+
 tmp=$(mktemp -d) || exit 1
-trap 'rm -rf "$tmp"' EXIT INT TERM
+cleanup() {
+    if [ -n "${NGIT_KEEP_FUZZ:-}" ]; then
+        echo "kept fuzz files at $tmp"
+    else
+        rm -rf "$tmp"
+    fi
+}
+trap cleanup EXIT INT TERM
 
 # Pin the oracle to git's defaults regardless of the user's configuration.
 GIT_CONFIG_NOSYSTEM=1
@@ -141,9 +161,9 @@ while [ "$i" -le "$n" ]; do
     mkdir "$d"
     ctx=$(gen "$seed" "$d")
     if [ -n "${NGIT_FUZZ_NUMSTAT:-}" ]; then
-        git diff --no-index --numstat "$d/a" "$d/b" | cut -f1,2 > "$d/expect"
+        git diff --no-index --numstat --diff-algorithm="$NGIT_FUZZ_ALGORITHM" "$d/a" "$d/b" | cut -f1,2 > "$d/expect"
     else
-        git diff --no-index -U"$ctx" "$d/a" "$d/b" | sed -n '/^@@/,$p' > "$d/expect"
+        git diff --no-index -U"$ctx" --diff-algorithm="$NGIT_FUZZ_ALGORITHM" "$d/a" "$d/b" | sed -n '/^@@/,$p' > "$d/expect"
     fi
     echo "$d/a $d/b $ctx" >> "$list"
     echo "$seed" > "$d/seed"
@@ -151,7 +171,7 @@ while [ "$i" -le "$n" ]; do
 done
 
 start=$(date +%s)
-"$nelisp" --load "$root/test/xdiff-driver.el" -- ${NGIT_FUZZ_NUMSTAT:+--numstat} --list "$list" > "$tmp/out"
+NGIT_XDIFF_ALGORITHM="${NGIT_FUZZ_ALGORITHM:-myers}" "$nelisp" --load "$root/test/xdiff-driver.el" -- ${NGIT_FUZZ_NUMSTAT:+--numstat} --list "$list" > "$tmp/out"
 rc=$?
 end=$(date +%s)
 if [ "$rc" -ne 0 ]; then

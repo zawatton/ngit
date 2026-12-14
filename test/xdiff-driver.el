@@ -11,9 +11,18 @@
 ;;     the same, printing "ADDED<TAB>DELETED" from
 ;;     `ngit-xdiff-changed-lines' (git's diffstat) for each case.
 
+(add-to-list 'load-path (expand-file-name "../lisp"
+                                           (file-name-directory load-file-name)))
 (load (expand-file-name "../lisp/ngit-xdiff.el"
                         (file-name-directory load-file-name))
       nil t)
+
+(when (getenv "NGIT_XDIFF_ALGORITHM")
+  (setq ngit-xdiff-algorithm (intern (getenv "NGIT_XDIFF_ALGORITHM"))))
+(when (getenv "NGIT_XDIFF_NO_INDENT")
+  (setq ngit-xdiff-indent-heuristic nil))
+(when (getenv "NGIT_XDIFF_ANCHOR")
+  (setq ngit-xdiff-anchors (list (getenv "NGIT_XDIFF_ANCHOR"))))
 
 (defun ngit-xdiff-driver--read (f)
   (with-temp-buffer

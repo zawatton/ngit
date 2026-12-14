@@ -77,6 +77,9 @@
 
 (defun ngit--spec (path mode bin) (vector path mode bin nil nil))
 
+(defvar ngit-diff--rename-empty t
+  "Non-nil when empty files may participate in diff rename detection.")
+
 (defvar ngit--spec-data-table nil
   "When set, a table of object name to content that sides are read from
 before the object database (diff --no-index has no stored objects).")
@@ -152,6 +155,7 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
                     (ngit-config-int repo "diff.renameLimit" nil)
                     1000))
          (minimum (if (or (null minimum) (= minimum 0)) ngit--default-rename-score minimum))
+         (empty-bin (and (not ngit-diff--rename-empty) (ngit-hash-blob "")))
          (allow-renames (not (eq allow-renames 'no-renames)))
          (changes (if copies
                       (progn
@@ -162,7 +166,10 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
     ;; rename_src: deleted entries; rename_dst: added entries, in order.
     (dolist (c changes)
       (cond ((and allow-renames (= (aref c 1) ?D))
-             (push (vector (ngit--spec (aref c 0) (aref c 2) (aref c 3)) c 0) srcs))
+             (let ((spec (ngit--spec (aref c 0) (aref c 2) (aref c 3))))
+               (when (or ngit-diff--rename-empty
+                         (not (equal (aref spec 2) empty-bin)))
+                 (push (vector spec c 0) srcs))))
             ((and copies (memq (aref c 1) '(?M ?T)))
              ;; A modified path is eligible as a copy source with -C -C;
              ;; the source side is its preimage, not its new blob.
@@ -181,7 +188,9 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
              (let ((spec (ngit--spec (aref c 0) (aref c 4) (aref c 5))))
                ;; Work-tree hashes need not exist in the object database.
                (aset spec 3 (aref c 7))
-               (push (vector spec c nil nil) dsts)))))
+               (when (or ngit-diff--rename-empty
+                         (not (equal (aref spec 2) empty-bin)))
+                 (push (vector spec c nil nil) dsts))))))
     ;; srcs: [SPEC CHANGE USED]; dsts: [SPEC CHANGE RENAMED-FROM SCORE]
     (if (or (null dsts) (and (null srcs) (not (and copies copy-sources))))
         (if copies (ngit--resolve-copy-reuse-order changes) changes)

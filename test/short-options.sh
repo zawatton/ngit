@@ -187,19 +187,24 @@ check 'diff -U1p' diff -U1p
 check 'diff -R' diff -R
 check 'diff -w' diff -w
 check 'diff -b' diff -b
-check_ngit_diff_reject 'diff -a follows HEAD rejection' -a diff -a
+check 'diff -a' diff -a
 check 'diff -pR cluster' diff -pR
 check 'diff -pb cluster' diff -pb
-check_ngit_diff_reject 'diff -pa rejects first unsupported cluster letter' -a diff -pa
+check 'diff -pa cluster' diff -pa
+check 'diff -paW cluster' diff -paW
+check 'diff -Dp cluster' diff -Dp
+check 'diff -WU1 cluster' diff -WU1
+check 'diff -aI cluster' diff -aIfoo
 check 'diff -wb cluster' diff -wb
 check 'diff --ignore-all-space' diff --ignore-all-space
 check 'diff --no-index -R' diff --no-index -R "$out/base/file.txt" "$out/base/old.txt"
 check 'diff --no-index -pR cluster' diff --no-index -pR "$out/base/file.txt" "$out/base/old.txt"
 check 'diff --no-index -wb cluster' diff --no-index -wb "$out/base/file.txt" "$out/base/old.txt"
-check_ngit_diff_reject 'diff --no-index -a follows HEAD rejection' -a diff --no-index -a "$out/base/file.txt" "$out/base/old.txt"
+check 'diff --no-index -a' diff --no-index -a "$out/base/file.txt" "$out/base/old.txt"
+check 'diff --no-index -pa cluster' diff --no-index -pa "$out/base/file.txt" "$out/base/old.txt"
 check 'diff --no-index --ignore-all-space' diff --no-index --ignore-all-space "$out/base/file.txt" "$out/base/old.txt"
 check_git_accepts_diff_option 'Git accepts --color-moved' --color-moved -- file.txt
-check_ngit_diff_reject 'diff --color-moved remains unsupported in ngit' --color-moved diff --color-moved
+check 'diff --color-moved' diff --color-moved
 check_git_accepts_diff_option 'Git accepts --cc' --cc
 check_ngit_diff_reject 'diff --cc remains unsupported in ngit' --cc diff --cc
 check 'log -sp -1' log -sp -1

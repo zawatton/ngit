@@ -19,6 +19,7 @@
 (defun ngit--cc-coalesce (base added mask)
   "Merge ADDED lines into BASE's (TEXT . PARENT-MASK) lines by LCS.
 Ties choose NEW, as in combine-diff.c's coalesce_lines."
+  (require 'ngit-diff-format)
   (if (null base)
       (mapcar (lambda (s) (cons s mask)) added)
     (let* ((a (vconcat base)) (b (vconcat added))

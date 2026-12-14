@@ -275,7 +275,40 @@ Return nil for zero, or its clamped diff abbreviation width."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
   (ngit-default-abbrev repo)
   (let ((ctx 3) (formats nil) (quiet nil) (exit-code-requested nil)
+        (ngit-diff--irreversible-delete nil)
+        (ngit-diff--force-text nil)
+        (ngit-diff--function-context nil) (ngit-diff--inter-hunk-context 0)
+        (ngit-diff--filter nil) (ngit-diff--rotate-to nil) (ngit-diff--skip-to nil)
+        (ngit-diff--pickaxe nil) (ngit-diff--pickaxe-regex nil)
+        (ngit-diff--pickaxe-all nil)
+        (ngit-diff--ws-error-highlight nil)
+        (ngit-diff--check nil) (ngit-diff--check-lines nil)
+        (ngit-diff--ita-visible nil)
+        (ngit-diff--rename-empty t)
+        (ngit-diff--ignore-submodules nil)
         (paths nil) (end nil) (reverse-diff nil) (ngit-diff--zero nil)
+        (ngit-diff-format--src-prefix
+         (let ((no-prefix (ngit-config-bool repo "diff.noprefix" nil))
+               (mnemonic (ngit-config-bool repo "diff.mnemonicPrefix" nil))
+               (configured (ngit-config-get repo "diff.srcPrefix")))
+           (cond (no-prefix "") (mnemonic "1/")
+                 ((and configured (not (equal configured "a/"))) configured))))
+        (ngit-diff-format--dst-prefix
+         (let ((no-prefix (ngit-config-bool repo "diff.noprefix" nil))
+               (mnemonic (ngit-config-bool repo "diff.mnemonicPrefix" nil))
+               (configured (ngit-config-get repo "diff.dstPrefix")))
+           (cond (no-prefix "") (mnemonic "2/")
+                 ((and configured (not (equal configured "b/"))) configured))))
+        (ngit-diff-format--indicator-new nil)
+        (ngit-diff-format--indicator-old nil)
+        (ngit-diff-format--indicator-context nil)
+        (ngit-diff-stat--width nil) (ngit-diff-stat--name-width nil)
+        (ngit-diff-stat--graph-width nil) (ngit-diff-stat--count nil)
+        (ngit-diff-stat--compact-summary nil)
+        (ngit-diff-stat--dirstat
+         (let ((value (and repo (ngit-config-get repo "diff.dirstat"))))
+           (when value (ngit-diff-stat--parse-dirstat-option value))))
+        (ngit-diff-stat--dirstat-cumulative nil)
         (summary-requested nil) (relative-requested nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
         (copies (and repo
@@ -290,15 +323,36 @@ Return nil for zero, or its clamped diff abbreviation width."
         (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
         (ngit-diff--binary-patch-function nil)
         (ngit-xdiff--whitespace-options nil)
+        (ngit-xdiff-ignore-regexes nil)
+        (ngit-diff--word-diff-mode nil) (ngit-diff--word-diff-regex nil)
+        (ngit-diff--color-moved-mode nil) (ngit-diff--color-moved-ws nil)
+        (ngit-xdiff-algorithm nil) (ngit-xdiff-anchors nil)
+        (ngit-xdiff-indent-heuristic (ngit-config-bool repo "diff.indentheuristic" t))
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
+    (let ((algorithm (and repo (ngit-config-get repo "diff.algorithm"))))
+      (when algorithm
+        (unless (member (downcase algorithm) '("myers" "minimal" "patience" "histogram" "default"))
+          (ngit--die "error: unknown value for config 'diff.algorithm': %s" algorithm))
+        (unless (member (downcase algorithm) '("myers" "default"))
+          (setq ngit-xdiff-algorithm (intern (downcase algorithm)))))
+      (setq ngit-diff--color-moved-mode (and repo (ngit-config-get repo "diff.colormoved"))
+            ngit-diff--color-moved-ws (and repo (ngit-config-get repo "diff.colormovedws"))))
+    ;; Configured prefixes use patch-path formatting even when no CLI option
+    ;; has loaded the optional diff-format module yet.
+    (when (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
+      (require 'ngit-diff-format))
     (unless (or (string= prefix "") (string-suffix-p "/" prefix))
       (setq prefix (concat prefix "/")))
     (while args
       (unless end
         (setq args (ngit-diff--short-options args t)))
-      (let ((a (pop args)))
+      (let* ((a (pop args)) (option-result (and (not end)
+                                                (ngit-diff--advanced-option-p a)
+                                                (require 'ngit-diff-options)
+                                                (ngit-diff-options--parse a args "diff"))))
       (cond (end (push a paths))
+            (option-result (setq args (cdr option-result)))
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
@@ -357,9 +411,22 @@ Return nil for zero, or its clamped diff abbreviation width."
                    formats (cons 'patch (delq 'none formats))))
             ((string= a "--patch-with-stat")
              (setq formats (append '(patch stat) (delq 'none formats))))
-            ((member a '("--stat" "--shortstat" "--numstat"))
-             (setq formats (cons (intern (substring a 2)) (delq 'none formats))))
             ((string= a "--summary") (setq summary-requested t))
+            ((or (member a '("--stat" "--shortstat" "--numstat"
+                             "--dirstat" "--dirstat-by-file" "--cumulative"
+                             "--compact-summary" "--no-compact-summary"
+                             "--stat-width" "--stat-name-width" "--stat-graph-width"
+                             "--stat-count"))
+                 (string-prefix-p "--stat=" a)
+                 (string-prefix-p "--stat-width=" a)
+                 (string-prefix-p "--stat-name-width=" a)
+                 (string-prefix-p "--stat-graph-width=" a)
+                 (string-prefix-p "--stat-count=" a)
+                 (string-prefix-p "--dirstat=" a))
+             (require 'ngit-diff-format)
+             (let ((result (ngit-diff-format--parse-stat-option
+                            a args formats "diff --no-index")))
+               (setq args (car result) formats (cdr result))))
             ((string= a "--name-only") (push 'name-only formats))
             ((string= a "--name-status") (push 'name-status formats))
             ((string= a "--no-renames") (setq renames nil copies nil))
@@ -390,7 +457,9 @@ Return nil for zero, or its clamped diff abbreviation width."
              (setq renames t copies nil
                    minimum (ngit--parse-rename-score (match-string 1 a))
                    rename-feature t))
-            ((member a '("--color=never" "--no-color")))
+            ((member a '("--color=never" "--no-color"))
+             (setq ngit-diff--word-color-no-ansi
+                   (equal ngit-diff--word-diff-mode "color")))
             ((member a '("--cached" "--staged" "--merge-base"))
              (ngit-native-write-stderr (format "error: unknown option `%s'\n" (substring a 2)))
              (ngit-diff-no-index--usage-die nil))
@@ -400,6 +469,24 @@ Return nil for zero, or its clamped diff abbreviation width."
              (if args
                  (ngit--die "unsupported diff option %s" a)
                (ngit--option-missing "diff --no-index" a)))
+            ((or (member a '("--src-prefix" "--dst-prefix" "--line-prefix"
+                             "--no-prefix" "--default-prefix"
+                             "--output-indicator-new" "--output-indicator-old"
+                             "--output-indicator-context"))
+                 (string-prefix-p "--src-prefix=" a)
+                 (string-prefix-p "--dst-prefix=" a)
+                 (string-prefix-p "--line-prefix=" a)
+                 (string-prefix-p "--output-indicator-new=" a)
+                 (string-prefix-p "--output-indicator-old=" a)
+                 (string-prefix-p "--output-indicator-context=" a))
+             (require 'ngit-diff-format)
+             (setq args (ngit-diff-format--parse-option "diff --no-index" a args)))
+            ((and (string-prefix-p "-" a)
+                  (progn (require 'ngit-diff-format)
+                         (ngit-diff-format--shared-option-p a)))
+             (let ((result (ngit-diff-format--parse-shared-option
+                            "diff --no-index" a args formats)))
+               (setq args (car result) formats (cdr result))))
             (t
              (require 'ngit-cli-options)
              (ngit-diff--reject-boolean-value "diff --no-index" a)
@@ -435,6 +522,9 @@ Return nil for zero, or its clamped diff abbreviation width."
                 (if (memq 'none formats) 1 0))
              1)
       (ngit--die "fatal: options '--name-only', '--name-status', '--check', and '-s' cannot be used together"))
+    (when (and ngit-diff--check
+               (or (memq 'name-only formats) (memq 'name-status formats) (memq 'none formats)))
+      (ngit--die "fatal: options '--check' and output format cannot be used together"))
     (let* ((cwd (or ngit--invocation-directory default-directory))
            ;; Standard input is named "-", or nothing below the top level
            ;; (relative_name strips the prefix it never had).
@@ -485,7 +575,33 @@ Return nil for zero, or its clamped diff abbreviation width."
                        (and (or renames copies-harder)
                             (if copies-harder (max 2 (or copies 0)) copies))
                        (unless (or renames copies-harder) 'no-renames)))))
-          (unless quiet
+          (when ngit-diff--check
+            (require 'ngit-diff-check)
+            (dolist (c changes)
+              (let ((old (or (and (aref c 3) (gethash (aref c 3) blobs)) ""))
+                    (new (or (and (aref c 5) (gethash (aref c 5) blobs)) "")))
+                (setq ngit-diff--check-lines
+                      (nconc ngit-diff--check-lines
+                             (ngit-diff-check--scan repo (aref c 0) old new
+                                                   (aref c 0)))))))
+          (when ngit-diff--filter
+            (require 'ngit-diff-format)
+            (setq changes (ngit-diff--filter-changes changes ngit-diff--filter)))
+          (when ngit-diff--pickaxe
+            (require 'ngit-diff-format)
+            (setq changes (ngit-diff--pickaxe-filter
+                           repo changes ngit-diff--pickaxe ngit-diff--pickaxe-regex
+                           ngit-diff--pickaxe-all blobs)))
+          (when (or ngit-diff--rotate-to ngit-diff--skip-to)
+            (require 'ngit-diff-format)
+            (setq changes (ngit-diff--rotate-changes
+                           changes (or ngit-diff--rotate-to ngit-diff--skip-to)
+                           (and ngit-diff--skip-to t))))
+          (when (and ngit-diff--check ngit-diff--check-lines (not quiet))
+            (dolist (line ngit-diff--check-lines)
+              (if (string-suffix-p "\n" line) (ngit--emit line)
+                (ngit--emit line "\n"))))
+          (unless (or quiet ngit-diff--check)
             (ngit-diff-no-index--emit
              repo changes formats ctx blobs prefix
              (and (memq 'raw formats) (or renames copies-harder)
@@ -496,6 +612,7 @@ Return nil for zero, or its clamped diff abbreviation width."
                                     (seq-some (lambda (c) (= (aref c 1) ?M)) changes))))))
              reverse-diff (or copies copies-harder)))
           (if (not changes) 0
+            (if (and ngit-diff--check ngit-diff--check-lines (not quiet)) 3
             (if (not ngit-xdiff--whitespace-options) 1
               (if (and (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
                        (null (delq 'ignore-blank-lines
@@ -508,7 +625,7 @@ Return nil for zero, or its clamped diff abbreviation width."
                          1 0))
                     ((or (memq 'name-only formats) (memq 'name-status formats)) 1)
                     ((or (memq 'stat formats) (memq 'shortstat formats)
-                         (memq 'numstat formats))
+                         (memq 'numstat formats) (memq 'dirstat formats))
                      (if (ngit-diff-no-index--whitespace-visible-changes-p
                           repo changes blobs prefix ctx)
                          1 0))
@@ -517,7 +634,7 @@ Return nil for zero, or its clamped diff abbreviation width."
                      (if (ngit-diff-no-index--whitespace-visible-changes-p
                           repo changes blobs prefix ctx)
                          1 0))
-                    (t 0)))))))))))
+                    (t 0))))))))))))
 
 (defun ngit-diff-no-index--changes (pairs locate blobs)
   "Change vectors for PAIRS, identical pairs dropped; BLOBS maps each
@@ -556,18 +673,33 @@ the first name, or nil when it is absent."
 
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx &optional reverse)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
-  (let* ((a-name (ngit-diff-no-index--quote-path
-                  (concat (if reverse "b/" "a/") (ngit-diff-no-index--strip-slash (or one two)))))
+  (let* ((a-path (ngit-diff-no-index--strip-slash (or one two)))
+         (b-path (ngit-diff-no-index--strip-slash (or two one)))
+         (a-name (ngit-diff-no-index--quote-path
+                  (if (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
+                      (ngit-diff-format--patch-path (if reverse 'dst 'src) a-path)
+                    (concat (if reverse "b/" "a/") a-path))))
          (b-name (ngit-diff-no-index--quote-path
-                  (concat (if reverse "a/" "b/") (ngit-diff-no-index--strip-slash (or two one)))))
+                  (if (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
+                      (ngit-diff-format--patch-path (if reverse 'src 'dst) b-path)
+                    (concat (if reverse "a/" "b/") b-path))))
          (lbl-a (if one a-name "/dev/null"))
          (lbl-b (if two b-name "/dev/null"))
          (old (or d1 "")) (new (or d2 ""))
-         (binary (or (and one (ngit-diff-no-index--binary-p repo prefix one old))
-                     (and two (ngit-diff-no-index--binary-p repo prefix two new))))
-         (hunks (and (not binary) (ngit-xdiff-unified old new ctx)))
+         (binary (and (not ngit-diff--force-text)
+                      (or (and one (ngit-diff-no-index--binary-p repo prefix one old))
+                          (and two (ngit-diff-no-index--binary-p repo prefix two new)))))
+         (hunks (and (not binary)
+                     (not (and ngit-diff--irreversible-delete one (null two)))
+                     (if (or ngit-diff--function-context (> ngit-diff--inter-hunk-context 0))
+                         (progn
+                           (require 'ngit-diff-context)
+                           (ngit-xdiff--emit-with-context
+                            old new ctx ngit-diff--inter-hunk-context ngit-diff--function-context))
+                       (ngit-xdiff-unified old new ctx))))
          (whitespace-empty
-          (and ngit-xdiff--whitespace-options one two (= m1 m2)
+          (and (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
+               one two (= m1 m2)
                (not score) (not binary) (string= hunks "")))
          (full-index (or ngit-diff--full-index
                          (and binary ngit-diff--binary-patch-function))))
@@ -602,10 +734,13 @@ the first name, or nil when it is absent."
                    (funcall ngit-diff--binary-patch-function old new)
                  (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
             (t
-             (unless (string= hunks "")
-               (ngit--emit "--- " lbl-a (if (and one (string-search " " one)) "\t" "")
-                           "\n+++ " lbl-b (if (and two (string-search " " two)) "\t" "")
-                           "\n" hunks)))))))
+             (when (and hunks (not (string= hunks "")))
+               (ngit--emit "--- " lbl-a (if (and one (string-search " " a-name)) "\t" "")
+                           "\n+++ " lbl-b (if (and two (string-search " " b-name)) "\t" "")
+                           "\n" (if (or ngit-diff-format--indicator-new
+                                       ngit-diff-format--indicator-old
+                                       ngit-diff-format--indicator-context)
+                                   (ngit-diff-format--indicators hunks) hunks))))))))
 
 (defun ngit-diff-no-index--whitespace-visible-change-p (repo c blobs prefix context)
   "Whether no-index change C has patch-visible content under whitespace flags."
@@ -667,7 +802,7 @@ the first name, or nil when it is absent."
                        (if ngit-diff--zero (ngit-diff-no-index--path-bytes two) (ngit-diff-no-index--quote-path two)))
              (if ngit-diff--zero (ngit-diff-no-index--path-bytes path) (ngit-diff-no-index--quote-path path)))
            (if ngit-diff--zero "\0" "\n")))))
-    (when (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats)
+    (when (seq-some (lambda (f) (memq f '(stat shortstat numstat dirstat))) formats)
       (let (entries)
         (dolist (c visible-changes)
           (let* ((sides (ngit-diff-no-index--sides c))
@@ -704,7 +839,9 @@ the first name, or nil when it is absent."
           (let ((adds 0) (dels 0))
             (dolist (e entries)
               (unless (aref e 3) (setq adds (+ adds (aref e 1)) dels (+ dels (aref e 2)))))
-            (ngit--emit (ngit-diff--stat-summary entries adds dels))))))
+            (ngit--emit (ngit-diff--stat-summary entries adds dels))))
+        (when (memq 'dirstat formats)
+          (ngit-diff--emit-dirstat repo visible-changes))))
     (when (memq 'summary formats)
       (require 'ngit-log)
       (let ((summary (seq-filter (lambda (c)
@@ -722,7 +859,7 @@ the first name, or nil when it is absent."
                        display))
                    summary)))))
     (when (and changes (eq out 'patch)
-               (or (seq-some (lambda (f) (memq f '(stat shortstat numstat raw))) formats)
+               (or (seq-some (lambda (f) (memq f '(stat shortstat numstat dirstat raw))) formats)
                    summary-output))
       (ngit--emit (if ngit-diff--zero "\0" "\n")))
     (dolist (c (if (memq out '(name-only name-status)) changes visible-changes))

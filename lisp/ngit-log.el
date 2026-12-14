@@ -14,6 +14,8 @@
 
 ;;; Code:
 
+(require 'ngit-diff-stat-layout)
+
 (require 'ngit-cli)
 (require 'ngit-xdiff)
 
@@ -2702,44 +2704,6 @@ NUL path fields remain grouped in their record."
           (setq changes (ngit-diffcore-rename repo changes nil ngit--ld-minimum))))
         changes)))))
 
-(defun ngit--decimal-width (n)
-  (length (number-to-string n)))
-
-(defun ngit--char-width (ch)
-  "Columns of character CH, after git's utf8_width (wcwidth) for the common
-cases: combining marks are zero and East Asian wide characters two."
-  (cond ((< ch #x300) 1)
-        ((<= ch #x36f) 0)
-        ((< ch #x1100) 1)
-        ((or (<= ch #x115f)
-             (and (>= ch #x2e80) (<= ch #xa4cf) (/= ch #x303f))
-             (and (>= ch #xac00) (<= ch #xd7a3))
-             (and (>= ch #xf900) (<= ch #xfaff))
-             (and (>= ch #xfe30) (<= ch #xfe4f))
-             (and (>= ch #xff00) (<= ch #xff60))
-             (and (>= ch #xffe0) (<= ch #xffe6))
-             (and (>= ch #x1f300) (<= ch #x1f64f))
-             (and (>= ch #x20000) (<= ch #x3fffd)))
-         2)
-        (t 1)))
-
-(defun ngit--display-width (s)
-  "Display columns of the UTF-8 byte string S."
-  (let ((w 0) (i 0) (n (length s)) (ascii t))
-    (while (and ascii (< i n))
-      (when (>= (aref s i) 128) (setq ascii nil))
-      (setq i (1+ i)))
-    (if ascii
-        n
-      (dolist (ch (string-to-list (decode-coding-string s 'utf-8)))
-        (setq w (+ w (ngit--char-width ch))))
-      w)))
-
-(defun ngit--stat-print-name (c)
-  (if (memq (aref c 1) '(?R ?C))
-      (ngit--pprint-rename (aref c 8) (aref c 0))
-    (ngit-quote-path (aref c 0))))
-
 (defun ngit--stat-one (repo c &optional context)
   "The diffstat of change C: (ADDED DELETED BINARY), or nil to omit it."
   (let* ((path (aref c 0)) (old-path (or (aref c 8) path))
@@ -2760,14 +2724,6 @@ cases: combining marks are zero and East Asian wide characters two."
                      (= (aref c 2) (aref c 4)))
           (list (car r) (cdr r) nil))))
      (t (list 0 0 nil)))))
-
-(defun ngit--prewarm-diff-attrs (repo changes)
-  "Look up the diff attribute of every path of CHANGES, in order.
-Run before forking workers: their warnings then match a serial run, and
-the workers share the cached attribute stacks."
-  (dolist (c changes)
-    (ngit-attrs repo (aref c 0) '("diff"))
-    (when (aref c 8) (ngit-attrs repo (aref c 8) '("diff")))))
 
 (defun ngit--stat-entries (repo changes)
   "diffstat entries [CHANGE ADDED DELETED BINARY] as compute_diffstat.
@@ -2802,35 +2758,6 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
         (when r (push (vector c (nth 0 r) (nth 1 r) (nth 2 r)) out)))
       (setq i (1+ i)))
     (nreverse out)))
-
-(defun ngit--stat-summary-line (files adds dels)
-  (concat (format (if (= files 1) " %d file changed" " %d files changed") files)
-          (if (or (> adds 0) (= dels 0))
-              (format (if (= adds 1) ", %d insertion(+)" ", %d insertions(+)") adds)
-            "")
-          (if (or (> dels 0) (= adds 0))
-              (format (if (= dels 1) ", %d deletion(-)" ", %d deletions(-)") dels)
-            "")
-          "\n"))
-
-(defun ngit--scale-linear (it width max-change)
-  (if (= it 0) 0 (+ 1 (/ (* it (1- width)) max-change))))
-
-(defvar ngit--stat-width-fixed nil
-  "When non-nil, the diffstat width regardless of COLUMNS: format-patch
-sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
-
-(defun ngit--stat-width ()
-  (let* ((env (if ngit--stat-width-fixed (number-to-string ngit--stat-width-fixed)
-                (getenv "COLUMNS")))
-         (n (and env (string-to-number env))))
-    ;; show_stats subtracts strlen of the line prefix (the graph padding
-    ;; line, its color codes included) from the terminal width.
-    (- (if (and n (> n 0)) n 80)
-       (cond ((not ngit--graph) 0)
-             ;; A padding line in this state changes no graph state.
-             ((eq ngit--g-state 'padding) (length (ngit--g-padding-line)))
-             (t ngit--g-width)))))
 
 (defun ngit--emit-stat (entries)
   "git's show_stats for ENTRIES."
@@ -3001,123 +2928,10 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
 
 ;;;; log
 
-(defun ngit--color-ws-plus (content blank-eof)
-  "Colored text of an added line whose text after the sign is CONTENT, as
-diff.c's emit_line_ws_markup with the default core.whitespace
-\(blank-at-eol, space-before-tab, blank-at-eof) checks it.  BLANK-EOF
-marks a blank line added at the end of the file."
-  (if blank-eof
-      (concat "\e[41m+" content "\e[m")
-    ;; ws_check_emit_1: trailing whitespace (a CR included), then spaces
-    ;; before a tab in the indent; the rest is the added color.
-    (let* ((len (length content)) (tw len) (i 0) (written 0) (out (list "\e[32m+\e[m")))
-      (while (and (> tw 0) (memq (aref content (1- tw)) '(?\s ?\t ?\r ?\n)))
-        (setq tw (1- tw)))
-      (catch 'done
-        (while (< i tw)
-          (let ((ch (aref content i)))
-            (cond ((= ch ?\s))
-                  ((/= ch ?\t) (throw 'done nil))
-                  ((< written i)
-                   (push (concat "\e[41m" (substring content written i) "\e[m\t") out)
-                   (setq written (1+ i)))
-                  (t (push "\t" out) (setq written (1+ i)))))
-          (setq i (1+ i))))
-      (when (> tw written)
-        (push (concat "\e[32m" (substring content written tw) "\e[m") out))
-      (when (< tw len)
-        (push (concat "\e[41m" (substring content tw) "\e[m") out))
-      (apply #'concat (nreverse out)))))
-
-(defun ngit--color-cr (color line)
-  "LINE in COLOR (possibly \"\") and reset, a final CR after the reset."
-  (let ((n (length line)))
-    (if (and (> n 0) (= (aref line (1- n)) ?\r))
-        (concat color (substring line 0 (1- n)) "\e[m\r")
-      (concat color line "\e[m"))))
-
 (defun ngit--color-log-diff (text)
-  "Apply the default Git colors to log's patch and stat output.
-A state machine as diff.c emits it: a file's header lines (bold) run
-from its diff line to its first hunk, and its hunk lines from there, so
-a content line that looks like a header stays content.  Added lines are
-checked for whitespace errors; the \"\\0E\" lines of
-`ngit-diff--mark-blank-eof' give the lines where blank lines at the end
-of the file start, and are dropped."
-  (if (not ngit--pp-color) text
-    (let ((state nil) (combined nil) (parents 2) (out nil)
-          (bae-pre 0) (bae-post 0) (lno-pre 0) (lno-post 0))
-      (dolist (line (split-string text "\n"))
-        (cond
-         ((string-prefix-p "\0E " line)
-          (let ((f (split-string line " ")))
-            (setq bae-pre (string-to-number (nth 1 f)) bae-post (string-to-number (nth 2 f)))))
-         (t
-          (push
-           (cond
-            ((and (not (eq state 'hunk)) (string-prefix-p "diff --" line))
-             (setq state 'header bae-pre 0 bae-post 0
-                   combined (or (string-prefix-p "diff --cc " line)
-                                (string-prefix-p "diff --combined " line)))
-             (concat "\e[1m" line "\e[m"))
-            ((and (eq state 'hunk) (string-prefix-p "diff --" line))
-             (setq state 'header bae-pre 0 bae-post 0
-                   combined (or (string-prefix-p "diff --cc " line)
-                                (string-prefix-p "diff --combined " line)))
-             (concat "\e[1m" line "\e[m"))
-            ((and state (string-match "\\`\\(@@+[^@]+@@+\\)\\(.*\\)\\'" line))
-             (setq state 'hunk)
-             (let ((range (match-string 1 line)) (tail (match-string 2 line)))
-               (if combined
-                   (setq parents (1- (or (string-search " " range) 3)))
-                 (when (string-match "-\\([0-9]+\\)[^+]*\\+\\([0-9]+\\)" range)
-                   (setq lno-pre (string-to-number (match-string 1 range))
-                         lno-post (string-to-number (match-string 2 range)))))
-               (concat "\e[36m" range "\e[m"
-                       (if (string= tail "") ""
-                         (concat (substring tail 0 1) "\e[m" (substring tail 1) "\e[m")))))
-            ((and (eq state 'header) combined (string-prefix-p "mode " line)) (concat line "\e[m"))
-            ((and (eq state 'header)
-                  (string-match-p "\\`\\(?:index \\|old mode \\|new mode \\|deleted file mode \\|new file mode \\|similarity index \\|dissimilarity index \\|rename from \\|rename to \\|copy from \\|copy to \\|--- \\|+++ \\)" line))
-             ;; diff.c:emit_rewrite_diff / builtin_diff print the name's
-             ;; trailing tab (for names with a space) after the reset.
-             (if (and (string-suffix-p "\t" line)
-                      (or (string-prefix-p "--- " line) (string-prefix-p "+++ " line)))
-                 (concat "\e[1m" (substring line 0 -1) "\e[m\t")
-               (concat "\e[1m" line "\e[m")))
-            ((and (eq state 'hunk) combined (>= (length line) parents)
-                  (string-match-p "\\`[ +-]+\\'" (substring line 0 parents)))
-             (let* ((prefix (substring line 0 parents))
-                    (color (cond ((string-search "-" prefix) "\e[31m")
-                                 ((string-search "+" prefix) "\e[32m") (t ""))))
-               (concat color line "\e[m")))
-            ((and (eq state 'hunk) (> (length line) 0) (= (aref line 0) ?-))
-             (setq lno-pre (1+ lno-pre))
-             (ngit--color-cr "\e[31m" line))
-            ((and (eq state 'hunk) (> (length line) 0) (= (aref line 0) ?+))
-             (setq lno-post (1+ lno-post))
-             (let ((content (substring line 1)))
-               (ngit--color-ws-plus
-                content
-                (and (> bae-pre 0) (> bae-post 0)
-                     (<= bae-pre lno-pre) (<= bae-post lno-post)
-                     (string-match-p "\\`[ \t\r]*\\'" content)))))
-            ((and (eq state 'hunk) (string-prefix-p " " line))
-             (setq lno-pre (1+ lno-pre) lno-post (1+ lno-post))
-             (ngit--color-cr "" line))
-            ((and (eq state 'hunk) (string-prefix-p "\\" line)) (concat line "\e[m"))
-            ((and (not state) (string-match "\\`\\(.* | +Bin \\)\\([0-9]+\\)\\( -> \\)\\([0-9]+\\)\\( bytes\\)\\'" line))
-             (concat (match-string 1 line) "\e[31m" (match-string 2 line) "\e[m"
-                     (match-string 3 line) "\e[32m" (match-string 4 line) "\e[m"
-                     (match-string 5 line)))
-            ((and (not state) (string-match "\\`\\(.* | +[0-9]+ +\\)\\([+-]+\\)\\'" line))
-             (let ((prefix (match-string 1 line)) (graph (match-string 2 line)))
-               (concat prefix
-                       (replace-regexp-in-string
-                        "-+" (lambda (run) (concat "\e[31m" run "\e[m"))
-                        (replace-regexp-in-string "[+]+" (lambda (run) (concat "\e[32m" run "\e[m")) graph t t) t t))))
-            (t line)) out))))
-      (mapconcat #'identity (nreverse out) "\n"))))
+  "Color diff TEXT according to Git patch coloring options."
+  (require 'ngit-diff-format)
+  (ngit-diff-format--color-log-diff text))
 
 (defun ngit--log-opt-value (a name args)
   "Value of option NAME given as A (\"NAME=V\" or \"NAME\" V); return
@@ -3177,7 +2991,13 @@ of the file start, and are dropped."
         (t "")))
 
 (defun ngit-cmd-log (repo args)
-  (let ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
+  (let* ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
+        (diff-config-present
+         (seq-some (lambda (entry)
+                     (member (car entry)
+                             '("diff.algorithm" "diff.colormoved" "diff.colormovedws"
+                               "diff.wordregex" "diff.indentheuristic")))
+                   (ngit-config-entries repo)))
         (no-output (or (member "-q" args) (member "--quiet" args)))
         (fmt (let ((cfg (ngit-config-get repo "format.pretty"))) (if cfg (list 'spec cfg) nil)))
         (abbrev-commit (ngit-config-bool repo "log.abbrevCommit" nil))
@@ -3204,13 +3024,31 @@ of the file start, and are dropped."
         (ngit--ld-minimum nil) (ngit--ld-copies nil) (ngit--ld-copies-harder nil)
         (ngit--ld-break-scores nil)
         (ngit--merge-abbrev 'default)
-        (ngit--pp-color (ngit--diff-color repo args))
+        (word-color-state
+         (when (seq-some (lambda (arg) (or (string= arg "--color-words")
+                                           (string-prefix-p "--color-words=" arg)
+                                           (string= arg "--word-diff=color"))) args)
+           (require 'ngit-diff-options)
+           (ngit-diff-options--word-color-state repo args)))
+        (ngit--pp-color (if word-color-state (cdr word-color-state)
+                          (ngit--diff-color repo args)))
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
         (ngit-diff--zero nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
         (ngit-diff--raw-no-abbrev nil)
         (ngit-xdiff--whitespace-options nil)
+        (ngit-xdiff-ignore-regexes nil)
+        (ngit-diff--word-diff-mode nil)
+        (ngit-diff--word-diff-regex nil)
+        (ngit-diff--color-moved-mode nil)
+        (ngit-diff--color-moved-ws nil)
+        (ngit-xdiff-algorithm nil)
+        (ngit-xdiff-anchors nil)
+        (ngit-xdiff-indent-heuristic
+         (if diff-config-present
+             (ngit-config-bool repo "diff.indentheuristic" t)
+           t))
         (raw-requested nil) (no-abbrev-requested nil)
         (ngit--mailmap-cache nil)
         (ngit--cg-body nil))
@@ -3229,9 +3067,31 @@ of the file start, and are dropped."
           ngit--ld-break-scores nil
           ngit--ld-full-diff nil
           ngit--ld-show-root (ngit-config-bool repo "log.showRoot" t))
+    (when diff-config-present
+      (let ((algorithm (ngit-config-get repo "diff.algorithm")))
+        (when algorithm
+          (require 'ngit-diff-options)
+          (ngit-diff-options--validate-algorithm-config repo)
+          (unless (member (downcase algorithm) '("myers" "minimal" "patience" "histogram" "default"))
+            (ngit--die "error: unknown value for config 'diff.algorithm': %s" algorithm))
+          (unless (member (downcase algorithm) '("myers" "default"))
+            (setq ngit-xdiff-algorithm (intern (downcase algorithm)))))
+        (setq ngit-diff--color-moved-mode (ngit-config-get repo "diff.colormoved")
+              ngit-diff--color-moved-ws (ngit-config-get repo "diff.colormovedws")
+              ngit-diff--word-diff-regex
+              (let ((regexp (ngit-config-get repo "diff.wordregex")))
+                (when regexp
+                  (require 'ngit-diff-options)
+                  (ngit-diff--validate-ere regexp "diff.wordRegex"))))))
     (while args
       (let ((arg (car args)))
-        (when (and (> (length arg) 2) (= (aref arg 0) ?-)
+        (when (string-prefix-p "-I" arg)
+          (let ((tail (substring arg 2)))
+            (setq args (cons (if (string= tail "") "--ignore-matching-lines"
+                               (concat "--ignore-matching-lines=" tail))
+                             (cdr args)))))
+        (when (and (not (string-prefix-p "-I" arg))
+                   (> (length arg) 2) (= (aref arg 0) ?-)
                    (/= (aref arg 1) ?-)
                    (/= (aref arg 1) ?n)
                    (not (and (>= (aref arg 1) ?0) (<= (aref arg 1) ?9))))
@@ -3241,8 +3101,14 @@ of the file start, and are dropped."
                     (ngit--short-options args nil "psuzwb" ""
                                        '((?U . "--unified") (?M . "--find-renames")
                                          (?C . "--find-copies") (?B . "--break-rewrites")))))))
-      (let* ((a (pop args)) (v nil))
+      (let* ((a (pop args))
+             (option-result
+              (and (ngit-diff--advanced-option-p a)
+                   (require 'ngit-diff-options)
+                   (ngit-diff-options--parse a args "log")))
+             (v nil))
         (cond
+         (option-result (setq args (cdr option-result)))
          ((string= a "--") (setq paths (append paths args) args nil))
          ((and (string-match "\\`-n?\\([0-9]+\\)\\'" a))
           (setq ngit--rv-max-count (string-to-number (match-string 1 a))))

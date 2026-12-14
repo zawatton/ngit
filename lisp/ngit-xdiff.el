@@ -39,6 +39,33 @@
   "Whitespace comparison options active for xdiff calls.
 Recognized symbols are `ignore-all-space', `ignore-space-change',
 `ignore-space-at-eol', `ignore-cr-at-eol', and `ignore-blank-lines'.")
+;; Diff option state shared by diff, log, show and format-patch.  It
+;; lives here so that log need not load ngit-diff.el.
+(defvar ngit-diff--word-diff-mode nil)
+(defvar ngit-diff--word-diff-regex nil)
+(defvar ngit-diff--color-moved-mode nil)
+(defvar ngit-diff--color-moved-ws nil)
+
+(defun ngit-diff--advanced-option-p (arg)
+  "Whether ARG needs the lazy diff option parser."
+  (and (> (length arg) 1)
+       (= (aref arg 0) ?-)
+       (or (= (aref arg 1) ?I)
+           (and (> (length arg) 2)
+                (= (aref arg 1) ?-)
+                (string-match-p
+                 "\\`--\\(?:minimal\\|patience\\|histogram\\|diff-algorithm\\|indent-heuristic\\|no-indent-heuristic\\|anchored\\|ignore-matching-lines\\|word-diff\\|color-words\\|color-moved\\|no-color-moved\\)"
+                 arg)))))
+
+(defvar ngit-xdiff-ignore-regexes nil
+  "ERE patterns used by diff -I to ignore complete changes.")
+
+(defvar ngit-xdiff-algorithm nil
+  "Diff algorithm: nil or `myers', `minimal', `patience', or `histogram'.")
+(defvar ngit-xdiff-anchors nil
+  "List of line prefixes used as anchors by the patience algorithm.")
+(defvar ngit-xdiff-indent-heuristic t
+  "Whether change compaction uses Git's indent heuristic.")
 
 (defun ngit-xdiff--whitespace-option (arg)
   "Return the xdiff option symbol for whitespace flag ARG, or nil."
@@ -700,7 +727,8 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
         xch xche s1 s2 e1 e2 lctx tail rec)
     (setq xch script)
     (while xch
-      (if (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
+      (if (or ngit-xdiff-ignore-regexes
+              (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))
           (let ((hunk (ngit-xdiff--ignored-hunk xch ctx)))
             (if hunk
                 (setq xch (car hunk) tail (cdr hunk) xche (car (cdr hunk)))
@@ -800,13 +828,21 @@ classifying every line."
                        ((= n1 0) (list (vector 0 0 0 n2)))
                        ((= n2 0) (list (vector 0 0 n1 0)))
                        (t (ngit-xdiff--diff-script-1 recs1 recs2 indent-heuristic)))))
-    (if (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
-        (mapcar (lambda (change)
-                  (vconcat change
-                           (vector
-                            (and (ngit-xdiff--blank-range-p recs1 (aref change 0) (aref change 2))
-                                 (ngit-xdiff--blank-range-p recs2 (aref change 1) (aref change 3))))))
-                script)
+    (setq script
+          (if (or ngit-xdiff-ignore-regexes
+                  (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))
+              (mapcar (lambda (change)
+                        (vconcat change
+                                 (vector
+                                  (and (ngit-xdiff--blank-range-p recs1 (aref change 0) (aref change 2))
+                                       (ngit-xdiff--blank-range-p recs2 (aref change 1) (aref change 3))))))
+                      script)
+            script))
+    (if ngit-xdiff-ignore-regexes
+        (progn
+          (require 'ngit-diff-options)
+          (ngit-diff-options--filter-ignored-script
+           recs1 recs2 script ngit-xdiff-ignore-regexes))
       script)))
 
 (defun ngit-xdiff--mark-changes (recs1 recs2)
@@ -823,30 +859,35 @@ change marks (index K+1 for record K)."
     (setq ha2 (ngit-xdiff--classify recs2 table counts 1))
     (setq rchg1 (make-vector (+ n1 2) 0))
     (setq rchg2 (make-vector (+ n2 2) 0))
-    ;; xdl_trim_ends
-    (setq i 0 lim (min n1 n2))
-    (while (and (< i lim) (eq (aref ha1 i) (aref ha2 i)))
-      (setq i (1+ i)))
-    (setq dstart i)
-    (setq lim (- lim i) i 0)
-    (while (and (< i lim)
-                (eq (aref ha1 (- n1 1 i)) (aref ha2 (- n2 1 i))))
-      (setq i (1+ i)))
-    (setq dend1 (- n1 i 1) dend2 (- n2 i 1))
-    ;; xdl_cleanup_records
-    (setq r1 (ngit-xdiff--cleanup ha1 n1 dstart dend1 (aref counts 1) rchg1))
-    (setq r2 (ngit-xdiff--cleanup ha2 n2 dstart dend2 (aref counts 0) rchg2))
-    ;; xdl_do_diff
-    (let* ((nreff1 (length (car r1))) (nreff2 (length (car r2)))
-           (ndiags (+ nreff1 nreff2 3)))
-      (setq ngit-xdiff--kvdf (make-vector (+ ndiags 1) 0))
-      (setq ngit-xdiff--kvdb (make-vector (+ ndiags 1) 0))
-      (setq ngit-xdiff--koff (1+ nreff2))
-      (setq ngit-xdiff--mxcost (max (ngit-xdiff--bogosqrt ndiags)
-                                    ngit-xdiff--max-cost-min))
-      (ngit-xdiff--recs-cmp (cdr r1) (car r1) rchg1 0 nreff1
-                            (cdr r2) (car r2) rchg2 0 nreff2 nil))
-    (setq ngit-xdiff--kvdf nil ngit-xdiff--kvdb nil)
+    (if (memq ngit-xdiff-algorithm '(patience histogram))
+        (progn
+          (require 'ngit-xdiff-strategies)
+          (ngit-xdiff--strategy-mark ha1 ha2 recs1 recs2 rchg1 rchg2))
+      ;; xdl_trim_ends
+      (setq i 0 lim (min n1 n2))
+      (while (and (< i lim) (eq (aref ha1 i) (aref ha2 i)))
+        (setq i (1+ i)))
+      (setq dstart i)
+      (setq lim (- lim i) i 0)
+      (while (and (< i lim)
+                  (eq (aref ha1 (- n1 1 i)) (aref ha2 (- n2 1 i))))
+        (setq i (1+ i)))
+      (setq dend1 (- n1 i 1) dend2 (- n2 i 1))
+      ;; xdl_cleanup_records
+      (setq r1 (ngit-xdiff--cleanup ha1 n1 dstart dend1 (aref counts 1) rchg1))
+      (setq r2 (ngit-xdiff--cleanup ha2 n2 dstart dend2 (aref counts 0) rchg2))
+      ;; xdl_do_diff
+      (let* ((nreff1 (length (car r1))) (nreff2 (length (car r2)))
+             (ndiags (+ nreff1 nreff2 3)))
+        (setq ngit-xdiff--kvdf (make-vector (+ ndiags 1) 0))
+        (setq ngit-xdiff--kvdb (make-vector (+ ndiags 1) 0))
+        (setq ngit-xdiff--koff (1+ nreff2))
+        (setq ngit-xdiff--mxcost (max (ngit-xdiff--bogosqrt ndiags)
+                                      ngit-xdiff--max-cost-min))
+        (ngit-xdiff--recs-cmp (cdr r1) (car r1) rchg1 0 nreff1
+                              (cdr r2) (car r2) rchg2 0 nreff2
+                              (eq ngit-xdiff-algorithm 'minimal)))
+      (setq ngit-xdiff--kvdf nil ngit-xdiff--kvdb nil))
     (vector ha1 ha2 rchg1 rchg2)))
 
 (defun ngit-xdiff--diff-script-1 (recs1 recs2 indent-heuristic)
@@ -927,7 +968,8 @@ Return \"\" when equal."
     (let* ((recs1 (ngit-xdiff--split-shared old))
            (recs2 (ngit-xdiff--split-shared new))
            (script (ngit-xdiff--diff-script recs1 recs2
-                                            (not no-indent-heuristic))))
+                                            (and (not no-indent-heuristic)
+                                                 ngit-xdiff-indent-heuristic))))
         (if script
             (ngit-xdiff--emit recs1 recs2
                               script context)
@@ -944,21 +986,27 @@ come from `ngit-xdiff--split-shared', so log --stat splits most blobs
 once although it diffs them twice."
   (if (string= old new)
       (cons 0 0)
-    (if (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
+    (if (or ngit-xdiff-ignore-regexes
+            (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))
         (let* ((recs1 (ngit-xdiff--split-shared old))
                (recs2 (ngit-xdiff--split-shared new))
                (script (ngit-xdiff--diff-script recs1 recs2 t))
                (tail script) (add 0) (del 0) hunk last)
-          (while tail
-            (setq hunk (ngit-xdiff--ignored-hunk tail (or context 3)))
-            (if (not hunk)
-                (setq tail nil)
-              (setq last (cdr hunk) tail (car hunk))
+          (if (or ngit-xdiff-ignore-regexes
+                  (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))
               (while tail
-                (setq del (+ del (aref (car tail) 2))
-                      add (+ add (aref (car tail) 3)))
-                (if (eq tail last) (setq tail nil) (setq tail (cdr tail))))
-              (setq tail (cdr last))))
+                (setq hunk (ngit-xdiff--ignored-hunk tail (or context 3)))
+                (if (not hunk)
+                    (setq tail nil)
+                  (setq last (cdr hunk) tail (car hunk))
+                  (while tail
+                    (setq del (+ del (aref (car tail) 2))
+                          add (+ add (aref (car tail) 3)))
+                    (if (eq tail last) (setq tail nil) (setq tail (cdr tail))))
+                  (setq tail (cdr last))))
+            (dolist (change script)
+              (setq del (+ del (aref change 2))
+                    add (+ add (aref change 3)))))
           (cons add del))
       (let* ((m (ngit-xdiff--mark-changes (ngit-xdiff--split-shared old)
                                         (ngit-xdiff--split-shared new)))
