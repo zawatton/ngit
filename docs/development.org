@@ -487,6 +487,7 @@ sh test/commit-options.sh       # commit message sources, metadata, fixup/squash
 sh test/commit-dry-run.sh       # commit previews match Git without changing index, refs or objects
 sh test/log-raw.sh              # log/show --raw and --patch-with-raw, including combined merge records
 sh test/log-date-limits.sh      # Git date parsing and log date limits in UTC and Asia/Tokyo
+sh test/approxidate-forms.sh    # broad Git approxidate token, numeric-date, clock, and zone parity corpus
 sh test/compat-fixes.sh         # Git 2.47.3 compatibility regressions for ls-tree, log, show and diff
 sh test/ls-tree-opts.sh         # ls-tree directory, size, abbreviation and custom-format parity
 sh test/diff-reverse.sh         # diff -R side swapping across formats and path pairs
