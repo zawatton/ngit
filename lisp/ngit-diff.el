@@ -299,15 +299,21 @@ its records again; callers must not modify it."
                  (setq ngit--diff-blob-bytes (+ ngit--diff-blob-bytes (length data)))
                  (puthash bin data ngit--diff-blob-cache))))))
 
-(defun ngit--binary-p (repo path data)
+(defun ngit--binary-p (repo path data &optional other-data)
+  "Whether DATA (or optional OTHER-DATA) is binary for PATH in REPO."
   (let ((diff (and repo (cdr (assoc "diff" (ngit-attrs repo path '("diff")))))))
     (cond ((eq diff 'unset) t)
           ((equal diff "binary") t)
           ((eq diff 'set) nil)
           ;; git looks for a NUL in the first 8000 bytes.  A native search
           ;; of the whole string beats a regexp match on a copied head.
-          (t (let ((nul (string-search "\0" data)))
-               (and nul (< nul 8000) t))))))
+          ;; OTHER-DATA lets callers with one path but two sides share the
+          ;; attribute lookup while checking each side independently.
+          (t (or (let ((nul (string-search "\0" data)))
+                   (and nul (< nul 8000)))
+                 (and other-data
+                      (let ((nul (string-search "\0" other-data)))
+                        (and nul (< nul 8000)))))))))
 
 (defun ngit--abbrev-bin (repo bin &optional full-index)
   "Format BIN for diff output, using FULL-INDEX when non-nil.

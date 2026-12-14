@@ -32,18 +32,6 @@
         (when (and key (ngit-config-get repo key))
           (ngit--die "unsupported diff option --textconv"))))))
 
-(defun ngit-show-options--diff-format-option-p (arg)
-  "Whether ARG selects a diff output format for show's default-patch rule."
-  (or (member arg '("-p" "-u" "--patch" "-s" "--no-patch" "-q" "--quiet"
-                    "--raw" "--patch-with-raw" "--stat" "--shortstat" "--numstat"
-                    "--name-only" "--name-status" "--summary" "--check"
-                    "--compact-summary" "--dirstat" "--dirstat-by-file"
-                    "--cumulative" "--stat-width" "--stat-name-width"
-                    "--stat-graph-width" "--stat-count"))
-      (seq-some (lambda (prefix) (string-prefix-p prefix arg))
-                '("--stat=" "--stat-width=" "--stat-name-width="
-                  "--stat-graph-width=" "--stat-count=" "--dirstat="))))
-
 (defun ngit-show-options--strip-output-options (args)
   "Return ARGS without output-file controls, retaining their other order."
   (let ((rest nil) (end nil))

@@ -79,9 +79,16 @@ log, format-patch ignores color.ui and color.diff.")
                                 (string-prefix-p "--diff-filter" arg)
                                 (string-prefix-p "--default-prefix" arg)))
                         (?l (string-prefix-p "--line-prefix" arg))
-                        (?n (string-prefix-p "--no-" arg))
+                        (?n (member arg '("--no-prefix" "--no-function-context"
+                                          "--no-text" "--no-ext-diff"
+                                          "--no-textconv" "--no-rename-empty"
+                                          "--no-compact-summary")))
                         (?o (or (string-prefix-p "--output-indicator-" arg)
-                                (string-prefix-p "--output" arg)))
+                                (member arg '("--output-indicator-new"
+                                              "--output-indicator-old"
+                                              "--output-indicator-context"
+                                              "--output"))
+                                (string-prefix-p "--output=" arg)))
                         (?w (or (string-prefix-p "--ws-error-highlight" arg)
                                 (string-prefix-p "--word-diff" arg)))
                         (?i (or (string-prefix-p "--inter-hunk-context" arg)

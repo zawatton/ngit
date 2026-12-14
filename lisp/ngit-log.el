@@ -21,9 +21,11 @@
 (declare-function ngit-log-diff-options--prepare-changes "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--run "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--status "ngit-log-diff-options")
+(declare-function ngit-diff--stat-entries "ngit-diff-stat-layout"
+                  (repo changes &optional context))
 
-(autoload 'ngit--char-width "ngit-display-width")
-(autoload 'ngit--display-width "ngit-display-width")
+(autoload 'ngit--char-width "ngit-diff-stat-layout")
+(autoload 'ngit--display-width "ngit-diff-stat-layout")
 (autoload 'ngit--decimal-width "ngit-diff-stat-layout")
 (autoload 'ngit--prewarm-diff-attrs "ngit-diff-stat-layout")
 (autoload 'ngit--stat-print-name "ngit-diff-stat-layout")
@@ -2939,8 +2941,16 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
       (setq sep (1+ sep)))
     (when (or (memq 'stat fmts) (memq 'shortstat fmts) (memq 'numstat fmts)
               (memq 'dirstat fmts))
-      (require 'ngit-diff-stat)
-      (ngit-diff--emit-stats repo changes fmts ngit--ld-context)
+      (if (and (memq 'stat fmts)
+               (not ngit--log-diff-options-active)
+               (not (or (memq 'shortstat fmts) (memq 'numstat fmts)
+                        (memq 'dirstat fmts))))
+          (progn
+            (require 'ngit-diff-stat-layout)
+            (ngit--emit-stat
+             (ngit-diff--stat-entries repo changes ngit--ld-context)))
+        (require 'ngit-diff-stat)
+        (ngit-diff--emit-stats repo changes fmts ngit--ld-context))
       (setq sep (1+ sep)))
     (when (and (memq 'summary fmts)
                (seq-find (lambda (c) (or (memq (aref c 1) '(?A ?D ?R ?C)) (/= (aref c 2) (aref c 4))))
@@ -3055,11 +3065,59 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
 (defun ngit--log-diff-option-candidate-p (arg)
   "Whether ARG might need the lazily loaded diff option parser."
   (and (stringp arg) (> (length arg) 1) (= (aref arg 0) ?-)
-       (or (= (aref arg 1) ?-) (memq (aref arg 1) (quote (?S ?G ?W ?D ?a))))))
+       (let ((short (aref arg 1))
+             (prefixes '("--output=" "--line-prefix=" "--src-prefix="
+                         "--dst-prefix=" "--output-indicator-new="
+                         "--output-indicator-old=" "--output-indicator-context="
+                         "--stat=" "--stat-width=" "--stat-name-width="
+                         "--stat-graph-width=" "--stat-count=" "--dirstat="
+                         "--ws-error-highlight=" "--diff-filter=" "--rotate-to="
+                         "--skip-to=" "--inter-hunk-context=" "--submodule="
+                         "--pickaxe-string=" "--find-object="))
+             found)
+         (or (and (= short ?-) (member arg
+                                      '("--output" "--line-prefix" "--src-prefix"
+                                        "--dst-prefix" "--no-prefix" "--default-prefix"
+                                        "--output-indicator-new" "--output-indicator-old"
+                                        "--output-indicator-context" "--check" "--text"
+                                        "--no-text" "--function-context" "--no-function-context"
+                                        "--irreversible-delete" "--ext-diff" "--no-ext-diff"
+                                        "--textconv" "--no-textconv" "--pickaxe-regex"
+                                        "--pickaxe-all" "--ita-visible-in-index"
+                                        "--ita-invisible-in-index" "--rename-empty"
+                                        "--no-rename-empty" "--submodule" "--ws-error-highlight"
+                                        "--diff-filter" "--rotate-to" "--skip-to"
+                                        "--inter-hunk-context" "--stat-width"
+                                        "--stat-name-width" "--stat-graph-width" "--stat-count"
+                                        "--dirstat" "--dirstat-by-file" "--cumulative"
+                                        "--compact-summary" "--no-compact-summary"
+                                        "--pickaxe-string" "--find-object")))
+             (and (= short ?-)
+                  (progn
+                    (while (and prefixes (not found))
+                      (when (string-prefix-p (car prefixes) arg)
+                        (setq found t))
+                      (setq prefixes (cdr prefixes)))
+                    found))
+             (and (memq short '(?S ?G)) t)
+             (and (memq short '(?W ?D ?a)) (= (length arg) 2))))))
 
 (defun ngit-cmd-log (repo args)
   "Run log, loading shared diff-format support only when requested."
-  (if (seq-some (quote ngit--log-diff-option-candidate-p) args)
+  ;; Bare --stat has always been handled by the common log path.  Do not
+  ;; load the option support layer for it; parameterized stat options still
+  ;; need that layer to preserve their newer parsing behavior.
+  (if (or (seq-some (quote ngit--log-diff-option-candidate-p) args)
+          ;; These settings alter HEAD's stat layout and are interpreted by
+          ;; the extended stat renderer, so retain that path when configured.
+          (and (member "--stat" args)
+               (let ((entries (ngit-config-entries repo)) configured)
+                 (dolist (entry entries)
+                   (when (member (car entry)
+                                 '("diff.statnamewidth" "diff.statgraphwidth"
+                                   "diff.dirstat"))
+                     (setq configured t)))
+                 configured)))
       (progn (require (quote ngit-log-diff-options))
              (if (seq-some (quote ngit-log-diff-options--needed-p) args)
                  (ngit-log-diff-options--run repo args)
@@ -3374,6 +3432,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          ((member a '("-s" "--no-patch")) (setq ngit--ld-formats nil no-output t))
          ((member a '("-q" "--quiet"))
           (unless (memq 'patch ngit--ld-formats) (setq no-output t)))
+         ((string= a "--stat") (push 'stat ngit--ld-formats))
          ((string= a "--shortstat") (push 'shortstat ngit--ld-formats))
          ((string= a "--numstat") (push 'numstat ngit--ld-formats))
          ((string= a "--name-only") (push 'name-only ngit--ld-formats))

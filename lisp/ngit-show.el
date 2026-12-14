@@ -392,6 +392,18 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
       ('commit
        (ngit-cmd-log repo (append opts (list hex) paths))))))
 
+(defun ngit--show-diff-format-option-p (arg)
+  "Whether ARG explicitly selects a diff format in the show command."
+  (or (member arg '("-p" "-u" "--patch" "-s" "--no-patch" "-q" "--quiet"
+                    "--raw" "--patch-with-raw" "--stat" "--shortstat" "--numstat"
+                    "--name-only" "--name-status" "--summary" "--check"
+                    "--compact-summary" "--dirstat" "--dirstat-by-file"
+                    "--cumulative" "--stat-width" "--stat-name-width"
+                    "--stat-graph-width" "--stat-count"))
+      (seq-some (lambda (prefix) (string-prefix-p prefix arg))
+                '("--stat=" "--stat-width=" "--stat-name-width="
+                  "--stat-graph-width=" "--stat-count=" "--dirstat="))))
+
 ;;;###autoload
 (defun ngit-cmd-show (repo args)
   "Display objects in command-line order, or walk an explicit range."
@@ -420,8 +432,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
           (setq graph-walk nil))
          ((string= a "--do-walk") (setq walk t graph-walk t))
          ((string-prefix-p "-" a)
-          (require 'ngit-show-options)
-          (when (ngit-show-options--diff-format-option-p a) (setq diff-given t))
+          (when (ngit--show-diff-format-option-p a) (setq diff-given t))
           (when (or (string-prefix-p "--output=" a)
                     (member a '("--output" "--src-prefix" "--dst-prefix" "--line-prefix"
                                 "--output-indicator-new" "--output-indicator-old"
