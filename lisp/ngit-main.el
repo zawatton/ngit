@@ -53,7 +53,7 @@
     ("show" "ngit-rename" "ngit-log" "ngit-show")
     ("format-patch" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer" "ngit-patch" "ngit-format-patch")
     ("apply" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer" "ngit-patch")
-    ("am" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer" "ngit-patch")
+    ("am" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer" "ngit-patch" "ngit-patch-am")
     ("clean" "ngit-clean")
     ("worktree" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-worktree-cmd")
     ("config" "ngit-rename" "ngit-log" "ngit-branch" "ngit-config-cmd")
