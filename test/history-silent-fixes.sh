@@ -53,7 +53,7 @@ check() {
     pass=$((pass + 1))
   else
     fail=$((fail + 1)); echo "FAIL $label (git/ngit $gs/$ns): $*"
-    diff -u "$out/git.out" "$out/ngit.out" | head -12
+    diff -au "$out/git.out" "$out/ngit.out" | head -12
     diff -u "$out/git.err" "$out/ngit.err" | head -8
   fi
 }
@@ -82,6 +82,12 @@ check 'format-patch notes absent ref' format-patch --stdout --notes=refs/notes/e
 check 'format-patch multiple note refs' format-patch --stdout --notes=refs/notes/commits --notes=refs/notes/extra -1 "$change"
 check 'format-patch disabled notes' format-patch --stdout --notes --no-notes -1 "$change"
 check 'format-patch notes stat placement' format-patch --stdout --notes --stat -1 "$change"
+check 'format-patch notes stat colored' format-patch --stdout -1 --notes --stat --color=always "$change"
+check 'format-patch empty notes stat colored' format-patch --stdout -1 --notes --stat --color=always "$empty"
+check 'format-patch notes no-stat colored' format-patch --stdout -1 --notes --no-stat --color=always "$change"
+check 'format-patch empty notes no-stat colored' format-patch --stdout -1 --notes --no-stat --color=always "$empty"
+check 'format-patch notes dirstat colored' format-patch --stdout -1 --notes --dirstat --color=always "$change"
+check 'format-patch empty notes dirstat colored' format-patch --stdout -1 --notes --dirstat --color=always "$empty"
 check 'format-patch empty notes no-stat' format-patch --stdout --notes --no-stat -1 "$empty"
 git format-patch --output="$out/one.patch" -1 "$empty" >"$out/git-file.out" 2>"$out/git-file.err"; gs=$?
 mv "$out/one.patch" "$out/git-one.patch" 2>/dev/null || :
@@ -135,10 +141,12 @@ check 'log mboxrd empty message' log -1 --format=mboxrd "$empty_message"
 # Unsupported cases must fail explicitly instead of silently producing a
 # plausible but incomplete mail. Git supports these; ngit currently documents
 # them as exclusions until cover-letter generation is implemented.
-for arg in --cover-letter; do
-  run_ngit format-patch --stdout "$arg" -1 >"$out/unsupported.out" 2>"$out/unsupported.err"; rc=$?
+for args in '--cover-letter' '--notes --color=always --summary' \
+  '--notes --color=always --numstat'; do
+  set -- $args
+  run_ngit format-patch --stdout "$@" -1 >"$out/unsupported.out" 2>"$out/unsupported.err"; rc=$?
   if [ "$rc" -ne 0 ] && [ -s "$out/unsupported.err" ]; then pass=$((pass + 1))
-  else fail=$((fail + 1)); echo "FAIL unsupported format-patch $arg was not rejected"; fi
+  else fail=$((fail + 1)); echo "FAIL unsupported format-patch $args was not rejected"; fi
 done
 
 echo "history-silent-fixes: $pass passed, $fail failed"

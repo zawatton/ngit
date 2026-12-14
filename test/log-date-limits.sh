@@ -67,12 +67,19 @@ done || exit 1
 # July instant for New York's daylight season and January for Berlin's.
 git switch -q --orphan relative || exit 1
 now=1688246000
-for days in 17 15 12 8 5 2; do
-  stamp=$((now - days * 86400))
-  printf '%s\n' "$days" > relative-item
-  git add relative-item || exit 1
-  GIT_AUTHOR_DATE="$stamp +0000" GIT_COMMITTER_DATE="$stamp +0000" \
-    git commit -qm "relative $days days ago" || exit 1
+base_day=$((now / 86400 * 86400))
+day=-7
+while [ "$day" -le 7 ]; do
+  hour=0
+  while [ "$hour" -lt 24 ]; do
+    stamp=$((base_day + day * 86400 + hour * 3600))
+    printf '%s\n' "$stamp" > relative-item
+    git add relative-item || exit 1
+    GIT_AUTHOR_DATE="$stamp +0000" GIT_COMMITTER_DATE="$stamp +0000" \
+      git commit -qm "relative $stamp" || exit 1
+    hour=$((hour + 1))
+  done
+  day=$((day + 1))
 done
 git switch -q main || exit 1
 
@@ -123,6 +130,31 @@ for tz in UTC Asia/Tokyo America/New_York Europe/Berlin; do
   done
 done
 
+# Exercise every weekday form at each weekday of the fixed clock in local time.
+for tz in UTC America/New_York Asia/Tokyo; do
+  export TZ=$tz
+  base_now=1688246000
+  for offset in 0 1 2 3 4 5 6; do
+    now=$((base_now + offset * 86400))
+    export GIT_TEST_DATE_NOW=$now
+    for date in sunday monday tuesday wednesday thursday friday saturday \
+      'last sunday' 'last monday' 'last tuesday' 'last wednesday' \
+      'last thursday' 'last friday' 'last saturday' \
+      '2 sunday' '2 monday' '2 tuesday' '2 wednesday' '2 thursday' '2 friday' '2 saturday' \
+      'sunday 10:00' 'monday 10:00' 'tuesday 10:00' 'wednesday 10:00' \
+      'thursday noon' 'friday 10:00' 'saturday 09:00' \
+      'monday midnight' 'tuesday tea' 'wednesday 3pm' 'thursday 10am' \
+      'friday 3pm' 'saturday 12:00pm'; do
+      check "$tz weekday limit now=$now $date" log "--since=$date" --format=%H relative
+    done
+    for weekday in sunday monday tuesday wednesday thursday friday saturday; do
+      for clock in '10:00' noon midnight tea 10am 3pm; do
+        check "$tz weekday clock now=$now $weekday $clock" \
+          log "--since=$weekday $clock" --format=%H relative
+      done
+    done
+  done
+done
 # Reflog date selectors use the same parser in Git and ngit where available.
 check 'reflog date selector ISO' show -s --format=%H 'main@{2026-12-01}'
 check 'reflog date selector natural' show -s --format=%H 'main@{Dec 1 2026}'

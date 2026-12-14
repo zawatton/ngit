@@ -77,19 +77,25 @@
                               (not (memq 'stat ngit-patch--diff-formats)))
                          ;; The dirstat summary is separated from the patch
                          ;; even when an explicit cutoff leaves no rows.
-                         (concat "\n" stats
-                                 (if (and ngit-diff-stat--dirstat
-                                          (eq (car ngit-diff-stat--dirstat) 'lines))
-                                     "\n" "")
-                                 patch))
+                         (if (and (null changes) (string-empty-p stats))
+                             patch
+                           (concat "\n" stats
+                                   (if (and ngit-diff-stat--dirstat
+                                            (eq (car ngit-diff-stat--dirstat) 'lines))
+                                       "\n" "")
+                                   patch)))
                         ((string-empty-p stats) patch)
                         (t (concat "---\n" stats "\n" patch)))))
             (ngit--emit (if note
-                            (concat "---\n" note (if changes "\n" "")
-                                    (if (string-prefix-p "---\n" diff)
-                                        (substring diff 4)
-                                      (if (string-prefix-p "\n" diff)
-                                          (substring diff 1) diff)))
+                            (let ((body (if (string-prefix-p "---\n" diff)
+                                            (substring diff 4)
+                                          (if (string-prefix-p "\n" diff)
+                                              (substring diff 1) diff))))
+                              (concat "---\n" note (if changes "\n" "")
+                                      (if ngit-patch--color
+                                          (ngit-patch--color-moved-output
+                                           (ngit--color-log-diff body) repo)
+                                        body)))
                           (if ngit-patch--color
                             (ngit-patch--color-moved-output
                              (ngit--color-log-diff diff) repo)

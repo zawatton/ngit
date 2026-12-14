@@ -143,10 +143,14 @@
              (name (match-string 2 s))
              (names '("sun" "mon" "tues" "wednes" "thurs" "fri" "satur"))
              (wd (ngit--approxidate-position name names))
-             (delta (if count-text
-                        (+ (1+ (mod (- (aref tm 6) wd 1) 7))
-                           (* 7 (1- (string-to-number count-text))))
-                      (let ((n (mod (- (aref tm 6) wd) 7))) (if (= n 0) 7 n))))
+             (n (cond (count-text (1- (string-to-number count-text)))
+                      ((string-prefix-p "last " s) 0)
+                      (t 0)))
+             (diff (- (aref tm 6) wd))
+             ;; date.c:approxidate_alpha treats the weekday count as
+             ;; *num - 1, then moves non-future weekdays back in whole weeks.
+             (delta (progn (when (<= diff 0) (setq n (1+ n)))
+                           (+ diff (* 7 n))))
              )
         (setq stamp (- now (* delta 86400)) touched t rest "" weekday-stamp t)))
     (when (and (not (string= rest ""))
@@ -171,19 +175,29 @@
             (weekday nil))
         (let ((phrase (string-trim (or rest s))))
         (unless weekday
-          (when (string-match "\\`\\(?:last +\\)?\\(sun\\|mon\\|tues\\|wednes\\|thurs\\|fri\\|satur\\)day\\'" phrase)
-            (setq weekday (match-string 1 phrase)))
-          )
+          (when (string-match "\\`\\(?:last +\\|\\([0-9]+ +\\)\\)?\\(sun\\|mon\\|tues\\|wednes\\|thurs\\|fri\\|satur\\)day\\'" phrase)
+            (setq weekday (match-string 2 phrase))))
         (if weekday
             (let* ((names '("sun" "mon" "tues" "wednes" "thurs" "fri" "satur"))
                    (wd (ngit--approxidate-position weekday names))
-                   (delta (mod (- (aref tm 6) wd) 7)))
-              (setq stamp (- now (* (if (= delta 0) 7 delta) 86400)))
-              (if clock
-                  (let* ((toff (ngit-local-offset stamp)) (dt (ngit--broken-down stamp toff)))
-                    (- (+ (* 86400 (ngit--days-from-civil (aref dt 0) (aref dt 1) (aref dt 2)))
-                          (* hour 3600) (* minute 60) second) toff))
-                stamp)))
+                   (count-text (and (string-match "\\`\\([0-9]+\\) +" phrase)
+                                    (match-string 1 phrase)))
+                   (n (if count-text (1- (string-to-number count-text)) 0))
+                   (diff (- (aref tm 6) wd))
+                   (days (unless clock
+                           (when (<= diff 0) (setq n (1+ n)))
+                           (+ diff (* 7 n))))
+                   (target-day (if clock
+                                   (ngit--days-from-civil year month day)
+                                 (- (ngit--days-from-civil year month day) days)))
+                   (raw (+ (* 86400 target-day) (* (if clock hour current-hour) 3600)
+                           (* (if clock minute (aref tm 4)) 60)
+                           (if clock second (aref tm 5))))
+                   (candidate (- raw (ngit-local-offset raw))))
+              ;; date.c:approxidate_alpha moves weekdays; date_time applies a
+              ;; following clock to the current local day. Its named dayparts
+              ;; are rolled back below when that hour is still in the future.
+              (setq stamp candidate touched t rest "")))
           (while words
             (let* ((word (pop words)) (unit (assoc (string-remove-suffix "s" word) units))
                    (num (ngit--approxidate-position word numbers)))
