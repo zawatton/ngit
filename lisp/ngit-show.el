@@ -12,9 +12,19 @@
 (require 'ngit-log)
 (require 'ngit-diff)
 
+(declare-function ngit-show-options--render-objects "ngit-show-options")
+(declare-function ngit-show-options--check-blob-textconv "ngit-show-options")
+(declare-function ngit-show-options--diff-format-option-p "ngit-show-options")
+
 ;;;; Dense combined patches
 
 (defvar ngit--attr-skip-index)
+
+(defun ngit--cc-patch-path (side path)
+  "Return combined-patch PATH with Git's prefix for SIDE."
+  (if ngit--log-diff-options-active
+      (ngit-diff-format--patch-path side path)
+    (concat (if (eq side 'src) "a/" "b/") path)))
 
 (defun ngit--cc-coalesce (base added mask)
   "Merge ADDED lines into BASE's (TEXT . PARENT-MASK) lines by LCS.
@@ -269,8 +279,12 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
                         (if bin (concat ".." (ngit--octal6 mode)) "")))
           (ngit--emit "\n"))
         (if binary (ngit--emit "Binary files differ\n")
-          (ngit--emit "--- " (if added "/dev/null" (ngit-quote-path (concat "a/" path)))
-                      "\n+++ " (if bin (ngit-quote-path (concat "b/" path)) "/dev/null") "\n")
+          ;; combine-diff.c:show_patch_diff applies diffopt's source and
+          ;; destination prefixes to the file pair.
+          (ngit--emit "--- " (if added "/dev/null"
+                               (ngit-quote-path (ngit--cc-patch-path 'src path)))
+                      "\n+++ " (if bin (ngit-quote-path (ngit--cc-patch-path 'dst path))
+                               "/dev/null") "\n")
           (when hunks (ngit--cc-dump recs flags lost lnos parents)))))))
 
 (defun ngit--show-merge-diff (repo c)
@@ -352,7 +366,12 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
   "Display HEX, retaining NAME for tree headers through tag chains."
   (let ((obj (ngit-read-object repo (ngit-unhex hex))))
     (pcase (car obj)
-      ('blob (ngit--emit (cdr obj)))
+      ('blob
+       (when (and (member "--textconv" opts)
+                  (not (member "--no-textconv" opts)))
+         (require 'ngit-show-options)
+         (ngit-show-options--check-blob-textconv repo name))
+       (ngit--emit (cdr obj)))
       ('tree
        (when (aref ngit--log-show-state 0) (ngit--emit "\n"))
        (ngit--emit (if ngit--pp-color (concat "\e[33mtree " name "\e[m") (concat "tree " name)) "\n\n")
@@ -378,7 +397,8 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
   "Display objects in command-line order, or walk an explicit range."
   (let ((ngit--attr-skip-index t)
         (opts nil) (objects nil) (paths nil) (walk nil) (graph-walk nil) (diff-given nil)
-        (graph-option nil) (reverse-option nil)
+        (graph-option nil) (reverse-option nil) (output-file nil)
+        (status 0)
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
         (date-mode '(normal))
         (ngit--commit-table (make-hash-table :test 'equal))
@@ -392,7 +412,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
                      (string-prefix-p "-q" (car args)))
                 (ngit--short-options args nil "q" "" nil t)
               (ngit--short-options args nil "psuzwb" "" '((?U . "--unified")))))
-      (let ((a (pop args)))
+      (let ((a (pop args)) (option-value nil))
         (cond
          ((string= a "--") (setq paths (cons "--" args) args nil))
          ((string-prefix-p ":(" a) (setq paths (cons "--" (cons a args)) args nil))
@@ -400,9 +420,37 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
           (setq graph-walk nil))
          ((string= a "--do-walk") (setq walk t graph-walk t))
          ((string-prefix-p "-" a)
-          (when (and (string= a "--output") (null args))
-            (require 'ngit-cli-options)
-            (ngit-cli-options--missing-option-value "show" a))
+          (require 'ngit-show-options)
+          (when (ngit-show-options--diff-format-option-p a) (setq diff-given t))
+          (when (or (string-prefix-p "--output=" a)
+                    (member a '("--output" "--src-prefix" "--dst-prefix" "--line-prefix"
+                                "--output-indicator-new" "--output-indicator-old"
+                                "--output-indicator-context" "--stat-width" "--stat-name-width"
+                                "--stat-graph-width" "--stat-count" "--ws-error-highlight"
+                                "--inter-hunk-context" "--diff-filter"
+                                "--rotate-to" "--skip-to" "--pickaxe-string"
+                                "--find-object" "-S" "-G")))
+            (let* ((attached (string-match "\\`\\(?:--output\\|--src-prefix\\|--dst-prefix\\|--line-prefix\\|--output-indicator-new\\|--output-indicator-old\\|--output-indicator-context\\|--stat-width\\|--stat-name-width\\|--stat-graph-width\\|--stat-count\\|--ws-error-highlight\\|--inter-hunk-context\\|--submodule\\|--diff-filter\\|--rotate-to\\|--skip-to\\|--pickaxe-string\\|--find-object\\)=" a))
+                   (needs-value (or (member a '("--output" "--src-prefix" "--dst-prefix" "--line-prefix"
+                                                 "--output-indicator-new" "--output-indicator-old"
+                                                 "--output-indicator-context" "--stat-width" "--stat-name-width"
+                                                 "--stat-graph-width" "--stat-count" "--ws-error-highlight"
+                                                 "--inter-hunk-context" "--diff-filter"
+                                                 "--rotate-to" "--skip-to" "--pickaxe-string"
+                                                 "--find-object" "-S" "-G"))
+                                      (and (null attached)
+                                           (member a '("-S" "-G")))))
+                   (value (or (and attached (substring a (1+ (string-match "=" a))))
+                              (and needs-value (car args)))))
+              (when (and needs-value (null args))
+                (require 'ngit-cli-options)
+                (ngit-cli-options--missing-option-value "show" a))
+              (when (string-prefix-p "--output=" a)
+                (setq output-file (substring a 9)))
+              (when (and (string= a "--output") value) (setq output-file value))
+              (when needs-value
+                (setq args (cdr args))
+                (setq option-value value))))
           (when (and (string= a "-n") (null args))
             (ngit--die "error: -n requires an argument"))
           (when (string-prefix-p "--quiet=" a)
@@ -411,6 +459,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
               (ngit-cli-options--option-error
                "show" a "fatal: unrecognized argument: %s" a)))
           (push a opts)
+          (when option-value (push option-value opts))
           (cond ((string= a "--graph") (setq graph-option t))
                 ((string= a "--no-graph") (setq graph-option nil)))
           (when (string= a "--reverse") (setq reverse-option t))
@@ -422,11 +471,6 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
                     (string-prefix-p "--branches=" a) (string-prefix-p "--tags=" a)
                     (string-prefix-p "--remotes=" a))
             (setq walk t))
-          (when (or (member a '("-p" "-u" "--patch" "--raw" "--patch-with-raw"
-                                 "-s" "--no-patch" "-q" "--quiet"
-                                 "--stat" "--shortstat" "--numstat" "--name-only" "--name-status" "--summary"))
-                    (string-prefix-p "-U" a) (string-prefix-p "--unified=" a))
-            (setq diff-given t))
           (cond
            ((string= a "--oneline") (setq tag-format 'oneline))
            ((member a '("--pretty" "--format")) (setq tag-format 'medium))
@@ -476,7 +520,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
     (if (if graph-option graph-walk walk)
         (progn
           (aset ngit--log-show-state 1 nil)
-          (ngit-cmd-log repo (append opts objects paths)))
+          (setq status (ngit-cmd-log repo (append opts objects paths))))
       (unless objects (setq objects '("HEAD")))
       ;; Resolve every argument before producing output, as setup_revisions.
       (let ((pending nil) (seen (make-hash-table :test 'equal)))
@@ -507,9 +551,17 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
         ;; rejects --graph with that mode after checking the graph/reverse pair.
         (when (and graph-option (not graph-walk))
           (ngit--die "fatal: options '--no-walk' and '--graph' cannot be used together"))
-        (dolist (entry (nreverse pending))
-          (ngit--show-object repo (car entry) (cdr entry) opts paths tag-format date-mode))))
-    0))
+        (if output-file
+            (progn
+              (require 'ngit-show-options)
+              (setq status
+                    (ngit-show-options--render-objects
+                     repo (nreverse pending) opts paths tag-format date-mode output-file)))
+          (dolist (entry (nreverse pending))
+            (setq status (or (ngit--show-object repo (car entry) (cdr entry)
+                                                opts paths tag-format date-mode)
+                             status)))))
+    status)))
 
 (provide 'ngit-show)
 

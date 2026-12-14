@@ -14,7 +14,22 @@
 
 ;;; Code:
 
-(require 'ngit-diff-stat-layout)
+(declare-function ngit-log-diff-options--emit-check "ngit-log-diff-options")
+(declare-function ngit-log-diff-options--finish-parse "ngit-log-diff-options")
+(declare-function ngit-log-diff-options--next-selected "ngit-log-diff-options")
+(declare-function ngit-log-diff-options--parse "ngit-log-diff-options")
+(declare-function ngit-log-diff-options--prepare-changes "ngit-log-diff-options")
+(declare-function ngit-log-diff-options--run "ngit-log-diff-options")
+(declare-function ngit-log-diff-options--status "ngit-log-diff-options")
+
+(autoload 'ngit--char-width "ngit-display-width")
+(autoload 'ngit--display-width "ngit-display-width")
+(autoload 'ngit--decimal-width "ngit-diff-stat-layout")
+(autoload 'ngit--prewarm-diff-attrs "ngit-diff-stat-layout")
+(autoload 'ngit--stat-print-name "ngit-diff-stat-layout")
+(autoload 'ngit--stat-summary-line "ngit-diff-stat-layout")
+(autoload 'ngit--stat-width "ngit-diff-stat-layout")
+(autoload 'ngit--scale-linear "ngit-diff-stat-layout")
 
 (require 'ngit-cli)
 (require 'ngit-xdiff)
@@ -23,6 +38,39 @@
 
 (defvar ngit-diff--zero nil
   "Non-nil when log diff records use literal NUL-terminated paths.")
+(defvar ngit--log-diff-options-active nil)
+(defvar ngit-diff--check nil)
+(defvar ngit-diff--check-lines nil)
+(defvar ngit-diff--check-failed nil)
+(defvar ngit-diff--filter nil)
+(defvar ngit-diff--ext-diff nil)
+(defvar ngit-diff--textconv nil)
+(defvar ngit-diff--force-text nil)
+(defvar ngit-diff--function-context)
+(defvar ngit-diff--inter-hunk-context)
+(defvar ngit-diff--irreversible-delete)
+(defvar ngit-diff--ita-visible)
+(defvar ngit-diff--pickaxe nil)
+(defvar ngit-diff--pickaxe-all)
+(defvar ngit-diff--pickaxe-regex nil)
+(defvar ngit-diff--rename-empty)
+(defvar ngit-diff--rotate-to)
+(defvar ngit-diff--skip-to)
+(defvar ngit-diff--ws-error-highlight)
+(defvar ngit-diff--ignore-submodules)
+(defvar ngit-diff-format--src-prefix)
+(defvar ngit-diff-format--dst-prefix)
+(defvar ngit-diff-format--line-prefix)
+(defvar ngit-diff-format--indicator-new)
+(defvar ngit-diff-format--indicator-old)
+(defvar ngit-diff-format--indicator-context)
+(defvar ngit-diff-stat--width)
+(defvar ngit-diff-stat--name-width)
+(defvar ngit-diff-stat--graph-width)
+(defvar ngit-diff-stat--count)
+(defvar ngit-diff-stat--compact-summary)
+(defvar ngit-diff-stat--dirstat)
+(defvar ngit-diff-stat--dirstat-cumulative)
 
 ;; A commit is [HEX FLAGS PARENTS DATE TREE DATA AUTHOR COMMITTER MESSAGE
 ;; AUX PARSED ORIG-PARENTS GRAPH-HINT].  PARENTS is a list of commits that
@@ -2662,6 +2710,10 @@ NUL path fields remain grouped in their record."
   "Rewrite split and merge thresholds for log diffs, or nil when disabled.")
 (defvar ngit--ld-full-diff nil)
 (defvar ngit--ld-show-root t)
+(defvar ngit--ld-selection-only nil
+  "Non-nil when a diff option selects commits without requesting diff output.")
+(defvar ngit--ld-selection-count nil
+  "Remaining commit matches requested by log's pickaxe or diff-filter.")
 (defvar ngit--log-show-state nil
   "Show's shared [SHOWN-ONE NO-WALK] state, or nil for log.")
 
@@ -2702,6 +2754,8 @@ NUL path fields remain grouped in their record."
                                                 copy-sources ngit--ld-break-scores))))
          (ngit--ld-renames
           (setq changes (ngit-diffcore-rename repo changes nil ngit--ld-minimum))))
+        (when ngit--log-diff-options-active
+          (setq changes (ngit-log-diff-options--prepare-changes repo changes)))
         changes)))))
 
 (defun ngit--stat-one (repo c &optional context)
@@ -2860,6 +2914,8 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 (defun ngit--emit-log-diff (repo changes)
   "Emit requested formats as log-tree.c:log_tree_diff_flush does."
   (let ((sep 0) (fmts ngit--ld-formats))
+    (when ngit--log-diff-options-active
+      (ngit-log-diff-options--emit-check fmts))
     ;; log-tree.c:log_tree_diff_flush calls diff_flush, whose raw pass
     ;; precedes name, stat and patch output (diff.c:diff_flush).
     (when (memq 'raw fmts)
@@ -2881,22 +2937,10 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                           (ngit-quote-path (aref c 0)) "\n")
             (ngit--emit (ngit-quote-path (aref c 0)) "\n"))))
       (setq sep (1+ sep)))
-    (when (or (memq 'stat fmts) (memq 'shortstat fmts) (memq 'numstat fmts))
-      (let ((entries (ngit--stat-entries repo changes)))
-        (when (memq 'numstat fmts)
-          (if ngit-diff--zero
-              (progn
-                (require 'ngit-diff-stat)
-                (dolist (e entries) (ngit-diff--emit-numstat-entry e)))
-            (dolist (e entries)
-              (ngit--emit (if (aref e 3) "-\t-\t" (format "%d\t%d\t" (aref e 1) (aref e 2)))
-                          (ngit--stat-print-name (aref e 0)) "\n"))))
-        (when (memq 'stat fmts) (ngit--emit-stat entries))
-        (when (and (memq 'shortstat fmts) entries)
-          (let ((adds 0) (dels 0))
-            (dolist (e entries)
-              (unless (aref e 3) (setq adds (+ adds (aref e 1)) dels (+ dels (aref e 2)))))
-            (ngit--emit (ngit--stat-summary-line (length entries) adds dels)))))
+    (when (or (memq 'stat fmts) (memq 'shortstat fmts) (memq 'numstat fmts)
+              (memq 'dirstat fmts))
+      (require 'ngit-diff-stat)
+      (ngit-diff--emit-stats repo changes fmts ngit--ld-context)
       (setq sep (1+ sep)))
     (when (and (memq 'summary fmts)
                (seq-find (lambda (c) (or (memq (aref c 1) '(?A ?D ?R ?C)) (/= (aref c 2) (aref c 4))))
@@ -3008,7 +3052,21 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
         ((eq ngit--rv-cherry 'mark) "+")
         (t "")))
 
+(defun ngit--log-diff-option-candidate-p (arg)
+  "Whether ARG might need the lazily loaded diff option parser."
+  (and (stringp arg) (> (length arg) 1) (= (aref arg 0) ?-)
+       (or (= (aref arg 1) ?-) (memq (aref arg 1) (quote (?S ?G ?W ?D ?a))))))
+
 (defun ngit-cmd-log (repo args)
+  "Run log, loading shared diff-format support only when requested."
+  (if (seq-some (quote ngit--log-diff-option-candidate-p) args)
+      (progn (require (quote ngit-log-diff-options))
+             (if (seq-some (quote ngit-log-diff-options--needed-p) args)
+                 (ngit-log-diff-options--run repo args)
+               (ngit--cmd-log-impl repo args)))
+    (ngit--cmd-log-impl repo args)))
+
+(defun ngit--cmd-log-impl (repo args)
   (let* ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
         (original-args args)
         (config-entries (ngit-config-entries repo))
@@ -3099,7 +3157,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
           ngit--rv-min-age nil ngit--rv-min-parents 0 ngit--rv-max-parents -1
           ngit--rv-grep nil ngit--rv-max-count -1 ngit--rv-skip 0 ngit--rv-reverse nil
           ngit--decorations nil ngit--decorate-full nil
-          ngit--ld-formats nil ngit--ld-context 3
+          ngit--ld-formats nil ngit--ld-context 3 ngit--ld-selection-only nil
+          ngit--ld-selection-count nil
           ngit--ld-renames (ngit-config-renames-p repo "diff.renames" t)
           ngit--ld-copies (and (consp ngit--ld-renames) 1)
           ngit--ld-copies-harder nil
@@ -3147,9 +3206,11 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                                          (?C . "--find-copies") (?B . "--break-rewrites")))))))
       (let* ((a (pop args))
              (option-result
-              (and (ngit-diff--advanced-option-p a)
-                   (require 'ngit-diff-options)
-                   (ngit-diff-options--parse a args "log")))
+              (or (and ngit--log-diff-options-active
+                       (ngit-log-diff-options--parse a args))
+                  (and (ngit-diff--advanced-option-p a)
+                       (require 'ngit-diff-options)
+                       (ngit-diff-options--parse a args "log"))))
              (v nil))
         (cond
          (option-result (setq args (cdr option-result)))
@@ -3313,7 +3374,6 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          ((member a '("-s" "--no-patch")) (setq ngit--ld-formats nil no-output t))
          ((member a '("-q" "--quiet"))
           (unless (memq 'patch ngit--ld-formats) (setq no-output t)))
-         ((string= a "--stat") (push 'stat ngit--ld-formats))
          ((string= a "--shortstat") (push 'shortstat ngit--ld-formats))
          ((string= a "--numstat") (push 'numstat ngit--ld-formats))
          ((string= a "--name-only") (push 'name-only ngit--ld-formats))
@@ -3380,6 +3440,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                        (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
                    (setq paths (append paths (delete "--" args)) args nil))
                   (t (ngit--bad-revision a))))))))
+    (when ngit--log-diff-options-active
+      (ngit-log-diff-options--finish-parse))
     (when ngit--ld-copies-harder
       (setq ngit--ld-copies (max 1 (or ngit--ld-copies 0))))
     (when raw-requested
@@ -3497,8 +3559,10 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                                   (cdr (ngit--c-parents c)) (not ngit--rv-first-parent)))
                    (pre (and ngit--log-pre (null parent) (gethash c ngit--log-pre)))
                    (changes (if pre (car pre)
-                              (and ngit--ld-formats (ngit--log-changes repo c)))))
-              (when (or (null parent) changes)
+                              (and (or ngit--ld-formats ngit--ld-selection-only)
+                                   (ngit--log-changes repo c)))))
+              (when (and (or (null parent) changes)
+                         (or (not ngit--ld-selection-only) changes))
               ;; show_log
               (when (and shown-one (not terminator))
                 (unless (and ngit-diff--zero (not terminator))
@@ -3540,7 +3604,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (when (and terminator (not (and user (string= user ""))))
                   (unless missing-newline (ngit-graph-show-padding))
                   (ngit--emit (if ngit-diff--zero "\0" "\n"))))
-              (when (or changes combined)
+              (when (and (or changes combined) ngit--ld-formats)
                 ;; log_tree_diff_flush: a separator after a verbose header,
                 ;; then the diff, each line behind the graph padding.
                 (let* ((tag-records (and ngit--graph ngit-diff--zero))
@@ -3569,7 +3633,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                          (ngit--emit text)))))
               )))
             (setq c (if ngit--rv-reverse (pop commits) (ngit--log-next repo)))))))
-    0)))))
+    (if ngit--log-diff-options-active (ngit-log-diff-options--status) 0))))))
 
 (defvar ngit--log-pre nil
   "Commit -> (CHANGES . TEXT) precomputed by `ngit--log-next', or nil when
@@ -3606,6 +3670,9 @@ the walk's state as each commit is shown)."
              (not (and ngit--ld-moved-settings
                        (car ngit--ld-moved-settings)))
              (not ngit--graph) (not ngit--rv-boundary)
+             (not ngit-diff--check) (not ngit-diff--filter)
+             (not ngit-diff--pickaxe) (not ngit-diff--rotate-to)
+             (not ngit-diff--skip-to)
              (eq system-type 'gnu/linux)
              (not (eq (ngit-diff--parallel-mode) 'off))
              (make-hash-table :test 'eq))))
@@ -3671,7 +3738,9 @@ that adds it and the one before (`ngit-xdiff--split-shared')."
 (defun ngit--log-next (repo)
   "The next commit of the walk, precomputing the diffs of a batch ahead
 when `ngit--log-pre' is on."
-  (cond (ngit--log-ahead (pop ngit--log-ahead))
+  (cond (ngit--ld-selection-only
+         (ngit-log-diff-options--next-selected repo))
+        (ngit--log-ahead (pop ngit--log-ahead))
         (ngit--log-walk-error
          (let ((err ngit--log-walk-error))
            (setq ngit--log-walk-error nil)

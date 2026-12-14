@@ -472,9 +472,11 @@ sh test/rev-parse-paths.sh     # rev-parse --git-dir/--git-common-dir/--git-path
 sh test/rev-parse-names.sh     # rev-parse --symbolic/--symbolic-full-name/--abbrev-ref, ref listing, --sq/--sq-quote, --local-env-vars
 sh test/diff-output-options.sh # diff prefixes, --output, indicators, --stat-*/--dirstat, --check, -W, pickaxe, --diff-filter, --rotate-to
 sh test/diff-algorithms.sh     # minimal/patience/histogram/anchored, indent heuristic, -I, word diff, --color-moved=plain
-sh test/apply-options.sh       # apply include/exclude/directory, numstat/summary, whitespace, --reject, --3way
+sh test/apply-options.sh       # apply include/exclude/directory, numstat/summary, whitespace, --reject, --3way, -C/--recount/--unidiff-zero/--inaccurate-eof/--allow-overlap/--unsafe-paths
 sh test/verify-pack-options.sh # verify-pack -s/--stat-only, --object-format, verbosity
-sh test/diff-apply-guards.sh   # apply --whitespace=fix default rules; errors kept for zebra/blocks colour-moved, --submodule=log|diff, no-index word diff
+sh test/diff-apply-guards.sh   # apply --whitespace=fix under core.whitespace rules; errors kept for --submodule=log|diff, no-index word diff
+sh test/color-moved.sh         # --color-moved default/zebra/blocks/plain/dimmed-zebra, --color-moved-ws, diff.colorMoved in diff/log/show/format-patch
+sh test/log-diff-options.sh    # diff options in log/show/format-patch: stat/dirstat, check, context, renames, pickaxe/--diff-filter selection
 sh test/option-prefixes.sh      # long-option abbreviations and ambiguity diagnostics against Git
 sh test/commit-options.sh       # commit message sources, metadata, fixup/squash, paths and option errors
 sh test/commit-dry-run.sh       # commit previews match Git without changing index, refs or objects

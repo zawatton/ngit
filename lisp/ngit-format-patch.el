@@ -4,14 +4,118 @@
 
 (require 'ngit-patch)
 
+(declare-function ngit-diff-format--prepare-changes "ngit-diff-format")
+(declare-function ngit-diff-format--line-prefix-text "ngit-diff-format")
+(declare-function ngit-history-output-write-file "ngit-history-output")
+(declare-function ngit--log-check-diff-helper-support "ngit-log-diff-options")
+(declare-function ngit-patch-diff-options--option-p "ngit-patch-diff-options")
+(declare-function ngit-patch-diff-options--parse "ngit-patch-diff-options")
+(declare-function ngit-patch-diff-options--run "ngit-patch-diff-options")
+
 (defvar ngit-patch--color nil
   "Non-nil when format-patch was given --color[=always].  Unlike diff and
 log, format-patch ignores color.ui and color.diff.")
 
 (defvar ngit-diff--aggregate-moved-output)
+(defvar ngit-diff--binary-patch-function)
+(defvar ngit-diff--mark-blank-eof)
 (defvar ngit-diff--color-moved-config-mode)
+(defvar ngit-diff--color-moved-mode)
+(defvar ngit-diff--word-color-no-ansi)
 (defvar ngit-patch--moved-settings nil)
 (defvar ngit-patch--moved-palette nil)
+(defvar ngit--attr-skip-index)
+(defvar ngit--out)
+(defvar ngit--pp-color)
+(defvar ngit--stat-width-fixed)
+(defvar ngit-diff--check)
+(defvar ngit-diff--filter)
+(defvar ngit-diff--pickaxe)
+(defvar ngit-diff--rotate-to)
+(defvar ngit-diff--skip-to)
+(defvar ngit-diff--ext-diff)
+(defvar ngit-diff--textconv)
+(defvar ngit-diff--word-diff-mode)
+(defvar ngit-diff--word-diff-regex)
+(defvar ngit--ld-formats)
+(defvar ngit-xdiff-ignore-regexes)
+(defvar ngit-xdiff-algorithm)
+(defvar ngit-xdiff-anchors)
+(defvar ngit-xdiff-indent-heuristic)
+(defvar ngit-diff-format--line-prefix)
+(defvar ngit-diff-stat--dirstat)
+(defvar ngit-patch--explicit-diff-format nil)
+(defvar ngit-patch--diff-formats nil)
+
+(defun ngit-patch--color-moved-output (diff repo)
+  "Apply format-patch moved-line coloring to the complete DIFF."
+  (if (and ngit-patch--moved-settings
+           (car ngit-patch--moved-settings)
+           (not ngit-diff--word-diff-mode))
+      (progn
+        (require 'ngit-color-moved)
+        (ngit-color-moved-apply
+         diff (car ngit-patch--moved-settings)
+         (cdr ngit-patch--moved-settings) ngit-patch--moved-palette repo))
+    diff))
+
+(defun ngit-patch--diff-option-candidate-p (arg)
+  "Cheaply identify ARG as a possible format-patch diff option."
+  (or (member arg '("-W" "-D" "-a" "-S" "-G"))
+      (string-prefix-p "-I" arg)
+      (and (> (length arg) 2)
+           (or (and (memq (aref arg 0) '(?-))
+                    (memq (aref arg 1) '(?S ?G)))
+               (and (= (aref arg 0) ?-)
+                    (= (aref arg 1) ?-)
+                    (let ((ch (aref arg 2)))
+                      (pcase ch
+                        (?s (or (string-prefix-p "--src-prefix" arg)
+                                (string-prefix-p "--stat" arg)
+                                (string-prefix-p "--skip-to" arg)
+                                (string-prefix-p "--submodule" arg)))
+                        (?d (or (string-prefix-p "--dst-prefix" arg)
+                                (string-prefix-p "--dirstat" arg)
+                                (string-prefix-p "--diff-filter" arg)
+                                (string-prefix-p "--default-prefix" arg)))
+                        (?l (string-prefix-p "--line-prefix" arg))
+                        (?n (string-prefix-p "--no-" arg))
+                        (?o (or (string-prefix-p "--output-indicator-" arg)
+                                (string-prefix-p "--output" arg)))
+                        (?w (or (string-prefix-p "--ws-error-highlight" arg)
+                                (string-prefix-p "--word-diff" arg)))
+                        (?i (or (string-prefix-p "--inter-hunk-context" arg)
+                                (string-prefix-p "--ita-" arg)
+                                (string-prefix-p "--irreversible-delete" arg)
+                                (string-prefix-p "--ignore-matching-lines" arg)))
+                        (?c (or (string-prefix-p "--compact-summary" arg)
+                                (string-prefix-p "--cumulative" arg)
+                                (string-prefix-p "--check" arg)
+                                (string-prefix-p "--color-moved" arg)
+                                (string-prefix-p "--color-words" arg)))
+                        (?r (or (string-prefix-p "--rotate-to" arg)
+                                (string-prefix-p "--rename-empty" arg)))
+                        (?f (or (string-prefix-p "--function-context" arg)
+                                (string-prefix-p "--find-object" arg)))
+                        (?p (or (string-prefix-p "--pickaxe-" arg)
+                                (string-prefix-p "--patience" arg)))
+                        (?u (string-prefix-p "--submodule" arg))
+                        (?t (string-prefix-p "--text" arg))
+                        (?e (string-prefix-p "--ext-diff" arg))
+                        (?m (or (string-prefix-p "--minimal" arg)
+                                (string-prefix-p "--diff-algorithm" arg)))
+                        (?h (string-prefix-p "--histogram" arg))
+                        (?a (string-prefix-p "--anchored" arg)))))))))
+
+
+;;;###autoload
+(defun ngit-cmd-format-patch (repo args)
+  "Run format-patch; load its diff state only when such options are present."
+  (if (seq-some #'ngit-patch--diff-option-candidate-p args)
+      (progn
+        (require 'ngit-patch-diff-options)
+        (ngit-patch-diff-options--run repo args))
+    (ngit--cmd-format-patch-impl repo args)))
 
 (defun ngit-patch--binary (repo old new)
   "Load the literal binary patch encoder only for a selected binary pair."
@@ -25,6 +129,8 @@ log, format-patch ignores color.ui and color.diff.")
          (new (ngit-unhex (ngit--c-tree c)))
          (changes (ngit-diffcore-rename
                    repo (ngit-paths-filter-changes items (ngit-diff-trees repo old new))))
+         (select-pairs (or ngit-diff--filter ngit-diff--pickaxe
+                           ngit-diff--rotate-to ngit-diff--skip-to))
          (author (ngit--split-ident (ngit--c-author c)))
          (message (ngit--c-message c))
          (subject (ngit--subject message))
@@ -32,6 +138,19 @@ log, format-patch ignores color.ui and color.diff.")
          (ngit--out nil)
          (ngit-diff--binary-patch-function
           (lambda (old new) (ngit-patch--binary repo old new))))
+    (when select-pairs
+      (setq changes
+            (condition-case err
+                (ngit-diff-format--prepare-changes repo changes t)
+              (invalid-regexp
+               (if ngit-diff--pickaxe
+                   (ngit--die-with 128
+                                   "fatal: invalid regex: Invalid regular expression")
+                 (signal (car err) (cdr err)))))))
+    (when (or ngit-diff--ext-diff ngit-diff--textconv)
+      (require 'ngit-log-diff-options)
+      (let ((ngit--ld-formats '(patch)))
+        (ngit--log-check-diff-helper-support repo changes)))
     (ngit--emit "From " hex " Mon Sep 17 00:00:00 2001\n"
                 (ngit-patch--from (car author))
                 "Date: " (ngit-show-date (nth 1 author) (nth 2 author) '(rfc)) "\n"
@@ -43,36 +162,70 @@ log, format-patch ignores color.ui and color.diff.")
                 "\n")
     (unless (string= body "")
       (ngit--emit (string-trim-right body) "\n"))
-    (ngit--emit "---\n")
-    ;; Only the diff output is colored, never the headers, the message or
-    ;; the signature.
-    (let* ((ngit--pp-color ngit-patch--color)
+    (when (or changes
+              (and (not select-pairs)
+                   (not ngit-patch--explicit-diff-format)))
+      ;; Only the diff output is colored, never the headers, the message or
+      ;; the signature.
+      (let* ((ngit--pp-color ngit-patch--color)
+           (ngit-diff--aggregate-moved-output t)
            (ngit-diff--mark-blank-eof ngit-patch--color)
-           (_options (when ngit-patch--color (require 'ngit-diff-options)))
-           (diff (let ((ngit-diff--aggregate-moved-output t)
-                       (ngit--out nil))
-                   (let ((entries (ngit--stat-entries repo changes))
-                         (ngit--stat-width-fixed 72))
-                     (ngit--emit-stat entries)
-                     (ngit--emit-summary changes))
-                   (ngit--emit "\n")
-                   (dolist (change changes) (ngit--emit-patch repo change 3))
-                   (apply #'concat (nreverse ngit--out)))))
-      (when ngit-patch--color
-        (setq diff (ngit--color-log-diff diff))
-        (when (and ngit-patch--moved-settings
-                   (car ngit-patch--moved-settings)
-                   (not ngit-diff--word-diff-mode))
-          ;; format-patch has no per-commit emit_diff_symbol pass; classify
-          ;; after all file pairs, like diff.c:diff_flush_patch_all_file_pairs.
-          (require 'ngit-color-moved)
-          (setq diff
-                (ngit-color-moved-apply
-                 diff (car ngit-patch--moved-settings)
-                 (cdr ngit-patch--moved-settings) ngit-patch--moved-palette repo))))
-      (ngit--emit diff))
+           (_options (when ngit-patch--color (require 'ngit-diff-options))))
+        (if (not ngit-patch--explicit-diff-format)
+            ;; Preserve the baseline accumulator layout for the common path.
+            (let* ((diff (let ((ngit--out nil))
+                           (let ((entries (ngit--stat-entries repo changes))
+                                 (ngit--stat-width-fixed 72))
+                             (ngit--emit-stat entries)
+                             (ngit--emit-summary changes))
+                           (ngit--emit "\n")
+                           (dolist (change changes)
+                             (ngit--emit-patch repo change 3))
+                           (apply #'concat (nreverse ngit--out)))))
+              (ngit--emit "---\n"
+                          (if ngit-patch--color
+                              (ngit-patch--color-moved-output
+                               (ngit--color-log-diff diff) repo)
+                            diff)))
+          (let* ((stats (let ((ngit--out nil))
+                          (when (memq 'stat ngit-patch--diff-formats)
+                            (require 'ngit-diff-stat)
+                            (ngit-diff--emit-stats repo changes '(stat)))
+                          (when (memq 'dirstat ngit-patch--diff-formats)
+                            (require 'ngit-diff-stat)
+                            (ngit-diff--emit-dirstat repo changes))
+                          (apply #'concat (nreverse ngit--out))))
+                 (patch (let ((ngit--out nil))
+                          (dolist (change changes) (ngit--emit-patch repo change 3))
+                          (apply #'concat (nreverse ngit--out))))
+                 (diff (cond
+                        ((and (memq 'dirstat ngit-patch--diff-formats)
+                              (not (memq 'stat ngit-patch--diff-formats)))
+                         ;; The dirstat summary is separated from the patch
+                         ;; even when an explicit cutoff leaves no rows.
+                         (concat "\n" stats
+                                 (if (and ngit-diff-stat--dirstat
+                                          (eq (car ngit-diff-stat--dirstat) 'lines))
+                                     "\n" "")
+                                 patch))
+                        ((string-empty-p stats) patch)
+                        (t (concat "---\n" stats "\n" patch)))))
+            (ngit--emit (if ngit-patch--color
+                            (ngit-patch--color-moved-output
+                             (ngit--color-log-diff diff) repo)
+                          diff))))))
     (ngit--emit "-- \n" ngit-patch--version "\n\n")
-    (apply #'concat (nreverse ngit--out))))
+    (let ((mail (apply #'concat (nreverse ngit--out))))
+      (if (and ngit-diff-format--line-prefix
+               (not (string= ngit-diff-format--line-prefix "")))
+          (let* ((signature-length (+ 1 (length "-- \n")
+                                      (length ngit-patch--version) 2))
+                 (body-end (- (length mail) signature-length)))
+            (concat
+             (ngit-diff-format--line-prefix-text
+              (substring mail 0 body-end) ngit-diff-format--line-prefix)
+             (substring mail body-end)))
+        mail))))
 
 (defun ngit-patch--filename-subject (subject)
   (ngit--sanitized-subject subject))
@@ -104,14 +257,14 @@ so the walk reports it under its own name."""
      ((string-prefix-p "^" rev) (substring rev 1))
      (t rev))))
 
-;;;###autoload
-(defun ngit-cmd-format-patch (repo args)
+(defun ngit--cmd-format-patch-impl (repo args)
   (require 'ngit-diff)
   (let ((original-args args)
         (config-entries (ngit-config-entries repo))
-        (ngit-patch--moved-settings nil)
-        (ngit-patch--moved-palette nil)
-        (ngit--attr-skip-index t) (ngit-patch--color nil) (stdout nil) (numbered nil) (outdir nil) (revisions nil) (max-count nil)
+        (ngit--attr-skip-index t)
+        (ngit-patch--color nil) (stdout nil) (output-file nil)
+        (ngit-patch--moved-settings nil) (ngit-patch--moved-palette nil)
+        (numbered nil) (outdir nil) (revisions nil) (max-count nil)
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil) (ngit-diff--word-diff-regex nil)
         (ngit-diff--color-moved-mode nil) (ngit-diff--color-moved-config-mode nil)
@@ -144,11 +297,24 @@ so the walk reports it under its own name."""
       (setq args (ngit--short-options args nil "nN" "o" nil t))
       (let* ((arg (pop args))
              (option-result
-              (and (ngit-diff--advanced-option-p arg)
-                   (require 'ngit-diff-options)
-                   (ngit-diff-options--parse arg args "format-patch"))))
+              (or (and (ngit-patch--diff-option-candidate-p arg)
+                       (require 'ngit-patch-diff-options)
+                       (when (ngit-patch-diff-options--option-p arg)
+                         (ngit-patch-diff-options--parse arg args)))
+                  (and (ngit-diff--advanced-option-p arg)
+                       (require 'ngit-diff-options)
+                       (ngit-diff-options--parse arg args "format-patch")))))
         (cond (option-result (setq args (cdr option-result)))
               ((string= arg "--stdout") (setq stdout t))
+              ((string= arg "--output")
+               (unless args (ngit--option-missing "format-patch" arg))
+               (setq output-file (pop args))
+               (require 'ngit-history-output)
+               (ngit-history-output-write-file output-file ""))
+              ((string-prefix-p "--output=" arg)
+               (setq output-file (substring arg (length "--output=")))
+               (require 'ngit-history-output)
+               (ngit-history-output-write-file output-file ""))
               ((string= arg "--") (setq paths args args nil))
               ((member arg '("-n" "--numbered")) (setq numbered t))
               ((member arg '("-N" "--no-numbered")) (setq numbered 'never))
@@ -191,6 +357,10 @@ so the walk reports it under its own name."""
                   (ngit-diff-options--moved-palette repo))))))
     (when (and stdout outdir)
       (ngit--die "fatal: --stdout and --output-directory are mutually exclusive"))
+    (when (and output-file stdout)
+      (ngit--die "fatal: options '--stdout' and '--output' cannot be used together"))
+    (when (and output-file outdir)
+      (ngit--die "fatal: options '--output' and '--output-directory' cannot be used together"))
     (setq revisions (nreverse revisions))
     (let* ((items (and paths (ngit-pathspec-items
                              repo (mapcar (lambda (path)
@@ -237,7 +407,7 @@ so the walk reports it under its own name."""
                ;; (64) bytes with the suffix and a terminator.
                (name (concat (if (> (length stem) (- name-max 7)) (substring stem 0 (max 0 (- name-max 7))) stem)
                              ".patch")))
-          (if stdout (ngit--emit mail (if (< num total) "\n" ""))
+          (if (or stdout output-file) (ngit--emit mail (if (< num total) "\n" ""))
             (let ((path (expand-file-name (decode-coding-string name 'utf-8) directory)))
               (ngit-write-file path mail)
               (ngit--emit (if outdir
@@ -245,6 +415,12 @@ so the walk reports it under its own name."""
                                 (concat (file-name-as-directory outdir) name))
                             name)
                           "\n")))))
+      (if output-file
+          (progn
+            (require 'ngit-history-output)
+            (ngit-history-output-write-file
+             output-file (apply #'concat (nreverse ngit--out))))
+        nil)
       0)))
 
 (provide 'ngit-format-patch)

@@ -533,7 +533,7 @@ numbers of the blank lines git flags at the end of the new file
                      (not (and ngit-diff--irreversible-delete old-bin
                                (null new-bin) (null new-data)))
                      (if (or ngit-diff--function-context
-                             (> ngit-diff--inter-hunk-context 0))
+                             (/= ngit-diff--inter-hunk-context 0))
                          (progn
                            (require 'ngit-diff-context)
                            (ngit-xdiff--emit-with-context
@@ -1182,6 +1182,7 @@ a path outside the work tree, two paths are compared
         (exit-code nil) (quiet nil) (combined-output nil) (reverse-diff nil)
         (raw-zero-paths nil) (ngit-diff--zero nil) (invalid-zero-option nil)
         (ngit-diff--irreversible-delete nil)
+        (ngit-diff--ext-diff nil) (ngit-diff--textconv nil)
         (ngit-diff--function-context nil) (ngit-diff--inter-hunk-context 0)
         (ngit-diff--force-text nil)
         (ngit-diff--pickaxe nil) (ngit-diff--pickaxe-regex nil)

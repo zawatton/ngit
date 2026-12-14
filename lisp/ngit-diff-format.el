@@ -10,12 +10,15 @@
 
 (defvar ngit-diff--check)
 (defvar ngit-diff--check-lines)
+(defvar ngit-diff--check-failed)
 (defvar ngit-diff--filter)
 (defvar ngit-diff--force-text)
 (defvar ngit-diff--function-context)
 (defvar ngit-diff--ignore-submodules)
 (defvar ngit-diff--inter-hunk-context)
 (defvar ngit-diff--irreversible-delete)
+(defvar ngit-diff--ext-diff nil)
+(defvar ngit-diff--textconv nil)
 (defvar ngit-diff--ita-visible)
 (defvar ngit-diff--pickaxe)
 (defvar ngit-diff--pickaxe-all)
@@ -206,14 +209,17 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
        (unless value
          (unless args (ngit--option-missing command arg))
          (setq value (pop args)))
-       (unless (string-match-p "\\`[0-9]+\\'" value)
+       (unless (string-match-p "\\`-?[0-9]+\\'" value)
          (ngit--die-with 129
                          "error: option `inter-hunk-context' expects a numerical value"))
        (setq ngit-diff--inter-hunk-context (string-to-number value)))
       ((or "-D" "--irreversible-delete") (setq ngit-diff--irreversible-delete t))
       ((or "-a" "--text") (setq ngit-diff--force-text t))
       ("--no-text" (setq ngit-diff--force-text nil))
-      ((or "--ext-diff" "--no-ext-diff" "--textconv" "--no-textconv"))
+      ("--ext-diff" (setq ngit-diff--ext-diff t))
+      ("--no-ext-diff" (setq ngit-diff--ext-diff nil))
+      ("--textconv" (setq ngit-diff--textconv t))
+      ("--no-textconv" (setq ngit-diff--textconv nil))
       ((or "-S" "-G" "--pickaxe-string" "--find-object")
        (unless (or attached (string-match "=" arg))
          (unless args (ngit--option-missing command arg))
@@ -427,7 +433,7 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
                (_ t)))))
      changes)))
 
-(defun ngit-diff-format--prepare-changes (repo changes)
+(defun ngit-diff-format--prepare-changes (repo changes &optional history)
   "Apply optional ignore/filter/pickaxe/rotation/check operations to CHANGES."
   (when (and ngit-diff--pickaxe (= (car ngit-diff--pickaxe) ?O))
     (let ((object-name (cdr ngit-diff--pickaxe)))
@@ -441,21 +447,29 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
           (ngit--die-with 129 "error: unable to resolve '%s'"
                           (cdr ngit-diff--pickaxe)))
         (setcdr ngit-diff--pickaxe (downcase object-name)))))
-  (when ngit-diff--filter
-    (setq changes (ngit-diff--filter-changes changes ngit-diff--filter)))
   (when ngit-diff--pickaxe
     (setq changes (ngit-diff--pickaxe-filter
                    repo changes ngit-diff--pickaxe ngit-diff--pickaxe-regex
                    ngit-diff--pickaxe-all)))
   (when (or ngit-diff--rotate-to ngit-diff--skip-to)
     (let ((target (or ngit-diff--rotate-to ngit-diff--skip-to)))
-      (when (not (seq-some (lambda (c)
-                             (or (equal (aref c 0) target)
-                                 (and (> (length c) 8) (equal (aref c 8) target))))
-                           changes))
-        (ngit--die-with 128 "fatal: No such path '%s' in the diff" target))
-      (setq changes (ngit-diff--rotate-changes
-                     changes target (and ngit-diff--skip-to t)))))
+      (let ((found (seq-some (lambda (c)
+                               (or (equal (aref c 0) target)
+                                   (and (> (length c) 8) (equal (aref c 8) target))))
+                             changes)))
+        (if found
+            (setq changes (ngit-diff--rotate-changes
+                           changes target (and ngit-diff--skip-to t)))
+          (if history
+              (let ((candidate
+                     (seq-find (lambda (c) (string-lessp target (aref c 0))) changes)))
+                (when candidate
+                  (setq changes (ngit-diff--rotate-changes
+                                 changes (aref candidate 0)
+                                 (and ngit-diff--skip-to t)))))
+            (ngit--die-with 128 "fatal: No such path '%s' in the diff" target))))))
+  (when ngit-diff--filter
+    (setq changes (ngit-diff--filter-changes changes ngit-diff--filter)))
   (when ngit-diff--check
     (require 'ngit-diff-check)
     (dolist (c changes)
@@ -466,9 +480,10 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
                (new (or (aref c 7)
                         (if (and (aref c 5) (/= (aref c 4) 0))
                             (ngit--diff-blob repo (aref c 4) (aref c 5)) ""))))
-          (setq ngit-diff--check-lines
-                (nconc ngit-diff--check-lines
-                       (ngit-diff-check--scan repo path old new path)))))))
+          (let ((lines (ngit-diff-check--scan repo path old new path)))
+            (when lines (setq ngit-diff--check-failed t))
+            (setq ngit-diff--check-lines
+                  (nconc ngit-diff--check-lines lines)))))))
   changes)
 
 
