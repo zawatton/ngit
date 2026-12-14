@@ -1,0 +1,100 @@
+;;; ngit-format-patch-extra.el --- Rare format-patch output modes -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; Empty commits, notes, --no-stat and explicit diff formats need the extended
+;; mail body renderer. The ordinary format-patch path stays in ngit-format-patch.
+
+;;; Code:
+
+(declare-function ngit-patch--color-moved-output "ngit-format-patch" (diff repo))
+(declare-function ngit--color-log-diff "ngit-log" (diff))
+(declare-function ngit-diff--emit-dirstat "ngit-diff-stat" (repo changes))
+(declare-function ngit-diff--emit-stats "ngit-diff-stat" (repo changes formats &optional context))
+(declare-function ngit--emit "ngit-cli" (&rest strings))
+(declare-function ngit--emit-patch "ngit-diff" (repo c ctx &optional reverse))
+(declare-function ngit--stat-entries "ngit-log" (repo changes))
+(declare-function ngit--emit-stat "ngit-log" (entries))
+(declare-function ngit--emit-summary "ngit-log" (changes))
+
+;; Special variables bound or read here; without these the let-bindings
+;; below would be lexical and the renderers would not see them.
+(defvar ngit-diff--aggregate-moved-output)
+(defvar ngit-diff--mark-blank-eof)
+(defvar ngit--pp-color)
+(defvar ngit-diff-stat--dirstat)
+(defvar ngit-patch--color)
+(defvar ngit-patch--diff-formats)
+(defvar ngit-patch--explicit-diff-format)
+(defvar ngit-patch--no-stat)
+
+(defun ngit-patch--mail-extra-diff (repo changes note)
+  "Emit the non-default diff body for format-patch, including NOTE."
+    ;; log-tree.c:show_log emits this separator only when a diff or an
+    ;; explicitly requested diff summary exists.
+    (when (or changes ngit-patch--explicit-diff-format note)
+      ;; Only the diff output is colored, never the headers, the message or
+      ;; the signature.
+      (let* ((ngit--pp-color ngit-patch--color)
+           (ngit-diff--aggregate-moved-output t)
+           (ngit-diff--mark-blank-eof ngit-patch--color)
+           (_options (when ngit-patch--color (require 'ngit-diff-options))))
+        (if (not ngit-patch--explicit-diff-format)
+            ;; Preserve the baseline accumulator layout for the common path.
+            (let* ((diff (let ((ngit--out nil))
+                           (unless ngit-patch--no-stat
+                             (let ((entries (ngit--stat-entries repo changes))
+                                   (ngit--stat-width-fixed 72))
+                               (ngit--emit-stat entries)
+                               (ngit--emit-summary changes)))
+                           (when changes (ngit--emit "\n"))
+                           (dolist (change changes)
+                             (ngit--emit-patch repo change 3))
+                           (apply #'concat (nreverse ngit--out)))))
+            (ngit--emit (if (or note (not ngit-patch--no-stat)) "---\n" "")
+                        note
+                        (if (and note changes) "\n" "")
+                          (let ((diff (if (and note ngit-patch--no-stat
+                                               (string-prefix-p "\n" diff))
+                                          (substring diff 1) diff)))
+                            (if ngit-patch--color
+                              (ngit-patch--color-moved-output
+                               (ngit--color-log-diff diff) repo)
+                              diff))))
+          (let* ((stats (let ((ngit--out nil))
+                          (when (memq 'stat ngit-patch--diff-formats)
+                            (require 'ngit-diff-stat)
+                            (ngit-diff--emit-stats repo changes '(stat)))
+                          (when (memq 'dirstat ngit-patch--diff-formats)
+                            (require 'ngit-diff-stat)
+                            (ngit-diff--emit-dirstat repo changes))
+                          (apply #'concat (nreverse ngit--out))))
+                 (patch (let ((ngit--out nil))
+                          (dolist (change changes) (ngit--emit-patch repo change 3))
+                          (apply #'concat (nreverse ngit--out))))
+                 (diff (cond
+                        ((and (memq 'dirstat ngit-patch--diff-formats)
+                              (not (memq 'stat ngit-patch--diff-formats)))
+                         ;; The dirstat summary is separated from the patch
+                         ;; even when an explicit cutoff leaves no rows.
+                         (concat "\n" stats
+                                 (if (and ngit-diff-stat--dirstat
+                                          (eq (car ngit-diff-stat--dirstat) 'lines))
+                                     "\n" "")
+                                 patch))
+                        ((string-empty-p stats) patch)
+                        (t (concat "---\n" stats "\n" patch)))))
+            (ngit--emit (if note
+                            (concat "---\n" note (if changes "\n" "")
+                                    (if (string-prefix-p "---\n" diff)
+                                        (substring diff 4)
+                                      (if (string-prefix-p "\n" diff)
+                                          (substring diff 1) diff)))
+                          (if ngit-patch--color
+                            (ngit-patch--color-moved-output
+                             (ngit--color-log-diff diff) repo)
+                          diff)))))))
+)
+
+(provide 'ngit-format-patch-extra)
+;;; ngit-format-patch-extra.el ends here

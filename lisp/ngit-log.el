@@ -14,6 +14,7 @@
 
 ;;; Code:
 
+(declare-function ngit--parse-approxidate "ngit-date" (s &optional careful))
 (declare-function ngit-log-diff-options--emit-check "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--finish-parse "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--next-selected "ngit-log-diff-options")
@@ -290,26 +291,9 @@ entries on demand; malformed or absent author identities have timestamp 0."
     (unless ngit--notes-resolved
       (setq ngit--notes-resolved t)
       (when (or ngit--notes-refs (ngit--log-default-notes-present-p repo))
-        (let ((refs nil) (base nil))
-          ;; notes.c expands globbed display refs, then drops refs that do
-          ;; not resolve, warning for all but the default one.
-          (dolist (ref (or ngit--notes-refs (ngit--log-default-note-refs repo)))
-            (if (ngit--glob-special-p ref 0)
-                (dolist (entry (ngit-list-refs repo "refs/notes/"))
-                  (when (ngit--ref-glob-match ref (car entry))
-                    (push (car entry) refs)))
-              (push ref refs)))
-          (dolist (ref (nreverse refs))
-            (if (ngit-resolve-ref repo ref)
-                (push ref ngit--notes-active-refs)
-              (unless base
-                (setq base (or (getenv "GIT_NOTES_REF")
-                               (ngit-config-get repo "core.notesRef")
-                               "refs/notes/commits")))
-              (unless (string= ref base)
-                (ngit-native-write-stderr
-                 (format "warning: notes ref %s is invalid\n" ref)))))
-          (setq ngit--notes-active-refs (nreverse ngit--notes-active-refs)))))
+        (require 'ngit-log-notes)
+        (setq ngit--notes-active-refs
+              (ngit-log-notes-resolve-refs repo ngit--notes-refs))))
     (when ngit--notes-active-refs
       (require 'ngit-notes)
       (ngit-notes-for-object repo (ngit--c-hex c) ngit--notes-active-refs formatted))))
@@ -317,15 +301,6 @@ entries on demand; malformed or absent author identities have timestamp 0."
 (defun ngit--log-notes-block (repo c)
   "Return the fully formatted notes block for commit C, or nil."
   (ngit--log-notes-text repo c t))
-
-(defun ngit--log-default-note-refs (repo)
-  "Return Git's base and additional configured notes display refs."
-  (append (list (or (getenv "GIT_NOTES_REF")
-                    (ngit-config-get repo "core.notesRef")
-                    "refs/notes/commits"))
-          (or (and (getenv "GIT_NOTES_DISPLAY_REF")
-                   (split-string (getenv "GIT_NOTES_DISPLAY_REF") "[ :]+" t))
-              (ngit-config-get-all repo "notes.displayRef"))))
 (defvar ngit--rv-commits nil "Pending commits, newest first.")
 (defvar ngit--rv-limited nil)
 (defvar ngit--rv-first-parent nil)
@@ -1404,215 +1379,6 @@ Emacs regexp."
          (concat " " (number-to-string (aref tm 0))))
        (if (and recent (not local) (/= (ngit--tz-seconds tz) now-off))
            (concat " " tz) "")))))
-
-(defun ngit--approxidate-date-valid-p (year month day)
-  "Whether YEAR, MONTH, DAY form a Gregorian calendar date."
-  (and (<= 1 month 12)
-       (let* ((leap (or (= (% year 400) 0)
-                        (and (= (% year 4) 0) (/= (% year 100) 0))))
-              (days (aref [31 28 31 30 31 30 31 31 30 31 30 31] (1- month)))
-              (days (if (and leap (= month 2)) 29 days)))
-         (<= 1 day days))))
-
-(defun ngit--approxidate-position (item items &optional prefix)
-  "Return the index of ITEM in ITEMS, optionally matching by PREFIX."
-  (let ((index 0) found)
-    (while (and items (null found))
-      (when (if prefix (string-prefix-p item (car items)) (equal item (car items)))
-        (setq found index))
-      (setq index (1+ index) items (cdr items)))
-    found))
-
-(defun ngit--approxidate-numeric-date (s)
-  "Decode a numeric date S as (YEAR MONTH DAY), using Git's field order."
-  (let (year month day)
-    (cond
-     ((string-match "\\`\\([0-9]\\{4\\}\\)\\([./-]\\)\\([0-9][0-9]?\\)\\2\\([0-9][0-9]?\\)\\'" s)
-      (setq year (string-to-number (match-string 1 s))
-            month (string-to-number (match-string 3 s))
-            day (string-to-number (match-string 4 s)))
-      (unless (ngit--approxidate-date-valid-p year month day)
-        (let ((tmp month)) (setq month day day tmp)))
-      (unless (ngit--approxidate-date-valid-p year month day) (setq year nil)))
-     ((string-match "\\`\\([0-9][0-9]?\\)\\([./]\\)\\([0-9][0-9]?\\)\\2\\([0-9]\\{4\\}\\)\\'" s)
-      (let ((a (string-to-number (match-string 1 s)))
-            (b (string-to-number (match-string 3 s))))
-        (setq year (string-to-number (match-string 4 s)))
-        (if (string= (match-string 2 s) ".")
-            (setq day a month b)
-          (if (> a 12) (setq day a month b) (setq month a day b)))
-        (unless (ngit--approxidate-date-valid-p year month day)
-          (let ((tmp month)) (setq month day day tmp)))
-        (unless (ngit--approxidate-date-valid-p year month day) (setq year nil)))))
-    ;; date.c match_multi_number passes no "now" to is_date for these
-    ;; explicit-year forms, so a future date keeps its year; a year-last
-    ;; date refused as future is re-read field by field to the same date.
-    (when year
-      (vector year month day))))
-
-(defun ngit--approxidate-normalize-date (s)
-  "Normalize a numeric date prefix in S to ISO while preserving its suffix."
-  (let ((date-token nil) (suffix nil))
-    (when (or (string-match "\\`\\([0-9]\\{4\\}[./-][0-9][0-9]?[./-][0-9][0-9]?\\)\\(.*\\)\\'" s)
-              (string-match "\\`\\([0-9][0-9]?[./][0-9][0-9]?[./][0-9]\\{4\\}\\)\\(.*\\)\\'" s))
-      (setq date-token (match-string 1 s) suffix (match-string 2 s))
-      (let ((date (ngit--approxidate-numeric-date date-token)))
-        (when date
-          (format "%04d-%02d-%02d%s" (aref date 0) (aref date 1) (aref date 2) suffix))))))
-
-(defun ngit--approximate-seconds (s)
-  "Parse Git's approxidate words in local civil time."
-  (let* ((s (downcase (string-trim s)))
-         (now (ngit--date-now)) (off (ngit-local-offset now))
-         (tm (ngit--broken-down now off))
-         (year (aref tm 0)) (month (aref tm 1)) (day (aref tm 2))
-         (hour (aref tm 3)) (minute (aref tm 4)) (second (aref tm 5))
-         (current-hour (aref tm 3)) (daypart nil) (bare-clock nil) (weekday-stamp nil)
-         (units '(("second" . 1) ("minute" . 60) ("hour" . 3600)
-                  ("day" . 86400) ("week" . 604800)))
-         (numbers '("zero" "one" "two" "three" "four" "five" "six" "seven" "eight" "nine" "ten"))
-         (stamp now) (touched nil) (clock nil) (zone nil) (date-only nil)
-         (rest s) (amount 0))
-    ;; The ISO form is the strictest and carries an optional explicit zone.
-    (when (string-match
-           "\\`\\([0-9]\\{4\\}\\)-\\([0-9][0-9]\\)-\\([0-9][0-9]\\)\\(?:[t ]\\([0-9][0-9]?\\):\\([0-9][0-9]\\)\\(?::\\([0-9][0-9]\\)\\)?\\)?[ ]*\\(z\\|[-+][0-9][0-9]:?[0-9][0-9]\\)?\\'" s)
-      (setq year (string-to-number (match-string 1 s))
-            month (string-to-number (match-string 2 s))
-            day (string-to-number (match-string 3 s))
-            date-only (null (match-string 4 s))
-            hour (if (match-string 4 s) (string-to-number (match-string 4 s)) hour)
-            minute (if (match-string 4 s) (string-to-number (or (match-string 5 s) "0")) minute)
-            second (if (match-string 4 s) (string-to-number (or (match-string 6 s) "0")) second)
-            zone (match-string 7 s) touched t rest ""))
-    ;; Git v2.47.3 date.c:match_multi_number accepts dotted/slash dates.
-    (when (not touched)
-      (let ((date (ngit--approxidate-numeric-date s)))
-        (when date
-          (setq year (aref date 0) month (aref date 1) day (aref date 2)
-                touched t date-only t rest ""))))
-    (when (not touched)
-      (let* ((month-first (string-match
-                           "\\`\\([a-z]+\\) +\\([0-9][0-9]?\\)\\(?:,? +\\([0-9]\\{4\\}\\)\\)?\\'" s))
-             (match (or month-first
-                        (string-match "\\`\\([0-9][0-9]?\\) +\\([a-z]+\\)\\(?: +\\([0-9]\\{4\\}\\)\\)?\\'" s))))
-        (when match
-          (let* ((reverse-order (not month-first))
-                 (month-name (match-string (if reverse-order 2 1) s))
-                 (day-text (match-string (if reverse-order 1 2) s))
-                 (year-text (match-string 3 s))
-                 (names '("january" "february" "march" "april" "may" "june" "july" "august" "september" "october" "november" "december"))
-                 (month-index (ngit--approxidate-position month-name names t)))
-            (when month-index
-              (setq day (string-to-number day-text)
-                    month (1+ month-index)
-                    year (string-to-number (or year-text (number-to-string
-                                                         (if (> month (aref tm 1)) (1- year) year))))
-                    touched t date-only t rest ""))))))
-    ;; Extract a time suffix; it can be combined with a date or relative day.
-    (when (and (not touched)
-               (string-match "\\`\\(.*?\\)\\(?:[ ,]+\\)?\\([0-9][0-9]?\\):\\([0-9][0-9]\\)\\(?::\\([0-9][0-9]\\)\\)?\\([ap]m\\)?\\'" s))
-      (setq rest (string-trim (match-string 1 s))
-            hour (string-to-number (match-string 2 s))
-            minute (string-to-number (match-string 3 s))
-            second (string-to-number (or (match-string 4 s) "0"))
-            clock t touched t))
-    (when (and (not clock) (string-match "\\`\\(.*?\\)\\(?:[ ,]+\\)?\\([0-9][0-9]?\\)\\([ap]m\\)\\'" s))
-      (setq rest (string-trim (match-string 1 s)) hour (string-to-number (match-string 2 s))
-            minute 0 second 0 clock t touched t))
-    (when (and (not touched) (not clock)
-               (string-match "\\`\\(.*?\\)[ ,]+\\([0-9][0-9]?\\)\\'" s))
-      (setq rest (string-trim (match-string 1 s)) hour (string-to-number (match-string 2 s))
-            minute 0 second 0 clock t touched t bare-clock t))
-    (when (and (not clock) (string-match "\\`\\(?:\\(.*\\)[ ,]+\\)?\\(noon\\|midnight\\|tea\\)\\'" s))
-      (setq rest (string-trim (or (match-string 1 s) ""))
-            hour (pcase (match-string 2 s) ("noon" 12) ("tea" 17) (_ 0))
-            minute 0 second 0 clock t touched t daypart t))
-    (when (and clock (string-match "\\(?:am\\|pm\\)\\'" s))
-      (let ((suffix (match-string 0 s)))
-        (setq hour (mod hour 12))
-        (when (string= suffix "pm") (setq hour (+ hour 12)))))
-    (when (and bare-clock
-               (string-match "\\`[0-9]\\{4\\}-[0-9][0-9]-[0-9][0-9]\\'" rest))
-      (setq clock nil hour (aref tm 3) minute (aref tm 4) second (aref tm 5)))
-    (when (and (not touched)
-               (string-match "\\`\\(?:last +\\)?\\([0-9]+ +\\)?\\(sun\\|mon\\|tues\\|wednes\\|thurs\\|fri\\|satur\\)day\\'" s))
-      (let* ((count-text (match-string 1 s))
-             (name (match-string 2 s))
-             (names '("sun" "mon" "tues" "wednes" "thurs" "fri" "satur"))
-             (wd (ngit--approxidate-position name names))
-             (delta (if count-text
-                        (+ (1+ (mod (- (aref tm 6) wd 1) 7))
-                           (* 7 (1- (string-to-number count-text))))
-                      (let ((n (mod (- (aref tm 6) wd) 7))) (if (= n 0) 7 n))))
-             )
-        (setq stamp (- now (* delta 86400)) touched t rest "" weekday-stamp t)))
-    (when (and (not (string= rest ""))
-               (string-match "\\`\\([0-9]\\{4\\}\\)-\\([0-9][0-9]\\)-\\([0-9][0-9]\\)\\'" rest))
-      (setq year (string-to-number (match-string 1 rest)) month (string-to-number (match-string 2 rest))
-            day (string-to-number (match-string 3 rest)) touched t date-only t rest ""))
-    (when (and touched date-only)
-      (setq stamp (- (+ (* 86400 (ngit--days-from-civil year month day))
-                        (* hour 3600) (* minute 60) second) off)))
-    (when (and touched (not date-only) (not weekday-stamp) (string= rest ""))
-      (let ((raw (+ (* 86400 (ngit--days-from-civil year month day)) (* hour 3600) (* minute 60) second)))
-        (setq stamp
-              (- raw (cond ((equal zone "z") 0)
-                           (zone (* (if (= (aref zone 0) ?-) -1 1)
-                                    (+ (* 3600 (string-to-number (substring zone 1 3)))
-                                       (* 60 (string-to-number (substring zone (if (= (aref zone 3) ?:) 4 3)))))))
-                           (t (ngit-local-offset raw)))))))
-    (when (and daypart (< current-hour hour))
-      (setq stamp (- stamp 86400)))
-    (if (and touched (string= rest "")) stamp
-      (let ((words (split-string (if (string= rest "") s rest) "[ .]+" t))
-            (weekday nil))
-        (let ((phrase (string-trim (or rest s))))
-        (unless weekday
-          (when (string-match "\\`\\(?:last +\\)?\\(sun\\|mon\\|tues\\|wednes\\|thurs\\|fri\\|satur\\)day\\'" phrase)
-            (setq weekday (match-string 1 phrase)))
-          )
-        (if weekday
-            (let* ((names '("sun" "mon" "tues" "wednes" "thurs" "fri" "satur"))
-                   (wd (ngit--approxidate-position weekday names))
-                   (delta (mod (- (aref tm 6) wd) 7)))
-              (setq stamp (- now (* (if (= delta 0) 7 delta) 86400)))
-              (if clock
-                  (let* ((toff (ngit-local-offset stamp)) (dt (ngit--broken-down stamp toff)))
-                    (- (+ (* 86400 (ngit--days-from-civil (aref dt 0) (aref dt 1) (aref dt 2)))
-                          (* hour 3600) (* minute 60) second) toff))
-                stamp)))
-          (while words
-            (let* ((word (pop words)) (unit (assoc (string-remove-suffix "s" word) units))
-                   (num (ngit--approxidate-position word numbers)))
-              (cond
-               ((string-match-p "\\`[0-9]+\\'" word) (setq amount (string-to-number word)))
-               (num (setq amount num))
-               ((string= word "last") (setq amount 1))
-               ((member word '("yesterday")) (setq stamp (- stamp 86400) touched t))
-               ((string= word "now") (setq touched t))
-               ((string= word "never") (setq stamp 0 touched t words nil))
-               ((member word '("midnight" "noon" "tea"))
-                (setq off (ngit-local-offset stamp) tm (ngit--broken-down stamp off)
-                      stamp (- (+ (* 86400 (ngit--days-from-civil (aref tm 0) (aref tm 1) (aref tm 2)))
-                                  (pcase word ("noon" 43200) ("tea" 61200) (_ 0))) off)
-                      touched t amount 0 daypart t))
-               (unit (setq stamp (- stamp (* amount (cdr unit))) touched t amount 0))
-               ((member word '("month" "months" "year" "years"))
-                (setq off (ngit-local-offset stamp) tm (ngit--broken-down stamp off))
-                (let* ((months (if (string-prefix-p "year" word) (* amount 12) amount))
-                       (total (- (+ (* (aref tm 0) 12) (1- (aref tm 1))) months))
-                       (y (floor total 12)) (m (1+ (mod total 12))))
-                  (setq stamp (- (+ (* 86400 (ngit--days-from-civil y m (aref tm 2)))
-                                    (* 3600 (aref tm 3)) (* 60 (aref tm 4)) (aref tm 5)) off)
-                        touched t amount 0))))))
-          (when (and touched clock)
-            (let* ((toff (ngit-local-offset stamp)) (dt (ngit--broken-down stamp toff)))
-              (setq stamp
-                    (- (+ (* 86400 (ngit--days-from-civil (aref dt 0) (aref dt 1) (aref dt 2)))
-                          (* hour 3600) (* minute 60) second) toff))))
-          (when (and touched daypart (< current-hour hour))
-            (setq stamp (- stamp 86400)))
-          (if touched stamp nil))))))
 
 (defun ngit-show-date (stamp tz mode)
   "Format STAMP (with zone string TZ) in date MODE, a cons (TYPE . LOCAL)
@@ -3254,38 +3020,6 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
     (ngit--die "fatal: '%s': not an integer" value))
   (string-to-number value))
 
-(defun ngit--parse-approxidate (s &optional careful)
-  "Parse S as Git approxidate, returning epoch seconds.
-With CAREFUL, return nil when S names no date.  Otherwise, as log's
-date-limit parser does, an unrecognised value means the current time.
-This follows date.c:approxidate_careful and match_multi_number in Git
-v2.47.3."
-  (let* ((clean (downcase (string-trim s)))
-         (candidate (or (ngit--approxidate-normalize-date clean) clean))
-         (bare-weekday (string-match-p
-                        "\\`\\(?:sun\\|mon\\|tues\\|wednes\\|thurs\\|fri\\|satur\\)day\\'"
-                        clean))
-         (raw-stamp (or (string-prefix-p "@" clean)
-                        (string-match-p "\\`[0-9]+\\(?: +[-+][0-9][0-9]:?[0-9][0-9]\\)?\\'" clean)))
-         (stamp
-          (unless bare-weekday
-            (or (and raw-stamp
-                     (condition-case nil
-                         (let ((parsed (ngit--parse-date
-                                        (if (string-prefix-p "@" clean)
-                                            (substring clean 1) clean))))
-                           (string-to-number (car (split-string parsed " "))))
-                       (error nil)))
-                (ngit--approximate-seconds candidate)
-                (and (not raw-stamp)
-                     (condition-case nil
-                         (let ((parsed (ngit--parse-date candidate)))
-                           (string-to-number (car (split-string parsed " "))))
-                       (error nil)))))))
-    (cond (stamp stamp)
-          (careful nil)
-          (t (ngit--date-now)))))
-
 (defun ngit--log-age-value (value option)
   "Parse integer timestamp VALUE supplied to OPTION."
   (unless (string-match-p "\\`[+-]?[0-9]+\\'" value)
@@ -3374,7 +3108,11 @@ v2.47.3."
   ;; Bare --stat has always been handled by the common log path.  Do not
   ;; load the option support layer for it; parameterized stat options still
   ;; need that layer to preserve their newer parsing behavior.
-  (if (or (seq-some (quote ngit--log-diff-option-candidate-p) args)
+  (let ((diff-option nil) (rest args))
+    (while (and rest (not diff-option))
+      (setq diff-option (ngit--log-diff-option-candidate-p (car rest))
+            rest (cdr rest)))
+  (if (or diff-option
           ;; These settings alter HEAD's stat layout and are interpreted by
           ;; the extended stat renderer, so retain that path when configured.
           (and (member "--stat" args)
@@ -3386,10 +3124,14 @@ v2.47.3."
                      (setq configured t)))
                  configured)))
       (progn (require (quote ngit-log-diff-options))
-             (if (seq-some (quote ngit-log-diff-options--needed-p) args)
+             (let ((needed nil) (remaining args))
+               (while (and remaining (not needed))
+                 (setq needed (ngit-log-diff-options--needed-p (car remaining))
+                       remaining (cdr remaining)))
+             (if needed
                  (ngit-log-diff-options--run repo args)
-               (ngit--cmd-log-impl repo args)))
-    (ngit--cmd-log-impl repo args)))
+               (ngit--cmd-log-impl repo args))))
+    (ngit--cmd-log-impl repo args))))
 
 (defun ngit--cmd-log-impl (repo args)
   (let* ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
@@ -3399,11 +3141,14 @@ v2.47.3."
         (ngit--notes-resolved nil) (ngit--notes-active-refs nil)
         (config-entries (ngit-config-entries repo))
         (diff-config-present
-         (seq-some (lambda (entry)
-                     (member (car entry)
-                             '("diff.algorithm" "diff.colormoved" "diff.colormovedws"
-                               "diff.wordregex" "diff.indentheuristic")))
-                   config-entries))
+         (let ((entries config-entries) (found nil))
+           (while (and entries (not found))
+             (setq found
+                   (member (car (car entries))
+                           '("diff.algorithm" "diff.colormoved" "diff.colormovedws"
+                             "diff.wordregex" "diff.indentheuristic"))
+                   entries (cdr entries)))
+           found))
         (no-output (or (member "-q" args) (member "--quiet" args)))
         (fmt (let ((cfg (ngit-config-get repo "format.pretty"))) (if cfg (list 'spec cfg) nil)))
         (abbrev-commit (ngit-config-bool repo "log.abbrevCommit" nil))
@@ -3431,11 +3176,16 @@ v2.47.3."
         (ngit--ld-break-scores nil)
         (ngit--merge-abbrev 'default)
         (word-color-state
-         (when (seq-some (lambda (arg) (or (string= arg "--color-words")
-                                           (string-prefix-p "--color-words=" arg)
-                                           (string= arg "--word-diff=color"))) args)
+         (let ((remaining args) (found nil))
+           (while (and remaining (not found))
+             (let ((arg (car remaining)))
+               (setq found (or (string= arg "--color-words")
+                               (string-prefix-p "--color-words=" arg)
+                               (string= arg "--word-diff=color"))))
+             (setq remaining (cdr remaining)))
+         (when found
            (require 'ngit-diff-options)
-           (ngit-diff-options--word-color-state repo args)))
+           (ngit-diff-options--word-color-state repo args))))
         (ngit--pp-color (if word-color-state (cdr word-color-state)
                           (ngit--diff-color repo args)))
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
@@ -3461,15 +3211,20 @@ v2.47.3."
         (ngit--mailmap-cache nil)
         (ngit--cg-body nil))
     (let ((moved-requested
-           (or (seq-some (lambda (entry)
-                           (member (car entry) '("diff.colormoved" "diff.colormovedws")))
-                         config-entries)
-               (seq-some (lambda (arg) (or (string= arg "--color-moved")
-                                           (string-prefix-p "--color-moved=" arg)
-                                           (string= arg "--no-color-moved")
-                                           (string-prefix-p "--color-moved-ws=" arg)
-                                           (string= arg "--no-color-moved-ws")))
-                         original-args))))
+           (let ((entries config-entries) (remaining original-args) (found nil))
+             (while (and entries (not found))
+               (setq found (member (car (car entries))
+                                   '("diff.colormoved" "diff.colormovedws"))
+                     entries (cdr entries)))
+             (while (and remaining (not found))
+               (let ((arg (car remaining)))
+                 (setq found (or (string= arg "--color-moved")
+                                 (string-prefix-p "--color-moved=" arg)
+                                 (string= arg "--no-color-moved")
+                                 (string-prefix-p "--color-moved-ws=" arg)
+                                 (string= arg "--no-color-moved-ws"))))
+               (setq remaining (cdr remaining)))
+             found)))
       (when moved-requested (require 'ngit-diff-options))
     (let* ((ngit--ld-moved-settings
            (and moved-requested
@@ -3607,11 +3362,13 @@ v2.47.3."
           (setq ngit--notes-disabled t ngit--notes-explicit t
                 ngit--notes-refs nil))
          ((member a '("--notes" "--show-notes"))
+          (require 'ngit-log-notes)
           (setq ngit--notes-disabled nil ngit--notes-explicit t
                 ngit--notes-refs (delete-dups
-                                  (append (ngit--log-default-note-refs repo)
+                                  (append (ngit-log-notes-default-refs repo)
                                           ngit--notes-refs))))
          ((or (string-prefix-p "--notes=" a) (string-prefix-p "--show-notes=" a))
+          (require 'ngit-log-notes)
           (require 'ngit-notes)
           (let* ((show-notes (string-prefix-p "--show-notes=" a))
                  (ref (ngit-notes-normalize-ref
@@ -3620,7 +3377,7 @@ v2.47.3."
                   ngit--notes-refs
                   (append (or ngit--notes-refs
                               (and show-notes
-                                   (ngit--log-default-note-refs repo)))
+                                   (ngit-log-notes-default-refs repo)))
                           (list ref)))))
          ;; log accepts revision object-walk flags but only displays commits.
          ((string= a "--objects") nil)
@@ -3685,12 +3442,16 @@ v2.47.3."
          ((string= a "--no-min-parents") (setq ngit--rv-min-parents 0))
          ((string= a "--no-max-parents") (setq ngit--rv-max-parents -1))
          ((setq v (or (ngit--log-opt-value a "--since" args) (ngit--log-opt-value a "--after" args)))
+          (require 'ngit-date)
           (setq ngit--rv-max-age (ngit--parse-approxidate (car v)) args (cdr v)))
          ((setq v (or (ngit--log-opt-value a "--until" args) (ngit--log-opt-value a "--before" args)))
+          (require 'ngit-date)
           (setq ngit--rv-min-age (ngit--parse-approxidate (car v)) args (cdr v)))
          ((setq v (ngit--log-opt-value a "--max-age" args))
+          (require 'ngit-date)
           (setq ngit--rv-max-age (ngit--log-age-value (car v) "--max-age") args (cdr v)))
          ((setq v (ngit--log-opt-value a "--min-age" args))
+          (require 'ngit-date)
           (setq ngit--rv-min-age (ngit--log-age-value (car v) "--min-age") args (cdr v)))
          ((setq v (ngit--log-opt-value a "--author" args))
           (setq grep (plist-put grep :author (append (plist-get grep :author) (list (car v))))

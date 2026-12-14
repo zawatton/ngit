@@ -479,6 +479,7 @@ sh test/diff-apply-guards.sh   # apply --whitespace=fix under core.whitespace ru
 sh test/color-moved.sh         # --color-moved default/zebra/blocks/plain/dimmed-zebra, --color-moved-ws, diff.colorMoved in diff/log/show/format-patch
 sh test/log-diff-options.sh    # diff options in log/show/format-patch: stat/dirstat, check, context, renames, pickaxe/--diff-filter selection
 sh test/history-lazy-load.sh   # log/show/format-patch load extended diff-option modules only when an option needs them
+sh test/log-date-lazy-load.sh   # the approxidate parser loads only for date limits and reflog @{date}
 sh test/show-merge-lazy-load.sh   # show loads the combined-diff renderer only for merge output
 sh test/patch-mail-lazy-load.sh   # apply/am leave the mail formatter unloaded
 sh test/option-prefixes.sh      # long-option abbreviations and ambiguity diagnostics against Git

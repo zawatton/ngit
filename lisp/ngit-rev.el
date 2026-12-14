@@ -438,7 +438,7 @@ branch without a usable upstream dies with git's message."
                         (ngit-repo-gitdir repo)
                       (ngit-repo-commondir repo))))
 
-(declare-function ngit--parse-approxidate "ngit-log" (s))
+(declare-function ngit--parse-approxidate "ngit-date" (s &optional careful))
 (declare-function ngit--date-now "ngit-log" ())
 (declare-function ngit-local-offset "ngit-log" (stamp))
 (declare-function ngit--days-from-civil "ngit-log" (y m d))
@@ -447,6 +447,7 @@ branch without a usable upstream dies with git's message."
 (defun ngit-rev--approxidate (spec)
   "Return the time SPEC names, or nil if it names no date."
   (require 'ngit-log)
+  (require 'ngit-date)
   (ngit--parse-approxidate spec t))
 
 (defun ngit-rev--entry-time (line)

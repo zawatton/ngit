@@ -7,6 +7,8 @@
 
 (require 'ngit-log)
 
+(declare-function ngit--parse-approxidate "ngit-date" (s &optional careful))
+
 (defvar ngit-inspect--pending nil)
 (defvar ngit-inspect--object-directories nil)
 
@@ -80,13 +82,17 @@
           (setq ngit--rv-max-count (string-to-number (car v)) args (cdr v)))
          ((setq v (or (ngit--log-opt-value a "--since" args)
                       (ngit--log-opt-value a "--after" args)))
+          (require 'ngit-date)
           (setq ngit--rv-max-age (ngit--parse-approxidate (car v)) args (cdr v)))
          ((setq v (or (ngit--log-opt-value a "--until" args)
                       (ngit--log-opt-value a "--before" args)))
+          (require 'ngit-date)
           (setq ngit--rv-min-age (ngit--parse-approxidate (car v)) args (cdr v)))
          ((setq v (ngit--log-opt-value a "--max-age" args))
+          (require 'ngit-date)
           (setq ngit--rv-max-age (ngit--log-age-value (car v) "--max-age") args (cdr v)))
          ((setq v (ngit--log-opt-value a "--min-age" args))
+          (require 'ngit-date)
           (setq ngit--rv-min-age (ngit--log-age-value (car v) "--min-age") args (cdr v)))
          ((and (string-match "\\`-n?\\([0-9]+\\)\\'" a)
                (or require-revision (not (string-prefix-p "-n" a))))
