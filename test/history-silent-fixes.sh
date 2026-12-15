@@ -157,12 +157,15 @@ check 'log mboxrd empty message' log -1 --format=mboxrd "$empty_message"
 check 'format-patch notes summary' format-patch --stdout --notes --color=always --summary -1 "$change"
 check 'format-patch notes numstat' format-patch --stdout --notes --color=always --numstat -1 "$change"
 
+check 'format-patch cover letter' format-patch --stdout --cover-letter -1 "$change"
+check 'format-patch cover letter notes' format-patch --stdout --cover-letter --notes -2 "$change"
+
 # Unsupported cases must fail explicitly instead of silently producing a
-# plausible but incomplete mail.  Git supports --cover-letter; ngit
-# rejects it until cover-letter generation is implemented.
-run_ngit format-patch --stdout --cover-letter -1 >"$out/unsupported.out" 2>"$out/unsupported.err"; rc=$?
+# plausible but incomplete mail: the cover letter's diffstat does not yet
+# follow diff options, so ngit rejects them together.
+run_ngit format-patch --stdout --cover-letter --stat -1 >"$out/unsupported.out" 2>"$out/unsupported.err"; rc=$?
 if [ "$rc" -ne 0 ] && [ -s "$out/unsupported.err" ]; then pass=$((pass + 1))
-else fail=$((fail + 1)); echo "FAIL unsupported format-patch --cover-letter was not rejected"; fi
+else fail=$((fail + 1)); echo "FAIL unsupported format-patch --cover-letter --stat was not rejected"; fi
 
 echo "history-silent-fixes: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
