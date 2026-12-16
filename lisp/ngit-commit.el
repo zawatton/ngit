@@ -317,13 +317,19 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
              (local (+ (* 86400 (ngit--days-from-civil (funcall n 1) (funcall n 2) (funcall n 3)))
                        (* 3600 (funcall n 4)) (* 60 (funcall n 5)) (funcall n 6)))
              (tz (match-string 7 s))
-             (off (cond ((null tz) (ngit-local-offset (- local (ngit-local-offset local))))
+             (stamp (and (null tz)
+                         (progn
+                           ;; Git 2.47.3 date.c parse_date_basic passes tm_isdst = -1 to mktime.
+                           ;; Reuse the approxidate mktime emulation for gaps and overlaps.
+                           (require 'ngit-date)
+                           (ngit--approxidate-mktime local 'unset))))
+             (off (cond ((null tz) (- local stamp))
                         ((string= tz "Z") 0)
                         (t (let ((d (replace-regexp-in-string ":" "" tz)))
                              (* (if (= (aref d 0) ?-) -1 1)
                                 (+ (* 3600 (string-to-number (substring d 1 3)))
                                    (* 60 (string-to-number (substring d 3 5))))))))))
-        (concat (number-to-string (- local off)) " " (ngit--tz-string off))))
+        (concat (number-to-string (if (null tz) stamp (- local off))) " " (ngit--tz-string off))))
      (t (require 'ngit-editor) (ngit-editor-date s)))))
 
 (defun ngit--now-date ()

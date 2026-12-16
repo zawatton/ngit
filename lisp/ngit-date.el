@@ -98,9 +98,14 @@ wall clock with its offset; with none within 228621600 seconds it
 assumes a one-hour difference (glibc mktime.c __mktime_internal)."
   (let* ((guess (- raw (car (ngit--approxidate-zone-info raw))))
          (info (ngit--approxidate-zone-info guess))
+         (first-offset (car info))
          (guess (- raw (car info)))
          (info (ngit--approxidate-zone-info guess)))
-    (if (or (eq isdst 'unset) (eq (cdr info) isdst))
+    (if (and (eq isdst 'unset) (/= first-offset (car info)))
+        ;; Git 2.47.3 date.c parse_date_basic lets mktime normalize a DST gap
+        ;; forward using the pre-transition (smaller eastward) UTC offset.
+        (- raw (min first-offset (car info)))
+      (if (or (eq isdst 'unset) (eq (cdr info) isdst))
         (- raw (car info))
       (let ((stride 601200) (bound (+ (/ 457243200 2) 601200))
             (delta 601200) (found nil))
@@ -111,7 +116,7 @@ assumes a one-hour difference (glibc mktime.c __mktime_internal)."
               (let ((after (ngit--approxidate-zone-info (+ guess delta))))
                 (when (eq (cdr after) isdst) (setq found (car after))))))
           (setq delta (+ delta stride)))
-        (- raw (or found (+ (car info) (if isdst 3600 -3600))))))))
+        (- raw (or found (+ (car info) (if isdst 3600 -3600)))))))))
 
 (defun ngit--approxidate-now ()
   "Return the test clock or current time without loading ngit-log."
