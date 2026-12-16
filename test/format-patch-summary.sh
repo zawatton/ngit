@@ -107,5 +107,15 @@ for args in '--dirstat --numstat' '--dirstat --shortstat' '--dirstat --summary' 
     check $args -M $range
   done
 done
+# format-patch leaves the stat widths at 0, so diff.statNameWidth and
+# diff.statGraphWidth do not apply (log.c never calls init_diffstat_widths).
+for cfg in diff.statNameWidth=4 diff.statGraphWidth=2; do
+  for args in '--stat' '--numstat --stat' '--stat --summary' '--stat-width=60'; do
+    git -c "$cfg" format-patch --stdout $args -M -3 > "$out/git" 2>&1; gs=$?
+    "$ngit" -c "$cfg" format-patch --stdout $args -M -3 > "$out/ngit" 2>&1; ns=$?
+    if [ "$gs" = "$ns" ] && cmp -s "$out/git" "$out/ngit"; then pass=$((pass + 1))
+    else fail=$((fail + 1)); echo "FAIL -c $cfg format-patch $args"; diff -u "$out/git" "$out/ngit" | head -8; fi
+  done
+done
 echo "format-patch-summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -79,5 +79,39 @@ check_dir 'pathspec' -- 'deep/with/a/very/long/path/name/long-file-name.txt'
 check 'multiple pathspecs' -- 'binary.bin' 'renamed destination' "$(printf '非ASCII-path')"
 check_dir 'multiple pathspecs' -- 'binary.bin' 'renamed destination' "$(printf '非ASCII-path')"
 
+# Allowed options not covered above, the separated stat forms, -I, config
+# routes, and last round's series options.
+for opts in '-Ifirst' '-I first' '--no-compact-summary' '--indent-heuristic' \
+  '--no-indent-heuristic' '--no-text' '--word-diff=none' '--color=never' \
+  '--color=auto' '--color-moved=zebra' '--color-moved=blocks' \
+  '--color-moved=dimmed-zebra' '--stat-width 40' '--stat-count 1' \
+  '--stat=40 --no-thread' '--stat=40 --base=HEAD~2' '--numstat --start-number=4' \
+  '--stat --numbered-files'; do
+  # shellcheck disable=SC2086
+  check "$opts" $opts
+  # shellcheck disable=SC2086
+  check_dir "$opts" $opts
+done
+check_cfg() {
+  cfg=$1; shift
+  git -c "$cfg" format-patch --stdout --cover-letter -2 "$@" >"$out/git" 2>&1; gs=$?
+  "$ngit" -c "$cfg" format-patch --stdout --cover-letter -2 "$@" >"$out/ngit" 2>&1; ns=$?
+  if [ "$gs" = "$ns" ] && cmp -s "$out/git" "$out/ngit"; then pass=$((pass + 1))
+  else fail=$((fail + 1)); echo "FAIL config $cfg $*"; diff -u "$out/git" "$out/ngit" | head -10; fi
+}
+# cmd_format_patch ignores diff.statNameWidth/statGraphWidth (no
+# init_diffstat_widths), also in the patches' --stat.
+for cfg in format.coverLetter=true color.ui=always diff.colorMoved=zebra \
+  diff.statGraphWidth=2 diff.statNameWidth=8 diff.algorithm=patience; do
+  check_cfg "$cfg"
+  check_cfg "$cfg" --stat
+done
+# Options whose cover-letter effect is not ported must fail loudly.
+for opt in -U1 --unified=1 --full-index --binary --abbrev=8 --relative -w \
+  --ignore-all-space -W --no-prefix --inter-hunk-context=2; do
+  "$ngit" format-patch --stdout --cover-letter -2 "$opt" >"$out/ngit" 2>"$out/err"; ns=$?
+  if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
+  else fail=$((fail + 1)); echo "FAIL refusal $opt (status $ns)"; fi
+done
 echo "format-patch-cover-diff: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

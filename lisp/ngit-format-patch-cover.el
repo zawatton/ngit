@@ -68,6 +68,7 @@
                             (string-prefix-p "--word-diff=" arg)
                             (string-prefix-p "--color-moved=" arg)
                             (string-prefix-p "--ignore-matching-lines=" arg)
+                            (string-prefix-p "-I" arg)
                             ;; Rename options reach the diffstat through
                             ;; ngit-patch--detect-changes.
                             (string-match-p "\\`\\(?:-[MC]\\|--find-renames\\|--find-copies\\|--no-renames\\)" arg))))

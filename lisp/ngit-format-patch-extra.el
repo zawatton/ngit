@@ -22,6 +22,8 @@
 (defvar ngit-diff--mark-blank-eof)
 (defvar ngit--pp-color)
 (defvar ngit-diff-stat--dirstat)
+(defvar ngit-diff-stat--name-width)
+(defvar ngit-diff-stat--graph-width)
 (defvar ngit--stat-width-fixed)
 (defvar ngit-patch--color)
 (defvar ngit-patch--diff-formats)
@@ -71,7 +73,12 @@
                                     (memq 'shortstat ngit-patch--diff-formats)
                                     (memq 'dirstat ngit-patch--diff-formats))
                             (require 'ngit-diff-stat)
-                            (ngit-diff--emit-stats repo changes ngit-patch--diff-formats))
+                            ;; cmd_format_patch never calls init_diffstat_widths:
+                            ;; widths left 0 ignore diff.statNameWidth and
+                            ;; diff.statGraphWidth.
+                            (let ((ngit-diff-stat--name-width (or ngit-diff-stat--name-width 0))
+                                  (ngit-diff-stat--graph-width (or ngit-diff-stat--graph-width 0)))
+                              (ngit-diff--emit-stats repo changes ngit-patch--diff-formats)))
                           (when (and (memq 'summary ngit-patch--diff-formats)
                                      (seq-find (lambda (c) (or (memq (aref c 1) '(?A ?D ?R ?C))
                                                                (/= (aref c 2) (aref c 4))))
