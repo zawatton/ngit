@@ -317,12 +317,21 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
              (local (+ (* 86400 (ngit--days-from-civil (funcall n 1) (funcall n 2) (funcall n 3)))
                        (* 3600 (funcall n 4)) (* 60 (funcall n 5)) (funcall n 6)))
              (tz (match-string 7 s))
+             ;; Git 2.47.3 date.c parse_date_basic passes tm_isdst = -1 to
+             ;; mktime.  Away from a UTC offset change (none within three
+             ;; hours) the wall time is unambiguous and the plain offset
+             ;; lookup is exact; only gap and overlap times need the glibc
+             ;; mktime emulation in ngit-date, which costs a file load.
              (stamp (and (null tz)
-                         (progn
-                           ;; Git 2.47.3 date.c parse_date_basic passes tm_isdst = -1 to mktime.
-                           ;; Reuse the approxidate mktime emulation for gaps and overlaps.
-                           (require 'ngit-date)
-                           (ngit--approxidate-mktime local 'unset))))
+                         (let* ((guess (- local (ngit-local-offset
+                                                 (- local (ngit-local-offset local)))))
+                                (off (ngit-local-offset guess)))
+                           (if (and (= off (ngit-local-offset (- guess 10800)))
+                                    (= off (ngit-local-offset (+ guess 10800)))
+                                    (= guess (- local off)))
+                               guess
+                             (require 'ngit-date)
+                             (ngit--approxidate-mktime local 'unset)))))
              (off (cond ((null tz) (- local stamp))
                         ((string= tz "Z") 0)
                         (t (let ((d (replace-regexp-in-string ":" "" tz)))
