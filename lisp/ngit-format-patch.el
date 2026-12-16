@@ -41,14 +41,6 @@ means that many columns of the first line are already used."
                     bol pos space nil w indent2 indent indent2))))))
     (apply #'concat (nreverse out))))
 
-(defun ngit-patch--needs-rfc2047 (s)
-  "needs_rfc2047_encoding: non-ASCII, a newline, or \"=?\"."
-  (or (ngit-patch--non-ascii-p s) (string-search "\n" s) (string-search "=?" s)))
-
-(defun ngit-patch--last-line-length (s)
-  (let ((nl (let ((i (1- (length s)))) (while (and (>= i 0) (/= (aref s i) ?\n)) (setq i (1- i))) i)))
-    (- (length s) (1+ nl))))
-
 (defun ngit-patch--from (ident &optional no-rfc2047)
   "pp_user_info's From: header for \"NAME <MAIL>\" IDENT."
   (let* ((lt (string-search "<" ident))
@@ -59,7 +51,10 @@ means that many columns of the first line are already used."
          (head
           (concat
            "From: "
-           (cond ((and (not no-rfc2047) (ngit-patch--needs-rfc2047 name))
+           ;; needs_rfc2047_encoding: non-ASCII, a newline, or "=?".
+           (cond ((and (not no-rfc2047)
+                       (or (ngit-patch--non-ascii-p name) (string-search "\n" name)
+                           (string-search "=?" name)))
                   (setq max-length 76)
                   (progn (require 'ngit-format-patch-mime)
                          (ngit-patch--rfc2047 name 6 t)))
@@ -69,7 +64,13 @@ means that many columns of the first line are already used."
                    -6 1 max-length))
                  (t (ngit-patch--wrap name -6 1 max-length))))))
     (concat head
-            (if (< max-length (+ (ngit-patch--last-line-length head) 2 (length mail) 1)) "\n" "")
+            ;; The length of HEAD's last line, plus " <MAIL>".
+            (if (< max-length (+ (- (length head) 1
+                                    (let ((i (1- (length head))))
+                                      (while (and (>= i 0) (/= (aref head i) ?\n)) (setq i (1- i)))
+                                      i))
+                                 2 (length mail) 1))
+                "\n" "")
             " <" mail ">\n")))
 
 (defun ngit-patch--subject-prefix (subject number total numbered &optional keep-subject)
@@ -87,7 +88,8 @@ means that many columns of the first line are already used."
             (if (string= subject "")
                 "\n"
               (concat
-               (if (ngit-patch--needs-rfc2047 subject)
+               (if (or (ngit-patch--non-ascii-p subject) (string-search "\n" subject)
+                       (string-search "=?" subject))
                    (progn (require 'ngit-format-patch-mime)
                         (ngit-patch--rfc2047 subject (length prefix) nil))
                  (ngit-patch--wrap subject (- (length prefix)) 1 78))
@@ -104,6 +106,12 @@ means that many columns of the first line are already used."
 (declare-function ngit-binary-patch-emit "ngit-binary-patch")
 (declare-function ngit-patch-diff-options--config-detect "ngit-patch-diff-options")
 (declare-function ngit-patch-diff-options--detect-changes "ngit-patch-diff-options")
+(declare-function ngit-patch-series-new "ngit-format-patch-series")
+(declare-function ngit-patch-series-option "ngit-format-patch-series")
+(declare-function ngit-patch-series-config "ngit-format-patch-series")
+(declare-function ngit-patch-series-prepare "ngit-format-patch-series")
+(declare-function ngit-patch-series-cover "ngit-format-patch-series")
+(declare-function ngit-patch-series-mail "ngit-format-patch-series")
 
 ;; Per-run state, bound by ngit--cmd-format-patch-impl and read only within
 ;; it.  These are declarations: each top-level form of this file is
@@ -373,6 +381,7 @@ so the walk reports it under its own name."""
         (ngit-patch--moved-settings nil) (ngit-patch--moved-palette nil)
         (numbered nil) (outdir nil) (revisions nil) (max-count nil)
         (cover nil) (cover-mode nil) (description-file nil)
+        (series nil)
         (ngit-patch--notes-refs :disabled)
         (ngit-patch--notes-default nil)
         (ngit-patch--keep-subject nil)
@@ -489,6 +498,12 @@ so the walk reports it under its own name."""
               ((string= arg "--description-file")
                (unless args (ngit--option-missing "format-patch" arg))
                (setq description-file (pop args)))
+              ;; Series options (threading, numbering, --base) live in a file
+              ;; loaded only when one is given; other options stay refused.
+              ((string-match-p "\\`--\\(?:no-\\)?\\(?:thread\\|in-reply-to\\|start-number\\|numbered-files\\|base\\)\\(?:=\\|\\'\\)" arg)
+               (require 'ngit-format-patch-series)
+               (setq series (or series (ngit-patch-series-new))
+                     args (ngit-patch-series-option series arg args)))
               ((string-prefix-p "-" arg)
                (ngit--die "ngit: format-patch: unsupported argument %s" arg))
               (t (push arg revisions)))))
@@ -499,7 +514,11 @@ so the walk reports it under its own name."""
         (let ((key (car (car entries))))
           (cond ((string= key "format.coverletter") (setq config-cover (car entries)))
                 ((string= key "format.coverfromdescription")
-                 (setq config-mode (cdr (car entries))))))
+                 (setq config-mode (cdr (car entries))))
+                ((member key '("format.thread" "format.useautobase"))
+                 (require 'ngit-format-patch-series)
+                 (setq series (ngit-patch-series-config (or series (ngit-patch-series-new))
+                                                        key (cdr (car entries)))))))
         (setq entries (cdr entries)))
       (when (or config-cover config-mode cover cover-mode)
         (require 'ngit-format-patch-cover)
@@ -587,20 +606,24 @@ so the walk reports it under its own name."""
            (total (length commits)) (num 0)
            (cover (and commits (if (eq cover 'auto) (> total 1) (eq cover t))))
            (numbered (and (not (eq numbered 'never)) (or numbered (> total 1) cover)))
-           (width (max 4 (length (number-to-string total))))
+           (start (if series (aref series 3) 1))
+           (width (max 4 (length (number-to-string (+ start total -1)))))
            (name-max (let ((v (ngit-config-get repo "format.filenameMaxLength")))
                        (if v (string-to-number v) 64)))
            (directory (file-name-as-directory (expand-file-name (or outdir default-directory)))))
+      (when series (ngit-patch-series-prepare series repo commits cover))
       (unless stdout (ngit-make-directory directory t))
       (when cover
         (ngit-patch-cover-check-options ngit-patch--color original-args)
         (let ((mail (ngit-patch-cover-letter
-                     repo commits total numbered items
+                     repo commits (+ start total -1) numbered items
                      (ngit-patch-cover-branch repo revisions max-count)
                      (or cover-mode 'message) description-file)))
+          (when series (setq mail (ngit-patch-series-cover series mail)))
           ;; print_signature already ends the cover with a blank line.
           (if (or stdout output-file) (ngit--emit mail)
-            (let ((name (format (concat "%0" (number-to-string width) "d-cover-letter.patch") 0)))
+            (let ((name (if (and series (aref series 4)) "0"
+                          (format (concat "%0" (number-to-string width) "d-cover-letter.patch") 0))))
               (ngit-write-file (expand-file-name name directory) mail)
               (ngit--emit (if outdir
                               (if (file-name-absolute-p outdir) (expand-file-name name directory)
@@ -609,14 +632,17 @@ so the walk reports it under its own name."""
                           "\n")))))
       (dolist (hex commits)
         (setq num (1+ num))
-        (let* ((c (ngit-seq-commit-object repo hex))
-               (mail (ngit-patch--mail repo hex num total numbered items))
-               (stem (concat (format (concat "%0" (number-to-string width) "d-") num)
+        (let* ((actual (+ num start -1))
+               (c (ngit-seq-commit-object repo hex))
+               (mail (ngit-patch--mail repo hex actual (+ start total -1) numbered items))
+               (mail (if series (ngit-patch-series-mail series mail hex actual (= num 1)) mail))
+               (stem (concat (format (concat "%0" (number-to-string width) "d-") actual)
                              (ngit--sanitized-subject (ngit-patch--subject (ngit--c-message c)))))
                ;; fmt_output_subject: at most format.filenameMaxLength
                ;; (64) bytes with the suffix and a terminator.
-               (name (concat (if (> (length stem) (- name-max 7)) (substring stem 0 (max 0 (- name-max 7))) stem)
-                             ".patch")))
+               (name (if (and series (aref series 4)) (number-to-string actual)
+                       (concat (if (> (length stem) (- name-max 7)) (substring stem 0 (max 0 (- name-max 7))) stem)
+                               ".patch"))))
           (if (or stdout output-file) (ngit--emit mail (if (< num total) "\n" ""))
             (let ((path (expand-file-name (decode-coding-string name 'utf-8) directory)))
               (ngit-write-file path mail)
