@@ -2,7 +2,11 @@
 
 ;;; Code:
 
-(require 'ngit-patch)
+(require 'ngit-patch-common)
+(require 'ngit-diff-stat-layout)
+;; The preload row supplies ngit-log and friends at run time; the
+;; compiler needs the definitions it used to get through ngit-patch.
+(eval-when-compile (require 'ngit-sequencer))
 
 (declare-function ngit-diff-format--prepare-changes "ngit-diff-format")
 
@@ -240,9 +244,9 @@ means that many columns of the first line are already used."
     (ngit--cmd-format-patch-impl repo args))))
 
 (defun ngit-patch--mail (repo hex number total numbered &optional items)
-  (let* ((c (ngit-seq-commit-object repo hex))
+  (let* ((c (ngit-parse-commit-object repo (ngit-commit hex)))
          (parents (ngit--c-parents c))
-         (old (and parents (ngit-seq-tree repo (ngit--c-hex (car parents)))))
+         (old (and parents (ngit-unhex (ngit--c-tree (ngit-parse-commit-object repo (car parents))))))
          (new (ngit-unhex (ngit--c-tree c)))
          (changes (let ((raw (ngit-paths-filter-changes
                               items (ngit-diff-trees repo old new))))
@@ -359,7 +363,7 @@ so the walk reports it under its own name."""
                                 (error nil))))
                      (if (not hex) 'bad
                        (mapcar (lambda (c) (ngit--c-hex c))
-                               (ngit--c-parents (ngit-seq-commit-object repo hex))))))))
+                               (ngit--c-parents (ngit-parse-commit-object repo (ngit-commit hex)))))))))
     (cond
      ((string-search ".." rev) nil)
      ((string-match "\\`\\(.+\\)\\^!\\'" rev)
@@ -633,7 +637,7 @@ so the walk reports it under its own name."""
       (dolist (hex commits)
         (setq num (1+ num))
         (let* ((actual (+ num start -1))
-               (c (ngit-seq-commit-object repo hex))
+               (c (ngit-parse-commit-object repo (ngit-commit hex)))
                (mail (ngit-patch--mail repo hex actual (+ start total -1) numbered items))
                (mail (if series (ngit-patch-series-mail series mail hex actual (= num 1)) mail))
                (stem (concat (format (concat "%0" (number-to-string width) "d-") actual)

@@ -174,14 +174,14 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
   (let ((listed (make-hash-table :test 'equal)) (boundary nil))
     (dolist (hex hexes) (puthash hex t listed))
     (dolist (hex hexes)
-      (dolist (parent (ngit--c-parents (ngit-seq-commit-object repo hex)))
+      (dolist (parent (ngit--c-parents (ngit-parse-commit-object repo (ngit-commit hex))))
         (let ((p (ngit--c-hex parent)))
           (unless (or (gethash p listed) (member p boundary)) (push p boundary)))))
     (and boundary (null (cdr boundary)) (car boundary))))
 
 (defun ngit-patch-cover-letter (repo hexes total numbered items branch mode description-file)
   "Return the cover letter mail for the series HEXES (oldest first)."
-  (let* ((commits (mapcar (lambda (hex) (ngit-seq-commit-object repo hex)) hexes))
+  (let* ((commits (mapcar (lambda (hex) (ngit-parse-commit-object repo (ngit-commit hex))) hexes))
          (head (car (last hexes)))
          (committer (ngit--split-ident (ngit-ident repo "COMMITTER")))
          (eight-bit (let ((found nil) (rest commits))
@@ -212,7 +212,7 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
                 (ngit-patch-cover--shortlog repo commits))
     ;; show_diffstat: origin..head with --summary --stat, then a newline.
     (when origin
-      (let* ((old (ngit-seq-tree repo origin))
+      (let* ((old (and origin (ngit-unhex (ngit-peel repo origin 'tree))))
              (new (ngit-unhex (ngit--c-tree (car (last commits)))))
              (changes (progn
                         (require 'ngit-patch-diff-options)

@@ -8,10 +8,10 @@
 ;;; Code:
 
 (require 'ngit-diff-stat-layout)
+(require 'ngit-patch-common)
 
 (require 'ngit-sequencer)
 
-(defconst ngit-patch--version "2.47.3")
 
 (defvar ngit--attr-skip-index)
 (defvar ngit--stat-width-fixed)
@@ -47,13 +47,6 @@
 (defvar ngit-patch--allow-overlap nil "Whether later hunks may match already patched lines.")
 (defvar ngit-patch--unsafe-paths nil "Whether paths outside the work tree are permitted.")
 (defvar ngit-patch--recount nil "Whether hunk line counts are recalculated from their bodies.")
-
-(defun ngit-patch--subject (message)
-  (let ((eol (or (ngit--byte-pos message ?\n 0) (length message))))
-    (substring message 0 eol)))
-
-(defun ngit-patch--bytes (s)
-  (if (multibyte-string-p s) (encode-coding-string s 'utf-8 t) s))
 
 ;;;; Unified diff parser
 
