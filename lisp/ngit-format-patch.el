@@ -45,40 +45,6 @@ means that many columns of the first line are already used."
   "needs_rfc2047_encoding: non-ASCII, a newline, or \"=?\"."
   (or (ngit-patch--non-ascii-p s) (string-search "\n" s) (string-search "=?" s)))
 
-(defun ngit-patch--utf8-len (s i)
-  "Bytes of the UTF-8 character at I of unibyte S, or 1 when invalid."
-  (let* ((b (aref s i)) (n (length s))
-         (len (cond ((< b #x80) 1) ((= (logand b #xe0) #xc0) 2)
-                    ((= (logand b #xf0) #xe0) 3) ((= (logand b #xf8) #xf0) 4) (t 1)))
-         (ok (<= (+ i len) n)) (k 1))
-    (while (and ok (< k len))
-      (unless (= (logand (aref s (+ i k)) #xc0) #x80) (setq ok nil))
-      (setq k (1+ k)))
-    (if ok len 1)))
-
-(defun ngit-patch--rfc2047 (s used address)
-  "pretty.c add_rfc2047: S as UTF-8 Q encoded words, USED columns of the
-current line already taken; ADDRESS selects the stricter phrase set."
-  (let* ((s (ngit-patch--bytes s)) (n (length s)) (i 0)
-         (out (list "=?UTF-8?q?")) (line-len (+ used 5 5)))
-    (while (< i n)
-      (let* ((len (ngit-patch--utf8-len s i)) (ch (aref s i))
-             (special (or (> len 1) (>= ch 128) (< ch 32) (= ch 127)
-                          (memq ch '(?\s ?\t ?\n ?\v ?\f ?\r ?= ?? ?_))
-                          (and address
-                               (not (or (and (>= ch ?a) (<= ch ?z)) (and (>= ch ?A) (<= ch ?Z))
-                                        (and (>= ch ?0) (<= ch ?9))
-                                        (memq ch '(?! ?* ?+ ?- ?/)))))))
-             (enc-len (if special (* 3 len) 1)))
-        (when (> (+ line-len enc-len 2) 76)
-          (push "?=\n =?UTF-8?q?" out)
-          (setq line-len (+ 5 5 1)))
-        (dotimes (k len)
-          (push (if special (format "=%02X" (aref s (+ i k))) (string ch)) out))
-        (setq line-len (+ line-len enc-len) i (+ i len))))
-    (push "?=" out)
-    (apply #'concat (nreverse out))))
-
 (defun ngit-patch--last-line-length (s)
   (let ((nl (let ((i (1- (length s)))) (while (and (>= i 0) (/= (aref s i) ?\n)) (setq i (1- i))) i)))
     (- (length s) (1+ nl))))
@@ -95,7 +61,8 @@ current line already taken; ADDRESS selects the stricter phrase set."
            "From: "
            (cond ((and (not no-rfc2047) (ngit-patch--needs-rfc2047 name))
                   (setq max-length 76)
-                  (ngit-patch--rfc2047 name 6 t))
+                  (progn (require 'ngit-format-patch-mime)
+                         (ngit-patch--rfc2047 name 6 t)))
                  ((string-match-p "[]()<>[:;@,.\"\\]" name)
                   (ngit-patch--wrap
                    (concat "\"" (replace-regexp-in-string "[\"\\]" "\\\\\\&" name) "\"")
@@ -121,7 +88,8 @@ current line already taken; ADDRESS selects the stricter phrase set."
                 "\n"
               (concat
                (if (ngit-patch--needs-rfc2047 subject)
-                   (ngit-patch--rfc2047 subject (length prefix) nil)
+                   (progn (require 'ngit-format-patch-mime)
+                        (ngit-patch--rfc2047 subject (length prefix) nil))
                  (ngit-patch--wrap subject (- (length prefix)) 1 78))
                "\n")))))
 
@@ -131,6 +99,9 @@ current line already taken; ADDRESS selects the stricter phrase set."
 (declare-function ngit-patch-diff-options--option-p "ngit-patch-diff-options")
 (declare-function ngit-patch-diff-options--parse "ngit-patch-diff-options")
 (declare-function ngit-patch-diff-options--run "ngit-patch-diff-options")
+(declare-function ngit-patch--rfc2047 "ngit-format-patch-mime")
+(declare-function ngit-patch--color-moved-output "ngit-format-patch-extra")
+(declare-function ngit-binary-patch-emit "ngit-binary-patch")
 (declare-function ngit-patch-diff-options--config-detect "ngit-patch-diff-options")
 (declare-function ngit-patch-diff-options--detect-changes "ngit-patch-diff-options")
 
@@ -183,18 +154,6 @@ current line already taken; ADDRESS selects the stricter phrase set."
 (defvar ngit-patch--detect)
 (defvar ngit-patch--rename-minimum)
 (defvar ngit-patch--copies-harder)
-
-(defun ngit-patch--color-moved-output (diff repo)
-  "Apply format-patch moved-line coloring to the complete DIFF."
-  (if (and ngit-patch--moved-settings
-           (car ngit-patch--moved-settings)
-           (not ngit-diff--word-diff-mode))
-      (progn
-        (require 'ngit-color-moved)
-        (ngit-color-moved-apply
-         diff (car ngit-patch--moved-settings)
-         (cdr ngit-patch--moved-settings) ngit-patch--moved-palette repo))
-    diff))
 
 (defun ngit-patch--diff-option-candidate-p (arg)
   "Cheaply identify ARG as a possible format-patch diff option."
@@ -272,11 +231,6 @@ current line already taken; ADDRESS selects the stricter phrase set."
         (ngit-patch-diff-options--run repo args))
     (ngit--cmd-format-patch-impl repo args))))
 
-(defun ngit-patch--binary (repo old new)
-  "Load the literal binary patch encoder only for a selected binary pair."
-  (require 'ngit-binary-patch)
-  (ngit-binary-patch-emit old new (ngit--loose-level repo)))
-
 (defun ngit-patch--mail (repo hex number total numbered &optional items)
   (let* ((c (ngit-seq-commit-object repo hex))
          (parents (ngit--c-parents c))
@@ -299,7 +253,10 @@ current line already taken; ADDRESS selects the stricter phrase set."
                  (ngit-notes-for-object repo hex ngit-patch--notes-refs t)))
          (ngit--out nil)
          (ngit-diff--binary-patch-function
-          (lambda (old new) (ngit-patch--binary repo old new))))
+          (lambda (old new)
+            ;; Only a selected binary pair needs the literal encoder.
+            (require 'ngit-binary-patch)
+            (ngit-binary-patch-emit old new (ngit--loose-level repo)))))
     (when select-pairs
       (setq changes
             (condition-case err
@@ -343,8 +300,9 @@ current line already taken; ADDRESS selects the stricter phrase set."
                        (apply #'concat (nreverse ngit--out)))))
           (ngit--emit "---\n"
                       (if ngit-patch--color
-                          (ngit-patch--color-moved-output
-                           (ngit--color-log-diff diff) repo)
+                          (progn (require 'ngit-format-patch-extra)
+                                 (ngit-patch--color-moved-output
+                                  (ngit--color-log-diff diff) repo))
                         diff)))
       (when (or changes ngit-patch--explicit-diff-format note)
         (require 'ngit-format-patch-extra)
@@ -361,9 +319,6 @@ current line already taken; ADDRESS selects the stricter phrase set."
               (substring mail 0 body-end) ngit-diff-format--line-prefix)
              (substring mail body-end)))
         mail))))
-
-(defun ngit-patch--filename-subject (subject)
-  (ngit--sanitized-subject subject))
 
 (defun ngit-patch--email-body (body)
   "Format BODY like pretty.c's pp_remainder before the mail signature."
@@ -657,7 +612,7 @@ so the walk reports it under its own name."""
         (let* ((c (ngit-seq-commit-object repo hex))
                (mail (ngit-patch--mail repo hex num total numbered items))
                (stem (concat (format (concat "%0" (number-to-string width) "d-") num)
-                             (ngit-patch--filename-subject (ngit-patch--subject (ngit--c-message c)))))
+                             (ngit--sanitized-subject (ngit-patch--subject (ngit--c-message c)))))
                ;; fmt_output_subject: at most format.filenameMaxLength
                ;; (64) bytes with the suffix and a terminator.
                (name (concat (if (> (length stem) (- name-max 7)) (substring stem 0 (max 0 (- name-max 7))) stem)

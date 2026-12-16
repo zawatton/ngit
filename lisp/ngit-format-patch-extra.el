@@ -7,7 +7,6 @@
 
 ;;; Code:
 
-(declare-function ngit-patch--color-moved-output "ngit-format-patch" (diff repo))
 (declare-function ngit--color-log-diff "ngit-log" (diff))
 (declare-function ngit-diff--emit-dirstat "ngit-diff-stat" (repo changes))
 (declare-function ngit-diff--emit-stats "ngit-diff-stat" (repo changes formats &optional context))
@@ -27,6 +26,10 @@
 (defvar ngit-patch--diff-formats)
 (defvar ngit-patch--explicit-diff-format)
 (defvar ngit-patch--no-stat)
+(defvar ngit-patch--moved-settings)
+(defvar ngit-patch--moved-palette)
+(defvar ngit-diff--word-diff-mode)
+(declare-function ngit-color-moved-apply "ngit-color-moved")
 
 (defun ngit-patch--mail-extra-diff (repo changes note)
   "Emit the non-default diff body for format-patch, including NOTE."
@@ -115,6 +118,18 @@
                              (ngit--color-log-diff diff) repo)
                           diff)))))))
 )
+
+(defun ngit-patch--color-moved-output (diff repo)
+  "Apply format-patch moved-line coloring to the complete DIFF."
+  (if (and ngit-patch--moved-settings
+           (car ngit-patch--moved-settings)
+           (not ngit-diff--word-diff-mode))
+      (progn
+        (require 'ngit-color-moved)
+        (ngit-color-moved-apply
+         diff (car ngit-patch--moved-settings)
+         (cdr ngit-patch--moved-settings) ngit-patch--moved-palette repo))
+    diff))
 
 (provide 'ngit-format-patch-extra)
 ;;; ngit-format-patch-extra.el ends here
