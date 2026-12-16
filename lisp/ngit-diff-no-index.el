@@ -14,7 +14,13 @@
 (require 'ngit-diff-stat)
 
 (defvar ngit-diff--zero nil)
+(defvar ngit-diff-stat--no-oid)
 (require 'ngit-rename)
+(declare-function ngit-diff-options--validate-algorithm-config "ngit-diff-options" (repo))
+(declare-function ngit--color-log-diff "ngit-log" (text))
+(declare-function ngit-diff-options--moved-settings "ngit-diff-options" (repo args))
+(declare-function ngit-diff-options--moved-palette "ngit-diff-options" (repo))
+(declare-function ngit-color-moved-apply "ngit-color-moved" (hunks mode &optional whitespace palette repo))
 
 (defconst ngit-diff-no-index--usage "usage: git diff --no-index [<options>] <path> <path>
 
@@ -270,6 +276,42 @@ Return nil for zero, or its clamped diff abbreviation width."
            (width (if (>= low #x80000000) (- low #x100000000) low)))
       (and (/= width 0) (max 4 (min 40 width))))))
 
+(defun ngit-diff-no-index--run (repo args kind)
+  "Run diff --no-index ARGS, colored as `ngit-cmd-diff--repo' colors.
+--color[=WHEN], color.diff and color.ui decide; output is never a
+terminal here, so only \"always\" colors."
+  (let ((color (ngit--diff-color repo args)) (rest nil) (end nil))
+    (dolist (a args)
+      (cond (end (push a rest))
+            ((string= a "--") (setq end t) (push a rest))
+            ((ngit--color-option-p a))
+            (t (push a rest))))
+    (setq rest (nreverse rest))
+    (if (not color)
+        (ngit-cmd-diff-no-index repo rest kind)
+      ;; The repository diff colors --check output on another path.
+      (let ((end-scan nil))
+        (dolist (a rest)
+          (cond (end-scan)
+                ((string= a "--") (setq end-scan t))
+                ((string= a "--check")
+                 (ngit--die "unsupported diff option --check with color")))))
+      (require 'ngit-log)
+      (require 'ngit-diff-options)
+      (let* ((ngit--pp-color t) (ngit-diff--mark-blank-eof t)
+             (moved (ngit-diff-options--moved-settings repo args))
+             (status nil)
+             (text (let ((ngit--out nil))
+                     (setq status (ngit-cmd-diff-no-index repo rest kind))
+                     (ngit--color-log-diff (apply #'concat (nreverse ngit--out))))))
+        ;; As ngit-diff-options--run-diff: moved lines after the patch colors.
+        (when (car moved)
+          (require 'ngit-color-moved)
+          (setq text (ngit-color-moved-apply text (car moved) (cdr moved)
+                                             (ngit-diff-options--moved-palette repo) repo)))
+        (ngit--emit text)
+        status))))
+
 (defun ngit-cmd-diff-no-index (repo args kind)
   "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
@@ -302,19 +344,25 @@ Return nil for zero, or its clamped diff abbreviation width."
         (ngit-diff-format--indicator-new nil)
         (ngit-diff-format--indicator-old nil)
         (ngit-diff-format--indicator-context nil)
-        (ngit-diff-stat--width nil) (ngit-diff-stat--name-width nil)
-        (ngit-diff-stat--graph-width nil) (ngit-diff-stat--count nil)
+        (ngit-diff-stat--width nil)
+        (ngit-diff-stat--name-width
+         (let ((v (ngit-config-get repo "diff.statNameWidth")))
+           (and v (string-to-number v))))
+        (ngit-diff-stat--graph-width
+         (let ((v (ngit-config-get repo "diff.statGraphWidth")))
+           (and v (string-to-number v))))
+        (ngit-diff-stat--count nil)
+        (ngit-rename-limit-warning nil)
         (ngit-diff-stat--compact-summary nil)
         (ngit-diff-stat--dirstat
-         (let ((value (and repo (ngit-config-get repo "diff.dirstat"))))
+         (let ((value (ngit-config-get repo "diff.dirstat")))
            (when value (ngit-diff-stat--parse-dirstat-option value t))))
         (ngit-diff-stat--dirstat-cumulative nil)
         (summary-requested nil) (relative-requested nil)
-        (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))
-        (copies (and repo
-                     (let ((value (ngit-config-get repo "diff.renames")))
-                       (and (stringp value)
-                            (member (downcase value) '("copy" "copies")) 1))))
+        (renames (ngit-config-renames-p repo "diff.renames" t))
+        (copies (let ((value (ngit-config-get repo "diff.renames")))
+                  (and (stringp value)
+                       (member (downcase value) '("copy" "copies")) 1)))
         (copies-harder nil) (break-scores nil) (rename-feature nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
@@ -330,14 +378,17 @@ Return nil for zero, or its clamped diff abbreviation width."
         (ngit-xdiff-indent-heuristic (ngit-config-bool repo "diff.indentheuristic" t))
         (minimum nil)
         (prefix (if (and repo (ngit-repo-toplevel repo)) (ngit-paths-prefix repo) "")))
-    (let ((algorithm (and repo (ngit-config-get repo "diff.algorithm"))))
+    (let ((algorithm (ngit-config-get repo "diff.algorithm")))
+      (when (or algorithm (ngit-config-get repo "diff.colormoved")
+                (ngit-config-get repo "diff.colormovedws"))
+        ;; git_diff_ui_config: every occurrence, with the source's fatal line.
+        (require 'ngit-diff-options)
+        (ngit-diff-options--validate-algorithm-config repo))
       (when algorithm
-        (unless (member (downcase algorithm) '("myers" "minimal" "patience" "histogram" "default"))
-          (ngit--die "error: unknown value for config 'diff.algorithm': %s" algorithm))
         (unless (member (downcase algorithm) '("myers" "default"))
           (setq ngit-xdiff-algorithm (intern (downcase algorithm)))))
-      (setq ngit-diff--color-moved-mode (and repo (ngit-config-get repo "diff.colormoved"))
-            ngit-diff--color-moved-ws (and repo (ngit-config-get repo "diff.colormovedws"))))
+      (setq ngit-diff--color-moved-mode (ngit-config-get repo "diff.colormoved")
+            ngit-diff--color-moved-ws (ngit-config-get repo "diff.colormovedws")))
     ;; Configured prefixes use patch-path formatting even when no CLI option
     ;; has loaded the optional diff-format module yet.
     (when (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
@@ -572,11 +623,11 @@ Return nil for zero, or its clamped diff abbreviation width."
                          repo changes (or renames copies-harder) minimum
                          (and (or renames copies-harder)
                               (if copies-harder (max 2 (or copies 0)) copies))
-                         nil break-scores (unless repo 1000))))
+                         nil break-scores)))
               (when (or renames copies-harder)
                 (setq changes
                       (ngit-diffcore-rename
-                       repo changes (unless repo 1000) minimum
+                       repo changes nil minimum
                        (and (or renames copies-harder)
                             (if copies-harder (max 2 (or copies 0)) copies))
                        (unless (or renames copies-harder) 'no-renames)))))
@@ -606,6 +657,10 @@ Return nil for zero, or its clamped diff abbreviation width."
             (dolist (line ngit-diff--check-lines)
               (if (string-suffix-p "\n" line) (ngit--emit line)
                 (ngit--emit line "\n"))))
+          (when ngit-rename-limit-warning
+            (ngit-native-write-stderr
+             (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n"
+                     ngit-rename-limit-warning)))
           (unless (or quiet ngit-diff--check)
             (ngit-diff-no-index--emit
              repo changes formats ctx blobs prefix
@@ -846,7 +901,16 @@ the first name, or nil when it is absent."
               (unless (aref e 3) (setq adds (+ adds (aref e 1)) dels (+ dels (aref e 2)))))
             (ngit--emit (ngit-diff--stat-summary entries adds dels))))
         (when (memq 'dirstat formats)
-          (ngit-diff--emit-dirstat repo visible-changes))))
+          ;; diff.c:show_dirstat names a pair by its second path, which
+          ;; no-index sets to /dev/null for a deleted file.
+          (let ((ngit-diff-stat--no-oid t))
+           (ngit-diff--emit-dirstat
+           repo (mapcar (lambda (c)
+                          (if (/= (aref c 1) ?D) c
+                            (let ((copy (copy-sequence c)))
+                              (aset copy 0 "/dev/null")
+                              copy)))
+                        visible-changes))))))
     (when (memq 'summary formats)
       (require 'ngit-log)
       (let ((summary (seq-filter (lambda (c)

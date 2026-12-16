@@ -959,6 +959,7 @@ The digit scaling and percent handling follow diff.c:parse_rename_score."
 (defvar ngit--pp-color nil)
 
 (declare-function ngit-cmd-diff-no-index "ngit-diff-no-index" (repo args kind))
+(declare-function ngit-diff-no-index--run "ngit-diff-no-index" (repo args kind))
 
 (defun ngit-diff-no-index--inside-p (repo path)
   "Non-nil if PATH lies in REPO's work tree, as setup.c's path_inside_repo."
@@ -1157,7 +1158,7 @@ a path outside the work tree, two paths are compared
            "diff --no-index" "diff")))
     (if (not (or output has-line-prefix))
         (if kind (progn (require 'ngit-diff-no-index)
-                        (ngit-cmd-diff-no-index repo args kind))
+                        (ngit-diff-no-index--run repo args kind))
           (ngit-cmd-diff--repo repo args))
       (require 'ngit-diff-format)
       (ngit-diff-format--capture-output repo args kind output))))

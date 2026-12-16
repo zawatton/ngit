@@ -683,13 +683,18 @@ pairs, abbreviated object names, status and quoted paths."
     (ngit-diff-format--combined-dump lines cnt ctx)))
 
 
+(defvar ngit-diff-stat--no-oid nil
+  "Non-nil when change object names are not Git's (diff --no-index).
+diff.c:show_dirstat then cannot skip a pair as unmodified, so a pair
+with equal content still gets a damage of at least one.")
+
 (defun ngit-diff-stat--changes-damage (repo change)
   "Compute Git's diffcore damage for CHANGE in --dirstat=changes mode."
   (let* ((path (aref change 0))
          (old-path (or (aref change 8) path))
          (old-bin (aref change 3)) (new-bin (aref change 5)))
     (cond
-     ((and old-bin new-bin (equal old-bin new-bin)) 0)
+     ((and old-bin new-bin (equal old-bin new-bin) (not ngit-diff-stat--no-oid)) 0)
      ((or old-bin new-bin)
       (let* ((old (if old-bin
                       (or (and (> (length change) 10) (aref change 10))
@@ -717,7 +722,8 @@ pairs, abbreviated object names, status and quoted paths."
   (let (rows)
     (dolist (change changes)
       (let* ((old-bin (aref change 3)) (new-bin (aref change 5))
-             (unchanged (and old-bin new-bin (equal old-bin new-bin)))
+             (unchanged (and old-bin new-bin (equal old-bin new-bin)
+                             (not ngit-diff-stat--no-oid)))
              (damage
               (cond
                (unchanged 0)

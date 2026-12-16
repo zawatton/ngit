@@ -103,6 +103,36 @@ for args in "x nosuch" "nosuch x" "x" "x y z" "--no-index x" "--cached x y" "-- 
             "--no-index -- x y" "x y --stat" "--exit-code x y" "a/with\ space b/with\ space"; do
   eval "check diff $args"
 done
+# Outside a repository git_diff_ui_config still reads command-line,
+# environment and global config: renames, algorithm (validated with its
+# source's fatal line), dirstat (a bad value only warns), rename limit with
+# its warning, stat widths; a deleted file's dirstat row is /dev/.  Color
+# follows --color, color.diff and color.ui like the repository diff, moved
+# lines included; --check with color is refused.
+cd "$p" || exit 1
+printf '[diff]\n\tdirstat = lines\n\trenames = false\n' > "$out/gcfg"
+printf '[diff]\n\talgorithm = bogus\n' > "$out/badalg"
+for cfg in diff.renames=false diff.renames=copies diff.algorithm=patience \
+  diff.algorithm=bogus diff.dirstat=lines diff.dirstat=bogus diff.renameLimit=1 \
+  diff.statNameWidth=6 diff.statGraphWidth=4 color.ui=always color.diff=always \
+  diff.colorMoved=plain; do
+  for args in "a b" "--stat a b" "--dirstat -p a b" "-M --name-status ra rb" \
+    "--stat ra rb" "--color-moved=zebra ra rb"; do
+    # shellcheck disable=SC2086
+    check -c "$cfg" diff --no-index $args
+  done
+done
+for args in "--color a b" "--color=always --stat a b" "--color --color-moved=plain ra rb" \
+  "--color --no-color a b" "--color=bogus a b"; do
+  # shellcheck disable=SC2086
+  check diff --no-index $args
+done
+GIT_CONFIG_GLOBAL="$out/gcfg" check diff --no-index --dirstat -p a b
+GIT_CONFIG_GLOBAL="$out/badalg" check diff --no-index a b
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.renames GIT_CONFIG_VALUE_0=false check diff --no-index --stat ra rb
+"$ngit" diff --no-index --color --check a b > "$out/no" 2> "$out/ne"; nr=$?
+if [ $nr != 0 ] && [ ! -s "$out/no" ] && [ -s "$out/ne" ]; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL --color --check refusal (rc $nr)"; fi
 # Inside a repository: implicit only with a path outside the work tree.
 git init -q -b main "$out/r" && cd "$out/r" || exit 1
 mkdir -p d/e && echo 1 > d/x && echo 1 > d/e/y && echo 1 > g && echo 1 > main
