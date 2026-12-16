@@ -195,9 +195,20 @@ check --stdout --cover-letter -12
 check_dir --cover-letter -12
 check --stdout --cover-letter -n -k -2
 
+git mv many many-renamed && commit -m 'rename many'
+cp many-renamed many-copy && printf 'more\n' >> x && git add many-copy x && commit -m 'copy many'
+# Rename detection reaches the series diffstat (show_diffstat copies the
+# diff options): the range renames b and creates c, so copies differ too.
+for value in false true copies; do
+  for opts in '' '-M' '--no-renames' '-C' '-C -C' '--find-copies-harder' '-M90%'; do
+    # shellcheck disable=SC2086
+    check -c "diff.renames=$value" --stdout --cover-letter $opts -2
+  done
+done
+
 # Options whose effect on the cover diffstat is not ported.
 check_refused --stdout --cover-letter --stat -2
-check_refused --stdout --cover-letter -M -2
+check_refused --stdout --cover-letter -M --stat -2
 check_refused --stdout --cover-letter --color=always -2
 check_refused -c format.coverLetter=true --stdout --numstat -2
 

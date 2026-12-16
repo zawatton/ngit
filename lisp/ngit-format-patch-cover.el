@@ -13,6 +13,7 @@
 (declare-function ngit-mailmap-person "ngit-mailmap")
 (declare-function ngit--format-wrap "ngit-log")
 (declare-function ngit-dwim-ref "ngit-rev")
+(declare-function ngit-patch-diff-options--detect-changes "ngit-patch-diff-options")
 (declare-function ngit-diff--advanced-option-p "ngit-diff")
 
 (defvar ngit--out)
@@ -29,14 +30,18 @@
       (ngit--die-with 128 "fatal: %s: invalid cover from description mode" name)))
 
 (defun ngit-patch-cover-check-options (color args)
-  "Refuse diff options and colour with a cover letter: its diffstat would
-need them (show_diffstat copies rev->diffopt), which is not ported."
+  "Refuse diff options other than rename detection, and colour, with a
+cover letter: its diffstat would need them (show_diffstat copies
+rev->diffopt), which is not ported."
   (let ((rest args) (bad (and color "--color")))
     (while (and rest (not bad) (not (equal (car rest) "--")))
       (let ((arg (car rest)))
         (when (and (or (ngit-patch--diff-option-candidate-p arg)
                        (ngit-diff--advanced-option-p arg))
-                   (not (or (string= arg "--output") (string-prefix-p "--output=" arg))))
+                   (not (or (string= arg "--output") (string-prefix-p "--output=" arg)
+                            ;; Rename options reach the diffstat through
+                            ;; ngit-patch--detect-changes.
+                            (string-match-p "\\`\\(?:-[MC]\\|--find-renames\\|--find-copies\\|--no-renames\\)" arg))))
           (setq bad arg)))
       (setq rest (cdr rest)))
     (when bad
@@ -209,8 +214,11 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
     (when origin
       (let* ((old (ngit-seq-tree repo origin))
              (new (ngit-unhex (ngit--c-tree (car (last commits)))))
-             (changes (ngit-diffcore-rename
-                       repo (ngit-paths-filter-changes items (ngit-diff-trees repo old new)))))
+             (changes (progn
+                        (require 'ngit-patch-diff-options)
+                        (ngit-patch-diff-options--detect-changes
+                         repo (ngit-paths-filter-changes items (ngit-diff-trees repo old new))
+                         old items))))
         (let ((ngit--stat-width-fixed 72))
           (ngit--emit-stat (ngit--stat-entries repo changes)))
         (ngit--emit-summary changes)

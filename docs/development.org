@@ -445,6 +445,7 @@ sh test/diff-color.sh           # diff --color and color.diff/color.ui: work tre
 sh test/format-patch-headers.sh # format-patch Subject/From wrapping, RFC 2047, MIME, file names
 sh test/format-patch-summary.sh  # format-patch summary and numstat mail bodies, option combinations and output files
 sh test/format-patch-cover.sh    # format-patch --cover-letter: cover text, branch descriptions, shortlog, series diffstat, config
+sh test/format-patch-renames.sh  # format-patch rename/copy config and CLI options compared byte-for-byte with Git
 sh test/format-patch-binary.sh  # format-patch binary bodies: diff-delta.c deltas vs literals, am round trip
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)
 sh test/history-silent-fixes.sh # history pretty formats, notes and empty format-patch commits vs Git
@@ -491,6 +492,7 @@ sh test/log-raw.sh              # log/show --raw and --patch-with-raw, including
 sh test/log-date-limits.sh      # Git date parsing and log date limits in UTC and Asia/Tokyo
 sh test/approxidate-forms.sh    # broad Git approxidate token, numeric-date, clock, and zone parity corpus
 sh test/date-epoch-forms.sh     # epoch-adjacent date limits, historical zones, rev-parse date options
+sh test/date-dst-gap.sh         # ISO wall times in DST gaps and overlaps match glibc mktime
 sh test/compat-fixes.sh         # Git 2.47.3 compatibility regressions for ls-tree, log, show and diff
 sh test/ls-tree-opts.sh         # ls-tree directory, size, abbreviation and custom-format parity
 sh test/diff-reverse.sh         # diff -R side swapping across formats and path pairs

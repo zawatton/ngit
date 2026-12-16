@@ -8,6 +8,11 @@
 (defvar ngit-patch--no-stat)
 
 (declare-function ngit--cmd-format-patch-impl "ngit-format-patch")
+(declare-function ngit--config-boolean-value "ngit-config")
+(declare-function ngit--copy-harder-sources "ngit-diff")
+(declare-function ngit--diffcore-apply-options "ngit-diff")
+(declare-function ngit-diffcore-rename "ngit-rename")
+(declare-function ngit--parse-rename-score "ngit-diff")
 
 (defvar ngit-diff--check)
 (defvar ngit-diff--filter)
@@ -20,6 +25,9 @@
 (defvar ngit-diff--pickaxe-all)
 (defvar ngit-diff--pickaxe-regex)
 (defvar ngit-diff--rename-empty)
+(defvar ngit-patch--detect)
+(defvar ngit-patch--rename-minimum)
+(defvar ngit-patch--copies-harder)
 (defvar ngit-diff--rotate-to)
 (defvar ngit-diff--skip-to)
 (defvar ngit-diff--ws-error-highlight)
@@ -69,7 +77,11 @@
                     "--stat" "--no-stat" "--numstat" "--summary" "--stat-width" "--stat-name-width"
                     "--stat-graph-width" "--stat-count" "--dirstat"
                     "--dirstat-by-file" "--cumulative" "--compact-summary"
-                    "--no-compact-summary" "-M" "-p"))
+                    "--no-compact-summary" "-M" "--find-renames"
+                    "--no-renames" "-C" "--find-copies"
+                    "--find-copies-harder" "-p"))
+      (and (> (length arg) 2)
+           (member (substring arg 0 2) '("-M" "-C")))
       (seq-some (lambda (prefix) (string-prefix-p prefix arg))
                 '("--src-prefix=" "--dst-prefix=" "--line-prefix="
                   "--output-indicator-new=" "--output-indicator-old="
@@ -78,16 +90,61 @@
                   "--rotate-to=" "--skip-to=" "--pickaxe-string="
                   "--find-object=" "--stat=" "--stat-width="
                   "--stat-name-width=" "--stat-graph-width="
-                  "--stat-count=" "--dirstat="))
+                  "--stat-count=" "--dirstat=" "--find-renames="
+                  "--find-copies="))
       (and (> (length arg) 2)
            (member (substring arg 0 2) '("-S" "-G")))))
+
+(defun ngit-patch-diff-options--config-detect (entries)
+  "diff.renames from config ENTRIES as git_config_rename reads it."
+  (let ((found nil))
+    (while entries
+      (when (string= (car (car entries)) "diff.renames") (setq found (car entries)))
+      (setq entries (cdr entries)))
+    (cond ((null found) 'rename)
+          ((and (stringp (cdr found)) (member (downcase (cdr found)) '("copy" "copies")))
+           'copy)
+          ((ngit--config-boolean-value (cdr found) "diff.renames") 'rename))))
+
+(defun ngit-patch-diff-options--detect-changes (repo raw old items)
+  "Apply format-patch's rename or copy detection to RAW changes from OLD."
+  (cond
+   (ngit-patch--copies-harder
+    (ngit--diffcore-apply-options
+     repo raw t ngit-patch--rename-minimum 2
+     (and old (ngit--copy-harder-sources repo old raw items)) nil))
+   ((eq ngit-patch--detect 'rename)
+    (ngit-diffcore-rename repo raw nil ngit-patch--rename-minimum))
+   ((eq ngit-patch--detect 'copy)
+    (ngit--diffcore-apply-options repo raw t ngit-patch--rename-minimum 1 nil nil))
+   (t raw)))
+
+(defun ngit-patch-diff-options--score (arg)
+  "The rename score of -M/-C ARG (parse_rename_score), nil when absent."
+  (let ((value (cond ((string-match "\\`--find-\\(?:renames\\|copies\\)=" arg)
+                      (substring arg (match-end 0)))
+                     ((string-match "\\`-[MC]" arg) (substring arg 2)))))
+    (and value (not (string= value "")) (ngit--parse-rename-score value))))
 
 (defun ngit-patch-diff-options--parse (arg args)
   "Parse format-patch diff ARG and return the option result pair."
   (cond
-   ;; diff.c defaults to rename detection in this implementation; -M only
-   ;; makes the caller's intent explicit for format-patch.
-   ((string= arg "-M") (cons t args))
+   ;; diff.c: rename options apply in argv order; -M and -C also reset the
+   ;; score.  diff_opt_find_copies: a second -C (or -C after
+   ;; diff.renames=copies) means --find-copies-harder.
+   ((or (member arg '("-M" "--find-renames"))
+        (string-prefix-p "-M" arg) (string-prefix-p "--find-renames=" arg))
+    (setq ngit-patch--detect 'rename
+          ngit-patch--rename-minimum (ngit-patch-diff-options--score arg))
+    (cons t args))
+   ((string= arg "--no-renames") (setq ngit-patch--detect nil) (cons t args))
+   ((string= arg "--find-copies-harder") (setq ngit-patch--copies-harder t) (cons t args))
+   ((or (member arg '("-C" "--find-copies"))
+        (string-prefix-p "-C" arg) (string-prefix-p "--find-copies=" arg))
+    (when (eq ngit-patch--detect 'copy) (setq ngit-patch--copies-harder t))
+    (setq ngit-patch--detect 'copy
+          ngit-patch--rename-minimum (ngit-patch-diff-options--score arg))
+    (cons t args))
    ;; builtin/log.c: format-patch documents -p as a synonym of --no-stat
    ;; (both set DIFF_FORMAT_PATCH, which drops the default diffstat).
    ((member arg '("-p" "--no-stat"))

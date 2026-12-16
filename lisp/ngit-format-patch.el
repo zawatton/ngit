@@ -131,10 +131,15 @@ current line already taken; ADDRESS selects the stricter phrase set."
 (declare-function ngit-patch-diff-options--option-p "ngit-patch-diff-options")
 (declare-function ngit-patch-diff-options--parse "ngit-patch-diff-options")
 (declare-function ngit-patch-diff-options--run "ngit-patch-diff-options")
+(declare-function ngit-patch-diff-options--config-detect "ngit-patch-diff-options")
+(declare-function ngit-patch-diff-options--detect-changes "ngit-patch-diff-options")
 
-(defvar ngit-patch--color nil
-  "Non-nil when format-patch was given --color[=always].  Unlike diff and
-log, format-patch ignores color.ui and color.diff.")
+;; Per-run state, bound by ngit--cmd-format-patch-impl and read only within
+;; it.  These are declarations: each top-level form of this file is
+;; evaluated when it loads, on every format-patch run (~64k instructions
+;; a form in NeLisp), so none of them carries a global value.
+;; ngit-patch--color: --color[=always] (format-patch ignores color.ui).
+(defvar ngit-patch--color)
 
 (defvar ngit-diff--aggregate-moved-output)
 (defvar ngit-diff--binary-patch-function)
@@ -142,8 +147,8 @@ log, format-patch ignores color.ui and color.diff.")
 (defvar ngit-diff--color-moved-config-mode)
 (defvar ngit-diff--color-moved-mode)
 (defvar ngit-diff--word-color-no-ansi)
-(defvar ngit-patch--moved-settings nil)
-(defvar ngit-patch--moved-palette nil)
+(defvar ngit-patch--moved-settings)
+(defvar ngit-patch--moved-palette)
 (defvar ngit--attr-skip-index)
 (defvar ngit--out)
 (defvar ngit--pp-color)
@@ -164,16 +169,20 @@ log, format-patch ignores color.ui and color.diff.")
 (defvar ngit-xdiff-indent-heuristic)
 (defvar ngit-diff-format--line-prefix)
 (defvar ngit-diff-stat--dirstat)
-(defvar ngit-patch--explicit-diff-format nil)
-(defvar ngit-patch--diff-formats nil)
-(defvar ngit-patch--notes-refs :disabled
-  "Notes refs requested by format-patch, or :disabled when notes are off.")
-(defvar ngit-patch--notes-default nil
-  "Non-nil when format-patch should include configured notes refs.")
-(defvar ngit-patch--keep-subject nil
-  "Non-nil when format-patch should omit its [PATCH] subject prefix.")
-(defvar ngit-patch--no-stat nil
-  "Non-nil when format-patch suppresses its default diffstat.")
+;; --stat/--numstat/... requests, and -p/--no-stat.
+(defvar ngit-patch--explicit-diff-format)
+(defvar ngit-patch--diff-formats)
+(defvar ngit-patch--no-stat)
+;; Notes refs requested, or :disabled when notes are off; whether the
+;; configured refs are included; -k.
+(defvar ngit-patch--notes-refs)
+(defvar ngit-patch--notes-default)
+(defvar ngit-patch--keep-subject)
+;; detect_rename (nil, rename or copy), the -M/-C score (nil for the
+;; default) and find_copies_harder.
+(defvar ngit-patch--detect)
+(defvar ngit-patch--rename-minimum)
+(defvar ngit-patch--copies-harder)
 
 (defun ngit-patch--color-moved-output (diff repo)
   "Apply format-patch moved-line coloring to the complete DIFF."
@@ -189,7 +198,9 @@ log, format-patch ignores color.ui and color.diff.")
 
 (defun ngit-patch--diff-option-candidate-p (arg)
   "Cheaply identify ARG as a possible format-patch diff option."
-  (or (member arg '("-W" "-D" "-a" "-S" "-G" "-M" "-p"))
+  (or (member arg '("-W" "-D" "-a" "-S" "-G" "-M" "-p" "-C"))
+      (string-prefix-p "-M" arg)
+      (string-prefix-p "-C" arg)
       (string-prefix-p "-I" arg)
       (and (> (length arg) 2)
            (or (and (memq (aref arg 0) '(?-))
@@ -212,7 +223,7 @@ log, format-patch ignores color.ui and color.diff.")
                                           "--no-stat" "--numstat"
                                           "--no-text" "--no-ext-diff"
                                           "--no-textconv" "--no-rename-empty"
-                                          "--no-compact-summary")))
+                                          "--no-compact-summary" "--no-renames")))
                         (?o (or (string-prefix-p "--output-indicator-" arg)
                                 (member arg '("--output-indicator-new"
                                               "--output-indicator-old"
@@ -231,9 +242,12 @@ log, format-patch ignores color.ui and color.diff.")
                                 (string-prefix-p "--color-moved" arg)
                                 (string-prefix-p "--color-words" arg)))
                         (?r (or (string-prefix-p "--rotate-to" arg)
-                                (string-prefix-p "--rename-empty" arg)))
+                                (string-prefix-p "--rename-empty" arg)
+                                (string-prefix-p "--no-renames" arg)))
                         (?f (or (string-prefix-p "--function-context" arg)
-                                (string-prefix-p "--find-object" arg)))
+                                (string-prefix-p "--find-object" arg)
+                                (string-prefix-p "--find-renames" arg)
+                                (string-prefix-p "--find-copies" arg)))
                         (?p (or (string-prefix-p "--pickaxe-" arg)
                                 (string-prefix-p "--patience" arg)))
                         (?u (string-prefix-p "--submodule" arg))
@@ -268,8 +282,12 @@ log, format-patch ignores color.ui and color.diff.")
          (parents (ngit--c-parents c))
          (old (and parents (ngit-seq-tree repo (ngit--c-hex (car parents)))))
          (new (ngit-unhex (ngit--c-tree c)))
-         (changes (ngit-diffcore-rename
-                   repo (ngit-paths-filter-changes items (ngit-diff-trees repo old new))))
+         (changes (let ((raw (ngit-paths-filter-changes
+                              items (ngit-diff-trees repo old new))))
+                    (if (and (eq ngit-patch--detect 'rename) (not ngit-patch--copies-harder))
+                        (ngit-diffcore-rename repo raw nil ngit-patch--rename-minimum)
+                      (require 'ngit-patch-diff-options)
+                      (ngit-patch-diff-options--detect-changes repo raw old items))))
          (select-pairs (or ngit-diff--filter ngit-diff--pickaxe
                            ngit-diff--rotate-to ngit-diff--skip-to))
          (author (ngit--split-ident (ngit--c-author c)))
@@ -403,10 +421,20 @@ so the walk reports it under its own name."""
         (ngit-patch--notes-refs :disabled)
         (ngit-patch--notes-default nil)
         (ngit-patch--keep-subject nil)
+        (ngit-patch--explicit-diff-format nil) (ngit-patch--diff-formats nil)
+        (ngit-patch--no-stat nil)
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil) (ngit-diff--word-diff-regex nil)
         (ngit-diff--color-moved-mode nil) (ngit-diff--color-moved-config-mode nil)
         (ngit-diff--color-moved-ws nil)
+        ;; git_diff_ui_config's diff.renames, then the options in argv order.
+        (ngit-patch--detect (if (assoc "diff.renames" (ngit-config-entries repo))
+                                (progn (require 'ngit-patch-diff-options)
+                                       (ngit-patch-diff-options--config-detect
+                                        (ngit-config-entries repo)))
+                              'rename))
+        (ngit-patch--rename-minimum nil)
+        (ngit-patch--copies-harder nil)
         (ngit-xdiff-algorithm nil) (ngit-xdiff-anchors nil)
         (ngit-xdiff-indent-heuristic (ngit-config-bool repo "diff.indentheuristic" t))
         (paths nil))
