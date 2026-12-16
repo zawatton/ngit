@@ -4,7 +4,7 @@
 
 ;; revision.c handle_revision_pseudo_opt adds, for --all, the HEAD of every
 ;; other worktree (refs.c other_head_refs) unless --single-worktree came
-;; first.  Loaded only when the repository has linked worktrees.
+;; first.  Loaded only for --all.
 
 ;;; Code:
 
@@ -13,6 +13,7 @@
 (declare-function ngit-repo-commondir "ngit-store" (repo))
 (declare-function ngit-repo-gitdir "ngit-store" (repo))
 (declare-function ngit-resolve-ref "ngit-rev" (repo name &optional depth))
+(declare-function ngit-commit "ngit-log" (hex))
 
 (defun ngit-worktree-other-heads (repo)
   "Return the HEAD object names of the worktrees of REPO other than its own.
@@ -38,6 +39,12 @@ administrative directory without a readable, non-empty gitdir file."
         (let ((hex (ngit-resolve-ref (ngit--make-repo dir nil) "HEAD")))
           (when hex (push hex out)))))
     (nreverse out)))
+
+(defun ngit-worktree-heads-add (repo flags pending)
+  "Push the other worktrees' HEAD commits onto PENDING with FLAGS."
+  (dolist (hex (ngit-worktree-other-heads repo))
+    (push (cons (ngit-commit hex) flags) pending))
+  pending)
 
 (provide 'ngit-worktree-heads)
 

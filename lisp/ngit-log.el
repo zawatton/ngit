@@ -15,7 +15,7 @@
 ;;; Code:
 
 (declare-function ngit--parse-approxidate "ngit-date" (s &optional careful))
-(declare-function ngit-worktree-other-heads "ngit-worktree-heads" (repo))
+(declare-function ngit-worktree-heads-add "ngit-worktree-heads" (repo flags pending))
 (declare-function ngit-log-diff-options--emit-check "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--finish-parse "ngit-log-diff-options")
 (declare-function ngit-log-diff-options--next-selected "ngit-log-diff-options")
@@ -3422,13 +3422,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (when c (push (cons c flags) pending)))))
           ;; revision.c: --all also takes the other worktrees' HEADs
           ;; (other_head_refs) unless --single-worktree came before it.
-          (unless (or single-worktree
-                      (not (file-directory-p
-                            (expand-file-name "worktrees" (ngit-repo-commondir repo)))))
+          (unless single-worktree
             (require 'ngit-worktree-heads)
-            (dolist (h (ngit-worktree-other-heads repo))
-              (let ((c (ngit--rev-commit repo h)))
-                (when c (push (cons c flags) pending))))))
+            (setq pending (ngit-worktree-heads-add repo flags pending))))
          ((string= a "--single-worktree") (setq single-worktree t))
          ((or (string= a "--branches") (string-prefix-p "--branches=" a))
           (setq seen-rev t)

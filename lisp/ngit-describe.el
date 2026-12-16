@@ -8,7 +8,7 @@
 (require 'ngit-log)
 
 (declare-function ngit--parse-approxidate "ngit-date" (s &optional careful))
-(declare-function ngit-worktree-other-heads "ngit-worktree-heads" (repo))
+(declare-function ngit-worktree-heads-add "ngit-worktree-heads" (repo flags pending))
 
 (defvar ngit-inspect--pending nil)
 (defvar ngit-inspect--object-directories nil)
@@ -34,12 +34,9 @@
             (when h (push (cons (ngit-commit h) flags) pending)))
           ;; revision.c: --all also takes the other worktrees' HEADs
           ;; (other_head_refs) unless --single-worktree came before it.
-          (unless (or single-worktree
-                      (not (file-directory-p
-                            (expand-file-name "worktrees" (ngit-repo-commondir repo)))))
+          (unless single-worktree
             (require 'ngit-worktree-heads)
-            (dolist (h (ngit-worktree-other-heads repo))
-              (push (cons (ngit-commit h) flags) pending))))
+            (setq pending (ngit-worktree-heads-add repo flags pending))))
          ((string= a "--single-worktree") (setq single-worktree t))
          ((string= a "--not") (setq flags (logxor flags (logior ngit-uninteresting ngit-bottom))))
          ((string= a "--reverse")
