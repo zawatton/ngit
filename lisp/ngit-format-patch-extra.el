@@ -22,6 +22,7 @@
 (defvar ngit-diff--mark-blank-eof)
 (defvar ngit--pp-color)
 (defvar ngit-diff-stat--dirstat)
+(defvar ngit-patch--context)
 (defvar ngit-diff-stat--name-width)
 (defvar ngit-diff-stat--graph-width)
 (defvar ngit--stat-width-fixed)
@@ -55,7 +56,7 @@
                                (ngit--emit-summary changes)))
                            (when changes (ngit--emit "\n"))
                            (dolist (change changes)
-                             (ngit--emit-patch repo change 3))
+                             (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)))
                            (apply #'concat (nreverse ngit--out)))))
             (ngit--emit (if (or note (not ngit-patch--no-stat)) "---\n" "")
                         note
@@ -86,7 +87,7 @@
                             (ngit--emit-summary changes))
                           (apply #'concat (nreverse ngit--out))))
                  (patch (let ((ngit--out nil))
-                          (dolist (change changes) (ngit--emit-patch repo change 3))
+                          (dolist (change changes) (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)))
                           (apply #'concat (nreverse ngit--out))))
                  (diff (cond
                         ((and (memq 'dirstat ngit-patch--diff-formats)

@@ -13,12 +13,18 @@
 (declare-function ngit-mailmap-person "ngit-mailmap")
 (declare-function ngit--format-wrap "ngit-log")
 (declare-function ngit-dwim-ref "ngit-rev")
+(declare-function ngit-diffcore-rename "ngit-rename")
+(declare-function ngit-patch-diff-options--relative-changes "ngit-patch-diff-options")
 (declare-function ngit-patch-diff-options--detect-changes "ngit-patch-diff-options")
 (declare-function ngit-diff--emit-stat "ngit-diff-stat")
 (declare-function ngit--color-log-diff "ngit-log" (diff))
 (declare-function ngit-diff--advanced-option-p "ngit-diff")
 
 (defvar ngit--out)
+(defvar ngit-patch--detect)
+(defvar ngit-patch--relative-active)
+(defvar ngit-patch--copies-harder)
+(defvar ngit-patch--rename-minimum)
 (defvar ngit--stat-width-fixed)
 (defvar ngit--pp-color)
 (defvar ngit-patch--color)
@@ -43,6 +49,7 @@
         (when (and (or (ngit-patch--diff-option-candidate-p arg)
                        (ngit-diff--advanced-option-p arg))
                    (not (or (string= arg "--output") (string-prefix-p "--output=" arg)
+                            (string-match-p "\\`-U[0-9]+\\'" arg)
                             ;; Diff options parsed by format-patch and consumed
                             ;; by show_diffstat in builtin/log.c.
                             (member arg '("-p" "--no-stat" "--stat" "--summary"
@@ -53,6 +60,13 @@
                                          "--patience" "--histogram"
                                          "--minimal" "--indent-heuristic"
                                          "--no-indent-heuristic" "--color-moved"
+                                         "-U0" "--binary" "--no-binary" "--full-index"
+                                         "--no-full-index" "--abbrev" "--no-abbrev"
+                                         "--no-relative"
+                                         "--relative" "--no-relative" "-w" "-b"
+                                         "--ignore-all-space" "--ignore-space-change"
+                                         "--ignore-space-at-eol" "--ignore-cr-at-eol"
+                                         "--ignore-blank-lines"
                                          "--word-diff" "--word-diff=color"
                                          "--word-diff=plain" "--word-diff=porcelain"
                                          "--word-diff=none" "--color"
@@ -68,6 +82,9 @@
                             (string-prefix-p "--word-diff=" arg)
                             (string-prefix-p "--color-moved=" arg)
                             (string-prefix-p "--ignore-matching-lines=" arg)
+                            (string-prefix-p "--unified=" arg)
+                            (string-prefix-p "--abbrev=" arg)
+                            (string-prefix-p "--relative=" arg)
                             (string-prefix-p "-I" arg)
                             ;; Rename options reach the diffstat through
                             ;; ngit-patch--detect-changes.
@@ -244,17 +261,25 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
     (when origin
       (let* ((old (and origin (ngit-unhex (ngit-peel repo origin 'tree))))
              (new (ngit-unhex (ngit--c-tree (car (last commits)))))
-             (changes (progn
+             (raw (let ((r (ngit-paths-filter-changes items (ngit-diff-trees repo old new))))
+                    (if (and (boundp 'ngit-patch--relative-active)
+                             (memq ngit-patch--relative-active '(t config)))
+                        (ngit-patch-diff-options--relative-changes r)
+                      r)))
+             ;; As ngit-patch--mail: plain rename detection needs neither the
+             ;; option parser nor diff-format.
+             (changes (if (and (eq ngit-patch--detect 'rename) (not ngit-patch--copies-harder))
+                          (ngit-diffcore-rename repo raw nil ngit-patch--rename-minimum)
                         (require 'ngit-patch-diff-options)
-                        (ngit-patch-diff-options--detect-changes
-                         repo (ngit-paths-filter-changes items (ngit-diff-trees repo old new))
-                         old items))))
+                        (ngit-patch-diff-options--detect-changes repo raw old items))))
         (let ((ngit--pp-color ngit-patch--color)
               (ngit-diff--aggregate-moved-output t)
               (ngit-diff--mark-blank-eof ngit-patch--color))
           (when ngit-patch--color (require 'ngit-diff-options))
           (require 'ngit-diff-stat)
           (let ((stat (let ((ngit--out nil))
+                        ;; ngit-diff--stat-entries already shows paths relative
+                        ;; to ngit-diff--relative-prefix.
                         (ngit-diff--emit-stat (ngit-diff--stat-entries repo changes))
                         (apply #'concat (nreverse ngit--out)))))
             (ngit--emit (if ngit-patch--color

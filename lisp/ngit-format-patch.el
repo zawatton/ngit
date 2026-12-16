@@ -9,6 +9,9 @@
 (eval-when-compile (require 'ngit-sequencer))
 
 (declare-function ngit-diff-format--prepare-changes "ngit-diff-format")
+(declare-function ngit-patch-diff-options--relative-changes "ngit-patch-diff-options")
+(declare-function ngit-patch-diff-options--config-relative "ngit-patch-diff-options")
+(declare-function ngit-patch-diff-options--relative-stat-entries "ngit-patch-diff-options")
 
 (defun ngit-patch--non-ascii-p (s)
   (let ((i 0) (n (length s)) (found nil))
@@ -166,16 +169,22 @@ means that many columns of the first line are already used."
 (defvar ngit-patch--detect)
 (defvar ngit-patch--rename-minimum)
 (defvar ngit-patch--copies-harder)
+(defvar ngit-patch--context)
+(defvar ngit-patch--binary-enabled)
+(defvar ngit-patch--relative-active)
 
 (defun ngit-patch--diff-option-candidate-p (arg)
   "Cheaply identify ARG as a possible format-patch diff option."
-  (or (member arg '("-W" "-D" "-a" "-S" "-G" "-M" "-p" "-C"))
+  (or (member arg '("-W" "-D" "-a" "-S" "-G" "-M" "-p" "-C" "-w" "-b" "-U"))
+      (member arg '("--ignore-all-space" "--ignore-space-change"
+                    "--ignore-space-at-eol" "--ignore-cr-at-eol"
+                    "--ignore-blank-lines"))
       (string-prefix-p "-M" arg)
       (string-prefix-p "-C" arg)
       (string-prefix-p "-I" arg)
       (and (> (length arg) 2)
-           (or (and (memq (aref arg 0) '(?-))
-                    (memq (aref arg 1) '(?S ?G)))
+               (or (and (memq (aref arg 0) '(?-))
+                    (memq (aref arg 1) '(?S ?G ?U)))
                (and (= (aref arg 0) ?-)
                     (= (aref arg 1) ?-)
                     (let ((ch (aref arg 2)))
@@ -191,11 +200,17 @@ means that many columns of the first line are already used."
                                 (string-prefix-p "--diff-filter" arg)
                                 (string-prefix-p "--default-prefix" arg)))
                         (?l (string-prefix-p "--line-prefix" arg))
-                        (?n (member arg '("--no-prefix" "--no-function-context"
+                        (?n (or (member arg '("--no-prefix" "--no-function-context"
                                           "--no-stat" "--numstat"
                                           "--no-text" "--no-ext-diff"
                                           "--no-textconv" "--no-rename-empty"
-                                          "--no-compact-summary" "--no-renames")))
+                                          "--no-compact-summary" "--no-renames"
+                                          "--no-full-index" "--no-binary"
+                                          "--no-abbrev" "--no-relative"))
+                                (string-prefix-p "--no-full-index=" arg)
+                                (string-prefix-p "--no-binary=" arg)
+                                (string-prefix-p "--no-abbrev=" arg)
+                                (string-prefix-p "--no-relative=" arg)))
                         (?o (or (string-prefix-p "--output-indicator-" arg)
                                 (member arg '("--output-indicator-new"
                                               "--output-indicator-old"
@@ -207,6 +222,7 @@ means that many columns of the first line are already used."
                         (?i (or (string-prefix-p "--inter-hunk-context" arg)
                                 (string-prefix-p "--ita-" arg)
                                 (string-prefix-p "--irreversible-delete" arg)
+                                (string-prefix-p "--ignore-" arg)
                                 (string-prefix-p "--ignore-matching-lines" arg)))
                         (?c (or (string-prefix-p "--compact-summary" arg)
                                 (string-prefix-p "--cumulative" arg)
@@ -215,20 +231,27 @@ means that many columns of the first line are already used."
                                 (string-prefix-p "--color-words" arg)))
                         (?r (or (string-prefix-p "--rotate-to" arg)
                                 (string-prefix-p "--rename-empty" arg)
+                                (string-prefix-p "--relative" arg)
                                 (string-prefix-p "--no-renames" arg)))
                         (?f (or (string-prefix-p "--function-context" arg)
                                 (string-prefix-p "--find-object" arg)
                                 (string-prefix-p "--find-renames" arg)
-                                (string-prefix-p "--find-copies" arg)))
+                                (string-prefix-p "--find-copies" arg)
+                                (string-prefix-p "--full-index" arg)))
                         (?p (or (string-prefix-p "--pickaxe-" arg)
                                 (string-prefix-p "--patience" arg)))
-                        (?u (string-prefix-p "--submodule" arg))
+                        (?u (or (string-prefix-p "--submodule" arg)
+                                (string-prefix-p "--unified" arg)))
                         (?t (string-prefix-p "--text" arg))
                         (?e (string-prefix-p "--ext-diff" arg))
                         (?m (or (string-prefix-p "--minimal" arg)
                                 (string-prefix-p "--diff-algorithm" arg)))
                         (?h (string-prefix-p "--histogram" arg))
-                        (?a (string-prefix-p "--anchored" arg)))))))))
+                        (?a (or (string-prefix-p "--anchored" arg)
+                                (string-prefix-p "--abbrev" arg)
+                                (string-prefix-p "--no-abbrev" arg)))
+                        (?U (string-prefix-p "--unified" arg))
+                        (?b (string-prefix-p "--binary" arg)))))))))
 
 
 ;;;###autoload
@@ -251,6 +274,9 @@ means that many columns of the first line are already used."
          (new (ngit-unhex (ngit--c-tree c)))
          (changes (let ((raw (ngit-paths-filter-changes
                               items (ngit-diff-trees repo old new))))
+                    (when (and (boundp 'ngit-patch--relative-active)
+                               (memq ngit-patch--relative-active '(t config)))
+                      (setq raw (ngit-patch-diff-options--relative-changes raw)))
                     (if (and (eq ngit-patch--detect 'rename) (not ngit-patch--copies-harder))
                         (ngit-diffcore-rename repo raw nil ngit-patch--rename-minimum)
                       (require 'ngit-patch-diff-options)
@@ -266,10 +292,12 @@ means that many columns of the first line are already used."
                  (ngit-notes-for-object repo hex ngit-patch--notes-refs t)))
          (ngit--out nil)
          (ngit-diff--binary-patch-function
-          (lambda (old new)
+          (when (or (not (boundp 'ngit-patch--binary-enabled))
+                    ngit-patch--binary-enabled)
+           (lambda (old new)
             ;; Only a selected binary pair needs the literal encoder.
             (require 'ngit-binary-patch)
-            (ngit-binary-patch-emit old new (ngit--loose-level repo)))))
+            (ngit-binary-patch-emit old new (ngit--loose-level repo))))))
     (when select-pairs
       (setq changes
             (condition-case err
@@ -303,13 +331,19 @@ means that many columns of the first line are already used."
                (ngit-diff--mark-blank-eof ngit-patch--color)
                (_options (when ngit-patch--color (require 'ngit-diff-options)))
                (diff (let ((ngit--out nil))
-                       (let ((entries (ngit--stat-entries repo changes))
+                       (let* ((entries (ngit--stat-entries repo changes))
+                              (entries (if (and (boundp 'ngit-patch--relative-active)
+                                                (memq ngit-patch--relative-active '(t config)))
+                                           (ngit-patch-diff-options--relative-stat-entries entries)
+                                         entries))
                              (ngit--stat-width-fixed 72))
                          (ngit--emit-stat entries)
                          (ngit--emit-summary changes))
                        (ngit--emit "\n")
                        (dolist (change changes)
-                         (ngit--emit-patch repo change 3))
+                         (ngit--emit-patch
+                          repo change
+                          (if (boundp 'ngit-patch--context) ngit-patch--context 3)))
                        (apply #'concat (nreverse ngit--out)))))
           (ngit--emit "---\n"
                       (if ngit-patch--color
@@ -441,7 +475,7 @@ so the walk reports it under its own name."""
               (or (and (ngit-patch--diff-option-candidate-p arg)
                        (require 'ngit-patch-diff-options)
                        (when (ngit-patch-diff-options--option-p arg)
-                         (ngit-patch-diff-options--parse arg args)))
+                         (ngit-patch-diff-options--parse arg args repo)))
                   (and (ngit-diff--advanced-option-p arg)
                        (require 'ngit-diff-options)
                        (ngit-diff-options--parse arg args "format-patch")))))
@@ -520,6 +554,13 @@ so the walk reports it under its own name."""
           (cond ((string= key "format.coverletter") (setq config-cover (car entries)))
                 ((string= key "format.coverfromdescription")
                  (setq config-mode (cdr (car entries))))
+                ;; diff.relative (git_diff_ui_config) applies unless the
+                ;; command line said --relative or --no-relative.
+                ((and (string= key "diff.relative")
+                      (or (not (boundp 'ngit-patch--relative-active))
+                          (memq ngit-patch--relative-active '(unset config))))
+                 (require 'ngit-patch-diff-options)
+                 (ngit-patch-diff-options--config-relative repo (cdr (car entries))))
                 ((member key '("format.thread" "format.useautobase"))
                  (require 'ngit-format-patch-series)
                  (setq series (ngit-patch-series-config (or series (ngit-patch-series-new))

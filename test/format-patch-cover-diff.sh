@@ -107,8 +107,7 @@ for cfg in format.coverLetter=true color.ui=always diff.colorMoved=zebra \
   check_cfg "$cfg" --stat
 done
 # Options whose cover-letter effect is not ported must fail loudly.
-for opt in -U1 --unified=1 --full-index --binary --abbrev=8 --relative -w \
-  --ignore-all-space -W --no-prefix --inter-hunk-context=2; do
+for opt in -W --no-prefix --inter-hunk-context=2; do
   "$ngit" format-patch --stdout --cover-letter -2 "$opt" >"$out/ngit" 2>"$out/err"; ns=$?
   if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
   else fail=$((fail + 1)); echo "FAIL refusal $opt (status $ns)"; fi
