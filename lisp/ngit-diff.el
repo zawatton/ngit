@@ -17,6 +17,7 @@
 (declare-function ngit-merge-bases "ngit-log" (repo one twos))
 (declare-function ngit-native-write-stderr "ngit-native" (string))
 (declare-function ngit-verify-filename "ngit-cli" (repo arg diagnose failure))
+(declare-function ngit-diff-stat--counts-separator-p "ngit-diff-stat" (repo formats))
 (declare-function ngit-verify-non-filename "ngit-cli" (repo arg))
 (declare-function ngit-cli-options--long-option-prefix-p "ngit-cli-options"
                   (command arg))
@@ -1210,7 +1211,7 @@ a path outside the work tree, two paths are compared
          (let ((value (ngit-config-get repo "diff.dirstat")))
            (when value
              (require 'ngit-diff-stat)
-             (ngit-diff-stat--parse-dirstat-option value))))
+             (ngit-diff-stat--parse-dirstat-option value t))))
         (ngit-diff-stat--dirstat-cumulative nil)
         ;; Eager, as git_default_core_config() rejects a bad value up front.
         (ngit--quote-high-bytes (ngit-config-bool repo "core.quotepath" t))
@@ -1666,7 +1667,8 @@ a path outside the work tree, two paths are compared
                    (seq-some (lambda (format) (memq format '(stat shortstat numstat dirstat))) formats))
           (require 'ngit-diff-stat)
           (ngit-diff--emit-stats repo changes formats ctx)
-          (setq separator (and changes t)))
+          (when (ngit-diff-stat--counts-separator-p repo formats)
+            (setq separator (and changes t))))
         (when (and (not quiet) (not ngit-diff--check) (memq 'summary formats))
           (require 'ngit-log)
           (let ((summary (seq-filter

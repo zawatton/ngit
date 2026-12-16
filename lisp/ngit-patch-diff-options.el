@@ -3,6 +3,8 @@
 ;;; Code:
 
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
+(declare-function ngit-config-get "ngit-config" (repo key))
+(declare-function ngit-diff-stat--parse-dirstat-option "ngit-diff-stat" (value &optional config))
 
 (require 'ngit-diff-format)
 (defvar ngit-patch--no-stat)
@@ -288,10 +290,7 @@ diff_addremove do before rename detection."
                    arg args ngit-patch--diff-formats "format-patch")))
       (when (cdr parsed)
         (setq ngit-patch--explicit-diff-format t))
-      (setq ngit-patch--diff-formats (cdr parsed)
-            ngit-diff-stat--dirstat-cumulative
-            (or ngit-diff-stat--dirstat-cumulative
-                (memq 'dirstat (cdr parsed))))
+      (setq ngit-patch--diff-formats (cdr parsed))
       (cons t (car parsed))))))
 
 (defun ngit-patch-diff-options--run (repo args)
@@ -314,7 +313,13 @@ diff_addremove do before rename detection."
         (ngit-diff-format--indicator-context nil)
         (ngit-diff-stat--width nil) (ngit-diff-stat--name-width nil)
         (ngit-diff-stat--graph-width nil) (ngit-diff-stat--count nil)
-        (ngit-diff-stat--compact-summary nil) (ngit-diff-stat--dirstat nil)
+        (ngit-diff-stat--compact-summary nil)
+        ;; git_diff_ui_config reads diff.dirstat before the command line.
+        (ngit-diff-stat--dirstat
+         (let ((value (ngit-config-get repo "diff.dirstat")))
+           (when value
+             (require 'ngit-diff-stat)
+             (ngit-diff-stat--parse-dirstat-option value t))))
         (ngit-diff-stat--dirstat-cumulative nil)
         (ngit-patch--diff-formats nil) (ngit-patch--explicit-diff-format nil)
         (ngit-patch--no-stat nil)

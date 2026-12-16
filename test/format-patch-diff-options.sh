@@ -196,5 +196,24 @@ for opts in '-U0 -W' '-W --unified=5'; do
   if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
   else fail=$((fail + 1)); echo "FAIL refusal $opts (status $ns)"; fi
 done
+# diff_flush: only stat, shortstat, numstat and dirstat by lines count
+# toward the patch separator; --dirstat alone is noncumulative (a nested
+# directory's share is not added to its parent).  diff.dirstat is read
+# before the command line; a bad value only warns, keeping what parsed.
+for cfg in '' diff.dirstat=lines diff.dirstat=files,0 diff.dirstat=cumulative \
+  diff.dirstat=bogus diff.dirstat=lines,5x,bogus; do
+  for cmd in 'format-patch --stdout -4' 'format-patch --stdout --cover-letter -4' \
+    'diff HEAD~3 HEAD~2' 'log -3' 'show HEAD~2' 'log --graph -3'; do
+    for opts in '--dirstat' '--dirstat -p' '--dirstat=files' '--cumulative' \
+      '--dirstat --stat' '--dirstat --summary' '--dirstat=lines' '--stat'; do
+      case $cmd in format-patch*) ;; *) case $opts in *-p*) ;; *) opts="$opts -p" ;; esac ;; esac
+      # shellcheck disable=SC2086
+      if [ -n "$cfg" ]; then check_rel "$r" -c "$cfg" $cmd $opts
+      else check_rel "$r" $cmd $opts; fi
+    done
+  done
+done
+check_rel "$r" diff --dirstat=bogus,x5 HEAD~3 HEAD~2
+check_rel "$r" diff --dirstat=5x HEAD~3 HEAD~2
 echo "format-patch-diff-options: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

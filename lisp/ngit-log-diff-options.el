@@ -5,6 +5,7 @@
 (declare-function ngit-attrs "ngit-match" (repo path names))
 (declare-function ngit--cmd-log-impl "ngit-log" (repo args))
 (declare-function ngit-config-get "ngit-config" (repo key))
+(declare-function ngit-diff-stat--parse-dirstat-option "ngit-diff-stat" (value &optional config))
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--die-with "ngit-cli" (status fmt &rest args))
 (declare-function ngit--emit "ngit-cli" (&rest strings))
@@ -252,7 +253,14 @@
                    (ngit-diff-stat--width nil) (ngit-diff-stat--name-width nil)
                    (ngit-diff-stat--graph-width nil) (ngit-diff-stat--count nil)
                    (ngit-diff-stat--compact-summary nil)
-                   (ngit-diff-stat--dirstat nil) (ngit-diff-stat--dirstat-cumulative nil)
+                   ;; git_diff_ui_config reads diff.dirstat before the
+                   ;; command line, so --dirstat starts from it.
+                   (ngit-diff-stat--dirstat
+                    (let ((value (ngit-config-get repo "diff.dirstat")))
+                      (when value
+                        (require 'ngit-diff-stat)
+                        (ngit-diff-stat--parse-dirstat-option value t))))
+                   (ngit-diff-stat--dirstat-cumulative nil)
                    (ngit--out nil)
                    (status (ngit--cmd-log-impl repo args)))
               (cons status (apply #'concat (nreverse ngit--out)))))

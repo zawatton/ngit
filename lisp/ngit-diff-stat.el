@@ -8,6 +8,7 @@
 ;;; Code:
 
 (require 'ngit-diff-stat-layout)
+(declare-function ngit-native-write-stderr "ngit-native" (string))
 
 (defvar ngit-diff--zero nil)
 (defvar ngit-mode-symlink)
@@ -57,9 +58,14 @@
       ('count (setq ngit-diff-stat--count (and (/= n 0) (max 0 n))))
       (_ (ngit--die-with 129 "fatal: invalid stat width kind")))))
 
-(defun ngit-diff-stat--parse-dirstat-option (value)
+(defvar ngit-diff-stat--config-warned nil
+  "Non-nil once a bad diff.dirstat value has been reported.")
+
+(defun ngit-diff-stat--parse-dirstat-option (value &optional config)
   "Parse dirstat VALUE into (MODE PERMILLE CUMULATIVE-SETTING).
-When VALUE is nil, preserve the current setting or use Git's defaults."
+When VALUE is nil, preserve the current setting or use Git's defaults.
+When CONFIG is non-nil VALUE is diff.dirstat: as git_diff_ui_config,
+errors only warn and the parameters that parsed are kept."
   (let* ((current (or ngit-diff-stat--dirstat '(changes 30)))
          (mode (if (memq (nth 0 current) '(changes files lines))
                    (nth 0 current) 'changes))
@@ -87,14 +93,21 @@ When VALUE is nil, preserve the current setting or use Git's defaults."
         (push (cons 'cutoff part) errors))
        ((not (string= part "")) (push (cons 'unknown part) errors))))
     (when errors
-      (ngit--die-with
-       128 "fatal: Failed to parse --dirstat/-X option parameter:\n%s"
-       (mapconcat
-        (lambda (error)
-          (if (eq (car error) 'cutoff)
-              (format " Failed to parse dirstat cut-off percentage '%s'\n" (cdr error))
-            (format " Unknown dirstat parameter '%s'\n" (cdr error))))
-        (nreverse errors) "")))
+      ;; diff.c:parse_dirstat_params indents each message by two spaces.
+      (let ((text (mapconcat
+                   (lambda (error)
+                     (if (eq (car error) 'cutoff)
+                         (format "  Failed to parse dirstat cut-off percentage '%s'\n" (cdr error))
+                       (format "  Unknown dirstat parameter '%s'\n" (cdr error))))
+                   (nreverse errors) "")))
+        (if (not config)
+            (ngit--die-with
+             128 "fatal: Failed to parse --dirstat/-X option parameter:\n%s" text)
+          (unless ngit-diff-stat--config-warned
+            (setq ngit-diff-stat--config-warned t)
+            (ngit-native-write-stderr
+             (concat "warning: Found errors in 'diff.dirstat' config variable:\n"
+                     text "\n"))))))
     (list mode permille cumulative)))
 (declare-function ngit-diff--color-opaque-mark "ngit-diff" (marker))
 (defvar ngit-diff--color-opaque-start)
@@ -234,6 +247,17 @@ Use NUL-separated raw paths when `ngit-diff--zero' is non-nil."
   (require 'ngit-diff-format)
   (ngit-diff-format--emit-dirstat repo changes))
 
+(defun ngit-diff-stat--counts-separator-p (repo formats)
+  "Whether the stat FORMATS emitted for REPO count toward the patch separator.
+diff.c:diff_flush counts stat, shortstat, numstat and dirstat by lines;
+a dirstat by changes or files does not."
+  (or (memq 'stat formats) (memq 'shortstat formats) (memq 'numstat formats)
+      (and (memq 'dirstat formats)
+           (eq (car (or ngit-diff-stat--dirstat
+                        (let ((v (ngit-config-get repo "diff.dirstat")))
+                          (when v (ngit-diff-stat--parse-dirstat-option v t)))))
+               'lines))))
+
 (defun ngit-diff--emit-stats (repo changes formats &optional context)
   "Emit requested FORMATS in Git's numstat, stat, shortstat order.
 NUL-terminated numstat records follow diff.c:show_numstat."
@@ -248,7 +272,7 @@ NUL-terminated numstat records follow diff.c:show_numstat."
          (ngit-diff-stat--dirstat
           (or ngit-diff-stat--dirstat
               (let ((v (ngit-config-get repo "diff.dirstat")))
-                (when v (ngit-diff-stat--parse-dirstat-option v)))))
+                (when v (ngit-diff-stat--parse-dirstat-option v t)))))
          (entries (ngit-diff--stat-entries repo changes context)))
     (when (memq 'numstat formats)
       (ngit-diff--color-opaque-mark ngit-diff--color-opaque-start)

@@ -307,7 +307,7 @@ Return nil for zero, or its clamped diff abbreviation width."
         (ngit-diff-stat--compact-summary nil)
         (ngit-diff-stat--dirstat
          (let ((value (and repo (ngit-config-get repo "diff.dirstat"))))
-           (when value (ngit-diff-stat--parse-dirstat-option value))))
+           (when value (ngit-diff-stat--parse-dirstat-option value t))))
         (ngit-diff-stat--dirstat-cumulative nil)
         (summary-requested nil) (relative-requested nil)
         (renames (if repo (ngit-config-renames-p repo "diff.renames" t) t))

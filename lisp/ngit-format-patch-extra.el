@@ -10,6 +10,7 @@
 (declare-function ngit--color-log-diff "ngit-log" (diff))
 (declare-function ngit-diff--emit-dirstat "ngit-diff-stat" (repo changes))
 (declare-function ngit-diff--emit-stats "ngit-diff-stat" (repo changes formats &optional context))
+(declare-function ngit-diff-stat--counts-separator-p "ngit-diff-stat" (repo formats))
 (declare-function ngit--emit "ngit-cli" (&rest strings))
 (declare-function ngit--emit-patch "ngit-diff" (repo c ctx &optional reverse))
 (declare-function ngit--stat-entries "ngit-log" (repo changes))
@@ -100,9 +101,8 @@
                                    ;; diff.c:diff_flush counts a separator after
                                    ;; numstat, shortstat, dirstat by lines, or a
                                    ;; non-empty summary.
-                                   (if (or (memq 'numstat ngit-patch--diff-formats)
-                                           (memq 'shortstat ngit-patch--diff-formats)
-                                           (eq (car ngit-diff-stat--dirstat) 'lines)
+                                   (if (or (ngit-diff-stat--counts-separator-p
+                                            repo ngit-patch--diff-formats)
                                            (and (memq 'summary ngit-patch--diff-formats)
                                                 (seq-find (lambda (c) (or (memq (aref c 1) '(?A ?D ?R ?C))
                                                                           (/= (aref c 2) (aref c 4))))
