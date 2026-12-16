@@ -268,11 +268,18 @@ SECONDS is west of UTC, as written."
              (times base)
              (idxs (+ times (* tsize timecnt)))
              (types (+ idxs timecnt))
-             (last -1) (i 0))
-        (while (and (< i timecnt)
-                    (<= (if v2 (ngit--be64s data (+ times (* 8 i))) (ngit--be32s data (+ times (* 4 i))))
-                        time))
-          (setq last i i (1+ i)))
+             (lo 0) (hi timecnt) (last -1))
+        ;; Transition times ascend (RFC 8536 3.2): binary search for the
+        ;; last one at or before TIME.  A linear scan read every 64-bit
+        ;; time, about 10M instructions a call for a zone like New York.
+        (while (< lo hi)
+          (let ((mid (/ (+ lo hi) 2)))
+            (if (<= (if v2 (ngit--be64s data (+ times (* 8 mid)))
+                      (ngit--be32s data (+ times (* 4 mid))))
+                    time)
+                (setq lo (1+ mid))
+              (setq hi mid))))
+        (setq last (1- lo))
         (let* ((footer (and v2 (= last (1- timecnt))
                             (let* ((p (+ types (* 6 typecnt) (nth 5 c) (* 12 (nth 2 c))
                                          (nth 1 c) (nth 0 c))))
