@@ -103,5 +103,15 @@ check --in-reply-to='a>b@x' --thread=deep --cover-letter -3
 check --thread --in-reply-to=abc -1
 check_dir --thread=deep --cover-letter --in-reply-to=abc -4
 check_dir --thread --numbered-files --cover-letter -4
+# OPT_INTEGER parsing of --start-number, negatives turned into 1, and
+# the --no- forms.
+for v in abc '' ' 3' +3 '3 ' 3k -2 -0 0; do
+ check "--start-number=$v" -2
+done
+check --start-number -2 --cover-letter -2
+check --start-number=0 --cover-letter -2
+check --start-number=4 --no-start-number -2
+check --in-reply-to=abc --no-in-reply-to -2
+check_dir --numbered-files --no-numbered-files -2
 echo "format-patch-thread: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
