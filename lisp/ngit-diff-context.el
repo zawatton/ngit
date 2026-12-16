@@ -105,9 +105,11 @@ This is the xdl_get_hunk/xdl_emit_diff path in xemit.c.  The regular
                         (ngit-xdiff--hunk-range (1+ start1) (- end1 start1))
                         (ngit-xdiff--hunk-range (1+ start2) (- end2 start2))
                         (if (and func (> (length func) 0)) (concat " " func) "")) out)
-          (let ((i1 start1) (i2 start2) (cur first) change)
-            (while (or cur (and (< i1 end1) (< i2 end2)))
-              (setq change (car cur))
+          ;; Stop at this hunk's last change: the next group's changes are
+          ;; outside [start, end), and walking into them never advanced.
+          (let ((i1 start1) (i2 start2) (cur first) (stop-at (cdr last)) change)
+            (while (or (and cur (not (eq cur stop-at))) (and (< i1 end1) (< i2 end2)))
+              (setq change (and (not (eq cur stop-at)) (car cur)))
               (if (and change (= i1 (aref change 0)) (= i2 (aref change 1)))
                 (let ((stop (+ i1 (aref change 2))))
                   (while (< i1 stop)

@@ -169,5 +169,32 @@ for dir in "$r" "$r/sub" "$r/sub/deep"; do
   check_rel "$dir" -c diff.relative=false format-patch --stdout --stat -4
   check_rel "$dir" -c diff.relative=true -c diff.relative=false format-patch --stdout -4
 done
+# xdl_emit_diff hunk walk: with a small context and a separate next hunk
+# the line loop used to walk into the next group and never end.
+for cmd in 'diff -U0 --inter-hunk-context=1 HEAD~3 HEAD~2' \
+  'diff -U0 --inter-hunk-context=0 HEAD~3 HEAD~2' \
+  'log -p -U0 --inter-hunk-context=1 -1 HEAD~2' \
+  'format-patch --stdout -U0 --inter-hunk-context=1 -4' \
+  'format-patch --stdout -U1 --inter-hunk-context=3 -4'; do
+  # shellcheck disable=SC2086
+  (cd "$r" && git $cmd) >"$out/git" 2>&1; gs=$?
+  # shellcheck disable=SC2086
+  (cd "$r" && timeout 120 "$ngit" $cmd) >"$out/ngit" 2>&1; ns=$?
+  if [ "$gs" = "$ns" ] && cmp -s "$out/git" "$out/ngit"; then pass=$((pass + 1))
+  else fail=$((fail + 1)); echo "FAIL (status $ns) $cmd"; diff -u "$out/git" "$out/ngit" | head -8; fi
+done
+for opts in '-U0 --word-diff' '-U1 --color=always --color-moved' '-U0 -SE' \
+  '--unified=5 --notes' '-U0 --summary --stat' '-U1 --no-prefix' \
+  '-U0 --cover-letter --stat' '-U1 -M --stat'; do
+  # shellcheck disable=SC2086
+  check_rel "$r" format-patch --stdout $opts -4
+done
+# -W with an explicit -U is not ported (ngit diff -U0 -W differs too).
+for opts in '-U0 -W' '-W --unified=5'; do
+  # shellcheck disable=SC2086
+  (cd "$r" && "$ngit" format-patch --stdout $opts -4) >"$out/ngit" 2>"$out/err"; ns=$?
+  if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
+  else fail=$((fail + 1)); echo "FAIL refusal $opts (status $ns)"; fi
+done
 echo "format-patch-diff-options: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
