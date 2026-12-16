@@ -22,6 +22,7 @@
 (defvar ngit-diff--mark-blank-eof)
 (defvar ngit--pp-color)
 (defvar ngit-diff-stat--dirstat)
+(defvar ngit--stat-width-fixed)
 (defvar ngit-patch--color)
 (defvar ngit-patch--diff-formats)
 (defvar ngit-patch--explicit-diff-format)

@@ -519,6 +519,7 @@ python3 tools/usability-verify.py (controls|regression|e2e)
 sh test/ux-commit.sh (editor|identity|paths|e2e)
 sh test/ux-log.sh (follow|dates|format|history|e2e)
 sh test/log-left-right.sh  # Git 2.47.3 cherry-mark/pick and left/right ranges
+sh test/log-all-worktrees.sh  # --all takes other worktrees' HEADs; --single-worktree
 sh test/ux-cmds.sh (status|refs|worktree|stash|e2e)
 sh test/apply-gen.sh (review|apply-gen) # apply and apply -R against git, fixed-seed generated cases
 python3 tools/ux-verify.py (controls [SUITE]|mode SUITE MODE|regression [pull|compare])

@@ -8,6 +8,7 @@
 (require 'ngit-log)
 
 (declare-function ngit--parse-approxidate "ngit-date" (s &optional careful))
+(declare-function ngit-worktree-other-heads "ngit-worktree-heads" (repo))
 
 (defvar ngit-inspect--pending nil)
 (defvar ngit-inspect--object-directories nil)
@@ -23,14 +24,23 @@
         ngit--rv-left-right nil ngit--rv-side nil ngit--rv-cherry nil
         ngit--rv-author-date-order nil ngit--rv-boundary nil)
   (let ((pending nil) (seen nil) (flags 0) (commits nil) (c nil) (graph nil)
-        (cherry-pick-option nil) (cherry-mark-option nil))
+        (cherry-pick-option nil) (cherry-mark-option nil) (single-worktree nil))
     (while args
       (let* ((a (pop args)) (v nil))
         (cond
          ((string= a "--all")
           (setq seen t pending (ngit--add-refs repo "refs/" nil flags pending))
           (let ((h (ngit-resolve-ref repo "HEAD")))
-            (when h (push (cons (ngit-commit h) flags) pending))))
+            (when h (push (cons (ngit-commit h) flags) pending)))
+          ;; revision.c: --all also takes the other worktrees' HEADs
+          ;; (other_head_refs) unless --single-worktree came before it.
+          (unless (or single-worktree
+                      (not (file-directory-p
+                            (expand-file-name "worktrees" (ngit-repo-commondir repo)))))
+            (require 'ngit-worktree-heads)
+            (dolist (h (ngit-worktree-other-heads repo))
+              (push (cons (ngit-commit h) flags) pending))))
+         ((string= a "--single-worktree") (setq single-worktree t))
          ((string= a "--not") (setq flags (logxor flags (logior ngit-uninteresting ngit-bottom))))
          ((string= a "--reverse")
           (when graph (ngit--die "fatal: options '--graph' and '--reverse' cannot be used together"))
