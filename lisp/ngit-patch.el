@@ -10,7 +10,7 @@
 (require 'ngit-diff-stat-layout)
 (require 'ngit-patch-common)
 
-(require 'ngit-sequencer)
+(require 'ngit-checkout)
 
 
 (defvar ngit--attr-skip-index)
@@ -1141,7 +1141,7 @@
                      (not (equal old (plist-get one :path))))
             (let ((dir (directory-file-name (file-name-directory file)))
                   (top (directory-file-name (ngit-repo-toplevel repo)))
-                  (cwd (ngit--reset-original-cwd)))
+                  (cwd (progn (require 'ngit-reset) (ngit--reset-original-cwd))))
               (while (and (not (equal dir top)) (file-directory-p dir)
                           (not (equal dir cwd))
                           (null (ngit--dir-names (file-name-as-directory dir))))

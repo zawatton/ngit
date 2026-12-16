@@ -3,6 +3,9 @@
 ;;; Code:
 
 (require 'ngit-patch)
+;; am resolves, resets and merges through the sequencer; apply no longer
+;; loads it for us.
+(require 'ngit-sequencer)
 
 (defun ngit-patch--am-dir (repo) (expand-file-name "rebase-apply" (ngit-repo-gitdir repo)))
 

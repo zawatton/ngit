@@ -8,7 +8,10 @@
 
 ;;; Code:
 
-(require 'ngit-branch)
+(require 'ngit-config-edit)
+;; The core modules are preloaded at run time; the compiler needs their
+;; special variables and functions (it used to get them through ngit-branch).
+(eval-when-compile (require 'ngit-log))
 
 (defun ngit-config-cmd--global-file ()
   "Return the file selected by `git config --global'."
