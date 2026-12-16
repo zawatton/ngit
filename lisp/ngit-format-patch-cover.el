@@ -14,10 +14,16 @@
 (declare-function ngit--format-wrap "ngit-log")
 (declare-function ngit-dwim-ref "ngit-rev")
 (declare-function ngit-patch-diff-options--detect-changes "ngit-patch-diff-options")
+(declare-function ngit-diff--emit-stat "ngit-diff-stat")
+(declare-function ngit--color-log-diff "ngit-log" (diff))
 (declare-function ngit-diff--advanced-option-p "ngit-diff")
 
 (defvar ngit--out)
 (defvar ngit--stat-width-fixed)
+(defvar ngit--pp-color)
+(defvar ngit-patch--color)
+(defvar ngit-diff--aggregate-moved-output)
+(defvar ngit-diff--mark-blank-eof)
 
 (defconst ngit-patch-cover--modes
   '(("default" . message) ("none" . none) ("message" . message)
@@ -30,15 +36,38 @@
       (ngit--die-with 128 "fatal: %s: invalid cover from description mode" name)))
 
 (defun ngit-patch-cover-check-options (color args)
-  "Refuse diff options other than rename detection, and colour, with a
-cover letter: its diffstat would need them (show_diffstat copies
-rev->diffopt), which is not ported."
-  (let ((rest args) (bad (and color "--color")))
+  "Refuse diff options whose cover-letter effects are not implemented."
+  (let ((rest args) (bad nil))
     (while (and rest (not bad) (not (equal (car rest) "--")))
       (let ((arg (car rest)))
         (when (and (or (ngit-patch--diff-option-candidate-p arg)
                        (ngit-diff--advanced-option-p arg))
                    (not (or (string= arg "--output") (string-prefix-p "--output=" arg)
+                            ;; Diff options parsed by format-patch and consumed
+                            ;; by show_diffstat in builtin/log.c.
+                            (member arg '("-p" "--no-stat" "--stat" "--summary"
+                                         "--numstat" "--shortstat" "--dirstat"
+                                         "--dirstat-by-file" "--cumulative"
+                                         "--compact-summary" "--no-compact-summary"
+                                         "-a" "--text" "--no-text"
+                                         "--patience" "--histogram"
+                                         "--minimal" "--indent-heuristic"
+                                         "--no-indent-heuristic" "--color-moved"
+                                         "--word-diff" "--word-diff=color"
+                                         "--word-diff=plain" "--word-diff=porcelain"
+                                         "--word-diff=none" "--color"
+                                         "--color=always" "--color=never"))
+                            (string-prefix-p "--stat=" arg)
+                            (string-prefix-p "--stat-width" arg)
+                            (string-prefix-p "--stat-name-width" arg)
+                            (string-prefix-p "--stat-graph-width" arg)
+                            (string-prefix-p "--stat-count" arg)
+                            (string-prefix-p "--dirstat=" arg)
+                            (string-prefix-p "--color=" arg)
+                            (string-prefix-p "--diff-algorithm=" arg)
+                            (string-prefix-p "--word-diff=" arg)
+                            (string-prefix-p "--color-moved=" arg)
+                            (string-prefix-p "--ignore-matching-lines=" arg)
                             ;; Rename options reach the diffstat through
                             ;; ngit-patch--detect-changes.
                             (string-match-p "\\`\\(?:-[MC]\\|--find-renames\\|--find-copies\\|--no-renames\\)" arg))))
@@ -219,10 +248,19 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
                         (ngit-patch-diff-options--detect-changes
                          repo (ngit-paths-filter-changes items (ngit-diff-trees repo old new))
                          old items))))
-        (let ((ngit--stat-width-fixed 72))
-          (ngit--emit-stat (ngit--stat-entries repo changes)))
-        (ngit--emit-summary changes)
-        (ngit--emit "\n")))
+        (let ((ngit--pp-color ngit-patch--color)
+              (ngit-diff--aggregate-moved-output t)
+              (ngit-diff--mark-blank-eof ngit-patch--color))
+          (when ngit-patch--color (require 'ngit-diff-options))
+          (require 'ngit-diff-stat)
+          (let ((stat (let ((ngit--out nil))
+                        (ngit-diff--emit-stat (ngit-diff--stat-entries repo changes))
+                        (apply #'concat (nreverse ngit--out)))))
+            (ngit--emit (if ngit-patch--color
+                            (ngit--color-log-diff stat)
+                          stat)))
+          (ngit--emit-summary changes)
+          (ngit--emit "\n"))))
     (ngit--emit "-- \n" ngit-patch--version "\n\n")
     (apply #'concat (nreverse ngit--out))))
 

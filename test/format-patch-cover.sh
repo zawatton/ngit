@@ -206,11 +206,11 @@ for value in false true copies; do
   done
 done
 
-# Options whose effect on the cover diffstat is not ported.
-check_refused --stdout --cover-letter --stat -2
-check_refused --stdout --cover-letter -M --stat -2
-check_refused --stdout --cover-letter --color=always -2
-check_refused -c format.coverLetter=true --stdout --numstat -2
+# These options are rendered from the same diff state as Git's cover diffstat.
+check --stdout --cover-letter --stat -2
+check --stdout --cover-letter -M --stat -2
+check --stdout --cover-letter --color=always -2
+check -c format.coverLetter=true --stdout --numstat -2
 
 echo "format-patch-cover: $pass passed, $fail failed"
 [ "$fail" = 0 ]

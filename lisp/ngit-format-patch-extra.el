@@ -89,8 +89,16 @@
                          (if (and (null changes) (string-empty-p stats))
                              patch
                            (concat "\n" stats
-                                   (if (and ngit-diff-stat--dirstat
-                                            (eq (car ngit-diff-stat--dirstat) 'lines))
+                                   ;; diff.c:diff_flush counts a separator after
+                                   ;; numstat, shortstat, dirstat by lines, or a
+                                   ;; non-empty summary.
+                                   (if (or (memq 'numstat ngit-patch--diff-formats)
+                                           (memq 'shortstat ngit-patch--diff-formats)
+                                           (eq (car ngit-diff-stat--dirstat) 'lines)
+                                           (and (memq 'summary ngit-patch--diff-formats)
+                                                (seq-find (lambda (c) (or (memq (aref c 1) '(?A ?D ?R ?C))
+                                                                          (/= (aref c 2) (aref c 4))))
+                                                          changes)))
                                        "\n" "")
                                    patch)))
                         ((string-empty-p stats)

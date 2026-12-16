@@ -160,12 +160,8 @@ check 'format-patch notes numstat' format-patch --stdout --notes --color=always 
 check 'format-patch cover letter' format-patch --stdout --cover-letter -1 "$change"
 check 'format-patch cover letter notes' format-patch --stdout --cover-letter --notes -2 "$change"
 
-# Unsupported cases must fail explicitly instead of silently producing a
-# plausible but incomplete mail: the cover letter's diffstat does not yet
-# follow diff options, so ngit rejects them together.
-run_ngit format-patch --stdout --cover-letter --stat -1 >"$out/unsupported.out" 2>"$out/unsupported.err"; rc=$?
-if [ "$rc" -ne 0 ] && [ -s "$out/unsupported.err" ]; then pass=$((pass + 1))
-else fail=$((fail + 1)); echo "FAIL unsupported format-patch --cover-letter --stat was not rejected"; fi
+# Git's cover letter always retains its series diffstat with --stat.
+check 'format-patch cover letter stat' format-patch --stdout --cover-letter --stat -1 "$change"
 
 echo "history-silent-fixes: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

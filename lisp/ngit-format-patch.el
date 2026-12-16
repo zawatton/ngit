@@ -182,6 +182,7 @@ means that many columns of the first line are already used."
                       (pcase ch
                         (?s (or (string-prefix-p "--src-prefix" arg)
                                 (string-prefix-p "--stat" arg)
+                                (string-prefix-p "--shortstat" arg)
                                 (string-prefix-p "--summary" arg)
                                 (string-prefix-p "--skip-to" arg)
                                 (string-prefix-p "--submodule" arg)))

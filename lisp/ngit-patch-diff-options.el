@@ -75,7 +75,7 @@
                     "--rotate-to" "--skip-to" "--inter-hunk-context"
                     "-S" "-G" "--pickaxe-string" "--find-object"
                     "--stat" "--no-stat" "--numstat" "--summary" "--stat-width" "--stat-name-width"
-                    "--stat-graph-width" "--stat-count" "--dirstat"
+                    "--stat-graph-width" "--stat-count" "--dirstat" "--shortstat"
                     "--dirstat-by-file" "--cumulative" "--compact-summary"
                     "--no-compact-summary" "-M" "--find-renames"
                     "--no-renames" "-C" "--find-copies"

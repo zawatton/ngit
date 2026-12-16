@@ -95,5 +95,17 @@ done
 for format in --stat --numstat --summary --no-stat; do
   check_dir "$format" -M 'HEAD~3..HEAD'
 done
+# diff.c:diff_flush separates the stats from the patch after numstat,
+# shortstat, dirstat by lines, or a non-empty summary, but not after a
+# plain dirstat.
+for args in '--dirstat --numstat' '--dirstat --shortstat' '--dirstat --summary' \
+            '--dirstat=lines --summary' '--dirstat=lines' '--dirstat=files --numstat' \
+            '--dirstat --numstat --summary' '--dirstat=0' '--dirstat=0 --summary' \
+            '--dirstat=files,0 --shortstat' '--dirstat --shortstat --summary'; do
+  for range in -1 -3 -5; do
+    # shellcheck disable=SC2086
+    check $args -M $range
+  done
+done
 echo "format-patch-summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

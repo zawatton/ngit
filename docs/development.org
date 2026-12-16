@@ -445,6 +445,7 @@ sh test/diff-color.sh           # diff --color and color.diff/color.ui: work tre
 sh test/format-patch-headers.sh # format-patch Subject/From wrapping, RFC 2047, MIME, file names
 sh test/format-patch-summary.sh  # format-patch summary and numstat mail bodies, option combinations and output files
 sh test/format-patch-cover.sh    # format-patch --cover-letter: cover text, branch descriptions, shortlog, series diffstat, config
+sh test/format-patch-cover-diff.sh # format-patch --cover-letter diff options compared byte-for-byte with Git
 sh test/format-patch-thread.sh   # format-patch threading, in-reply-to, start-number, numbered-files
 sh test/format-patch-base.sh     # format-patch --base, stable prerequisite patch IDs, auto-base config, trailer placement
 sh test/format-patch-renames.sh  # format-patch rename/copy config and CLI options compared byte-for-byte with Git
