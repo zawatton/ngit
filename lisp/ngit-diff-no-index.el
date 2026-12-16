@@ -863,8 +863,12 @@ the first name, or nil when it is absent."
                          (aset display 8 (ngit-diff-no-index--summary-path prefix (aref c 8))))
                        display))
                    summary)))))
+    ;; diff_flush: raw, stat, shortstat, numstat, dirstat by lines and
+    ;; a non-empty summary count toward the separator; plain dirstat does not.
     (when (and changes (eq out 'patch)
-               (or (seq-some (lambda (f) (memq f '(stat shortstat numstat dirstat raw))) formats)
+               (or (memq 'raw formats)
+                   (and (seq-some (lambda (f) (memq f '(stat shortstat numstat dirstat))) formats)
+                        (ngit-diff-stat--counts-separator-p repo formats))
                    summary-output))
       (ngit--emit (if ngit-diff--zero "\0" "\n")))
     (dolist (c (if (memq out '(name-only name-status)) changes visible-changes))

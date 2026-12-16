@@ -254,7 +254,7 @@ a dirstat by changes or files does not."
   (or (memq 'stat formats) (memq 'shortstat formats) (memq 'numstat formats)
       (and (memq 'dirstat formats)
            (eq (car (or ngit-diff-stat--dirstat
-                        (let ((v (ngit-config-get repo "diff.dirstat")))
+                        (let ((v (and repo (ngit-config-get repo "diff.dirstat"))))
                           (when v (ngit-diff-stat--parse-dirstat-option v t)))))
                'lines))))
 

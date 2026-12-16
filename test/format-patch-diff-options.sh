@@ -214,6 +214,14 @@ for cfg in '' diff.dirstat=lines diff.dirstat=files,0 diff.dirstat=cumulative \
   done
 done
 check_rel "$r" diff --dirstat=bogus,x5 HEAD~3 HEAD~2
+for cfg in '' diff.dirstat=lines diff.dirstat=bogus; do
+  for opts in '--dirstat -p' '--dirstat=files -p' '--dirstat=lines -p' '--dirstat --raw -p' \
+    '--dirstat --numstat -p' '--stat'; do
+    # shellcheck disable=SC2086
+    if [ -n "$cfg" ]; then check_rel "$r" -c "$cfg" diff --no-index $opts sub/f.txt top.txt
+    else check_rel "$r" diff --no-index $opts sub/f.txt top.txt; fi
+  done
+done
 check_rel "$r" diff --dirstat=5x HEAD~3 HEAD~2
 echo "format-patch-diff-options: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
