@@ -1,12 +1,10 @@
 #!/bin/sh
 # Compare ISO wall-clock dates with Git's mktime(tm_isdst = -1) behavior.
 set -u
-: "${TMPDIR:?set TMPDIR to a writable directory outside any repository}"
-: "${NGIT_NELISP:?set NGIT_NELISP to the standalone NeLisp binary}"
 root=$(cd "$(dirname "$0")/.." && pwd)
 ulimit -v 8388608 || exit 1
 sh "$root/tools/build-elc.sh" >/dev/null || exit 1
-out=$(mktemp -d "$TMPDIR/ngit-date-dst-gap.XXXXXX") || exit 1
+out=$(mktemp -d) || exit 1
 trap 'rm -rf "$out"' EXIT
 export LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$out/global-config"
 export HOME="$out/home" XDG_CONFIG_HOME="$out/xdg"
@@ -46,8 +44,8 @@ for zone in $zones; do
     "$ngit" -C "$out/git" log "--since=$date" --format=%H >"$out/n"
     cases=$((cases + 1))
     if cmp -s "$out/g" "$out/n"; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL log TZ=%s date=%s\n' "$zone" "$date"; fi
-    git rev-parse "--since=$date" >"$out/g"
-    "$ngit" rev-parse "--since=$date" >"$out/n"
+    git -C "$out/git" rev-parse "--since=$date" >"$out/g"
+    "$ngit" -C "$out/git" rev-parse "--since=$date" >"$out/n"
     cases=$((cases + 1))
     if cmp -s "$out/g" "$out/n"; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL rev-parse TZ=%s date=%s\n' "$zone" "$date"; fi
   done
