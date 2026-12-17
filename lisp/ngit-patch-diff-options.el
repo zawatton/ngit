@@ -326,23 +326,13 @@ diff_addremove do before rename detection."
         (ngit-diff-stat--dirstat-cumulative nil)
         (ngit-patch--diff-formats nil) (ngit-patch--explicit-diff-format nil)
         (ngit-patch--no-stat nil)
-        (scan args) (end nil) (has-output nil) (funcctx nil) (unified nil))
+        (scan args) (end nil) (has-output nil))
     (while (and scan (not end))
       (let ((arg (pop scan)))
         (cond ((equal arg "--") (setq end t))
               ((or (equal arg "--output")
                    (string-prefix-p "--output=" arg))
-               (setq has-output t))
-              ((member arg '("-W" "--function-context")) (setq funcctx t))
-              ((member arg '("--no-function-context")) (setq funcctx nil))
-              ((string-match-p "\\`\\(?:-U\\|--unified=\\)[0-9]" arg) (setq unified arg)))))
-    ;; xemit.c's function-context extension with a non-default context is
-    ;; not ported exactly (ngit diff -U0 -W differs too): refuse it.
-    (when (and funcctx unified)
-      (ngit--die "ngit: format-patch: -W with %s is not supported" unified))
-    (when (and funcctx (/= ngit-patch--context 3))
-      (ngit--die "ngit: format-patch: -W with diff.context=%d is not supported"
-                 ngit-patch--context))
+               (setq has-output t)))))
     (if has-output
         (let ((ngit--out nil)) (ngit--cmd-format-patch-impl repo args))
       (ngit--cmd-format-patch-impl repo args))))

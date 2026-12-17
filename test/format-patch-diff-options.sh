@@ -189,12 +189,10 @@ for opts in '-U0 --word-diff' '-U1 --color=always --color-moved' '-U0 -SE' \
   # shellcheck disable=SC2086
   check_rel "$r" format-patch --stdout $opts -4
 done
-# -W with an explicit -U is not ported (ngit diff -U0 -W differs too).
+# -W with an explicit -U (xdl_emit_diff function context).
 for opts in '-U0 -W' '-W --unified=5'; do
   # shellcheck disable=SC2086
-  (cd "$r" && "$ngit" format-patch --stdout $opts -4) >"$out/ngit" 2>"$out/err"; ns=$?
-  if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
-  else fail=$((fail + 1)); echo "FAIL refusal $opts (status $ns)"; fi
+  check_rel "$r" format-patch --stdout $opts -4
 done
 # diff_flush: only stat, shortstat, numstat and dirstat by lines count
 # toward the patch separator; --dirstat alone is noncumulative (a nested
@@ -267,8 +265,6 @@ done
 check_rel "$c" diff HEAD~ HEAD
 check_rel "$c" log -1 --oneline
 (cd "$c" && git config --unset diff.context) || exit 1
-(cd "$c" && "$ngit" -c diff.context=1 format-patch --stdout -W -1) >"$out/ngit" 2>"$out/err"; ns=$?
-if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
-else fail=$((fail + 1)); echo "FAIL refusal -W with diff.context (status $ns)"; fi
+check_rel "$c" -c diff.context=1 format-patch --stdout -W -1
 echo "format-patch-diff-options: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -9,6 +9,13 @@
 
 (require 'ngit-xdiff)
 
+(defun ngit-xdiff--empty-rec-p (rec)
+  "Whether REC holds only whitespace, as xemit.c's is_empty_rec (XDL_ISSPACE)."
+  (let ((i 0) (n (length rec)))
+    (while (and (< i n) (memq (aref rec i) '(32 9 10 11 12 13)))
+      (setq i (1+ i)))
+    (= i n)))
+
 (defun ngit-xdiff--emit-with-context (old new context inter-hunk-context
                                      &optional function-context)
   "Emit OLD/NEW diff using CONTEXT and INTER-HUNK-CONTEXT.
@@ -24,72 +31,91 @@ This is the xdl_get_hunk/xdl_emit_diff path in xemit.c.  The regular
       (let ((max-common (+ (* 2 context) inter-hunk-context))
             (out nil) (tail script) first last start1 start2 end1 end2
             (n1 (length recs1)) (n2 (length recs2)) rec nl-marker func
-            (funclineprev -1))
+            (funclineprev -1) xchp restart
+            (ignorable (or ngit-xdiff-ignore-regexes
+                           (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))))
         (setq nl-marker "\n\\ No newline at end of file\n")
         (while tail
-          (setq first tail last tail)
-          (while (and (cdr last)
-                      (<= (- (aref (cadr last) 0)
-                             (+ (aref (car last) 0) (aref (car last) 2)))
-                          max-common))
-            (setq last (cdr last)))
-          (setq start1 (max 0 (- (aref (car first) 0) context))
-                start2 (max 0 (- (aref (car first) 1) context))
-                end1 (min n1 (+ (aref (car last) 0) (aref (car last) 2) context))
-                end2 (min n2 (+ (aref (car last) 1) (aref (car last) 3) context)))
-          ;; xdl_emit_diff's function-context path extends the prefix to the
-          ;; nearest preceding def_ff match and carries it in the hunk header.
+          ;; xdl_get_hunk: with ignorable (blank-only or -I) atoms, skip
+          ;; distant ones and group by the ignored-line rules.
+          (if ignorable
+              (let ((hunk (ngit-xdiff--ignored-hunk tail context inter-hunk-context)))
+                (setq xchp tail first (car hunk) last (cdr hunk)))
+            (setq xchp tail first tail last tail)
+            (while (and (cdr last)
+                        (<= (- (aref (cadr last) 0)
+                               (+ (aref (car last) 0) (aref (car last) 2)))
+                            max-common))
+              (setq last (cdr last))))
+          (if (null first) (setq tail nil)
+          (setq restart t)
+          (while restart
+          (setq restart nil
+                start1 (max 0 (- (aref (car first) 0) context))
+                start2 (max 0 (- (aref (car first) 1) context)))
+          ;; xdl_emit_diff pre_context_calculation: extend to the function
+          ;; line at or before the first change (get_func_line (i1, -1)),
+          ;; or to the start of the file when there is none.
           (when function-context
-            (let* ((change (car first))
-                   (scan (if (>= (aref change 0) n1) (1- n1) (aref change 0)))
-                   (appended (>= (aref change 0) n1))
-                   (found-new nil) (found nil))
-              ;; For a pure append, first look for a new function on the new
-              ;; side; if one begins there, no old-side prefix is needed.
-              (when appended
+            (let* ((change (car first)) (i1 (aref change 0)) (whole nil))
+              ;; Appended chunk: no extra context when a whole function
+              ;; was added; otherwise scan from the last pre-image line.
+              (when (>= i1 n1)
                 (let ((j (aref change 1)))
-                  (while (and (< j n2) (not found-new))
-                    (setq found-new (ngit-xdiff--def-ff (aref recs2 j))
-                          j (if found-new j (1+ j)))))
-                (when found-new (setq scan -1)))
-              (while (and (>= scan 0) (not found))
-                (setq found (ngit-xdiff--def-ff (aref recs1 scan)))
-                (unless found (setq scan (1- scan))))
-              (when (and found (not found-new))
-                ;; Include nonblank declarative lines immediately before the
-                ;; matched header, as xdl_emit_diff's fs1 walk does.
-                (while (and (> scan 0)
-                            (not (ngit-xdiff--blank-range-p recs1 (1- scan) 1))
-                            (not (ngit-xdiff--def-ff (aref recs1 (1- scan)))))
-                  (setq scan (1- scan)))
-                (when (< scan start1)
-                  (setq start2 (max 0 (- start2 (- start1 scan)))
-                        start1 scan func found))))
-            ;; xdl_emit_diff extends through the next function header (or the
-            ;; end of the file), then absorbs overlapping changes and retries.
-            (let ((repeat t) fe1 next-start)
-              (while repeat
-                (setq end1 (min n1 (+ (aref (car last) 0)
-                                       (aref (car last) 2) context))
-                      end2 (min n2 (+ (aref (car last) 1)
-                                       (aref (car last) 3) context))
-                      fe1 (+ (aref (car last) 0) (aref (car last) 2)))
-                (while (and (< fe1 n1)
-                            (not (ngit-xdiff--def-ff (aref recs1 fe1))))
+                  (while (and (< j n2) (not whole))
+                    (setq whole (ngit-xdiff--def-ff (aref recs2 j)) j (1+ j))))
+                (setq i1 (1- n1)))
+              (unless whole
+                (let ((fs1 i1))
+                  (while (and (>= fs1 0) (< fs1 n1)
+                              (not (ngit-xdiff--def-ff (aref recs1 fs1))))
+                    (setq fs1 (1- fs1)))
+                  (when (>= fs1 n1) (setq fs1 -1))
+                  (while (and (> fs1 0)
+                              (not (ngit-xdiff--empty-rec-p (aref recs1 (1- fs1))))
+                              (not (ngit-xdiff--def-ff (aref recs1 (1- fs1)))))
+                    (setq fs1 (1- fs1)))
+                  (when (< fs1 0) (setq fs1 0))
+                  (when (< fs1 start1)
+                    (setq start2 (max 0 (- start2 (- start1 fs1))) start1 fs1)
+                    ;; Extended upwards into an ignored change?  Then show
+                    ;; it after all and recompute the pre-context.
+                    (while (and (not (eq xchp first))
+                                (<= (+ (aref (car xchp) 0) (aref (car xchp) 2)) start1)
+                                (<= (+ (aref (car xchp) 1) (aref (car xchp) 3)) start2))
+                      (setq xchp (cdr xchp)))
+                    (unless (eq xchp first)
+                      (setq first xchp restart t))))))))
+          ;; post_context_calculation: one trailing context length for both
+          ;; sides; with -W extend through the line before the next function
+          ;; line (blank lines trimmed) or to the end of the file, and absorb
+          ;; a following change that overlaps or has no function line between.
+          (let ((repeat t) lctx fe1 l)
+            (while repeat
+              (setq repeat nil
+                    lctx (min context
+                              (- n1 (+ (aref (car last) 0) (aref (car last) 2)))
+                              (- n2 (+ (aref (car last) 1) (aref (car last) 3))))
+                    end1 (+ (aref (car last) 0) (aref (car last) 2) lctx)
+                    end2 (+ (aref (car last) 1) (aref (car last) 3) lctx))
+              (when function-context
+                (setq fe1 (+ (aref (car last) 0) (aref (car last) 2)))
+                (while (and (< fe1 n1) (not (ngit-xdiff--def-ff (aref recs1 fe1))))
                   (setq fe1 (1+ fe1)))
-                (while (and (> fe1 0)
-                            (ngit-xdiff--blank-range-p recs1 (1- fe1) 1))
-                  (setq fe1 (1- fe1)))
+                (if (>= fe1 n1)
+                    (setq fe1 n1)
+                  (while (and (> fe1 0) (ngit-xdiff--empty-rec-p (aref recs1 (1- fe1))))
+                    (setq fe1 (1- fe1))))
                 (when (> fe1 end1)
-                  (setq end2 (min n2 (+ end2 (- fe1 end1))) end1 fe1))
-                (setq repeat nil)
+                  (setq end2 (min (+ end2 (- fe1 end1)) n2) end1 fe1))
                 (when (cdr last)
-                  (setq next-start (aref (cadr last) 0))
-                  (when (or (<= (- next-start context) end1)
-                            (let ((j next-start) (found nil))
-                              (while (and (<= j end1) (< j n1) (not found))
+                  (setq l (min (aref (cadr last) 0) (1- n1)))
+                  (when (or (<= (- l context) end1)
+                            ;; get_func_line (l, end1): l down to end1 + 1.
+                            (let ((j l) (found nil))
+                              (while (and (not found) (/= j end1) (<= 0 j) (< j n1))
                                 (setq found (ngit-xdiff--def-ff (aref recs1 j))
-                                      j (1+ j)))
+                                      j (if (> l end1) (1- j) (1+ j))))
                               (not found)))
                     (setq last (cdr last) repeat t))))))
           ;; Match the cached header lookup used by xdl_emit_diff for every
@@ -126,8 +152,10 @@ This is the xdl_get_hunk/xdl_emit_diff path in xemit.c.  The regular
                   (setq cur (cdr cur)))
                 (when (and (< i1 end1) (< i2 end2))
                   (setq rec (aref recs2 i2) out (cons rec (cons " " out))
-                        i1 (1+ i1) i2 (1+ i2))))
-          (setq tail (cdr last)))))
+                        i1 (1+ i1) i2 (1+ i2))
+                  (unless (eq (aref rec (1- (length rec))) 10)
+                    (push nl-marker out))))
+          (setq tail (cdr last))))))
         (apply #'concat (nreverse out))))))
 
 (provide 'ngit-diff-context)

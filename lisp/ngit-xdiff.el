@@ -918,11 +918,13 @@ change marks (index K+1 for record K)."
       (setq i (1+ i)))
     blank))
 
-(defun ngit-xdiff--ignored-hunk (script-tail context)
+(defun ngit-xdiff--ignored-hunk (script-tail context &optional inter-hunk-context)
   "Return (START . LAST) tails for the next emitted hunk.
 Port of xdl_get_hunk from Git's xdiff/xemit.c.  Atoms marked at slot 4
-are blank-only changes and may be omitted when distant from real changes."
-  (let ((start script-tail) prev next last (max-common (* 2 context))
+are blank-only changes and may be omitted when distant from real changes.
+INTER-HUNK-CONTEXT widens the merge distance as interhunkctxlen does."
+  (let ((start script-tail) prev next last
+        (max-common (+ (* 2 context) (or inter-hunk-context 0)))
         (max-ignorable context) (ignored 0) distance)
     ;; Discard leading ignorable atoms too far from the next real change.
     (setq prev start next (cdr prev))
