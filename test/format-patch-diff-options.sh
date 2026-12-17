@@ -232,9 +232,11 @@ i=1; while [ $i -le 40 ]; do echo "line $i"; i=$((i + 1)); done > f.txt
 cp f.txt g.txt && git add . && git commit -qm base
 sed 's/^line 5$/L5/; s/^line 12$/L12/; s/^line 30$/L30/' f.txt > f.tmp && mv f.tmp f.txt
 git commit -qam two
-sed 's/^line 7$/L7/' f.txt > f.tmp && mv f.tmp f.txt
+sed 's/^line 7$/L7/; s/^line 20$/L20/' f.txt > f.tmp && mv f.tmp f.txt
 c="$out/ctx"
-for cfg in '' diff.context=0 diff.context=1 diff.context=5 diff.interHunkContext=10 \
+# Hunks 12..30 are 17 lines apart, 7..20 are 12: interHunkContext=20 merges
+# them (10 would not, at the default context).
+for cfg in '' diff.context=0 diff.context=1 diff.context=5 diff.interHunkContext=20 \
   diff.context=-1 diff.context=x diff.interHunkContext=-1; do
   for cmd in 'diff HEAD~ HEAD' 'diff' 'log -p -1' 'show --stat -p' 'format-patch --stdout -1' \
     'diff --no-index f.txt g.txt' 'diff -U2 HEAD~ HEAD' 'diff -U HEAD~ HEAD' 'log -1 -U' \
@@ -245,8 +247,14 @@ for cfg in '' diff.context=0 diff.context=1 diff.context=5 diff.interHunkContext
   done
 done
 check_rel "$c" -c diff.context=2 -c diff.context=0 diff HEAD~ HEAD
+for cmd in 'diff HEAD~ HEAD' 'log -p -1' 'log -p -1 --inter-hunk-context=0' \
+  'format-patch --stdout -1' 'format-patch --stdout -1 --inter-hunk-context=0' \
+  'diff --no-index f.txt g.txt'; do
+  # shellcheck disable=SC2086
+  check_rel "$c" -c diff.context=1 -c diff.interHunkContext=5 $cmd
+done
 (cd "$c" && git stash -q) || exit 1
-for cfg in diff.context=1 diff.context=x; do
+for cfg in diff.context=1 diff.context=x diff.interHunkContext=20; do
   check_rel "$c" -c "$cfg" stash show -p
   check_rel "$c" -c "$cfg" stash show
 done
@@ -255,6 +263,10 @@ for cmd in 'diff HEAD~ HEAD' 'log -1 --oneline' 'format-patch --stdout -1'; do
   # shellcheck disable=SC2086
   GIT_CONFIG_GLOBAL="$out/badctx" check_rel "$c" $cmd
 done
+(cd "$c" && git config diff.context -4) || exit 1
+check_rel "$c" diff HEAD~ HEAD
+check_rel "$c" log -1 --oneline
+(cd "$c" && git config --unset diff.context) || exit 1
 (cd "$c" && "$ngit" -c diff.context=1 format-patch --stdout -W -1) >"$out/ngit" 2>"$out/err"; ns=$?
 if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
 else fail=$((fail + 1)); echo "FAIL refusal -W with diff.context (status $ns)"; fi
