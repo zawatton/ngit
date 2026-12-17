@@ -14,6 +14,7 @@
 
 ;;; Code:
 
+(declare-function ngit-diff-context-defaults "ngit-diff" (repo))
 (declare-function ngit--parse-approxidate "ngit-date" (s &optional careful))
 (declare-function ngit-worktree-heads-add "ngit-worktree-heads" (repo flags pending))
 (declare-function ngit-log-diff-options--emit-check "ngit-log-diff-options")
@@ -3245,7 +3246,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
           ngit--rv-min-age nil ngit--rv-min-parents 0 ngit--rv-max-parents -1
           ngit--rv-grep nil ngit--rv-max-count -1 ngit--rv-skip 0 ngit--rv-reverse nil
           ngit--decorations nil ngit--decorate-full nil
-          ngit--ld-formats nil ngit--ld-context 3 ngit--ld-selection-only nil
+          ngit--ld-formats nil
+          ngit--ld-context (car (ngit-diff-context-defaults repo))
+          ngit--ld-selection-only nil
           ngit--ld-selection-count nil
           ngit--ld-renames (ngit-config-renames-p repo "diff.renames" t)
           ngit--ld-copies (and (consp ngit--ld-renames) 1)
@@ -3253,6 +3256,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
           ngit--ld-break-scores nil
           ngit--ld-full-diff nil
           ngit--ld-show-root (ngit-config-bool repo "log.showRoot" t))
+    ;; diff.interHunkContext; the option path binds its own value.
+    (unless ngit--log-diff-options-active
+      (setq ngit-diff--inter-hunk-context (cdr (ngit-diff-context-defaults repo))))
     (when diff-config-present
       (let ((algorithm (ngit-config-get repo "diff.algorithm"))
             (moved-config (ngit-config-get repo "diff.colormoved")))
@@ -3503,6 +3509,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          ((string= a "--name-only") (push 'name-only ngit--ld-formats))
          ((string= a "--name-status") (push 'name-status ngit--ld-formats))
          ((string= a "--summary") (push 'summary ngit--ld-formats))
+         ;; diff_opt_unified: without a value only the patch is enabled.
+         ((member a '("-U" "--unified"))
+          (push 'patch ngit--ld-formats) (setq no-output nil))
          ((string-match "\\`\\(?:-U\\|--unified=\\)\\([0-9]+\\)\\'" a)
           (setq ngit--ld-context (string-to-number (match-string 1 a)))
           (push 'patch ngit--ld-formats) (setq no-output nil))

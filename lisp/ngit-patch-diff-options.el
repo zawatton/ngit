@@ -2,6 +2,7 @@
 
 ;;; Code:
 
+(declare-function ngit-diff-context-defaults "ngit-diff" (repo))
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit-config-get "ngit-config" (repo key))
 (declare-function ngit-diff-stat--parse-dirstat-option "ngit-diff-stat" (value &optional config))
@@ -298,10 +299,12 @@ diff_addremove do before rename detection."
   (let ((ngit-diff--check nil) (ngit-diff--filter nil)
         (ngit-diff--full-index nil) (ngit-diff--abbrev-length nil)
         (ngit-diff--relative-prefix "") (ngit-xdiff--whitespace-options nil)
-        (ngit-patch--context 3) (ngit-patch--binary-enabled t)
+        (ngit-patch--context (car (ngit-diff-context-defaults repo)))
+        (ngit-patch--binary-enabled t)
         (ngit-patch--relative-active 'unset)
         (ngit-diff--force-text nil) (ngit-diff--function-context nil)
-        (ngit-diff--inter-hunk-context 0) (ngit-diff--irreversible-delete nil)
+        (ngit-diff--inter-hunk-context (cdr (ngit-diff-context-defaults repo)))
+        (ngit-diff--irreversible-delete nil)
         (ngit-diff--ita-visible nil) (ngit-diff--pickaxe nil)
         (ngit-diff--pickaxe-all nil) (ngit-diff--pickaxe-regex nil)
         (ngit-diff--rename-empty t) (ngit-diff--rotate-to nil)
@@ -337,6 +340,9 @@ diff_addremove do before rename detection."
     ;; not ported exactly (ngit diff -U0 -W differs too): refuse it.
     (when (and funcctx unified)
       (ngit--die "ngit: format-patch: -W with %s is not supported" unified))
+    (when (and funcctx (/= ngit-patch--context 3))
+      (ngit--die "ngit: format-patch: -W with diff.context=%d is not supported"
+                 ngit-patch--context))
     (if has-output
         (let ((ngit--out nil)) (ngit--cmd-format-patch-impl repo args))
       (ngit--cmd-format-patch-impl repo args))))

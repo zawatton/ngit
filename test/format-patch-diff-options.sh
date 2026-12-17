@@ -223,5 +223,40 @@ for cfg in '' diff.dirstat=lines diff.dirstat=bogus; do
   done
 done
 check_rel "$r" diff --dirstat=5x HEAD~3 HEAD~2
+# diff.context / diff.interHunkContext (git_diff_ui_config): defaults for
+# diff, log, show, stash show -p, format-patch and diff --no-index; -U<n>
+# and --inter-hunk-context override, a bare -U keeps them.  Every
+# occurrence is parsed in order; a negative value is a bad variable.
+git init -q -b main "$out/ctx" && cd "$out/ctx" || exit 1
+i=1; while [ $i -le 40 ]; do echo "line $i"; i=$((i + 1)); done > f.txt
+cp f.txt g.txt && git add . && git commit -qm base
+sed 's/^line 5$/L5/; s/^line 12$/L12/; s/^line 30$/L30/' f.txt > f.tmp && mv f.tmp f.txt
+git commit -qam two
+sed 's/^line 7$/L7/' f.txt > f.tmp && mv f.tmp f.txt
+c="$out/ctx"
+for cfg in '' diff.context=0 diff.context=1 diff.context=5 diff.interHunkContext=10 \
+  diff.context=-1 diff.context=x diff.interHunkContext=-1; do
+  for cmd in 'diff HEAD~ HEAD' 'diff' 'log -p -1' 'show --stat -p' 'format-patch --stdout -1' \
+    'diff --no-index f.txt g.txt' 'diff -U2 HEAD~ HEAD' 'diff -U HEAD~ HEAD' 'log -1 -U' \
+    'format-patch --stdout -1 -U2' 'diff --inter-hunk-context=0 HEAD~ HEAD' 'log --oneline -1'; do
+    # shellcheck disable=SC2086
+    if [ -n "$cfg" ]; then check_rel "$c" -c "$cfg" $cmd
+    else check_rel "$c" $cmd; fi
+  done
+done
+check_rel "$c" -c diff.context=2 -c diff.context=0 diff HEAD~ HEAD
+(cd "$c" && git stash -q) || exit 1
+for cfg in diff.context=1 diff.context=x; do
+  check_rel "$c" -c "$cfg" stash show -p
+  check_rel "$c" -c "$cfg" stash show
+done
+printf '[diff]\n\tcontext = -2\n' > "$out/badctx"
+for cmd in 'diff HEAD~ HEAD' 'log -1 --oneline' 'format-patch --stdout -1'; do
+  # shellcheck disable=SC2086
+  GIT_CONFIG_GLOBAL="$out/badctx" check_rel "$c" $cmd
+done
+(cd "$c" && "$ngit" -c diff.context=1 format-patch --stdout -W -1) >"$out/ngit" 2>"$out/err"; ns=$?
+if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL refusal -W with diff.context (status $ns)"; fi
 echo "format-patch-diff-options: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

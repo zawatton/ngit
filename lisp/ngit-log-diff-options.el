@@ -2,6 +2,7 @@
 
 ;;; Code:
 
+(declare-function ngit-diff-context-defaults "ngit-diff" (repo))
 (declare-function ngit-attrs "ngit-match" (repo path names))
 (declare-function ngit--cmd-log-impl "ngit-log" (repo args))
 (declare-function ngit-config-get "ngit-config" (repo key))
@@ -239,7 +240,9 @@
                    (ngit-diff--check-failed nil) (ngit-diff--filter nil)
                    (ngit-diff--ext-diff nil) (ngit-diff--textconv nil)
                    (ngit-diff--force-text nil) (ngit-diff--function-context nil)
-                   (ngit-diff--inter-hunk-context 0) (ngit-diff--irreversible-delete nil)
+                   (ngit-diff--inter-hunk-context
+                    (cdr (ngit-diff-context-defaults repo)))
+                   (ngit-diff--irreversible-delete nil)
                    (ngit-diff--ita-visible nil) (ngit-diff--pickaxe nil)
                    (ngit-diff--pickaxe-all nil) (ngit-diff--pickaxe-regex nil)
                    (ngit-diff--rename-empty t) (ngit-diff--rotate-to nil)

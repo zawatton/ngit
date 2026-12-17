@@ -13,6 +13,7 @@
 (require 'ngit-status)
 (require 'ngit-xdiff)
 (declare-function ngit-commit "ngit-log" (hex))
+(declare-function ngit--config-entry-int "ngit-config" (entry origin))
 (declare-function ngit-parse-commit-object "ngit-log" (repo commit))
 (declare-function ngit-merge-bases "ngit-log" (repo one twos))
 (declare-function ngit-native-write-stderr "ngit-native" (string))
@@ -43,6 +44,41 @@
 (defvar ngit-diff--skip-to nil)
 (defvar ngit-diff--function-context nil)
 (defvar ngit-diff--inter-hunk-context 0)
+(defvar ngit--config-entry-origins)
+
+(defvar ngit-diff--context-defaults nil
+  "Cache of `ngit-diff-context-defaults': (ENTRIES CONTEXT . INTER-HUNK).")
+
+(defun ngit-diff-context-defaults (repo)
+  "Return (CONTEXT . INTER-HUNK) from diff.context and diff.interHunkContext.
+As git_diff_ui_config, every occurrence is parsed in source order with
+git_config_int, and a negative value is a bad config variable.  The
+defaults are 3 and 0; -U and --inter-hunk-context override them."
+  (let ((entries (ngit-config-entries repo)))
+    (if (and ngit-diff--context-defaults
+             (eq (car ngit-diff--context-defaults) entries))
+        (cdr ngit-diff--context-defaults)
+      (let ((context 3) (inter 0))
+        (dolist (entry entries)
+          (when (member (car entry) '("diff.context" "diff.interhunkcontext"))
+            (let* ((origin (and ngit--config-entry-origins
+                                (gethash entry ngit--config-entry-origins)))
+                   (n (ngit--config-entry-int entry origin)))
+              (when (< n 0)
+                (let ((where (if (consp origin) (car origin) origin)))
+                  (if (equal where "command line:")
+                      (ngit--die "fatal: unable to parse '%s' from command-line config"
+                                 (car entry))
+                    (ngit--die "fatal: bad config variable '%s' in file '%s' at line %s"
+                               (car entry)
+                               (if (and where (string-prefix-p "file:" where))
+                                   (substring where 5) where)
+                               (or (and (consp origin) (cdr origin)) "?")))))
+              (if (string= (car entry) "diff.context")
+                  (setq context n)
+                (setq inter n)))))
+        (setq ngit-diff--context-defaults (cons entries (cons context inter)))
+        (cons context inter)))))
 (defvar ngit-diff--pickaxe nil)
 (defvar ngit-diff--pickaxe-regex nil)
 (defvar ngit-diff--pickaxe-all nil)
@@ -1181,7 +1217,9 @@ a path outside the work tree, two paths are compared
 
 (defun ngit--cmd-diff-1 (repo args)
   (let* ((config-entries (ngit-config-entries repo))
-         (ngit-diff--original-arguments args) (cached nil) (ctx 3) (out nil)
+         (ngit-diff--original-arguments args) (cached nil)
+         (context-defaults (ngit-diff-context-defaults repo))
+         (ctx (car context-defaults)) (out nil)
          (changes-emitted nil) (formats nil)
          (rename-setting (ngit-config-get repo "diff.renames")) (renames nil)
         (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
@@ -1191,7 +1229,8 @@ a path outside the work tree, two paths are compared
         (raw-zero-paths nil) (ngit-diff--zero nil) (invalid-zero-option nil)
         (ngit-diff--irreversible-delete nil)
         (ngit-diff--ext-diff nil) (ngit-diff--textconv nil)
-        (ngit-diff--function-context nil) (ngit-diff--inter-hunk-context 0)
+        (ngit-diff--function-context nil)
+        (ngit-diff--inter-hunk-context (cdr context-defaults))
         (ngit-diff--force-text nil)
         (ngit-diff--pickaxe nil) (ngit-diff--pickaxe-regex nil)
         (ngit-diff--pickaxe-all nil)
@@ -1365,6 +1404,9 @@ a path outside the work tree, two paths are compared
                      ngit-diff--raw-no-abbrev nil))
               ((string= a "--exit-code") (setq exit-code t))
               ((string= a "--quiet") (setq quiet t exit-code t))
+              ;; diff_opt_unified: without a value only the patch is enabled.
+              ((member a '("-U" "--unified"))
+               (setq formats (cons 'patch (delq 'none formats))))
               ((string-match "\\`\\(?:-U\\|--unified=\\)\\([0-9]+\\)\\'" a)
                (setq ctx (string-to-number (match-string 1 a))
                      formats (cons 'patch (delq 'none formats))))

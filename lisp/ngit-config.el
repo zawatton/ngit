@@ -414,7 +414,8 @@ Git's repository setup reads the local primary config without following includes
           (puthash entry
                    (if (and ngit--config-abbrev-origin-lines
                             (member (car entry) '("core.abbrev" "diff.algorithm" "diff.colormoved"
-                                                 "diff.colormovedws")))
+                                                 "diff.colormovedws" "diff.context"
+                                                 "diff.interhunkcontext")))
                        (cons (if stdin "standard input:" (concat "file:" display))
                              ngit--config-line)
                      (if stdin "standard input:" (concat "file:" display)))

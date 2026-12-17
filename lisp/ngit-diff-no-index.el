@@ -316,10 +316,12 @@ terminal here, so only \"always\" colors."
   "git diff --no-index with ARGS; KIND is `explicit' or `implicit'."
   ;; diff.c validates core.abbrev before it starts writing a no-index patch.
   (ngit-default-abbrev repo)
-  (let ((ctx 3) (formats nil) (quiet nil) (exit-code-requested nil)
+  (let* ((context-defaults (ngit-diff-context-defaults repo))
+         (ctx (car context-defaults)) (formats nil) (quiet nil) (exit-code-requested nil)
         (ngit-diff--irreversible-delete nil)
         (ngit-diff--force-text nil)
-        (ngit-diff--function-context nil) (ngit-diff--inter-hunk-context 0)
+        (ngit-diff--function-context nil)
+        (ngit-diff--inter-hunk-context (cdr context-defaults))
         (ngit-diff--filter nil) (ngit-diff--rotate-to nil) (ngit-diff--skip-to nil)
         (ngit-diff--pickaxe nil) (ngit-diff--pickaxe-regex nil)
         (ngit-diff--pickaxe-all nil)
@@ -462,6 +464,9 @@ terminal here, so only \"always\" colors."
             ((string= a "--quiet") (setq quiet t))
             ((member a '("-p" "--patch" "-u")) (setq formats (cons 'patch (delq 'none formats))))
             ((member a '("-s" "--no-patch")) (setq formats '(none)))
+            ;; diff_opt_unified: without a value only the patch is enabled.
+            ((member a '("-U" "--unified"))
+             (setq formats (cons 'patch (delq 'none formats))))
             ((string-match "\\`\\(?:-U\\|--unified=\\)\\([0-9]+\\)\\'" a)
              (setq ctx (string-to-number (match-string 1 a))
                    formats (cons 'patch (delq 'none formats))))

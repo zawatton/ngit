@@ -261,6 +261,12 @@ means that many columns of the first line are already used."
     (while (and remaining (not diff-option))
       (setq diff-option (ngit-patch--diff-option-candidate-p (car remaining))
             remaining (cdr remaining)))
+    ;; diff.context and diff.interHunkContext need the diff option state.
+    (unless diff-option
+      (setq diff-option
+            (seq-some (lambda (entry)
+                        (member (car entry) '("diff.context" "diff.interhunkcontext")))
+                      (ngit-config-entries repo))))
   (if diff-option
       (progn
         (require 'ngit-patch-diff-options)

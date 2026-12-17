@@ -12,6 +12,8 @@
 (require 'ngit-command-paths)
 (require 'ngit-switch)
 
+(defvar ngit-diff--inter-hunk-context)
+(declare-function ngit-diff-context-defaults "ngit-diff" (repo))
 (declare-function ngit--status-config "ngit-status" (repo))
 
 (defun ngit--stash-parents (repo commit)
@@ -879,7 +881,10 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
                  (null (ngit--stash-log repo)))
         (ngit--stash-select repo nil))
       (let ((patch nil) (stat nil) (revs nil)
-            (include (ngit-config-bool repo "stash.showincludeuntracked" nil)) (only nil))
+            (include (ngit-config-bool repo "stash.showincludeuntracked" nil)) (only nil)
+            ;; git_diff_ui_config: diff.context and diff.interHunkContext,
+            ;; validated whether or not a patch is shown.
+            (context-defaults (ngit-diff-context-defaults repo)))
         (while args
           (when (equal (car args) "-h") (ngit--option-help "stash show"))
           (when (and (equal (car args) "-n") (null (cdr args)))
@@ -925,7 +930,9 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
           (when (or stat (not patch)) (ngit--emit-stat (ngit--stat-entries repo changes)))
           (when patch
             (when (and stat changes) (ngit--emit "\n"))
-            (dolist (c changes) (ngit--emit-patch repo c 3)))) 0))
+            (let ((ngit-diff--inter-hunk-context (cdr context-defaults)))
+              (dolist (c changes)
+                (ngit--emit-patch repo c (car context-defaults)))))) 0))
      ((member command '("apply" "pop" "drop"))
       (when (equal args '("-h")) (ngit--option-help (concat "stash " command)))
       (let ((restore-index nil) (quiet nil) (revs nil))
