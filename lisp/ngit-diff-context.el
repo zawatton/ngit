@@ -24,7 +24,7 @@ This is the xdl_get_hunk/xdl_emit_diff path in xemit.c.  The regular
 `ngit-xdiff-unified' path stays specialized for the common default case."
   (let* ((recs1 (ngit-xdiff--split-shared old))
          (recs2 (ngit-xdiff--split-shared new))
-         (script (ngit-xdiff--diff-script recs1 recs2 t)))
+         (script (ngit-xdiff--diff-script recs1 recs2 ngit-xdiff-indent-heuristic)))
     (if (not script) ""
       ;; xdl_get_hunk groups changes whose unchanged gap fits the sum of
       ;; both context bands and the explicitly requested inter-hunk band.

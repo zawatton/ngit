@@ -81,5 +81,26 @@ for seed in 1 5; do
   check "$repo" format-patch --stdout -W --unified=5 -1
   check "$out" diff --no-index -W "$src/a" "$src/b"
 done
+# Files whose -W output depends on the indent heuristic (found by search):
+# this path must honour --no-indent-heuristic and diff.indentHeuristic.
+ih="$out/ih"; mkdir -p "$ih/a" "$ih/b" || exit 1
+printf '\t}\n\t}\n}\nfunc() {\n\tif (x) {\n' > "$ih/a/h0.c"
+printf '\t}\n\n\t}\n\t}\n}\nfunc() {\n\tif (x) {\n' > "$ih/b/h0.c"
+printf '\t}\n\tif (x) {\nfunc() {\n}\n\treturn 0;\n\t}\n\t}\n}\n}\n}\n\n\t\tfoo();\n\treturn 0;\n' > "$ih/a/h1.c"
+printf '\t}\n\tif (x) {\nfunc() {\n}\n\treturn 0;\n\t}\n\t}\n}\n}\n}\n\n\t\tfoo();\n\t\tfoo();\n\t\tfoo();\n\t\tfoo();\n\n\t\tfoo();\n\treturn 0;\n' > "$ih/b/h1.c"
+printf '\n\treturn 0;\n}\n\t}\n' > "$ih/a/h23.c"
+printf '\n\treturn 0;\n}\n\t}\n\treturn 0;\n\n}\n\t}\n' > "$ih/b/h23.c"
+printf '\tif (x) {\n\t\tfoo();\nfunc() {\n\n' > "$ih/a/h31.c"
+printf '\tif (x) {\nfunc() {\n\n}\n\tif (x) {\n\t\tfoo();\nfunc() {\n\n' > "$ih/b/h31.c"
+git init -q "$ih/repo" && cp "$ih"/a/* "$ih/repo"/ && (cd "$ih/repo" && git add -A && git commit -qm old) || exit 1
+cp "$ih"/b/* "$ih/repo"/ && (cd "$ih/repo" && git commit -qam new) || exit 1
+for opts in '-W' '-W --no-indent-heuristic' '--inter-hunk-context=2 --no-indent-heuristic'; do
+  # shellcheck disable=SC2086
+  check "$ih/repo" diff $opts HEAD~ HEAD
+done
+check "$ih/repo" -c diff.indentHeuristic=false diff -W HEAD~ HEAD
+check "$ih/repo" -c diff.indentHeuristic=false format-patch --stdout -W -1
+check "$ih/repo" -c diff.indentHeuristic=false log -p -W -1
+check "$ih" diff --no-index -W --no-indent-heuristic a b
 echo "diff-function-context: $pass passed, $fail failed"
 [ "$fail" = 0 ]
