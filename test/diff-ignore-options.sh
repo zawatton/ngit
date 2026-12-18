@@ -77,6 +77,14 @@ for seed in 11 13; do
   check "$repo" show --ignore-matching-lines foo
   check "$repo" log -p -1 -I foo
   check "$repo" format-patch --stdout -I foo -1
+  for opts in '--exit-code -I foo' '--quiet -I foo' '--exit-code -w' '--quiet --ignore-blank-lines'; do
+    # shellcheck disable=SC2086
+    check "$repo" diff $opts HEAD~ HEAD
+  done
+  for opts in '-w' '-I foo --stat' '-I foo --numstat' '--ignore-blank-lines --stat'; do
+    # shellcheck disable=SC2086
+    check "$src" diff --no-index $opts a b
+  done
 done
 # xdl_blankline: without whitespace options a record of at most one byte
 # is blank, so a final one-character line without newline is ignorable.
@@ -89,7 +97,8 @@ printf '\tstmt 895;\n\tstmt 572;\n\n}\n}\n' > "$bl/f.c"
 printf 'a\nB\nc\nd\ne\nf\ng\n' > "$bl/g.c"
 (cd "$bl" && git commit -qam new) || exit 1
 for opts in '--ignore-blank-lines' '-U1 --inter-hunk-context=2 --ignore-blank-lines' \
-  '-U1 --ignore-blank-lines' '--ignore-blank-lines --numstat' '-w --ignore-blank-lines'; do
+  '-U1 --ignore-blank-lines' '--ignore-blank-lines --numstat' '-w --ignore-blank-lines' \
+  '--exit-code --ignore-blank-lines' '--quiet --ignore-blank-lines'; do
   # shellcheck disable=SC2086
   check "$bl" diff $opts HEAD~ HEAD
 done
