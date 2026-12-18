@@ -141,7 +141,9 @@ Without unmerged paths, large runs are counted in workers."
               (display (copy-sequence c)))
           (aset display 0 (ngit-diff--display (aref c 0)))
           (when (aref c 8) (aset display 8 (ngit-diff--display (aref c 8))))
-          (unless (and ngit-xdiff--whitespace-options
+          ;; builtin_diffstat omits a modified file left with no counted
+          ;; line by whitespace options or -I.
+          (unless (and (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
                        (= (aref c 1) ?M) (= (aref c 2) (aref c 4))
                        (not (nth 2 r)) (= (nth 0 r) 0) (= (nth 1 r) 0))
             (push (vector display (nth 0 r) (nth 1 r) (nth 2 r)) out))))

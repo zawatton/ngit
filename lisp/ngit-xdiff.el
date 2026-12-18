@@ -772,17 +772,22 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
                 high)
           (setq header (ngit-xdiff--sane-truncate-line header)))
         (setq out (cons header out)))
-      ;; Pre-context.
+      ;; Pre-context.  A context record can lack its newline mid-hunk when
+      ;; whitespace options pair it with one that has it (-w, -b).
       (while (< s2 (aref (car xch) 1))
         (setq rec (aref recs2 s2))
         (setq out (cons rec (cons " " out)))
+        (unless (eq (aref rec (1- (length rec))) 10)
+          (setq out (cons nl-marker out)))
         (setq s2 (1+ s2)))
       (setq s1 (aref (car xch) 0) s2 (aref (car xch) 1))
       (let ((cur xch) (c nil) (stop nil) lim)
         (while (not stop)
           (setq c (car cur))
           (while (and (< s1 (aref c 0)) (< s2 (aref c 1)))
-            (setq out (cons (aref recs2 s2) (cons " " out)))
+            (setq rec (aref recs2 s2) out (cons rec (cons " " out)))
+            (unless (eq (aref rec (1- (length rec))) 10)
+              (setq out (cons nl-marker out)))
             (setq s1 (1+ s1) s2 (1+ s2)))
           (setq s1 (aref c 0) lim (+ (aref c 0) (aref c 2)))
           (while (< s1 lim)
@@ -831,12 +836,16 @@ classifying every line."
     (setq script
           (if (or ngit-xdiff-ignore-regexes
                   (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))
-              (mapcar (lambda (change)
-                        (vconcat change
-                                 (vector
-                                  (and (ngit-xdiff--blank-range-p recs1 (aref change 0) (aref change 2))
-                                       (ngit-xdiff--blank-range-p recs2 (aref change 1) (aref change 3))))))
-                      script)
+              ;; xdl_mark_ignorable_lines runs only for --ignore-blank-lines;
+              ;; -I alone marks just the changes its regexes match.
+              (let ((blank (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)))
+                (mapcar (lambda (change)
+                          (vconcat change
+                                   (vector
+                                    (and blank
+                                         (ngit-xdiff--blank-range-p recs1 (aref change 0) (aref change 2))
+                                         (ngit-xdiff--blank-range-p recs2 (aref change 1) (aref change 3))))))
+                        script))
             script))
     (if ngit-xdiff-ignore-regexes
         (progn

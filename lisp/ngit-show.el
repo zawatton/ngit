@@ -108,7 +108,9 @@
                                 "--stat-graph-width" "--stat-count" "--ws-error-highlight"
                                 "--inter-hunk-context" "--diff-filter"
                                 "--rotate-to" "--skip-to" "--pickaxe-string"
-                                "--find-object" "-S" "-G")))
+                                "--find-object" "-S" "-G" "-I" "--ignore-matching-lines"
+                                "--anchored" "--word-diff-regex" "--color-moved-ws"
+                                "--diff-algorithm")))
             (let* ((attached (string-match "\\`\\(?:--output\\|--src-prefix\\|--dst-prefix\\|--line-prefix\\|--output-indicator-new\\|--output-indicator-old\\|--output-indicator-context\\|--stat-width\\|--stat-name-width\\|--stat-graph-width\\|--stat-count\\|--ws-error-highlight\\|--inter-hunk-context\\|--submodule\\|--diff-filter\\|--rotate-to\\|--skip-to\\|--pickaxe-string\\|--find-object\\)=" a))
                    (needs-value (or (member a '("--output" "--src-prefix" "--dst-prefix" "--line-prefix"
                                                  "--output-indicator-new" "--output-indicator-old"
@@ -116,7 +118,10 @@
                                                  "--stat-graph-width" "--stat-count" "--ws-error-highlight"
                                                  "--inter-hunk-context" "--diff-filter"
                                                  "--rotate-to" "--skip-to" "--pickaxe-string"
-                                                 "--find-object" "-S" "-G"))
+                                                 "--find-object" "-S" "-G" "-I"
+                                                 "--ignore-matching-lines" "--anchored"
+                                                 "--word-diff-regex" "--color-moved-ws"
+                                                 "--diff-algorithm"))
                                       (and (null attached)
                                            (member a '("-S" "-G")))))
                    (value (or (and attached (substring a (1+ (string-match "=" a))))
