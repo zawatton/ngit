@@ -911,7 +911,7 @@ change marks (index K+1 for record K)."
     (ngit-xdiff--build-script rchg1 n1 rchg2 n2)))
 
 (defun ngit-xdiff--blank-range-p (recs start count)
-  "Whether COUNT records at START in RECS are all whitespace-only."
+  "Whether COUNT records at START in RECS are all blank, as xdl_blankline."
   (let ((i start) (end (+ start count)) (blank t) rec j n
         (flex (or (memq 'ignore-all-space ngit-xdiff--whitespace-options)
                   (memq 'ignore-space-change ngit-xdiff--whitespace-options)
@@ -922,7 +922,9 @@ change marks (index K+1 for record K)."
       (when (and (> n 0) (= (aref rec (1- n)) 10)) (setq n (1- n)))
       (while (and (< j n) (ngit-xdiff--ws-byte-p (aref rec j)))
         (setq j (1+ j)))
-      (unless (if flex (= j n) (= n 0))
+      ;; xdl_blankline: without whitespace flags a record of at most one
+      ;; byte is blank, so a lone final character without newline counts.
+      (unless (if flex (= j n) (<= (length rec) 1))
         (setq blank nil))
       (setq i (1+ i)))
     blank))

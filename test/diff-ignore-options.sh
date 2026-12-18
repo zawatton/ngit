@@ -78,5 +78,20 @@ for seed in 11 13; do
   check "$repo" log -p -1 -I foo
   check "$repo" format-patch --stdout -I foo -1
 done
+# xdl_blankline: without whitespace options a record of at most one byte
+# is blank, so a final one-character line without newline is ignorable.
+bl="$out/bl"
+git init -q "$bl" || exit 1
+printf '\tstmt 895;\n\tstmt 572;\n}\n}' > "$bl/f.c"
+printf 'a\nb\nc\nd\ne\nf\ng\nz' > "$bl/g.c"
+(cd "$bl" && git add -A && git commit -qm old) || exit 1
+printf '\tstmt 895;\n\tstmt 572;\n\n}\n}\n' > "$bl/f.c"
+printf 'a\nB\nc\nd\ne\nf\ng\n' > "$bl/g.c"
+(cd "$bl" && git commit -qam new) || exit 1
+for opts in '--ignore-blank-lines' '-U1 --inter-hunk-context=2 --ignore-blank-lines' \
+  '-U1 --ignore-blank-lines' '--ignore-blank-lines --numstat' '-w --ignore-blank-lines'; do
+  # shellcheck disable=SC2086
+  check "$bl" diff $opts HEAD~ HEAD
+done
 echo "diff-ignore-options: $pass passed, $fail failed"
 [ "$fail" = 0 ]
