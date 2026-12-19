@@ -292,8 +292,17 @@
       (let ((a (pop rest)))
         (cond ((string= a "--") (setq paths (append paths rest) rest nil))
               ((and (null paths) (condition-case nil (ngit-rev-parse repo a) (error nil)))
+               (unless (member "--" rest) (ngit--verify-revision-name repo a))
                (push a trees))
-              (t (setq paths (append paths (list a) rest) rest nil)))))
+              ((and (null paths) (member "--" rest))
+               (ngit--die "fatal: unable to resolve revision: %s" a))
+              (t
+               (unless (member "--" rest)
+                 (ngit-verify-filename
+                  repo a t (condition-case err (progn (ngit-rev-parse repo a) nil)
+                             (error (ngit-rev-misspelt-error repo a err))))
+                 (dolist (path rest) (ngit-verify-filename repo path nil nil)))
+               (setq paths (append paths (list a) rest) rest nil)))))
     (when (and trees cached) (ngit--die "fatal: both --cached and trees are given"))
     ;; Grep defaults to the invocation subtree, including tree/index searches.
     ;; Keep the separator's path-only scope even for names such as HEAD.

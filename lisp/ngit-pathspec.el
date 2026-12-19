@@ -127,7 +127,8 @@ Git's setup.c global pathspec flags apply the same defaults to every item."
 	  (ngit--die "fatal: %s: 'literal' and 'glob' are incompatible" original))
 	(let* ((default-directory
 		 (if (member "top" flags)
-		   (file-name-as-directory (ngit-repo-toplevel repo))
+		   (file-name-as-directory
+		    (or (ngit-repo-toplevel repo) ngit--invocation-directory default-directory))
 		   (or ngit--invocation-directory default-directory)))
 		(path (ngit--pathspec-item repo (if (string= rest "") "." rest)))
 		(prefix (if origin (min origin (length path))

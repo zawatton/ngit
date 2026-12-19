@@ -171,6 +171,7 @@ means that many columns of the first line are already used."
 (defvar ngit-patch--copies-harder)
 (defvar ngit-patch--context)
 (defvar ngit-patch--binary-enabled)
+(defvar ngit-inspect--implicit-separator)
 (defvar ngit-diff--force-text)
 (defvar ngit-patch--relative-active)
 (defvar ngit-patch--reverse nil "Whether -R swaps the two sides of each diff.")
@@ -649,7 +650,8 @@ so the walk reports it under its own name."""
                     (when (and raw (string-prefix-p "ref: refs/heads/" raw))
                       (ngit--die "fatal: your current branch '%s' does not have any commits yet"
                                  (substring raw 16))))))
-              (let ((revs (or revisions '("HEAD"))))
+              (let ((revs (or revisions '("HEAD")))
+                    (ngit-inspect--implicit-separator (not (member "--" original-args))))
                 ;; "format-patch X" without -N means X..HEAD.
                 (let ((one (and (not max-count) (= (length revs) 1)
                                 (ngit-patch--single-pending repo (car revs)))))
@@ -699,7 +701,9 @@ so the walk reports it under its own name."""
                (name (if (and series (aref series 4)) (number-to-string actual)
                        (concat (if (> (length stem) (- name-max 7)) (substring stem 0 (max 0 (- name-max 7))) stem)
                                ".patch"))))
-          (if (or stdout output-file) (ngit--emit mail (if (< num total) "\n" ""))
+          (if (or stdout output-file) (ngit--emit mail
+                          (if (< num total) (concat (or ngit-diff-format--line-prefix "") "\n")
+                            ""))
             (let ((path (expand-file-name (decode-coding-string name 'utf-8) directory)))
               (ngit-write-file path mail)
               (ngit--emit (if outdir

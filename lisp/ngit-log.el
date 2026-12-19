@@ -2192,16 +2192,50 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
          (let ((peeled (condition-case nil (ngit-peel repo hex 'commit) (error nil))))
            (and peeled (ngit-commit peeled))))))
 
-(defun ngit--bad-revision (rev)
+(defun ngit--other-object-p (repo rev)
+  "Whether REV names an object that is no commit; a commit walk ignores it."
+  (and (not (string-search ".." rev))
+       (condition-case err
+           (ngit-rev-parse repo (if (string-prefix-p "^" rev) (substring rev 1) rev))
+         (ngit-fatal (signal (car err) (cdr err)))
+         (error nil))))
+
+(defun ngit--bad-revision (rev &optional repo)
+  "Die because REV is no revision; with REPO, explain a misspelt TREE:PATH."
+  (let ((failure (and repo (condition-case err (progn (ngit-rev-parse repo rev) nil)
+                             (error (ngit-rev-misspelt-error repo rev err))))))
+    (when failure (ngit--die "%s" failure)))
   (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
 Use '--' to separate paths from revisions, like this:
 'git <command> [<revision>...] -- [<file>...]'" rev))
+
+(defun ngit--verify-revision-name (repo arg)
+  "Die if revision ARG, given without \"--\", names a path as well.
+handle_revision_arg checks X^! and X^-N after cutting the suffix, and
+does not check X^@."
+  (let ((mark (string-search "^-" arg)))
+    (cond ((string-search ".." arg))
+          ((string-suffix-p "^@" arg) (setq arg nil))
+          ((string-suffix-p "^!" arg) (setq arg (substring arg 0 -2)))
+          ((and mark (> mark 0) (string-match-p "\\`[0-9]*\\'" (substring arg (+ mark 2))))
+           (setq arg (substring arg 0 mark))))
+    (when arg
+      (ngit-verify-non-filename
+       repo (if (and (string-prefix-p "^" arg) (not (string-search ".." arg)))
+                (substring arg 1) arg)))))
 
 (defun ngit--handle-revision (repo arg flags pending)
   "Add the commits named by ARG with FLAGS to PENDING (reversed); return
 the new PENDING, or the symbol `not-a-rev'."
   (let ((dots (string-search ".." arg)))
     (cond
+     ((string= arg "..") 'not-a-rev)    ; The parent directory.
+     ((and (string-prefix-p "^" arg) (not dots))
+      ;; "^" also turns the selection of X^!, X^@ and X^-N around.
+      (if (string-prefix-p "^" (substring arg 1)) 'not-a-rev
+        (ngit--handle-revision repo (substring arg 1)
+                               (logxor flags (logior ngit-uninteresting ngit-bottom))
+                               pending)))
      ((and dots (not (string-prefix-p "^" arg)))
       (let* ((symmetric (and (< (+ dots 2) (length arg)) (= (aref arg (+ dots 2)) ?.)))
              (a-name (substring arg 0 dots))
@@ -2249,10 +2283,6 @@ the new PENDING, or the symbol `not-a-rev'."
         (if (null parent) 'not-a-rev
           (push (cons parent (logxor flags (logior ngit-uninteresting ngit-bottom))) pending)
           (push (cons c flags) pending))))
-     ((string-prefix-p "^" arg)
-      (let ((c (ngit--rev-commit repo (substring arg 1))))
-        (if (null c) 'not-a-rev
-          (push (cons c (logxor flags (logior ngit-uninteresting ngit-bottom))) pending))))
      (t
       (let ((c (ngit--rev-commit repo arg)))
         (if (null c) 'not-a-rev (push (cons c flags) pending)))))))
@@ -3105,7 +3135,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
             ;; The shared API also retains the invocation cwd after -C.
             (let ((item (car (ngit-paths-items
                               repo (list (if (string-prefix-p ":/" p)
-                                             (concat (file-name-as-directory (ngit-repo-toplevel repo))
+                                             (concat (file-name-as-directory
+                                                      (or (ngit-repo-toplevel repo)
+                                                          ngit--invocation-directory default-directory))
                                                      (substring p 2))
                                            p))))))
               ;; Directory literals also select gitlinks, but never regular
@@ -3636,7 +3668,15 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
           (setq paths (append paths (cons a args)) args nil))
          (t
           (let ((r (ngit--handle-revision repo a flags pending)))
-            (cond ((not (eq r 'not-a-rev)) (setq pending r seen-rev t))
+            (cond ((not (eq r 'not-a-rev))
+                   ;; cmd_log's revarg_opt makes handle_dotdot skip the check.
+                   (unless (or (member "--" args) (string-search ".." a))
+                     (ngit--verify-revision-name repo a))
+                   (setq pending r seen-rev t))
+                  ((ngit--other-object-p repo a)
+                   (unless (member "--" args) (ngit--verify-revision-name repo a))
+                   (setq seen-rev t))
+                  ((member "--" args) (ngit--die "fatal: bad revision '%s'" a))
                   ((file-exists-p (expand-file-name a (or ngit--invocation-directory default-directory)))
                    (setq paths (append paths (list a)))
                    ;; Everything after the first path is a path too.
@@ -3645,7 +3685,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                      (unless (file-exists-p (expand-file-name rest (or ngit--invocation-directory default-directory)))
                        (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
                    (setq paths (append paths (delete "--" args)) args nil))
-                  (t (ngit--bad-revision a))))))))
+                  ((string-prefix-p "^" a) (ngit--die "fatal: bad revision '%s'" a))
+                  (t (ngit--bad-revision a repo))))))))
     (when no-walk (setq ngit--rv-no-walk (ngit--no-walk-mode no-walk pending)))
     (when ngit--log-diff-options-active
       (ngit-log-diff-options--finish-parse))

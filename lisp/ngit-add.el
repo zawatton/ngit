@@ -18,7 +18,9 @@
 
 (defun ngit--pathspec-item (repo arg)
   "Return ARG as a unibyte path relative to the top (\"\" for the top)."
-  (let* ((top (file-name-as-directory (ngit-repo-toplevel repo)))
+  (let* ((top (file-name-as-directory
+               ;; Without a work tree paths start at the tree's root.
+               (or (ngit-repo-toplevel repo) (expand-file-name default-directory))))
          (base (if (ngit-repo-invocation-inside-worktree-p repo)
                    default-directory top))
          (abs (directory-file-name (expand-file-name arg base)))
@@ -28,7 +30,8 @@
                     (t "../"))))
     (when (string-prefix-p "../" rel)
       (ngit--die "fatal: %s: '%s' is outside repository at '%s'"
-                 arg arg (directory-file-name top)))
+                 arg arg
+                 (if (ngit-repo-toplevel repo) (directory-file-name top) (concat top "."))))
     (encode-coding-string rel 'utf-8)))
 
 (defun ngit--item-covers-p (item path)

@@ -13,6 +13,12 @@
 (defvar ngit-inspect--pending nil)
 (defvar ngit-inspect--object-directories nil)
 
+(defvar ngit-inspect--implicit-separator nil
+  "Whether the caller added the \"--\" of `ngit-inspect--walk' itself.")
+
+(defvar ngit-inspect--default-head t
+  "Whether `ngit-inspect--walk' starts at HEAD when no revision is given.")
+
 (defun ngit-inspect--walk (repo args &optional require-revision)
   "Return commits selected by revision ARGS, preserving revision.c order."
   (setq ngit--rv-repo repo ngit--rv-commits nil ngit--rv-limited nil
@@ -119,10 +125,28 @@
             (require 'ngit-cli-options)
             (ngit-cli-options--option-error "rev-list" a nil))
           (let ((r (ngit--handle-revision repo a flags pending)))
-            (when (eq r 'not-a-rev) (ngit--bad-revision a))
-            (setq seen t pending r))))))
-    (unless seen
-      (when require-revision (ngit--die-with 129 "usage: git rev-list [options] <commit>..."))
+            (cond ((not (eq r 'not-a-rev))
+                   (unless (member "--" args) (ngit--verify-revision-name repo a))
+                   (setq seen t pending r))
+                  ((ngit--other-object-p repo a)
+                   (unless (member "--" args) (ngit--verify-revision-name repo a))
+                   (setq seen t))
+                  ((or (string-prefix-p "^" a)
+                       (and (member "--" args) (not ngit-inspect--implicit-separator)))
+                   (ngit--die "fatal: bad revision '%s'" a))
+                  (ngit-inspect--implicit-separator (ngit--bad-revision a repo))
+                  (t
+                   ;; The first argument that is no revision starts the paths.
+                   (unless (ngit--rev-parse-file-p repo a) (ngit--bad-revision a repo))
+                   (ngit-verify-filename repo a t nil)
+                   (dolist (rest args) (ngit-verify-filename repo rest nil nil))
+                   (setq ngit--rv-paths (ngit--log-pathspec repo (cons a args))
+                         args nil))))))))
+    (unless (or seen (not ngit-inspect--default-head))
+      (when require-revision
+        (require 'ngit-cli-usage)
+        (ngit-native-write-stderr (ngit-cli--option-error-usage "rev-list"))
+        (ngit--die-with 129 ""))
       (let ((h (ngit-resolve-ref repo "HEAD")))
         (unless h (ngit--bad-revision "HEAD"))
         (push (cons (ngit-commit h) 0) pending)))
@@ -418,8 +442,11 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
                  (when (string-search "n" a) (setq number t))
                  (when (string-search "e" a) (setq email t)))
         (push a revs)))))
-    (dolist (c (and (or revs (ngit-inspect--stdin-tty-p))
-                   (ngit-inspect--walk repo (nreverse revs))))
+    ;; Without a revision shortlog reads standard input unless that is a
+    ;; terminal; ngit does not read a log there.
+    (dolist (c (let ((ngit-inspect--default-head (ngit-inspect--stdin-tty-p)))
+                 (and (or revs ngit-inspect--default-head)
+                      (ngit-inspect--walk repo (nreverse revs)))))
       (let* ((ident (ngit-inspect--ident (ngit--c-author c)))
              (name (concat (car ident) (if email (concat " " (nth 1 ident)) "")))
              (g (gethash name groups)))

@@ -111,6 +111,9 @@ alist (the cache is replaced, never edited) starts a fresh entry.")
            (let ((hex (ngit-resolve-ref repo (car it))))
              (setq rules nil found (and hex (cons (car it) hex)))))
           (it (setq name (car it))))
+    ;; check_refname_format: no component starts with a dot, so "./x" is
+    ;; never the ref x.
+    (when (or (string-prefix-p "." name) (string-search "/." name)) (setq rules nil))
     (while (and rules (not found))
       (let* ((full (format (car rules) name))
              (hex (and (or (string-prefix-p "refs/" full)
@@ -728,7 +731,12 @@ A colon inside {...}, as in a date, does not count."
         (setq hex (if (string= path "")
                       tree
                     (or (ngit-tree-lookup repo tree path)
-                        (error "fatal: path '%s' does not exist in '%s'" path spec))))))
+                        ;; diagnose_invalid_oid_path.
+                        (error (if (and (ngit-repo-toplevel repo)
+                                        (file-exists-p (expand-file-name path (ngit-repo-toplevel repo))))
+                                   "fatal: path '%s' exists on disk, but not in '%s'"
+                                 "fatal: path '%s' does not exist in '%s'")
+                               path spec))))))
     hex))
 
 (provide 'ngit-rev)

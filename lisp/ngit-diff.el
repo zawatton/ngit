@@ -1688,6 +1688,7 @@ a path outside the work tree, two paths are compared
                        ((eq range 'unknown)
                         (setq paths (ngit-diff--paths repo a args dashdash nil) args nil)
                         t)
+                       ((progn (unless dashdash (ngit-verify-non-filename repo a)) nil))
                        ((eq (car range) 'symmetric) (push range symmetric) (setq ranges (1+ ranges)) t)
                        (t (push (cons (car range) t) revs) (push (cons (cadr range) nil) revs)
                           (setq ranges (1+ ranges)) t))))
