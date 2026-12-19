@@ -9,108 +9,71 @@
 ;;; Code:
 
 (require 'ngit-xdiff)
+(require 'ngit-ere)
+(declare-function ngit--die "ngit-cli" (fmt &rest args))
+(declare-function ngit--flush "ngit-cli" ())
 
-(defun ngit-word-diff--newline-class (regex start)
-  "Return (END . TEXT) for the bracket class in REGEX at START."
-  (let* ((n (length regex)) (i (1+ start))
-         (negated (and (< i n) (= (aref regex i) ?^)))
-         (out (list "[")) (done nil))
-    (when negated (push "^" out) (setq i (1+ i)))
-    (when (and (< i n) (= (aref regex i) ?\]))
-      (push "]" out) (setq i (1+ i)))
-    (when negated (push "\n" out))
-    (while (and (< i n) (not done))
-      (let ((ch (aref regex i)))
-        (cond
-         ((= ch ?\\)
-          (push (substring regex i (min n (+ i 2))) out)
-          (setq i (min n (+ i 2))))
-         ((and (= ch ?\[) (< (1+ i) n)
-               (memq (aref regex (1+ i)) '(?: ?. ?=)))
-          (let* ((marker (aref regex (1+ i)))
-                 (close (string-match
-                         (concat (regexp-quote (char-to-string marker)) "]")
-                         regex (+ i 2))))
-            (if close
-                (progn (push (substring regex i (+ close 2)) out)
-                       (setq i (+ close 2)))
-              (push "[" out) (setq i (1+ i)))))
-         ((= ch ?\])
-          (push "]" out) (setq i (1+ i) done t))
-         (t
-          (push (substring regex i (1+ i)) out)
-          (setq i (1+ i))))))
-    (cons i (apply #'concat (nreverse out)))))
+;; Words are found as diff.c find_word_boundaries does: regexec (compiled
+;; REG_EXTENDED | REG_NEWLINE) on the rest of the buffer, the leftmost
+;; longest match, cut at a newline, an empty match skipped by one byte.
 
-(defun ngit-word-diff--newline-regex (regex)
-  "Add LF to exclusions in negated bracket classes in translated REGEX."
-  (let ((i 0) (n (length regex)) out)
+(defun ngit-word-diff--default-tokens (text)
+  "Whitespace separated words of TEXT as (START END TEXT) records."
+  (let ((pos 0) (n (length text)) out)
+    (while (< pos n)
+      (let ((found (string-match "[^[:space:]]+" text pos)))
+        (if (not found) (setq pos n)
+          (let ((end (match-end 0)))
+            (push (list found end (substring text found end)) out)
+            (setq pos end)))))
+    (nreverse out)))
+
+(defun ngit-word-diff--char-offsets (subject)
+  "Vector of the byte offset of each character index of decoded SUBJECT."
+  (let* ((n (length subject)) (v (make-vector (1+ n) 0)) (b 0) (i 0))
     (while (< i n)
-      (let ((ch (aref regex i)))
-        (cond
-         ((= ch ?\\)
-          (push (substring regex i (min n (+ i 2))) out)
-          (setq i (min n (+ i 2))))
-         ((= ch ?\[)
-          (let ((class (ngit-word-diff--newline-class regex i)))
-            (push (cdr class) out)
-            (setq i (car class))))
-         (t (push (substring regex i (1+ i)) out)
-            (setq i (1+ i))))))
-    (apply #'concat (nreverse out))))
+      (aset v i b)
+      ;; An undecodable byte is an eight-bit character of one byte.
+      (setq b (+ b (cond ((< (aref subject i) #x80) 1) ((< (aref subject i) #x800) 2)
+                         ((< (aref subject i) #x10000) 3)
+                         ((>= (aref subject i) ngit-ere--eight-bit-min) 1)
+                         (t 4)))
+            i (1+ i)))
+    (aset v n b)
+    v))
 
-(defun ngit-word-diff--longest-match (regex suffix start ordinary-end)
-  "Return the longest end for REGEX at its leftmost START in SUFFIX.
-Test increasingly large arbitrary tails while keeping the same suffix and
-prefix, preserving anchors and POSIX ERE leftmost-longest behavior."
-  (let* ((prefix (substring suffix 0 start))
-         (max-tail (- (length suffix) ordinary-end))
-         (low 0) (high max-tail))
-    (while (< low high)
-      (let* ((mid (/ (+ low high) 2))
-             (pattern (concat "\\`" (regexp-quote prefix)
-                              "\\(?:" regex "\\)"
-                              "\\(?:.\\|\n\\)\\{0,"
-                              (number-to-string mid) "\\}\\'")))
-        (if (string-match-p pattern suffix)
-            (setq high mid)
-          (setq low (1+ mid)))))
-    (cons start (- (length suffix) low))))
+(defun ngit-word-diff--regex-tokens (text regex)
+  "Matches of the ERE REGEX in TEXT as (START END TEXT) records in bytes."
+  (let* ((re (condition-case nil (ngit-ere-compile regex t nil t)
+              (ngit-ere-error
+               ;; git has printed the files before this one by now.
+               (ngit--flush)
+               (ngit--die "fatal: invalid regular expression: %s" regex))))
+         (anchored (ngit-ere--tree-has-p (aref re 0) '(anchor)))
+         (subject (ngit-ere-prepare text))
+         (wide (not (eq subject text)))
+         (offsets (and wide (ngit-word-diff--char-offsets subject)))
+         (pos 0) (n (length subject)) out)
+    (while (< pos n)
+      ;; An anchor sees the rest of the buffer as the whole subject.
+      (let* ((rest (if anchored (substring subject pos) subject))
+             (base (if anchored pos 0))
+             (found (ngit-ere-search-in re rest (if anchored 0 pos))))
+        (if (not found) (setq pos n)
+          (let* ((start (+ base (match-beginning 0))) (end (+ base (match-end 0)))
+                 (nl (string-search "\n" subject start))
+                 (end (if (and nl (< nl end)) nl end)))
+            (if (= start end) (setq pos (1+ start))
+              (let ((bs (if wide (aref offsets start) start))
+                    (be (if wide (aref offsets end) end)))
+                (push (list bs be (substring text bs be)) out))
+              (setq pos end))))))
+    (nreverse out)))
 
 (defun ngit-word-diff--tokens (text regex)
-  "Return REGEX matches in TEXT as (START END TEXT) records.
-Text outside matches is ignored; searches restart at each suffix as in Git."
-  (let* ((pos 0) (n (length text)) out (case-fold-search nil)
-        (default-regex (equal regex "[^[:space:]]+")))
-    (unless default-regex
-      (setq regex (ngit-word-diff--newline-regex regex)))
-    (while (< pos n)
-      (let* ((suffix (unless default-regex (substring text pos)))
-             (source (if default-regex text suffix))
-             (found (string-match regex source (if default-regex pos 0))))
-        (if (not found)
-            (setq pos n)
-          (let* ((start (if default-regex (- (match-beginning 0) pos)
-                          (match-beginning 0)))
-                 (end (if default-regex (- (match-end 0) pos)
-                        (match-end 0)))
-                 (bounds (if (and (not default-regex)
-                                  (string-match-p (regexp-quote "\\|") regex))
-                             (ngit-word-diff--longest-match
-                              regex suffix start end)
-                           (cons start end)))
-                 (start (car bounds)) (end (cdr bounds))
-                 (newline (if default-regex
-                              (let ((at (string-search "\n" text (+ pos start))))
-                                (and at (- at pos)))
-                            (string-search "\n" suffix start))))
-            (when (and newline (< newline end)) (setq end newline))
-            (if (= start end)
-                (setq pos (+ pos (max 1 (1+ start))))
-              (push (list (+ pos start) (+ pos end)
-                          (substring text (+ pos start) (+ pos end))) out)
-              (setq pos (+ pos end)))))))
-    (nreverse out)))
+  "Return the words of TEXT by the ERE REGEX (nil: split at white space)."
+  (if regex (ngit-word-diff--regex-tokens text regex)
+    (ngit-word-diff--default-tokens text)))
 
 (defun ngit-word-diff--ranges (old new regex)
   "Return changed byte ranges for OLD and NEW using xdiff on REGEX words.
@@ -173,6 +136,12 @@ at zero context and with the indent heuristic disabled."
           (setq pos (if newline (1+ newline) n))))
       (apply #'concat (nreverse out)))))
 
+(defun ngit-word-diff--reset-line (text)
+  "TEXT followed by the color reset, which diff.c emit_line puts before a final CR."
+  (let* ((cr (if (string-suffix-p "\r" text) "\r" ""))
+         (body (substring text 0 (- (length text) (length cr)))))
+    (concat body (if (string= body "") "" "\e[m") cr)))
+
 (defun ngit-word-diff-apply (hunks mode regex)
   "Apply word-diff MODE and REGEX to raw unified HUNKS.
 Supported modes are `plain', `plain-color', `porcelain',
@@ -180,7 +149,7 @@ Supported modes are `plain', `plain-color', `porcelain',
 tokenize each deletion/addition run as Git diff.c:diff_words_show does."
   (setq mode (if (stringp mode) (intern mode) mode))
   (if (or (null mode) (eq mode 'none) (string-empty-p hunks)) hunks
-    (let ((effective-regex (or regex "[^[:space:]]+"))
+    (let ((effective-regex regex)
           (lines (split-string hunks "\n" nil)) (out nil)
           (deletions nil) (additions nil) (word-color-active nil) flush)
       (setq flush
@@ -239,17 +208,14 @@ tokenize each deletion/addition run as Git diff.c:diff_words_show does."
                   (cond
                    ((and (memq mode '(porcelain porcelain-color))
                          (string-prefix-p " " line))
-                    (concat line
-                            (if (and (eq mode 'porcelain-color)
-                                     (> (length (substring line 1)) 0))
-                                "\e[m" "")
+                    (concat (if (eq mode 'porcelain-color)
+                                (ngit-word-diff--reset-line line)
+                              line)
                             "\n~\n"))
                    ((string-prefix-p " " line)
-                    (concat (if (memq mode '(porcelain porcelain-color)) " " "")
-                            (substring line 1)
-                            (if (and (memq mode '(color plain-color))
-                                     (> (length (substring line 1)) 0))
-                                "\e[m" "")
+                    (concat (if (memq mode '(color plain-color))
+                                (ngit-word-diff--reset-line (substring line 1))
+                              (substring line 1))
                             "\n"))
                    (t line))
                   out)))))

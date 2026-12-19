@@ -2989,6 +2989,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 (defvar ngit--ld-moved-palette nil)
 (defvar ngit-diff--aggregate-moved-output)
 (defvar ngit-diff--word-diff-mode)
+(defvar ngit-diff--word-diff-regex-cfg)
 (defvar ngit-diff--color-moved-config-mode)
 (defvar ngit--ld-formats)
 
@@ -3202,7 +3203,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
         (ngit-xdiff--whitespace-options nil)
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil)
-        (ngit-diff--word-diff-regex nil)
+        (ngit-diff--word-diff-regex nil) (ngit-diff--word-diff-regex-cfg nil)
         (ngit-diff--aggregate-moved-output t)
         (ngit-diff--color-moved-mode nil)
         (ngit-diff--color-moved-config-mode nil)
@@ -3276,11 +3277,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
               ngit-diff--color-moved-config-mode
               (and moved-config (ngit-diff-options--color-moved-config moved-config))
               ngit-diff--color-moved-ws (ngit-config-get repo "diff.colormovedws")
-              ngit-diff--word-diff-regex
-              (let ((regexp (ngit-config-get repo "diff.wordregex")))
-                (when regexp
-                  (require 'ngit-diff-options)
-                  (ngit-diff--validate-ere regexp "diff.wordRegex"))))))
+              ngit-diff--word-diff-regex-cfg
+              (ngit-config-get repo "diff.wordregex"))))
     (while args
       (let ((arg (car args)))
         (when (string-prefix-p "-I" arg)

@@ -42,7 +42,12 @@ Recognized symbols are `ignore-all-space', `ignore-space-change',
 ;; Diff option state shared by diff, log, show and format-patch.  It
 ;; lives here so that log need not load ngit-diff.el.
 (defvar ngit-diff--word-diff-mode nil)
-(defvar ngit-diff--word-diff-regex nil)
+(defvar ngit-diff--word-diff-regex nil
+  "Word regex given on the command line (diff.c o->word_regex), or nil.")
+(defvar ngit-diff--word-diff-regex-cfg nil
+  "diff.wordRegex (diff.c diff_word_regex_cfg): the last choice after the drivers.")
+(defvar ngit-diff--pair-word-regex nil
+  "Word regex of the userdiff driver of the file pair being emitted, or nil.")
 (defvar ngit-diff--color-moved-mode nil)
 (defvar ngit-diff--color-moved-ws nil)
 
@@ -677,6 +682,17 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
           (setq len (1- len)))
         (substring rec 0 len)))))
 
+(defvar ngit-xdiff-find-func nil
+  "Function taking a record and returning its hunk-header text, or nil.
+Non-nil replaces `ngit-xdiff--def-ff' (xdemitconf_t.find_func); callers bind
+it for one file pair when a userdiff driver supplies a pattern.")
+
+(defmacro ngit-xdiff--ff (rec)
+  "Header text of record REC by `ngit-xdiff-find-func', else the default."
+  `(if ngit-xdiff-find-func
+       (funcall ngit-xdiff-find-func ,rec)
+     (ngit-xdiff--def-ff ,rec)))
+
 (defun ngit-xdiff--hunk-range (s c)
   (if (= c 1)
       (number-to-string s)
@@ -753,7 +769,7 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
       (let* ((start (1- s1)) (limit funclineprev)
              (step (if (> start limit) -1 1)) (l start) (found nil))
         (while (and (not found) (/= l limit) (<= 0 l) (< l n1))
-          (setq found (ngit-xdiff--def-ff (aref recs1 l)))
+          (setq found (ngit-xdiff--ff (aref recs1 l)))
           (setq l (+ l step)))
         (when found (setq func found))
         (setq funclineprev (1- s1)))

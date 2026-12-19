@@ -4,6 +4,8 @@
 
 (defvar ngit-diff--word-diff-mode)
 (defvar ngit-diff--word-diff-regex)
+(defvar ngit-diff--word-diff-regex-cfg)
+(defvar ngit-diff--pair-word-regex)
 (defvar ngit-diff--color-moved-mode)
 (defvar ngit-diff--color-moved-ws)
 (defvar ngit-diff--color-moved-config-mode nil)
@@ -124,8 +126,8 @@
       (unless (member (downcase algorithm) '("myers" "default"))
         (setq ngit-xdiff-algorithm (intern (downcase algorithm)))))
     (when regexp
-      (setq ngit-diff--word-diff-regex
-            (ngit-diff--validate-ere regexp "diff.wordRegex")))
+      (setq ngit-diff--word-diff-regex-cfg
+            regexp))
     (setq ngit-diff--color-moved-mode
           (ngit-diff-options--color-moved-config (gethash "diff.colormoved" values))
           ngit-diff--color-moved-ws (let ((ws (gethash "diff.colormovedws" values)))
@@ -312,9 +314,11 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
                         (t (substring arg 12))))
       (unless (member value '("color" "plain" "porcelain" "none"))
         (ngit--die-with 129 "error: bad --word-diff argument: %s" value))
-      (when (string-prefix-p "--color-words=" arg)
+      ;; diff_opt_color_words stores its argument even when it is NULL, so a
+      ;; bare --color-words drops an earlier --word-diff-regex.
+      (when (string-prefix-p "--color-words" arg)
         (setq ngit-diff--word-diff-regex
-              (ngit-diff--validate-ere (substring arg 14) "--word-diff-regex")))
+              (and (string-prefix-p "--color-words=" arg) (substring arg 14))))
       (setq ngit-diff--word-diff-mode (unless (string= value "none") value)
             handled t)
       (when (and (equal command "format-patch") (equal value "color"))
@@ -325,7 +329,7 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
                       (progn (unless rest (ngit--option-missing command arg)) (pop rest))
                     (substring arg 18))
             ngit-diff--word-diff-regex
-            (ngit-diff--validate-ere value "--word-diff-regex")
+            value
             ngit-diff--word-diff-mode (or ngit-diff--word-diff-mode "plain")
             handled t))
      ((or (string= arg "--color-moved") (string-prefix-p "--color-moved=" arg))
@@ -368,7 +372,8 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
                    ((and (equal ngit-diff--word-diff-mode "color")
                          (not ngit--pp-color)) "color-no-ansi")
                    (t ngit-diff--word-diff-mode))
-             ngit-diff--word-diff-regex)))
+             (or ngit-diff--word-diff-regex ngit-diff--pair-word-regex
+                 ngit-diff--word-diff-regex-cfg))))
     (when (and ngit-diff--color-moved-mode (not ngit-diff--word-diff-mode)
                (not ngit-diff--aggregate-moved-output)
                (boundp 'ngit--pp-color) ngit--pp-color)

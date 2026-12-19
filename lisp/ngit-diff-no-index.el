@@ -281,6 +281,13 @@ Return nil for zero, or its clamped diff abbreviation width."
 --color[=WHEN], color.diff and color.ui decide; output is never a
 terminal here, so only \"always\" colors."
   (let ((color (ngit--diff-color repo args)) (rest nil) (end nil))
+    ;; --color-words and --word-diff=color color the output by themselves.
+    (when (seq-some (lambda (a) (or (string= a "--color-words")
+                                    (string-prefix-p "--color-words=" a)
+                                    (string= a "--word-diff=color")))
+                    args)
+      (require 'ngit-diff-options)
+      (setq color (cdr (ngit-diff-options--word-color-state repo args))))
     (dolist (a args)
       (cond (end (push a rest))
             ((string= a "--") (setq end t) (push a rest))
@@ -375,6 +382,7 @@ terminal here, so only \"always\" colors."
         (ngit-xdiff--whitespace-options nil)
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil) (ngit-diff--word-diff-regex nil)
+        (ngit-diff--word-diff-regex-cfg nil)
         (ngit-diff--color-moved-mode nil) (ngit-diff--color-moved-ws nil)
         (ngit-xdiff-algorithm nil) (ngit-xdiff-anchors nil)
         (ngit-xdiff-indent-heuristic (ngit-config-bool repo "diff.indentheuristic" t))
@@ -406,10 +414,6 @@ terminal here, so only \"always\" colors."
                                                 (ngit-diff-options--parse a args "diff"))))
       (cond (end (push a paths))
             (option-result
-             ;; Word diff is not wired into the no-index renderer; keep the
-             ;; error rather than print an ordinary patch.
-             (when ngit-diff--word-diff-mode
-               (ngit--die "unsupported diff option %s" a))
              (setq args (cdr option-result)))
             ((string= a "--") (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
@@ -736,9 +740,22 @@ the first name, or nil when it is absent."
       (ngit--binary-p repo (concat prefix name) data)
     (let ((nul (string-search "\0" data))) (and nul (< nul 8000) t))))
 
+(defun ngit-diff-no-index--attr (repo prefix name mode)
+  "The diff attribute of NAME, a regular file of MODE; attributes apply to
+relative names inside a repository, as in `ngit-diff-no-index--binary-p'."
+  (if (and repo name (not (file-name-absolute-p name)) (ngit--regular-mode-p mode))
+      (ngit--diff-attr repo (concat prefix name))
+    'unspecified))
+
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx &optional reverse)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
-  (let* ((a-path (ngit-diff-no-index--strip-slash (or one two)))
+  (let* ((attr-a (ngit-diff-no-index--attr repo prefix one m1))
+         (attr-b (ngit-diff-no-index--attr repo prefix two m2))
+         (ngit-diff--attr-memo
+          (append (and one (list (cons (concat prefix one) attr-a)))
+                  (and two (list (cons (concat prefix two) attr-b)))))
+         (ngit-diff--driver-attrs (list attr-a attr-b))
+         (a-path (ngit-diff-no-index--strip-slash (or one two)))
          (b-path (ngit-diff-no-index--strip-slash (or two one)))
          (a-name (ngit-diff-no-index--quote-path
                   (if (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
@@ -754,6 +771,10 @@ the first name, or nil when it is absent."
          (binary (and (not ngit-diff--force-text)
                       (or (and one (ngit-diff-no-index--binary-p repo prefix one old))
                           (and two (ngit-diff-no-index--binary-p repo prefix two new)))))
+         (ngit-xdiff-find-func
+          (and repo (not binary)
+               (not (and ngit-diff--irreversible-delete one (null two)))
+               (ngit--pair-find-func repo)))
          (hunks (and (not binary)
                      (not (and ngit-diff--irreversible-delete one (null two)))
                      (if (or ngit-diff--function-context (> ngit-diff--inter-hunk-context 0))
@@ -762,6 +783,12 @@ the first name, or nil when it is absent."
                            (ngit-xdiff--emit-with-context
                             old new ctx ngit-diff--inter-hunk-context ngit-diff--function-context))
                        (ngit-xdiff-unified old new ctx))))
+         (ngit-diff--pair-word-regex
+          (and ngit-diff--word-diff-mode repo (not binary) (not ngit-diff--word-diff-regex)
+               (ngit--pair-word-regex repo)))
+         (hunks (if (and hunks ngit-diff--word-diff-mode)
+                    (progn (require 'ngit-diff-options) (ngit-diff--render-hunks hunks))
+                  hunks))
          (whitespace-empty
           (and (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
                one two (= m1 m2)

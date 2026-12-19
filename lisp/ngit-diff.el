@@ -336,12 +336,75 @@ its records again; callers must not modify it."
                  (setq ngit--diff-blob-bytes (+ ngit--diff-blob-bytes (length data)))
                  (puthash bin data ngit--diff-blob-cache))))))
 
+(defvar ngit-diff--attr-memo nil
+  "Alist (PATH . VALUE) of diff attributes already looked up for the file
+pair being emitted, so that the pair costs one lookup per path.")
+
+(defvar ngit-diff--driver-attrs nil
+  "(ATTR-A ATTR-B): diff attributes of the old and new path of the pair being
+emitted, which select the userdiff drivers; nil outside a pair.")
+
+(defvar ngit--userdiff-default-memo nil
+  "(ENTRIES . FOUND) of `ngit--userdiff-default-p'.")
+
+(defun ngit--diff-attr (repo path)
+  "The `diff' attribute of PATH: `set', `unset', a string or `unspecified'."
+  (let ((hit (assoc path ngit-diff--attr-memo)))
+    (if hit (cdr hit)
+      (cdr (assoc "diff" (ngit-attrs repo path '("diff")))))))
+
+(defun ngit--regular-mode-p (mode)
+  "Whether MODE is a regular file's, the only kind userdiff drivers apply to."
+  (and mode (= (logand mode #o170000) #o100000)))
+
+(defun ngit--userdiff-default-p (repo)
+  "Whether REPO's config sets up the built-in default driver (diff.default.*).
+Files without a diff attribute then use that driver (userdiff.c
+userdiff_find_by_name (\"default\")); the scan is repeated only when the
+config changes."
+  (let ((entries (ngit-config-entries repo)))
+    (if (and ngit--userdiff-default-memo (eq (car ngit--userdiff-default-memo) entries))
+        (cdr ngit--userdiff-default-memo)
+      (let ((found (and (seq-some (lambda (e) (string-prefix-p "diff.default." (car e)))
+                                  entries)
+                        t)))
+        (setq ngit--userdiff-default-memo (cons entries found))
+        found))))
+
+(defun ngit--userdiff-needed-p (repo attr)
+  "Whether a file with diff attribute ATTR can use a non-default driver."
+  (or (stringp attr) (ngit--userdiff-default-p repo)))
+
+(defun ngit--pair-find-func (repo)
+  "Hunk-header function for the pair in `ngit-diff--driver-attrs', or nil.
+nil keeps the default matcher; the userdiff module loads only when a driver
+can apply."
+  (let ((a (car ngit-diff--driver-attrs)) (b (cadr ngit-diff--driver-attrs)))
+    (when (and ngit-diff--driver-attrs
+               (or (ngit--userdiff-needed-p repo a) (ngit--userdiff-needed-p repo b)))
+      (require 'ngit-userdiff)
+      (ngit-userdiff-find-func repo a b))))
+
+(defun ngit--pair-word-regex (repo)
+  "Word regex of the userdiff driver of the pair in `ngit-diff--driver-attrs', or nil."
+  (let ((a (car ngit-diff--driver-attrs)) (b (cadr ngit-diff--driver-attrs)))
+    (when (and ngit-diff--driver-attrs
+               (or (ngit--userdiff-needed-p repo a) (ngit--userdiff-needed-p repo b)))
+      (require 'ngit-userdiff)
+      (ngit-userdiff-word-regex repo a b))))
+
 (defun ngit--binary-p (repo path data &optional other-data)
   "Whether DATA (or optional OTHER-DATA) is binary for PATH in REPO."
-  (let ((diff (and repo (cdr (assoc "diff" (ngit-attrs repo path '("diff")))))))
+  (let* ((diff (and repo (ngit--diff-attr repo path)))
+         ;; diff.<driver>.binary: t or nil decides; `auto' checks for NULs.
+         (setting (cond ((memq diff '(set unset)) 'auto)
+                        ((and repo (ngit--userdiff-needed-p repo diff))
+                         (require 'ngit-userdiff)
+                         (ngit-userdiff-binary repo diff))
+                        (t 'auto))))
     (cond ((eq diff 'unset) t)
-          ((equal diff "binary") t)
           ((eq diff 'set) nil)
+          ((not (eq setting 'auto)) setting)
           ;; git looks for a NUL in the first 8000 bytes.  A native search
           ;; of the whole string beats a regexp match on a copied head.
           ;; OTHER-DATA lets callers with one path but two sides share the
@@ -551,7 +614,17 @@ numbers of the blank lines git flags at the end of the new file
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
                                   new-data dirty rename ctx &optional reverse rewrite-score)
   "Emit one file pair; a nil BIN means that side is absent."
-  (let* ((a-name (ngit-quote-path
+  (let* ((attr-a (if (ngit--regular-mode-p old-mode) (ngit--diff-attr repo path-a)
+                   'unspecified))
+         (attr-b (cond ((not (ngit--regular-mode-p new-mode)) 'unspecified)
+                       ((and (equal path-a path-b) (ngit--regular-mode-p old-mode)) attr-a)
+                       (t (ngit--diff-attr repo path-b))))
+         ;; Reused by `ngit--binary-p' and by the userdiff driver lookups.  An
+         ;; absent side has the path of the other one, so it must not be listed.
+         (ngit-diff--attr-memo (append (and (or old-bin old-data) (list (cons path-a attr-a)))
+                                       (and (or new-bin new-data) (list (cons path-b attr-b)))))
+         (ngit-diff--driver-attrs (list attr-a attr-b))
+         (a-name (ngit-quote-path
                   (if (or ngit-diff-format--src-prefix ngit-diff-format--dst-prefix)
                       (ngit-diff-format--patch-path
                        (if reverse 'dst 'src) (ngit-diff--display path-a))
@@ -572,6 +645,14 @@ numbers of the blank lines git flags at the end of the new file
                       (or (and old-bin (/= old-mode ngit-mode-gitlink))
                           (and new-bin (/= new-mode ngit-mode-gitlink)))
                       (or (ngit--binary-p repo path-a old) (ngit--binary-p repo path-b new))))
+         (ngit-xdiff-find-func
+          (and (not binary)
+               (not (and ngit-diff--irreversible-delete old-bin
+                         (null new-bin) (null new-data)))
+               (ngit--pair-find-func repo)))
+         (ngit-diff--pair-word-regex
+          (and ngit-diff--word-diff-mode (not binary) (not ngit-diff--word-diff-regex)
+               (ngit--pair-word-regex repo)))
          (hunks (and (not binary)
                      (not (and ngit-diff--irreversible-delete old-bin
                                (null new-bin) (null new-data)))
@@ -1259,7 +1340,7 @@ a path outside the work tree, two paths are compared
         (ngit-xdiff--whitespace-options nil)
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil)
-        (ngit-diff--word-diff-regex nil)
+        (ngit-diff--word-diff-regex nil) (ngit-diff--word-diff-regex-cfg nil)
         (ngit-diff--color-moved-mode nil)
         (ngit-diff--color-moved-ws nil)
         (ngit-xdiff-algorithm nil)

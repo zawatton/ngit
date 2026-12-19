@@ -135,8 +135,8 @@ reject "submodule=diff" "unsupported diff option --submodule=diff" diff --submod
 same "submodule=short" diff --submodule=short HEAD~1 HEAD
 printf 'p q\n' > "$tmp/o1"
 printf 'p r s\n' > "$tmp/o2"
-reject "no-index word-diff" "unsupported diff option --word-diff" diff --no-index --word-diff "$tmp/o1" "$tmp/o2"
-reject "no-index color-words" "unsupported diff option --color-words" diff --no-index --color-words "$tmp/o1" "$tmp/o2"
+same "no-index word-diff" diff --no-index --word-diff "$tmp/o1" "$tmp/o2"
+same "no-index color-words" diff --no-index --color-words "$tmp/o1" "$tmp/o2"
 same "no-index plain" diff --no-index "$tmp/o1" "$tmp/o2"
 
 # diff.c:parse_color_moved_ws diagnostics, for the option and the config.

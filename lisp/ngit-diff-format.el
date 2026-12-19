@@ -945,8 +945,17 @@ of the file start, and are dropped."
                    (setq lno-pre (string-to-number (match-string 1 range))
                          lno-post (string-to-number (match-string 2 range)))))
                (concat "\e[36m" range "\e[m"
-                       (if (string= tail "") ""
-                         (concat (substring tail 0 1) "\e[m" (substring tail 1) "\e[m")))))
+                       ;; diff.c emit_hunk_header colors the whole run of
+                       ;; blanks apart from the function text, which a
+                       ;; userdiff pattern may start with blanks.
+                       (let* ((blank (if combined (min 1 (length tail))
+                                       (string-match "\\`[ \t]*" tail)
+                                       (match-end 0)))
+                              (func (substring tail blank)))
+                         (concat (if (> blank 0) (concat (substring tail 0 blank) "\e[m") "")
+                                 (if (or combined (string= func "")) func
+                                   (concat func "\e[m"))
+                                 (if (and combined (not (string= tail ""))) "\e[m" ""))))))
             ((and (eq state 'header) combined (string-prefix-p "mode " line)) (concat line "\e[m"))
             ((and (eq state 'header)
                   (string-match-p "\\`\\(?:index \\|old mode \\|new mode \\|deleted file mode \\|new file mode \\|similarity index \\|dissimilarity index \\|rename from \\|rename to \\|copy from \\|copy to \\|--- \\|+++ \\)" line))

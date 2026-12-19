@@ -148,6 +148,7 @@ means that many columns of the first line are already used."
 (defvar ngit-diff--textconv)
 (defvar ngit-diff--word-diff-mode)
 (defvar ngit-diff--word-diff-regex)
+(defvar ngit-diff--word-diff-regex-cfg)
 (defvar ngit--ld-formats)
 (defvar ngit-xdiff-ignore-regexes)
 (defvar ngit-xdiff-algorithm)
@@ -434,6 +435,7 @@ so the walk reports it under its own name."""
         (ngit-patch--no-stat nil)
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil) (ngit-diff--word-diff-regex nil)
+        (ngit-diff--word-diff-regex-cfg nil)
         (ngit-diff--color-moved-mode nil) (ngit-diff--color-moved-config-mode nil)
         (ngit-diff--color-moved-ws nil)
         ;; git_diff_ui_config's diff.renames, then the options in argv order.
