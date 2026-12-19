@@ -11,6 +11,8 @@
   (load (expand-file-name "ngit-pathspec.el"
                           (file-name-directory (or load-file-name buffer-file-name))) nil t))
 
+(declare-function ngit--glob-special-p "ngit-match" (s from))
+
 (defvar ngit--invocation-directory nil
   "Directory after the command line's repeated -C options were applied.")
 
@@ -22,6 +24,9 @@
                 (ngit--die "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"))
               (let ((item (or (and magic (ngit-pathspec-compile repo path))
                               (ngit--pathspec-item repo path))))
+                ;; A plain wildcard is a pattern without any magic prefix.
+                (when (and magic (stringp item) (ngit--glob-special-p item 0))
+                  (setq item (ngit-pathspec-plain-item repo path item)))
                 ;; The shared add/restore normalizer removes trailing
                 ;; separators.  Read pathspecs retain directory-only intent.
                 (if (and (stringp item) (not (string= item "")) (string-suffix-p "/" path))
@@ -32,7 +37,7 @@
       items)))
 
 (defun ngit-pathspec-items (repo paths)
-  "Normalize PATHS and explicitly compile magic for pathspec-taking commands."
+  "Normalize PATHS, compiling wildcards and magic for pathspec-taking commands."
   (ngit-paths-items repo paths t))
 
 (defun ngit-paths-covers-p (item path)

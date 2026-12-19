@@ -10,9 +10,14 @@
 ;;; Code:
 
 (defvar ngit--invocation-directory)
+(defvar ngit-s-ifdir)
+(defvar ngit-s-iflnk)
+(defvar ngit-s-ifmt)
+(declare-function ngit--dir-names "ngit-changes" (abs))
+(declare-function ngit-native-write-stderr "ngit-native" (text))
 
 (defun ngit-pathspec-magic-p (items)
-  "Whether ITEMS contains an explicitly compiled magic selector."
+  "Whether ITEMS contains a compiled wildcard or magic selector."
   (seq-some #'vectorp items))
 
 (defun ngit-pathspec-mixed-items (repo paths items)
@@ -28,6 +33,14 @@
                       (aset compiled 6 arg)
                       compiled)
                   item))) items)))
+
+(defun ngit-pathspec-plain-item (repo arg item)
+  "Compile ARG, which has no magic, when it has a wildcard; else return ITEM.
+Wildcards in the invocation directory's own name are literal."
+  (let ((compiled (ngit-pathspec-compile repo (concat ":()" arg))))
+    (if (and compiled (< (length (aref compiled 9)) (length (aref compiled 0))))
+        (progn (aset compiled 6 arg) compiled)
+      item)))
 
 (defun ngit-pathspec-global-literal-item (repo arg)
   "Compile ARG as a literal item when Git global literal mode is active."
@@ -191,10 +204,71 @@ Git's setup.c global pathspec flags apply the same defaults to every item."
         (when (ngit-pathspec-item-match-p item path) (setq selected t))))
     (and (or selected (not positive)) (not excluded))))
 
+(defun ngit-pathspec-file-below-p (items top directory)
+  "Whether ITEMS select a file below DIRECTORY, given with its slash from TOP."
+  (seq-some (lambda (name)
+              (let* ((path (concat directory name)) (st (ngit-wt-lstat path)))
+                (and st (if (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
+                            (ngit-pathspec-file-below-p items top (concat path "/"))
+                          (ngit-pathspec-match-p items path)))))
+            (ngit--dir-names (concat top (decode-coding-string directory 'utf-8)))))
+
 (defun ngit-pathspec-class (items path dirp)
   "Classify PATH for scoped magic tree walks; directories descend conservatively."
-  (if dirp 'partial
+  (if dirp
+      (let ((directory (concat path "/")) (positive nil) (reachable nil))
+        (dolist (item items)
+          (unless (and (vectorp item) (aref item 4))
+            (setq positive t)
+            (unless reachable
+              ;; Only the text before the first wildcard can rule a directory out.
+              (let ((fixed (cond ((stringp item) item)
+                                 ((aref item 3) (substring (aref item 0) 0 (aref item 7)))
+                                 (t (aref item 9)))))
+                (setq reachable (or (string-prefix-p fixed directory)
+                                    (string-prefix-p directory fixed)))))))
+        (and (or reachable (not positive)) 'partial))
     (and (ngit-pathspec-match-p items path) 'full)))
+
+(defun ngit-pathspec--walk-prefix (items)
+  "Return the literal directory common to the positive ITEMS, or \"\"."
+  (let ((common nil))
+    (dolist (item items)
+      (unless (and (vectorp item) (aref item 4))
+        (let ((text (cond ((stringp item) item)
+                          ((aref item 3) (substring (aref item 0) 0 (aref item 7)))
+                          ((and (aref item 5) (string= (aref item 9) (aref item 0)))
+                           (concat (aref item 0) "/"))
+                          (t (aref item 9))))
+              (n 0))
+          (if (null common) (setq common text)
+            (while (and (< n (length common)) (< n (length text))
+                        (= (aref common n) (aref text n)))
+              (setq n (1+ n)))
+            (setq common (substring common 0 n))))))
+    (or (file-name-directory (or common "")) "")))
+
+(defun ngit-pathspec-directory-warning (repo items standard)
+  "Warn as Git's untracked walk does when the directory ITEMS share is missing.
+Git is silent when the first component is missing, when a component is a
+symbolic link and, with STANDARD excludes, below an ignored directory."
+  (let ((prefix (ngit-pathspec--walk-prefix items)) (parent "") (reason nil))
+    (unless (string= prefix "")
+      (ngit-wt-setup (ngit-repo-toplevel repo))
+      (catch 'done
+        (dolist (part (split-string prefix "/" t))
+          (let* ((st (ngit-wt-lstat (concat parent part)))
+                 (mode (and st (logand (aref st 0) ngit-s-ifmt))))
+            (unless (eq mode ngit-s-ifdir)
+              (unless (or (string= parent "") (eq mode ngit-s-iflnk))
+                (setq reason (if st "Not a directory" "No such file or directory")))
+              (throw 'done nil))
+            (setq parent (concat parent part "/")))))
+      (when (and reason
+                 (not (and standard (cdr (ngit--ignore-context repo parent)))))
+        (ngit-native-write-stderr
+         (format "warning: could not open directory '%s': %s\n"
+                 (decode-coding-string prefix 'utf-8) reason))))))
 
 (defun ngit-pathspec-attr-p (items)
   "Whether any of ITEMS carries attribute requirements."
@@ -275,8 +349,9 @@ Once any positive matches, checkout considers all exclusions satisfied."
         (ngit--die "fatal: pathspec '%s' did not match any files" name))))
   (seq-filter (lambda (path) (ngit-pathspec-match-p items path)) candidates)))
 
-(defun ngit-pathspec-write-items (repo paths &optional restore tree)
-  "Expand magic PATHS before add/restore writes; ordinary contracts stay literal."
+(defun ngit-pathspec-write-items (repo paths &optional restore tree tracked)
+  "Expand magic PATHS before add/restore writes; ordinary contracts stay literal.
+TRACKED limits the expansion to index entries, as add -u does."
   (let ((items (ngit-pathspec-items repo paths)))
     (if (not (ngit-pathspec-magic-p items))
         (mapcar (lambda (path) (ngit--pathspec-item repo path)) paths)
@@ -294,8 +369,9 @@ Once any positive matches, checkout considers all exclusions satisfied."
               (ngit--flatten-tree repo tree ""
                                   (lambda (path mode _bin)
                                     (push (if (= mode #o160000) (concat path "/") path) candidates))))
-          (let ((top (file-name-as-directory (ngit-repo-toplevel repo))))
-            (ngit-wt-setup top)
+          (ngit-wt-setup (ngit-repo-toplevel repo))
+          (unless tracked
+           (let ((top (file-name-as-directory (ngit-repo-toplevel repo))))
             (ngit--walk-untracked repo top (ngit--tracked-set entries) ""
                                   (ngit-ignore-global-patterns repo)
                                   (lambda (path) (push path candidates)) nil t)
@@ -316,9 +392,19 @@ Once any positive matches, checkout considers all exclusions satisfied."
                                 ;; expanded result back into a recursive add.
                                 (not (and (aref item 8)
                                           (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))))))
-                (push (aref item 0) candidates)))))
+                (push (aref item 0) candidates))))))
         (setq candidates (sort (delete-dups candidates) #'string<))
         (let ((selected (ngit-pathspec-expand repo items candidates restore)))
+          ;; Expansion accepts an existing literal, but -u needs it tracked.
+          (when tracked
+            (dolist (item items)
+              (unless (or (and (stringp item) (string= item ""))
+                          (and (vectorp item)
+                               (or (aref item 4) (string= (aref item 0) "")))
+                          (seq-some (lambda (path) (ngit-pathspec-item-match-p item path)) candidates))
+                (ngit--die "error: pathspec '%s' did not match any file(s) known to git"
+                           (if (vectorp item) (aref item 6)
+                             (decode-coding-string item 'utf-8))))))
           ;; Git's write-side exact icase lookup resolves the first index
           ;; spelling when case-colliding files coexist on a sensitive disk.
           (dolist (item items)

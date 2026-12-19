@@ -281,9 +281,14 @@ Git's remote.c uses the first branch.merge value when a branch has several."
          (directory (and (not (equal ngit--status-untracked-mode "all")) t)))
     (ngit-wt-setup top)
     (sort (seq-filter
-           (lambda (p) (or (ngit-paths-match-p items p)
+           (lambda (p) (if (and items ignored (string-suffix-p "/" p)
+                                (not (equal ngit--status-ignored-mode "matching")))
+                           ;; Git walks an ignored directory and collapses it
+                           ;; only after a file in it has matched.
+                           (ngit-pathspec-file-below-p items top p)
+                        (or (ngit-paths-match-p items p)
                            (and (string-suffix-p "/" p)
-                                (ngit-pathspec-untracked-class items (substring p 0 -1)))))
+                                (ngit-pathspec-untracked-class items (substring p 0 -1))))))
            (ngit-ls-files--walk repo top entries "" (ngit-ignore-global-patterns repo)
                                 t ignored nil nil directory
                                 (not (and ignored (equal ngit--status-ignored-mode "matching")))
@@ -303,6 +308,10 @@ Git's remote.c uses the first branch.merge value when a branch has several."
          (renames (ngit--status-renames-p repo))
          (staged (ngit-paths-filter-changes items (ngit-diff-tree-index repo tree)))
          (unstaged (ngit-paths-filter-changes items (ngit-wt-changes repo renames t)))
+         (_ (unless (equal ngit--status-untracked-mode "no")
+              (ngit-pathspec-directory-warning
+               repo items (not (and (equal ngit--status-untracked-mode "all")
+                                    (equal ngit--status-ignored-mode "traditional"))))))
          (untracked (unless (equal ngit--status-untracked-mode "no")
                       (if (equal ngit--status-untracked-mode "all")
                           (ngit--status-other-files repo items nil)
@@ -325,39 +334,8 @@ Git's remote.c uses the first branch.merge value when a branch has several."
           :untracked untracked :ignored ignored :unmerged (nreverse unmerged)
           :merging (file-exists-p (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))))
 
-(defun ngit--status-directory-warning (repo items)
-  "Report an inaccessible common literal directory prefix as Git does."
-  (when (and items (not (ngit-pathspec-magic-p items)))
-    (let ((prefix (car items)))
-      (dolist (item (cdr items))
-        (let ((n 0) (limit (min (length prefix) (length item))))
-          (while (and (< n limit) (= (aref prefix n) (aref item n)))
-            (setq n (1+ n)))
-          (setq prefix (substring prefix 0 n))))
-      (let ((slash (string-match "/[^/]*\\'" prefix)))
-        (when slash
-          (setq prefix (substring prefix 0 (1+ slash)))
-          (ngit-wt-setup (ngit-repo-toplevel repo))
-          (let ((path "") (reason nil))
-            (catch 'done
-              (dolist (part (split-string prefix "/" t))
-                (setq path (concat path part))
-                (let* ((st (ngit-wt-lstat path))
-                       (mode (and st (logand (aref st 0) ngit-s-ifmt))))
-                  ;; Git never traverses a symbolic link in the prefix.
-                  (when (eq mode ngit-s-iflnk) (throw 'done nil))
-                  (unless (eq mode ngit-s-ifdir)
-                    (setq reason (if st "Not a directory" "No such file or directory"))
-                    (throw 'done nil)))
-                (setq path (concat path "/"))))
-            (when reason
-              (ngit-native-write-stderr
-               (format "warning: could not open directory '%s': %s\n"
-                       (decode-coding-string prefix 'utf-8) reason)))))))))
-
 (defun ngit--status-untracked (repo items)
   "Select untracked paths, expanding a collapsed ancestor of an ITEM."
-  (ngit--status-directory-warning repo items)
   (if (ngit-pathspec-magic-p items)
       (let* ((top (file-name-as-directory (ngit-repo-toplevel repo)))
              (ngit--untracked-pathspecs (and (ngit-pathspec-attr-p items) items))

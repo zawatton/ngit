@@ -47,9 +47,24 @@
 (defvar ngit-clean--from-cwd nil)
 (defvar ngit-clean--removal-prefix nil)
 
-(defun ngit-clean--pathspec-class (items path dirp)
-  "Return full, partial, or nil for PATH against compiled ITEMS."
-  (if (ngit-pathspec-match-p items (if dirp (concat path "/") path))
+(defun ngit-clean--whole-directory-p (items top path)
+  "Whether Git removes directory PATH, which ITEMS match, as one entry.
+Under glob magic a directory with subdirectories needs a matching file."
+  (let ((directory (concat path "/")) (globs nil) (plain nil))
+    (dolist (item items)
+      (unless (aref item 4) (if (aref item 2) (setq globs t) (push item plain))))
+    (or (not globs)
+        (and plain (ngit-pathspec-match-p plain directory))
+        (ngit-pathspec-file-below-p items top directory)
+        (not (seq-some (lambda (name)
+                         (let ((st (ngit-wt-lstat (concat directory name))))
+                           (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))))
+                       (ngit--dir-names (concat top (decode-coding-string directory 'utf-8))))))))
+
+(defun ngit-clean--pathspec-class (items top path dirp)
+  "Return full, partial, or nil for PATH below TOP against compiled ITEMS."
+  (if (and (ngit-pathspec-match-p items (if dirp (concat path "/") path))
+           (or (not dirp) (ngit-clean--whole-directory-p items top path)))
       'full
     (and dirp
          (let ((directory (concat path "/")))
@@ -135,7 +150,7 @@ PROTECTED means the directory contains something this invocation must keep."
                                        path (ngit-clean--basename-start path) t))
                                  (ngit-clean--ignored-class pathspecs path)
                                (ngit-pathspec-untracked-class pathspecs path))
-                           (ngit-clean--pathspec-class pathspecs path dirp)))))
+                           (ngit-clean--pathspec-class pathspecs top path dirp)))))
         ;; Ordinary clean must retain ignored content even when pathspec
         ;; matching would skip it or descend through a partial directory.
         ;; Otherwise a selected ancestor could be collapsed around that data.
@@ -324,6 +339,7 @@ remove_dirs does."
            (ngit-clean--cwd (directory-file-name
                             (file-truename (or ngit--invocation-directory default-directory))))
            (scan nil) (candidates nil))
+      (ngit-pathspec-directory-warning repo specs (not ignored-all))
       (ngit-wt-setup top)
       (setq scan (ngit-clean--scan repo entries top "" standard cmd specs
                                    remove-dirs ignored-all ignored-only force)

@@ -99,6 +99,8 @@
       (dolist (c changes) (puthash (aref c 0) t changed))
       (when top (ngit-wt-setup top))
       (when others
+        (when top
+          (ngit-pathspec-directory-warning repo items (and standard (not ignored))))
         (let* ((dir (if (or paths (string= prefix "")) "" (concat prefix "/")))
                (ctx (and standard (not (string= dir "")) (ngit--ignore-context repo dir)))
                (stack (and standard (if ctx (car ctx) (ngit-ignore-global-patterns repo)))))

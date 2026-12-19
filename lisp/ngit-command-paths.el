@@ -42,7 +42,8 @@
                         (and wild (ngit--glob-special-p (substring path 0 prefix) 0)))))
            (if compiled (cons compiled 'magic) (cons path nil)))
           ((not wild) (cons path nil))
-          (t (ngit--ps-item path)))))
+          ;; The shared matcher also takes the pattern's own text literally.
+          (t (cons compiled 'magic)))))
      items)))
 
 (defun ngit-command-path-origin (repo arg)
@@ -65,7 +66,8 @@
 		    ((string-prefix-p ":(" arg) (substring arg 0 (string-search ")" arg)))
 		    (t (concat ":(" (if (string-prefix-p ":/" arg) "top" "exclude"))))))
       (concat head (if magic "," "")
-	(format "prefix:%d)" (aref item 7)) (aref item 0)))))
+	(format "prefix:%d)" (aref item 7)) (aref item 0)
+	(if (and (aref item 5) (not (string= (aref item 0) ""))) "/" "")))))
 
 (defun ngit-command-path-class (items path dirp)
   "Classify PATH using literal ranges or the shared magic matcher."

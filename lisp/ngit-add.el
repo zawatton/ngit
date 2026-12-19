@@ -160,11 +160,14 @@ Return the list of items that matched an entry."
                    (ngit--stat-clean-p index e st))
               (puthash (aref e 4) t checked))
              (t
-              (let ((new (ngit--new-entry repo name st filemode mode dry-run)))
-                (aset entries k new)
-                (when root (ngit-ct-invalidate root name))
-                (unless (and (equal (aref new 1) (aref e 1)) (= (aref new 2) mode)
-                             (= (aref e 3) 0) (not (memq 'ita (aref e 5))))
+              (let ((new (ngit--new-entry repo name st filemode mode (or dry-run intent))))
+                ;; add -N reports a modified tracked path but records nothing.
+                (unless intent
+                  (aset entries k new)
+                  (when root (ngit-ct-invalidate root name)))
+                (unless (if intent (memq 'ita (aref e 5))
+                          (and (equal (aref new 1) (aref e 1)) (= (aref new 2) mode)
+                               (= (aref e 3) 0) (not (memq 'ita (aref e 5)))))
                   (funcall log "add" name))))))))
       (setq k (1+ k))
       (while (and (< k n) (null (aref entries k))) (setq k (1+ k))))
@@ -225,9 +228,29 @@ name.  Items that matched something are pushed onto the third element."
                                     emit nil t)))))))
     (list (sort (delete-dups new) #'string<) (delete-dups (nreverse ignored)) matched)))
 
-(defun ngit--check-pathspecs (repo items)
+(defun ngit-add--spelling (names item)
+  "Return the argument that NAMES records for ITEM, for a diagnostic."
+  (or (cdr (assoc item names)) (decode-coding-string item 'utf-8)))
+
+(defun ngit-add--pathspecs (repo paths update)
+  "Check PATHS as git add does before its work tree walk, without UPDATE."
+  (when (seq-some (lambda (path) (string-search "/" path)) paths)
+    (let* ((items (ngit-pathspec-items repo paths)) (rest items))
+      ;; An implicit positive item precedes the arguments' own.
+      (when (> (length items) (length paths)) (setq rest (cdr items)))
+      (ngit-wt-setup (ngit-repo-toplevel repo))
+      (dolist (path paths)
+        (let* ((item (pop rest)) (text (if (vectorp item) (aref item 0) item)) (start 0) slash)
+          (while (setq slash (string-search "/" text start))
+            (let ((st (ngit-wt-lstat (substring text 0 slash))))
+              (when (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-iflnk))
+                (ngit--die "fatal: pathspec '%s' is beyond a symbolic link" path)))
+            (setq start (1+ slash)))))
+      (unless update (ngit-pathspec-directory-warning repo items t)))))
+
+(defun ngit--check-pathspecs (repo items names)
   "Die before any object is written when an item names neither a work
-tree path nor an index entry, as git does."
+tree path nor an index entry, as git does.  NAMES maps items to arguments."
   (let ((entries (ngit-index-entries repo)))
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (dolist (item items)
@@ -235,7 +258,7 @@ tree path nor an index entry, as git does."
                   (ngit-index-lookup entries item)
                   (ngit-index-dir-p entries (concat item "/")))
         (ngit--die "fatal: pathspec '%s' did not match any files"
-                   (decode-coding-string item 'utf-8))))))
+                   (ngit-add--spelling names item))))))
 
 (defun ngit--merge-entries (old new)
   "Merge vector OLD (nil slots dropped) with sorted list NEW."
@@ -349,7 +372,13 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
              "Nothing specified, nothing added.\nhint: Maybe you wanted to say 'git add .'?\nhint: Disable this message with \"git config set advice.addEmptyPathspec false\"\n"))
           0)
               (let* ((ngit--no-excludes force)
-             (items (if paths (ngit-pathspec-write-items repo paths) '("")))
+             (_ (ngit-add--pathspecs repo paths update))
+             (items (if paths (ngit-pathspec-write-items repo paths nil nil update) '("")))
+             ;; Expanded wildcards name existing paths; only literal
+             ;; arguments, which keep their order, can still miss.
+             (names (and (= (length items) (length paths))
+                         (let ((rest items))
+                           (mapcar (lambda (path) (cons (pop rest) path)) paths))))
              (index (ngit-read-index repo))
              (entries (copy-sequence (aref index 0)))
              (root (ngit-ct-root index))
@@ -359,7 +388,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                     (when (or verbose dry-run)
                       ;; Git's add_to_index() and update_callback() print raw paths.
                       (ngit--emit what " '" path "'\n"))))
-             (_ (ngit--check-pathspecs repo items))
+             (_ (ngit--check-pathspecs repo items names))
              (matched (ngit-add-tracked repo index entries items root checked log dry-run ita))
              (new-entries nil) (ignored nil))
         (unless update
@@ -389,8 +418,8 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                 (funcall log "add" p)))))
         (dolist (item items)
           (unless (member item matched)
-            (let ((display (decode-coding-string item 'utf-8)))
-              (if (and chmod update (ngit-wt-lstat item))
+            (let ((display (ngit-add--spelling names item)))
+              (if (and update (ngit-wt-lstat item))
                   (ngit--die "error: pathspec '%s' did not match any file(s) known to git" display)
                 (ngit--die "fatal: pathspec '%s' did not match any files" display)))))
         (let* ((result-entries (if dry-run (aref index 0)

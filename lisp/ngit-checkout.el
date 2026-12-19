@@ -565,6 +565,14 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
            (mi 0) (misses nil))
       (unless tree
         (setq targets (append targets (ngit--checkout-unmerged-targets repo old items matched stage merge style overlay))))
+      ;; Exclusions count as matched only beside a matching positive item.
+      (unless (or tree (let ((i -1))
+                         (seq-some (lambda (item)
+                                     (setq i (1+ i))
+                                     (and (aref matched i)
+                                          (not (and (vectorp (car item)) (aref (car item) 4)))))
+                                   items)))
+        (fillarray matched nil))
       (dolist (path paths)
         (unless (aref matched mi)
           (push (format "error: pathspec '%s' did not match any file(s) known to git\n" path) misses))

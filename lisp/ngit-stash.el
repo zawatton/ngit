@@ -310,16 +310,27 @@ The caller has already stored the stash; a failed removal must retain it."
                            (seq-filter (lambda (c) (ngit--stash-covered-p items (aref c 0)))
                                        (ngit-wt-changes repo t))))
            (ngit--no-excludes all)
+           (_ (when (and paths untracked)
+                (ngit-pathspec-directory-warning
+                 repo (ngit-pathspec-items repo paths) t)))
            (unames (and untracked
                         (seq-filter (lambda (p) (ngit--stash-covered-p items p))
                                     (car (ngit-add-untracked repo '("") (ngit--tracked-set old)))))))
       (when (and paths (not untracked))
-        (let ((remaining items))
+        (let ((remaining items) (misses nil) (hit nil) (excluded nil))
           (dolist (p paths)
-            (unless (ngit--stash-index-matches-p old (car remaining))
-              (ngit--die-with 1 "error: pathspec '%s' did not match any file(s) known to git\nDid you forget to 'git add'?"
-                             (ngit-command-path-origin repo p)))
-            (setq remaining (cdr remaining)))))
+            (let ((item (pop remaining)))
+              (cond ((and (vectorp (car item)) (aref (car item) 4)) (push (cons p t) misses))
+                    ((ngit--stash-index-matches-p old item) (setq hit t))
+                    (t (push (cons p nil) misses)))))
+          ;; An exclusion-only list has an implicit positive item left over.
+          (when (and remaining (ngit--stash-index-matches-p old (car remaining))) (setq hit t))
+          (dolist (miss misses)
+            (unless (and hit (cdr miss))
+              (push (format "error: pathspec '%s' did not match any file(s) known to git\n"
+                            (ngit-command-path-origin repo (car miss))) excluded)))
+          (when excluded
+            (ngit--die-with 1 "%sDid you forget to 'git add'?" (apply #'concat excluded)))))
       ;; Git checks staged changes first, then diff-files (including clean
       ;; gitlinks).  Both quick diffs stop at the first visible change.
       (let* ((modules 'unread)
