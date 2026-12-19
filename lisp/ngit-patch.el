@@ -126,6 +126,9 @@
     (unless gnu
       (let ((tab (and (not keep-tabs) (string-search "\t" text))))
         (when tab (setq text (substring text 0 tab))))
+      ;; Without an explicit end, find_name also stops at a carriage return.
+      (when (string-suffix-p "\n" line)
+        (setq text (substring text 0 (string-search "\r" text))))
       (while (and (> left 0) (setq slash (string-search "/" text start)))
         (setq start (1+ slash) left (1- left)))
       (when (and (= left 0) (< start (length text)))
