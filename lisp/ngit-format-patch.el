@@ -171,11 +171,13 @@ means that many columns of the first line are already used."
 (defvar ngit-patch--copies-harder)
 (defvar ngit-patch--context)
 (defvar ngit-patch--binary-enabled)
+(defvar ngit-diff--force-text)
 (defvar ngit-patch--relative-active)
+(defvar ngit-patch--reverse nil "Whether -R swaps the two sides of each diff.")
 
 (defun ngit-patch--diff-option-candidate-p (arg)
   "Cheaply identify ARG as a possible format-patch diff option."
-  (or (member arg '("-W" "-D" "-a" "-S" "-G" "-M" "-p" "-C" "-w" "-b" "-U"))
+  (or (member arg '("-W" "-D" "-a" "-S" "-G" "-M" "-p" "-C" "-w" "-b" "-U" "-R"))
       (member arg '("--ignore-all-space" "--ignore-space-change"
                     "--ignore-space-at-eol" "--ignore-cr-at-eol"
                     "--ignore-blank-lines"))
@@ -283,6 +285,9 @@ means that many columns of the first line are already used."
                     (when (and (boundp 'ngit-patch--relative-active)
                                (memq ngit-patch--relative-active '(t config)))
                       (setq raw (ngit-patch-diff-options--relative-changes raw)))
+                    ;; diff_change swaps the sides before diffcore sees them.
+                    (when ngit-patch--reverse
+                      (setq raw (mapcar (lambda (ch) (ngit-diff--reverse-change repo ch)) raw)))
                     (if (and (eq ngit-patch--detect 'rename) (not ngit-patch--copies-harder))
                         (ngit-diffcore-rename repo raw nil ngit-patch--rename-minimum)
                       (require 'ngit-patch-diff-options)
@@ -299,7 +304,8 @@ means that many columns of the first line are already used."
          (ngit--out nil)
          (ngit-diff--binary-patch-function
           (when (or (not (boundp 'ngit-patch--binary-enabled))
-                    ngit-patch--binary-enabled)
+                    ;; cmd_format_patch sets the binary flag only without --text.
+                    (and ngit-patch--binary-enabled (not ngit-diff--force-text)))
            (lambda (old new)
             ;; Only a selected binary pair needs the literal encoder.
             (require 'ngit-binary-patch)
@@ -345,7 +351,8 @@ means that many columns of the first line are already used."
                        (dolist (change (ngit-diff--external-first repo changes))
                          (ngit--emit-patch
                           repo change
-                          (if (boundp 'ngit-patch--context) ngit-patch--context 3)))
+                          (if (boundp 'ngit-patch--context) ngit-patch--context 3)
+                          ngit-patch--reverse))
                        (apply #'concat (nreverse ngit--out)))))
           (ngit--emit "---\n"
                       (if ngit-patch--color

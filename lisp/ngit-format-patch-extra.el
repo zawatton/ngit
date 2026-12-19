@@ -19,6 +19,7 @@
 
 ;; Special variables bound or read here; without these the let-bindings
 ;; below would be lexical and the renderers would not see them.
+(defvar ngit-patch--reverse)
 (defvar ngit-diff--mark-blank-eof)
 (defvar ngit--pp-color)
 (defvar ngit-diff-stat--dirstat)
@@ -55,7 +56,8 @@
                                (ngit--emit-summary changes)))
                            (when changes (ngit--emit "\n"))
                            (dolist (change changes)
-                             (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)))
+                             (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)
+                                               ngit-patch--reverse))
                            (apply #'concat (nreverse ngit--out)))))
             (ngit--emit (if (or note (not ngit-patch--no-stat)) "---\n" "")
                         note
@@ -85,7 +87,8 @@
                             (ngit--emit-summary changes))
                           (apply #'concat (nreverse ngit--out))))
                  (patch (let ((ngit--out nil))
-                          (dolist (change changes) (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)))
+                          (dolist (change changes) (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)
+                                               ngit-patch--reverse))
                           (apply #'concat (nreverse ngit--out))))
                  (diff (cond
                         ((and (memq 'dirstat ngit-patch--diff-formats)

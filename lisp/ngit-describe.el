@@ -24,7 +24,8 @@
         ngit--rv-left-right nil ngit--rv-side nil ngit--rv-cherry nil
         ngit--rv-author-date-order nil ngit--rv-boundary nil)
   (let ((pending nil) (seen nil) (flags 0) (commits nil) (c nil) (graph nil)
-        (cherry-pick-option nil) (cherry-mark-option nil) (single-worktree nil))
+        (cherry-pick-option nil) (cherry-mark-option nil) (single-worktree nil)
+        (no-walk nil))
     (while args
       (let* ((a (pop args)) (v nil))
         (cond
@@ -72,6 +73,13 @@
           (when cherry-pick-option
             (ngit--die "fatal: options '--cherry-mark' and '--cherry-pick' cannot be used together"))
           (setq ngit--rv-cherry 'mark cherry-mark-option t))
+         ((and require-revision
+               (or (string= a "--no-walk") (string-prefix-p "--no-walk=" a)))
+          (setq no-walk (ngit--no-walk-option a pending))
+          (unless no-walk
+            (require 'ngit-cli-options)
+            (ngit-cli-options--usage-error "rev-list" "error: invalid argument to --no-walk")))
+         ((and require-revision (string= a "--do-walk")) (setq no-walk nil))
          ((string= a "--parents") (setq ngit--rv-rewrite-parents t))
          ((string= a "--first-parent") (setq ngit--rv-first-parent t))
          ((string= a "--topo-order")
@@ -118,6 +126,9 @@
       (let ((h (ngit-resolve-ref repo "HEAD")))
         (unless h (ngit--bad-revision "HEAD"))
         (push (cons (ngit-commit h) 0) pending)))
+    (setq ngit--rv-no-walk (and no-walk (ngit--no-walk-mode no-walk pending)))
+    (when (and graph ngit--rv-no-walk)
+      (ngit--die "fatal: options '--no-walk' and '--graph' cannot be used together"))
     (setq ngit-inspect--pending (nreverse pending))
     (ngit-walk-prepare repo ngit-inspect--pending)
     (while (setq c (ngit-walk-next)) (push c commits))

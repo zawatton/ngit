@@ -8,6 +8,7 @@
 (declare-function ngit-diff-stat--parse-dirstat-option "ngit-diff-stat" (value &optional config))
 
 (require 'ngit-diff-format)
+(defvar ngit-patch--reverse)
 (defvar ngit-patch--no-stat)
 
 (declare-function ngit--cmd-format-patch-impl "ngit-format-patch")
@@ -82,7 +83,7 @@
   (or (member arg '("--src-prefix" "--dst-prefix" "--line-prefix"
                     "--no-prefix" "--default-prefix"
                     "--output-indicator-new" "--output-indicator-old"
-                    "--output-indicator-context" "-W" "-D" "-a"
+                    "--output-indicator-context" "-W" "-D" "-a" "-R"
                     "--function-context" "--no-function-context"
                     "--irreversible-delete" "--text" "--no-text"
                     "--ext-diff" "--no-ext-diff" "--textconv" "--no-textconv"
@@ -253,6 +254,7 @@ diff_addremove do before rename detection."
     (ngit--die-with 129 "error: option `no-relative' takes no value"))
    ((or (string= arg "--full-index") (string= arg "--no-full-index"))
     (setq ngit-diff--full-index (string= arg "--full-index")) (cons t args))
+   ((string= arg "-R") (setq ngit-patch--reverse t) (cons t args))
    ((string= arg "--binary") (setq ngit-patch--binary-enabled t) (cons t args))
    ((string= arg "--no-binary") (setq ngit-patch--binary-enabled nil) (cons t args))
    ((string= arg "--abbrev") (setq ngit-diff--abbrev-length nil) (cons t args))
@@ -300,7 +302,7 @@ diff_addremove do before rename detection."
         (ngit-diff--full-index nil) (ngit-diff--abbrev-length nil)
         (ngit-diff--relative-prefix "") (ngit-xdiff--whitespace-options nil)
         (ngit-patch--context (car (ngit-diff-context-defaults repo)))
-        (ngit-patch--binary-enabled t)
+        (ngit-patch--binary-enabled t) (ngit-patch--reverse nil)
         (ngit-patch--relative-active 'unset)
         (ngit-diff--force-text nil) (ngit-diff--function-context nil)
         (ngit-diff--inter-hunk-context (cdr (ngit-diff-context-defaults repo)))

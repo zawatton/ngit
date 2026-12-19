@@ -775,6 +775,12 @@ numbers of the blank lines git flags at the end of the new file
          (full-index (or ngit-diff--full-index
                          (and ngit-diff--binary-patch-function
                               (or binary
+                                  ;; --text does not shorten the ids.
+                                  (and ngit-diff--force-text
+                                       (or (and old-bin (/= old-mode ngit-mode-gitlink)
+                                                (ngit--binary-p repo path-a old))
+                                           (and new-bin (/= new-mode ngit-mode-gitlink)
+                                                (ngit--binary-p repo path-b new))))
                                   (and conversion-a (ngit--binary-p repo path-a raw-old))
                                   (and conversion-b (ngit--binary-p repo path-b raw-new))))))
          (header (list (concat "diff --git " a-name " " b-name "\n"))))

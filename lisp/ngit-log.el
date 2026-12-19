@@ -325,7 +325,8 @@ entries on demand; malformed or absent author identities have timestamp 0."
 (defvar ngit--rv-skip 0)
 (defvar ngit--rv-reverse nil)
 (defvar ngit--rv-boundary nil)
-(defvar ngit--rv-no-walk nil)
+(defvar ngit--rv-no-walk nil
+  "Non-nil to show only the named commits; `unsorted' keeps their order.")
 
 ;;;; Commit-graph file (commit-graph.c)
 
@@ -1163,6 +1164,22 @@ This follows revision.c:limit_left_right after cherry selection."
     (when c (ngit--set c ngit-shown))
     c))
 
+(defun ngit--no-walk-option (arg pending)
+  "The state --no-walk ARG sets when PENDING is selected so far, or nil."
+  (let ((mode (cdr (assoc arg '(("--no-walk" . sorted) ("--no-walk=sorted" . sorted)
+                                ("--no-walk=unsorted" . unsorted))))))
+    (and mode (cons mode pending))))
+
+(defun ngit--no-walk-mode (state pending)
+  "The mode of --no-walk STATE once PENDING is complete.
+An excluded commit named after the option turns the walk on again
+(revision.c:add_pending_object_with_path)."
+  (let ((mode (car state)))
+    (while (and mode (not (eq pending (cdr state))))
+      (when (/= 0 (logand (cdr (car pending)) ngit-uninteresting)) (setq mode nil))
+      (setq pending (cdr pending)))
+    mode))
+
 (defun ngit-walk-prepare (repo starts)
   "Start a walk in REPO from STARTS, a list of (COMMIT . FLAGS)."
   (setq ngit--rv-repo repo)
@@ -1177,9 +1194,11 @@ This follows revision.c:limit_left_right after cherry selection."
         (unless (ngit--has c ngit-seen)
           (ngit--set c ngit-seen)
           (push c list))))
-    (setq ngit--rv-commits (ngit--sort-by-date (nreverse list))))
+    (setq list (nreverse list)
+          ngit--rv-commits (if (eq ngit--rv-no-walk 'unsorted) list
+                             (ngit--sort-by-date list))))
   (when (or ngit--rv-topo ngit--rv-ancestry ngit--rv-cherry) (setq ngit--rv-limited t))
-  (when ngit--rv-limited
+  (when (and ngit--rv-limited (not ngit--rv-no-walk))
     (ngit--limit-list)
     (ngit--history-ancestry starts)
     (ngit--history-cherry)
@@ -1195,7 +1214,7 @@ This follows revision.c:limit_left_right after cherry selection."
           ngit--rv-boundary-list (ngit--topo-sort
             (seq-filter (lambda (p) (not (ngit--has p ngit-shown))) ngit--rv-boundary-list) t)))
   (let ((c (pop ngit--rv-boundary-list)))
-    (when c (ngit--set c ngit-boundary) (ngit--set c ngit-shown)) c))
+    (when c (ngit--parse c) (ngit--set c ngit-boundary) (ngit--set c ngit-shown)) c))
 
 (defun ngit-walk-next ()
   "Return the next commit of the walk, or nil."
@@ -1203,7 +1222,8 @@ This follows revision.c:limit_left_right after cherry selection."
     (let ((c (and (not ngit--rv-boundary-phase) (ngit--get-revision-internal))))
       (if (null c) (ngit--boundary-next)
         (dolist (p (ngit--c-parents c))
-          (ngit--parse p)
+          ;; Without a walk Git has not read the parents when it sorts them.
+          (unless ngit--rv-no-walk (ngit--parse p))
           (ngit--set p ngit-child-shown)
           (unless (or (ngit--has p ngit-shown) (memq p ngit--rv-boundary-list))
             (push p ngit--rv-boundary-list))) c))))
@@ -3239,7 +3259,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
         (ngit--pp-mailmap (ngit-config-bool repo "log.mailmap" t))
         (ngit-diff--zero nil)
         (ngit-diff--abbrev-length nil)
-        (ngit-diff--full-index nil)
+        (ngit-diff--full-index nil) (ngit-diff--binary-patch-function nil) (no-walk nil)
         (ngit-diff--raw-no-abbrev nil)
         (ngit-xdiff--whitespace-options nil)
         (ngit-xdiff-ignore-regexes nil)
@@ -3407,6 +3427,10 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
             (ngit--die "fatal: options '--cherry-mark' and '--cherry-pick' cannot be used together"))
           (setq ngit--rv-cherry 'mark cherry-mark-option t))
          ((string= a "--reverse") (setq ngit--rv-reverse t))
+         ((or (string= a "--no-walk") (string-prefix-p "--no-walk=" a))
+          (unless (setq no-walk (ngit--no-walk-option a pending))
+            (ngit--die "error: invalid argument to --no-walk\nfatal: unrecognized argument: %s" a)))
+         ((string= a "--do-walk") (setq no-walk nil))
          ((string= a "--no-notes")
           (setq ngit--notes-disabled t ngit--notes-explicit t
                 ngit--notes-refs nil))
@@ -3442,11 +3466,13 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 ngit-diff--abbrev-length nil ngit-diff--raw-no-abbrev nil
                 no-abbrev-requested nil))
          ((string-prefix-p "--abbrev=" a)
-          (setq ngit--pp-abbrev (string-to-number (substring a 9))
-                ngit-diff--abbrev-length (ngit-diff--parse-abbrev (substring a 9))
+          ;; revs->abbrev serves the diff, the Merge line and the formats.
+          (setq ngit-diff--abbrev-length (ngit-diff--parse-abbrev (substring a 9))
+                ngit--pp-abbrev ngit-diff--abbrev-length
+                ngit--merge-abbrev (or ngit-diff--abbrev-length 'default)
                 ngit-diff--raw-no-abbrev nil no-abbrev-requested nil))
          ((string= a "--no-abbrev")
-          (setq ngit--merge-abbrev 'full ngit-diff--abbrev-length nil
+          (setq ngit--merge-abbrev 'full ngit--pp-abbrev 40 ngit-diff--abbrev-length nil
                 ngit-diff--raw-no-abbrev t no-abbrev-requested t))
          ((ngit-xdiff--whitespace-option a)
           (push (ngit-xdiff--whitespace-option a) ngit-xdiff--whitespace-options))
@@ -3534,6 +3560,13 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          ((string= a "--graph") (setq graph t))
          ((string= a "--no-graph") (setq graph nil))
          ((member a '("-p" "-u" "--patch")) (push 'patch ngit--ld-formats) (setq no-output nil))
+         ((string= a "--binary")
+          (push 'patch ngit--ld-formats)
+          (setq no-output nil
+                ngit-diff--binary-patch-function
+                (lambda (old new) (ngit-diff--emit-binary-patch repo old new))))
+         ((string-prefix-p "--binary=" a)
+          (ngit--die-with 129 "error: option `binary' takes no value"))
          ((string= a "--raw") (setq raw-requested t) (push 'raw ngit--ld-formats))
          ((string= a "--patch-with-raw")
           (setq raw-requested t)
@@ -3613,6 +3646,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                        (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
                    (setq paths (append paths (delete "--" args)) args nil))
                   (t (ngit--bad-revision a))))))))
+    (when no-walk (setq ngit--rv-no-walk (ngit--no-walk-mode no-walk pending)))
     (when ngit--log-diff-options-active
       (ngit-log-diff-options--finish-parse))
     (when ngit--ld-copies-harder
@@ -3635,6 +3669,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
     (when graph
       (when ngit--rv-reverse
         (ngit--die "fatal: options '--graph' and '--reverse' cannot be used together"))
+      (when ngit--rv-no-walk
+        (ngit--die "fatal: options '--no-walk' and '--graph' cannot be used together"))
       (ngit-graph-init)
       (unless ngit--rv-topo (setq ngit--rv-topo 'graph))
       (setq ngit--rv-rewrite-parents t))

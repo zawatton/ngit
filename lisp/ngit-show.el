@@ -82,7 +82,7 @@
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
         (date-mode '(normal))
         (ngit--commit-table (make-hash-table :test 'equal))
-        (ngit--log-show-state (vector nil t))
+        (ngit--log-show-state (vector nil t)) (range nil)
         (_colors (ngit-diff-load-colors repo t))
         (ngit--pp-color (ngit--diff-color repo args)))
     (let ((cfg (ngit-config-get repo "log.date")))
@@ -98,7 +98,8 @@
          ((string= a "--") (setq paths (cons "--" args) args nil))
          ((string-prefix-p ":(" a) (setq paths (cons "--" (cons a args)) args nil))
          ((member a '("--no-walk" "--no-walk=unsorted" "--no-walk=sorted"))
-          (setq graph-walk nil))
+          ;; Only a range still needs log, which then shows its ends.
+          (setq graph-walk nil walk range))
          ((string= a "--do-walk") (setq walk t graph-walk t))
          ((string-prefix-p "-" a)
           (when (ngit--show-diff-format-option-p a) (setq diff-given t))
@@ -194,7 +195,7 @@
             (unless (string-search ":" a)
               (when (or (string-search ".." a) (string-prefix-p "^" a)
                         (string-suffix-p "^!" a) (string-suffix-p "^@" a)
-                        (string-search "^-" a)) (setq walk t graph-walk t)))
+                        (string-search "^-" a)) (setq walk t graph-walk t range t)))
             (push a objects))))))
     (setq opts (nreverse opts) objects (nreverse objects))
     (when (and graph-option reverse-option)
@@ -205,7 +206,10 @@
     (if (if graph-option graph-walk walk)
         (progn
           (aset ngit--log-show-state 1 nil)
-          (setq status (ngit-cmd-log repo (append opts objects paths))))
+          (setq status (ngit-cmd-log
+                        repo (append opts objects
+                                     ;; Given after the range, it still applies.
+                                     (unless graph-walk '("--no-walk")) paths))))
       (unless objects (setq objects '("HEAD")))
       ;; Resolve every argument before producing output, as setup_revisions.
       (let ((pending nil) (seen (make-hash-table :test 'equal)))

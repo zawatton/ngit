@@ -20,6 +20,7 @@
 (declare-function ngit--color-log-diff "ngit-log" (diff))
 (declare-function ngit-diff--advanced-option-p "ngit-diff")
 
+(defvar ngit-patch--reverse)
 (defvar ngit--out)
 (defvar ngit-patch--detect)
 (defvar ngit-patch--relative-active)
@@ -51,7 +52,7 @@
                             (string-match-p "\\`-U[0-9]+\\'" arg)
                             ;; Diff options parsed by format-patch and consumed
                             ;; by show_diffstat in builtin/log.c.
-                            (member arg '("-p" "--no-stat" "--stat" "--summary"
+                            (member arg '("-p" "-R" "--no-stat" "--stat" "--summary"
                                          "--numstat" "--shortstat" "--dirstat"
                                          "--dirstat-by-file" "--cumulative"
                                          "--compact-summary" "--no-compact-summary"
@@ -263,7 +264,9 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
              (raw (let ((r (ngit-paths-filter-changes items (ngit-diff-trees repo old new) t)))
                     (if (and (boundp 'ngit-patch--relative-active)
                              (memq ngit-patch--relative-active '(t config)))
-                        (ngit-patch-diff-options--relative-changes r)
+                        (setq r (ngit-patch-diff-options--relative-changes r)))
+                    (if ngit-patch--reverse
+                        (mapcar (lambda (ch) (ngit-diff--reverse-change repo ch)) r)
                       r)))
              ;; As ngit-patch--mail: plain rename detection needs neither the
              ;; option parser nor diff-format.
