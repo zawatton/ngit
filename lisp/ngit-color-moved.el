@@ -11,60 +11,12 @@
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit-patch--parse-whitespace-rules "ngit-patch-whitespace" (value &optional base-rules base-tabwidth))
 
-(defconst ngit-color-moved--sgr-regexp "\e\\[[0-9;]*m")
+(declare-function ngit--diff-line-kind "ngit-diff-format" (line))
+
 (defconst ngit-color-moved--palette
   '((old "\e[1;35m" "\e[1;34m" "\e[2m" "\e[2;3m")
     (new "\e[1;36m" "\e[1;33m" "\e[2m" "\e[2;3m")))
 (defconst ngit-color-moved--blank-delta 'ngit-color-moved--blank-delta)
-
-(defun ngit-color-moved--plain (line)
-  "Return LINE with ANSI SGR sequences removed."
-  (replace-regexp-in-string ngit-color-moved--sgr-regexp "" line))
-
-(defun ngit-color-moved--structural-prefix (line sign)
-  "Return (BASE-POS BODY-BASE-POS RED-PREFIX BODY-POS) for colored LINE.
-The positions identify only the wrapper emitted around SIGN and its content."
-  (let* ((base (if (= sign ?-) "\e[31m" "\e[32m"))
-         (needle (concat base (string sign)))
-         ;; The base escape is structural only at the emitted line prefix;
-         ;; a later identical CSI may be literal blob data.
-         (start (and (string-prefix-p needle line) 0))
-         (i (and start (length needle)))
-         (red-prefix nil) (body-base nil))
-    (when i
-      (when (string-prefix-p "\e[m" (substring line i))
-        (setq i (+ i 3)))
-      ;; emit_line_ws_markup may paint initial whitespace before the body color.
-      (when (string-prefix-p "\e[41m" (substring line i))
-        (let* ((mark-start (+ i 5))
-               (mark-end (string-match (regexp-quote "\e[m") line mark-start)))
-          (when mark-end
-            (setq red-prefix (substring line mark-start mark-end)
-                  i (+ mark-end 3)))))
-      (when (string-prefix-p base (substring line i))
-        (setq body-base i i (+ i (length base))))
-      (list start body-base red-prefix i))))
-
-(defun ngit-color-moved--semantic-text (text)
-  "Remove the trailing whitespace markup in TEXT, retaining literal CSI."
-  ;; diff.c:emit_line_ws_markup closes a trailing red run after the line reset.
-  (if (string-match "\e\\[m\e\\[41m\\([ \t\r\n]+\\)\\'" text)
-      (concat (substring text 0 (match-beginning 0)) (match-string 1 text))
-    text))
-
-(defun ngit-color-moved--decode-line (line)
-  "Return (SIGN . TEXT) from colored diff LINE, preserving payload escapes."
-  (let* ((plain (ngit-color-moved--plain line))
-         (sign (and (> (length plain) 0) (aref plain 0)))
-         (prefix (and sign (ngit-color-moved--structural-prefix line sign))))
-    (when (memq sign '(?- ?+))
-      (if prefix
-          (let ((text (concat (or (nth 2 prefix) "") (substring line (nth 3 prefix)))))
-            (setq text (if (string-suffix-p "\e[m\r" text)
-                           (concat (substring text 0 -4) "\r")
-                         (if (string-suffix-p "\e[m" text) (substring text 0 -3) text)))
-            (cons sign text))
-        (cons sign (substring plain 1))))))
 
 (defun ngit-color-moved--indent (text &optional tabw)
   "Return (WIDTH . OFFSET) for TEXT's leading whitespace and its byte offset."
@@ -105,21 +57,6 @@ The positions identify only the wrapper emitted around SIGN and its content."
                   (and (<= ?a c) (<= c ?z)))
           (setq n (1+ n)))))
     n))
-
-(defun ngit-color-moved--render (line sign color)
-  "Render moved LINE with SIGN and COLOR, keeping whitespace markup."
-  ;; Replace the structural runs emitted by diff.c:emit_line_ws_markup only.
-  (let* ((base (if (= sign ?-) "\e[31m" "\e[32m"))
-         (prefix (ngit-color-moved--structural-prefix line sign))
-         (body (and prefix (nth 1 prefix)))
-         (start (and prefix (car prefix))))
-    (when body
-      (setq line (concat (substring line 0 body) color
-                         (substring line (+ body (length base))))))
-    (when start
-      (setq line (concat (substring line 0 start) color
-                         (substring line (+ start (length base)))))
-    line)))
 
 (defun ngit-color-moved--ws-mode (whitespace)
   "Resolve WHITESPACE mode or comma list using diff.c precedence."
@@ -168,12 +105,13 @@ configured width, so refuse rather than match indentation differently."
           (unless (eql width tabw)
             (ngit--die "ngit: unsupported --color-moved-ws=allow-indentation-change with a whitespace attribute tab width")))))))
 
-(defun ngit-color-moved-apply (hunks mode &optional whitespace palette repo)
-  "Color moved lines in unified HUNKS according to MODE and WHITESPACE.
-PALETTE is an optional alist mapping old/new to Git's four moved slots."
+(defun ngit-color-moved-colors (hunks mode whitespace palette repo)
+  "Colors of the moved lines in uncolored HUNKS, by MODE and WHITESPACE.
+Return a vector with an escape sequence or nil for each line, or nil.
+PALETTE is an alist mapping old/new to Git's four moved slots."
   (setq mode (if (stringp mode) (intern mode) mode)
         whitespace (ngit-color-moved--ws-mode whitespace))
-  (if (or (null mode) (eq mode 'none) (string-empty-p hunks)) hunks
+  (if (or (null mode) (eq mode 'none) (string-empty-p hunks)) nil
     (let* ((lines (vconcat (split-string hunks "\n" nil)))
            (records (make-vector (length lines) nil))
            (by-key (make-hash-table :test 'equal))
@@ -185,12 +123,12 @@ PALETTE is an optional alist mapping old/new to Git's four moved slots."
                         8)))
       (while (< i n)
         (let* ((raw-line (aref lines i))
-               (plain (ngit-color-moved--plain raw-line))
-               (sign (and (> (length plain) 0) (aref plain 0)))
+               (plain raw-line)
+               (sign (pcase (ngit--diff-line-kind plain) ('old ?-) ('new ?+)))
                (header (or (string-prefix-p "diff --" plain)
                            (and (not in-hunk)
                                 (or (string-prefix-p "--- " plain) (string-prefix-p "+++ " plain)))))
-               (text (and in-hunk (memq sign '(?- ?+)) (not header) (substring plain 1))))
+               (text (and in-hunk sign (not header) (substring plain 1))))
           (when (string-prefix-p "diff --" plain) (setq in-hunk nil combined nil))
           (when (and repo (eq whitespace 'allow-indentation-change)
                      (string-prefix-p "diff --git " plain))
@@ -198,18 +136,16 @@ PALETTE is an optional alist mapping old/new to Git's four moved slots."
           (when (string-prefix-p "@@@" plain) (setq in-hunk t combined t))
           (when (string-prefix-p "@@ " plain) (setq in-hunk t combined nil))
           (when (and in-hunk (not combined) text)
-            (let* ((decoded (ngit-color-moved--decode-line raw-line))
-                   (payload (if decoded (cdr decoded) text))
-                   ;; diff.c:add_lines_to_move_detection interns source text,
-                   ;; before emit_line_ws_markup adds SGR wrappers.
+            (let* ((payload text)
+                   ;; diff.c:add_lines_to_move_detection interns source text.
                    (key (ngit-color-moved--normalize
-                         (ngit-color-moved--semantic-text payload) whitespace tabw))
+                         payload whitespace tabw))
                    (indent (ngit-color-moved--indent payload tabw))
                    (rec (list :index i :sign sign :text payload :key key
                               :indent (car indent)
-                              ;; diff.c:adjust_last_block counts payload alnums, not SGR codes.
+                              ;; diff.c:adjust_last_block counts alphanumerics.
                               :alnum (ngit-color-moved--alnum-count
-                                      (ngit-color-moved--semantic-text payload)))))
+                                      payload))))
               (aset records i rec)
               (puthash key (cons rec (gethash key by-key)) by-key)))
           (setq i (1+ i))))
@@ -308,15 +244,12 @@ PALETTE is an optional alist mapping old/new to Git's four moved slots."
                 (unless (or (and prev (not (eq (cadr prev) (cadr color))))
                             (and next (not (eq (cadr next) (cadr color)))))
                   (setcar (cddr color) t)))))))
-      (let (out)
-        (dotimes (j n)
-          (let ((line (aref lines j)) (color (aref colors j)))
-            (push (if color
-                      (ngit-color-moved--render
-                       line (aref (ngit-color-moved--plain line) 0)
-                       (ngit-color-moved--palette-color palette (car color) (cadr color) (caddr color)))
-                    line) out)))
-        (mapconcat #'identity (nreverse out) "\n")))))
+      (dotimes (j n)
+        (let ((color (aref colors j)))
+          (when color
+            (aset colors j (ngit-color-moved--palette-color
+                            palette (car color) (cadr color) (caddr color))))))
+      colors)))
 
 (provide 'ngit-color-moved)
 ;;; ngit-color-moved.el ends here

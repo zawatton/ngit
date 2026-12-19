@@ -20,7 +20,8 @@
 (declare-function ngit--color-log-diff "ngit-log" (text))
 (declare-function ngit-diff-options--moved-settings "ngit-diff-options" (repo args))
 (declare-function ngit-diff-options--moved-palette "ngit-diff-options" (repo))
-(declare-function ngit-color-moved-apply "ngit-color-moved" (hunks mode &optional whitespace palette repo))
+(defvar ngit-diff-format--moved)
+(declare-function ngit-diff--blank-eof-mark "ngit-diff-options" (old new repo path))
 
 (defconst ngit-diff-no-index--usage "usage: git diff --no-index [<options>] <path> <path>
 
@@ -287,7 +288,8 @@ Return nil for zero, or its clamped diff abbreviation width."
   "Run diff --no-index ARGS, colored as `ngit-cmd-diff--repo' colors.
 --color[=WHEN], color.diff and color.ui decide; output is never a
 terminal here, so only \"always\" colors."
-  (let ((color (ngit--diff-color repo args)) (rest nil) (end nil))
+  (let ((color (progn (ngit-diff-load-colors repo) (ngit--diff-color repo args)))
+        (rest nil) (end nil))
     ;; --color-words and --word-diff=color color the output by themselves.
     (when (seq-some (lambda (a) (or (string= a "--color-words")
                                     (string-prefix-p "--color-words=" a)
@@ -303,26 +305,17 @@ terminal here, so only \"always\" colors."
     (setq rest (nreverse rest))
     (if (not color)
         (ngit-cmd-diff-no-index repo rest kind)
-      ;; The repository diff colors --check output on another path.
-      (let ((end-scan nil))
-        (dolist (a rest)
-          (cond (end-scan)
-                ((string= a "--") (setq end-scan t))
-                ((string= a "--check")
-                 (ngit--die "unsupported diff option --check with color")))))
       (require 'ngit-log)
       (require 'ngit-diff-options)
       (let* ((ngit--pp-color t) (ngit-diff--mark-blank-eof t)
              (moved (ngit-diff-options--moved-settings repo args))
+             (ngit-diff-format--moved
+              (and (car moved) (list (car moved) (cdr moved)
+                                     (ngit-diff-options--moved-palette) repo)))
              (status nil)
              (text (let ((ngit--out nil))
                      (setq status (ngit-cmd-diff-no-index repo rest kind))
                      (ngit--color-log-diff (apply #'concat (nreverse ngit--out))))))
-        ;; As ngit-diff-options--run-diff: moved lines after the patch colors.
-        (when (car moved)
-          (require 'ngit-color-moved)
-          (setq text (ngit-color-moved-apply text (car moved) (cdr moved)
-                                             (ngit-diff-options--moved-palette repo) repo)))
         (ngit--emit text)
         status))))
 
@@ -893,7 +886,8 @@ The driver is the old file's, so a lone new file has none."
                           repo (unless (ngit-diff-no-index--special-p two) b2) full-index)
                     (if (= m1 m2) (concat " " (ngit--octal6 m1)) "") "\n"))
       (cond (binary
-             (unless (equal b1 b2)
+             (unless (or (equal b1 b2)
+                         (and ngit-diff--irreversible-delete one (null two)))
                (if ngit-diff--binary-patch-function
                    (funcall ngit-diff--binary-patch-function old new)
                  (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
@@ -901,7 +895,12 @@ The driver is the old file's, so a lone new file has none."
              (when (and hunks (not (string= hunks "")))
                (ngit--emit "--- " lbl-a (if (and one (string-search " " a-name)) "\t" "")
                            "\n+++ " lbl-b (if (and two (string-search " " b-name)) "\t" "")
-                           "\n" (if (or ngit-diff-format--indicator-new
+                           "\n"
+                           (if ngit-diff--mark-blank-eof
+                               (ngit-diff--blank-eof-mark
+                                old new repo (ngit-diff-no-index--path prefix (or two one)))
+                             "")
+                           (if (or ngit-diff-format--indicator-new
                                        ngit-diff-format--indicator-old
                                        ngit-diff-format--indicator-context)
                                    (ngit-diff-format--indicators hunks) hunks))))))))

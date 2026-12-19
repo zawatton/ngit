@@ -801,11 +801,12 @@ compete with exact renames before any inexact candidate is considered."
               (setq ch (car (ngit--diffcore-apply-options
                              repo (list ch) nil ngit--ld-minimum nil nil
                              ngit--ld-break-scores))))
-            (when (and p (= (aref ch 1) ?A))
+            ;; With -R the added file is a deletion, which is not followed.
+            (when (and p (= (aref ch 1) ?A) (not ngit--ld-reverse))
               ;; tree-diff.c:try_to_follow_renames carries rename_score into this diff.
               (setq ch (ngit--follow-copy repo p ch changes ngit--ld-minimum)))
-            (push ch selected)
-            (when (memq (aref ch 1) '(?R ?C)) (setq old-path (aref ch 8)))))
+            (when (memq (aref ch 1) '(?R ?C)) (setq old-path (aref ch 8)))
+            (push (if ngit--ld-reverse (ngit-diff--reverse-change repo ch) ch) selected)))
         (setq selected (nreverse selected))
         (when (and p (not (gethash p ngit--rv-follow-paths)))
           (puthash p old-path ngit--rv-follow-paths))
@@ -1484,9 +1485,9 @@ strftime format string."
         ((string-prefix-p "refs/remotes/" name) (substring name 13))
         (t name)))
 
-(defun ngit--pretty-color (s color)
-  "Wrap S in an SGR COLOR when automatic pretty coloring is active."
-  (if (and ngit--pp-auto-color (not (string= s ""))) (concat "\e[" color "m" s "\e[m") s))
+(defun ngit--pretty-color (s slot)
+  "Wrap S in color SLOT when automatic pretty coloring is active."
+  (if (and ngit--pp-auto-color (not (string= s ""))) (concat (ngit-diff-slot slot) s "\e[m") s))
 
 (defun ngit-format-decorations (repo c prefix suffix)
   "Return C's decorations as git's format_decorations, or \"\"."
@@ -1504,16 +1505,18 @@ strftime format string."
         (dolist (d decos)
           (unless (eq d current)
             (push (concat
-                   (if (eq (car d) 'tag) (ngit--pretty-color "tag: " "1;33") "")
+                   (if (eq (car d) 'tag) (ngit--pretty-color "tag: " 'decorate-tag) "")
                    (ngit--pretty-color
                     (ngit--short-refname (cdr d))
-                    (pcase (car d) ('head "1;36") ('local "1;32") ('remote "1;31") ('tag "1;33") (_ "1;35")))
+                    (pcase (car d) ('head 'decorate-head) ('local 'decorate-branch)
+                      ('remote 'decorate-remotebranch) ('tag 'decorate-tag)
+                      (_ 'decorate-stash)))
                    (if (and current (eq (car d) 'head))
-                       (concat (ngit--pretty-color " -> " "33")
-                               (ngit--pretty-color (ngit--short-refname (cdr current)) "1;32")) "")) parts)))
-        (concat (ngit--pretty-color prefix "33")
-                (mapconcat #'identity (nreverse parts) (ngit--pretty-color ", " "33"))
-                (ngit--pretty-color suffix "33"))))))
+                       (concat (ngit--pretty-color " -> " 'commit)
+                               (ngit--pretty-color (ngit--short-refname (cdr current)) 'decorate-branch)) "")) parts)))
+        (concat (ngit--pretty-color prefix 'commit)
+                (mapconcat #'identity (nreverse parts) (ngit--pretty-color ", " 'commit))
+                (ngit--pretty-color suffix 'commit))))))
 
 ;;;; Pretty printing
 
@@ -1928,8 +1931,8 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
               (let ((v (string-to-number (substring fmt (1+ i) (+ i 3)) 16)))
                 (cons (string v) 3))
             nil))
-      (?H (cons (ngit--pretty-color (ngit--c-hex c) "33") 1))
-      (?h (cons (ngit--pretty-color (ngit-abbrev ngit--rv-repo (ngit--c-hex c) ngit--pp-abbrev-format) "33") 1))
+      (?H (cons (ngit--pretty-color (ngit--c-hex c) 'commit) 1))
+      (?h (cons (ngit--pretty-color (ngit-abbrev ngit--rv-repo (ngit--c-hex c) ngit--pp-abbrev-format) 'commit) 1))
       (?T (cons (ngit--c-tree c) 1))
       (?t (cons (ngit-abbrev ngit--rv-repo (ngit--c-tree c) ngit--pp-abbrev-format) 1))
       (?P (cons (mapconcat (lambda (p) (ngit--c-hex p)) (ngit--c-parents c) " ") 1))
@@ -2731,6 +2734,8 @@ NUL path fields remain grouped in their record."
   "Parse copy similarity VALUE with diffcore's copy-specific error text."
   (ngit--parse-rename-score value "error: invalid argument to find-copies"))
 
+(defvar ngit--ld-reverse nil "Whether -R swaps the two sides of log's diffs.")
+
 (defun ngit--log-changes (repo c)
   "The changes log shows for commit C, or nil when it shows no diff."
   (if ngit--rv-follow (gethash c ngit--rv-follow-changes)
@@ -2747,6 +2752,9 @@ NUL path fields remain grouped in their record."
                                                                   (or (= (aref ch 2) #o160000)
                                                                       (= (aref ch 4) #o160000))) 'full))
                                     changes)))
+        ;; diff_change swaps the sides before diffcore sees them.
+        (when ngit--ld-reverse
+          (setq changes (mapcar (lambda (ch) (ngit-diff--reverse-change repo ch)) changes)))
         (cond
          ((or ngit--ld-copies ngit--ld-break-scores)
           (let ((copy-sources (and ngit--ld-copies-harder
@@ -2929,7 +2937,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
     ;; log-tree.c:log_tree_diff_flush calls diff_flush, whose raw pass
     ;; precedes name, stat and patch output (diff.c:diff_flush).
     (when (memq 'raw fmts)
-      (ngit-diff--emit-raw repo changes)
+      (ngit-diff--emit-raw repo changes nil nil nil ngit--ld-reverse)
       (setq sep (1+ sep)))
     (when (or (memq 'name-only fmts) (memq 'name-status fmts))
       (if ngit-diff--zero
@@ -2977,13 +2985,13 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
       (let* ((emit-one
               (lambda (c)
                 (if (or (/= (aref c 1) ?C) (ngit-diff--external repo (aref c 8)))
-                    (ngit--emit-patch repo c ngit--ld-context)
+                    (ngit--emit-patch repo c ngit--ld-context ngit--ld-reverse)
                   ;; The shared patch emitter handles rename file pairs. Only the
                   ;; extended header wording differs for a followed copy.
                   (let* ((renamed (copy-sequence c))
                          (text (let ((ngit--out nil))
                                  (aset renamed 1 ?R)
-                                 (ngit--emit-patch repo renamed ngit--ld-context)
+                                 (ngit--emit-patch repo renamed ngit--ld-context ngit--ld-reverse)
                                  (apply #'concat (nreverse ngit--out)))))
                     (ngit--emit (replace-regexp-in-string "^rename \\(from\\|to\\) " "copy \\1 " text))))))
              (texts (and (cdr changes)
@@ -2997,8 +3005,8 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 ;;;; log
 
 (defvar ngit--ld-moved-settings nil)
+(defvar ngit-diff-format--moved nil)
 (defvar ngit--ld-moved-palette nil)
-(defvar ngit-diff--aggregate-moved-output)
 (defvar ngit-diff--word-diff-mode)
 (defvar ngit-diff--word-diff-regex-cfg)
 (defvar ngit-diff--color-moved-config-mode)
@@ -3009,16 +3017,14 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
 When moved-line coloring is active, classify the complete commit patch
 after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
   (require 'ngit-diff-format)
-  (setq text (ngit-diff-format--color-log-diff text))
-  (when (and ngit--ld-moved-settings (car ngit--ld-moved-settings)
-             (memq 'patch ngit--ld-formats)
-             (not ngit-diff--word-diff-mode))
-    (require 'ngit-color-moved)
-    (setq text
-          (ngit-color-moved-apply
-           text (car ngit--ld-moved-settings) (cdr ngit--ld-moved-settings)
-           ngit--ld-moved-palette ngit--rv-repo)))
-  text)
+  (let ((ngit-diff-format--moved
+         (or ngit-diff-format--moved
+             (and (car ngit--ld-moved-settings)
+                  (memq 'patch ngit--ld-formats)
+                  (not ngit-diff--word-diff-mode)
+                  (list (car ngit--ld-moved-settings) (cdr ngit--ld-moved-settings)
+                        ngit--ld-moved-palette ngit--rv-repo)))))
+    (ngit-diff-format--color-log-diff text)))
 
 (defun ngit--log-opt-value (a name args)
   "Value of option NAME given as A (\"NAME=V\" or \"NAME\" V); return
@@ -3194,7 +3200,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
         (ngit--rv-boundary nil) (ngit--rv-boundary-list nil) (ngit--rv-boundary-phase nil)
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
         (ngit--ld-minimum nil) (ngit--ld-copies nil) (ngit--ld-copies-harder nil)
-        (ngit--ld-break-scores nil)
+        (ngit--ld-break-scores nil) (ngit--ld-reverse nil)
+        (_colors (ngit-diff-load-colors repo t))
         (ngit--merge-abbrev 'default)
         (word-color-state
          (let ((remaining args) (found nil))
@@ -3218,7 +3225,6 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
         (ngit-xdiff-ignore-regexes nil)
         (ngit-diff--word-diff-mode nil)
         (ngit-diff--word-diff-regex nil) (ngit-diff--word-diff-regex-cfg nil)
-        (ngit-diff--aggregate-moved-output t)
         (ngit-diff--color-moved-mode nil)
         (ngit-diff--color-moved-config-mode nil)
         (ngit-diff--color-moved-ws nil)
@@ -3252,7 +3258,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (ngit-diff-options--moved-settings repo original-args)))
           (ngit--ld-moved-palette (and moved-requested
                                        (car ngit--ld-moved-settings)
-                                       (ngit-diff-options--moved-palette repo))))
+                                       (ngit-diff-options--moved-palette))))
     (setq ngit--rv-repo repo
           ngit--rv-no-walk (and ngit--log-show-state (aref ngit--log-show-state 1))
           ngit--rv-commits nil ngit--rv-limited nil ngit--rv-first-parent nil
@@ -3308,7 +3314,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
           (setq args
                 (if (= (aref arg 1) ?q)
                     (ngit--short-options args nil "q" "" nil t)
-                    (ngit--short-options args nil "psuzwb" ""
+                    (ngit--short-options args nil "psuzwbR" ""
                                        '((?U . "--unified") (?M . "--find-renames")
                                          (?C . "--find-copies") (?B . "--break-rewrites")))))))
       (let* ((a (pop args))
@@ -3512,6 +3518,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          ((string= a "--patch-with-raw")
           (setq raw-requested t)
           (push 'patch ngit--ld-formats) (push 'raw ngit--ld-formats) (setq no-output nil))
+         ((string= a "-R") (setq ngit--ld-reverse t))
          ((string= a "--full-index") (setq ngit-diff--full-index t))
          ((member a '("-s" "--no-patch")) (setq ngit--ld-formats nil no-output t))
          ((member a '("-q" "--quiet"))
@@ -3726,7 +3733,11 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                               (and (or ngit--ld-formats ngit--ld-selection-only)
                                    (ngit--log-changes repo c)))))
               (when (and (or (null parent) changes)
-                         (or (not ngit--ld-selection-only) changes))
+                         (or (not ngit--ld-selection-only) changes)
+                         ;; --follow hides commits without a diff (builtin/log.c),
+                         ;; and a merge has one only with -m, -c or --cc.
+                         (not (and ngit--rv-follow (null parent) (not combined)
+                                   (cdr (ngit--c-parents c)) (not ngit--rv-first-parent))))
               ;; show_log
               (when (and shown-one (not terminator))
                 (unless (and ngit-diff--zero (not terminator))
@@ -3737,7 +3748,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
               (ngit-graph-show-commit)
               (unless (or user (memq pretty '(email mboxrd)))
                 (ngit--emit
-                 (if ngit--pp-color "\e[33m" "")
+                 (if ngit--pp-color (ngit-diff-slot 'commit) "")
                  (if (eq pretty 'oneline) "" "commit ")
                  (if (or ngit--graph
                          (not (or ngit--rv-boundary ngit--rv-left-right ngit--rv-cherry))) ""

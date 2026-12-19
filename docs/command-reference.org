@@ -122,6 +122,11 @@ delete a path from the index, and with =--worktree= the file too, although
 an exclusion such as =:![z].c= or =:!app/[id]/*= covers it. ngit leaves
 excluded paths alone.
 
+Diff, log and show accept =-R=. Colored output follows =color.diff.<slot>=,
+=color.decorate.<slot>=, =diff.wsErrorHighlight=, =core.whitespace= and the
+=whitespace= attribute; a bad value stops the command, as in Git. Format-patch
+does not accept =-R=.
+
 Push supports explicit and tracking-based =--force-with-lease= expectations
 and receive-pack =--atomic= negotiation over local/file/SSH and smart HTTP(S)
 transports. As in the Git 2.47.3 comparison oracle, explicit =--force= or a

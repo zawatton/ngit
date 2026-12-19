@@ -128,6 +128,37 @@ ngit short-option contract."
   "Non-nil when A is --color, --color=WHEN or --no-color."
   (or (string= a "--color") (string-prefix-p "--color=" a) (string= a "--no-color")))
 
+(defvar ngit-diff--palette nil
+  "Configured colors as (SLOT . ESCAPE); see `ngit-diff-slot'.")
+(defvar ngit-diff--ws-error-default nil
+  "A list holding the kinds diff.wsErrorHighlight selects, or nil when unset.")
+(declare-function ngit-diff-palette-load "ngit-diff-palette" (entries history))
+
+(defconst ngit-diff--default-palette
+  '((context . "") (meta . "\e[1m") (frag . "\e[36m") (func . "")
+    (old . "\e[31m") (new . "\e[32m") (commit . "\e[33m") (whitespace . "\e[41m")
+    (decorate-branch . "\e[1;32m") (decorate-remotebranch . "\e[1;31m")
+    (decorate-tag . "\e[1;33m") (decorate-stash . "\e[1;35m")
+    (decorate-head . "\e[1;36m") (decorate-grafted . "\e[1;34m")))
+
+(defun ngit-diff-slot (slot)
+  "The escape sequence for color SLOT, possibly empty."
+  (cdr (or (assq slot ngit-diff--palette) (assq slot ngit-diff--default-palette))))
+
+(defun ngit-diff-load-colors (repo &optional history)
+  "Read REPO's color.diff, diff.wsErrorHighlight and, for HISTORY, color.decorate.
+A bad value is fatal even when nothing is colored, as in Git."
+  (let ((entries (ngit-config-entries repo)) (found nil))
+    (dolist (entry entries)
+      (let ((key (car entry)))
+        (when (or (string-prefix-p "color.d" key) (string-prefix-p "diff.color." key)
+                  (string= key "diff.wserrorhighlight"))
+          (setq found t))))
+    (let ((loaded (and found (progn (require 'ngit-diff-palette)
+                                    (ngit-diff-palette-load entries history)))))
+      (setq ngit-diff--palette (car loaded)
+            ngit-diff--ws-error-default (cdr loaded)))))
+
 (defun ngit--diff-color (repo args)
   "Whether diff output colors: the last color option in ARGS, else
 color.diff, else color.ui.  Output is never a terminal here, so only

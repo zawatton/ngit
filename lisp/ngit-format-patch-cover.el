@@ -28,7 +28,6 @@
 (defvar ngit--stat-width-fixed)
 (defvar ngit--pp-color)
 (defvar ngit-patch--color)
-(defvar ngit-diff--aggregate-moved-output)
 (defvar ngit-diff--mark-blank-eof)
 
 (defconst ngit-patch-cover--modes
@@ -273,7 +272,6 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
                         (require 'ngit-patch-diff-options)
                         (ngit-patch-diff-options--detect-changes repo raw old items))))
         (let ((ngit--pp-color ngit-patch--color)
-              (ngit-diff--aggregate-moved-output t)
               (ngit-diff--mark-blank-eof ngit-patch--color))
           (when ngit-patch--color (require 'ngit-diff-options))
           (require 'ngit-diff-stat)

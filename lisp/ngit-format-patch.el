@@ -127,7 +127,6 @@ means that many columns of the first line are already used."
 ;; ngit-patch--color: --color[=always] (format-patch ignores color.ui).
 (defvar ngit-patch--color)
 
-(defvar ngit-diff--aggregate-moved-output)
 (defvar ngit-diff--binary-patch-function)
 (defvar ngit-diff--mark-blank-eof)
 (defvar ngit-diff--color-moved-config-mode)
@@ -330,7 +329,6 @@ means that many columns of the first line are already used."
     (if (and changes (not note) (not ngit-patch--no-stat)
              (not ngit-patch--explicit-diff-format))
         (let* ((ngit--pp-color ngit-patch--color)
-               (ngit-diff--aggregate-moved-output t)
                (ngit-diff--mark-blank-eof ngit-patch--color)
                (_options (when ngit-patch--color (require 'ngit-diff-options)))
                (diff (let ((ngit--out nil))
@@ -352,8 +350,7 @@ means that many columns of the first line are already used."
           (ngit--emit "---\n"
                       (if ngit-patch--color
                           (progn (require 'ngit-format-patch-extra)
-                                 (ngit-patch--color-moved-output
-                                  (ngit--color-log-diff diff) repo))
+                                 (ngit-patch--color-moved-output diff repo))
                         diff)))
       (when (or changes ngit-patch--explicit-diff-format note)
         (require 'ngit-format-patch-extra)
@@ -468,6 +465,7 @@ so the walk reports it under its own name."""
             (ngit-diff-options--color-moved-config
              (ngit-config-get repo "diff.colormoved"))))
     )
+    (ngit-diff-load-colors repo t)
     (while args
       (when (string-prefix-p "-I" (car args))
         (let ((tail (substring (car args) 2)))
@@ -618,7 +616,7 @@ so the walk reports it under its own name."""
                 (ngit-diff-options--moved-settings repo original-args))
           (when (car ngit-patch--moved-settings)
             (setq ngit-patch--moved-palette
-                  (ngit-diff-options--moved-palette repo))))))
+                  (ngit-diff-options--moved-palette))))))
     (when (and stdout outdir)
       (ngit--die "fatal: --stdout and --output-directory are mutually exclusive"))
     (when (and output-file stdout)

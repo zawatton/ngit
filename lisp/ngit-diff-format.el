@@ -31,6 +31,9 @@
 (defvar ngit-diff-stat--dirstat)
 (defvar ngit-diff-stat--dirstat-cumulative)
 (defvar ngit-diff--ws-error-highlight)
+(defvar ngit-diff--ws-error-default)
+(declare-function ngit-diff-slot "ngit-cli" (slot))
+(declare-function ngit-diff-palette-parse-ws-highlight "ngit-diff-palette" (value))
 (defvar ngit-diff--raw-no-abbrev)
 (defvar ngit-diff--zero)
 (defvar ngit--invocation-directory)
@@ -268,15 +271,12 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
        (unless value
          (unless args (ngit--option-missing command arg))
          (setq value (pop args)))
-       (when (equal value "default") (setq value "new"))
-         (let ((items (split-string value "," t)))
-           (unless (and items
-                        (seq-every-p (lambda (item)
-                                       (member item '("all" "none" "new" "old" "context" "default")))
-                                     items))
-             (ngit--die-with 129 "error: unknown value after ws-error-highlight="))
-           (setq ngit-diff--ws-error-highlight
-                 (if (equal items '("default")) '(new) (mapcar #'intern items)))))
+       (require 'ngit-diff-palette)
+       (let ((kinds (ngit-diff-palette-parse-ws-highlight value)))
+         (when (integerp kinds)
+           (ngit--die-with 129 "error: unknown value after ws-error-highlight=%s"
+                           (substring value 0 kinds)))
+         (setq ngit-diff--ws-error-highlight (list kinds))))
       ("--diff-filter"
        (unless value
          (unless args (ngit--option-missing command arg))
@@ -813,34 +813,46 @@ with equal content still gets a damage of at least one.")
       (ngit--emit (format "%4d.%d%% %s\n" (/ (cdr row) 10)
                           (% (cdr row) 10) (car row))))))
 
-(defun ngit--color-ws-plus (content blank-eof)
-  "Colored text of an added line whose text after the sign is CONTENT, as
-diff.c's emit_line_ws_markup with the default core.whitespace
-\(blank-at-eol, space-before-tab, blank-at-eof) checks it.  BLANK-EOF
-marks a blank line added at the end of the file."
-  (if blank-eof
-      (concat "\e[41m+" content "\e[m")
-    ;; ws_check_emit_1: trailing whitespace (a CR included), then spaces
-    ;; before a tab in the indent; the rest is the added color.
-    (let* ((len (length content)) (tw len) (i 0) (written 0) (out (list "\e[32m+\e[m")))
-      (while (and (> tw 0) (memq (aref content (1- tw)) '(?\s ?\t ?\r ?\n)))
-        (setq tw (1- tw)))
-      (catch 'done
-        (while (< i tw)
-          (let ((ch (aref content i)))
-            (cond ((= ch ?\s))
-                  ((/= ch ?\t) (throw 'done nil))
-                  ((< written i)
-                   (push (concat "\e[41m" (substring content written i) "\e[m\t") out)
-                   (setq written (1+ i)))
-                  (t (push "\t" out) (setq written (1+ i)))))
-          (setq i (1+ i))))
-      (when (> tw written)
-        (push (concat "\e[32m" (substring content written tw) "\e[m") out))
-      (when (< tw len)
-        (push (concat "\e[41m" (substring content tw) "\e[m") out))
-      (apply #'concat (nreverse out)))))
+(defconst ngit-diff-format--ws-rules
+  '((blank-at-eol blank-at-eof space-before-tab) . 8)
+  "Git's default whitespace rules and tab width.")
 
+(defun ngit-diff-format--ws-check (line rules set ws)
+  "Check LINE, without its newline, against RULES (NAMES . TABWIDTH).
+Return (ERRORS . TEXT), where TEXT has the color SET and errors in WS;
+this is ws.c's ws_check_emit_1."
+  (let* ((names (car rules)) (errors nil) (out nil)
+         (cr (and (memq 'cr-at-eol names) (string-suffix-p "\r" line)))
+         (len (- (length line) (if cr 1 0))) (tail len) (written 0) (i 0))
+    (when (memq 'blank-at-eol names)
+      (while (and (> tail 0) (memq (aref line (1- tail)) '(?\s ?\t ?\r ?\n)))
+        (setq tail (1- tail)))
+      (when (< tail len) (push 'blank-at-eol errors)))
+    (while (and (< i tail) (memq (aref line i) '(?\s ?\t)))
+      (when (= (aref line i) ?\t)
+        (cond
+         ((and (memq 'space-before-tab names) (< written i))
+          (push 'space-before-tab errors)
+          (push (concat ws (substring line written i) "\e[m\t") out))
+         ((memq 'tab-in-indent names)
+          (push 'tab-in-indent errors)
+          (push (concat (substring line written i) ws "\t\e[m") out))
+         (t (push (substring line written (1+ i)) out)))
+        (setq written (1+ i)))
+      (setq i (1+ i)))
+    (when (and (memq 'indent-with-non-tab names) (>= (- i written) (cdr rules)))
+      (push 'indent-with-non-tab errors)
+      (push (concat ws (substring line written i) "\e[m") out)
+      (setq written i))
+    (when (> tail written) (push (concat set (substring line written tail) "\e[m") out))
+    (when (< tail len) (push (concat ws (substring line tail len) "\e[m") out))
+    (when cr (push "\r" out))
+    (cons errors (apply #'concat (nreverse out)))))
+
+(defvar ngit-diff-format--moved nil
+  "Arguments of `ngit-color-moved-colors' after the text, or nil.")
+(declare-function ngit-color-moved-colors "ngit-color-moved"
+                  (text mode whitespace palette repo))
 (defvar ngit-diff--ws-error-highlight nil)
 (defvar ngit-diff-format--indicator-new nil)
 (defvar ngit-diff-format--indicator-old nil)
@@ -848,22 +860,8 @@ marks a blank line added at the end of the file."
 
 (defun ngit--ws-error-highlight-p (kind)
   "Whether KIND (new, old, or context) is selected for whitespace markup."
-  (let ((selection ngit-diff--ws-error-highlight))
-    (if (and selection (listp selection))
-        (let ((mask nil))
-          (dolist (item selection)
-            (pcase item
-              ('all (setq mask '(new old context)))
-              ('none (setq mask nil))
-              ('default (setq mask '(new)))
-              (_ (unless (memq item mask) (setq mask (cons item mask))))))
-          (memq kind mask))
-      (cond ((null selection) (eq kind 'new))
-            ((eq selection 'default) (eq kind 'new))
-            ((eq selection 'all) t)
-            ((eq selection 'none) nil)
-            ((eq selection kind) t)
-            (t nil)))))
+  (memq kind (car (or ngit-diff--ws-error-highlight ngit-diff--ws-error-default
+                      '((new))))))
 
 (defun ngit--diff-line-kind (line)
   "Return the logical patch marker of LINE, accounting for custom indicators."
@@ -873,51 +871,15 @@ marks a blank line added at the end of the file."
             ((= c (aref (or ngit-diff-format--indicator-old "-") 0)) 'old)
             ((= c (aref (or ngit-diff-format--indicator-context " ") 0)) 'context)))))
 
-(defun ngit--color-ws-line (prefix content line-color check-errors blank-eof)
-  "Color a diff line PREFIX and CONTENT using Git's whitespace markup.
-LINE-COLOR is the normal foreground escape; CHECK-ERRORS enables red
-backgrounds for trailing whitespace and spaces before an indent tab."
-  (let* ((len (length content)) (tail len) (indent-end 0) (i 0) (marked-any nil)
-         (marks (make-vector len nil)) (out nil))
-    (if blank-eof
-        (concat "\e[41m" prefix content "\e[m")
-      (when check-errors
-        (while (and (> tail 0) (memq (aref content (1- tail)) '(?\s ?\t ?\r ?\n)))
-          (setq tail (1- tail)))
-        (when (< tail len)
-          (let ((j tail))
-            (while (< j len) (aset marks j t) (setq j (1+ j)))
-            (setq marked-any t)))
-        (when (string-match "\\` +\t" content)
-          (setq indent-end (1- (match-end 0)) i 0)
-          (while (< i indent-end) (aset marks i t) (setq i (1+ i)))
-          (setq marked-any t)))
-      (if (not marked-any)
-          (if check-errors
-              (if (string= line-color "")
-                  (if (and (> len 0) (= (aref content (1- len)) ?\r))
-                      (concat prefix "\e[m" (substring content 0 -1) "\e[m\r")
-                    (concat prefix "\e[m" content "\e[m"))
-                (concat line-color prefix "\e[m" (ngit--color-cr line-color content)))
-            (if (string= line-color "\e[32m")
-                (if (and (> len 0) (= (aref content (1- len)) ?\r))
-                    (concat line-color prefix "\e[m" line-color
-                            (substring content 0 -1) "\e[m\r")
-                  (concat line-color prefix "\e[m" line-color content "\e[m"))
-              (ngit--color-cr line-color (concat prefix content))))
-        (push (concat line-color prefix "\e[m") out)
-        (setq i 0)
-        (while (< i len)
-          (let ((marked (aref marks i)) (j (1+ i)))
-            (while (and (< j len) (eq marked (aref marks j))) (setq j (1+ j)))
-            (if (and (= j len) (> len 0) (= (aref content (1- len)) ?\r)
-                     (not (aref marks (1- len))))
-                (push (concat (if marked "\e[41m" line-color)
-                              (substring content i (1- len)) "\e[m\r") out)
-              (push (concat (if marked "\e[41m" line-color)
-                            (substring content i j) "\e[m") out))
-            (setq i j)))
-        (apply #'concat (nreverse out))))))
+(defun ngit--color-ws-line (line set check rules blank-eof)
+  "LINE, sign included, in color SET as diff.c's emit_line_ws_markup prints it.
+CHECK marks errors against whitespace RULES; BLANK-EOF says that LINE is a
+blank line added at the end of the file."
+  (let ((ws (if check (ngit-diff-slot 'whitespace) "")))
+    (cond ((string= ws "") (ngit--color-cr set line))
+          (blank-eof (ngit--color-cr ws line))
+          (t (concat set (substring line 0 1) "\e[m"
+                     (cdr (ngit-diff-format--ws-check (substring line 1) rules set ws)))))))
 
 (defun ngit--color-cr (color line)
   "LINE in COLOR (possibly \"\") and reset, a final CR after the reset."
@@ -937,16 +899,21 @@ of the file start, and are dropped."
   (if (not ngit--pp-color) text
     (let ((state nil) (combined nil) (parents 2) (out nil)
           (bae-pre 0) (bae-post 0) (lno-pre 0) (lno-post 0)
-          (legacy-color
-           (and (null ngit-diff--ws-error-highlight)
-                (null ngit-diff-format--indicator-new)
-                (null ngit-diff-format--indicator-old)
-                (null ngit-diff-format--indicator-context))))
+          (rules ngit-diff-format--ws-rules) (index -1)
+          (moved (when ngit-diff-format--moved
+                   (require 'ngit-color-moved)
+                   (apply #'ngit-color-moved-colors text ngit-diff-format--moved)))
+          (context (ngit-diff-slot 'context)) (meta (ngit-diff-slot 'meta))
+          (frag (ngit-diff-slot 'frag)) (func-color (ngit-diff-slot 'func))
+          (old (ngit-diff-slot 'old)) (new (ngit-diff-slot 'new)))
       (dolist (line (split-string text "\n"))
+        (setq index (1+ index))
         (cond
          ((string-prefix-p "\0E " line)
           (let ((f (split-string line " ")))
-            (setq bae-pre (string-to-number (nth 1 f)) bae-post (string-to-number (nth 2 f)))))
+            (setq bae-pre (string-to-number (nth 1 f)) bae-post (string-to-number (nth 2 f))
+                  rules (cons (mapcar #'intern (split-string (nth 4 f) "," t))
+                              (string-to-number (nth 3 f))))))
          ((string= line "\0W") (setq state 'word-hunk))
          ((string= line "\0WEND") (setq state 'hunk))
          (t
@@ -957,12 +924,12 @@ of the file start, and are dropped."
              (setq state 'header bae-pre 0 bae-post 0
                    combined (or (string-prefix-p "diff --cc " line)
                                 (string-prefix-p "diff --combined " line)))
-             (concat "\e[1m" line "\e[m"))
+             (concat meta line "\e[m"))
             ((and (eq state 'hunk) (string-prefix-p "diff --" line))
              (setq state 'header bae-pre 0 bae-post 0
                    combined (or (string-prefix-p "diff --cc " line)
                                 (string-prefix-p "diff --combined " line)))
-             (concat "\e[1m" line "\e[m"))
+             (concat meta line "\e[m"))
             ((and state (string-match "\\`\\(@@+[^@]+@@+\\)\\(.*\\)\\'" line))
              (setq state 'hunk)
              (let ((range (match-string 1 line)) (tail (match-string 2 line)))
@@ -971,7 +938,7 @@ of the file start, and are dropped."
                  (when (string-match "-\\([0-9]+\\)[^+]*\\+\\([0-9]+\\)" range)
                    (setq lno-pre (string-to-number (match-string 1 range))
                          lno-post (string-to-number (match-string 2 range)))))
-               (concat "\e[36m" range "\e[m"
+               (concat frag range "\e[m"
                        ;; diff.c emit_hunk_header colors the whole run of
                        ;; blanks apart from the function text, which a
                        ;; userdiff pattern may start with blanks.
@@ -979,9 +946,9 @@ of the file start, and are dropped."
                                        (string-match "\\`[ \t]*" tail)
                                        (match-end 0)))
                               (func (substring tail blank)))
-                         (concat (if (> blank 0) (concat (substring tail 0 blank) "\e[m") "")
-                                 (if (or combined (string= func "")) func
-                                   (concat func "\e[m"))
+                         (concat (if (> blank 0) (concat context (substring tail 0 blank) "\e[m") "")
+                                 (if (string= func "") func
+                                   (concat func-color func (if combined "" "\e[m")))
                                  (if (and combined (not (string= tail ""))) "\e[m" ""))))))
             ((and (eq state 'header) combined (string-prefix-p "mode " line)) (concat line "\e[m"))
             ((and (eq state 'header)
@@ -990,18 +957,18 @@ of the file start, and are dropped."
              ;; trailing tab (for names with a space) after the reset.
              (if (and (string-suffix-p "\t" line)
                       (or (string-prefix-p "--- " line) (string-prefix-p "+++ " line)))
-                 (concat "\e[1m" (substring line 0 -1) "\e[m\t")
-               (concat "\e[1m" line "\e[m")))
+                 (concat meta (substring line 0 -1) "\e[m\t")
+               (concat meta line "\e[m")))
             ((and (eq state 'hunk) combined (>= (length line) parents)
                   (string-match-p "\\`[ +-]+\\'" (substring line 0 parents)))
              (let* ((prefix (substring line 0 parents))
-                    (color (cond ((string-search "-" prefix) "\e[31m")
-                                 ((string-search "+" prefix) "\e[32m") (t ""))))
-               (concat color line "\e[m")))
+                    (color (cond ((string-search "-" prefix) old)
+                                 ((string-search "+" prefix) new) (t context))))
+               (ngit--color-cr color line)))
             ((and (eq state 'hunk) (eq (ngit--diff-line-kind line) 'old))
              (setq lno-pre (1+ lno-pre))
-             (ngit--color-ws-line (substring line 0 1) (substring line 1)
-                                  "\e[31m" (ngit--ws-error-highlight-p 'old) nil))
+             (ngit--color-ws-line line (or (and moved (aref moved index)) old)
+                                  (ngit--ws-error-highlight-p 'old) rules nil))
             ((and (eq state 'hunk) (eq (ngit--diff-line-kind line) 'new))
              (setq lno-post (1+ lno-post))
              (let ((content (substring line 1)))
@@ -1010,26 +977,25 @@ of the file start, and are dropped."
                            (<= bae-pre lno-pre) (<= bae-post lno-post)
                            (ngit--ws-error-highlight-p 'new)
                            (string-match-p "\\`[ \t\r]*\\'" content))))
-                 (if legacy-color
-                     (ngit--color-ws-plus content blank-eof)
-                   (ngit--color-ws-line (substring line 0 1) content "\e[32m"
-                                        (ngit--ws-error-highlight-p 'new)
-                                        blank-eof)))))
+                 (ngit--color-ws-line line (or (and moved (aref moved index)) new)
+                                      (ngit--ws-error-highlight-p 'new)
+                                      rules blank-eof))))
             ((and (eq state 'hunk) (eq (ngit--diff-line-kind line) 'context))
              (setq lno-pre (1+ lno-pre) lno-post (1+ lno-post))
-             (ngit--color-ws-line (substring line 0 1) (substring line 1)
-                                  "" (ngit--ws-error-highlight-p 'context) nil))
-            ((and (eq state 'hunk) (string-prefix-p "\\" line)) (concat line "\e[m"))
+             (ngit--color-ws-line line context (ngit--ws-error-highlight-p 'context)
+                                  rules nil))
+            ((and (eq state 'hunk) (string-prefix-p "\\" line))
+             (concat context line "\e[m"))
             ((and (not state) (string-match "\\`\\(.* | +Bin \\)\\([0-9]+\\)\\( -> \\)\\([0-9]+\\)\\( bytes\\)\\'" line))
-             (concat (match-string 1 line) "\e[31m" (match-string 2 line) "\e[m"
-                     (match-string 3 line) "\e[32m" (match-string 4 line) "\e[m"
+             (concat (match-string 1 line) old (match-string 2 line) "\e[m"
+                     (match-string 3 line) new (match-string 4 line) "\e[m"
                      (match-string 5 line)))
             ((and (not state) (string-match "\\`\\(.* | +[0-9]+ +\\)\\([+-]+\\)\\'" line))
              (let ((prefix (match-string 1 line)) (graph (match-string 2 line)))
                (concat prefix
                        (replace-regexp-in-string
-                        "-+" (lambda (run) (concat "\e[31m" run "\e[m"))
-                        (replace-regexp-in-string "[+]+" (lambda (run) (concat "\e[32m" run "\e[m")) graph t t) t t))))
+                        "-+" (lambda (run) (concat old run "\e[m"))
+                        (replace-regexp-in-string "[+]+" (lambda (run) (concat new run "\e[m")) graph t t) t t))))
             (t line)) out))))
       (mapconcat #'identity (nreverse out) "\n"))))
 

@@ -686,7 +686,7 @@ diff_flush bases these results on content after whitespace matching."
   "Non-nil while log colors its patches: each file's hunks are then
 preceded by a line \"\\0E PRE POST\", the first old and new line
 numbers of the blank lines git flags at the end of the new file
-\(check_blank_at_eof), for `ngit--color-log-diff' to read and drop.")
+\(check_blank_at_eof) and other than default whitespace rules, for `ngit--color-log-diff' to read and drop.")
 
 (defun ngit--rewrite-hunks (old new)
   "Return a complete deletion and insertion diff for OLD and NEW."
@@ -808,7 +808,10 @@ numbers of the blank lines git flags at the end of the new file
       (apply #'ngit--emit (nreverse header))
       (cond
        (binary
-        (unless (and (equal old-bin new-bin) (not dirty))
+        ;; builtin_diff prints nothing but the header for -D.
+        (unless (or (and (equal old-bin new-bin) (not dirty))
+                    (and ngit-diff--irreversible-delete old-bin
+                         (null new-bin) (null new-data)))
           (if ngit-diff--binary-patch-function
               (funcall ngit-diff--binary-patch-function old new)
             (ngit--emit "Binary files " lbl-a " and " lbl-b " differ\n"))))
@@ -821,7 +824,7 @@ numbers of the blank lines git flags at the end of the new file
                         "\n"
                         (if ngit-diff--mark-blank-eof
                             (progn (require 'ngit-diff-options)
-                                   (ngit-diff--blank-eof-mark old new))
+                                   (ngit-diff--blank-eof-mark old new repo path-b))
                           "")
                         (if (and hunks
                                  (or ngit-diff-format--indicator-new
@@ -1387,7 +1390,8 @@ a path outside the work tree, two paths are compared
 
 (defun ngit-cmd-diff--repo (repo args)
   "git diff within REPO (see `ngit-cmd-diff')."
-  (let* ((base-color (ngit--diff-color repo args))
+  (let* ((_colors (ngit-diff-load-colors repo))
+         (base-color (ngit--diff-color repo args))
          (advanced (seq-some #'ngit-diff--advanced-option-p args))
          (rest nil) (end nil))
     (dolist (a args)

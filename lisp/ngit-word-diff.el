@@ -104,7 +104,7 @@ at zero context and with the indent heuristic disabled."
   "Render changed TEXT on SIDE in word-diff MODE."
   (let ((pos 0) (n (length text)) (out nil)
         (color (when (memq mode '(color plain-color porcelain-color))
-                 (if (eq side 'old) "\e[31m" "\e[32m"))))
+                 (ngit-diff-slot side))))
     (while (< pos n)
       (let* ((newline (string-search "\n" text pos))
              (end (or newline n))
@@ -117,7 +117,7 @@ at zero context and with the indent heuristic disabled."
                               ((memq mode '(porcelain porcelain-color))
                                (concat (if (eq side 'old) "-" "+") chunk "\n"))
                               (t chunk))
-                        (if color "\e[m" "")) out))
+                        (if (member color '(nil "")) "" "\e[m")) out))
         (when newline
           (push (if (memq mode '(porcelain porcelain-color)) "~\n" "\n") out))
         (setq pos (if newline (1+ newline) n))))
@@ -125,22 +125,29 @@ at zero context and with the indent heuristic disabled."
 
 (defun ngit-word-diff--emit-context (text mode)
   "Write unchanged TEXT between word ranges for MODE."
-  (if (not (memq mode '(porcelain porcelain-color))) text
-    (let ((pos 0) (n (length text)) (out nil))
+  (if (and (not (memq mode '(porcelain porcelain-color)))
+           (or (eq mode 'plain) (string= (ngit-diff-slot 'context) "")))
+      text
+    (let* ((pos 0) (n (length text)) (out nil)
+           (porcelain (memq mode '(porcelain porcelain-color)))
+           (color (if (eq mode 'porcelain) "" (ngit-diff-slot 'context)))
+           (reset (if (string= color "") "" "\e[m")))
       (while (< pos n)
         (let* ((newline (string-search "\n" text pos))
                (end (or newline n)))
           (when (< pos end)
-            (push (concat " " (substring text pos end) "\n") out))
-          (when newline (push "~\n" out))
+            (push (concat color (if porcelain " " "") (substring text pos end)
+                          (if porcelain "\n" "") reset)
+                  out))
+          (when newline (push (if porcelain "~\n" "\n") out))
           (setq pos (if newline (1+ newline) n))))
       (apply #'concat (nreverse out)))))
 
 (defun ngit-word-diff--reset-line (text)
-  "TEXT followed by the color reset, which diff.c emit_line puts before a final CR."
+  "TEXT in the context color; diff.c emit_line puts the reset before a final CR."
   (let* ((cr (if (string-suffix-p "\r" text) "\r" ""))
          (body (substring text 0 (- (length text) (length cr)))))
-    (concat body (if (string= body "") "" "\e[m") cr)))
+    (concat (if (string= body "") "" (concat (ngit-diff-slot 'context) body "\e[m")) cr)))
 
 (defun ngit-word-diff-apply (hunks mode regex)
   "Apply word-diff MODE and REGEX to raw unified HUNKS.

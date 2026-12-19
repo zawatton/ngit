@@ -19,7 +19,6 @@
 
 ;; Special variables bound or read here; without these the let-bindings
 ;; below would be lexical and the renderers would not see them.
-(defvar ngit-diff--aggregate-moved-output)
 (defvar ngit-diff--mark-blank-eof)
 (defvar ngit--pp-color)
 (defvar ngit-diff-stat--dirstat)
@@ -34,7 +33,7 @@
 (defvar ngit-patch--moved-settings)
 (defvar ngit-patch--moved-palette)
 (defvar ngit-diff--word-diff-mode)
-(declare-function ngit-color-moved-apply "ngit-color-moved")
+(defvar ngit-diff-format--moved)
 
 (defun ngit-patch--mail-extra-diff (repo changes note)
   "Emit the non-default diff body for format-patch, including NOTE."
@@ -44,7 +43,6 @@
       ;; Only the diff output is colored, never the headers, the message or
       ;; the signature.
       (let* ((ngit--pp-color ngit-patch--color)
-           (ngit-diff--aggregate-moved-output t)
            (ngit-diff--mark-blank-eof ngit-patch--color)
            (_options (when ngit-patch--color (require 'ngit-diff-options))))
         (if (not ngit-patch--explicit-diff-format)
@@ -66,8 +64,7 @@
                                                (string-prefix-p "\n" diff))
                                           (substring diff 1) diff)))
                             (if ngit-patch--color
-                              (ngit-patch--color-moved-output
-                               (ngit--color-log-diff diff) repo)
+                              (ngit-patch--color-moved-output diff repo)
                               diff))))
             (let* ((stats (let ((ngit--out nil))
                           (when (or (memq 'stat ngit-patch--diff-formats)
@@ -127,26 +124,21 @@
                                               (substring diff 1) diff))))
                               (concat "---\n" note (if changes "\n" "")
                                       (if ngit-patch--color
-                                          (ngit-patch--color-moved-output
-                                           (ngit--color-log-diff body) repo)
+                                          (ngit-patch--color-moved-output body repo)
                                         body)))
                           (if ngit-patch--color
-                            (ngit-patch--color-moved-output
-                             (ngit--color-log-diff diff) repo)
+                            (ngit-patch--color-moved-output diff repo)
                           diff)))))))
 )
 
 (defun ngit-patch--color-moved-output (diff repo)
-  "Apply format-patch moved-line coloring to the complete DIFF."
-  (if (and ngit-patch--moved-settings
-           (car ngit-patch--moved-settings)
-           (not ngit-diff--word-diff-mode))
-      (progn
-        (require 'ngit-color-moved)
-        (ngit-color-moved-apply
-         diff (car ngit-patch--moved-settings)
-         (cdr ngit-patch--moved-settings) ngit-patch--moved-palette repo))
-    diff))
+  "Color the complete DIFF, moved lines included."
+  (let ((ngit-diff-format--moved
+         (and (car ngit-patch--moved-settings)
+              (not ngit-diff--word-diff-mode)
+              (list (car ngit-patch--moved-settings) (cdr ngit-patch--moved-settings)
+                    ngit-patch--moved-palette repo))))
+    (ngit--color-log-diff diff)))
 
 (provide 'ngit-format-patch-extra)
 ;;; ngit-format-patch-extra.el ends here
