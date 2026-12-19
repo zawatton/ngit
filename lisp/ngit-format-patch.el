@@ -280,7 +280,7 @@ means that many columns of the first line are already used."
          (old (and parents (ngit-unhex (ngit--c-tree (ngit-parse-commit-object repo (car parents))))))
          (new (ngit-unhex (ngit--c-tree c)))
          (changes (let ((raw (ngit-paths-filter-changes
-                              items (ngit-diff-trees repo old new))))
+                              items (ngit-diff-trees repo old new) t)))
                     (when (and (boundp 'ngit-patch--relative-active)
                                (memq ngit-patch--relative-active '(t config)))
                       (setq raw (ngit-patch-diff-options--relative-changes raw)))

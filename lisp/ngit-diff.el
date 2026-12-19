@@ -1789,7 +1789,8 @@ a path outside the work tree, two paths are compared
                (let ((wt-changes (ngit-wt-changes repo t)))
                  (when (memq 'raw formats)
                    (setq raw-zero-paths t))
-                 wt-changes)))))
+                 wt-changes)))
+             (= (length revs) 2)))
            (copy-source-list
             (and copies-harder
                  (ngit--copy-harder-sources

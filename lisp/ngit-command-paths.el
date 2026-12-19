@@ -80,5 +80,13 @@
       (ngit-pathspec-class (mapcar #'car items) path dirp)
     (let ((ngit--rv-paths items)) (ngit--ps-class path dirp))))
 
+(defun ngit-command-path-ordered (items paths)
+  "Table of the PATHS, in index order, that ITEMS select in one pass.
+Nil when no item has a wildcard or magic, and the order cannot matter."
+  (when (seq-some (lambda (item) (eq (cdr item) 'magic)) items)
+    (let ((table (make-hash-table :test 'equal)))
+      (dolist (path (ngit-pathspec-select (mapcar #'car items) paths) table)
+        (puthash path t table)))))
+
 (provide 'ngit-command-paths)
 ;;; ngit-command-paths.el ends here

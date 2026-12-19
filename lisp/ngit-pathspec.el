@@ -172,6 +172,22 @@ The magic is only valid at REPO's work tree root, where Git runs them."
               (t (setq depth (1+ depth)))))
       (min (length path) (if prefix (1+ (length (mapconcat #'identity prefix "/"))) 0)))))
 
+(defvar ngit-pathspec-tree-walk nil
+  "Non-nil while the paths matched come from tree objects, not the index.")
+
+(defun ngit-pathspec-tree-match-p (pattern path &optional pathname icase)
+  "Whether PATTERN matches PATH by tree_entry_interesting's extra rule.
+A directory spelled as in the pattern, `app/[id]/' for `app/[id]/*', counts as
+that text, and the rest of the pattern has to match the name in it."
+  (and ngit-pathspec-tree-walk
+       (let ((directory (file-name-directory path)))
+         (and directory (> (length pattern) (length directory))
+              (if icase (string-prefix-p (downcase directory) (downcase pattern))
+                (string-prefix-p directory pattern))
+              (ngit--glob-special-p pattern (length directory))
+              (ngit-wildmatch (substring pattern (length directory))
+                              (substring path (length directory)) pathname icase)))))
+
 (defun ngit-pathspec-item-match-p (item path)
   "Whether root-relative PATH is selected by ITEM, ignoring exclusion."
   (if (not (vectorp item))
@@ -196,17 +212,22 @@ The magic is only valid at REPO's work tree root, where Git runs them."
            (let ((suffix-trailing (and trailing (>= (length path) prefix)))
                  (pattern (substring pattern prefix))
                  (path (if (< (length path) prefix) "" (substring path prefix))))
-             (when (aref item 3)
-               (setq pattern (downcase pattern) path (downcase path)))
              (or (string= pattern "")
-                 (and (or (not directory) trailing (not (string= pattern path)))
+                 (and (or (not directory) trailing
+                          (not (string= (if (aref item 3) (downcase pattern) pattern)
+                                        (if (aref item 3) (downcase path) path))))
                       ;; Git checks a literal exact/recursive match before
                       ;; wildcard matching, including explicit glob items.
-                      (or (ngit-paths-covers-p pattern path)
+                      (or (if (aref item 3)
+                              (ngit-paths-covers-p (downcase pattern) (downcase path))
+                            (ngit-paths-covers-p pattern path))
+                          (and (not (aref item 1)) (not directory)
+                               (ngit-pathspec-tree-match-p
+                                (aref item 0) attr-path (aref item 2) (aref item 3)))
                           (and (not (aref item 1)) (ngit--glob-special-p pattern 0)
                                (ngit-wildmatch (if directory (concat pattern "/") pattern)
                                                (if suffix-trailing (concat path "/") path)
-                                               (aref item 2)))))))))))
+                                               (aref item 2) (aref item 3)))))))))))
 
 (defun ngit-pathspec-match-p (items path)
   "Match the union of positive ITEMS, then subtract all exclusions."
@@ -217,6 +238,41 @@ The magic is only valid at REPO's work tree root, where Git runs them."
         (setq positive t)
         (when (ngit-pathspec-item-match-p item path) (setq selected t))))
     (and (or selected (not positive)) (not excluded))))
+
+(defun ngit-pathspec--exact-p (item path)
+  "Whether ITEM, which selects PATH, names it rather than matching a wildcard."
+  (if (not (vectorp item)) (string= item path)
+    (let ((pattern (aref item 0)) (prefix (aref item 7)))
+      (and (not (aref item 5)) (= (length pattern) (length path))
+           (if (aref item 3)
+               (and (string= (substring pattern 0 prefix) (substring path 0 prefix))
+                    (string= (downcase pattern) (downcase path)))
+             (string= pattern path))))))
+
+(defun ngit-pathspec-select (items paths)
+  "The PATHS, distinct and in index order, that ITEMS select in one pass.
+Commands that report unmatched arguments follow do_match_pathspec with its SEEN
+array: an item, or exclusion, that has matched a path exactly is not tried on
+later ones.  So `[z].c' leaves z.c alone when a file is really named [z].c."
+  (let ((positive nil) (negative nil) (done (make-hash-table :test 'eq)) (out nil))
+    (dolist (item items)
+      (if (and (vectorp item) (aref item 4)) (push item negative) (push item positive)))
+    ;; No ITEMS at all select nothing: commit --only --amend.
+    (dolist (path (and items paths))
+      (let* ((try (lambda (group)
+                    (let ((hit nil))
+                      (dolist (item group)
+                        (when (and (not (gethash item done)) (ngit-pathspec-item-match-p item path))
+                          (setq hit t)
+                          (when (ngit-pathspec--exact-p item path) (puthash item t done))))
+                      hit))))
+        (when (and (or (null positive) (funcall try positive))
+                   (not (and negative (funcall try negative))))
+          (push path out))))
+    (nreverse out)))
+
+(defvar ngit-pathspec-ordered nil
+  "Set by `ngit-pathspec-write-items' for restore: the one-pass selection.")
 
 (defun ngit-pathspec-file-below-p (items top directory)
   "Whether ITEMS select a file below DIRECTORY, given with its slash from TOP."
@@ -408,7 +464,8 @@ TRACKED limits the expansion to index entries, as add -u does."
                                           (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))))))
                 (push (aref item 0) candidates))))))
         (setq candidates (sort (delete-dups candidates) #'string<))
-        (let ((selected (ngit-pathspec-expand repo items candidates restore)))
+        (let ((selected (let ((ngit-pathspec-tree-walk tree))
+                          (ngit-pathspec-expand repo items candidates restore))))
           ;; Expansion accepts an existing literal, but -u needs it tracked.
           (when tracked
             (dolist (item items)
@@ -419,25 +476,25 @@ TRACKED limits the expansion to index entries, as add -u does."
                 (ngit--die "error: pathspec '%s' did not match any file(s) known to git"
                            (if (vectorp item) (aref item 6)
                              (decode-coding-string item 'utf-8))))))
-          ;; Git's write-side exact icase lookup resolves the first index
-          ;; spelling when case-colliding files coexist on a sensitive disk.
-          (dolist (item items)
-            (when (and (vectorp item) (aref item 3) (not (aref item 4))
-                       (or (aref item 1) (not (ngit--glob-special-p (aref item 0) 0))))
-              (let ((first (seq-find (lambda (path)
-                                       (and (ngit-pathspec-item-match-p item path)
-                                            (string= (downcase path) (downcase (aref item 0))))) candidates)))
-                (when first
-                  (setq selected
-                        (seq-filter (lambda (path)
-                                      (or (string= path first)
-                                          (not (string= (downcase path) (downcase first)))
-                                          (seq-some (lambda (other)
-                                                      (and (not (eq other item))
-                                                           (not (and (vectorp other) (aref other 4)))
-                                                           (ngit-pathspec-item-match-p other path))) items)))
-                                    selected))))))
-          (mapcar (lambda (path) (if (string-suffix-p "/" path) (substring path 0 -1) path)) selected))))))
+          (let ((strip (lambda (path)
+                         (if (string-suffix-p "/" path) (substring path 0 -1) path))))
+            (if restore
+                (setq ngit-pathspec-ordered
+                      (mapcar strip (ngit-pathspec-select items candidates)))
+              ;; Add matches index entries and untracked files in separate passes.
+              (let ((known (make-hash-table :test 'equal)) (old nil) (new nil))
+                (dotimes (i (length entries)) (puthash (aref (aref entries i) 0) t known))
+                (dolist (path candidates)
+                  (if (gethash (funcall strip path) known) (push path old) (push path new)))
+                (setq selected
+                      (sort (nconc (ngit-pathspec-select items (nreverse old))
+                                   ;; The directory scan has matched these before.
+                                   (ngit-pathspec-select
+                                    items (seq-filter
+                                           (lambda (path) (ngit-pathspec-match-p items path))
+                                           (nreverse new))))
+                            #'string<))))
+            (mapcar strip selected)))))))
 
 (defun ngit-pathspec-ls-tree-item (item)
   "Convert supported ls-tree magic ITEM to its literal API representation."

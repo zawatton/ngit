@@ -267,8 +267,8 @@ The caller has already stored the stash; a failed removal must retain it."
             (setq added t)))))
     (if added (sort out (lambda (a b) (string< (aref a 0) (aref b 0)))) out))))
 
-(defun ngit--stash-add (repo paths force)
-  "Add PATHS, with FORCE ignored ones too, as Git's child of stash push -u does.
+(defun ngit--stash-add (repo paths options)
+  "Add PATHS with OPTIONS, as Git's child of stash push does.
 Return nil when it fails: the stash is then kept and so are the changes."
   (let* ((arguments (mapcar (lambda (path) (ngit-command-path-origin repo path)) paths))
          (top (file-name-as-directory (ngit-repo-toplevel repo)))
@@ -277,7 +277,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
     (aset repo 7 nil)
     (ngit--flush)
     (condition-case err
-        (eq 0 (ngit-cmd-add repo (append (and force '("--force")) '("--") arguments)))
+        (eq 0 (ngit-cmd-add repo (append options '("--") arguments)))
       (ngit-fatal
        (ngit--flush)
        (ngit-native-write-stderr (concat (cadr err) "\n"))
@@ -374,7 +374,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
           (setq candidates (ngit--stash-module-candidates index (car module-paths) items work)
                 visible (seq-some changed candidates)))
         (when (and staged-only (null staged) visible)
-          (ngit--die-with 1 "No staged changes"))
+          (ngit--die-with 1 (if quiet "" "No staged changes")))
         (when (or unames visible)
           (if staged-only
               ;; stash_staged's diff-tree child has its own submodule cache
@@ -406,7 +406,11 @@ Return nil when it fails: the stash is then kept and so are the changes."
                (itree (ngit-ct-update repo iroot old))
                (icommit (ngit--stash-commit repo itree (list head) (concat "index on " label "\n")))
                (ucommit nil) (targets nil) (dropped (make-hash-table :test 'equal))
-               (names nil))
+               (names nil)
+               (ordered (and (not staged-only)
+                             (ngit-command-path-ordered
+                              items (delete-dups (mapcar (lambda (e) (aref e 0)) old)))))
+               (ordered-new (and ordered (ngit-command-path-ordered items unames))))
           ;; Prime the real cache tree before deriving the work-tree index.
           (ngit-write-index repo index old iroot)
           (setq index (ngit-read-index repo) old (aref index 0))
@@ -444,11 +448,39 @@ Return nil when it fails: the stash is then kept and so are the changes."
             (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") msg t)
             (unless quiet (ngit--emit "Saved working directory and index state " (decode-coding-string msg 'utf-8) "\n"))
             ;; Git adds the pathspecs before it removes anything.
-            (if (and paths untracked (not (ngit--stash-add repo paths all)))
+            (if (and paths untracked (not (ngit--stash-add repo paths (and all '("--force")))))
                 (setq status 1)
+            (when ordered-new
+              (setq unames (seq-filter (lambda (p) (or (string-suffix-p "/" p)
+                                                       (gethash p ordered-new)))
+                                       unames)))
             (dolist (p unames)
               (unless (string-suffix-p "/" p)
                 (ngit--unlink-entry repo (ngit--switch-entry p #o100644 nil nil))))
+            ;; Git adds in one pass over the index, but takes back what plain
+            ;; matching selects: see `ngit-pathspec-select'.
+            (when (and paths ordered)
+              (let ((apart (seq-filter
+                            (lambda (c) (not (eq (and (gethash (aref c 0) ordered) t)
+                                                 (and (ngit--stash-covered-p items (aref c 0)) t))))
+                            (ngit-wt-changes repo t))))
+                (when apart
+                  (unless untracked (ngit--stash-add repo paths '("-u")))
+                  (let ((errors nil))
+                    (dolist (c apart)
+                      (let ((path (aref c 0)))
+                        (when (ngit--stash-covered-p items path)
+                          (if (seq-some (lambda (s) (string= (aref s 0) path)) staged)
+                              (push (concat "error: " (decode-coding-string path 'utf-8)
+                                            ": does not match index")
+                                    errors)
+                            (setq names (delete path names))))))
+                    ;; Git applies the patch in reverse, the last path first.
+                    (when errors
+                      (ngit--flush)
+                      (unless quiet
+                        (setq errors (append errors '("Cannot remove worktree changes"))))
+                      (ngit--die-with 1 "%s" (mapconcat #'identity errors "\n")))))))
             (if staged-only
                 (ngit--stash-remove-staged repo base staged paths keep quiet)
             (if paths
@@ -470,7 +502,23 @@ Return nil when it fails: the stash is then kept and so are the changes."
               (if paths
                   ;; Git checks the saved index out, which lacks untracked paths.
                   (let ((misses (and untracked (ngit--stash-misses repo paths items old))))
-                    (if (null misses) (ngit--stash-restore-paths repo itree names)
+                    (if (null misses)
+                        (progn
+                          ;; The saved index is read by plain matching, and
+                          ;; written out in one pass.
+                          (ngit--stash-restore-paths
+                           repo itree (if ordered (seq-filter (lambda (p) (gethash p ordered)) names)
+                                        names))
+                          (when ordered
+                            (let ((rest (seq-remove (lambda (p) (gethash p ordered)) names)))
+                              (when rest
+                                (require 'ngit-restore)
+                                (ngit-cmd-restore
+                                 repo (append (list "--staged" "--source" icommit "--")
+                                              (mapcar (lambda (p)
+                                                        (concat ":(top,literal)"
+                                                                (decode-coding-string p 'utf-8)))
+                                                      rest)))))))
                       (ngit--flush)
                       (ngit-native-write-stderr misses)
                       (setq status 1)))

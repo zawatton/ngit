@@ -524,6 +524,10 @@ commit object rather than only its name, parents, tree or refs."
       (while (and (< i n) (not (memq (aref s i) '(?* ?? ?\[ ?\\)))) (setq i (1+ i)))
       (substring s 0 i))))
 
+(defvar ngit-pathspec-tree-walk nil)
+(declare-function ngit-pathspec-tree-match-p "ngit-pathspec"
+                  (pattern path &optional pathname icase))
+
 (defun ngit--ps-class (path dirp)
   "How the pathspec relates to PATH: `full', `partial' (descend) or nil."
   (let ((result nil) (items ngit--rv-paths))
@@ -543,7 +547,8 @@ commit object rather than only its name, parents, tree or refs."
          (t
           (let ((lit (ngit--ps-literal-prefix item)))
             (cond ((and (not dirp) (string-prefix-p lit path)
-                        (ngit-wildmatch s path))
+                        (or (ngit-wildmatch s path)
+                            (and ngit-pathspec-tree-walk (ngit-pathspec-tree-match-p s path))))
                    (setq result 'full))
                   ((and dirp (or (string-prefix-p lit (concat path "/"))
                                  (string-prefix-p (concat path "/") lit)))
@@ -553,6 +558,7 @@ commit object rather than only its name, parents, tree or refs."
 
 (defun ngit--log-path-class (path dirp gitlink)
   "Classify log PATH with directory literal intent, including GITLINK entries."
+  (let ((ngit-pathspec-tree-walk t))
   (if (eq (cdar ngit--rv-paths) 'magic)
       (ngit-pathspec-class (caar ngit--rv-paths) (if gitlink (concat path "/") path) dirp)
    (let ((items nil))
@@ -562,7 +568,7 @@ commit object rather than only its name, parents, tree or refs."
             (push (cons (car item) nil) items))
         (push item items)))
     (let ((ngit--rv-paths (nreverse items)))
-      (ngit--ps-class path dirp)))))
+      (ngit--ps-class path dirp))))))
 
 (defun ngit--ps-tree-has-match (repo tree prefix)
   "Non-nil when tree TREE (20-byte name) has an entry the pathspec matches."
@@ -3623,7 +3629,13 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
             (if (eq (cdar ngit--rv-paths) 'magic)
                 (let ((items (caar ngit--rv-paths)))
                   (unless (= (length items) 1) (ngit--die "fatal: --follow requires exactly one pathspec"))
-                  (aref (car items) 0))
+                  (let ((item (car items)))
+                    (when (vectorp item)
+                      (dolist (magic '((8 . "attr") (2 . "glob") (3 . "icase")))
+                        (when (and (> (length item) (car magic)) (aref item (car magic)))
+                          (ngit--die "fatal: pathspec magic not supported by --follow: '%s'"
+                                     (cdr magic)))))
+                    (if (vectorp item) (aref item 0) item)))
               (caar ngit--rv-paths))))
     ;; Default revision, unless a revision option was given (even one that
     ;; named no commits).
@@ -3636,6 +3648,18 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (ngit--die "fatal: your current branch '%s' does not have any commits yet"
                            (substring raw 16))
               (ngit--bad-revision "HEAD"))))))
+    ;; Only a file can be followed; a directory or wildcard selects as usual.
+    (when (and ngit--rv-follow
+               (let ((path ngit--rv-follow) (directory nil) (file nil))
+                 (dolist (p pending)
+                   (let ((entry (progn
+                                  (ngit--parse (car p))
+                                  (ngit--literal-entry repo (ngit--tree-bin (car p)) path))))
+                     (cond ((null entry)) ((= (car entry) ngit-mode-tree) (setq directory t))
+                           (t (setq file t)))))
+                 (and (not file)
+                      (or directory (ngit--glob-special-p path 0)))))
+      (setq ngit--rv-follow nil))
     ;; Format.
     (let* ((spec (cadr fmt))
            (kind (car fmt))

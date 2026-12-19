@@ -357,6 +357,8 @@
            (off (or zone (ngit-local-offset (- local (ngit-local-offset local))))))
       (concat (number-to-string (- local off)) " " (ngit--tz-string off)))))
 
+(declare-function ngit-pathspec-select "ngit-pathspec" (items paths))
+
 (defun ngit-editor-path-commit (repo paths include thunk &optional dry-run)
   "Run THUNK with the commit index for PATHS, publishing the real index on success."
   (let* ((saved (getenv "GIT_INDEX_FILE"))
@@ -387,7 +389,11 @@
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (setq selected
           (condition-case err
-              (ngit-pathspec-expand repo items (sort (delete-dups candidates) #'string<) t)
+              (progn
+                (setq candidates (sort (delete-dups candidates) #'string<))
+                ;; This reports unmatched items.
+                (ngit-pathspec-expand repo items candidates t)
+                (ngit-pathspec-select items candidates))
             (ngit-fatal
              (if include (ngit--die "%s" (cadr err)) (signal (car err) (cdr err))))))
     (dolist (path selected)

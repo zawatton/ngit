@@ -52,8 +52,11 @@
   "Whether root-relative PATH is selected by ITEMS, or ITEMS is nil."
   (or (null items) (ngit-pathspec-match-p items path)))
 
-(defun ngit-paths-filter-changes (items changes)
-  "Select root-relative CHANGES before rename detection."
+(defvar ngit-pathspec-tree-walk)
+(defun ngit-paths-filter-changes (items changes &optional trees)
+  "Select root-relative CHANGES before rename detection.
+TREES says that they come from two tree objects, where directories match more."
+ (let ((ngit-pathspec-tree-walk trees))
   (if (null items) changes
     (seq-filter (lambda (change)
                   (ngit-paths-match-p
@@ -61,7 +64,7 @@
                    (if (or (= (aref change 2) #o160000) (= (aref change 4) #o160000))
                        (concat (aref change 0) "/")
                      (aref change 0))))
-                changes)))
+                changes))))
 
 (defun ngit-paths-prefix (repo)
   "Return the invocation directory relative to REPO's work-tree root."

@@ -115,6 +115,13 @@ Status, diff, add, restore, log and grep share =top=, =literal=, =glob=,
 and rejects unsupported magic. Literal filename arguments to show and blame
 retain their existing interpretation.
 
+A file really named like a pattern, such as =[z].c=, is selected alone by
+commands that change files, as in Git; =z.c= is left out. One difference is
+deliberate: with =restore --staged=, =restore --source= and =reset=, Git can
+delete a path from the index, and with =--worktree= the file too, although
+an exclusion such as =:![z].c= or =:!app/[id]/*= covers it. ngit leaves
+excluded paths alone.
+
 Push supports explicit and tracking-based =--force-with-lease= expectations
 and receive-pack =--atomic= negotiation over local/file/SSH and smart HTTP(S)
 transports. As in the Git 2.47.3 comparison oracle, explicit =--force= or a

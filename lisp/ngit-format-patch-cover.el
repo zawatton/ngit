@@ -261,7 +261,7 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
     (when origin
       (let* ((old (and origin (ngit-unhex (ngit-peel repo origin 'tree))))
              (new (ngit-unhex (ngit--c-tree (car (last commits)))))
-             (raw (let ((r (ngit-paths-filter-changes items (ngit-diff-trees repo old new))))
+             (raw (let ((r (ngit-paths-filter-changes items (ngit-diff-trees repo old new) t)))
                     (if (and (boundp 'ngit-patch--relative-active)
                              (memq ngit-patch--relative-active '(t config)))
                         (ngit-patch-diff-options--relative-changes r)

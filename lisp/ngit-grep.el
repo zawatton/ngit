@@ -174,7 +174,7 @@
     masks))
 
 (defun ngit-grep--tree (repo bin prefix paths)
-  (let ((ngit--rv-paths paths) (files nil))
+  (let ((ngit--rv-paths paths) (files nil) (ngit-pathspec-tree-walk t))
     (dolist (e (ngit-parse-tree (ngit--tree-data repo bin)))
       (let* ((path (concat prefix (nth 1 e))) (mode (car e))
              (dirp (string= mode "40000"))
@@ -308,7 +308,8 @@
           path-matches
           (lambda (path)
             (if (ngit-pathspec-magic-p selected-paths)
-                (ngit-pathspec-match-p selected-paths path)
+                (let ((ngit-pathspec-tree-walk (and trees t)))
+                  (ngit-pathspec-match-p selected-paths path))
              (seq-some (lambda (item)
                         (if (ngit--glob-special-p item 0)
                             (ngit-wildmatch item path)

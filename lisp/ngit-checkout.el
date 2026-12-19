@@ -375,6 +375,7 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
   (let* ((out nil) (old (ngit-index-entries repo))
          (seen (make-hash-table :test 'equal))
          (ngit--rv-paths items)
+         (ngit-pathspec-tree-walk t)
          (emit
           (lambda (path mode bin)
             (unless (gethash path seen)
@@ -399,12 +400,17 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
     (sort out #'ngit--entry-less)))
 
 (defun ngit--checkout-index-entries (entries items matched)
-  (let ((out nil) (i 0))
+  "The merged ENTRIES that ITEMS select, noting in MATCHED which items did."
+  (let ((out nil) (i 0)
+        (ordered (ngit-command-path-ordered
+                  items (delete-dups (mapcar (lambda (e) (aref e 0)) entries)))))
     (while (< i (length entries))
       (let ((e (aref entries i)))
         (when (and (= (aref e 3) 0) (not (memq 'skip-worktree (aref e 5))))
           (ngit--checkout-item-matches items (aref e 0) matched)
-          (when (ngit--checkout-match-p items (aref e 0)) (push e out))))
+          (when (if ordered (gethash (aref e 0) ordered)
+                  (ngit--checkout-match-p items (aref e 0)))
+            (push e out))))
       (setq i (1+ i)))
     (nreverse out)))
 
@@ -472,13 +478,17 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
 
 (defun ngit--checkout-unmerged-targets (repo old items matched stage merge style overlay)
   "Preflight selected unmerged entries and return their work-tree versions."
-  (let ((i 0) (targets nil) (errors nil))
+  (let ((i 0) (targets nil) (errors nil)
+        (ordered 'unread))
     (while (< i (length old))
       (let* ((e (aref old i)) (path (aref e 0)))
         (if (= (aref e 3) 0) (setq i (1+ i))
           (let* ((group (ngit-index-group old i)) (stages (cdr group)))
             (setq i (car group))
-            (when (ngit--checkout-match-p items path)
+            (when (eq ordered 'unread)
+              (setq ordered (ngit-command-path-ordered
+                             items (delete-dups (mapcar (lambda (e) (aref e 0)) old)))))
+            (when (if ordered (gethash path ordered) (ngit--checkout-match-p items path))
               (ngit--checkout-item-matches items path matched)
               (cond
                (stage
@@ -562,6 +572,17 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
                         (ngit--checkout-source-entries repo tree items matched)
                       (ngit--checkout-index-entries old items matched)))
            (selected (and tree (not overlay) (ngit--checkout-index-entries old items matched)))
+           ;; The source tree is read by plain matching, the work tree written
+           ;; in one pass over the new index.  Targets from the index have
+           ;; been through that pass.
+           (ordered (and tree
+                         (ngit-command-path-ordered
+                          items
+                          (let ((names (mapcar (lambda (e) (aref e 0)) targets)))
+                            (if overlay names
+                              (sort (delete-dups
+                                     (append (mapcar (lambda (e) (aref e 0)) old) names))
+                                    #'string<))))))
            (mi 0) (misses nil))
       (unless tree
         (setq targets (append targets (ngit--checkout-unmerged-targets repo old items matched stage merge style overlay))))
@@ -584,7 +605,8 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
              (drop (and tree (not overlay) (make-hash-table :test 'equal)))
              (_ (when drop
                   (dolist (e selected)
-                    (unless (seq-find (lambda (target) (string= (aref target 0) (aref e 0))) targets)
+                    (unless (or (seq-find (lambda (target) (string= (aref target 0) (aref e 0))) targets)
+                                (and ordered (not (gethash (aref e 0) ordered))))
                       (puthash (aref e 0) t drop)
                       (push e removed)))))
              (entries (if tree
@@ -608,6 +630,16 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
                 (ngit--unlink-entry repo e))
               (aset index 0 entries)
               (dolist (target targets)
+               (if (and ordered (not (gethash (aref target 0) ordered)))
+                   ;; In the source tree but not in the pass: index only.
+                   (let* ((name (aref target 0)) (old-e (ngit-index-lookup old name)))
+                     (if (and old-e (= (aref old-e 3) 0) (not (memq 'ita (aref old-e 5)))
+                              (= (aref old-e 2) (aref target 2))
+                              (equal (aref old-e 1) (aref target 1)))
+                         (aset entries (ngit-index-find entries name) old-e)
+                       (aset target 6 (concat (make-string 24 0) (ngit--be32-bytes (aref target 2))
+                                              (make-string 12 0)))
+                       (when root (ngit-ct-invalidate root name))))
                 (let* ((name (aref target 0))
                        (pos (ngit-index-find entries name))
                        (old-pos (ngit-index-find old name))
@@ -635,7 +667,7 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
                         (puthash (aref old-e 4) t checked)
                         (aset entries pos old-e))
                     (aset entries pos fresh)
-                    (when root (ngit-ct-invalidate root name))))))
+                    (when root (ngit-ct-invalidate root name)))))))
               (ngit--checkout-update-index-stat index updates)
               (ngit-commit-lock lock (ngit-index-bytes repo index entries root checked))
               (setq lock nil)

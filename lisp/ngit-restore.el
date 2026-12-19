@@ -203,6 +203,12 @@
               (throw 'ngit-restore-done 0)))
          (magic (ngit-pathspec-magic-p (ngit-pathspec-items repo paths)))
          (expanded (ngit-pathspec-write-items repo paths t tree))
+         ;; The source is read by plain matching; the work tree is written, and
+         ;; paths the source lacks are dropped, in one pass over the index.
+         (ordered (and magic
+                       (let ((table (make-hash-table :test 'equal)))
+                         (dolist (path ngit-pathspec-ordered table) (puthash path t table)))))
+         (_ (when (and magic (not tree)) (setq expanded ngit-pathspec-ordered)))
          (items (mapcar (lambda (path) (if magic (cons path nil) (ngit--ps-item path))) expanded))
          (paths (if magic expanded paths))
          (matched (make-vector (length items) nil))
@@ -213,6 +219,8 @@
                (targets (if tree
                             (ngit--checkout-source-entries repo tree items matched)
                           selected)))
+          (when ordered
+            (setq selected (seq-filter (lambda (e) (gethash (aref e 0) ordered)) selected)))
           (if (ngit--restore-report-misses paths matched)
               1
             (setq targets (ngit--restore-preserve-same old targets))
@@ -258,7 +266,11 @@
               (let ((checked
                      (and worktree
                           (ngit--restore-worktree
-                           repo index old entries targets (car removed-box)
+                           repo index old entries
+                           (if ordered
+                               (seq-filter (lambda (e) (gethash (aref e 0) ordered)) targets)
+                             targets)
+                           (car removed-box)
                            (or staged (null tree)) root))))
                 (when (or staged (and worktree (null tree)))
                   (ngit-commit-lock lock
