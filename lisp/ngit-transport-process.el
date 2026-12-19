@@ -213,7 +213,8 @@ GIT_TEST_PROTOCOL_VERSION, else 2; receive-pack never uses version 2."
   "Spawn ARGV with ENV and return a transport connection.
 When CWD is non-nil, change to it before exec.  STDOUT-MODE t makes file
 descriptors 1 and 2 identical; `inherit' leaves fd 1 inherited.
-NO-STDIN connects standard input to /dev/null.  FALLBACK, when non-nil,
+NO-STDIN connects standard input to /dev/null, or keeps the inherited one
+when it is `inherit'.  FALLBACK, when non-nil,
 is exec'd after an ENOEXEC from ARGV (the hook shell-script fallback).
 REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
   (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
@@ -245,14 +246,16 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
               (syscall-direct ngit-transport--sys-write (cdr exec-error)
                               error-address 4 0 0 0))
             (syscall-direct ngit-transport--sys-exit 127 0 0 0 0 0))))
-      (if no-stdin
+      (cond
+       ((eq no-stdin 'inherit))
+       (no-stdin
           (let ((fd (syscall-direct ngit-transport--sys-open
                                     (ptr-read-u64 (cdr dv) 0) 0 0 0 0 0)))
             (when (< fd 0)
               (syscall-direct ngit-transport--sys-exit 127 0 0 0 0 0))
             (syscall-direct ngit-transport--sys-dup2 fd 0 0 0 0 0)
-            (syscall-direct ngit-transport--sys-close fd 0 0 0 0 0))
-        (syscall-direct ngit-transport--sys-dup2 (car input) 0 0 0 0 0))
+            (syscall-direct ngit-transport--sys-close fd 0 0 0 0 0)))
+       (t (syscall-direct ngit-transport--sys-dup2 (car input) 0 0 0 0 0)))
       (cond
        ((eq stdout-mode t)
         (syscall-direct ngit-transport--sys-dup2 2 1 0 0 0 0))

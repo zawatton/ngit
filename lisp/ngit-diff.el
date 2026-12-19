@@ -45,6 +45,19 @@
 (defvar ngit-diff--function-context nil)
 (defvar ngit-diff--inter-hunk-context 0)
 (defvar ngit--config-entry-origins)
+(defvar ngit-diff-helper--results nil)
+(defvar ngit-diff--color-moved-mode)
+(declare-function ngit-diff-helper-external "ngit-diff-helper" (repo path))
+(declare-function ngit-diff-helper-conversion "ngit-diff-helper" (repo path mode))
+(declare-function ngit-diff-helper-convert "ngit-diff-helper"
+                  (repo conversion path mode data bin &optional worktree))
+(declare-function ngit-diff-helper-run-external "ngit-diff-helper"
+                  (repo external name other sides metainfo &optional quiet))
+(declare-function ngit-diff-helper-run-change "ngit-diff-helper"
+                  (repo external change &optional quiet))
+(declare-function ngit-diff-helper-exit-changes-p "ngit-diff-helper"
+                  (repo changes formats out context))
+(declare-function ngit-diff-helper-expand "ngit-diff-helper" (text &optional divert))
 
 (defvar ngit-diff--context-defaults nil
   "Cache of `ngit-diff-context-defaults': (ENTRIES CONTEXT . INTER-HUNK).")
@@ -375,6 +388,67 @@ config changes."
   "Whether a file with diff attribute ATTR can use a non-default driver."
   (or (stringp attr) (ngit--userdiff-default-p repo)))
 
+(defvar ngit-diff--ext-diff nil
+  "Whether external diff programs may run.")
+(defvar ngit-diff--textconv nil
+  "Whether text conversions apply.")
+(defvar ngit-diff--queue-total 0
+  "File pairs in the queue being shown (GIT_DIFF_PATH_TOTAL).")
+(defvar ngit-diff--helpers-memo nil
+  "(ENTRIES . FOUND) of `ngit-diff--helpers-p'.")
+
+(defun ngit-diff--helpers-p (repo)
+  "Whether REPO's config or the environment names a textconv or external diff.
+Nothing else loads ngit-diff-helper.el."
+  (or (and (getenv "GIT_EXTERNAL_DIFF") t)
+      (and repo
+           (let ((entries (ngit-config-entries repo)))
+             (unless (and ngit-diff--helpers-memo
+                          (eq (car ngit-diff--helpers-memo) entries))
+               (setq ngit-diff--helpers-memo
+                     (cons entries
+                           (and (seq-some
+                                 (lambda (e)
+                                   (and (string-prefix-p "diff." (car e))
+                                        (string-match-p
+                                         "\\`diff\\.\\(?:external\\|\\(?:.\\|\n\\)+\\.\\(?:command\\|textconv\\|ngittextconv\\)\\)\\'"
+                                         (car e))))
+                                 entries)
+                                t))))
+             (cdr ngit-diff--helpers-memo)))))
+
+(defun ngit-diff--external (repo path)
+  "The external diff, (COMMAND . TRUST), that shows PATH, or nil."
+  (when (and ngit-diff--ext-diff (ngit-diff--helpers-p repo))
+    (require 'ngit-diff-helper)
+    (ngit-diff-helper-external repo path)))
+
+(defun ngit-diff--conversion (repo path mode)
+  "The text conversion of the MODE side of PATH, or nil."
+  (when (and ngit-diff--textconv (ngit-diff--helpers-p repo))
+    (require 'ngit-diff-helper)
+    (ngit-diff-helper-conversion repo path mode)))
+
+(defun ngit-diff--external-first (repo changes)
+  "CHANGES in the order their patches are written.
+With --color-moved Git holds its own text back until the end, so the output of
+external diffs comes first."
+  (if (not (and ngit-diff--color-moved-mode ngit-diff--ext-diff (ngit-diff--helpers-p repo)))
+      changes
+    (let ((external nil) (own nil))
+      (dolist (c changes)
+        (if (ngit-diff--external repo (or (aref c 8) (aref c 0)))
+            (push c external)
+          (push c own)))
+      (nconc (nreverse external) (nreverse own)))))
+
+(defun ngit-diff--emit-unmerged (repo path)
+  "Report the unmerged PATH, through an external diff when it has one."
+  (let ((external (ngit-diff--external repo path)))
+    (if external
+        (ngit-diff-helper-run-external repo external (ngit-diff--display path) nil nil nil)
+      (ngit--emit "* Unmerged path " (ngit-diff--display path) "\n"))))
+
 (defun ngit--pair-find-func (repo)
   "Hunk-header function for the pair in `ngit-diff--driver-attrs', or nil.
 nil keeps the default matcher; the userdiff module loads only when a driver
@@ -564,6 +638,15 @@ diff_flush bases these results on content after whitespace matching."
                    (or (aref c 7) "")))
          (old2 (ngit--diff-blob repo mode2 bin2))
          (old3 (ngit--diff-blob repo mode3 bin3))
+         ;; combine-diff.c looks the driver up by path, whatever the modes.
+         (conversion (ngit-diff--conversion repo path #o100644))
+         (result (if (and conversion st)
+                     (ngit-diff-helper-convert repo conversion path wt-mode result nil t)
+                   result))
+         (old2 (if conversion (ngit-diff-helper-convert repo conversion path mode2 old2 bin2)
+                 old2))
+         (old3 (if conversion (ngit-diff-helper-convert repo conversion path mode3 old3 bin3)
+                 old3))
          (quoted (ngit-quote-path path))
          (a-name (ngit-quote-path (concat "a/" path)))
          (b-name (ngit-quote-path (concat "b/" path)))
@@ -578,8 +661,9 @@ diff_flush bases these results on content after whitespace matching."
                       (ngit--octal6 mode3) "\n")
         (ngit--emit "mode " (ngit--octal6 mode2) "," (ngit--octal6 mode3)
                     ".." (ngit--octal6 wt-mode) "\n")))
-    (if (or (ngit--binary-p repo path old2) (ngit--binary-p repo path old3)
-            (ngit--binary-p repo path result))
+    (if (and (not conversion)
+             (or (ngit--binary-p repo path old2) (ngit--binary-p repo path old3)
+                 (ngit--binary-p repo path result)))
         (ngit--emit "Binary files differ\n")
       (ngit--emit "--- " a-name "\n+++ "
                   (if (= wt-mode 0) "/dev/null" b-name) "\n")
@@ -636,15 +720,26 @@ numbers of the blank lines git flags at the end of the new file
                     (concat (if reverse "a/" "b/") (ngit-diff--display path-b)))))
          (lbl-a (if old-bin a-name "/dev/null"))
          (lbl-b (if (or new-bin new-data) b-name "/dev/null"))
-         (old (or old-data (ngit--diff-blob repo old-mode old-bin)))
-         (new (cond ((and new-bin (= new-mode ngit-mode-gitlink))
+         (raw-old (or old-data (ngit--diff-blob repo old-mode old-bin)))
+         (raw-new (cond ((and new-bin (= new-mode ngit-mode-gitlink))
                      (concat "Subproject commit " (ngit-hex new-bin) (if dirty "-dirty" "") "\n"))
                     (new-data new-data)
                     (t (ngit--diff-blob repo new-mode new-bin))))
+         (conversion-a (and (or old-bin old-data) (ngit-diff--conversion repo path-a old-mode)))
+         (conversion-b (and (or new-bin new-data) (ngit-diff--conversion repo path-b new-mode)))
+         (old (if conversion-a
+                  (ngit-diff-helper-convert repo conversion-a path-a old-mode raw-old old-bin
+                                            (and old-data t))
+                raw-old))
+         (new (if conversion-b
+                  (ngit-diff-helper-convert repo conversion-b path-b new-mode raw-new new-bin
+                                            (and new-data t))
+                raw-new))
          (binary (and (not ngit-diff--force-text)
                       (or (and old-bin (/= old-mode ngit-mode-gitlink))
                           (and new-bin (/= new-mode ngit-mode-gitlink)))
-                      (or (ngit--binary-p repo path-a old) (ngit--binary-p repo path-b new))))
+                      (or (and (not conversion-a) (ngit--binary-p repo path-a old))
+                          (and (not conversion-b) (ngit--binary-p repo path-b new)))))
          (ngit-xdiff-find-func
           (and (not binary)
                (not (and ngit-diff--irreversible-delete old-bin
@@ -673,11 +768,15 @@ numbers of the blank lines git flags at the end of the new file
                   hunks))
          (whitespace-empty
           (and (or (and ngit-xdiff-ignore-regexes old new)
-                   (and ngit-xdiff--whitespace-options old-bin (or new-bin new-data)))
+                   (and (or ngit-xdiff--whitespace-options conversion-a conversion-b)
+                        old-bin (or new-bin new-data)))
                (= old-mode new-mode)
                (not rename) (not rewrite-score) (not binary) (string= hunks "")))
          (full-index (or ngit-diff--full-index
-                         (and binary ngit-diff--binary-patch-function)))
+                         (and ngit-diff--binary-patch-function
+                              (or binary
+                                  (and conversion-a (ngit--binary-p repo path-a raw-old))
+                                  (and conversion-b (ngit--binary-p repo path-b raw-new))))))
          (header (list (concat "diff --git " a-name " " b-name "\n"))))
     (cond ((null old-bin)
            (push (concat "new file mode " (ngit--octal6 new-mode) "\n") header))
@@ -752,7 +851,10 @@ worker (`ngit-diff--parallel-off') nothing splits."
 
 (defun ngit-diff--parallel-texts (fn items &optional prewarm own)
   "Return patch texts for ITEMS using the optional parallel worker module."
-  (let* ((mode (ngit-diff--parallel-mode))
+  (let* ((mode (if (or (getenv "GIT_EXTERNAL_DIFF")
+                       ;; Helpers run in order, and their output is kept here.
+                       (cdr ngit-diff--helpers-memo))
+                   'off (ngit-diff--parallel-mode)))
          (eligible-count (- (length items)
                             (if (eq mode 'force) 0 (length own)))))
     (when (and (not (eq mode 'off))
@@ -773,12 +875,15 @@ worker (`ngit-diff--parallel-off') nothing splits."
          (old-data (cond ((and reverse dirty (= old-mode ngit-mode-gitlink))
                           (concat "Subproject commit " (ngit-hex (aref c 3)) "-dirty\n"))
                          ((and (> (length c) 10) (aref c 10)) (aref c 10))))
-         (new-bin (aref c 5)))
-    (if (and (aref c 3) (or new-bin (aref c 7))
-             (/= (logand old-mode #o170000) (logand new-mode #o170000)))
-        (progn
+         (new-bin (aref c 5))
+         (external (ngit-diff--external repo old-path)))
+    (cond
+     (external (ngit-diff-helper-run-change repo external c))
+     ((and (aref c 3) (or new-bin (aref c 7))
+           (/= (logand old-mode #o170000) (logand new-mode #o170000)))
           (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data 0 nil nil nil nil ctx reverse)
           (ngit--emit-patch-part repo old-path path 0 nil nil new-mode new-bin (aref c 7) nil nil ctx reverse))
+     (t
       (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data new-mode new-bin
                              (aref c 7) new-dirty
                              (and (memq (aref c 1) '(?R ?C))
@@ -788,7 +893,7 @@ worker (`ngit-diff--parallel-off') nothing splits."
                                         (cons 'copy score)
                                       score)))
                              ctx reverse (and (= (aref c 1) ?M)
-                                              (> (length c) 9) (aref c 9))))))
+                                              (> (length c) 9) (aref c 9)))))))
 
 (defun ngit--unmerged-stages (c)
   (let ((extra (aref c 6)))
@@ -1309,7 +1414,8 @@ a path outside the work tree, two paths are compared
         (exit-code nil) (quiet nil) (combined-output nil) (reverse-diff nil)
         (raw-zero-paths nil) (ngit-diff--zero nil) (invalid-zero-option nil)
         (ngit-diff--irreversible-delete nil)
-        (ngit-diff--ext-diff nil) (ngit-diff--textconv nil)
+        (ngit-diff--ext-diff t) (ngit-diff--textconv t)
+        (ngit-diff-helper--results nil)
         (ngit-diff--function-context nil)
         (ngit-diff--inter-hunk-context (cdr context-defaults))
         (ngit-diff--force-text nil)
@@ -1770,6 +1876,8 @@ a path outside the work tree, two paths are compared
                            (ngit--emit-combined repo c (aref stages 2) (aref stages 3) ctx)))
                        nil)
                    t)) changes)))
+      (setq ngit-diff--queue-total (length changes))
+      (ngit-diff--helpers-p repo)
       (let ((separator nil))
         ;; diff_flush_raw precedes numstat/stat/summary and patch output.
         (when (and (not quiet) (memq 'raw formats))
@@ -1831,7 +1939,8 @@ a path outside the work tree, two paths are compared
          (dolist (line ngit-diff--check-lines)
            (if (string-suffix-p "\n" line) (ngit--emit line)
              (ngit--emit line "\n"))))
-       (dolist (c (unless (or changes-emitted (eq out 'raw) ngit-diff--check) changes))
+       (dolist (c (unless (or changes-emitted (eq out 'raw) ngit-diff--check)
+                    (if (eq out 'patch) (ngit-diff--external-first repo changes) changes)))
         (if (null (ngit--unmerged-stages c))
             (pcase out
               ('name-only
@@ -1871,10 +1980,10 @@ a path outside the work tree, two paths are compared
               (_
                (cond
                 (cached
-                 (ngit--emit "* Unmerged path " (ngit-diff--display (or (aref c 8) (aref c 0))) "\n"))
+                 (ngit-diff--emit-unmerged repo (or (aref c 8) (aref c 0))))
                 ((and stage2 stage3) (ngit--emit-combined repo c stage2 stage3 ctx))
                 (t
-                 (ngit--emit "* Unmerged path " (ngit-diff--display (or (aref c 8) (aref c 0))) "\n")
+                 (ngit-diff--emit-unmerged repo (or (aref c 8) (aref c 0)))
                  (when ordinary (ngit--emit-patch repo
                                                   (if reverse-diff
                                                       (ngit-diff--reverse-change repo ordinary)
@@ -1888,10 +1997,17 @@ a path outside the work tree, two paths are compared
                ngit-rename-limit-warning)))
     (+ (if (and ngit-diff--check ngit-diff--check-lines (not quiet)) 2 0)
        (if (and exit-code
-                (if (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
+                (if (ngit-diff--helpers-p repo)
+                    ;; An external diff or a conversion can find no difference.
+                    (or combined-output
+                        (progn
+                          (require 'ngit-diff-helper)
+                          (ngit-diff-helper-exit-changes-p
+                           repo changes (if quiet '(none) formats) (if quiet nil out) ctx)))
+                 (if (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
                     (ngit-diff--exit-visible-changes-p
                      repo changes (if quiet '(none) formats) (if quiet nil out) ctx)
-                  (or changes combined-output)))
+                  (or changes combined-output))))
            1 0)))))
 
 (provide 'ngit-diff)

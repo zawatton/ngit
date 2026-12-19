@@ -23,6 +23,7 @@
 (defvar ngit-diff--pickaxe)
 (defvar ngit-diff--pickaxe-all)
 (defvar ngit-diff--pickaxe-regex)
+(defvar ngit-diff--pickaxe-icase nil)
 (defvar ngit-diff--rename-empty)
 (defvar ngit-diff--rotate-to)
 (defvar ngit-diff--skip-to)
@@ -33,6 +34,11 @@
 (defvar ngit-diff--raw-no-abbrev)
 (defvar ngit-diff--zero)
 (defvar ngit--invocation-directory)
+(defvar ngit--out-externals)
+(declare-function ngit-diff-helper-expand "ngit-diff-helper" (text &optional divert))
+(declare-function ngit-diff--conversion "ngit-diff" (repo path mode))
+(declare-function ngit-diff-helper-convert "ngit-diff-helper"
+                  (repo conversion path mode data bin &optional worktree))
 (defvar ngit-mode-gitlink)
 (defvar ngit--pp-color)
 (defvar ngit-xdiff--whitespace-options)
@@ -133,6 +139,8 @@ run_diff_files, run_diff_index, and builtin_diff_tree entry points."
     (if output
         (progn
           (require 'ngit-write)
+          ;; An external diff writes to standard output all the same.
+          (when ngit--out-externals (setq text (ngit-diff-helper-expand text t)))
           (ngit-write-file (expand-file-name
                             output (or ngit--invocation-directory default-directory))
                            text))
@@ -357,21 +365,38 @@ newline-based prefixer cannot place."
           (append (nthcdr found changes) (seq-take changes found)))))))
 
 (defun ngit-diff--pickaxe-data (repo change side &optional blobs)
-  "Return SIDE content of CHANGE, using BLOBS for a no-index diff."
+  "Return SIDE content of CHANGE, converted as its driver says.
+BLOBS holds the contents for a no-index diff."
   (let ((bin (aref change (if (eq side 'old) 3 5)))
         (data (if (eq side 'old)
                   (and (> (length change) 10) (aref change 10))
                 (aref change 7)))
         (mode (aref change (if (eq side 'old) 2 4))))
-    (or data (and bin (if blobs (gethash bin blobs)
-                        (ngit--diff-blob repo mode bin))) "")))
+    (let ((conversion (ngit-diff--pickaxe-conversion repo change side blobs))
+          (text (or data (and bin (if blobs (gethash bin blobs)
+                                    (ngit--diff-blob repo mode bin))) "")))
+      (if conversion
+          (ngit-diff-helper-convert
+           repo conversion (if (eq side 'old) (or (aref change 8) (aref change 0)) (aref change 0))
+           mode text bin (and data t))
+        text))))
+
+(defun ngit-diff--pickaxe-conversion (repo change side blobs)
+  "Conversion of SIDE of CHANGE, or nil when absent or for a no-index diff."
+  (and (not blobs) (aref change (if (eq side 'old) 3 5))
+       (ngit-diff--conversion
+        repo (if (eq side 'old) (or (aref change 8) (aref change 0)) (aref change 0))
+        (aref change (if (eq side 'old) 2 4)))))
 
 (defun ngit-diff--pickaxe-match-p (repo change pickaxe regex &optional blobs)
   "Whether CHANGE matches PICKAXE of kind `-S', `-G', or `--find-object'."
   (let* ((old (ngit-diff--pickaxe-data repo change 'old blobs))
          (new (ngit-diff--pickaxe-data repo change 'new blobs))
-         (pattern (cdr pickaxe))
-         (kind (car pickaxe)))
+         (case-fold-search ngit-diff--pickaxe-icase)
+         (kind (car pickaxe))
+         (fold (and (= kind ?S) ngit-diff--pickaxe-icase (not regex)))
+         (regex (or regex fold))
+         (pattern (if fold (regexp-quote (cdr pickaxe)) (cdr pickaxe))))
     (cond
      ((= kind ?O)
       (if blobs
@@ -398,8 +423,10 @@ newline-based prefixer cannot place."
                                 (ngit-diff-no-index--binary-p repo "" (aref change 8) old))
                            (and (/= (aref change 1) ?D)
                                 (ngit-diff-no-index--binary-p repo "" (aref change 0) new)))
-                     (or (ngit--binary-p repo (aref change 0) old)
-                         (and (> (length change) 8)
+                     (or (and (not (ngit-diff--pickaxe-conversion repo change 'old blobs))
+                              (ngit--binary-p repo (aref change 0) old))
+                         (and (not (ngit-diff--pickaxe-conversion repo change 'old blobs))
+                              (> (length change) 8)
                               (aref change 8)
                               (ngit--binary-p repo (aref change 8) old)))))
         (let ((diff (ngit-xdiff-unified old new 0)) (hit nil))

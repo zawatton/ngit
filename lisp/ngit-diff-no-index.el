@@ -154,6 +154,13 @@ Other diff options
 "
   "diff-no-index.c's usage text (git 2.47), printed for misused arguments.")
 
+(defvar ngit-diff-no-index--shown nil
+  "Set when a patch, or an external diff, showed a difference.")
+
+(defun ngit-diff-no-index--path (prefix name)
+  "NAME, as given in directory PREFIX, from the top of the work tree."
+  (if (file-name-absolute-p name) name (concat prefix name)))
+
 (defun ngit-diff-no-index--usage-die (implicit)
   (when implicit
     (ngit-native-write-stderr
@@ -327,6 +334,8 @@ terminal here, so only \"always\" colors."
          (ctx (car context-defaults)) (formats nil) (quiet nil) (exit-code-requested nil)
         (ngit-diff--irreversible-delete nil)
         (ngit-diff--force-text nil)
+        (ngit-diff--ext-diff t) (ngit-diff--textconv t)
+        (ngit-diff-no-index--shown nil)
         (ngit-diff--function-context nil)
         (ngit-diff--inter-hunk-context (cdr context-defaults))
         (ngit-diff--filter nil) (ngit-diff--rotate-to nil) (ngit-diff--skip-to nil)
@@ -680,7 +689,16 @@ terminal here, so only \"always\" colors."
                                (and (or copies copies-harder)
                                     (seq-some (lambda (c) (= (aref c 1) ?M)) changes))))))
              reverse-diff (or copies copies-harder)))
-          (if (not changes) 0
+          (if (or (not changes)
+                  ;; diff_from_contents: helpers can find no difference.
+                  (and (ngit-diff--helpers-p repo) (not ngit-diff--check)
+                       (or quiet (memq 'patch formats))
+                       (progn
+                         (when quiet
+                           (let ((ngit--out nil))
+                             (ngit-diff-no-index--emit repo changes '(patch) ctx blobs prefix)))
+                         (not ngit-diff-no-index--shown))))
+              0
             (if (and ngit-diff--check ngit-diff--check-lines (not quiet)) 3
             (if (not ngit-xdiff--whitespace-options) 1
               (if (and (memq 'ignore-blank-lines ngit-xdiff--whitespace-options)
@@ -736,24 +754,64 @@ the first name, or nil when it is absent."
 
 (defun ngit-diff-no-index--binary-p (repo prefix name data)
   "Whether DATA of NAME diffs as binary; attributes apply in REPO."
-  (if (and repo (not (file-name-absolute-p name)))
-      (ngit--binary-p repo (concat prefix name) data)
+  (if repo
+      (ngit--binary-p repo (ngit-diff-no-index--path prefix name) data)
     (let ((nul (string-search "\0" data))) (and nul (< nul 8000) t))))
 
 (defun ngit-diff-no-index--attr (repo prefix name mode)
-  "The diff attribute of NAME, a regular file of MODE; attributes apply to
-relative names inside a repository, as in `ngit-diff-no-index--binary-p'."
-  (if (and repo name (not (file-name-absolute-p name)) (ngit--regular-mode-p mode))
-      (ngit--diff-attr repo (concat prefix name))
+  "The diff attribute of NAME, a regular file of MODE; attributes apply
+inside a repository, as in `ngit-diff-no-index--binary-p'."
+  (if (and repo name (ngit--regular-mode-p mode))
+      (ngit--diff-attr repo (ngit-diff-no-index--path prefix name))
     'unspecified))
+
+(defun ngit-diff-no-index--file (prefix name)
+  "The file a helper reads for NAME, or nil for standard input."
+  (and (not (ngit-diff-no-index--special-p name))
+       (ngit-diff-no-index--path prefix name)))
+
+(defun ngit-diff-no-index--conversion (repo prefix name mode)
+  "The text conversion of NAME with MODE, or nil."
+  (and repo (ngit-diff--conversion repo (ngit-diff-no-index--path prefix name) mode)))
+
+(defun ngit-diff-no-index--external (repo prefix c)
+  "The external diff that shows change C, or nil.
+The driver is the old file's, so a lone new file has none."
+  (ngit-diff--external
+   repo (and repo (aref c 8) (ngit-diff-no-index--path prefix (aref c 8)))))
+
+(defun ngit-diff-no-index--run-external (repo prefix external c d1 d2)
+  "Show change C, with contents D1 and D2, through EXTERNAL."
+  (let* ((one (aref c 8)) (two (and (/= (aref c 1) ?D) (aref c 0)))
+         (side (lambda (name mode bin data)
+                 (and name (list (ngit-diff-no-index--path prefix name) mode bin data
+                                 (ngit-diff-no-index--file prefix name))))))
+    (when (ngit-diff-helper-run-external
+           repo external (or one "/dev/null")
+           (and (not (equal one two)) (or two "/dev/null"))
+           (list (or (funcall side one (aref c 2) (aref c 3) d1) (list "" 0 nil nil nil))
+                 (or (funcall side two (aref c 4) (aref c 5) d2) (list "" 0 nil nil nil)))
+           (concat
+            (if (memq (aref c 1) '(?R ?C))
+                (let ((verb (if (= (aref c 1) ?C) "copy" "rename")))
+                  (format "similarity index %d%%\n%s from %s\n%s to %s\n"
+                          (ngit-similarity-percent c) verb (ngit-diff-no-index--quote-path one)
+                          verb (ngit-diff-no-index--quote-path two)))
+              "")
+            (if (equal (aref c 3) (aref c 5)) ""
+              (concat "index " (ngit--abbrev-bin repo (aref c 3) ngit-diff--full-index) ".."
+                      (ngit--abbrev-bin repo (aref c 5) ngit-diff--full-index)
+                      (if (= (aref c 2) (aref c 4)) (concat " " (ngit--octal6 (aref c 2))) "")
+                      "\n"))))
+      (setq ngit-diff-no-index--shown t))))
 
 (defun ngit-diff-no-index--part (repo prefix one two m1 m2 b1 b2 d1 d2 score ctx &optional reverse)
   "Emit the patch of one file pair; ONE or TWO is nil when absent."
   (let* ((attr-a (ngit-diff-no-index--attr repo prefix one m1))
          (attr-b (ngit-diff-no-index--attr repo prefix two m2))
          (ngit-diff--attr-memo
-          (append (and one (list (cons (concat prefix one) attr-a)))
-                  (and two (list (cons (concat prefix two) attr-b)))))
+          (append (and one (list (cons (ngit-diff-no-index--path prefix one) attr-a)))
+                  (and two (list (cons (ngit-diff-no-index--path prefix two) attr-b)))))
          (ngit-diff--driver-attrs (list attr-a attr-b))
          (a-path (ngit-diff-no-index--strip-slash (or one two)))
          (b-path (ngit-diff-no-index--strip-slash (or two one)))
@@ -767,10 +825,22 @@ relative names inside a repository, as in `ngit-diff-no-index--binary-p'."
                     (concat (if reverse "a/" "b/") b-path))))
          (lbl-a (if one a-name "/dev/null"))
          (lbl-b (if two b-name "/dev/null"))
-         (old (or d1 "")) (new (or d2 ""))
+         (raw-old (or d1 "")) (raw-new (or d2 ""))
+         (conversion-a (and one (ngit-diff-no-index--conversion repo prefix one m1)))
+         (conversion-b (and two (ngit-diff-no-index--conversion repo prefix two m2)))
+         (old (if conversion-a
+                  (ngit-diff-helper-convert repo conversion-a (ngit-diff-no-index--path prefix one) m1 raw-old b1
+                                            (ngit-diff-no-index--file prefix one))
+                raw-old))
+         (new (if conversion-b
+                  (ngit-diff-helper-convert repo conversion-b (ngit-diff-no-index--path prefix two) m2 raw-new b2
+                                            (ngit-diff-no-index--file prefix two))
+                raw-new))
          (binary (and (not ngit-diff--force-text)
-                      (or (and one (ngit-diff-no-index--binary-p repo prefix one old))
-                          (and two (ngit-diff-no-index--binary-p repo prefix two new)))))
+                      (or (and one (not conversion-a)
+                               (ngit-diff-no-index--binary-p repo prefix one old))
+                          (and two (not conversion-b)
+                               (ngit-diff-no-index--binary-p repo prefix two new)))))
          (ngit-xdiff-find-func
           (and repo (not binary)
                (not (and ngit-diff--irreversible-delete one (null two)))
@@ -790,12 +860,14 @@ relative names inside a repository, as in `ngit-diff-no-index--binary-p'."
                     (progn (require 'ngit-diff-options) (ngit-diff--render-hunks hunks))
                   hunks))
          (whitespace-empty
-          (and (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
+          (and (or ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes
+                   conversion-a conversion-b)
                one two (= m1 m2)
                (not score) (not binary) (string= hunks "")))
          (full-index (or ngit-diff--full-index
                          (and binary ngit-diff--binary-patch-function))))
     (unless whitespace-empty
+      (setq ngit-diff-no-index--shown t)
       (ngit--emit "diff --git " a-name " " b-name "\n")
       (cond ((null one) (ngit--emit "new file mode " (ngit--octal6 m2) "\n"))
             ((null two) (ngit--emit "deleted file mode " (ngit--octal6 m1) "\n"))
@@ -959,6 +1031,7 @@ relative names inside a repository, as in `ngit-diff-no-index--binary-p'."
                          (aset display 8 (ngit-diff-no-index--summary-path prefix (aref c 8))))
                        display))
                    summary)))))
+    (setq ngit-diff--queue-total (length changes))
     ;; diff_flush: raw, stat, shortstat, numstat, dirstat by lines and
     ;; a non-empty summary count toward the separator; plain dirstat does not.
     (when (and changes (eq out 'patch)
@@ -982,11 +1055,15 @@ relative names inside a repository, as in `ngit-diff-no-index--binary-p'."
                        (if ngit-diff--zero "\0" "\n")))
           ('raw nil)
           ('patch
-           (let ((d1 (funcall data (aref c 3))) (d2 (funcall data (aref c 5))))
-             (if (= status ?T)
-                 (progn
+           (let ((d1 (funcall data (aref c 3))) (d2 (funcall data (aref c 5)))
+                 (external (ngit-diff-no-index--external repo prefix c)))
+             (cond
+              (external
+               (ngit-diff-no-index--run-external repo prefix external c d1 d2))
+              ((= status ?T)
                    (ngit-diff-no-index--part repo prefix one nil (aref c 2) 0 (aref c 3) nil d1 nil nil ctx reverse)
                    (ngit-diff-no-index--part repo prefix nil two 0 (aref c 4) nil (aref c 5) nil d2 nil ctx reverse))
+              (t
                (ngit-diff-no-index--part
                 repo prefix one two (aref c 2) (aref c 4) (aref c 3) (aref c 5)
                 (and one d1) (and two d2)
@@ -994,7 +1071,7 @@ relative names inside a repository, as in `ngit-diff-no-index--binary-p'."
                       ((= status ?C) (cons 'copy (ngit-similarity-percent c)))
                       ((and (= status ?M) (> (length c) 9) (aref c 9))
                        (cons 'rewrite (aref c 9))))
-                ctx reverse)))))))))
+                ctx reverse))))))))))
 
 (provide 'ngit-diff-no-index)
 

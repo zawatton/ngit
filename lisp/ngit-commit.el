@@ -764,9 +764,11 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                              (let ((tree (and ngit--status-comparison-head
                                               (ngit--commit-tree-of
                                                repo ngit--status-comparison-head))))
+                               (require 'ngit-diff)
                                (dolist (change (ngit-diff-tree-index repo tree))
-                                 (ngit--emit-patch repo change 3)))
-                           (ngit-cmd-diff repo '("--cached")))
+                                 (let ((ngit-diff--textconv t))
+                                   (ngit--emit-patch repo change 3))))
+                           (ngit-cmd-diff repo '("--no-ext-diff" "--cached")))
                          (let ((patch (apply #'concat (nreverse ngit--out))))
                            (when (> dry-verbose 1)
                              (setq patch
@@ -782,7 +784,7 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                      (when (and (equal (car status-args) "--long")
                                 (> dry-verbose 1) (plist-get status-state :unstaged))
                        (let ((ngit--out nil))
-                         (ngit-cmd-diff repo nil)
+                         (ngit-cmd-diff repo '("--no-ext-diff"))
                          (let ((patch (apply #'concat (nreverse ngit--out))))
                            (setq patch
                                  (ngit--commit-reprefix-diff

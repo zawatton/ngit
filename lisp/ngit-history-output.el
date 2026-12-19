@@ -10,10 +10,13 @@
 (declare-function ngit-write-file "ngit-write" (path data &optional excl append mode))
 
 (defvar ngit--invocation-directory)
+(defvar ngit--out-externals)
+(declare-function ngit-diff-helper-expand "ngit-diff-helper" (text &optional divert))
 
 (defun ngit-history-output-write-file (path data)
   "Write DATA to PATH relative to the command invocation directory.
 Report file-open errors in Git's diagnostic form."
+  (when ngit--out-externals (setq data (ngit-diff-helper-expand data t)))
   (require 'ngit-write)
   (let ((target (expand-file-name path (or ngit--invocation-directory default-directory))))
     (cond

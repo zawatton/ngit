@@ -314,10 +314,6 @@ means that many columns of the first line are already used."
                    (ngit--die-with 128
                                    "fatal: invalid regex: Invalid regular expression")
                  (signal (car err) (cdr err)))))))
-    (when (or ngit-diff--ext-diff ngit-diff--textconv)
-      (require 'ngit-log-diff-options)
-      (let ((ngit--ld-formats '(patch)))
-        (ngit--log-check-diff-helper-support repo changes)))
     (ngit--emit "From " hex " Mon Sep 17 00:00:00 2001\n"
                 (ngit-patch--from (car author))
                 "Date: " (ngit-show-date (nth 1 author) (nth 2 author) '(rfc)) "\n"
@@ -347,7 +343,8 @@ means that many columns of the first line are already used."
                          (ngit--emit-stat entries)
                          (ngit--emit-summary changes))
                        (ngit--emit "\n")
-                       (dolist (change changes)
+                       (setq ngit-diff--queue-total (length changes))
+                       (dolist (change (ngit-diff--external-first repo changes))
                          (ngit--emit-patch
                           repo change
                           (if (boundp 'ngit-patch--context) ngit-patch--context 3)))

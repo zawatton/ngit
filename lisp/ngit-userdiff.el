@@ -104,9 +104,11 @@
      "\\\\[a-zA-Z@]+|\\\\.|([a-zA-Z0-9]|[^\001-\177])+")
     ))
 
-;; A driver is [NAME BINARY FUNCNAME ERE ICASE WORD MATCHER].  BINARY is
+;; A driver is [NAME BINARY FUNCNAME ERE ICASE WORD MATCHER ...].  BINARY is
 ;; `auto', t or nil; FUNCNAME the newline separated patterns or nil; MATCHER
-;; the compiled hunk-header function or nil until first used.
+;; the compiled hunk-header function or nil until first used.  Four more slots
+;; follow: the TEXTCONV and external diff COMMAND, whether to TRUST the exit
+;; code of the latter, and the KIND of ngit's own conversion (ngitTextconv).
 
 (defvar ngit-userdiff--registry nil
   "(ENTRIES . DRIVERS): drivers built from the config entry list ENTRIES.")
@@ -124,14 +126,14 @@
           (concat (nth 3 row) (if (ngit-ere-utf8-p)
                                   ngit-userdiff--word-suffix-multibyte
                                 ngit-userdiff--word-suffix))
-          nil))
+          nil nil nil nil nil))
 
 (defun ngit-userdiff--builtins ()
   "Fresh driver alist (NAME . DRIVER) of the built-in drivers."
   (let (out)
     (dolist (row ngit-userdiff--builtin-table)
       (push (cons (car row) (ngit-userdiff--builtin row)) out))
-    (push (cons "default" (vector "default" 'auto nil nil nil nil nil)) out)
+    (push (cons "default" (vector "default" 'auto nil nil nil nil nil nil nil nil nil)) out)
     (nreverse out)))
 
 (defun ngit-userdiff--config-key (key)
@@ -158,11 +160,12 @@ As parse_config_key: NAME may itself contain dots."
 (defun ngit-userdiff--apply (drivers entry)
   "Apply config ENTRY (KEY . VALUE) to the driver alist DRIVERS (userdiff_config)."
   (let* ((key (car entry)) (value (cdr entry)) (split (ngit-userdiff--config-key key)))
-    (when (and split (member (cdr split) '("funcname" "xfuncname" "binary" "wordregex")))
+    (when (and split (member (cdr split) '("funcname" "xfuncname" "binary" "wordregex" "textconv"
+                                                 "command" "trustexitcode" "ngittextconv")))
       (let* ((name (car split)) (type (cdr split))
              (drv (cdr (assoc name drivers))))
         (unless drv
-          (setq drv (vector name 'auto nil nil nil nil nil))
+          (setq drv (vector name 'auto nil nil nil nil nil nil nil nil nil))
           (nconc drivers (list (cons name drv))))
         (cond
          ((member type '("funcname" "xfuncname"))
@@ -174,6 +177,15 @@ As parse_config_key: NAME may itself contain dots."
           (aset drv 1 (if (and (stringp value) (string= (downcase value) "auto"))
                           'auto
                         (ngit--config-boolean-value value key))))
+         ((string= type "textconv") (aset drv 7 (ngit-userdiff--config-string entry)))
+         ((string= type "command") (aset drv 8 (ngit-userdiff--config-string entry)))
+         ((string= type "trustexitcode") (aset drv 9 (ngit--config-boolean-value value key)))
+         ((string= type "ngittextconv")
+          (let ((kind (ngit-userdiff--config-string entry)))
+            (unless (member kind '("" "office"))
+              (ngit--die "fatal: unknown value '%s' for '%s'; ngit has the conversion 'office'"
+                         kind key))
+            (aset drv 10 (and (string= kind "office") 'office))))
          (t (let ((word (ngit-userdiff--config-string entry)))
               ;; userdiff_find_by_name replaces the word regex of a built-in
               ;; driver by its multibyte form after the config is read, in a
@@ -194,8 +206,8 @@ As parse_config_key: NAME may itself contain dots."
 
 (defun ngit-userdiff-driver (repo attr)
   "Driver for diff attribute ATTR of a regular file (diff_filespec_load_driver)."
-  (cond ((eq attr 'set) (vector "diff=true" nil nil nil nil nil nil))
-        ((eq attr 'unset) (vector "!diff" t nil nil nil nil nil))
+  (cond ((eq attr 'set) (vector "diff=true" nil nil nil nil nil nil nil nil nil nil))
+        ((eq attr 'unset) (vector "!diff" t nil nil nil nil nil nil nil nil nil))
         (t (let ((drivers (ngit-userdiff--drivers repo)))
              (or (and (stringp attr) (cdr (assoc attr drivers)))
                  (cdr (assoc "default" drivers)))))))

@@ -209,12 +209,19 @@
                 (ptr-read-bytes addr done))
             (syscall-direct ngit-native--sys-close fd 0 0 0 0 0)))))))
 
+(defvar ngit-diff--textconv)
+(defvar ngit--attr-skip-index)
+(declare-function ngit-diff--conversion "ngit-diff" (repo path mode))
+(declare-function ngit-diff-helper-convert "ngit-diff-helper"
+                  (repo conversion path mode data bin &optional worktree))
+
 (defun ngit-cmd-grep (repo args)
   (let ((number nil) (icase nil) (word nil) (invert nil) (list-files nil)
         (count nil) (cached nil) (mode 'basic) (patterns nil) (tokens nil)
         (rest nil) (paths nil) (trees nil) (pattern-given nil) (done nil)
         (quiet nil) (text nil) (no-name nil) (null nil) (pattern-count 0) (literals nil)
-        (prefix (ngit-paths-prefix repo)) (selected-paths nil) (path-matches nil))
+        (prefix (ngit-paths-prefix repo)) (selected-paths nil) (path-matches nil)
+        (textconv nil))
     (while (and args (not done))
       (setq args (ngit--short-options args "grep" "niwvlcEFGqahz" "e" nil))
       (let ((a (pop args)))
@@ -232,6 +239,8 @@
             (dolist (p (split-string pat "\n"))
               (push p patterns) (push pattern-count tokens) (setq pattern-count (1+ pattern-count)))
             (setq pattern-given t)))
+         ((string= a "--textconv") (setq textconv t))
+         ((string= a "--no-textconv") (setq textconv nil))
          ((member a '("--cached" "--ignore-case" "--word-regexp" "--invert-match" "--line-number"
                       "--files-with-matches" "--count" "--extended-regexp" "--fixed-strings" "--basic-regexp"))
           (cond ((string= a "--cached") (setq cached t))
@@ -312,7 +321,9 @@
           paths (if (ngit-pathspec-magic-p selected-paths)
                     (list (cons selected-paths 'magic))
                   (mapcar #'ngit--ps-item selected-paths)))
-    (let* ((ngit-grep--tokens (nreverse tokens)) (expr (ngit-grep--or))
+    (when textconv (require 'ngit-diff))
+    (let* ((ngit--attr-skip-index (and trees t))
+           (ngit-grep--tokens (nreverse tokens)) (expr (ngit-grep--or))
            (files nil) (case-fold-search icase) (hit-any nil) (index nil))
       (when ngit-grep--tokens (ngit--die "fatal: invalid grep expression"))
       (if trees
@@ -334,6 +345,13 @@
                (display (ngit-paths-relative prefix (aref file 2)))
                (data (if bin (cdr (ngit-read-object repo bin))
                        (ngit-grep--disk-data index (aref file 4))))
+               (conversion (and textconv data
+                                (let ((ngit-diff--textconv t))
+                                  (ngit-diff--conversion repo (aref file 2) #o100644))))
+               (data (if conversion
+                         (ngit-diff-helper-convert repo conversion (aref file 2) #o100644 data
+                                                   bin (null bin))
+                       data))
                (regex-data (and data (not literals) (decode-coding-string data 'utf-8))))
           (when (and data
                      (or invert (ngit-grep--negative-p expr)
@@ -342,7 +360,7 @@
                              (when (if literals (string-search pat data) (string-match-p pat regex-data))
                                (throw 'match t)))
                            nil)))
-            (let ((binary (and (not text) (ngit--binary-p repo (aref file 2) data))))
+            (let ((binary (and (not text) (not conversion) (ngit--binary-p repo (aref file 2) data))))
               (if (and binary literals (not word) (not invert) (not count)
                        (ngit-grep--lookahead-p expr))
                   (progn

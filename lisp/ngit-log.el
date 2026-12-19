@@ -59,6 +59,8 @@
 (defvar ngit-diff--ita-visible)
 (defvar ngit-diff--pickaxe nil)
 (defvar ngit-diff--pickaxe-all)
+(defvar ngit-diff--pickaxe-icase nil
+  "Whether -S and -G ignore case (log -i).")
 (defvar ngit-diff--pickaxe-regex nil)
 (defvar ngit-diff--rename-empty)
 (defvar ngit-diff--rotate-to)
@@ -2961,12 +2963,15 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
       (ngit--emit-summary changes)
       (setq sep (1+ sep)))
     (when (memq 'patch fmts)
+      (setq ngit-diff--queue-total (length changes))
+      (ngit-diff--helpers-p repo)
       (when (> sep 0)
         (if ngit-diff--zero (ngit-diff--emit-machine-record "\0")
           (ngit--emit "\n")))
       (let* ((emit-one
               (lambda (c)
-                (if (/= (aref c 1) ?C) (ngit--emit-patch repo c ngit--ld-context)
+                (if (or (/= (aref c 1) ?C) (ngit-diff--external repo (aref c 8)))
+                    (ngit--emit-patch repo c ngit--ld-context)
                   ;; The shared patch emitter handles rename file pairs. Only the
                   ;; extended header wording differs for a followed copy.
                   (let* ((renamed (copy-sequence c))
@@ -2981,7 +2986,7 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                           (lambda () (ngit--prewarm-diff-attrs repo changes))))))
         (if texts
             (mapc #'ngit--emit texts)
-          (dolist (c changes) (funcall emit-one c)))))))
+          (dolist (c (ngit-diff--external-first repo changes)) (funcall emit-one c)))))))
 
 ;;;; log
 
@@ -3141,7 +3146,10 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
     (ngit--cmd-log-impl repo args))))
 
 (defun ngit--cmd-log-impl (repo args)
-  (let* ((ngit--attr-skip-index t) (pending nil) (flags 0) (paths nil) (seen-rev nil)
+  (let* ((ngit--attr-skip-index t)
+         ;; log and show convert by default but run no external diff.
+         (ngit-diff--pickaxe-icase nil)
+         (ngit-diff--textconv (if ngit--log-diff-options-active ngit-diff--textconv t)) (pending nil) (flags 0) (paths nil) (seen-rev nil)
         (single-worktree nil) (original-args args)
         (ngit--notes-refs nil) (ngit--notes-disabled nil) (ngit--notes-explicit nil)
         (pretty-given nil)
@@ -3479,7 +3487,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 args (cdr v)))
          ((string= a "--all-match") (setq grep (plist-put grep :all-match t)))
          ((string= a "--invert-grep") (setq grep (plist-put grep :invert t)))
-         ((member a '("-i" "--regexp-ignore-case")) (setq grep (plist-put grep :icase t)))
+         ((member a '("-i" "--regexp-ignore-case")) (setq grep (plist-put grep :icase t)
+                                                             ngit-diff--pickaxe-icase t))
          ((member a '("-E" "--extended-regexp")) (setq grep-mode 'extended))
          ((member a '("-F" "--fixed-strings")) (setq grep-mode 'fixed))
          ((member a '("-G" "--basic-regexp")) (setq grep-mode 'basic))
@@ -3851,6 +3860,7 @@ that adds it and the one before (`ngit-xdiff--split-shared')."
         (setq chunks (nreverse chunks))
         ;; A failure (in the caller's own share too) leaves every text to
         ;; be computed in place, so errors come where a serial run has them.
+        (ngit-diff--helpers-p repo)
         (let ((texts (condition-case nil
                          (let ((ngit-diff--parallel-least 2))
                        (ngit-diff--parallel-texts

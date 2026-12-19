@@ -79,9 +79,7 @@
   (if (and ngit-diff--check ngit-diff--check-failed) 2 0))
 
 (defun ngit-log-diff-options--prepare-changes (repo changes)
-  "Validate requested helpers and select REPO's CHANGES when configured."
-  (when (or ngit-diff--ext-diff ngit-diff--textconv)
-    (ngit--log-check-diff-helper-support repo changes))
+  "Select REPO's CHANGES when configured."
   (when (or ngit-diff--filter ngit-diff--pickaxe ngit-diff--rotate-to
             ngit-diff--skip-to ngit-diff--check)
     (when ngit-diff--check (setq ngit-diff--check-lines nil))
@@ -189,33 +187,6 @@
       (setq ngit--ld-formats (cdr parsed))
       (cons t (car parsed))))))
 
-(defun ngit--log-diff-driver (repo path)
-  "Return PATH's configured diff driver, if any."
-  (require 'ngit-match)
-  (let ((driver (cdr (assoc "diff" (ngit-attrs repo path '("diff"))))))
-    (and (stringp driver) driver)))
-
-(defun ngit--log-check-diff-helper-support (repo changes)
-  "Reject requested diff helpers only when REPO/CHANGES would use them."
-  (when (and (memq 'patch ngit--ld-formats) ngit-diff--ext-diff
-             (or (getenv "GIT_EXTERNAL_DIFF")
-                 (ngit-config-get repo "diff.external")
-                 (seq-some
-                  (lambda (change)
-                    (let* ((driver (ngit--log-diff-driver repo (aref change 0)))
-                           (key (and driver (concat "diff." driver ".command"))))
-                      (and key (ngit-config-get repo key))))
-                  changes)))
-    (ngit--die "unsupported diff option --ext-diff"))
-  (when (and (memq 'patch ngit--ld-formats) ngit-diff--textconv
-             (seq-some
-              (lambda (change)
-                (let* ((driver (ngit--log-diff-driver repo (aref change 0)))
-                       (key (and driver (concat "diff." driver ".textconv"))))
-                  (and key (ngit-config-get repo key))))
-              changes))
-    (ngit--die "unsupported diff option --textconv")))
-
 (defun ngit-log-diff-options--run (repo args)
   "Run log with shared diff option state, output capture and line prefix."
   (let* ((has-output (seq-some (lambda (arg)
@@ -238,7 +209,7 @@
             (let* ((ngit--log-diff-options-active t)
                    (ngit-diff--check nil) (ngit-diff--check-lines nil)
                    (ngit-diff--check-failed nil) (ngit-diff--filter nil)
-                   (ngit-diff--ext-diff nil) (ngit-diff--textconv nil)
+                   (ngit-diff--ext-diff nil) (ngit-diff--textconv t)
                    (ngit-diff--force-text nil) (ngit-diff--function-context nil)
                    (ngit-diff--inter-hunk-context
                     (cdr (ngit-diff-context-defaults repo)))

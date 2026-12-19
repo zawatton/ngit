@@ -12,7 +12,7 @@
 (require 'ngit-diff)
 
 (declare-function ngit-show-options--render-objects "ngit-show-options")
-(declare-function ngit-show-options--check-blob-textconv "ngit-show-options")
+(declare-function ngit-show-options-blob-text "ngit-show-options" (repo name data))
 (declare-function ngit-show-options--diff-format-option-p "ngit-show-options")
 
 ;;;; Object dispatch
@@ -38,7 +38,7 @@
        (when (and (member "--textconv" opts)
                   (not (member "--no-textconv" opts)))
          (require 'ngit-show-options)
-         (ngit-show-options--check-blob-textconv repo name))
+         (setq obj (cons 'blob (ngit-show-options-blob-text repo name (cdr obj)))))
        (ngit--emit (cdr obj)))
       ('tree
        (when (aref ngit--log-show-state 0) (ngit--emit "\n"))

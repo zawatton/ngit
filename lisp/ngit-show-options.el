@@ -18,19 +18,23 @@
 (declare-function ngit-history-output-write-file "ngit-history-output")
 
 (defvar ngit--out)
+(defvar ngit-diff--textconv)
+(declare-function ngit-diff--conversion "ngit-diff" (repo path mode))
+(declare-function ngit-diff-helper-convert "ngit-diff-helper"
+                  (repo conversion path mode data bin &optional worktree))
 (defvar ngit--log-show-state)
 
-(defun ngit-show-options--check-blob-textconv (repo name)
-  "Reject configured textconv for raw blob NAME, when unsupported."
+(defun ngit-show-options-blob-text (repo name data)
+  "DATA of the blob NAME, COMMIT:PATH, as `show --textconv' prints it."
   (let* ((colon (string-search ":" name))
-         (path (and colon (substring name (1+ colon)))))
-    (when path
-      (require 'ngit-match)
-      (let* ((driver (cdr (assoc "diff" (ngit-attrs repo path '("diff")))))
-             (key (and (stringp driver)
-                       (concat "diff." driver ".textconv"))))
-        (when (and key (ngit-config-get repo key))
-          (ngit--die "unsupported diff option --textconv"))))))
+         (path (and colon (substring name (1+ colon))))
+         (conversion
+          (and path (progn (require 'ngit-diff)
+                           (let ((ngit-diff--textconv t))
+                             (ngit-diff--conversion repo path #o100644))))))
+    (if conversion
+        (ngit-diff-helper-convert repo conversion path #o100644 data nil)
+      data)))
 
 (defun ngit-show-options--strip-output-options (args)
   "Return ARGS without output-file controls, retaining their other order."

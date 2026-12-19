@@ -129,6 +129,10 @@ output while writing
 fails explicitly; credential helpers have a tighter output limit. This
 queue limit does not truncate pack data or limit the total streamed pack.
 
+Configured text conversions and external diffs (=diff.<driver>.textconv=,
+=diff.<driver>.command=, =diff.external=, =GIT_EXTERNAL_DIFF=) stop with an
+error. =diff.<driver>.ngitTextconv= needs no program.
+
 * Reproducing the Wine corpus
 
 Use an owned Wine prefix. Never point the test at an unrelated user's prefix.

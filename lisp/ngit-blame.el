@@ -14,13 +14,31 @@
 (defvar ngit-blame--blobs nil)
 (defvar ngit-blame--ignore-space nil)
 
+(defvar ngit-diff--textconv)
+(defvar ngit--attr-skip-index)
+(declare-function ngit-diff--conversion "ngit-diff" (repo path mode))
+(declare-function ngit-diff-helper-convert "ngit-diff-helper"
+                  (repo conversion path mode data bin &optional worktree))
+
 (defun ngit-blame--lines (data)
   "Split DATA into records, retaining newlines."
   (ngit-xdiff--split data))
 
-(defun ngit-blame--records (repo bin)
+(defvar ngit-blame--convert nil
+  "Whether diff.<driver>.textconv and ngit's own conversions apply.")
+
+(defun ngit-blame--conversion (repo path)
+  (when ngit-blame--convert
+    (require 'ngit-diff)
+    (let ((ngit-diff--textconv t)) (ngit-diff--conversion repo path #o100644))))
+
+(defun ngit-blame--records (repo bin path)
   (or (gethash bin ngit-blame--blobs)
       (let* ((data (cdr (ngit-read-object repo bin)))
+             (conversion (ngit-blame--conversion repo path))
+             (data (if conversion
+                       (ngit-diff-helper-convert repo conversion path #o100644 data bin)
+                     data))
              (lines (ngit-blame--lines data))
              (diff-lines (if ngit-blame--ignore-space
                              (ngit-blame--whitespace-records data)
@@ -65,8 +83,8 @@
 
 (defun ngit-blame--mapping (repo old new)
   "Map unchanged NEW line indexes to OLD indexes, and changes to -1."
-  (let* ((a (cdr (ngit-blame--records repo (aref old 2))))
-         (b (cdr (ngit-blame--records repo (aref new 2))))
+  (let* ((a (cdr (ngit-blame--records repo (aref old 2) (aref old 1))))
+         (b (cdr (ngit-blame--records repo (aref new 2) (aref new 1))))
          (map (make-vector (length b) -1))
          (script (ngit-xdiff--diff-script a b t)) (x 0) (y 0))
     (dolist (edit script)
@@ -183,7 +201,7 @@
 
 (defun ngit-cmd-blame (repo args)
   (let ((short nil) (email nil) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
-        (abbrev nil) (positional nil) (explicit nil))
+        (abbrev nil) (positional nil) (explicit nil) (textconv t))
     (while args
       (setq args (ngit--short-options args "blame" "sew" "L" nil))
       (let ((a (pop args)))
@@ -193,6 +211,8 @@
               ((string= a "--line-porcelain") (setq porcelain t line-porcelain t))
               ((member a '("--porcelain" "-p")) (setq porcelain t))
               ((string= a "-w") (setq space t))
+              ((string= a "--textconv") (setq textconv t))
+              ((string= a "--no-textconv") (setq textconv nil))
               ((string= a "-L")
                (unless args
                  (require 'ngit-cli-options)
@@ -215,6 +235,9 @@
            (ngit-blame--origins (make-hash-table :test 'equal))
            (ngit-blame--blobs (make-hash-table :test 'equal))
            (ngit-blame--ignore-space space)
+           (ngit-blame--convert textconv)
+           ;; With a revision Git never reads the index.
+           (ngit--attr-skip-index (and (cdr positional) t))
            (start (ngit-blame--origin repo c path)))
       (setq explicit (and (cdr positional) t))
       (unless (or start (not explicit)) (ngit--die "fatal: no such path %s in %s" path rev))
@@ -230,12 +253,16 @@
                 (aset fake 4 (ngit--c-tree c)) (aset fake 10 t)
                 (aset fake 6 (concat "Not Committed Yet <not.committed.yet> " (number-to-string now) " " tz))
                 (aset fake 7 (aref fake 6)) (aset fake 8 (concat "Version of " path " from " path "\n"))
+                (let ((conversion (ngit-blame--conversion repo path)))
+                  (when conversion
+                    (setq data (ngit-diff-helper-convert repo conversion path #o100644
+                                                         data nil t))))
                 (puthash bin (cons (ngit-blame--lines data)
                                    (if space (ngit-blame--whitespace-records data) (ngit-blame--lines data)))
                          ngit-blame--blobs)
                 (setq start (vector fake path bin nil nil nil)))))))
       (unless start (ngit--die "fatal: no such path %s" path))
-      (let* ((lines (car (ngit-blame--records repo (aref start 2))))
+      (let* ((lines (car (ngit-blame--records repo (aref start 2) (aref start 1))))
              (owners (make-vector (length lines) nil)) (selected nil)
              (chosen (make-vector (length lines) nil)) (author-width 0) (file-width 0)
              (line-width 1) (hash-width (if abbrev (if (= abbrev 0) 40 (1+ abbrev))

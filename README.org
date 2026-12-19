@@ -229,6 +229,29 @@ is needed. To stop using the installation, remove ngit's =PATH= entry and the
 =restore= overwrites the selected unstaged content; inspect =diff= first.
 See the [[file:docs/command-reference.org][command reference]] for supported options and pathspecs.
 
+** Compare Word, Excel and PowerPoint files
+
+ngit can show these files as text in diffs without any other program. Name a
+driver in =.gitattributes= and give it ngit's own conversion:
+
+#+begin_src sh
+printf '%s\n' '*.docx diff=office' '*.xlsx diff=office' '*.pptx diff=office' >> .gitattributes
+ngit config diff.office.ngitTextconv office
+#+end_src
+
+It reads docx, xlsx, pptx and OpenDocument files. Paragraphs, table rows and
+cells (with their formulas) become lines; pictures are listed with size and
+checksum. Formatting is not shown, and dates in cells appear as the stored
+numbers. The older doc, xls and ppt formats, encrypted files and damaged files
+give one line with size and SHA-1. =diff=, =log -p=, =show=, =blame=, =-S= and
+=-G= use the text, and so does =grep --textconv=; =--no-textconv= turns it off, and =format-patch= always
+keeps the original bytes unless given =--textconv=.
+
+Git ignores =ngitTextconv=. Git's own =diff.<driver>.textconv=,
+=diff.<driver>.command=, =diff.external= and =GIT_EXTERNAL_DIFF= also work and
+run the configured program as Git does. If a driver has both conversions, ngit
+uses its own. =diff.<driver>.cachetextconv= is accepted, but no cache is kept.
+
 * Remotes and authentication
 :PROPERTIES:
 :CUSTOM_ID: remotes-and-authentication
@@ -347,7 +370,7 @@ config value patterns and --replace-all/--unset-all on multi-valued variables.
 Alternates, multi-pack-index, reftable, split or sparse
 indexes, SHA-256 repositories, copy detection, commit
 signing, index.version for new indexes,
-custom attribute macros and diff drivers, subdirectory path handling
+custom attribute macros, subdirectory path handling
 outside status/diff/add/restore/log/show/grep/blame/ls-tree/ls-files/clean/
 rm/mv/checkout/reset/stash, log -L, notes, tag signing, reset -p,
 checkout/switch -p and sparse checkouts, restore -p, rm/mv --sparse,

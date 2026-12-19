@@ -22,9 +22,14 @@
 (defun ngit--emit (&rest strings)
   (dolist (s strings) (push s ngit--out)))
 
+(defvar ngit--out-externals nil
+  "Output captured from external diffs, which marker lines stand for.")
+(declare-function ngit-diff-helper-expand "ngit-diff-helper" (text &optional divert))
+
 (defun ngit--flush ()
   (when ngit--out
-    (princ (apply #'concat (nreverse ngit--out)))
+    (let ((text (apply #'concat (nreverse ngit--out))))
+      (princ (if ngit--out-externals (ngit-diff-helper-expand text) text)))
     (setq ngit--out nil)))
 
 (defun ngit--die (fmt &rest args)
@@ -934,9 +939,28 @@ fast paths, which use raw bytes."
               (ngit-pack--write-bytes 1 "\n")))))
     0))
 
+(defun ngit--cat-file-textconv (repo name)
+  "Print the blob NAME, COMMIT:PATH, as diff's text conversion shows it."
+  (let* ((hex (condition-case err (ngit-rev-parse repo name)
+                (ngit-fatal (signal (car err) (cdr err)))
+                (error (ngit--die "fatal: Not a valid object name %s" name))))
+         (object (ngit-read-object repo (ngit-unhex hex))))
+    (unless (string-search ":" name)
+      (ngit--die "fatal: <object>:<path> required, only <object> '%s' given" name))
+    (require 'ngit-show-options)
+    (cond ((eq (car object) 'blob)
+           (ngit--emit (ngit-show-options-blob-text repo name (cdr object))))
+          ((eq (car object) 'tree) (ngit--emit-tree repo hex "" nil nil nil))
+          (t (ngit--emit (cdr object))))
+    0))
+
 (defun ngit-cmd-cat-file (repo args)
-  (if (member "--batch-all-objects" args)
-      (ngit--cat-file-batch-all repo args)
+  (cond
+   ((member "--batch-all-objects" args) (ngit--cat-file-batch-all repo args))
+   ((and (equal (car args) "--textconv") (cdr args) (null (cddr args))
+         (not (string-prefix-p "-" (cadr args))))
+    (ngit--cat-file-textconv repo (cadr args)))
+   (t
   (let ((parsed-mode nil) (options '("-t" "-s" "-e" "-p")) (scanning t)
         (cluster-budget (let ((arg (car args)))
                           (if (and (stringp arg) (> (length arg) 2)
@@ -1013,7 +1037,7 @@ fast paths, which use raw bytes."
                                      obj
                                    (ngit-read-object repo (ngit-unhex (ngit-peel repo hex want))))))))
              (t (ngit--die "fatal: unsupported cat-file mode %s" mode))))
-          0))))))
+          0)))))))
 
 (defun ngit--ls-tree-emit (repo hex prefix items display-prefix recursive show-trees name-only zero
                                 directories long abbrev object-only format)
