@@ -20,6 +20,8 @@
 ;; Special variables bound or read here; without these the let-bindings
 ;; below would be lexical and the renderers would not see them.
 (defvar ngit-patch--reverse)
+(defvar ngit-patch--boundary)
+(defvar ngit-patch--part-mark)
 (defvar ngit-diff--mark-blank-eof)
 (defvar ngit--pp-color)
 (defvar ngit-diff-stat--dirstat)
@@ -54,7 +56,9 @@
                                    (ngit--stat-width-fixed 72))
                                (ngit--emit-stat entries)
                                (ngit--emit-summary changes)))
-                           (when changes (ngit--emit "\n"))
+                           (when changes
+                             (ngit--emit "\n" (if (and ngit-patch--boundary (not ngit-patch--no-stat))
+                                                  ngit-patch--part-mark "")))
                            (dolist (change changes)
                              (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)
                                                ngit-patch--reverse))
@@ -90,6 +94,7 @@
                           (dolist (change changes) (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)
                                                ngit-patch--reverse))
                           (apply #'concat (nreverse ngit--out))))
+                 (part (if (and ngit-patch--boundary changes) ngit-patch--part-mark ""))
                  (diff (cond
                         ((and (memq 'dirstat ngit-patch--diff-formats)
                               (not (memq 'stat ngit-patch--diff-formats)))
@@ -107,19 +112,19 @@
                                                 (seq-find (lambda (c) (or (memq (aref c 1) '(?A ?D ?R ?C))
                                                                           (/= (aref c 2) (aref c 4))))
                                                           changes)))
-                                       "\n" "")
+                                       (concat "\n" part) "")
                                    patch)))
                         ((string-empty-p stats)
                          ;; log-tree.c:log_tree_diff_flush preserves the
                          ;; requested summary section even when this commit
                          ;; has no summary rows.
-                         (if (and (memq 'summary ngit-patch--diff-formats)
+                         (if (and changes (memq 'summary ngit-patch--diff-formats)
                                   (not (memq 'stat ngit-patch--diff-formats)))
                              (concat "\n" patch)
                            patch))
                         (t (concat (if (memq 'stat ngit-patch--diff-formats)
                                        "---\n" "\n")
-                                   stats "\n" patch)))))
+                                   stats "\n" part patch)))))
             (ngit--emit (if note
                             (let ((body (if (string-prefix-p "---\n" diff)
                                             (substring diff 4)

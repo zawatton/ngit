@@ -11,13 +11,16 @@
 
 ;;; Code:
 
+(defvar ngit-diff-format--line-prefix)
 (declare-function ngit-ident "ngit-commit" (repo who))
 (declare-function ngit--config-boolean-value "ngit-config" (value key &optional environment))
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--die-with "ngit-cli" (status fmt &rest args))
 (declare-function ngit--option-missing "ngit-cli" (command option))
 (declare-function ngit-patch-base-info "ngit-format-patch-base" (repo base-option auto-base hexes))
-(declare-function ngit-patch-base-insert "ngit-format-patch-base" (mail info))
+(declare-function ngit-patch-base-insert "ngit-format-patch-base" (mail info tail))
+(declare-function ngit-patch--signature-text "ngit-format-patch" ())
+(declare-function ngit-patch--tail "ngit-format-patch" ())
 
 (defun ngit-patch-thread--email (repo)
   "The committer e-mail of REPO, as git_committer_info(IDENT_NO_NAME)."
@@ -64,16 +67,17 @@ letter the mail numbered 1 still appends the cover's."
         ((and (eq mode 'shallow) refs (or (not cover) (> nr 1))) refs)
         (t (append refs (list previous)))))
 
-(defun ngit-patch-thread--headers (mail id refs)
+(defun ngit-patch-thread--headers (mail id refs &optional prefix)
   "Insert Message-ID ID and In-Reply-To/References from REFS into MAIL.
+PREFIX is the --line-prefix text; Git leaves it out before References.
 log-tree.c log_write_email_headers prints them after the From line."
   (let ((at (string-match "\n" mail)))
     (if (not at) mail
       (setq at (1+ at))
       (concat (substring mail 0 at)
-              (if id (concat "Message-ID: <" id ">\n") "")
+              (if id (concat prefix "Message-ID: <" id ">\n") "")
               (if refs
-                  (concat "In-Reply-To: <" (car (last refs)) ">\n"
+                  (concat prefix "In-Reply-To: <" (car (last refs)) ">\n"
                           "References: <" (mapconcat #'identity refs ">\n\t<") ">\n")
                 "")
               (substring mail at)))))
@@ -149,7 +153,8 @@ The command line wins: cmd_format_patch parses it after the config."
 
 (defun ngit-patch-series-cover (series mail)
   "The cover letter MAIL with the SERIES base information and headers."
-  (when (aref series 12) (setq mail (ngit-patch-base-insert mail (aref series 12))))
+  (when (aref series 12) (setq mail (ngit-patch-base-insert mail (aref series 12)
+                                                             (ngit-patch--signature-text))))
   (when (aref series 0)
     (aset series 9 (ngit-patch-thread--message-id "cover" (aref series 10) (aref series 11))))
   (if (or (aref series 9) (aref series 8))
@@ -161,13 +166,14 @@ The command line wins: cmd_format_patch parses it after the config."
 FIRST is non-nil for the first patch, which carries the base information
 when there is no cover letter (print_bases runs once)."
   (when (and first (aref series 12) (not (aref series 13)))
-    (setq mail (ngit-patch-base-insert mail (aref series 12))))
+    (setq mail (ngit-patch-base-insert mail (aref series 12) (ngit-patch--tail))))
   (when (aref series 0)
     (aset series 8 (ngit-patch-thread--next-refs
                     (aref series 8) (aref series 9) (aref series 0) (aref series 13) nr))
     (aset series 9 (ngit-patch-thread--message-id hex (aref series 10) (aref series 11))))
   (if (or (aref series 9) (aref series 8))
-      (ngit-patch-thread--headers mail (aref series 9) (aref series 8))
+      (ngit-patch-thread--headers mail (aref series 9) (aref series 8)
+                                  ngit-diff-format--line-prefix)
     mail))
 
 (provide 'ngit-format-patch-series)

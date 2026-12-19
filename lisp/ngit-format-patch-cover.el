@@ -21,6 +21,11 @@
 (declare-function ngit-diff--advanced-option-p "ngit-diff")
 
 (defvar ngit-patch--reverse)
+(defvar ngit-patch--zero-commit)
+(defvar ngit-patch--extra-headers)
+(defvar ngit-patch--mboxrd)
+(declare-function ngit-patch--signature-text "ngit-format-patch" ())
+(declare-function ngit-patch-mail-quote-from "ngit-format-patch-mail" (text))
 (defvar ngit--out)
 (defvar ngit-patch--detect)
 (defvar ngit-patch--relative-active)
@@ -52,7 +57,10 @@
                             (string-match-p "\\`-U[0-9]+\\'" arg)
                             ;; Diff options parsed by format-patch and consumed
                             ;; by show_diffstat in builtin/log.c.
-                            (member arg '("-p" "-R" "--no-stat" "--stat" "--summary"
+                            ;; The prefixes do not show in a diffstat, and
+                            ;; --ignore-if-in-upstream is no diff option.
+                            (member arg '("--no-prefix" "--ignore-if-in-upstream"
+                                          "--no-ignore-if-in-upstream" "-p" "-R" "--no-stat" "--stat" "--summary"
                                          "--numstat" "--shortstat" "--dirstat"
                                          "--dirstat-by-file" "--cumulative"
                                          "--compact-summary" "--no-compact-summary"
@@ -226,8 +234,10 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
           (unless (or (gethash p listed) (member p boundary)) (push p boundary)))))
     (and boundary (null (cdr boundary)) (car boundary))))
 
-(defun ngit-patch-cover-letter (repo hexes total numbered items branch mode description-file)
-  "Return the cover letter mail for the series HEXES (oldest first)."
+(defun ngit-patch-cover-letter (repo hexes total numbered items branch mode description-file
+                                     &optional walked)
+  "Return the cover letter mail for the series HEXES (oldest first).
+WALKED lists the commits before --ignore-if-in-upstream dropped some."
   (let* ((commits (mapcar (lambda (hex) (ngit-parse-commit-object repo (ngit-commit hex))) hexes))
          (head (car (last hexes)))
          (committer (ngit--split-ident (ngit-ident repo "COMMITTER")))
@@ -243,9 +253,9 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
                                 rest (cdr rest))))
                       found))
          (text (ngit-patch-cover--text repo branch mode description-file))
-         (origin (ngit-patch-cover--origin repo hexes))
+         (origin (ngit-patch-cover--origin repo (or walked hexes)))
          (ngit--out nil))
-    (ngit--emit "From " head " Mon Sep 17 00:00:00 2001\n"
+    (ngit--emit "From " (if ngit-patch--zero-commit (make-string (length head) ?0) head) " Mon Sep 17 00:00:00 2001\n"
                 (ngit-patch--from (car committer))
                 "Date: " (ngit-show-date (nth 1 committer) (nth 2 committer) '(rfc)) "\n"
                 (ngit-patch--subject-prefix (car text) 0 total numbered
@@ -253,8 +263,10 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
                 (if eight-bit
                     "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
                   "")
+                ngit-patch--extra-headers
                 "\n"
-                (ngit-patch-cover--remainder (cdr text))
+                (let ((body (ngit-patch-cover--remainder (cdr text))))
+                  (if ngit-patch--mboxrd (ngit-patch-mail-quote-from body) body))
                 "\n"
                 (ngit-patch-cover--shortlog repo commits))
     ;; show_diffstat: origin..head with --summary --stat, then a newline.
@@ -288,7 +300,7 @@ oldest first, wrapped at 72 columns with indents 2 and 4."
                           stat)))
           (ngit--emit-summary changes)
           (ngit--emit "\n"))))
-    (ngit--emit "-- \n" ngit-patch--version "\n\n")
+    (ngit--emit (ngit-patch--signature-text))
     (apply #'concat (nreverse ngit--out))))
 
 (provide 'ngit-format-patch-cover)

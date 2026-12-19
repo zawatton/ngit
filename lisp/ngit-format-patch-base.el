@@ -100,14 +100,14 @@ commit_patch_id is diff.c's stable patch id."
       (let ((hex (ngit--c-hex c)))
         (unless (gethash hex series)
           (let ((id (ngit-seq-patch-id repo hex)))
-            (unless id (ngit--die-with 128 "fatal: cannot get patch id"))
+            ;; The id of a commit without changes is all zeros.
+            (unless id (setq id (make-string 20 0)))
             (push (ngit-hex id) ids)))))
     (cons base ids)))
 
-(defun ngit-patch-base-insert (mail info)
-  "print_bases: INFO's lines before MAIL's closing signature.
-format-patch always ends a mail with \"-- \\n\", the version and a blank line."
-  (let ((at (- (length mail) (+ 4 (length ngit-patch--version) 2))))
+(defun ngit-patch-base-insert (mail info tail)
+  "print_bases: INFO's lines before the TAIL that closes MAIL."
+  (let ((at (- (length mail) (length tail))))
     (concat (substring mail 0 at)
             "\nbase-commit: " (car info) "\n"
             (mapconcat (lambda (id) (concat "prerequisite-patch-id: " id "\n")) (cdr info) "")

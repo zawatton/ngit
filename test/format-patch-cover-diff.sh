@@ -57,7 +57,7 @@ for opts in \
   '--diff-algorithm=minimal' '--diff-algorithm=patience' \
   '--diff-algorithm=histogram' '--color=always' '--color-moved' \
   '--color-moved=plain' '--word-diff' '--word-diff=color' \
-  '--word-diff=porcelain' '--ignore-matching-lines=first'; do
+  '--word-diff=porcelain' '--ignore-matching-lines=first' '--no-prefix'; do
   # shellcheck disable=SC2086
   check "$opts" $opts
   # shellcheck disable=SC2086
@@ -107,7 +107,7 @@ for cfg in format.coverLetter=true color.ui=always diff.colorMoved=zebra \
   check_cfg "$cfg" --stat
 done
 # Options whose cover-letter effect is not ported must fail loudly.
-for opt in -W --no-prefix --inter-hunk-context=2; do
+for opt in -W --inter-hunk-context=2; do
   "$ngit" format-patch --stdout --cover-letter -2 "$opt" >"$out/ngit" 2>"$out/err"; ns=$?
   if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
   else fail=$((fail + 1)); echo "FAIL refusal $opt (status $ns)"; fi

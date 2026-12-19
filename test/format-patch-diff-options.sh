@@ -122,7 +122,7 @@ for cfg in format.coverLetter=true color.ui=always diff.colorMoved=zebra \
   check_cfg "$cfg" --stat
 done
 # Unsupported options still fail loudly.
-for opt in -W --no-prefix --inter-hunk-context=2; do
+for opt in -W --inter-hunk-context=2; do
   "$ngit" format-patch --stdout --cover-letter -2 "$opt" >"$out/ngit" 2>"$out/err"; ns=$?
   if [ "$ns" != 0 ] && [ ! -s "$out/ngit" ] && [ -s "$out/err" ]; then pass=$((pass + 1))
   else fail=$((fail + 1)); echo "FAIL refusal $opt (status $ns)"; fi
