@@ -701,9 +701,11 @@ parsed entry by entry."
 
 (defun ngit--tree-bin (c) (ngit-unhex (ngit--c-tree c)))
 
-(defvar ngit--rv-follow nil)
-(defvar ngit--rv-follow-paths nil)
-(defvar ngit--rv-follow-changes nil)
+(defvar ngit--rv-follow nil "The path --follow is at, or nil.")
+(defvar ngit--rv-follow-state nil
+  "`pattern' while `ngit--rv-follow' is the given pathspec, else `literal'.")
+(defvar ngit--rv-follow-changes nil
+  "Alist ((COMMIT . BASE) . CHANGES) for the commit looked at last.")
 (defvar ngit--rv-simplify-merges nil)
 (defvar ngit--rv-ancestry nil)
 (defvar ngit--rv-left-right nil)
@@ -782,40 +784,54 @@ compete with exact renames before any inexact candidate is considered."
         (aset found 8 (aref spec 0))
         found))))
 
-(defun ngit--follow-simplify (c)
-  "Follow one path through C's parent edges, retaining its rename diff."
-  (let* ((repo ngit--rv-repo)
-         (path (or (gethash c ngit--rv-follow-paths) ngit--rv-follow))
-         (parents (ngit--c-parents c)) (same nil) (result nil))
-    (puthash c path ngit--rv-follow-paths)
-    (dolist (p (or parents '(nil)))
-      (when p (ngit--parse p))
-      (let* ((changes (ngit-diff-trees repo (and p (ngit--tree-bin p)) (ngit--tree-bin c)))
-             (selected nil) (old-path path))
-        (dolist (ch changes)
-          (when (string= (aref ch 0) path)
-            (when (and p (= (aref ch 1) ?M) ngit--ld-break-scores)
-              ;; --follow follows only the selected path when it exists in
-              ;; both trees. Break that pair in isolation so an unrelated
-              ;; added file cannot claim it as a copy source.
-              (setq ch (car (ngit--diffcore-apply-options
-                             repo (list ch) nil ngit--ld-minimum nil nil
-                             ngit--ld-break-scores))))
+(defun ngit--follow-path-p (path)
+  "Whether the followed pathspec selects PATH."
+  (or (string= path ngit--rv-follow)
+      (string= ngit--rv-follow "")
+      (string-prefix-p (if (string-suffix-p "/" ngit--rv-follow) ngit--rv-follow
+                         (concat ngit--rv-follow "/"))
+                       path)
+      (and (eq ngit--rv-follow-state 'pattern)
+           (ngit--glob-special-p ngit--rv-follow 0)
+           (ngit-wildmatch ngit--rv-follow path))))
+
+(defun ngit--follow-changes (repo c base)
+  "Changes of the followed path from BASE (a commit or `root') to C.
+As in tree-diff.c's try_to_follow_renames, a rename moves
+`ngit--rv-follow' to the old name for every commit shown after this one,
+on whatever branch, so the result is kept for a second look at C."
+  (let* ((key (cons c base))
+         (seen (assoc key ngit--rv-follow-changes)))
+    (if seen (cdr seen)
+      (let* ((parent (and (not (eq base 'root)) base))
+             (old (and parent (ngit--tree-bin parent))) (new (ngit--tree-bin c))
+             (changes
+              (unless (and (or (eq ngit--rv-follow-state 'literal)
+                               (not (ngit--glob-special-p ngit--rv-follow 0)))
+                           parent
+                           (equal (ngit--literal-entry repo old ngit--rv-follow)
+                                  (ngit--literal-entry repo new ngit--rv-follow)))
+                (ngit-diff-trees repo old new)))
+             (selected nil) (found nil))
+        (dolist (ch (seq-filter (lambda (ch) (ngit--follow-path-p (aref ch 0))) changes))
+          (when (and parent (string= (aref ch 0) ngit--rv-follow))
             ;; With -R the added file is a deletion, which is not followed.
-            (when (and p (= (aref ch 1) ?A) (not ngit--ld-reverse))
-              ;; tree-diff.c:try_to_follow_renames carries rename_score into this diff.
-              (setq ch (ngit--follow-copy repo p ch changes ngit--ld-minimum)))
-            (when (memq (aref ch 1) '(?R ?C)) (setq old-path (aref ch 8)))
-            (push (if ngit--ld-reverse (ngit-diff--reverse-change repo ch) ch) selected)))
-        (setq selected (nreverse selected))
-        (when (and p (not (gethash p ngit--rv-follow-paths)))
-          (puthash p old-path ngit--rv-follow-paths))
-        (when (null result) (setq result selected))
-        (when (and p (null selected) (null same)) (setq same p))))
-    (cond
-     (same (aset c 2 (list same)) (ngit--set c ngit-treesame))
-     ((null result) (ngit--set c ngit-treesame)))
-    (puthash c result ngit--rv-follow-changes)))
+            (when (and (= (aref ch 1) ?A) (not ngit--ld-reverse))
+              (setq ch (ngit--follow-copy repo parent ch changes ngit--ld-minimum))
+              (when (memq (aref ch 1) '(?R ?C)) (setq found ch))))
+          (push (if ngit--ld-reverse (ngit-diff--reverse-change repo ch) ch) selected))
+        ;; The pair found replaces everything else the pathspec selected.
+        (setq selected (if found (list found)
+                         (ngit--log-diffcore repo old (nreverse selected))))
+        (when found
+          (setq ngit--rv-follow (aref found 8) ngit--rv-follow-state 'literal))
+        (when ngit--log-diff-options-active
+          (setq selected (ngit-log-diff-options--prepare-changes repo selected)))
+        ;; Only the commit at hand is looked at again.
+        (unless (eq c (car (car (car ngit--rv-follow-changes))))
+          (setq ngit--rv-follow-changes nil))
+        (push (cons key selected) ngit--rv-follow-changes)
+        selected))))
 
 (defun ngit--history-reaches (c target)
   "Whether C reaches TARGET through original parents, without walk flags."
@@ -928,7 +944,7 @@ This follows revision.c:limit_left_right after cherry selection."
 ;;;; Simplification (try_to_simplify_commit)
 
 (defun ngit--try-to-simplify (c)
-  (if ngit--rv-follow (ngit--follow-simplify c)
+  (progn
    (when ngit--rv-paths
     (let ((repo ngit--rv-repo))
       (if (null (ngit--c-parents c))
@@ -2736,15 +2752,35 @@ NUL path fields remain grouped in their record."
 
 (defvar ngit--ld-reverse nil "Whether -R swaps the two sides of log's diffs.")
 
+(defun ngit--log-diffcore (repo old-tree changes)
+  "Run the requested rename, copy and rewrite detection on log's CHANGES."
+  (cond
+   ((or ngit--ld-copies ngit--ld-break-scores)
+    (let ((copy-sources (and ngit--ld-copies-harder
+                             (ngit--copy-harder-sources repo old-tree changes))))
+      (when (and copy-sources (or ngit--rv-follow ngit--rv-paths) (not ngit--ld-full-diff))
+        (setq copy-sources
+              (seq-filter (lambda (source)
+                            (let ((path (aref (aref source 1) 0)))
+                              (if ngit--rv-follow (ngit--follow-path-p path)
+                                (eq (ngit--log-path-class path nil nil) 'full))))
+                          copy-sources)))
+      (ngit--diffcore-apply-options repo changes ngit--ld-renames
+                                    ngit--ld-minimum ngit--ld-copies
+                                    copy-sources ngit--ld-break-scores)))
+   (ngit--ld-renames (ngit-diffcore-rename repo changes nil ngit--ld-minimum))
+   (t changes)))
+
 (defun ngit--log-changes (repo c)
   "The changes log shows for commit C, or nil when it shows no diff."
-  (if ngit--rv-follow (gethash c ngit--rv-follow-changes)
+  (progn
    (let* ((parents (ngit--c-parents c))
          (base (cond (ngit--ld-parent ngit--ld-parent) ((null parents) (if ngit--ld-show-root 'root 'none))
                      ((and (cdr parents) (not ngit--rv-first-parent)) 'none)
                      (t (car parents)))))
     (unless (eq base 'none)
       (unless (eq base 'root) (ngit--parse base))
+      (if ngit--rv-follow (ngit--follow-changes repo c base)
       (let* ((old-tree (and (not (eq base 'root)) (ngit--tree-bin base)))
              (changes (ngit-diff-trees repo old-tree (ngit--tree-bin c))))
         (when (and ngit--rv-paths (not ngit--ld-full-diff))
@@ -2755,26 +2791,10 @@ NUL path fields remain grouped in their record."
         ;; diff_change swaps the sides before diffcore sees them.
         (when ngit--ld-reverse
           (setq changes (mapcar (lambda (ch) (ngit-diff--reverse-change repo ch)) changes)))
-        (cond
-         ((or ngit--ld-copies ngit--ld-break-scores)
-          (let ((copy-sources (and ngit--ld-copies-harder
-                                   (ngit--copy-harder-sources repo old-tree changes))))
-            (when (and copy-sources ngit--rv-paths (not ngit--ld-full-diff))
-              (setq copy-sources
-                    (seq-filter (lambda (source)
-                                  (eq (ngit--log-path-class
-                                       (aref (aref source 1) 0) nil nil)
-                                      'full))
-                                copy-sources)))
-            (setq changes
-                  (ngit--diffcore-apply-options repo changes ngit--ld-renames
-                                                ngit--ld-minimum ngit--ld-copies
-                                                copy-sources ngit--ld-break-scores))))
-         (ngit--ld-renames
-          (setq changes (ngit-diffcore-rename repo changes nil ngit--ld-minimum))))
+        (setq changes (ngit--log-diffcore repo old-tree changes))
         (when ngit--log-diff-options-active
           (setq changes (ngit-log-diff-options--prepare-changes repo changes)))
-        changes)))))
+        changes))))))
 
 (defun ngit--stat-one (repo c &optional context)
   "The diffstat of change C: (ADDED DELETED BINARY), or nil to omit it."
@@ -3191,7 +3211,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
         (decorate-given nil)
         (grep nil) (grep-mode 'basic)
         (print-parents nil) (graph nil)
-        (ngit--rv-follow nil) (ngit--rv-follow-paths nil)
+        (ngit--rv-follow nil) (ngit--rv-follow-state nil)
         (ngit--rv-follow-changes nil)
         (ngit--rv-simplify-merges nil) (ngit--rv-ancestry nil)
         (ngit--rv-left-right nil) (ngit--rv-cherry nil)
@@ -3626,9 +3646,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (not (ngit-repo-toplevel repo))
                 (file-exists-p (expand-file-name ".mailmap" (ngit-repo-toplevel repo))))))
     (when ngit--rv-follow
-      (setq ngit--rv-follow-paths (make-hash-table :test 'eq)
-            ngit--rv-follow-changes (make-hash-table :test 'eq))
-      (unless (= (length paths) 1) (ngit--die "fatal: --follow requires exactly one pathspec")))
+      (unless (and (= (length paths) 1) (not ngit--ld-full-diff)) (ngit--die "fatal: --follow requires exactly one pathspec")))
     (when paths
       (setq ngit--rv-paths (ngit--log-pathspec repo paths)))
     (when ngit--rv-follow
@@ -3642,6 +3660,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                         (when (and (> (length item) (car magic)) (aref item (car magic)))
                           (ngit--die "fatal: pathspec magic not supported by --follow: '%s'"
                                      (cdr magic)))))
+                    (when (and (vectorp item) (aref item 1))
+                      (setq ngit--rv-follow-state 'literal))
                     (if (vectorp item) (aref item 0) item)))
               (caar ngit--rv-paths))))
     ;; Default revision, unless a revision option was given (even one that
@@ -3655,18 +3675,14 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (ngit--die "fatal: your current branch '%s' does not have any commits yet"
                            (substring raw 16))
               (ngit--bad-revision "HEAD"))))))
-    ;; Only a file can be followed; a directory or wildcard selects as usual.
-    (when (and ngit--rv-follow
-               (let ((path ngit--rv-follow) (directory nil) (file nil))
-                 (dolist (p pending)
-                   (let ((entry (progn
-                                  (ngit--parse (car p))
-                                  (ngit--literal-entry repo (ngit--tree-bin (car p)) path))))
-                     (cond ((null entry)) ((= (car entry) ngit-mode-tree) (setq directory t))
-                           (t (setq file t)))))
-                 (and (not file)
-                      (or directory (ngit--glob-special-p path 0)))))
-      (setq ngit--rv-follow nil))
+    ;; revision.c does not prune with --follow: the path changes on the
+    ;; way.  Each commit is diffed when its turn comes and hidden when the
+    ;; followed path did not change.
+    (when ngit--rv-follow
+      (setq ngit--rv-paths nil
+            ngit--rv-follow-state (or ngit--rv-follow-state 'pattern))
+      (require 'ngit-log-diff-options)
+      (ngit-log-diff-options--select))
     ;; Format.
     (let* ((spec (cadr fmt))
            (kind (car fmt))
@@ -3716,7 +3732,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (setq c (pop commits)))
             (setq c (ngit--log-next repo)))
           (while c
-            (let ((entries (if (and (eq ngit--ld-merge 'separate) ngit--ld-formats
+            (let ((entries (if (and (eq ngit--ld-merge 'separate)
+                                          (or ngit--ld-formats ngit--ld-selection-only)
                                           (not ngit--rv-first-parent)
                                           (cdr (ngit--c-parents c)))
                                      (ngit--c-parents c) (list nil))))
@@ -3733,11 +3750,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                               (and (or ngit--ld-formats ngit--ld-selection-only)
                                    (ngit--log-changes repo c)))))
               (when (and (or (null parent) changes)
-                         (or (not ngit--ld-selection-only) changes)
-                         ;; --follow hides commits without a diff (builtin/log.c),
-                         ;; and a merge has one only with -m, -c or --cc.
-                         (not (and ngit--rv-follow (null parent) (not combined)
-                                   (cdr (ngit--c-parents c)) (not ngit--rv-first-parent))))
+                         (or (not ngit--ld-selection-only) changes combined))
               ;; show_log
               (when (and shown-one (not terminator))
                 (unless (and ngit-diff--zero (not terminator))

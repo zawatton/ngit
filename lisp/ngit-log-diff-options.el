@@ -14,6 +14,10 @@
 (declare-function ngit--log-changes "ngit-log" (repo c))
 (declare-function ngit-walk-next "ngit-log" ())
 (defvar ngit--rv-max-count)
+(defvar ngit--rv-reverse)
+(defvar ngit--rv-first-parent)
+(defvar ngit--ld-merge)
+(defvar ngit--ld-parent)
 (defvar ngit--ld-selection-only)
 (defvar ngit--ld-selection-count)
 
@@ -58,13 +62,31 @@
 (defvar ngit--out)
 (defvar ngit--invocation-directory)
 
+(defun ngit-log-diff-options--select ()
+  "Show only commits with a selected diff, and count only those.
+With --reverse the commits are counted before they are selected."
+  (unless ngit--ld-selection-only
+    (setq ngit--ld-selection-only t)
+    (unless ngit--rv-reverse
+      (setq ngit--ld-selection-count (and (>= ngit--rv-max-count 0) ngit--rv-max-count)
+            ngit--rv-max-count -1))))
+
+(defun ngit-log-diff-options--shown-p (repo c)
+  "Whether REPO's commit C has a selected diff, or is a merge shown combined."
+  (cond ((or ngit--rv-first-parent (null (cdr (ngit--c-parents c))))
+         (ngit--log-changes repo c))
+        ((and ngit--ld-formats (memq ngit--ld-merge '(dense combined))) t)
+        ((eq ngit--ld-merge 'separate)
+         (let ((shown nil))
+           (dolist (parent (ngit--c-parents c))
+             (let ((ngit--ld-parent parent))
+               (when (ngit--log-changes repo c) (setq shown t))))
+           shown))))
+
 (defun ngit-log-diff-options--finish-parse ()
   "Apply history selection and check modes after parsing log arguments."
   (when (or ngit-diff--pickaxe ngit-diff--filter)
-    (setq ngit--ld-selection-only t
-          ngit--ld-selection-count (and (>= ngit--rv-max-count 0)
-                                        ngit--rv-max-count)
-          ngit--rv-max-count -1))
+    (ngit-log-diff-options--select))
   ;; diff_setup_done suppresses every normal output format for --check.
   (when ngit-diff--check (setq ngit--ld-formats '(check))))
 
@@ -99,7 +121,7 @@
                 (or (null ngit--ld-selection-count)
                     (> ngit--ld-selection-count 0))
                 (setq candidate (ngit-walk-next)))
-      (if (ngit--log-changes repo candidate)
+      (if (ngit-log-diff-options--shown-p repo candidate)
           (progn
             (setq found candidate)
             (when ngit--ld-selection-count

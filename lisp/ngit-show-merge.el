@@ -297,7 +297,10 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
 
 (defun ngit--show-merge-diff (repo c)
   "Combined name/patch output; statistics compare against the first parent."
-  (let ((parent-changes nil) (fmts ngit--ld-formats))
+  (let ((parent-changes nil) (fmts ngit--ld-formats)
+        ;; combine-diff.c follows renames on a copy of the options.
+        (ngit--rv-follow ngit--rv-follow) (ngit--rv-follow-state ngit--rv-follow-state)
+        (ngit--rv-follow-changes nil))
     (dolist (p (ngit--c-parents c))
       (ngit--parse p)
       (let ((ngit--rv-first-parent t))
