@@ -13,6 +13,7 @@
 (require 'ngit-switch)
 
 (defvar ngit-diff--inter-hunk-context)
+(defvar ngit--invocation-directory)
 (declare-function ngit-diff-context-defaults "ngit-diff" (repo))
 (declare-function ngit--status-config "ngit-status" (repo))
 
@@ -266,10 +267,44 @@ The caller has already stored the stash; a failed removal must retain it."
             (setq added t)))))
     (if added (sort out (lambda (a b) (string< (aref a 0) (aref b 0)))) out))))
 
+(defun ngit--stash-add (repo paths force)
+  "Add PATHS, with FORCE ignored ones too, as Git's child of stash push -u does.
+Return nil when it fails: the stash is then kept and so are the changes."
+  (let* ((arguments (mapcar (lambda (path) (ngit-command-path-origin repo path)) paths))
+         (top (file-name-as-directory (ngit-repo-toplevel repo)))
+         (default-directory top)
+         (ngit--invocation-directory top))
+    (aset repo 7 nil)
+    (ngit--flush)
+    (condition-case err
+        (eq 0 (ngit-cmd-add repo (append (and force '("--force")) '("--") arguments)))
+      (ngit-fatal
+       (ngit--flush)
+       (ngit-native-write-stderr (concat (cadr err) "\n"))
+       nil))))
+
+(defun ngit--stash-misses (repo paths items entries)
+  "Return error lines for the PATHS, compiled as ITEMS, that miss ENTRIES, or nil."
+  (let ((remaining items) (misses nil) (hit nil) (lines nil))
+    (dolist (p paths)
+      (let ((item (pop remaining)))
+        (cond ((and (vectorp (car item)) (aref (car item) 4)) (push (cons p t) misses))
+              ((ngit--stash-index-matches-p entries item) (setq hit t))
+              (t (push (cons p nil) misses)))))
+    ;; An exclusion-only list has an implicit positive item left over.
+    (when (and remaining (ngit--stash-index-matches-p entries (car remaining))) (setq hit t))
+    (dolist (miss misses)
+      (unless (and hit (cdr miss))
+        (push (format "error: pathspec '%s' did not match any file(s) known to git\n"
+                      (ngit-command-path-origin repo (car miss)))
+              lines)))
+    (and lines (apply #'concat lines))))
+
 (defun ngit--stash-push (repo args &optional option-command)
   (setq option-command (or option-command "stash push"))
   (when (equal args '("-h")) (ngit--option-help option-command))
-  (let ((message nil) (keep nil) (untracked nil) (quiet nil) (paths nil) (all nil) (staged-only nil))
+  (let ((message nil) (keep nil) (untracked nil) (quiet nil) (paths nil) (all nil) (staged-only nil)
+        (status 0))
     (while args
                (setq args (ngit--short-options args option-command "kuaSq" "m" nil))
       (let ((a (pop args)))
@@ -317,20 +352,9 @@ The caller has already stored the stash; a failed removal must retain it."
                         (seq-filter (lambda (p) (ngit--stash-covered-p items p))
                                     (car (ngit-add-untracked repo '("") (ngit--tracked-set old)))))))
       (when (and paths (not untracked))
-        (let ((remaining items) (misses nil) (hit nil) (excluded nil))
-          (dolist (p paths)
-            (let ((item (pop remaining)))
-              (cond ((and (vectorp (car item)) (aref (car item) 4)) (push (cons p t) misses))
-                    ((ngit--stash-index-matches-p old item) (setq hit t))
-                    (t (push (cons p nil) misses)))))
-          ;; An exclusion-only list has an implicit positive item left over.
-          (when (and remaining (ngit--stash-index-matches-p old (car remaining))) (setq hit t))
-          (dolist (miss misses)
-            (unless (and hit (cdr miss))
-              (push (format "error: pathspec '%s' did not match any file(s) known to git\n"
-                            (ngit-command-path-origin repo (car miss))) excluded)))
-          (when excluded
-            (ngit--die-with 1 "%sDid you forget to 'git add'?" (apply #'concat excluded)))))
+        (let ((misses (ngit--stash-misses repo paths items old)))
+          (when misses
+            (ngit--die-with 1 "%sDid you forget to 'git add'?" misses))))
       ;; Git checks staged changes first, then diff-files (including clean
       ;; gitlinks).  Both quick diffs stop at the first visible change.
       (let* ((modules 'unread)
@@ -390,7 +414,10 @@ The caller has already stored the stash; a failed removal must retain it."
             (let ((entries nil))
               (ngit-wt-setup (ngit-repo-toplevel repo))
               (dolist (p unames)
-                (unless (string-suffix-p "/" p)
+                (if (string-suffix-p "/" p)
+                    ;; A nested repository cannot be saved.
+                    (ngit-native-write-stderr
+                     (concat "Ignoring path " (decode-coding-string p 'utf-8) "\n"))
                   (push (ngit--new-entry repo p (ngit-wt-lstat p) t nil nil) entries)))
               (setq ucommit
                     (ngit--stash-commit repo (ngit-ct-update repo (ngit-ct-new) (vconcat (nreverse entries)))
@@ -416,21 +443,39 @@ The caller has already stored the stash; a failed removal must retain it."
             (unless (file-exists-p log) (ngit-write-file log ""))
             (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") msg t)
             (unless quiet (ngit--emit "Saved working directory and index state " (decode-coding-string msg 'utf-8) "\n"))
+            ;; Git adds the pathspecs before it removes anything.
+            (if (and paths untracked (not (ngit--stash-add repo paths all)))
+                (setq status 1)
             (dolist (p unames)
               (unless (string-suffix-p "/" p)
                 (ngit--unlink-entry repo (ngit--switch-entry p #o100644 nil nil))))
             (if staged-only
                 (ngit--stash-remove-staged repo base staged paths keep quiet)
             (if paths
-                (ngit--stash-restore-paths repo base (append names unames))
+                (let ((nested (mapcar (lambda (p) (substring p 0 -1))
+                                      (seq-filter (lambda (p) (string-suffix-p "/" p)) unames))))
+                  (ngit--stash-restore-paths
+                   repo base (append names nested
+                                     (seq-remove (lambda (p) (string-suffix-p "/" p)) unames)))
+                  ;; The add above recorded them; their directories stay.
+                  (dolist (p nested)
+                    (ngit-native-write-stderr
+                     (format "warning: unable to rmdir '%s': Directory not empty\n"
+                             (decode-coding-string p 'utf-8)))))
               (if (and ref (string-prefix-p "ref: " ref))
                   (ngit-cmd-reset repo '("--hard" "-q"))
                 (ngit--reset-hard repo base "HEAD")
                 (ngit--write-ref repo "ORIG_HEAD" head (ngit-resolve-ref repo "ORIG_HEAD") nil))))
             (when (and keep (not staged-only) (not (equal itree ngit-empty-tree-bin)))
-              (if paths (ngit--stash-restore-paths repo itree names)
-                (ngit--reset-hard repo itree head)))))))
-    0))
+              (if paths
+                  ;; Git checks the saved index out, which lacks untracked paths.
+                  (let ((misses (and untracked (ngit--stash-misses repo paths items old))))
+                    (if (null misses) (ngit--stash-restore-paths repo itree names)
+                      (ngit--flush)
+                      (ngit-native-write-stderr misses)
+                      (setq status 1)))
+                (ngit--reset-hard repo itree head))))))))
+    status))
 
 (defun ngit--stash-ref-lock (repo &optional revision)
   "Lock refs/stash, reporting the nonfatal ref error used by stash."

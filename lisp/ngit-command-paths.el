@@ -56,15 +56,20 @@
       arg)
     (let* ((item (or (ngit-pathspec-compile repo arg)
 		   (ngit-pathspec-compile repo (concat ":()" arg))))
-	    (magic (or (aref item 1) (aref item 2) (aref item 3)
-		     (aref item 4) (aref item 8)
-		     (string-prefix-p ":/" arg)
-		     (and (string-prefix-p ":(" arg)
-		       (member "top" (split-string (substring arg 2 (string-search ")" arg)) ",")))))
-	    (head (cond
-		    ((not magic) ":(")
-		    ((string-prefix-p ":(" arg) (substring arg 0 (string-search ")" arg)))
-		    (t (concat ":(" (if (string-prefix-p ":/" arg) "top" "exclude"))))))
+	    ;; Only magic written in ARG counts, not the global settings, which
+	    ;; the child command inherits.
+	    (close (and (string-prefix-p ":(" arg) (string-search ")" arg)))
+	    (names (cond
+		     (close (substring arg 2 close))
+		     ((string-match "\\`:\\([/!^]+\\)" arg)
+		       (let ((short (match-string 1 arg)))
+			 (mapconcat #'identity
+			   (append (and (string-search "/" short) '("top"))
+			     (and (string-match-p "[!^]" short) '("exclude")))
+			   ",")))
+		     (t "")))
+	    (magic (not (string-match-p "\\`,*\\(?:prefix:[0-9]+,*\\)*\\'" names)))
+	    (head (concat ":(" (if magic names ""))))
       (concat head (if magic "," "")
 	(format "prefix:%d)" (aref item 7)) (aref item 0)
 	(if (and (aref item 5) (not (string= (aref item 0) ""))) "/" "")))))

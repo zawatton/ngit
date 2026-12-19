@@ -77,7 +77,7 @@ Git's setup.c global pathspec flags apply the same defaults to every item."
 	  (setq arg (concat ":(" (mapconcat #'identity (nreverse magic) ",") ")" arg)))))
     (when (and (string-prefix-p ":" arg) (not (string= arg ":")))
       (let ((rest (substring arg 1)) (flags nil) (names nil) (attrs nil)
-	     (attr-seen nil) (attr-flag nil) (missing-end nil))
+	     (attr-seen nil) (attr-flag nil) (missing-end nil) (origin nil))
 	(if (string-prefix-p "(" rest)
 	  (let* ((closing (ngit-pathspec-magic-delimiter rest 1 ")"))
 		  (end (or closing (length rest))))
@@ -112,6 +112,8 @@ Git's setup.c global pathspec flags apply the same defaults to every item."
 		(setq attr-seen t)
 		(unless (featurep 'ngit-pathspec-attr) (require 'ngit-pathspec-attr))
 		(setq attrs (ngit-pathspec-attr-compile repo (substring name 5)))))
+	    ((string-prefix-p "prefix:" name)
+	      (setq origin (ngit-pathspec--origin-length repo (substring name 7) original)))
 	    (t
 	      (unless (member name '("top" "literal" "glob" "icase" "exclude"))
 		(ngit--die "fatal: Invalid pathspec magic '%s' in '%s'" name original))
@@ -128,7 +130,8 @@ Git's setup.c global pathspec flags apply the same defaults to every item."
 		   (file-name-as-directory (ngit-repo-toplevel repo))
 		   (or ngit--invocation-directory default-directory)))
 		(path (ngit--pathspec-item repo (if (string= rest "") "." rest)))
-		(prefix (ngit-pathspec-prefix-length repo rest path (member "top" flags)))
+		(prefix (if origin (min origin (length path))
+			  (ngit-pathspec-prefix-length repo rest path (member "top" flags))))
 		(wild (and (not (member "literal" flags))
 			(string-match "[*?\\\\[]" path prefix))))
 	  (vector path (and (member "literal" flags) t)
@@ -136,6 +139,17 @@ Git's setup.c global pathspec flags apply the same defaults to every item."
 	    (and (member "exclude" flags) t) (string-suffix-p "/" rest) original
 	    prefix attrs
                 (if wild (substring path 0 wild) path)))))))))
+
+(defun ngit-pathspec--origin-length (repo value original)
+  "Parse VALUE of the prefix magic in ORIGINAL, which Git passes to its children.
+The magic is only valid at REPO's work tree root, where Git runs them."
+  (unless (string-match "\\`[0-9]+\\'" value)
+    (ngit--die "fatal: invalid parameter for pathspec magic 'prefix'"))
+  (unless (string= (let ((default-directory (or ngit--invocation-directory default-directory)))
+                     (ngit--pathspec-item repo "."))
+                   "")
+    (ngit--die "fatal: 'prefix' magic is supposed to be used at worktree's root: '%s'" original))
+  (string-to-number value))
 
 (defun ngit-pathspec-magic-delimiter (text start delimiters)
   "Find the first unescaped DELIMITERS character in TEXT after START."

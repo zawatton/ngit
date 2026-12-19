@@ -322,6 +322,28 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                  (expand-file-name lock-file)))
     (ngit-lock index-file)))
 
+(defun ngit-add--embedded-hint (repo name)
+  "Explain once per command that NAME is a repository nested in REPO."
+  (when (and (not ngit--no-advice) (ngit-config-bool repo "advice.addEmbeddedRepo" t))
+    (ngit-native-write-stderr
+     (mapconcat
+      (lambda (line) (concat (if (string= line "") "hint:" "hint: ") line "\n"))
+      (list "You've added another git repository inside your current repository."
+            "Clones of the outer repository will not contain the contents of"
+            "the embedded repository and will not know how to obtain it."
+            "If you meant to add a submodule, use:"
+            ""
+            (concat "\tgit submodule add <url> " name)
+            ""
+            "If you added this path by mistake, you can remove it from the"
+            "index with:"
+            ""
+            (concat "\tgit rm --cached " name)
+            ""
+            "See \"git help submodule\" for more information."
+            "Disable this message with \"git config advice.addEmbeddedRepo false\"")
+      ""))))
+
 (defun ngit-cmd-add (repo args)
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (chmod nil)
@@ -390,7 +412,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                       (ngit--emit what " '" path "'\n"))))
              (_ (ngit--check-pathspecs repo items names))
              (matched (ngit-add-tracked repo index entries items root checked log dry-run ita))
-             (new-entries nil) (ignored nil))
+             (new-entries nil) (ignored nil) (hinted nil))
         (unless update
           (let ((r (ngit-add-untracked repo items (ngit--tracked-set (aref index 0)))))
             (setq ignored (nth 1 r) matched (append (nth 2 r) matched))
@@ -406,8 +428,13 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                         (ngit--die "fatal: adding files failed"))
                       (ngit-native-write-stderr
                        (format "warning: adding embedded git repository: %s\n" name))
-                      (push (ngit-make-entry name head ngit-mode-gitlink
-                                             (ngit-wt-stat-block ngit-mode-gitlink))
+                      (unless hinted
+                        (setq hinted t)
+                        (ngit-add--embedded-hint repo name))
+                      (push (if ita
+                                (ngit--intent-entry repo name ngit-mode-gitlink dry-run)
+                              (ngit-make-entry name head ngit-mode-gitlink
+                                               (ngit-wt-stat-block ngit-mode-gitlink)))
                             new-entries))
                   ;; Intent-to-add entries carry no stat data but the mode.
                   (push (if ita
