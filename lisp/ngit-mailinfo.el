@@ -5,56 +5,39 @@
 ;; Port of mailinfo.c and builtin/mailsplit.c: headers with folding and
 ;; encoded words, headers in the message body, nested multipart bodies,
 ;; base64 and quoted-printable, format=flowed, scissors and the split
-;; between message and patch.  Charsets other than UTF-8 and the Latin ones
-;; below are refused; the runtime has no tables for them.
+;; between message and patch.  ngit-charset.el converts the charsets.
 
 ;;; Code:
 
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--byte-pos "ngit-core" (string byte &optional start))
 (declare-function ngit-native-write-stderr "ngit-native" (text))
+(declare-function ngit-charset-to-utf8 "ngit-charset" (text name))
 (declare-function ngit-patch--bytes "ngit-patch-common" (s))
+(declare-function ngit-show-date "ngit-log" (stamp tz &optional mode))
 
 ;;;; Encodings
 
-(defconst ngit-mailinfo--cp1252
-  [#x20ac nil #x201a #x192 #x201e #x2026 #x2020 #x2021 #x2c6 #x2030 #x160 #x2039 #x152 nil #x17d nil
-   nil #x2018 #x2019 #x201c #x201d #x2022 #x2013 #x2014 #x2dc #x2122 #x161 #x203a #x153 nil #x17e #x178]
-  "The characters of windows-1252 bytes 80 to 9F.")
-
-(defconst ngit-mailinfo--latin9
-  '((#xa4 . #x20ac) (#xa6 . #x160) (#xa8 . #x161) (#xb4 . #x17d) (#xb8 . #x17e)
-    (#xbc . #x152) (#xbd . #x153) (#xbe . #x178))
-  "The characters where ISO 8859-15 differs from ISO 8859-1.")
+(defvar ngit-mailinfo--bad nil "Whether the mail cannot be taken (input_error).")
 
 (defun ngit-mailinfo--fail (fmt &rest args)
-  "Report FMT with ARGS the way am does when mailinfo fails."
-  (ngit--die "error: %s\nfatal: could not parse patch" (apply #'format fmt args)))
+  "Report FMT with ARGS and note that the mail is bad; return nil.
+Like git, the parser goes on to the next place where it looks at that."
+  (setq ngit-mailinfo--bad t)
+  (ngit-native-write-stderr (concat "error: " (apply #'format fmt args) "\n"))
+  nil)
+
+(defvar ngit-mailinfo--recode t "Whether to convert to UTF-8 (git am --no-utf8 does not).")
 
 (defun ngit-mailinfo--utf8 (text charset)
-  "Convert bytes TEXT from CHARSET to UTF-8 (convert_to_utf8)."
-  (let ((name (downcase (or charset ""))))
-    (cond
-     ((member name '("" "utf-8" "utf8")) text)
-     ((and (not (string-match-p "[^\000-\177]" text))
-           (not (string-match-p "\\`\\(?:iso-2022\\|utf-?\\(?:7\\|16\\|32\\)\\|ucs\\|hz\\)" name))
-           (string-match-p "\\`\\(?:us-ascii\\|ascii\\|iso[-_]?8859\\|latin\\|windows-\\|cp[0-9]\\|koi8\\|shift[-_]jis\\|sjis\\|euc-\\|gb\\|big5\\)" name))
-      text)
-     ((member name '("iso-8859-1" "iso8859-1" "iso_8859-1" "latin1" "latin-1"
-                     "iso-8859-15" "iso8859-15" "latin-9" "windows-1252" "cp1252"))
-      (let ((nine (string-match-p "\\(?:15\\|9\\)\\'" name)) (cp (string-match-p "1252" name)))
-        (mapconcat
-         (lambda (c)
-           (encode-coding-string
-            (char-to-string
-             (cond ((and cp (<= #x80 c #x9f))
-                    (or (aref ngit-mailinfo--cp1252 (- c #x80))
-                        (ngit-mailinfo--fail "cannot convert from %s to UTF-8" charset)))
-                   ((and nine (cdr (assq c ngit-mailinfo--latin9))))
-                   (t c)))
-            'utf-8 t))
-         text "")))
-     (t (ngit-mailinfo--fail "cannot convert from %s to UTF-8" charset)))))
+  "Convert bytes TEXT from CHARSET to UTF-8, or return nil (convert_to_utf8)."
+  (if (or (not ngit-mailinfo--recode) (member (downcase (or charset "")) '("" "utf-8" "utf8"))) text
+    (require 'ngit-charset)
+    (or (ngit-charset-to-utf8 text charset)
+        (ngit-mailinfo--fail "cannot convert from %s to UTF-8" charset))))
+
+(defvar ngit-mailinfo--keep nil
+  "What stays in front of the subject: t for all, `brackets' for [...] but [PATCH].")
 
 (defun ngit-mailinfo--base64 (text)
   "decode_b_segment: the bytes of TEXT, skipping other characters."
@@ -95,8 +78,9 @@
   "mailinfo decode_header for Q and B encoded words; whitespace
 between two encoded words is dropped.  A malformed word leaves S as is."
   (setq s (ngit-patch--bytes s))
-  (catch 'bad
-    (let ((out nil) (in 0) (first t) (n (length s)))
+  (catch 'done
+    (catch 'bad
+     (let ((out nil) (in 0) (first t) (n (length s)))
       (while (let ((ep (string-search "=?" s in)))
                (when ep
                  (let ((gap (substring s in ep)))
@@ -107,17 +91,20 @@ between two encoded words is dropped.  A malformed word leaves S as is."
                         (_ (unless (= (aref s (+ cp 2)) ??) (throw 'bad s)))
                         (end (or (string-search "?=" s (+ cp 3)) (throw 'bad s)))
                         (piece (substring s (+ cp 3) end)))
-                   (push (ngit-mailinfo--utf8
+                   (push (or (ngit-mailinfo--utf8
                           (pcase (downcase enc)
                             (?q (ngit-patch--q-decode piece))
                             (?b (ngit-mailinfo--base64 piece))
                             (_ (throw 'bad s)))
                           (substring s (+ ep 2) cp))
+                             (throw 'bad s))
                          out)
                    (setq in (+ end 2) first nil))
                  t)))
       (push (substring s in) out)
-      (apply #'concat (nreverse out)))))
+      (throw 'done (apply #'concat (nreverse out)))))
+    (setq ngit-mailinfo--bad t)
+    s))
 
 (defun ngit-patch--cleanup-space (s)
   "mailinfo cleanup_space: each run of whitespace becomes one space."
@@ -125,7 +112,8 @@ between two encoded words is dropped.  A malformed word leaves S as is."
 
 (defun ngit-patch--cleanup-subject (s)
   "mailinfo cleanup_subject: drop leading Re:, blanks, colons and [...]
-groups, then trim; then cleanup_space."
+groups, then trim; then cleanup_space.  `ngit-mailinfo--keep' may spare
+groups without PATCH."
   (let ((at 0) (go t))
     (while (and go (< at (length s)))
       (let ((c (aref s at)))
@@ -135,7 +123,12 @@ groups, then trim; then cleanup_space."
               ((memq c '(?\s ?\t ?:))
                (setq s (concat (substring s 0 at) (substring s (1+ at)))))
               ((and (= c ?\[) (string-search "]" s at))
-               (setq s (concat (substring s 0 at) (substring s (1+ (string-search "]" s at))))))
+               (let ((end (1+ (string-search "]" s at))))
+                 (if (or (not ngit-mailinfo--keep) (string-search "PATCH" (substring s at end)))
+                     (setq s (concat (substring s 0 at) (substring s end)))
+                   (setq at end)
+                   (when (and (< at (length s)) (memq (aref s at) '(?\s ?\t ?\n ?\r ?\v ?\f)))
+                     (setq at (1+ at))))))
               (t (setq go nil)))))
     (ngit-patch--cleanup-space (string-trim s "[ \t\n\r\v\f]+" "[ \t\n\r\v\f]+"))))
 
@@ -223,6 +216,8 @@ backslashes; (...) comments keep their parentheses."
 (defvar ngit-mailinfo--patch nil "Patch text, newest first.")
 (defvar ngit-mailinfo--scissors nil "Whether a scissors line restarts the message.")
 (defvar ngit-mailinfo--quoted-cr nil "What to do with an encoded CRLF: nowarn, strip or warn.")
+(defvar ngit-mailinfo--add-message-id nil "Whether the Message-ID ends the message.")
+(defvar ngit-mailinfo--message-id nil "The Message-ID, when it is to be added.")
 (defvar ngit-mailinfo--seen-cr nil "Whether the current part had an encoded CRLF.")
 
 (defconst ngit-mailinfo--headers '("From" "Subject" "Date"))
@@ -295,17 +290,24 @@ SECONDARY selects the body headers, where the first one of a name counts."
             (boundary (ngit-mailinfo--attribute value "boundary=")))
         (setq ngit-mailinfo--flowed (and format (string= (downcase format) "flowed"))
               ngit-mailinfo--delsp (and delsp (string= (downcase delsp) "yes"))
-              ngit-mailinfo--charset (or (ngit-mailinfo--attribute value "charset=") ""))
+              ngit-mailinfo--charset (or (ngit-mailinfo--attribute value "charset=") "")
+              ;; A name ends at a NUL, which an encoded word may hold.
+              ngit-mailinfo--charset (substring ngit-mailinfo--charset 0
+                                                (ngit--byte-pos ngit-mailinfo--charset 0 0)))
         (when boundary
-          (when (>= (length ngit-mailinfo--boundaries) 4)
-            (ngit-mailinfo--fail "Too many boundaries to handle"))
-          (push (concat "--" boundary) ngit-mailinfo--boundaries)))
+          (if (>= (length ngit-mailinfo--boundaries) 4)
+              (ngit-mailinfo--fail "Too many boundaries to handle")
+            (push (concat "--" boundary) ngit-mailinfo--boundaries))))
       t)
      ((setq value (ngit-mailinfo--value line "Content-Transfer-Encoding"))
       (setq ngit-mailinfo--encoding
             (let ((case-fold-search t))
               (cond ((string-match-p "base64" value) 'base64)
                     ((string-match-p "quoted-printable" value) 'quoted))))
+      t)
+     ((setq value (ngit-mailinfo--value line "Message-ID"))
+      (setq value (ngit-patch--decode-header value))
+      (when ngit-mailinfo--add-message-id (setq ngit-mailinfo--message-id value))
       t))))
 
 ;;;; Message and patch
@@ -371,11 +373,14 @@ SECONDARY selects the body headers, where the first one of a name counts."
    (t
     (setq line (ngit-mailinfo--utf8 line ngit-mailinfo--charset))
     (cond
+     ((null line) nil)
      ((and ngit-mailinfo--scissors (ngit-mailinfo--scissors-p line))
       (setq ngit-mailinfo--log nil ngit-mailinfo--header-stage t ngit-mailinfo--secondary nil)
       nil)
      ((string-match-p
        "\\`\\(?:diff -\\|Index: \\|---\\(?: [^ \t\r\n\v\f]\\|[ \t\r\v\f]*\n\\)\\)" line)
+      (when ngit-mailinfo--message-id
+        (push (concat "Message-ID: " ngit-mailinfo--message-id "\n") ngit-mailinfo--log))
       t)
      (t (push line ngit-mailinfo--log) nil)))))
 
@@ -406,7 +411,7 @@ Leave the first body line current; nil when no part follows."
                                       ngit-mailinfo--line))
       (pop ngit-mailinfo--boundaries)
       (ngit-mailinfo--filter "\n")
-      (setq more (ngit-mailinfo--find-boundary)))
+      (setq more (and (not ngit-mailinfo--bad) (ngit-mailinfo--find-boundary))))
     (when more
       (setq ngit-mailinfo--encoding nil ngit-mailinfo--charset "")
       (let (line)
@@ -427,17 +432,19 @@ Leave the first body line current; nil when no part follows."
     (ngit-native-write-stderr "warning: quoted CRLF detected\n"))
   (setq ngit-mailinfo--seen-cr nil))
 
+(defun ngit-mailinfo--strip-cr (text)
+  "Note the CRLF line ends of TEXT, and remove their CR when asked to."
+  (if (not (string-search "\r\n" text)) text
+    (setq ngit-mailinfo--seen-cr t)
+    (if (eq ngit-mailinfo--quoted-cr 'strip) (replace-regexp-in-string "\r\n" "\n" text t t) text)))
+
 (defun ngit-mailinfo--decoded (text)
   "Filter the complete lines of decoded TEXT and return the rest."
   (let ((at 0) (previous "") end)
     (while (setq end (ngit--byte-pos text ?\n at))
       (let ((line (substring text at (1+ end))))
         (if ngit-mailinfo--flowed (setq previous (ngit-mailinfo--flow line previous))
-          (when (string-suffix-p "\r\n" line)
-            (setq ngit-mailinfo--seen-cr t)
-            (when (eq ngit-mailinfo--quoted-cr 'strip)
-              (setq line (concat (substring line 0 -2) "\n"))))
-          (ngit-mailinfo--filter line)))
+          (ngit-mailinfo--filter (ngit-mailinfo--strip-cr line))))
       (setq at (1+ end)))
     (concat previous (substring text at))))
 
@@ -468,7 +475,7 @@ Return the start of a line that goes on."
                                          (max 0 (1- from)))))
                   (if at (1+ at) (length text))))))
     (when (> end from)
-      (push (substring text from end) ngit-mailinfo--patch)
+      (push (ngit-mailinfo--strip-cr (substring text from end)) ngit-mailinfo--patch)
       (setq ngit-mailinfo--pos end))))
 
 (defun ngit-mailinfo--body ()
@@ -489,17 +496,21 @@ Return the start of a line that goes on."
                                         (ngit-mailinfo--base64 line)
                                       (ngit-mailinfo--quoted line))))))
            (ngit-mailinfo--flowed (setq previous (ngit-mailinfo--flow line previous)))
-           (t (ngit-mailinfo--filter line)
+           (t (ngit-mailinfo--filter (ngit-mailinfo--strip-cr line))
               (when ngit-mailinfo--in-patch (ngit-mailinfo--plain-patch)))))
-        (setq go (ngit-mailinfo--getline))))
+        (setq go (and (not ngit-mailinfo--bad) (ngit-mailinfo--getline)))))
     (unless (string= previous "") (ngit-mailinfo--filter previous))
     (ngit-mailinfo--cr-summary)
     (ngit-mailinfo--flush-header)))
 
-(defun ngit-mailinfo (mail &optional scissors quoted-cr)
-  "Parse MAIL as [NAME EMAIL SUBJECT DATE LOG PATCH FLOWED].
-Absent headers are nil; FLOWED tells that the text was format=flowed.
-SCISSORS honors scissors lines.  QUOTED-CR is `strip', `nowarn' or nil."
+(defun ngit-mailinfo (mail &optional scissors quoted-cr keep message-id raw)
+  "Parse MAIL as [NAME EMAIL SUBJECT DATE LOG PATCH FLOWED BAD].
+Absent headers are nil; FLOWED tells that the text was format=flowed and
+BAD that the mail cannot be used.
+SCISSORS honors scissors lines.  QUOTED-CR is `strip', `nowarn' or nil.
+KEEP is t to leave the subject alone or `brackets' to drop only [PATCH]
+from its start, MESSAGE-ID adds that header to the message, and RAW
+leaves charsets alone."
   (let ((ngit-mailinfo--text mail) (ngit-mailinfo--pos 0) (ngit-mailinfo--line "")
         (ngit-mailinfo--primary nil) (ngit-mailinfo--secondary nil)
         (ngit-mailinfo--boundaries nil) (ngit-mailinfo--charset "")
@@ -507,7 +518,9 @@ SCISSORS honors scissors lines.  QUOTED-CR is `strip', `nowarn' or nil."
         (ngit-mailinfo--in-patch nil) (ngit-mailinfo--header-stage t)
         (ngit-mailinfo--pending "") (ngit-mailinfo--log nil) (ngit-mailinfo--patch nil)
         (ngit-mailinfo--scissors scissors) (ngit-mailinfo--quoted-cr (or quoted-cr 'warn))
-        (ngit-mailinfo--seen-cr nil) (case-fold-search nil) line)
+        (ngit-mailinfo--bad nil) (ngit-mailinfo--seen-cr nil) (ngit-mailinfo--keep keep) (ngit-mailinfo--recode (not raw))
+        (ngit-mailinfo--add-message-id message-id) (ngit-mailinfo--message-id nil)
+        (case-fold-search nil) line)
     (while (setq line (ngit-mailinfo--header-line)) (ngit-mailinfo--check-header line nil))
     (ngit-mailinfo--body)
     (let* ((patch (apply #'concat (nreverse ngit-mailinfo--patch)))
@@ -517,11 +530,15 @@ SCISSORS honors scissors lines.  QUOTED-CR is `strip', `nowarn' or nil."
                            (assoc name ngit-mailinfo--primary)))))
            (from (funcall get "From")) (subject (funcall get "Subject"))
            (date (funcall get "Date"))
-           (author (and from (ngit-patch--mail-author from))))
+           (author (and from (ngit-patch--mail-author (substring from 0 (ngit--byte-pos from 0 0))))))
+      (dolist (one (list (cons "From" from) (cons "Subject" subject) (cons "Date" date)))
+        (when (and (cdr one) (ngit--byte-pos (cdr one) 0 0))
+          (ngit-mailinfo--fail "a NUL byte in '%s' is not allowed." (car one))))
       (vector (car author) (cdr author)
-              (and subject (ngit-patch--cleanup-subject subject))
+              (and subject (if (eq keep t) subject (ngit-patch--cleanup-subject subject)))
               (and date (ngit-patch--cleanup-space date))
-              (apply #'concat (nreverse ngit-mailinfo--log)) patch ngit-mailinfo--flowed))))
+              (apply #'concat (nreverse ngit-mailinfo--log)) patch ngit-mailinfo--flowed
+              ngit-mailinfo--bad))))
 
 ;;;; Mailboxes
 
@@ -533,21 +550,34 @@ SCISSORS honors scissors lines.  QUOTED-CR is `strip', `nowarn' or nil."
               (string-match-p "\\`[0-9].[0-9][0-9]:[0-9][0-9]" (substring line (- colon 4)))
               (> (string-to-number (substring line (+ colon 3))) 90)))))
 
-(defun ngit-mailsplit-mail-p (data)
-  "detect_patch_format: whether DATA starts a mailbox or is a mail."
-  (let ((data (string-trim-left (substring data 0 (min (length data) 65536)) "[ \t\n\r\v\f]+")))
-    (or (string-prefix-p "From " data) (string-prefix-p "From: " data)
+(defun ngit-mailsplit-format (data)
+  "detect_patch_format: `mbox', `stgit', `stgit-series', `hg' or nil for DATA."
+  (if (string-match-p "\\`\\(?:\r?\n\\)*From:? " data) 'mbox
+    (let* ((blank (string-match-p "\\`\r?\n" data))
+           (lines (split-string (substring data 0 (min (length data) 65536)) "\r?\n"))
+           (rest lines) (first nil))
+      (while (and rest (string= (car rest) "")) (setq rest (cdr rest)))
+      (setq first (car rest))
+      (cond
+       ((null first) nil)
+       ((string-prefix-p "# This series applies on GIT commit" first) 'stgit-series)
+       ((string= first "# HG changeset patch") 'hg)
+       ((and (equal (nth 1 rest) "") (nth 2 rest)
+             (string-match-p "\\`\\(?:From\\|Author\\|Date\\):" (nth 2 rest)))
+        'stgit)
+       (blank 'mbox)
+       (t
         ;; is_mail: nothing but headers up to an empty line.
-        (let ((lines (split-string data "\r?\n")) (ok (not (string= data ""))))
-          (while (and ok lines (not (string= (car lines) "")))
-            (setq ok (string-match-p "\\`\\(?:[ \t]\\|[!-9;-~]+:\\)" (pop lines))))
-          ok))))
+        (while (and lines (not (string= (car lines) ""))
+                    (string-match-p "\\`\\(?:[ \t]\\|[!-9;-~]+:\\)" (car lines)))
+          (setq lines (cdr lines)))
+        (and (or (null lines) (string= (car lines) "")) 'mbox))))))
 
-(defun ngit-mailsplit (data)
-  "The mails of file contents DATA, as mailsplit -b cuts them."
-  (setq data (string-trim-left data "[ \t\n\r\v\f]+"))
-  (when (string-search "\r\n" data)
-    (setq data (replace-regexp-in-string "\r\n" "\n" data t t)))
+(defun ngit-mailsplit (data &optional keep-cr mboxrd single)
+  "The mails of file contents DATA, as mailsplit -b cuts them.
+KEEP-CR keeps carriage returns at line ends.  MBOXRD unquotes >From lines.
+SINGLE takes DATA as the file of one message in a Maildir."
+  (unless single (setq data (string-trim-left data "[ \t\n\r\v\f]+")))
   (let* ((n (length data)) (start 0) (pos 0) (out nil)
          (line-at (lambda (at) (substring data at (let ((e (ngit--byte-pos data ?\n at)))
                                                     (if e (1+ e) n))))))
@@ -558,7 +588,53 @@ SCISSORS honors scissors lines.  QUOTED-CR is `strip', `nowarn' or nil."
           (push (substring data start pos) out)
           (setq start pos))))
     (when (> n 0) (push (substring data start) out))
-    (nreverse out)))
+    ;; split_maildir takes the first message of each file only.
+    (setq out (nreverse out))
+    (when single (setq out (and out (list (car out)))))
+    (mapcar (lambda (mail)
+              (when (and (not keep-cr) (string-search "\r\n" mail))
+                (setq mail (replace-regexp-in-string "\r\n" "\n" mail t t)))
+              (if mboxrd (replace-regexp-in-string "^>\\(>*From \\)" "\\1" mail t) mail))
+            out)))
+
+(defun ngit-mailsplit-stgit (data)
+  "Turn the StGit patch DATA into a mail (stgit_patch_to_mail)."
+  (let ((out nil) (pos 0) (n (length data)) (subject nil) (done nil))
+    (while (and (not done) (< pos n))
+      (let* ((end (or (ngit--byte-pos data ?\n pos) n)) (line (substring data pos end)))
+        (setq pos (min n (1+ end)))
+        (cond ((string-match-p "\\`[ \t\r\v\f]*\\'" line))
+              ((string-prefix-p "Author:" line) (push (concat "From:" (substring line 7) "\n") out))
+              ((string-match-p "\\`\\(?:From\\|Date\\)" line) (push (concat line "\n") out))
+              ((not subject) (push (concat "Subject: " line "\n") out) (setq subject t))
+              (t (push (concat "\n" line "\n") out) (setq done t)))))
+    (concat (apply #'concat (nreverse out)) (substring data pos))))
+
+(defun ngit-mailsplit-hg (data)
+  "Turn the Mercurial patch DATA into a mail (hg_patch_to_mail)."
+  (let ((out nil) (pos 0) (n (length data)) (done nil))
+    (while (and (not done) (< pos n))
+      (let* ((end (or (ngit--byte-pos data ?\n pos) n)) (line (substring data pos end)))
+        (setq pos (min n (1+ end)))
+        (cond
+         ((string-prefix-p "# User " line) (push (concat "From: " (substring line 7) "\n") out))
+         ((string-prefix-p "# Date " line)
+          (unless (string-match "\\`# Date \\([0-9]*\\) [ \t]*\\([-+]?[0-9]*\\)\\'" line)
+            (signal 'ngit-fatal (list "error: invalid Date line")))
+          (let* ((stamp (string-to-number (match-string 1 line)))
+                 ;; Mercurial counts the seconds west of UTC.
+                 (west (string-to-number (match-string 2 line))) (size (abs west))
+                 (zone (format "%s%04d" (if (and (> west 0) (>= size 60)) "-" "+")
+                               (+ (* 100 (/ size 3600)) (/ (% size 3600) 60)))))
+            (push (concat "Date: " (ngit-mailsplit--rfc2822 stamp zone) "\n") out)))
+         ((string-prefix-p "# " line))
+         (t (push (concat "\n" line "\n") out) (setq done t)))))
+    (concat (apply #'concat (nreverse out)) (substring data pos))))
+
+(defun ngit-mailsplit--rfc2822 (stamp zone)
+  "STAMP in time zone ZONE as in a mail."
+  (require 'ngit-log)
+  (ngit-show-date stamp zone '(rfc)))
 
 (provide 'ngit-mailinfo)
 

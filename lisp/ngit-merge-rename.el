@@ -261,12 +261,16 @@ the empty string denotes the repository root."
       (setq i (1+ i)))
     found))
 
+(defvar ngit-merge-no-directory-renames nil
+  "Whether directory renames are ignored whatever the configuration says.")
+
 (defun ngit-merge-directory-reconcile (repo table paths left right ours theirs ol tl depth)
   "Relocate opposite-side additions using directory maps LEFT and RIGHT.
 Return (PATHS METADATA CONFLICT), where METADATA associates paths with
 (FORCE-UNMERGED . MESSAGES).  Plan all moves before mutating any record."
   (let* ((config (downcase (or (ngit-config-get repo "merge.directoryRenames") "conflict")))
-         (enabled (not (member config '("false" "no" "off" "0"))))
+         (enabled (not (or ngit-merge-no-directory-renames
+                           (member config '("false" "no" "off" "0")))))
          (suggest (equal config "conflict"))
          (metadata (make-hash-table :test 'equal))
          (plans nil) (conflict nil) (reported nil) (skipped nil))

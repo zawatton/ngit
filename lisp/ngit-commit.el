@@ -352,6 +352,10 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
   (let ((now (floor (float-time))))
     (concat (number-to-string now) " " (ngit--tz-string (ngit-local-offset now)))))
 
+(defconst ngit-commit-ident-crud
+  "[<>]\\|[\000- ,:;\"\\\\']\\(?:\n\\|\\'\\)\\|\\(?:\\`\\|\n\\)[\000- ,:;\"\\\\']"
+  "Matches a name and an email with a line end between that git would clean.")
+
 (defun ngit-ident (repo who)
   "Return \"Name <email> STAMP TZ\" for WHO, \"AUTHOR\" or \"COMMITTER\"."
   (let* ((role (downcase who))
@@ -370,8 +374,7 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
       (let ((guessed (ngit-editor-guess-ident repo who name email)))
         (setq name (car guessed) email (cdr guessed))))
     (when (equal name "") (ngit--die "fatal: empty ident name (for <%s>) not allowed" email))
-    (when (or (string-match-p "[\n<>]\\|\\`[[:space:],:;\"\\\\']\\|[[:space:],:;\"\\\\']\\'" name)
-              (string-match-p "[\n<>]\\|\\`[[:space:],:;\"\\\\']\\|[[:space:],:;\"\\\\']\\'" email))
+    (when (string-match-p ngit-commit-ident-crud (concat name "\n" email))
       (require 'ngit-editor)
       (when (equal (ngit-editor-ident-clean name) "")
         (ngit--die "fatal: name consists only of disallowed characters: %s" name))
@@ -1470,6 +1473,38 @@ NUL selects NUL-delimited records; otherwise records use LF and C quoting."
 (defvar ngit-commit-replay-date nil)
 (defvar ngit-commit-fixup nil)
 
+(defun ngit-commit--invalid-utf8 (text pos)
+  "Where TEXT stops being UTF-8 at or after POS, or nil (find_invalid_utf8)."
+  (let ((n (length text)) (bad nil))
+    (while (and (not bad) (setq pos (string-match "[^\000-\177]" text pos)))
+      (let* ((c (aref text pos))
+             (more (cond ((<= #xc2 c #xdf) 1) ((<= #xe0 c #xef) 2) ((<= #xf0 c #xf4) 3)))
+             (code (and more (logand c (aref [0 31 15 7] more)))) (i 1))
+        (if (or (null more) (>= (+ pos more) n)) (setq bad pos)
+          (while (and code (<= i more))
+            (let ((next (aref text (+ pos i))))
+              (setq code (and (<= #x80 next #xbf) (+ (* 64 code) (logand next 63))) i (1+ i))))
+          (if (or (null code) (< code (aref [0 #x80 #x800 #x10000] more)) (> code #x10ffff)
+                  (<= #xd800 code #xdfff) (<= #xfdd0 code #xfdef) (>= (logand code #xffff) #xfffe))
+              (setq bad pos)
+            (setq pos (+ pos more 1))))))
+    bad))
+
+(defun ngit-commit--verify-utf8 (text)
+  "TEXT with the bytes that are no UTF-8 read as Latin 1, warning of them."
+  (let ((pos 0) (out nil) bad)
+    (while (setq bad (ngit-commit--invalid-utf8 text pos))
+      (let ((c (aref text bad)))
+        (push (substring text pos bad) out)
+        (push (unibyte-string (+ #xc0 (ash c -6)) (+ #x80 (logand c 63))) out)
+        (setq pos (1+ bad))))
+    (if (null out) text
+      (ngit-native-write-stderr
+       (concat "Warning: commit message did not conform to UTF-8.\n"
+               "You may want to amend it after fixing the message, or set the config\n"
+               "variable i18n.commitEncoding to the encoding your project uses.\n"))
+      (apply #'concat (nreverse (cons (substring text pos) out))))))
+
 (defun ngit--finish-commit (repo head parents tree message amend quiet lock index-file
                                    committer author &optional no-post-rewrite no-post-commit
                                    no-hook-author no-state-cleanup)
@@ -1478,6 +1513,8 @@ NUL selects NUL-delimited records; otherwise records use LF and C quoting."
                        "author " author "\n"
                        "committer " committer "\n\n"
                        message))
+         (body (if (or (multibyte-string-p body) (not (string-match-p "[^\000-\177]" body))) body
+                 (ngit-commit--verify-utf8 body)))
          (hex (ngit-hex (ngit-write-object repo "commit" body)))
          (first-line (substring message 0 (or (ngit--byte-pos message ?\n 0) (length message))))
          (ref (ngit-update-head repo hex head committer

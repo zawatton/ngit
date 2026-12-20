@@ -149,112 +149,88 @@
 
 ;; Fragment diagnostics follow apply.c's parse_fragment and record_ws_error;
 ;; aggregate reporting follows apply_all_patches.
-(defun ngit-patch--warn-whitespace (repo data label reverse mode &optional quiet details-only summary-only)
-  "Report whitespace problems in DATA using REPO attributes and MODE.
-LABEL names the patch input; REVERSE selects reverse-apply line markers.
-QUIET suppresses the aggregate line, DETAILS-ONLY skips that aggregate, and
-SUMMARY-ONLY suppresses per-line detail while retaining counts."
-  (let ((line-no 0) (count 0) (fixed 0) (details 0) (pending-blank nil)
+(defvar ngit-patch--ws-seen)
+(declare-function ngit-patch--ws-error "ngit-patch" (line-no message text))
+
+(defun ngit-patch--scan-whitespace (repo data reverse selected entered)
+  "Record the whitespace errors in the lines that the patch DATA adds.
+REPO gives the attributes; REVERSE takes the removed lines instead.
+Only paths for which SELECTED returns non-nil count.  ENTERED is called
+at the start of the part for each file.  Blank lines at the end of a
+file show only when the patch is applied."
+  (let ((line-no 0) (mode ngit-patch--whitespace-mode) (in-git nil) (in-hunk nil) (wanted t)
         (marker (if reverse ?- ?+)) (header (if reverse "--- " "+++ "))
         (current-path nil) (attr-loaded nil)
+        ;; What starts the lines of a hunk that need no look.
+        (plain (cond (reverse '(?\s ?+)) ((equal ngit-patch--whitespace-mode "fix") '(?-)) (t '(?\s ?-))))
         (default-rules ngit-patch--whitespace-rules)
         (default-tabwidth ngit-patch--whitespace-tabwidth))
     (dolist (line (append (ngit-xdiff--split data) (list "")))
       (setq line-no (1+ line-no))
-      (when (string-prefix-p header line)
-        (let* ((raw (ngit-patch--unquote (string-trim-right (substring line 4) "\n")))
-               (path (if (and (> (length raw) 2)
-                              (member (substring raw 0 2) '("a/" "b/")))
-                         (substring raw 2) raw)))
-          (unless (string= path "/dev/null")
-            (setq current-path path attr-loaded nil
-                  ngit-patch--whitespace-rules default-rules
-                  ngit-patch--whitespace-tabwidth default-tabwidth))))
-      (when (and current-path (not attr-loaded)
-                 (> (length line) 0)
-                 (or (= (aref line 0) marker)
-                     (and (equal mode "fix") (not reverse) (= (aref line 0) ?\s))
-                     (and (string-suffix-p "\r\n" line)
-                          (memq (aref line 0)
-                                (if reverse '(?\s ?+) '(?\s ?-)))))
-                 (not (string-prefix-p header line))
-                 (let ((text (ngit-patch--strip-line (substring line 1))))
-                   (or (string= text "")
-                       (memq (aref text 0) '(?\s ?\t))
-                       (string-match-p "[ \t\r\f\v]\\'" text))))
-        (setq attr-loaded t)
-        (let* ((attr (cdr (assoc "whitespace"
-                                 (ngit-attrs repo current-path '("whitespace")))))
-               (parsed (and (stringp attr) (ngit-patch--parse-whitespace-rules attr))))
+      (unless (and in-hunk (> (length line) 1) (memq (aref line 0) plain)
+                   (not (= (aref line (max 0 (- (length line) 2))) ?\r)))
+        (cond ((string-prefix-p "diff --git " line) (setq in-git t in-hunk nil) (funcall entered))
+              ((string-prefix-p "@@ -" line) (setq in-git nil in-hunk t))
+              ((and (not in-git) (not in-hunk) (string-prefix-p "--- " line)) (setq in-git t) (funcall entered))
+              ((and in-hunk (not (and (> (length line) 0) (memq (aref line 0) '(?+ ?- ?\s ?\\ ?\n))))) (setq in-hunk nil)))
+        (when (string-prefix-p header line)
+          (let* ((raw (ngit-patch--unquote (string-trim-right (substring line 4) "\n")))
+                 (path (if (and (> (length raw) 2)
+                                (member (substring raw 0 2) '("a/" "b/")))
+                           (substring raw 2) raw)))
+            (unless (string= path "/dev/null")
+              (setq current-path path attr-loaded nil wanted (funcall selected path)
+                    ngit-patch--whitespace-rules default-rules
+                    ngit-patch--whitespace-tabwidth default-tabwidth))))
+        (when (and current-path (not attr-loaded)
+                   (> (length line) 0)
+                   (or (= (aref line 0) marker)
+                       (and (equal mode "fix") (not reverse) (= (aref line 0) ?\s))
+                       (and (string-suffix-p "\r\n" line)
+                            (memq (aref line 0)
+                                  (if reverse '(?\s ?+) '(?\s ?-)))))
+                   (not (string-prefix-p header line))
+                   (let ((text (ngit-patch--strip-line (substring line 1))))
+                     (or (string= text "")
+                         (memq (aref text 0) '(?\s ?\t))
+                         (string-match-p "[ \t\r\f\v]\\'" text))))
+          (setq attr-loaded t)
+          (let* ((attr (cdr (assoc "whitespace"
+                                   (ngit-attrs repo current-path '("whitespace")))))
+                 (parsed (and (stringp attr) (ngit-patch--parse-whitespace-rules attr))))
+            (setq ngit-patch--whitespace-rules
+                  (cond ((eq attr 'unset) nil)
+                        ((eq attr 'set)
+                         '(blank-at-eol blank-at-eof space-before-tab indent-with-non-tab))
+                        (parsed (car parsed))
+                        (t default-rules))
+                  ngit-patch--whitespace-tabwidth
+                  (if parsed (cdr parsed) default-tabwidth))))
+        (when (and (> (length line) 1) (string-suffix-p "\r\n" line)
+                   (memq (aref line 0) (if reverse '(?\s ?+) '(?\s ?-)))
+                   (not (memq 'cr-at-eol ngit-patch--whitespace-rules)))
           (setq ngit-patch--whitespace-rules
-                (cond ((eq attr 'unset) nil)
-                      ((eq attr 'set)
-                       '(blank-at-eol blank-at-eof space-before-tab indent-with-non-tab))
-                      (parsed (car parsed))
-                      (t default-rules))
-                ngit-patch--whitespace-tabwidth
-                (if parsed (cdr parsed) default-tabwidth))))
-      (when (and (> (length line) 1) (string-suffix-p "\r\n" line)
-                 (memq (aref line 0) (if reverse '(?\s ?+) '(?\s ?-)))
-                 (not (memq 'cr-at-eol ngit-patch--whitespace-rules)))
-        (setq ngit-patch--whitespace-rules
-              (cons 'cr-at-eol ngit-patch--whitespace-rules)))
-      (when (and (memq 'blank-at-eof ngit-patch--whitespace-rules)
-                 pending-blank
-                 (not (and (> (length line) 0) (= (aref line 0) marker)
-                           (string= (ngit-patch--strip-line (substring line 1)) ""))))
-        (when (or (string= line "") (string-prefix-p "-- " line)
-                  (string-prefix-p "diff --git " line))
-          (setq count (1+ count))
-          (when (or (equal mode "error-all") (< details 5))
-            (setq details (1+ details))
-            (unless (or quiet summary-only)
-              (ngit-native-write-stderr
-               (concat label ":" (number-to-string pending-blank)
-                       ": new blank line at EOF.\n+\n")))))
-        (setq pending-blank nil))
-      (when (and (> (length line) 0)
-                 (or (= (aref line 0) marker)
-                     (and (equal mode "fix") (not reverse) (= (aref line 0) ?\s)))
-                 (not (string-prefix-p header line))
-                 (not (string-prefix-p "-- " line)))
-        (let* ((text (substring line 1))
-               (text (if (string-suffix-p "\n" text) (substring text 0 -1) text)))
-          (cond
-           ((string= text "")
-            (when (and (= (aref line 0) marker) (not pending-blank))
-              (setq pending-blank line-no)))
-           ((ngit-patch--ws-error-string text)
-            (setq count (1+ count))
-            (when (and (= (aref line 0) marker)
-                       (ngit-patch--ws-error-string
-                        (if (string-suffix-p "\r" text) (substring text 0 -1) text)))
-              (setq fixed (1+ fixed)))
-            (when (or (equal mode "error-all") (< details 5))
-              (setq details (1+ details))
-              (unless (or quiet summary-only)
-                (ngit-native-write-stderr
-                 (concat label ":" (number-to-string line-no) ": "
-                         (ngit-patch--ws-error-string text) ".\n"
-                         text "\n")))))))))
-      (setq ngit-patch--whitespace-rules default-rules
-            ngit-patch--whitespace-tabwidth default-tabwidth)
-      (unless details-only
-        (when (> count 0)
-          (when (> count details)
-            (unless quiet
-              (ngit-native-write-stderr
-               (format "warning: squelched %d whitespace error%s\n"
-                       (- count details) (if (= (- count details) 1) "" "s")))))
-          (unless quiet
-            (ngit-native-write-stderr
-             (if (and (equal mode "fix") (> fixed 0))
-                 (format "warning: %d line%s applied after fixing whitespace errors.\n"
-                         fixed (if (= fixed 1) "" "s"))
-               (format "%s: %d line%s add%s whitespace errors.\n"
-                       (if (member mode '("error" "error-all")) "error" "warning")
-                       count (if (= count 1) "" "s") (if (= count 1) "s" "")))))))
-    count))
+                (cons 'cr-at-eol ngit-patch--whitespace-rules)))
+        (when (and (> (length line) 0)
+                   (or (= (aref line 0) marker)
+                       (and (equal mode "fix") (not reverse) (= (aref line 0) ?\s)))
+                   (not (string-prefix-p header line))
+                   (not (string-prefix-p "-- " line))
+                   wanted)
+          (let* ((text (substring line 1))
+                 (text (if (string-suffix-p "\n" text) (substring text 0 -1) text))
+                 (end (length text))
+                 (problem (and (> end 0)
+                               (or (<= (aref text 0) ?\s) (<= (aref text (1- end)) ?\s))
+                               (ngit-patch--ws-error-string text))))
+            (when problem
+              (when (and (= (aref line 0) marker)
+                         (or (/= (aref text (1- end)) ?\r)
+                             (ngit-patch--ws-error-string (substring text 0 -1))))
+                (aset ngit-patch--ws-seen 3 (1+ (aref ngit-patch--ws-seen 3))))
+              (ngit-patch--ws-error line-no problem text))))))
+    (setq ngit-patch--whitespace-rules default-rules
+          ngit-patch--whitespace-tabwidth default-tabwidth)))
 
 (provide 'ngit-patch-whitespace)
 ;;; ngit-patch-whitespace.el ends here

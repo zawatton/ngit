@@ -125,14 +125,19 @@ and numbers of removed leading and trailing context lines."
       (ngit--emit " " kind " " (ngit-quote-path old) " => "
                   (ngit-quote-path new) " (" (number-to-string score) "%)\n"))))
 
-(defun ngit-patch--apply-summary (patches reverse)
-  "Emit the file summary for PATCHES."
+(defun ngit-patch--apply-summary (patches reverse checked)
+  "Emit the file summary for PATCHES.
+CHECKED tells that they were compared with the files, which gives a file
+that comes back in REVERSE a mode."
   ;; Match the metadata cases emitted by Git apply.c's summary_patch_list.
   (dolist (patch patches)
     (let ((old (plist-get patch (if reverse :new :old)))
           (new (plist-get patch (if reverse :old :new)))
           (old-mode (plist-get patch (if reverse :new-mode :old-mode)))
-          (new-mode (plist-get patch (if reverse :old-mode :new-mode))))
+          (new-mode (cond ((not reverse) (plist-get patch :new-mode))
+                          ;; reverse_patches does not swap an unset mode.
+                          ((/= (or (plist-get patch :new-mode) 0) 0) (plist-get patch :old-mode))
+                          (checked #o100644))))
       (cond ((null old)
              (if (and new-mode (/= new-mode 0))
                  (ngit--emit " create mode " (ngit--octal6 new-mode) " " (ngit-quote-path new) "\n")

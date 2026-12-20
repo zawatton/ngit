@@ -25,19 +25,11 @@
   "Return the target path for prepared patch ONE."
   (or (plist-get one :path) (plist-get one :old)))
 
-(defun ngit-patch--reject-path-label (path)
-  "Return PATH formatted like git apply diagnostics."
-  (if (fboundp 'ngit-quote-path) (ngit-quote-path path) path))
+(declare-function ngit-patch--say-name "ngit-patch" (patch &optional reverse))
 
 (defun ngit-patch--reject-patch-label (one)
-  "Return the displayed file name for prepared patch ONE."
-  (let* ((patch (plist-get one :patch))
-         (old (plist-get patch :old))
-         (new (plist-get patch :new)))
-    (if (and old new (not (equal old new)))
-        (format "%s => %s" (ngit-patch--reject-path-label old)
-                (ngit-patch--reject-path-label new))
-      (ngit-patch--reject-path-label (or (plist-get one :path) new old)))))
+  "Return the name of prepared patch ONE, in the direction it is applied."
+  (ngit-patch--say-name (list :old (plist-get one :old) :new (plist-get one :path))))
 
 (defun ngit-patch--reject-error-detail (err)
   "Return the filesystem reason from ERR without its absolute path."

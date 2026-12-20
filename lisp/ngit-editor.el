@@ -297,7 +297,8 @@
     (cons name email)))
 
 (defun ngit-editor-ident-clean (value)
-  (setq value (replace-regexp-in-string "\\`[[:space:],:;<>\"\\\\']+\\|[[:space:],:;<>\"\\\\']+\\'" "" value))
+  "VALUE as git puts it in an identity (strbuf_addstr_without_crud)."
+  (setq value (replace-regexp-in-string "\\`[\000- ,:;<>\"\\\\']+\\|[\000- ,:;<>\"\\\\']+\\'" "" value))
   (replace-regexp-in-string "[\n<>]" "" value))
 
 (defun ngit-editor-date (value)

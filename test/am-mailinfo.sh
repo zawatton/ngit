@@ -44,6 +44,25 @@ bodies = {'plain': b'Body line.\n\nMore.\n', 'empty': b'', 'blank': b'\n\n\nBody
 for name, body in bodies.items():
     for config in ([], ['mailinfo.scissors=true']): add(f'body {name} {config}', mail(body + tail), config=config)
     add('attached ' + name, mail(b'preamble\n--XX\nContent-Type: text/plain; charset=utf-8\n\n' + body + b'---\n f | 2\n\n--XX\nContent-Type: text/x-patch; name="x"\nContent-Disposition: attachment\n\n' + patch + b'\n--XX--\nepilogue\n', b'MIME-Version: 1.0', b'Content-Type: multipart/mixed; boundary="XX"'))
+for i, word in enumerate([b'=?utf-8?q?ok', b'=?utf-8', b'=?utf-8?x?abc?=', b'=?utf-8?q', b'=?no-such?q?abc?=', b'a =?utf-8?q?b?= =?bad', b'=?utf-8?b?AAA=?=', b'=?utf-8?q?a=00b?=']):
+    add(f'word {i}', mail(b'B\n\nC\n' + tail, subject=b'Subject: ' + word)); add(f'word from {i}', mail(b'B\n' + tail, sender=b'From: ' + word + b' <a@u>'))
+    add(f'word body {i}', mail(b'Subject: ' + word + b'\n\nB\n' + tail)); add(f'word type {i}', mail(b'B\n' + tail, b'Content-Type: text/plain; charset=' + word))
+for i, name in enumerate([b"'Quoted'", b'.Dot.', b'\x01ctl\x02', b'a, b;', b'\\back\\', b',;:', b"'", b'a\x7f', b'\xc2\xa0nbsp\xc2\xa0']):
+    add(f'crud {i}', mail(b'B\n' + tail, sender=b'From: ' + name + b' <a@u>')); add(f'crud mail {i}', mail(b'B\n' + tail, sender=b'From: N <' + name + b'@x' + name + b'>'))
+add('boundaries', mail(b''.join(b'--%d\nContent-Type: multipart/mixed; boundary=%d\n\n' % (i, i + 1) for i in range(7)) + b'x\n' + tail, b'Content-Type: multipart/mixed; boundary=0'))
+# Mails in the encodings of East Asia: text, subject, sender and in-body headers.
+ja, zh, tw, ko = '日本語の本文です。', '简体中文正文', '繁體中文內容', '한국어 본문'
+for cs, text in [('ISO-2022-JP', ja), ('iso-2022-jp', ja), ('ISO-2022-JP-2', ja), ('Shift_JIS', ja + 'ｶﾅ 表'), ('shift-jis', ja), ('SJIS', ja), ('CP932', ja + '①～'), ('Windows-31J', ja + '髙'),
+                 ('EUC-JP', ja + 'ｶﾅ'), ('GB2312', zh), ('GBK', zh), ('GB18030', zh + '𠮷'), ('Big5', tw), ('EUC-KR', ko), ('ks_c_5601-1987', ko), ('ISO-2022-KR', ko), ('KOI8-R', 'Русский'), ('windows-1251', 'Русский'), ('ISO-8859-2', 'Žluťoučký')]:
+    raw = text.encode({'cp932': 'cp932', 'windows-31j': 'cp932', 'ks_c_5601-1987': 'cp949'}.get(cs.lower(), cs)); c = cs.encode()
+    word = lambda b: b'=?' + c + b'?B?' + base64.b64encode(b) + b'?='
+    for how in ('8bit', 'base64', 'quoted-printable'):
+        add(f'asia {cs} {how}', mail(enc(how, raw + b'\n\n' + raw + b' x\n' + tail), b'Content-Type: text/plain; charset=' + c, b'Content-Transfer-Encoding: ' + how.encode(), sender=b'From: ' + word(raw) + b' <a@u>', subject=b'Subject: [PATCH] ' + word(raw) + b'\n ' + word(raw)))
+    add(f'asia q {cs}', mail(b'B\n' + tail, subject=b'Subject: =?' + c + b'?q?' + b''.join(b'=%02X' % x for x in raw) + b'?= end'))
+    add(f'asia body {cs}', mail(b'From: ' + raw + b' <r@x>\nSubject: ' + raw + b'\n\n' + raw + b'\n' + tail, b'Content-Type: text/plain; charset="' + c + b'"'))
+    add(f'asia parts {cs}', mail(b'--q\nContent-Type: text/plain; charset=' + c + b'\n\n' + raw + b'\n--q\nContent-Type: text/x-patch; charset=' + c + b'\n\n' + patch + b'--q--\n', b'Content-Type: multipart/mixed; boundary=q'))
+    add(f'asia bad {cs}', mail(raw + b'\xff\xff\n' + tail, b'Content-Type: text/plain; charset=' + c))
+    add(f'asia cut {cs}', mail(b'B\n' + tail, subject=b'Subject: ' + word(raw[:-1])))
 for how in ('base64', 'quoted-printable', '8bit', 'BASE64', 'Quoted-Printable', 'x-unknown'):
     add('cte ' + how, mail(enc(how.lower(), b'Subject: in b\n\n=20 b\xc3\xb6dy \n\n' + tail), b'Content-Transfer-Encoding: ' + how.encode()))
     crlf = (b'b\xc3\xb6dy\n\n' + tail).replace(b'\n', b'\r\n')

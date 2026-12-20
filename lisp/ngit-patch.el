@@ -46,6 +46,10 @@
 (defvar ngit-patch--inaccurate-eof nil "Whether to tolerate inaccurate final-newline markers.")
 (defvar ngit-patch--allow-overlap nil "Whether later hunks may match already patched lines.")
 (defvar ngit-patch--unsafe-paths nil "Whether paths outside the work tree are permitted.")
+(defvar ngit-patch--verbose nil "Whether to tell which hunks moved or failed (apply --verbose).")
+(defvar ngit-patch--ws-seen nil
+  "[LABEL QUIET COUNT FIXED] for the whitespace errors of a patch, or nil to look for none.")
+(defvar ngit-patch--parsed nil "The patches that `ngit-patch--parse' has finished, last first.")
 (defvar ngit-patch--recount nil "Whether hunk line counts are recalculated from their bodies.")
 
 ;;;; Unified diff parser
@@ -192,7 +196,7 @@
       (vector (string-to-number (match-string 1 line))
             (string-to-number (or (match-string 2 line) "1"))
             (string-to-number (match-string 3 line))
-            (string-to-number (or (match-string 4 line) "1")) nil 0 0 section nil))))
+            (string-to-number (or (match-string 4 line) "1")) nil 0 0 section nil nil))))
 
 (defun ngit-patch--parse (data &optional p-value retain-hunks)
   "Parse DATA into patch plists, ignoring mail and diffstat headers."
@@ -211,7 +215,7 @@
         ;; returns to find_header, which rejects any later orphan fragment.
         (when (and current hunk (not (string-prefix-p "@@ -" line)))
           (plist-put current :hunks (append (plist-get current :hunks) (list hunk)))
-          (push current patches)
+          (setq ngit-patch--parsed (push current patches))
           (setq current nil hunk nil))
         ;; parse_git_diff_header stops at the first non-header line. Once
         ;; hunks or binary data begin, trailing mail prose is never metadata.
@@ -229,7 +233,7 @@
           (when current
             (ngit-patch--check-header-name current (- (1+ i) no-newlines))
             (when hunk (plist-put current :hunks (append (plist-get current :hunks) (list hunk))))
-            (push current patches))
+            (setq ngit-patch--parsed (push current patches)))
           (let ((name (ngit-patch--header-name line)))
             (setq current (list :hunks nil :old-mode #o100644 :new-mode #o100644
                                 :mode-known nil :git t :header-open t
@@ -336,7 +340,7 @@
             (when current
               (ngit-patch--check-header-name current (- (1+ i) no-newlines))
               (when hunk (plist-put current :hunks (append (plist-get current :hunks) (list hunk))))
-              (push current patches))
+              (setq ngit-patch--parsed (push current patches)))
             (let* ((second (and (< (1+ i) n) (aref lines (1+ i))))
                    ;; is_dev_null tests the literal header, not find_name's
                    ;; result: an empty name may still fall back to the old one.
@@ -389,6 +393,7 @@
           ;; never permission to replace bytes that were not in the preimage.
           (unless (and hunk (string-suffix-p "\n" line))
             (ngit--die-with 128 "error: corrupt patch at line %d" (- (1+ i) no-newlines)))
+          (aset hunk 9 (- (1+ i) no-newlines))
           (let ((old (aref hunk 1)) (new (aref hunk 3))
                 (j (1+ i)) (changes 0) body)
             (while (and (< j n) (or (/= old 0) (/= new 0)))
@@ -450,7 +455,7 @@
     (when current
       (ngit-patch--check-header-name current (- (1+ i) no-newlines))
       (when hunk (plist-put current :hunks (append (plist-get current :hunks) (list hunk))))
-      (push current patches))
+      (setq ngit-patch--parsed (push current patches)))
     (when (and malformed-traditional (not patches))
       (ngit--die-with 128 "error: No valid patches in input (allow with \"--allow-empty\")"))
     (dolist (patch (reverse patches))
@@ -643,13 +648,41 @@
       (setq distance (1+ distance)))
     found))
 
+(defun ngit-patch--ws-error (line-no message text)
+  "Count and perhaps show a whitespace error (record_ws_error)."
+  (when ngit-patch--ws-seen
+    (let ((count (aset ngit-patch--ws-seen 2 (1+ (aref ngit-patch--ws-seen 2)))))
+      (when (and (not (aref ngit-patch--ws-seen 1))
+                 (or (<= count 5) (equal ngit-patch--whitespace-mode "error-all")))
+        (ngit-native-write-stderr
+         (concat (aref ngit-patch--ws-seen 0) ":" (number-to-string line-no) ": " message ".\n" text "\n"))))))
+
+(defun ngit-patch--ws-summary (applied)
+  "Sum the whitespace errors up; die when they are fatal (apply_all_patches).
+APPLIED tells whether the patches were applied."
+  (let* ((count (if ngit-patch--ws-seen (aref ngit-patch--ws-seen 2) 0))
+         (quiet (or (= count 0) (aref ngit-patch--ws-seen 1)))
+         (fixed (if (and applied (equal ngit-patch--whitespace-mode "fix") (> count 0))
+                    (aref ngit-patch--ws-seen 3) 0))
+         (fatal (member ngit-patch--whitespace-mode '("error" "error-all")))
+         (say (lambda (fmt n one many)
+                (unless quiet (ngit-native-write-stderr (format fmt n (if (= n 1) one many)))))))
+    (when (> count 0)
+      (when (and (> count 5) (not (equal ngit-patch--whitespace-mode "error-all")))
+        (funcall say "warning: squelched %d whitespace %s\n" (- count 5) "error" "errors"))
+      (cond (fatal (funcall say "error: %d %s whitespace errors.\n" count "line adds" "lines add")
+                   (ngit--die-with 128 ""))
+            ((> fixed 0) (funcall say "warning: %d %s applied after fixing whitespace errors.\n" fixed "line" "lines"))
+            (t (funcall say "warning: %d %s whitespace errors.\n" count "line adds" "lines add"))))))
+
 (defun ngit-patch--apply-one (source patch reverse &optional no-add reject quiet)
   ;; apply.c's `apply_fragments' emits each reject diagnostic before moving
   ;; on to the next hunk.
   (let* ((lines (ngit-xdiff--split source))
          (patched (make-vector (length lines) nil))
-         (hunks (plist-get patch :hunks)) (failed nil) (offsets nil))
+         (hunks (plist-get patch :hunks)) (failed nil) (offsets nil) (nth 0))
     (dolist (h hunks)
+      (setq nth (1+ nth))
       (unless (and failed (not reject))
         (let* ((start (if reverse (aref h 2) (aref h 0)))
                (new-start (if reverse (aref h 0) (aref h 2)))
@@ -682,22 +715,30 @@
               (progn
                 (setq failed t)
                 (plist-put patch :failed-start start)
+                (when (and (or reject ngit-patch--verbose) (not quiet))
+                  (ngit-native-write-stderr "error: while searching for:\n")
+                  (dolist (line (aref h 4))
+                    (when (memq (aref line 0)
+                                (if reverse '(?\s ?+) '(?\s ?-)))
+                      (ngit-native-write-stderr (substring line 1))))
+                  (ngit-native-write-stderr "\n"))
                 (when reject
                   (unless quiet
-                    (ngit-native-write-stderr "error: while searching for:\n")
-                    (dolist (line (aref h 4))
-                      (when (memq (aref line 0)
-                                  (if reverse '(?\s ?+) '(?\s ?-)))
-                        (ngit-native-write-stderr (substring line 1))))
-                    (ngit-native-write-stderr "\n")
                     (ngit-native-write-stderr
                      (format "error: patch failed: %s:%d\n"
                              (plist-get patch (if reverse :new :old)) start)))
                   (plist-put patch :rejected-hunks
                              (append (plist-get patch :rejected-hunks) (list h)))))
             (let ((pos (car found)) (source-at (car found)) (replacement nil)
-                  (old-tail nil) (new-blank-lines-at-end 0))
-              (when (/= (cdr found) 0) (push (cons start (cdr found)) offsets))
+                  (old-tail nil) (new-blank-lines-at-end 0) (blank-line 0)
+                  (line-no (+ (or (aref h 9) 0) (if flex (aref flex 4) 0))))
+              (when (/= (cdr found) 0)
+                (push (cons start (cdr found)) offsets)
+                (when ngit-patch--verbose
+                  (let ((offset (if reverse (- (cdr found)) (cdr found))))
+                    (ngit-native-write-stderr
+                     (format "Hunk #%d succeeded at %d (offset %d line%s).\n" nth (1+ pos) offset
+                             (if (= offset 1) "" "s"))))))
               (when (and flex (not quiet)
                          (or (> (aref flex 4) 0) (> (aref flex 5) 0)))
                 (ngit-native-write-stderr
@@ -705,9 +746,10 @@
                          (- leading (aref flex 4)) (- trailing (aref flex 5))
                          (1+ pos))))
               (dolist (line body)
+                (setq line-no (1+ line-no))
                 (let ((kind (aref line 0)))
                   (when reverse (setq kind (cond ((= kind ?+) ?-) ((= kind ?-) ?+) (t kind))))
-                  (let ((blank (and (equal ngit-patch--whitespace-mode "fix")
+                  (let ((blank (and (or ngit-patch--ws-seen (equal ngit-patch--whitespace-mode "fix"))
                                     (memq 'blank-at-eof ngit-patch--whitespace-rules)
                                     (string-match-p "\\`[ \t\r\n\f\v]*\\'"
                                                     (ngit-patch--line-data line)))))
@@ -729,6 +771,7 @@
                         (setq data (ngit-patch--ws-fix-line data)))
                       (push data replacement))))
                     (cond ((and blank (= kind ?+) (not no-add))
+                           (when (= new-blank-lines-at-end 0) (setq blank-line line-no))
                            (setq new-blank-lines-at-end (1+ new-blank-lines-at-end)))
                           (blank nil)
                           (t (setq new-blank-lines-at-end 0))))))
@@ -737,9 +780,10 @@
                          replacement (string-suffix-p "\n" (car replacement)))
                 (setcar replacement (substring (car replacement) 0 -1)))
               (when (and (> new-blank-lines-at-end 0)
-                         (equal ngit-patch--whitespace-mode "fix")
                          (>= (+ pos count) (length lines)))
-                (setq replacement (nthcdr new-blank-lines-at-end replacement)))
+                (ngit-patch--ws-error blank-line "new blank line at EOF" "+")
+                (when (equal ngit-patch--whitespace-mode "fix")
+                  (setq replacement (nthcdr new-blank-lines-at-end replacement))))
               (setq replacement (vconcat (nreverse replacement))
                     lines (vconcat (seq-subseq lines 0 pos) replacement
                                    (seq-subseq lines (+ pos count)))
@@ -797,6 +841,13 @@
                            #o170000) #o120000)
             (ngit--die-with 1 "error: affected file '%s' is beyond a symbolic link" path)))
         (setq start (1+ slash))))))
+
+(defun ngit-patch--say-name (patch &optional reverse)
+  "How messages name PATCH, which is applied in REVERSE (say_patch_name)."
+  (let ((old (plist-get patch (if reverse :new :old))) (new (plist-get patch (if reverse :old :new))))
+    (if (and old new (not (equal old new)))
+        (concat (ngit-quote-path old) " => " (ngit-quote-path new))
+      (ngit-quote-path (or new old)))))
 
 (defun ngit-patch--prepare (repo patches cached reverse index-check &optional no-add quiet reject threeway favor verbose)
   (let ((prepared nil) (modes (make-hash-table :test 'equal))
@@ -872,11 +923,11 @@
             (plist-put patch :old-mode
                        (if entry (aref entry 2) (ngit-wt-mode stat)))
             (plist-put patch :mode-known t)))
-        (when (and (not quiet) (or reject (and threeway verbose))
+        (when (and (not quiet) (or reject verbose)
                    (not (plist-get patch :skip)))
           (ngit-native-write-stderr
            (format "Checking patch %s...\n"
-                   (ngit-quote-path (or (plist-get patch :new) (plist-get patch :old))))))
+                   (ngit-patch--say-name patch reverse))))
         (ngit-patch--safe-path repo old-path nil cached)
         (ngit-patch--safe-path repo path modes cached)
         (when (and previous (not (plist-get previous :path)))
@@ -1280,13 +1331,6 @@
                                    #'ngit--entry-less))))
     (ngit-write-index repo index entries root)))
 
-(defun ngit-patch--emit-offsets (prepared)
-  (dolist (one prepared)
-    (dolist (off (plist-get one :offsets))
-      (ngit-native-write-stderr
-       (format "Hunk #1 succeeded at %d (offset %d line%s).\n"
-               (+ (car off) (cdr off)) (abs (cdr off)) (if (= (abs (cdr off)) 1) "" "s"))))))
-
 (defun ngit-patch--stat (patches reverse)
   (let ((files 0) (adds 0) (dels 0) (entries nil)
         (max-len 0) (max-change 0))
@@ -1490,7 +1534,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
     (unless whitespace-explicit
       (setq ngit-patch--whitespace-mode
             (or (ngit-config-get repo "apply.whitespace")
-                (if (and check (not apply-requested)) "nowarn" "warn")))
+                (if (and (or check dry-report fake-ancestor) (not apply-requested)) "nowarn" "warn")))
       (when (equal ngit-patch--whitespace-mode "strip")
         (setq ngit-patch--whitespace-mode "fix")))
     (let* ((core-ws (ngit-config-get repo "core.whitespace"))
@@ -1507,49 +1551,69 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
            (ws-candidate
             (and (not (equal ngit-patch--whitespace-mode "nowarn"))
                  (ngit-patch--whitespace-candidate-p
-                  data reverse ngit-patch--whitespace-mode))))
-      (when ws-candidate
-        (require 'ngit-patch-whitespace)
-        (ngit-patch--warn-whitespace
-         repo data (if (= (length files) 1) (car files) "<stdin>")
-         reverse ngit-patch--whitespace-mode quiet t))
-      (let* ((patches (ngit-patch--parse
-                       (if ngit-patch--recount (ngit-patch--recount-data data) data)
-                       p-value reject)) all-patches)
+                  data reverse ngit-patch--whitespace-mode)))
+           (ngit-patch--ws-seen
+            (and ws-candidate (vector (if (= (length files) 1) (car files) "<stdin>") quiet 0 0)))
+           (ngit-patch--parsed nil)
+           (enter (lambda (patch)
+                    (when directory
+                      (dolist (key '(:old :new))
+                        (when (plist-get patch key)
+                          (plist-put patch key (concat (file-name-as-directory directory) (plist-get patch key))))))
+                    patch))
+           (selected
+            (lambda (path)
+              (or (null filters)
+                  (progn (require 'ngit-patch-options)
+                         (ngit-patch--apply-filter
+                          (list (list :new (if directory (concat (file-name-as-directory directory) path) path)))
+                          filters)))))
+           ;; Go through the parsed PATCHES and their part of the text as
+           ;; apply_patch does: whitespace errors, and patches left out.
+           (review
+            (lambda (patches end)
+              (let ((skipped (lambda ()
+                               (let ((patch (pop patches)))
+                                 (when (and patch (or verbose reject) (not quiet) filters
+                                            (not (ngit-patch--apply-filter (list patch) filters)))
+                                   (ngit-native-write-stderr
+                                    (format "Skipped patch '%s'.\n" (ngit-patch--say-name patch reverse))))))))
+                (when filters (require 'ngit-patch-options))
+                (when ws-candidate
+                  (require 'ngit-patch-whitespace)
+                  (ngit-patch--scan-whitespace repo (substring data 0 end) reverse selected skipped))
+                (while (and patches filters) (funcall skipped))))))
+      (let* ((patches (condition-case err
+                          (ngit-patch--parse
+                           (if ngit-patch--recount (ngit-patch--recount-data data) data)
+                           p-value reject)
+                        (ngit-fatal
+                         ;; What comes before the bad line has been handled.
+                         (let ((last (and (string-match "line \\([0-9]+\\)" (or (cadr err) ""))
+                                          (string-to-number (match-string 1 (cadr err)))))
+                               (pos 0) (n 1))
+                           (when last
+                             (while (and pos (< n last))
+                               (setq pos (ngit--byte-pos data ?\n pos) pos (and pos (1+ pos)) n (1+ n)))
+                             (funcall review (mapcar enter (reverse ngit-patch--parsed)) pos)))
+                         (if quiet (ngit--die-with (or (nth 2 err) 128) "") (signal (car err) (cdr err))))))
+             (apply (or apply-requested (not (or check dry-report fake-ancestor)))))
       (unless (or patches allow-empty)
-        (ngit--die-with 128 "error: No valid patches in input (allow with \"--allow-empty\")"))
-      (when directory
-        (setq patches (mapcar (lambda (patch)
-          (dolist (key '(:old :new))
-            (when (plist-get patch key)
-              (setq patch (plist-put patch key (concat (file-name-as-directory directory) (plist-get patch key))))))
-          patch) patches)))
-      (setq all-patches patches)
-      (when filters
-        (require 'ngit-patch-options)
-        (setq patches (ngit-patch--apply-filter patches filters)))
+        (ngit--die-with 128 (if quiet "" "error: No valid patches in input (allow with \"--allow-empty\")")))
+      (setq patches (mapcar enter patches))
+      (funcall review patches nil)
+      (when filters (setq patches (ngit-patch--apply-filter patches filters)))
+      ;; Fatal whitespace errors keep everything from being written.
+      (when (and ngit-patch--ws-seen (> (aref ngit-patch--ws-seen 2) 0)
+                 (member ngit-patch--whitespace-mode '("error" "error-all")))
+        (setq apply nil))
       (when threeway (require 'ngit-patch-3way))
-      (setq all-patches (if reverse (reverse all-patches) all-patches))
       (when reverse (setq patches (reverse patches)))
-      (when fake-ancestor
-        (require 'ngit-patch-ancestor)
-        (ngit-patch-build-fake-ancestor repo patches reverse fake-ancestor))
-      (when (and dry-report patches)
-        (when stat (ngit-patch--stat patches reverse))
-        (when (or numstat summary) (require 'ngit-patch-options))
-        (when numstat (ngit-patch--apply-numstat patches reverse nul))
-        (when summary (ngit-patch--apply-summary patches reverse)))
-      (when (or check
-                (and (or (not dry-report) apply-requested)
-                     (or (not fake-ancestor) apply-requested)))
-        (when (and verbose (or reject threeway))
-          (dolist (patch all-patches)
-            (unless (memq patch patches)
-              (ngit-native-write-stderr
-               (format "Skipped patch '%s'.\n" (or (plist-get patch :new) ""))))))
+      (when (or check apply)
         (when (equal ngit-patch--whitespace-mode "fix")
           (require 'ngit-patch-whitespace))
         (let* ((apply-patches patches)
+               (ngit-patch--verbose (and (or verbose reject) (not quiet)))
                (prepared (if quiet
                              (ngit-patch--quiet-fatal
                               t (lambda ()
@@ -1557,31 +1621,17 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                                                        (or index threeway) no-add t reject threeway favor verbose)))
                            (ngit-patch--prepare repo apply-patches cached reverse
                                                 (or index threeway) no-add nil reject threeway favor verbose))))
-          (when (and threeway (or (not check) apply-requested)
+          (when (and ngit-patch--ws-seen (> (aref ngit-patch--ws-seen 2) 0)
+                     (member ngit-patch--whitespace-mode '("error" "error-all")))
+            (setq apply nil))
+          (when (and threeway apply
                      (seq-some (lambda (one) (plist-get one :conflict-stages)) prepared))
             (setq apply-status 1))
           (if quiet
               (ngit-patch--quiet-fatal
                t (lambda () (ngit-patch--preflight-windows repo prepared (or cached index threeway))))
             (ngit-patch--preflight-windows repo prepared (or cached index threeway)))
-          (when (and verbose (not reject) (not threeway))
-            (dolist (patch all-patches)
-              (if (not (memq patch apply-patches))
-                (ngit-native-write-stderr
-                 (format "Skipped patch '%s'.\n" (or (plist-get patch :new) "")))
-                (ngit-native-write-stderr
-                 (format "Checking patch %s...\n"
-                         (ngit-quote-path (or (plist-get patch :new) (plist-get patch :old))))))))
-          (let ((ws-errors
-                 (when ws-candidate
-                   (require 'ngit-patch-whitespace)
-                   (ngit-patch--warn-whitespace
-                    repo data (if (= (length files) 1) (car files) "<stdin>")
-                    reverse ngit-patch--whitespace-mode quiet nil t))))
-            (when (and (> (or ws-errors 0) 0)
-                       (member ngit-patch--whitespace-mode '("error" "error-all")))
-              (ngit--die-with 128 "")))
-          (unless (and check (not apply-requested))
+          (when apply
             (unless cached (ngit-patch--write-worktree repo prepared))
             (when reject
               (require 'ngit-apply-reject)
@@ -1595,12 +1645,11 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                repo prepared
                (not cached) (and intent-to-add (not cached) (not index))))
             (when (and verbose (not quiet) (not reject))
-              (ngit-patch--emit-offsets prepared)
               (dolist (one prepared)
                 (ngit-native-write-stderr
                  (format "Applied patch %s cleanly.\n"
-                         (ngit-quote-path (or (plist-get one :path) (plist-get one :old)))))))
-          (when (and threeway (or (not check) apply-requested) (not quiet))
+                         (ngit-patch--say-name (list :old (plist-get one :old) :new (plist-get one :path)))))))
+          (when (and threeway apply (not quiet))
             (dolist (path (sort (delq nil
                                      (mapcar (lambda (one)
                                                (and (plist-get one :conflict-stages)
@@ -1609,11 +1658,24 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                                              prepared))
                                 #'string<))
               (ngit-native-write-stderr (format "U %s\n" (ngit-quote-path path)))))
-          (when (and reject (or (not check) apply-requested)
+          (when (and reject apply
                      (seq-some (lambda (patch) (or (plist-get patch :rejected-hunks)
                                                     (plist-get patch :apply-error))) patches))
-            (setq apply-status 1))))
-      apply-status))))))
+            (setq apply-status 1)))))
+      ;; A rejected hunk or a conflict ends the work on this patch.
+      (when (= apply-status 0)
+        (when fake-ancestor
+          (require 'ngit-patch-ancestor)
+          (let ((build (lambda () (ngit-patch-build-fake-ancestor repo patches reverse fake-ancestor))))
+            (if quiet (ngit-patch--quiet-fatal t build) (funcall build))))
+        (when (and dry-report ngit-patch--parsed (not quiet))
+          (when stat
+            (if patches (ngit-patch--stat patches reverse) (ngit--emit " 0 files changed\n")))
+          (when (or numstat summary) (require 'ngit-patch-options))
+          (when numstat (ngit-patch--apply-numstat patches reverse nul))
+          (when summary (ngit-patch--apply-summary patches reverse (or check apply)))))
+      (unless (and reject (= apply-status 1)) (ngit-patch--ws-summary apply))
+      apply-status)))))
 
 (autoload 'ngit-cmd-am "ngit-patch-am" nil t)
 (autoload 'ngit-cmd-format-patch "ngit-format-patch" nil t)
