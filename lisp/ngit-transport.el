@@ -1392,15 +1392,8 @@
                           (ngit-tr--pull-up-to-date repo head incoming rebase
                                                    (or (member "-q" merge-args) (member "--quiet" merge-args)) action)
                         (ngit-cmd-rebase repo (list "--onto" incoming incoming)))
-                    (let* ((text (ngit--read-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo))))
-                           (line (car (split-string text "\n" t)))
-                           (fields (split-string line "\t"))
-                           (title (concat "Merge " (nth 2 fields))))
-                      (ngit-tr--pull-merge repo
-                                      (append (nreverse merge-args)
-                                              (unless (or (equal head incoming) (ngit-tr--ff-p repo head incoming))
-                                                (list "-m" title))
-                                              (list "FETCH_HEAD")) autostash head incoming))))
+                    (ngit-tr--pull-merge repo (append (nreverse merge-args) (list "FETCH_HEAD"))
+                                         autostash head incoming)))
               (setenv "GIT_REFLOG_ACTION" old-action))))))))
 
 (defun ngit-tr--push-map (repo refs specs all tags delete)

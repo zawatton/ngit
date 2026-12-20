@@ -1325,6 +1325,8 @@ Each object is also verified against its SHA-1 before it is printed."
 
 ;;;; Dispatch
 
+(autoload 'ngit-cmd-rerere "ngit-rerere")
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -1360,6 +1362,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("status-server" . ngit-cmd-status-server)
     ("diff" . ngit-cmd-diff)
     ("merge-file" . ngit-cmd-merge-file)
+    ("rerere" . ngit-cmd-rerere)
     ("merge" . ngit-cmd-merge)
     ("cherry-pick" . ngit-cmd-cherry-pick)
     ("revert" . ngit-cmd-revert)

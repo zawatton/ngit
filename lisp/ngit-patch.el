@@ -13,6 +13,7 @@
 (require 'ngit-checkout)
 
 
+(defvar ngit-rerere-index-bytes)
 (defvar ngit--attr-skip-index)
 (defvar ngit--stat-width-fixed)
 (defvar ngit--pp-color)
@@ -1612,7 +1613,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
       (when (or check apply)
         (when (equal ngit-patch--whitespace-mode "fix")
           (require 'ngit-patch-whitespace))
-        (let* ((apply-patches patches)
+        (let* ((apply-patches patches) (index-bytes nil)
                (ngit-patch--verbose (and (or verbose reject) (not quiet)))
                (prepared (if quiet
                              (ngit-patch--quiet-fatal
@@ -1641,6 +1642,11 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                                  (seq-some (lambda (patch) (or (plist-get patch :rejected-hunks)
                                                                (plist-get patch :apply-error)))
                                            apply-patches))))
+              ;; git writes the index after rerere ran, which shows when
+              ;; rerere wants to stage something.
+              (when (and threeway (not cached) (= apply-status 1) (ngit-rerere-enabled-p repo))
+                (setq index-bytes (if (file-exists-p (ngit-index-file repo))
+                                      (ngit--read-file (ngit-index-file repo)) 'none)))
               (ngit-patch--write-index
                repo prepared
                (not cached) (and intent-to-add (not cached) (not index))))
@@ -1658,6 +1664,9 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                                              prepared))
                                 #'string<))
               (ngit-native-write-stderr (format "U %s\n" (ngit-quote-path path)))))
+          (when index-bytes
+            (aset repo 6 nil) (aset repo 7 nil)
+            (let ((ngit-rerere-index-bytes index-bytes)) (ngit-rerere repo)))
           (when (and reject apply
                      (seq-some (lambda (patch) (or (plist-get patch :rejected-hunks)
                                                     (plist-get patch :apply-error))) patches))

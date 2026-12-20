@@ -59,12 +59,15 @@ bin/ngit [-C DIR] update-index --force-write-index
 bin/ngit [-C DIR] ls-files (-s | -u)
 bin/ngit merge-file [-p] [--diff3 | --zdiff3] [--ours | --theirs | --union]
                     [--marker-size=N] [-L LABEL]... CURRENT BASE OTHER
-bin/ngit [-C DIR] merge [--ff | --no-ff | --ff-only] [--squash] [-m MSG] COMMIT...
+bin/ngit [-C DIR] merge [--ff | --no-ff | --ff-only] [--squash] [-m MSG]
+                    [--[no-]rerere-autoupdate] COMMIT...
 bin/ngit [-C DIR] merge (--abort | --continue)
-bin/ngit [-C DIR] (cherry-pick | revert) [-n] [-x] [-m PARENT] COMMIT... | A..B
+bin/ngit [-C DIR] (cherry-pick | revert) [-n] [-x] [-m PARENT]
+                    [--[no-]rerere-autoupdate] COMMIT... | A..B
 bin/ngit [-C DIR] (cherry-pick | revert) (--continue | --abort | --skip | --quit)
-bin/ngit [-C DIR] rebase [--onto NEWBASE] [UPSTREAM [BRANCH]]
+bin/ngit [-C DIR] rebase [--onto NEWBASE] [--[no-]rerere-autoupdate] [UPSTREAM [BRANCH]]
 bin/ngit [-C DIR] rebase (--continue | --abort | --skip | --quit)
+bin/ngit [-C DIR] rerere [clear | forget PATH... | diff | status | remaining | gc]
 bin/ngit [-C DIR] pack-objects | index-pack | verify-pack | repack [-a] [-d]
 bin/ngit [-C DIR] gc | prune | pack-refs --all | count-objects [-v] | reflog expire
 bin/ngit [-C DIR] fsck [--dangling | --no-dangling] [--unreachable]

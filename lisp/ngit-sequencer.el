@@ -274,7 +274,7 @@
       (when (and continued rebase)
         (ngit-seq-run-rebase-commit-hook repo "post-commit" index-file author))
       (if continued
-          (ngit-seq-clear repo)
+          (ngit-commit-clear-merge-state repo t)
         (ngit-ref-delete-state repo "CHERRY_PICK_HEAD")
         (ngit-seq-remove repo "MERGE_MSG"))
       0))))
@@ -301,7 +301,12 @@
       (ngit--die-with 128 "error: commit %s does not have parent %d\nfatal: %s failed" hex mainline action))
     (setq result (ngit-merge-trees repo base ours next "HEAD"
                                   (if revert (concat "parent of " label) label)))
-    (ngit-merge-apply repo result ours (and rebase 'rebase))
+    (condition-case err
+        (ngit-merge-apply repo result ours (and rebase 'rebase))
+      (ngit-fatal
+       (if (and (not rebase) (equal (cadr err) "Aborting"))
+           (ngit--die-with 128 "Aborting\nfatal: %s failed" action)
+         (signal (car err) (cdr err)))))
     (when (or (plist-get result :conflicted) (plist-get result :conflicts))
       (setq message (concat message "\n# Conflicts:\n"
                             (mapconcat (lambda (p) (concat "#\t" p "\n"))
@@ -317,6 +322,7 @@
       (ngit-native-write-stderr (concat "error: could not " (if revert "revert " "apply ")
                                        (ngit-abbrev repo hex) "... " (ngit--subject (ngit--c-message c)) "\n"))
       (ngit-seq-conflict-hint repo action no-commit rebase)
+      (ngit-rerere repo (plist-get opts :rerere))
       1)
      (no-commit
       0)
@@ -360,7 +366,9 @@
     (list :no-commit (and (string-search "no-commit = true" text) t)
           :record (and (string-search "record-origin = true" text) t)
           :mainline (let ((pos (string-search "mainline = " text)))
-                      (and pos (string-to-number (substring text (+ pos 11))))))))
+                      (and pos (string-to-number (substring text (+ pos 11)))))
+          :rerere (cond ((string-search "allow-rerere-auto = true" text) t)
+                        ((string-search "allow-rerere-auto = false" text) 'no)))))
 
 (defun ngit-seq-reset (repo target)
   "Reset replay changes, retaining unrelated unstaged work like reset --merge."
@@ -414,6 +422,8 @@
          ((member arg '("--continue" "--abort" "--skip" "--quit")) (setq control arg))
          ((member arg '("-n" "--no-commit")) (setq opts (plist-put opts :no-commit t)))
          ((equal arg "-x") (setq opts (plist-put opts :record t)))
+         ((equal arg "--rerere-autoupdate") (setq opts (plist-put opts :rerere t)))
+         ((equal arg "--no-rerere-autoupdate") (setq opts (plist-put opts :rerere 'no)))
          ;; sequencer.c's run_git_commit() adds --allow-empty-message to
          ;; non-editing replay commits; accept the explicit porcelain option too.
          ((and (equal action "cherry-pick")
@@ -439,21 +449,41 @@
                   (ngit--die "ngit: %s: unsupported argument %s" action arg))
             (ngit--die "ngit: %s: unsupported argument %s" action arg)))
          (t (push arg revisions)))))
+    (when control
+      (let ((bad (cond ((plist-get opts :no-commit) "--no-commit")
+                       ((plist-get opts :mainline) "--mainline")
+                       ((plist-get opts :record) "-x")
+                       ((eq (plist-get opts :rerere) t) "--rerere-autoupdate")
+                       ((plist-get opts :rerere) "--no-rerere-autoupdate"))))
+        (when bad
+          (ngit--die "fatal: %s: %s cannot be used with %s" action bad control))))
     (if control (ngit-seq-control repo action control)
-      (ngit-seq-unmerged repo action)
       (unless revisions (ngit--die-with 129 "error: no commits specified"))
       (let* ((commits (ngit-seq-commits repo (nreverse revisions) (equal action "revert")))
              (directory (or (cdr commits) (seq-some #'ngit-seq--range-arg-p revisions))))
         (unless commits (ngit--die-with 128 "error: empty commit set passed\nfatal: %s failed" action))
+        (unless directory (ngit-seq-unmerged repo action))
         (when directory
           (when (file-exists-p (ngit--merge-file repo "sequencer"))
-            (ngit--die-with 128 "error: %s is already in progress\nfatal: %s failed" action action))
+            (let ((now (if (string-prefix-p "revert" (or (ngit-seq-read repo "sequencer/todo") ""))
+                           "revert" "cherry-pick")))
+              (ngit-native-write-stderr (concat "error: " now " is already in progress\n"))
+              (when (ngit-config-bool repo "advice.sequencerInUse" t)
+                (ngit-native-write-stderr
+                 (concat "hint: try \"git " now " (--continue | "
+                         (if (or (ngit-seq-value repo "CHERRY_PICK_HEAD") (ngit-seq-value repo "REVERT_HEAD"))
+                             "--skip | " "")
+                         "--abort | --quit)\"\n")))
+              (ngit--die-with 128 "fatal: %s failed" action)))
+          (ngit-seq-unmerged repo action)
           (ngit-make-directory (ngit--merge-file repo "sequencer") t)
           (ngit--merge-write repo "sequencer/head" (concat (ngit-resolve-ref repo "HEAD") "\n"))
           (let ((lines nil))
             (when (plist-get opts :no-commit) (push "\tno-commit = true\n" lines))
             (when (plist-get opts :record) (push "\trecord-origin = true\n" lines))
             (when (plist-get opts :mainline) (push (format "\tmainline = %d\n" (plist-get opts :mainline)) lines))
+            (when (plist-get opts :rerere)
+              (push (format "\tallow-rerere-auto = %s\n" (if (eq (plist-get opts :rerere) t) "true" "false")) lines))
             (when lines (ngit--merge-write repo "sequencer/opts" (concat "[options]\n" (apply #'concat (nreverse lines)))))))
         (ngit-seq-run repo commits action opts directory)))))
 
@@ -580,6 +610,11 @@
      (concat "Successfully rebased and updated " (if (equal ref "detached HEAD") "detached HEAD" ref) ".\n"))
     0))
 
+(defun ngit-rebase-rerere (repo)
+  "The kept --[no-]rerere-autoupdate as `ngit-rerere' takes it."
+  (cdr (assoc (ngit-rebase-value repo "allow_rerere_autoupdate")
+              '(("--rerere-autoupdate" . t) ("--no-rerere-autoupdate" . no)))))
+
 (defun ngit-rebase-run (repo commits)
   (let ((number (string-to-number (or (ngit-rebase-value repo "msgnum") "0")))
         (total (string-to-number (ngit-rebase-value repo "end")))
@@ -603,7 +638,7 @@
               (ngit--reset-hard repo (ngit-seq-tree repo hex) hex)
               (ngit-update-head repo hex head (ngit-ident repo "COMMITTER")
                                 (concat (ngit-rebase-action) " (pick): " (ngit--subject-of repo hex))))
-          (setq status (ngit-seq-pick repo hex "cherry-pick" nil t)))
+          (setq status (ngit-seq-pick repo hex "cherry-pick" (list :rerere (ngit-rebase-rerere repo)) t)))
         (if (= status 2)
             ;; A commit hook failure reschedules the command without
             ;; converting it into a patch-conflict stop.
@@ -670,6 +705,7 @@
         (ref (ngit-rebase-value repo "head-name")))
     (cond
      ((equal control "--abort")
+      (ngit-rerere-clear repo)
       (ngit--switch-protect-untracked repo nil (ngit-seq-tree repo original) "rebase")
       (ngit--reset-hard repo (ngit-seq-tree repo original) original)
       (unless (or (equal ref "detached HEAD") (equal (ngit-resolve-ref repo ref) original))
@@ -681,6 +717,7 @@
      (t
       (if (equal control "--skip")
           (progn
+            (ngit-rerere-clear repo)
             (ngit--switch-protect-untracked repo nil (ngit-seq-tree repo head) "rebase")
             (ngit--reset-hard repo (ngit-seq-tree repo head) head) (ngit-seq-clear repo))
         (when (or (aref (ngit-read-index repo) 9) (ngit-wt-changes repo t))
@@ -711,7 +748,8 @@
 ;;;###autoload
 (defun ngit-cmd-rebase (repo args)
   (when (equal args '("-h")) (ngit--option-help "rebase"))
-  (let ((onto-name nil) (control nil) (names nil) (no-verify nil))
+  (let ((onto-name nil) (control nil) (names nil) (no-verify nil) (rerere nil)
+        (alone (null (cdr args))))
     (while args
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "rebase"))
@@ -719,15 +757,24 @@
               ((string-prefix-p "--onto=" arg) (setq onto-name (substring arg 7)))
               ((member arg '("--continue" "--skip" "--abort")) (setq control arg))
               ((string= arg "--no-verify") (setq no-verify t))
+              ((member arg '("--rerere-autoupdate" "--no-rerere-autoupdate")) (setq rerere arg))
               ((string= arg "--verify") (setq no-verify nil))
               ((string-prefix-p "-" arg)
                (or (ngit--option-error "rebase" arg "error: unknown option '%s'"
                                        (string-remove-prefix "--" (string-remove-prefix "-" arg)))
                    (ngit--die "ngit: rebase: unsupported argument %s" arg)))
               (t (push arg names)))))
+    (when (and control (not alone)) (ngit--option-help "rebase"))
     (if control (ngit-rebase-control repo control)
       (when (file-directory-p (ngit--merge-file repo "rebase-merge"))
-        (ngit--die "fatal: It seems that there is already a rebase-merge directory"))
+        (ngit--die
+         (concat "fatal: It seems that there is already a rebase-merge directory, and\n"
+                 "I wonder if you are in the middle of another rebase.  If that is the\n"
+                 "case, please try\n\tgit rebase (--continue | --abort | --skip)\n"
+                 "If that is not the case, please\n\trm -fr \"%s\"\n"
+                 "and run me again.  I am stopping in case you still have something\n"
+                 "valuable there.\n")
+         (ngit-hook-path-arg repo (ngit--merge-file repo "rebase-merge"))))
       (setq names (nreverse names))
       (unless (car names) (ngit--die "ngit: rebase requires an upstream"))
       (let* ((upstream-name (car names)) (branch-name (cadr names))
@@ -792,6 +839,7 @@
           (ngit-rebase-write repo "head-name" (concat ref "\n"))
           (ngit-rebase-write repo "onto" (concat onto "\n"))
           (ngit-rebase-write repo "orig-head" (concat original "\n"))
+          (when rerere (ngit-rebase-write repo "allow_rerere_autoupdate" (concat rerere "\n")))
           (ngit-rebase-write repo "end" (format "%d\n" (length commits)))
           (let ((todo (if commits (ngit-seq-todo repo commits "cherry-pick" t) "noop\n")))
             (ngit-rebase-write repo "git-rebase-todo" todo)

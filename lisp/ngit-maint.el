@@ -859,6 +859,9 @@ KNOWN is a membership table for a pack successfully written by this command."
                  (all (or (not auto) (eq need 'packs))))
             (ngit-maint--repack repo all t quiet ngit-maint--gc-reachable)
             (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable))
+          (when (ngit-rerere-enabled-p repo)
+            (require 'ngit-rerere)
+            (ngit-rerere-gc repo))
           (when (and auto (eq (ngit-maint--auto-needed repo) 'loose))
             (ngit-native-write-stderr
              "warning: There are too many unreachable loose objects; run 'git prune' to remove them.\n")))))

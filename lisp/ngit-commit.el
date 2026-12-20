@@ -878,13 +878,31 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                  "")
                "fatal: Exiting because of an unresolved conflict.")))))
 
-(defun ngit-commit-clear-merge-state (repo)
-  "Remove state files consumed by a completed or aborted merge."
+(autoload 'ngit-rerere-run "ngit-rerere")
+(autoload 'ngit-rerere-drop-session "ngit-rerere")
+
+(defun ngit-rerere-enabled-p (repo)
+  "Whether conflict resolutions are to be recorded (is_rerere_enabled)."
+  (ngit-config-bool repo "rerere.enabled"
+                    (file-directory-p (expand-file-name "rr-cache" (ngit-repo-commondir repo)))))
+
+(defun ngit-rerere (repo &optional auto)
+  "Record or replay conflict resolutions where git runs rerere.
+AUTO is t for --rerere-autoupdate and `no' for --no-rerere-autoupdate."
+  (when (ngit-rerere-enabled-p repo) (ngit-rerere-run repo auto)))
+
+(defun ngit-rerere-clear (repo)
+  "Drop the conflicts that rerere waits for."
+  (when (ngit-rerere-enabled-p repo) (ngit-rerere-drop-session repo)))
+
+(defun ngit-commit-clear-merge-state (repo &optional keep-rerere)
+  "Remove state files consumed by a completed or aborted merge.
+A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
   (dolist (name '("CHERRY_PICK_HEAD" "REVERT_HEAD"))
     (when (ngit-read-ref repo name) (ngit-ref-delete-state repo name)))
   (ngit-ref-delete-state repo "AUTO_MERGE")
-  (dolist (name '("MERGE_HEAD" "MERGE_MSG" "MERGE_MODE" "MERGE_RR"
-                  "SQUASH_MSG"))
+  (dolist (name (append '("MERGE_HEAD" "MERGE_MSG" "MERGE_MODE" "SQUASH_MSG")
+                        (unless keep-rerere '("MERGE_RR"))))
     (let ((path (expand-file-name name (ngit-repo-gitdir repo))))
       (when (file-exists-p path) (ngit-delete-file path)))))
 
@@ -1302,7 +1320,10 @@ NUL selects NUL-delimited records; otherwise records use LF and C quoting."
                            (or (ngit--read-file (expand-file-name "MERGE_MSG" (ngit-repo-gitdir repo))) ""))
                           (template-data template-data)
                           ((file-exists-p (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo)))
-                           (ngit--read-file (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo))))
+                           ;; A squash that stopped leaves its conflicts in MERGE_MSG.
+                           (let ((more (expand-file-name "MERGE_MSG" (ngit-repo-gitdir repo))))
+                             (concat (ngit--read-file (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo)))
+                                     (if (file-exists-p more) (ngit--read-file more) ""))))
                           (t "")))
            (message-source (cond ((or messages file) "message")
                                  (reuse-data "commit")
@@ -1527,7 +1548,9 @@ NUL selects NUL-delimited records; otherwise records use LF and C quoting."
     (when lock (ngit-rename-file lock index-file t))
     (when ngit-commit-index-publish
       (setq index-file (funcall ngit-commit-index-publish)))
-    (unless no-state-cleanup (ngit-commit-clear-merge-state repo))
+    (unless no-state-cleanup
+      (ngit-commit-clear-merge-state repo t)
+      (ngit-rerere repo))
     (unless no-post-commit
       (ngit-commit-run-hook repo "post-commit" index-file
                             (unless no-hook-author author)))

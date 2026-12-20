@@ -4,8 +4,7 @@
 
 ;; Port of builtin/am.c.  The session lives in rebase-apply as git's does,
 ;; so either program can continue what the other began.  Refused: --rebasing
-;; (git rebase's own use), --gpg-sign, and --rerere-autoupdate where rerere
-;; is on.
+;; (git rebase's own use) and --gpg-sign.
 
 ;;; Code:
 
@@ -134,6 +133,8 @@
                     (unless (string= value "")
                       (or (cdr (assoc value ngit-am--quoted-cr-actions))
                           (ngit--die "fatal: could not parse %s" (ngit-am--shown repo "quoted-cr"))))))
+    (ngit-am--set :rerere (and (file-exists-p (ngit-am--file repo "rerere-autoupdate"))
+                               (if (funcall flag "rerere-autoupdate") t 'no)))
     (when (eq opts 'bad)
       (ngit--die "fatal: could not parse %s" (ngit-am--shown repo "apply-opt")))
     (ngit-am--set :apply-opts opts)
@@ -455,6 +456,7 @@ QUIET drops what it has to say."
                          (not (or (plist-get result :conflicted) (plist-get result :conflicts))))
                 (ngit-fatal (ngit-native-write-stderr (concat (cadr err) "\n")) nil))
               t
+            (ngit-rerere repo (ngit-am--get :rerere))
             (funcall error "Failed to merge in the changes.")))))))
 
 (defun ngit-patch--am-parent (repo)
@@ -640,6 +642,7 @@ RESUME takes the current one's message, author and patch from the session."
                "You might run `git rm` on a file to accept \"deleted by them\" for it.\n"))
       (ngit-am--stop repo)))
   (when (ngit-am--get :interactive) (ngit--die "ngit: am: --interactive with --continue is not supported"))
+  (ngit-rerere repo)
   (ngit-am--commit repo)
   (ngit-am--next repo)
   (ngit-am--load repo)
@@ -647,6 +650,7 @@ RESUME takes the current one's message, author and patch from the session."
 
 (defun ngit-am--skip (repo)
   "Drop the current mail and go on (am_skip)."
+  (ngit-rerere-clear repo)
   (let* ((head (ngit-am--head repo)) (tree (ngit-am--head-tree repo)))
     (ngit-patch--am-reset-index repo tree tree head)
     (ngit-patch--am-clear-branch-state repo)
@@ -664,6 +668,7 @@ RESUME takes the current one's message, author and patch from the session."
        (concat "warning: You seem to have moved HEAD since the last 'am' failure.\n"
                "Not rewinding to ORIG_HEAD\n")))
      (t
+      (ngit-rerere-clear repo)
       (let* ((orig (ngit-resolve-ref repo "ORIG_HEAD")) (value (ngit-read-ref repo "HEAD")))
         ;; clean_index uses a two-way merge, preserving unrelated dirty
         ;; worktree paths whose index entries already match the target.
@@ -799,10 +804,6 @@ RESUME takes the current one's message, author and patch from the session."
       (ngit-native-write-stderr
        (concat "The -b/--binary option has been a no-op for long time, and\n"
                "it will be removed. Please do not use it anymore.\n")))
-    (when (and (eq (ngit-am--get :rerere) t)
-               (ngit-config-bool repo "rerere.enabled"
-                                 (file-directory-p (expand-file-name "rr-cache" (ngit-repo-commondir repo)))))
-      (ngit--die "ngit: am: rerere is not supported"))
     (ngit-ident repo "COMMITTER")
     (cond
      (active
@@ -813,7 +814,7 @@ RESUME takes the current one's message, author and patch from the session."
       (pcase mode
         ('skip (ngit-am--skip repo))
         ('abort (ngit-am--abort repo))
-        ('quit (ngit-am--destroy repo) 0)
+        ('quit (ngit-rerere-clear repo) (ngit-am--destroy repo) 0)
         ((or 'raw 'diff)
          (let ((name (if (eq mode 'diff) "patch" (format "%04d" (ngit-am--get :cur)))))
            (ngit--emit (or (ngit-am--read repo name)

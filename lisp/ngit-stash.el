@@ -811,6 +811,7 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
        (setq failed t)))
     (if (or failed (plist-get result :conflicted) (plist-get result :conflicts))
         (progn
+          (ngit-rerere repo)
           (when restore-index (ngit-native-write-stderr "Index was not unstashed.\n"))
           (ngit--stash-restore-untracked repo untracked)
           (unless quiet (ngit--stash-show-status repo))

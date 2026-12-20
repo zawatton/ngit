@@ -134,6 +134,9 @@ def result(program, i, tag):
         if os.path.isdir(s):
             for f in sorted(os.listdir(s)):
                 if f != 'patch-merge-index': state[f] = open(f'{s}/{f}', 'rb').read()
+        for base, dirs, files in os.walk(w + '/.git/rr-cache'):
+            for f in files: state[os.path.relpath(f'{base}/{f}', w)] = open(f'{base}/{f}', 'rb').read()
+        state['MERGE_RR'] = os.path.exists(w + '/.git/MERGE_RR') and open(w + '/.git/MERGE_RR', 'rb').read()
         tree = {}
         for base, dirs, files in os.walk(w):
             if '.git' in dirs: dirs.remove('.git')
@@ -148,12 +151,12 @@ names = ('step', 'rc', 'out', 'err', 'log', 'reflog', 'index', 'status', 'tree',
 def compare(i):
     a, b = result('git', i, 'g'), result(ngit, i, 'n'); return None if a == b else (a, b)
 with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool: found = list(pool.map(compare, range(len(cases))))
-# What ngit refuses on purpose: usage text after a bad option, rerere.
+# What ngit refuses on purpose: usage text after a bad option.
 bad = 0; refused = 0
 for case, pair in zip(cases, found):
     if not pair: continue
     step = next((x, y) for x, y in zip(*pair) if x != y)
-    if step[1][1] != 0 and (b'ngit: am: ' in step[1][3] or 'rerere.enabled' in case[0] and b"Recorded preimage" in step[0][3] or step[0][1] == step[1][1] == 129): refused += 1; continue
+    if step[1][1] != 0 and (b'ngit: am: ' in step[1][3] or step[0][1] == step[1][1] == 129): refused += 1; continue
     bad += 1; print('FAIL', case[0], step[0][0])
     for what, x, y in zip(names, *step):
         if what in ('tree', 'state'): x, y = [{k: v for k, v in p.items() if q.get(k) != v} for p, q in ((x, y), (y, x))]

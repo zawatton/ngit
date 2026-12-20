@@ -767,6 +767,12 @@
      "    -i, --[no-]ignore-case\n"
      "                          sorting and filtering are case insensitive\n"
      "\n")
+    ("rerere"
+     "usage: git rerere [clear | forget <pathspec>... | diff | status | remaining | gc]\n"
+     "\n"
+     "    --[no-]rerere-autoupdate\n"
+     "                          register clean resolutions in index\n"
+     "\n")
     ("merge-file"
      "usage: git merge-file [<options>] [-L <name1> [-L <orig> [-L <name2>]]] <file1> <orig-file> <file2>\n"
      "\n"
@@ -2678,6 +2684,7 @@
     ("for-each-ref" . stdout)
     ("branch" . stderr)
     ("tag" . stdout)
+    ("rerere" . stdout)
     ("clean" . stdout)
     ("diff" . stderr)
     ("diff --no-index" . stdout)
@@ -2729,6 +2736,7 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("rerere" "--rerere-autoupdate" "--no-rerere-autoupdate")
     ("status" "--verbose" "--short" "--branch" "--show-stash" "--ahead-behind" "--porcelain" "--long" "--null" "--untracked-files" "--ignored" "--ignore-submodules" "--column" "--no-renames" "--find-renames" "--renames" "--no-verbose" "--no-short" "--no-branch" "--no-show-stash" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-untracked-files" "--no-ignored" "--no-ignore-submodules" "--no-column")
     ("commit" "--quiet" "--verbose" "--file=" "--author=" "--date=" "--message=" "--reedit-message=" "--reuse-message=" "--fixup=" "--squash=" "--reset-author" "--trailer=" "--signoff" "--template=" "--edit" "--cleanup=" "--status" "--gpg-sign" "--all" "--include" "--interactive" "--patch" "--only" "--no-verify" "--dry-run" "--short" "--branch" "--ahead-behind" "--porcelain" "--long" "--null" "--amend" "--no-post-rewrite" "--untracked-files" "--pathspec-from-file=" "--pathspec-file-nul" "--allow-empty" "--allow-empty-message" "--verify" "--post-rewrite" "--no-quiet" "--no-verbose" "--no-file" "--no-author" "--no-date" "--no-message" "--no-reedit-message" "--no-reuse-message" "--no-fixup" "--no-squash" "--no-reset-author" "--no-signoff" "--no-template" "--no-edit" "--no-cleanup" "--no-status" "--no-gpg-sign" "--no-all" "--no-include" "--no-interactive" "--no-patch" "--no-only" "--no-dry-run" "--no-short" "--no-branch" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-amend" "--no-untracked-files" "--no-pathspec-from-file" "--no-pathspec-file-nul" "--no-allow-empty" "--no-allow-empty-message")
     ("add" "--dry-run" "--verbose" "--interactive" "--patch" "--edit" "--force" "--update" "--renormalize" "--intent-to-add" "--all" "--ignore-removal" "--refresh" "--ignore-errors" "--ignore-missing" "--sparse" "--chmod=" "--warn-embedded-repo" "--pathspec-from-file=" "--pathspec-file-nul" "--no-dry-run" "--no-verbose" "--no-interactive" "--no-patch" "--no-edit" "--no-force" "--no-update" "--no-renormalize" "--no-intent-to-add" "--no-all" "--no-ignore-removal" "--no-refresh" "--no-ignore-errors" "--no-ignore-missing" "--no-sparse" "--no-chmod" "--no-warn-embedded-repo" "--no-pathspec-from-file" "--no-pathspec-file-nul")

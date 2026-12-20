@@ -444,6 +444,8 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
           (progn
             ;; Attribute resolution during checkout sees the complete target.
             (aset index 0 merged)
+            ;; unpack_trees builds a new index, without resolve-undo data.
+            (aset index 8 nil)
             (dolist (e deletes) (ngit--unlink-entry repo e))
             (ngit--switch-clear-target-directories repo (vconcat writes))
             (dolist (e writes)
