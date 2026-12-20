@@ -19,6 +19,7 @@
 (declare-function ngit-editor-run "ngit-editor" (repo file))
 (declare-function ngit--config-pager-tty-p "ngit-config" (fd))
 (defvar ngit-merge-no-directory-renames)
+(defvar ngit-merge-recursive-order)
 
 ;;;; Session state
 
@@ -442,14 +443,27 @@ QUIET drops what it has to say."
                                  "It does not apply to blobs recorded in its index."))
         (ngit-am--say "Falling back to patching base and 3-way merge...\n")
         (let* ((ngit-merge-ancestor-label "constructed merge base")
+               (ngit-merge-recursive-order t)
                (ngit-merge-no-directory-renames t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
-               (result (ngit-merge-trees repo base ours theirs "HEAD" (ngit-am--subject))))
+               (result (condition-case nil
+                           (ngit-merge-trees repo base ours theirs "HEAD" (ngit-am--subject))
+                         (ngit-merge-driver-failed
+                          (ngit-native-write-stderr "error: failed to execute internal merge\n")
+                          'failed))))
+          (if (eq result 'failed)
+              (progn (ngit-rerere repo (ngit-am--get :rerere))
+                     (funcall error "Failed to merge in the changes."))
           (when (ngit-am--get :quiet) (setq result (plist-put result :messages nil)))
-          ;; merge-recursive, which am uses, spaces this one its own way.
+          ;; merge-recursive, which am uses, spaces this one its own way
+          ;; and warns about binary files on stderr as it goes.
           (setq result (plist-put result :messages
-                                  (mapcar (lambda (m) (string-replace ".  Version " ". Version " m))
-                                          (plist-get result :messages))))
+                                  (delq nil
+                                        (mapcar (lambda (m)
+                                                  (if (string-prefix-p "warning: Cannot merge binary files: " m)
+                                                      (progn (ngit-native-write-stderr (concat m "\n")) nil)
+                                                    (string-replace ".  Version " ". Version " m)))
+                                                (plist-get result :messages)))))
           (if (condition-case err
                   (progn (ngit-merge-apply repo result ours)
                          (ngit-ref-delete-state repo "AUTO_MERGE")
@@ -457,7 +471,7 @@ QUIET drops what it has to say."
                 (ngit-fatal (ngit-native-write-stderr (concat (cadr err) "\n")) nil))
               t
             (ngit-rerere repo (ngit-am--get :rerere))
-            (funcall error "Failed to merge in the changes.")))))))
+            (funcall error "Failed to merge in the changes."))))))))
 
 (defun ngit-patch--am-parent (repo)
   "Resolve HEAD freshly after pre-applypatch, as do_commit does."

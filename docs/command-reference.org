@@ -130,6 +130,15 @@ Diff, log and show accept =-R=. Colored output follows =color.diff.<slot>=,
 =whitespace= attribute; a bad value stops the command, as in Git. Format-patch
 does not accept =-R=.
 
+Every command that merges file contents (merge, pull, cherry-pick, revert,
+rebase, am -3, apply -3, stash, checkout -m and rerere) picks its merge
+driver as Git does: the =merge= attribute, =merge.default=, the built-in
+=text=, =union= and =binary= drivers, and a user's program from
+=merge.<name>.driver= (with =merge.<name>.recursive= for inner merges).
+The program runs through the shell at the top of the work tree with
+=%O %A %B %L %P %S %X %Y= expanded; a failing program stops the command
+with Git's message.  Running such a program is refused on Windows.
+
 Push supports explicit and tracking-based =--force-with-lease= expectations
 and receive-pack =--atomic= negotiation over local/file/SSH and smart HTTP(S)
 transports. As in the Git 2.47.3 comparison oracle, explicit =--force= or a

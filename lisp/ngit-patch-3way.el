@@ -34,53 +34,31 @@ Return nil when the patch's preimage blob is unavailable."
           (list (if (string= source base) theirs source) nil mode))
          ((string= base theirs) (list source nil mode))
          (t
-          ;; Git v2.47.3 merge-ll.c: ll_merge selects a low-level driver from
-          ;; `merge' and obtains marker width from `conflict-marker-size'.
-          (let* ((attrs (ngit-attrs repo (or (plist-get patch :new)
-                                             (plist-get patch :old))
-                                   '("merge" "conflict-marker-size")))
-                 (driver (cdr (assoc "merge" attrs)))
-                 (marker (cdr (assoc "conflict-marker-size" attrs)))
-                 (marker-size (if (stringp marker)
-                                  (let ((n (string-to-number marker)))
-                                    (if (> n 0) n 7))
-                                7))
-                 ;; Git v2.47.3 merge-ll.c: ll_union_merge copies the merge
-                 ;; options and unconditionally selects XDL_MERGE_FAVOR_UNION.
-                 (effective-favor (if (equal driver "union") 'union favor))
-                 (binary (or (eq driver 'unset) (equal driver "binary")
-                             (seq-some
-                              (lambda (data)
-                                (ngit--byte-pos
-                                 (if (> (length data) 8000) (substring data 0 8000) data)
-                                 0 0))
-                              (list base source theirs))))
-                 (merged
-                  (if binary
-                      (cons (if (eq effective-favor 'theirs) theirs source)
-                            (if (memq effective-favor '(ours theirs)) 0 1))
-                    (ngit-merge-file
-                     base source theirs
-                     :labels '("base" "ours" "theirs")
-                     :style (let ((style (ngit-config-get repo "merge.conflictstyle")))
-                              (cond ((equal style "diff3") 'diff3)
-                                    ((equal style "zdiff3") 'zdiff3)
-                                    (t 'merge)))
-                     :favor (or effective-favor 'none) :level 2
-                     :marker-size marker-size)))
+          ;; Git v2.47.3 apply.c three_way_merge: ll_merge with the labels
+          ;; base/ours/theirs and the merge variant.
+          (require 'ngit-merge-driver)
+          (let* ((path (or (plist-get patch :new) (plist-get patch :old)))
+                 (merged (ngit-ll-merge repo path base source theirs
+                                        '("base" "ours" "theirs")
+                                        :favor favor))
+                 (status (car merged))
                  (stages nil))
-            (when (and binary (not (memq effective-favor '(ours theirs))) (not quiet))
+            (when (and (eq status 'binary) (not quiet))
               (ngit-native-write-stderr
-               (format "warning: Cannot merge binary files: %s (ours vs. theirs)\n"
-                       (or (plist-get patch :new) (plist-get patch :old)))))
-            (when (> (cdr merged) 0)
-              (let ((ours-oid (ngit-write-object repo "blob" source))
-                    (theirs-oid (ngit-write-object repo "blob" theirs)))
-                (setq stages
-                      (append (unless creation (list (list 1 base-oid mode)))
-                              (list (list 2 ours-oid mode)
-                                    (list 3 theirs-oid mode))))))
-            (list (car merged) stages mode))))))))
+               (format "warning: Cannot merge binary files: %s (ours vs. theirs)\n" path)))
+            (if (or (eq status 'error) (null (cdr merged)))
+                (progn
+                  (unless quiet
+                    (ngit-native-write-stderr "Failed to perform three-way merge...\n"))
+                  nil)
+              (unless (eq status 'ok)
+                (let ((ours-oid (ngit-write-object repo "blob" source))
+                      (theirs-oid (ngit-write-object repo "blob" theirs)))
+                  (setq stages
+                        (append (unless creation (list (list 1 base-oid mode)))
+                                (list (list 2 ours-oid mode)
+                                      (list 3 theirs-oid mode))))))
+              (list (cdr merged) stages mode)))))))))
 
 (provide 'ngit-patch-3way)
 

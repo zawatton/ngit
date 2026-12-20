@@ -279,8 +279,29 @@
         (ngit-seq-remove repo "MERGE_MSG"))
       0))))
 
+(defun ngit-seq-reschedule (repo hex)
+  "Put the pick of HEX back on the rebase todo list as sequencer.c does
+when the command fails before committing; return 2."
+  (let ((line (ngit-seq-todo repo (list hex) "cherry-pick" t)))
+    (ngit-native-write-stderr
+     (concat "hint: Could not execute the todo command\n"
+             "hint:\n"
+             "hint:     " (string-trim-right line) "\n"
+             "hint:\n"
+             "hint: It has been rescheduled; To edit the command before continuing, please\n"
+             "hint: edit the todo list first:\n"
+             "hint:\n"
+             "hint:     git rebase --edit-todo\n"
+             "hint:     git rebase --continue\n"))
+    (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))
+    (ngit-rebase-write
+     repo "git-rebase-todo"
+     (concat line (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")))
+    2))
+
 (defun ngit-seq-pick (repo hex action opts &optional rebase)
   "Replay HEX through the tree merger; return nonzero on a conflict."
+  (catch 'ngit-seq-pick-result
   (let* ((c (ngit-seq-commit-object repo hex)) (parents (ngit-commit-parents repo hex))
          (mainline (or (plist-get opts :mainline) 0))
          (no-commit (plist-get opts :no-commit)) (record (plist-get opts :record))
@@ -299,8 +320,15 @@
       (ngit--die-with 128 "error: commit %s is a merge but no -m option was given.\nfatal: %s failed" hex action))
     (when (and (> mainline 0) (not parent))
       (ngit--die-with 128 "error: commit %s does not have parent %d\nfatal: %s failed" hex mainline action))
-    (setq result (ngit-merge-trees repo base ours next "HEAD"
-                                  (if revert (concat "parent of " label) label)))
+    (setq result
+          (condition-case err
+              (ngit-merge-trees repo base ours next "HEAD"
+                                (if revert (concat "parent of " label) label))
+            (ngit-merge-driver-failed
+             (if rebase
+                 (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
+               (ngit--die-with 128 "error: failed to execute internal merge for %s\nfatal: %s failed"
+                               (cadr err) action)))))
     (condition-case err
         (ngit-merge-apply repo result ours (and rebase 'rebase))
       (ngit-fatal
@@ -340,7 +368,7 @@
            "The previous cherry-pick is now empty, possibly due to conflict resolution.\nIf you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\nOtherwise, please use 'git cherry-pick --skip'\n"))
         1))
      (t (ngit-seq-commit repo hex action message rebase rebase nil nil
-                         (plist-get result :tree))))))
+                         (plist-get result :tree)))))))
 
 (defun ngit-seq-refresh (repo)
   "Refresh carried entries once, as sequencer.c read_and_refresh_cache does."

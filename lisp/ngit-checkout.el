@@ -420,6 +420,8 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
 
 (defvar ngit--checkout-as-restore nil)
 (defvar ngit--checkout-stage-removals nil)
+(defvar ngit--checkout-merge-failed nil
+  "Non-nil once a merge driver failed for a path of checkout -m.")
 
 (defun ngit--checkout-unresolve (repo index items)
   "Recreate selected conflict stages from resolve-undo, consuming their records."
@@ -456,25 +458,23 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
     (aref index 0)))
 
 (defun ngit--checkout-conflict-entry (repo path stages style)
-  "Recreate a work-tree conflict from the index's three versions."
-  (require 'ngit-merge-file)
+  "Recreate a work-tree conflict from the index's three versions.
+Return nil after reporting a failed merge driver (checkout_merged)."
+  (require 'ngit-merge-driver)
   (let* ((base (aref stages 1)) (ours (aref stages 2)) (theirs (aref stages 3))
-         (attrs (ngit-attrs repo path '("conflict-marker-size" "merge")))
-         (marker (cdr (assoc "conflict-marker-size" attrs)))
-         (b (if base (ngit--checkout-entry-data repo base) ""))
-         (o (ngit--checkout-entry-data repo ours))
-         (tdata (ngit--checkout-entry-data repo theirs))
-         (binary (or (eq (cdr (assoc "merge" attrs)) 'unset)
-                     (equal (cdr (assoc "merge" attrs)) "binary")
-                     (ngit--byte-pos b 0 0) (ngit--byte-pos o 0 0) (ngit--byte-pos tdata 0 0)))
-         (data (if binary o
-                 (car (ngit-merge-file b o tdata :labels '("base" "ours" "theirs")
-                                      :favor (if (equal (cdr (assoc "merge" attrs)) "union") 'union 'none)
-                                      :style (intern style)
-                                      :marker-size (if (and (stringp marker) (> (string-to-number marker) 0))
-                                                       (string-to-number marker) 7))))))
-    (when binary (ngit-native-write-stderr (concat "warning: Cannot merge binary files: " path " (ours vs. theirs)\n")))
-    (ngit-make-entry path (ngit-write-object repo "blob" data) (aref ours 2) (make-string 40 0))))
+         (merged (ngit-ll-merge repo path
+                                (if base (ngit--checkout-entry-data repo base) "")
+                                (ngit--checkout-entry-data repo ours)
+                                (ngit--checkout-entry-data repo theirs)
+                                '("base" "ours" "theirs") :style (intern style))))
+    (when (eq (car merged) 'binary)
+      (ngit-native-write-stderr (concat "warning: Cannot merge binary files: " path " (ours vs. theirs)\n")))
+    (if (or (eq (car merged) 'error) (null (cdr merged)))
+        (progn (ngit-native-write-stderr (format "error: path '%s': cannot merge\n" path))
+               (setq ngit--checkout-merge-failed t)
+               nil)
+      (ngit-make-entry path (ngit-write-object repo "blob" (cdr merged)) (aref ours 2)
+                       (make-string 40 0)))))
 
 (defun ngit--checkout-unmerged-targets (repo old items matched stage merge style overlay)
   "Preflight selected unmerged entries and return their work-tree versions."
@@ -498,7 +498,8 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
                     (push (format "error: path '%s' does not have %s version\n" path (if (= stage 2) "our" "their")) errors))))
                (merge
                 (if (and (aref stages 2) (aref stages 3))
-                    (push (ngit--checkout-conflict-entry repo path stages style) targets)
+                    (let ((entry (ngit--checkout-conflict-entry repo path stages style)))
+                      (when entry (push entry targets)))
                   (push (format "error: path '%s' does not have all necessary versions\n" path) errors)))
                (t (push (format "error: path '%s' is unmerged\n" path) errors))))))))
     (when errors
@@ -556,7 +557,8 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
          (tree (nth 0 parsed)) (source (nth 1 parsed))
          (paths (nth 2 parsed)) (explicit (nth 3 parsed)) (quiet (nth 4 parsed))
          (overlay (nth 5 parsed)) (stage (nth 6 parsed)) (merge (nth 7 parsed)) (style (nth 8 parsed))
-         (ngit--checkout-stage-removals nil))
+         (ngit--checkout-stage-removals nil)
+         (ngit--checkout-merge-failed nil))
     (when (member "" paths)
       (ngit--die "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"))
     (unless paths (ngit--die-with 1 "fatal: you must specify path(s) to restore"))
@@ -678,10 +680,13 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
            (format "Updated %d %s from %s\n" count
                    (if (= count 1) "path" "paths")
                    (if tree (ngit-abbrev repo source) "the index"))))
-        (let ((head (ngit-resolve-ref repo "HEAD")))
-          (unless ngit--checkout-as-restore (ngit-hook-run repo "post-checkout"
-                         (list (or head (make-string 40 ?0))
-                               (or head (make-string 40 ?0)) "0"))))))))
+        (let ((status
+               (let ((head (ngit-resolve-ref repo "HEAD")))
+                 (unless ngit--checkout-as-restore (ngit-hook-run repo "post-checkout"
+                                (list (or head (make-string 40 ?0))
+                                      (or head (make-string 40 ?0)) "0"))))))
+          ;; checkout_paths ors in checkout_merged's -1.
+          (if ngit--checkout-merge-failed 255 status))))))
 
 (defun ngit-cmd-checkout (repo args)
   "Run checkout, loading branch switching only when this command needs it."

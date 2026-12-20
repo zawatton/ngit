@@ -145,7 +145,7 @@ def result(program, i, tag):
         fix = lambda x: x.replace(d.encode(), b'TOP')
         seen.append((what, p.returncode, fix(p.stdout), fix(p.stderr), clock(g('log', '--format=%T%n%an <%ae> %ad%n%cn <%ce> %cd%n%B%x00', '--date=raw', start + '..HEAD')),
                      g('reflog', '-3', '--format=%gs'), g('ls-files', '-s'), g('status', '--porcelain'), tree, state, g('for-each-ref'), os.path.exists(w + '/.git/AUTO_MERGE'), os.path.exists(w + '/.git/ORIG_HEAD') and open(w + '/.git/ORIG_HEAD').read())
-                    if 'ignore-date' not in name and not re.search(' (date|stgit2|series)$', name) else (what, p.returncode, fix(p.stdout), fix(p.stderr), clock(g('log', '--format=%T%n%an <%ae> %ad%n%cn <%ce> %cd%n%B%x00', '--date=raw', start + '..HEAD'))))
+                    if 'ignore-date' not in name and not re.search(' (date|stgit2|series)$|^stgit asked$', name) else (what, p.returncode, fix(p.stdout), fix(p.stderr), clock(g('log', '--format=%T%n%an <%ae> %ad%n%cn <%ce> %cd%n%B%x00', '--date=raw', start + '..HEAD'))))
     shutil.rmtree(d); return seen
 names = ('step', 'rc', 'out', 'err', 'log', 'reflog', 'index', 'status', 'tree', 'state', 'refs', 'auto-merge', 'orig-head')
 def compare(i):

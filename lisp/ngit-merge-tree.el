@@ -11,6 +11,7 @@
 
 (require 'ngit-switch)
 (require 'ngit-merge-file)
+(require 'ngit-merge-driver)
 (require 'ngit-merge-rename)
 
 (defvar ngit-merge-ancestor-label "merged common ancestors")
@@ -58,6 +59,10 @@ Other merge callers retain their tree-only naming policy.")
     (puthash out t names)
     out))
 
+(defvar ngit-merge-recursive-order nil
+  "Non-nil lists path messages last path first, as merge-recursive.c
+prints them while it walks the entries backwards (git am).")
+
 (defun ngit-merge--content (repo path base ours theirs ours-label theirs-label depth)
   "Return (ENTRY CLEAN MESSAGES) for two present, equally typed sides."
   (let* ((bm (if base (aref base 2) 0))
@@ -74,36 +79,18 @@ Other merge callers retain their tree-only naming policy.")
                             (ngit-merge--blob repo base) ""))
              (ours-data (ngit-merge--blob repo ours))
              (theirs-data (ngit-merge--blob repo theirs))
-             (attrs (ngit-attrs repo path '("merge" "conflict-marker-size")))
-             (driver (cdr (assoc "merge" attrs)))
-             (marker (cdr (assoc "conflict-marker-size" attrs)))
-             (style (ngit-config-get repo "merge.conflictstyle"))
-             (binary (or (eq driver 'unset) (equal driver "binary")
-                         (and (not (eq driver 'set)) (not (equal driver "text"))
-                              (or (ngit-merge--binary base-data)
-                                  (ngit-merge--binary ours-data)
-                                  (ngit-merge--binary theirs-data)))))
-             (merged nil))
-        (if binary
-            (progn
-              (if (> depth 0)
-                  (setq bin (ngit-write-object repo "blob" base-data))
-                (setq clean nil bin ob)
-                (push (concat "warning: Cannot merge binary files: " path " ("
-                              ours-label " vs. " theirs-label ")") messages)))
-          (setq merged
-                (ngit-merge-file
-                 base-data ours-data theirs-data
-                 :labels (list ngit-merge-ancestor-label ours-label theirs-label)
-                 :style (cond ((equal style "diff3") 'diff3)
-                              ((equal style "zdiff3") 'zdiff3) (t 'merge))
-                 :favor (if (equal driver "union") 'union 'none)
-                 :marker-size (+ (if (and (stringp marker)
-                                          (> (string-to-number marker) 0))
-                                     (string-to-number marker) 7)
-                                 (* depth 2) ngit-merge-marker-extra)))
-          (setq bin (ngit-write-object repo "blob" (car merged)))
-          (when (> (cdr merged) 0) (setq clean nil)))
+             (merged (ngit-ll-merge
+                      repo path base-data ours-data theirs-data
+                      (list ngit-merge-ancestor-label ours-label theirs-label)
+                      :virtual (> depth 0)
+                      :extra-marker (+ (* depth 2) ngit-merge-marker-extra))))
+        (when (eq (car merged) 'binary)
+          (push (concat "warning: Cannot merge binary files: " path " ("
+                        ours-label " vs. " theirs-label ")") messages))
+        (when (or (eq (car merged) 'error) (null (cdr merged)))
+          (signal 'ngit-merge-driver-failed (list path)))
+        (setq bin (ngit-write-object repo "blob" (cdr merged)))
+        (unless (eq (car merged) 'ok) (setq clean nil))
         (push (concat "Auto-merging " path) messages)))
      ;; Symlinks are opaque strings.  Recursive merges retain the base.
      (t (setq clean nil bin (if (> depth 0) bb ob))
@@ -205,7 +192,9 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                 (while (setq slash (ngit--byte-pos path ?/ start))
                   (puthash (substring path 0 slash) t names)
                   (setq start (1+ slash)))))))))
-    (dolist (path paths)
+    ;; merge-ort.c process_entries walks the sorted paths backwards, which
+    ;; orders the user's merge drivers; messages are sorted afterwards.
+    (dolist (path (reverse paths))
       (let* ((rec (gethash path table))
              (b (aref rec 1)) (o (aref rec 2)) (th (aref rec 3)))
         (cond
@@ -310,7 +299,10 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                     (push (ngit-merge--copy (aref rec stage) path stage) entries))
                   (setq stage (1+ stage)))))
           (when result (push (ngit-merge--copy result path) entries)))
-        (when (= depth 0) (setq messages (append messages (aref rec 6))))))
+        (when (= depth 0)
+          (setq messages (if ngit-merge-recursive-order
+                             (append (aref rec 6) messages)
+                           (append messages (aref rec 6)))))))
     (setq entries (vconcat (sort entries #'ngit--entry-less))
           worktree (vconcat (sort worktree #'ngit--entry-less)))
     (let* ((root (ngit-ct-new)) (tree (ngit-ct-update repo root worktree)))

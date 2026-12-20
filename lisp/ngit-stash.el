@@ -799,11 +799,17 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
       (ngit--stash-reset-refs repo))
     (let ((ngit-merge-ancestor-label "Stash base"))
       (setq result
-            (ngit-merge-trees repo base ours theirs
-                              (if (equal base ours) "Version stash was based on" "Updated upstream")
-                              "Stashed changes")))
+            (condition-case err
+                (ngit-merge-trees repo base ours theirs
+                                  (if (equal base ours) "Version stash was based on" "Updated upstream")
+                                  "Stashed changes")
+              (ngit-merge-driver-failed
+               (ngit-native-write-stderr
+                (concat "error: failed to execute internal merge for " (cadr err) "\n"))
+               (setq failed t)
+               nil))))
     (condition-case err
-        (ngit-merge-apply repo result ours)
+        (unless failed (ngit-merge-apply repo result ours))
       (ngit-fatal
        (ngit-native-write-stderr (concat (cadr err) "\n"))
        (aset repo 6 nil)

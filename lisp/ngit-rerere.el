@@ -267,21 +267,11 @@ With OUTPUT, write the normalized text there."
         result))))
 
 (defun ngit-rerere--merge (repo path base ours theirs &optional labels)
-  "Merge as ll_merge does for PATH; return (TEXT . CLEAN)."
-  (require 'ngit-merge-file)
-  (let* ((driver (cdr (assoc "merge" (ngit-attrs repo path '("merge")))))
-         (head (lambda (text) (ngit--byte-pos (substring text 0 (min 8000 (length text))) 0 0)))
-         (style (ngit-config-get repo "merge.conflictstyle")))
-    (if (or (eq driver 'unset) (equal driver "binary")
-            (funcall head base) (funcall head ours) (funcall head theirs))
-        (cons ours nil)
-      (let ((merged (ngit-merge-file
-                     base ours theirs :labels (or labels '(nil "" "")) :level 2
-                     :style (cond ((equal style "diff3") 'diff3) ((equal style "zdiff3") 'zdiff3)
-                                  (t 'merge))
-                     :favor (if (equal driver "union") 'union 'none)
-                     :marker-size (ngit-rerere--marker-size repo path))))
-        (cons (car merged) (= (cdr merged) 0))))))
+  "Merge as ll_merge does for PATH; return (TEXT . CLEAN).
+This honours the user's merge drivers, as try_merge notes."
+  (require 'ngit-merge-driver)
+  (let ((merged (ngit-ll-merge repo path base ours theirs (or labels '(nil "" "")))))
+    (cons (or (cdr merged) "") (eq (car merged) 'ok))))
 
 (defun ngit-rerere--present (repo id file)
   "Whether FILE of ID can be read; say so as read_mmfile does if not."

@@ -15,6 +15,7 @@
 
 (defvar ngit-rerere-index-bytes)
 (defvar ngit--attr-skip-index)
+(defvar ngit-binary-patch-quiet)
 (defvar ngit--stat-width-fixed)
 (defvar ngit--pp-color)
 (defvar ngit-diff--mark-blank-eof)
@@ -1099,7 +1100,8 @@ APPLIED tells whether the patches were applied."
                  (ngit-patch--whitespace-tabwidth
                   (if ws-parsed (cdr ws-parsed) ngit-patch--whitespace-tabwidth)))
             (setq result (if (plist-get patch :binary)
-                             (ngit-binary-patch-apply repo source patch reverse)
+                             (let ((ngit-binary-patch-quiet quiet))
+                               (ngit-binary-patch-apply repo source patch reverse))
                            (ngit-patch--apply-one source patch reverse no-add reject quiet)))))
         (unless (or result (and reject (plist-get patch :rejected-hunks)))
           (unless (or quiet (plist-get patch :binary))

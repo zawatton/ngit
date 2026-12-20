@@ -89,8 +89,12 @@
     (setq reverse (ngit-binary-patch--hunk lines (nth 2 forward)))
     (cons (list forward reverse) (nth 2 (or reverse forward)))))
 
+(defvar ngit-binary-patch-quiet nil
+  "Non-nil mutes errors, as apply.c's mute_routine does for --quiet.")
+
 (defun ngit-binary-patch--fail (message &rest args)
-  (ngit-native-write-stderr (concat "error: " (apply #'format message args) "\n"))
+  (unless ngit-binary-patch-quiet
+    (ngit-native-write-stderr (concat "error: " (apply #'format message args) "\n")))
   (throw 'ngit-binary-patch-invalid nil))
 
 (defun ngit-binary-patch--delta-size (delta position)

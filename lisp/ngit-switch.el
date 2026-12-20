@@ -130,7 +130,17 @@
                                                   (and style (list (cons "merge.conflictstyle" style))))))
            (ngit-merge-ancestor-label ancestor)
            (ngit-merge-unique-worktree-root (ngit-repo-toplevel repo))
-           (result (ngit-merge-trees repo base target work label "local"))
+           (result
+            (condition-case nil
+                (ngit-merge-trees repo base target work label "local")
+              (ngit-merge-driver-failed
+               ;; checkout.c merge_working_tree has already reset the work
+               ;; tree to the new branch; the index lock is rolled back.
+               (let* ((file (ngit-index-file repo))
+                      (saved (and (file-exists-p file) (ngit--read-file file))))
+                 (ngit--reset-hard repo target nil)
+                 (when saved (ngit-write-file file saved))
+                 (ngit--die-with 128 "error: failed to execute internal merge")))))
            (image (plist-get result :worktree))
            (conflicts (plist-get result :conflicts))
            (final (ngit-merge-tree-entries repo target))

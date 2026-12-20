@@ -456,8 +456,13 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                   (if (= (length bases) 1) (ngit-abbrev repo (ngit--c-hex (car bases)))
                     "merged common ancestors"))
                  (result ;; FETCH_HEAD goes by the commit it names (handle_fetch_head).
-                          (ngit-merge-trees repo base ours theirs "HEAD"
-                                            (if (equal name "FETCH_HEAD") remote name)))
+                  (condition-case err
+                      (ngit-merge-trees repo base ours theirs "HEAD"
+                                        (if (equal name "FETCH_HEAD") remote name))
+                    (ngit-merge-driver-failed
+                     (ngit--die-with
+                      2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
+                      (cadr err)))))
                  (conflicts (plist-get result :conflicts))
                  (conflicted (or conflicts (plist-get result :conflicted))))
             (condition-case err
