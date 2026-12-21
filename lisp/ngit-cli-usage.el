@@ -767,6 +767,19 @@
      "    -i, --[no-]ignore-case\n"
      "                          sorting and filtering are case insensitive\n"
      "\n")
+    ("merge-base"
+     "usage: git merge-base [-a | --all] <commit> <commit>...\n"
+     "   or: git merge-base [-a | --all] --octopus <commit>...\n"
+     "   or: git merge-base --is-ancestor <commit> <commit>\n"
+     "   or: git merge-base --independent <commit>...\n"
+     "   or: git merge-base --fork-point <ref> [<commit>]\n"
+     "\n"
+     "    -a, --[no-]all        output all common ancestors\n"
+     "    --octopus             find ancestors for a single n-way merge\n"
+     "    --independent         list revs not reachable from others\n"
+     "    --is-ancestor         is the first one ancestor of the other?\n"
+     "    --fork-point          find where <commit> forked from reflog of <ref>\n"
+     "\n")
     ("rerere"
      "usage: git rerere [clear | forget <pathspec>... | diff | status | remaining | gc]\n"
      "\n"
@@ -2685,6 +2698,7 @@
     ("branch" . stderr)
     ("tag" . stdout)
     ("rerere" . stdout)
+    ("merge-base" . stdout)
     ("clean" . stdout)
     ("diff" . stderr)
     ("diff --no-index" . stdout)
@@ -2737,6 +2751,7 @@
 (defconst ngit-cli--completion-options
   '(
     ("rerere" "--rerere-autoupdate" "--no-rerere-autoupdate")
+    ("merge-base" "--all" "--octopus" "--independent" "--is-ancestor" "--fork-point" "--no-all")
     ("status" "--verbose" "--short" "--branch" "--show-stash" "--ahead-behind" "--porcelain" "--long" "--null" "--untracked-files" "--ignored" "--ignore-submodules" "--column" "--no-renames" "--find-renames" "--renames" "--no-verbose" "--no-short" "--no-branch" "--no-show-stash" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-untracked-files" "--no-ignored" "--no-ignore-submodules" "--no-column")
     ("commit" "--quiet" "--verbose" "--file=" "--author=" "--date=" "--message=" "--reedit-message=" "--reuse-message=" "--fixup=" "--squash=" "--reset-author" "--trailer=" "--signoff" "--template=" "--edit" "--cleanup=" "--status" "--gpg-sign" "--all" "--include" "--interactive" "--patch" "--only" "--no-verify" "--dry-run" "--short" "--branch" "--ahead-behind" "--porcelain" "--long" "--null" "--amend" "--no-post-rewrite" "--untracked-files" "--pathspec-from-file=" "--pathspec-file-nul" "--allow-empty" "--allow-empty-message" "--verify" "--post-rewrite" "--no-quiet" "--no-verbose" "--no-file" "--no-author" "--no-date" "--no-message" "--no-reedit-message" "--no-reuse-message" "--no-fixup" "--no-squash" "--no-reset-author" "--no-signoff" "--no-template" "--no-edit" "--no-cleanup" "--no-status" "--no-gpg-sign" "--no-all" "--no-include" "--no-interactive" "--no-patch" "--no-only" "--no-dry-run" "--no-short" "--no-branch" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-amend" "--no-untracked-files" "--no-pathspec-from-file" "--no-pathspec-file-nul" "--no-allow-empty" "--no-allow-empty-message")
     ("add" "--dry-run" "--verbose" "--interactive" "--patch" "--edit" "--force" "--update" "--renormalize" "--intent-to-add" "--all" "--ignore-removal" "--refresh" "--ignore-errors" "--ignore-missing" "--sparse" "--chmod=" "--warn-embedded-repo" "--pathspec-from-file=" "--pathspec-file-nul" "--no-dry-run" "--no-verbose" "--no-interactive" "--no-patch" "--no-edit" "--no-force" "--no-update" "--no-renormalize" "--no-intent-to-add" "--no-all" "--no-ignore-removal" "--no-refresh" "--no-ignore-errors" "--no-ignore-missing" "--no-sparse" "--no-chmod" "--no-warn-embedded-repo" "--no-pathspec-from-file" "--no-pathspec-file-nul")

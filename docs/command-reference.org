@@ -68,6 +68,7 @@ bin/ngit [-C DIR] (cherry-pick | revert) (--continue | --abort | --skip | --quit
 bin/ngit [-C DIR] rebase [--onto NEWBASE] [--[no-]rerere-autoupdate] [UPSTREAM [BRANCH]]
 bin/ngit [-C DIR] rebase (--continue | --abort | --skip | --quit)
 bin/ngit [-C DIR] rerere [clear | forget PATH... | diff | status | remaining | gc]
+bin/ngit [-C DIR] merge-base [-a | --all] [--octopus | --independent | --is-ancestor | --fork-point] COMMIT...
 bin/ngit [-C DIR] pack-objects | index-pack | verify-pack | repack [-a] [-d]
 bin/ngit [-C DIR] gc | prune | pack-refs --all | count-objects [-v] | reflog expire
 bin/ngit [-C DIR] fsck [--dangling | --no-dangling] [--unreachable]
