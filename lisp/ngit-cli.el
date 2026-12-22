@@ -428,11 +428,13 @@ to the top level and \":!\" or \":^\" are dropped (either alone always
 exists).  Like lstat, each leading component must be a directory: a
 missing or file component before \"..\" or a final \"/\" fails.
 An empty ARG names the invocation directory, except at the top level."
-  (let ((dir (or ngit--invocation-directory default-directory)))
+  (let* ((dir (or ngit--invocation-directory default-directory))
+         ;; Outside the work tree git has no prefix: names start here.
+         (top (if (ngit-repo-invocation-inside-worktree-p repo) (ngit-repo-toplevel repo) dir)))
     (cond ((member arg '(":/" ":!" ":^")) t)
           (t
            (cond ((string-prefix-p ":/" arg)
-                  (setq dir (ngit-repo-toplevel repo) arg (substring arg 2)))
+                  (setq dir top arg (substring arg 2)))
                  ((or (string-prefix-p ":!" arg) (string-prefix-p ":^" arg))
                   (setq arg (substring arg 2))))
            (let* ((parts (split-string arg "/"))
@@ -440,8 +442,7 @@ An empty ARG names the invocation directory, except at the top level."
                   ;; prefix_filename leaves "" empty only at the top.
                   (ok (or (not (string= arg ""))
                           (not (equal (file-truename (file-name-as-directory dir))
-                                      (file-truename (file-name-as-directory
-                                                      (ngit-repo-toplevel repo))))))))
+                                      (file-truename (file-name-as-directory top)))))))
              (when (string-prefix-p "/" arg) (setq parts (cdr parts)))
              (while (and ok (cdr parts))
                (setq cur (concat (file-name-as-directory cur) (car parts))
@@ -456,18 +457,30 @@ An empty ARG names the invocation directory, except at the top level."
   "Die unless ARG names a path, as setup.c's verify_filename.
 ARG may not look like an option; it passes when it looks like a
 pathspec or exists.  Otherwise DIAGNOSE (the first non-revision) dies
-with FAILURE, the misspelt-name diagnostic, or the general unknown-name
-message; a later argument is no such path."
+with FAILURE, the misspelt-name diagnostic (or a function returning it),
+or the general unknown-name message; a later argument is no such path."
   (cond ((string-prefix-p "-" arg)
          (ngit--die "fatal: option '%s' must come before non-option arguments" arg))
         ((or (ngit--rev-parse-pathspec-p arg) (ngit--rev-parse-file-p repo arg)))
         ((not diagnose)
          (ngit--die "fatal: %s: no such path in the working tree.
 Use 'git <command> -- <path>...' to specify paths that do not exist locally." arg))
-        (failure (ngit--die "%s" failure))
+        ((setq failure (if (functionp failure) (funcall failure) failure))
+         (ngit--die "%s" failure))
         (t (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
 Use '--' to separate paths from revisions, like this:
 'git <command> [<revision>...] -- [<file>...]'" arg))))
+
+(defun ngit-verify-paths (repo arg rest dashdash failure)
+  "ARG names no revision: return it and REST as paths, as setup_revisions.
+With \"--\" among the arguments (DASHDASH) or a leading \"^\" it is a bad
+revision.  Otherwise ARG and every later argument must name a path
+\(`ngit-verify-filename'; FAILURE diagnoses a misspelt ARG)."
+  (when (or dashdash (string-prefix-p "^" arg))
+    (ngit--die "fatal: bad revision '%s'" arg))
+  (ngit-verify-filename repo arg t failure)
+  (dolist (r rest) (ngit-verify-filename repo r nil nil))
+  (cons arg rest))
 
 (defun ngit-verify-non-filename (repo arg)
   "Die if revision ARG also names a path, as setup.c's verify_non_filename.

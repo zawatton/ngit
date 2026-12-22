@@ -73,6 +73,19 @@
                 '("--stat=" "--stat-width=" "--stat-name-width="
                   "--stat-graph-width=" "--stat-count=" "--dirstat="))))
 
+(defvar ngit-show--resolved nil
+  "Alist of (NAME . HEX) for the arguments `ngit-cmd-show' has looked up.")
+
+(defun ngit-show--unknown-name-p (err)
+  "Whether ERR says that a name is no revision, not that an object is bad.
+A missing TREE:PATH is an unknown name too."
+  (let ((message (if (stringp (cadr err)) (cadr err) (error-message-string err))))
+    (or (string-prefix-p "fatal: ambiguous argument" message)
+        (string-prefix-p "fatal: bad revision" message)
+        (and (string-prefix-p "fatal: path " message)
+             (or (string-search " does not exist in " message)
+                 (string-search " exists on disk, but not in " message))))))
+
 (defun ngit-show--resolve (repo name paths &optional whole)
   "The object NAME names in REPO; a bad name dies as git show does.
 PATHS is non-nil when paths were given; WHOLE is the argument when
@@ -85,7 +98,8 @@ NAME, part of it, cannot be a path."
                    (concat (encode-coding-string (substring name 0 (1+ colon)) 'utf-8)
                            (car (ngit-paths-items repo (list path))))
                  (if colon (encode-coding-string name 'utf-8) name)))
-         (hex (condition-case err (ngit-rev-parse repo spec)
+         (hex (condition-case err (or (cdr (assoc name ngit-show--resolved))
+                                      (ngit-rev-parse repo spec))
                 (error
                  (cond ((eq (car err) 'ngit-fatal) (signal (car err) (cdr err)))
                        ((or paths whole)
@@ -207,6 +221,7 @@ marked so that log shows no commit among them; PATHS as in
   "Display objects in command-line order, or walk an explicit range."
   (let ((ngit--attr-skip-index t)
         (opts nil) (objects nil) (paths nil) (diff-given nil) (dashdash nil)
+        (ngit-show--resolved nil)
         ;; rev.no_walk is on until an option or an excluded commit clears it.
         (walk nil) (exclude nil)
         (graph-option nil) (reverse-option nil) (output-file nil)
@@ -228,7 +243,6 @@ marked so that log shows no commit among them; PATHS as in
       (let ((a (pop args)) (option-value nil))
         (cond
          ((string= a "--") (setq paths (cons "--" args) args nil dashdash t))
-         ((string-prefix-p ":(" a) (setq paths (cons "--" (cons a args)) args nil))
          ((member a '("--no-walk" "--no-walk=unsorted" "--no-walk=sorted"))
           (setq walk nil))
          ((string= a "--do-walk") (setq walk t))
@@ -305,39 +319,29 @@ marked so that log shows no commit among them; PATHS as in
                 (push v opts)
                 (when (string= a "--date") (setq date-mode (ngit-parse-date-mode v)))))))
          (t
-          (if (and (not (member "--" args))
-                   (file-exists-p (expand-file-name a (or ngit--invocation-directory default-directory)))
-                   (not (condition-case err
-                            (if (ngit-show--range-p a)
-                                (progn (ngit-show--excludes-p repo a nil nil) t)
-                              (ngit-rev-parse repo a))
-                          (error
-                           (let ((message (error-message-string err)))
-                             ;; A missing tree path is unresolved revision
-                             ;; syntax too; retain corruption/ref errors.
-                             (if (or (string-prefix-p "fatal: ambiguous argument" message)
-                                     (and (string-prefix-p "fatal: path " message)
-                                          (or (string-search " does not exist in " message)
-                                              (string-search " exists on disk, but not in " message))))
-                                 nil
-                               (signal (car err) (cdr err))))))))
-              ;; As in log, everything after the first path is a path.
-              (progn
-                (dolist (rest args)
-                  (unless (file-exists-p (expand-file-name rest (or ngit--invocation-directory default-directory)))
-                    (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
-                (setq paths (cons "--" (cons a args)) args nil))
-            (when (if (ngit-show--range-p a)
-                      (ngit-show--excludes-p repo a exclude (member "--" args))
-                    exclude)
-              (setq walk t))
-            (unless (member "--" args)
-              (condition-case err (ngit--verify-revision-name repo a)
-                (error
-                 ;; A bad name before this one is reported first.
-                 (ngit-show--pending repo (reverse objects) nil)
-                 (signal (car err) (cdr err)))))
-            (push a objects))))))
+          (let* ((dashdash (member "--" args)) (range (ngit-show--range-p a))
+                 ;; Without "--", why A is no revision; then it starts the paths.
+                 (failure
+                  (condition-case err
+                      (progn
+                        (cond (range
+                               (when (ngit-show--excludes-p repo a exclude dashdash)
+                                 (setq walk t)))
+                              ((not dashdash)
+                               (push (cons a (ngit-show--resolve repo a nil))
+                                     ngit-show--resolved)))
+                        nil)
+                    (error
+                     (if (and (not dashdash) (ngit-show--unknown-name-p err)) err
+                       (signal (car err) (cdr err)))))))
+            (if failure
+                (setq paths (cons "--" (ngit-verify-paths
+                                        repo a args nil
+                                        (lambda () (ngit-rev-misspelt-error repo a failure))))
+                      args nil)
+              (when (and exclude (not range)) (setq walk t))
+              (unless dashdash (ngit--verify-revision-name repo a))
+              (push a objects)))))))
     (setq opts (nreverse opts) objects (nreverse objects))
     (when (and graph-option reverse-option)
       (ngit--die "fatal: options '--graph' and '--reverse' cannot be used together"))

@@ -2200,10 +2200,14 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
          (ngit-fatal (signal (car err) (cdr err)))
          (error nil))))
 
+(defun ngit--misspelt-revision (repo rev)
+  "What git says about REV, no revision of REPO, if it is a misspelt TREE:PATH."
+  (condition-case err (progn (ngit-rev-parse repo rev) nil)
+    (error (ngit-rev-misspelt-error repo rev err))))
+
 (defun ngit--bad-revision (rev &optional repo)
   "Die because REV is no revision; with REPO, explain a misspelt TREE:PATH."
-  (let ((failure (and repo (condition-case err (progn (ngit-rev-parse repo rev) nil)
-                             (error (ngit-rev-misspelt-error repo rev err))))))
+  (let ((failure (and repo (ngit--misspelt-revision repo rev))))
     (when failure (ngit--die "%s" failure)))
   (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
 Use '--' to separate paths from revisions, like this:
@@ -3664,8 +3668,6 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
               (ngit-cli-options--option-error
                "log" a "fatal: unrecognized argument: %s" a)))
           (ngit--die "fatal: unrecognized argument: %s" a))
-         ((string-prefix-p ":(" a)
-          (setq paths (append paths (cons a args)) args nil))
          (t
           (let ((r (ngit--handle-revision repo a flags pending)))
             (cond ((not (eq r 'not-a-rev))
@@ -3676,17 +3678,13 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                   ((ngit--other-object-p repo a)
                    (unless (member "--" args) (ngit--verify-revision-name repo a))
                    (setq seen-rev t))
-                  ((member "--" args) (ngit--die "fatal: bad revision '%s'" a))
-                  ((file-exists-p (expand-file-name a (or ngit--invocation-directory default-directory)))
-                   (setq paths (append paths (list a)))
+                  (t
                    ;; Everything after the first path is a path too.
-                   (dolist (rest args)
-                     (when (string= rest "--") (ngit--die "fatal: bad revision '%s'" rest))
-                     (unless (file-exists-p (expand-file-name rest (or ngit--invocation-directory default-directory)))
-                       (ngit--die "fatal: %s: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally." rest)))
-                   (setq paths (append paths (delete "--" args)) args nil))
-                  ((string-prefix-p "^" a) (ngit--die "fatal: bad revision '%s'" a))
-                  (t (ngit--bad-revision a repo))))))))
+                   (setq paths (append paths
+                                       (ngit-verify-paths
+                                        repo a args (member "--" args)
+                                        (lambda () (ngit--misspelt-revision repo a))))
+                         args nil))))))))
     (when no-walk (setq ngit--rv-no-walk (ngit--no-walk-mode no-walk pending)))
     (when ngit--log-diff-options-active
       (ngit-log-diff-options--finish-parse))

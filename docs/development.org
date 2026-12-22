@@ -461,6 +461,7 @@ sh test/format-patch-renames.sh  # format-patch rename/copy config and CLI optio
 sh test/format-patch-binary.sh  # format-patch binary bodies: diff-delta.c deltas vs literals, am round trip
 sh test/merge-base.sh       # merge-base, --all, --octopus, --independent, --is-ancestor, --fork-point and option errors
 sh test/oneline-rev.sh      # :/TEXT and REV^{/TEXT}: search order, regexp syntax, !- and !!, suffixes, failures
+sh test/log-path-arguments.sh  # log/rev-list/shortlog/show arguments before "--": revision or pathspec, magic, wildcards, messages
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)

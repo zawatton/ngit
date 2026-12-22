@@ -137,10 +137,10 @@
                   (ngit-inspect--implicit-separator (ngit--bad-revision a repo))
                   (t
                    ;; The first argument that is no revision starts the paths.
-                   (unless (ngit--rev-parse-file-p repo a) (ngit--bad-revision a repo))
-                   (ngit-verify-filename repo a t nil)
-                   (dolist (rest args) (ngit-verify-filename repo rest nil nil))
-                   (setq ngit--rv-paths (ngit--log-pathspec repo (cons a args))
+                   (setq ngit--rv-paths
+                         (ngit--log-pathspec
+                          repo (ngit-verify-paths repo a args nil
+                                                  (lambda () (ngit--misspelt-revision repo a))))
                          args nil))))))))
     (unless (or seen (not ngit-inspect--default-head))
       (when require-revision

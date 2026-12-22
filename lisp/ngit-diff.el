@@ -17,7 +17,7 @@
 (declare-function ngit-parse-commit-object "ngit-log" (repo commit))
 (declare-function ngit-merge-bases "ngit-log" (repo one twos))
 (declare-function ngit-native-write-stderr "ngit-native" (string))
-(declare-function ngit-verify-filename "ngit-cli" (repo arg diagnose failure))
+(declare-function ngit-verify-paths "ngit-cli" (repo arg rest dashdash failure))
 (declare-function ngit-diff-stat--counts-separator-p "ngit-diff-stat" (repo formats))
 (declare-function ngit-verify-non-filename "ngit-cli" (repo arg))
 (declare-function ngit-cli-options--long-option-prefix-p "ngit-cli-options"
@@ -1094,17 +1094,6 @@ common diff options:
 "
   "builtin/diff.c's usage text, for misused revisions.")
 
-(defun ngit-diff--paths (repo arg rest dashdash failure)
-  "ARG names no revision: return it and REST as paths, as setup_revisions.
-With \"--\" among the arguments (DASHDASH) or a leading \"^\" it is a bad
-revision.  Otherwise ARG and every later argument must name a path
-\(`ngit-verify-filename'; FAILURE diagnoses a misspelt ARG)."
-  (when (or dashdash (string-prefix-p "^" arg))
-    (ngit--die "fatal: bad revision '%s'" arg))
-  (ngit-verify-filename repo arg t failure)
-  (dolist (r rest) (ngit-verify-filename repo r nil nil))
-  (cons arg rest))
-
 (defun ngit-diff--range (repo arg)
   "Read ARG as revision.c's handle_dotdot for diff, or return nil.
 A..B is (A B); A...B is (BASE B) with BASE the first merge base, as
@@ -1667,7 +1656,7 @@ a path outside the work tree, two paths are compared
                (setq break-rewrites t break-scores (ngit--parse-break-scores (match-string 1 a))))
               ((string= a "--") (setq paths args args nil))
               ((string-prefix-p ":(" a)
-               (setq paths (ngit-diff--paths repo a args dashdash nil) args nil))
+               (setq paths (ngit-verify-paths repo a args dashdash nil) args nil))
               ((string-prefix-p "-" a)
                (unless invalid-zero-option
                  (require 'ngit-cli-options)
@@ -1686,7 +1675,7 @@ a path outside the work tree, two paths are compared
               ((let ((range (ngit-diff--range repo a)))
                  (cond ((null range) nil)
                        ((eq range 'unknown)
-                        (setq paths (ngit-diff--paths repo a args dashdash nil) args nil)
+                        (setq paths (ngit-verify-paths repo a args dashdash nil) args nil)
                         t)
                        ((progn (unless dashdash (ngit-verify-non-filename repo a)) nil))
                        ((eq (car range) 'symmetric) (push range symmetric) (setq ranges (1+ ranges)) t)
@@ -1724,7 +1713,7 @@ a path outside the work tree, two paths are compared
                         (unless dashdash (ngit-verify-non-filename repo name))
                         (push (cons hex negated) revs)
                         (setq others (1+ others)))
-                       (t (setq paths (ngit-diff--paths repo a args dashdash failure)
+                       (t (setq paths (ngit-verify-paths repo a args dashdash failure)
                                 args nil))))))))
     (if copies-harder
         (setq copies (max 2 (or copies 0)))

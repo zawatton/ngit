@@ -48,9 +48,8 @@ revs = [':/fix', ':/fix new', ':/fix old', ':/base', ':/^fix', ':/^body', ':/one
         'b^{/fix}~1', 'b^{/feat}^', 'b^{/fix}^{tree}', 'b^{/fix}^{}', 'b^{/nomatch}', 'b^{/!-feat}', 'b^{/!x}',
         'lit^{/fix~1}', 'lit^{/fix}~1}', 'b^{/a}b}', 'm^{/fix}^{/base}', 'v0^{/(}', 'b~1^{/fix}',
         ':/fix..b', 'v0..:/merge', ':/fix^!', 'HEAD^{/base}:f1', ':/base:f1']
-# Not here: a non-revision `:/' or wildcard before `--' as a log/rev-list
-# pathspec, and cat-file's TREE:PATH diagnostics (both general gaps).
-skip = {('log', ':/'), ('log', ':/['), ('rev-list', ':/'), ('rev-list', ':/['), ('cat-file', 'v0..:/merge')}
+# Not here: cat-file's TREE:PATH diagnostics (a general gap).
+skip = {('cat-file', 'v0..:/merge')}
 args = [cmd + [rv] for cmd in cmds for rv in revs if (cmd[0], rv) not in skip]
 args += [['show', '-s', '--format=%H %s', ':/fix', 'b^{/feat}'], ['merge-base', ':/fix new', ':/fix old'],
          ['log', '--format=%s', 'v0..:/merge']]
