@@ -817,8 +817,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
                            (or (and old-ref (substring old-ref 11)) "HEAD")))))
 
 (defun ngit--switch-run (repo args checkout)
-  (unless (ngit-repo-toplevel repo)
-    (ngit--die "fatal: this operation must be run in a work tree"))
+  (ngit-require-worktree repo)
   (catch 'ngit-switch-done
    (let* ((opts (ngit--switch-parse args checkout))
          (quiet (plist-get opts :quiet))

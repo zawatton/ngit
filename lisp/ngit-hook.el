@@ -50,29 +50,30 @@ An entry `KEY=value' sets KEY and a bare `KEY' removes it."
           (file-name-as-directory (substring cwd (length worktree))))
          (t ""))))))
 
+(defun ngit-hook--gitdir (repo)
+  "Return the GIT_DIR spelling for a hook running in REPO."
+  (let* ((explicit (getenv "GIT_DIR"))
+         (top (ngit-repo-toplevel repo))
+         (gitdir (directory-file-name (ngit-repo-gitdir repo)))
+         (cwd (file-name-as-directory (expand-file-name default-directory))))
+    (cond
+     ((and explicit (not (string= explicit "")))
+      (cond
+       ((or (file-regular-p explicit)
+            (and top (not (equal cwd top)) (ngit-repo-invocation-inside-worktree-p repo)))
+        gitdir)
+       ((or (file-name-absolute-p explicit) (equal cwd (ngit--hook-cwd repo))) explicit)
+       ;; chdir_notify retains the original spelling of relative git paths.
+       (t (concat cwd explicit))))
+     ((null top) ".")
+     ((equal gitdir (expand-file-name ".git" top)) nil)
+     (t gitdir))))
+
 (defun ngit-hook--repository-env (repo)
   "Return repository context changes Git exports for REPO's hooks."
-  (let* ((top (ngit-repo-toplevel repo))
-         (gitdir (directory-file-name (expand-file-name (ngit-repo-gitdir repo))))
-         (explicit (getenv "GIT_DIR"))
-         (invocation (file-name-as-directory (expand-file-name default-directory)))
-         (hook-cwd (ngit--hook-cwd repo))
-         (changes
-          (list
-           (cond
-            ((and explicit (not (string= explicit "")))
-             (concat "GIT_DIR="
-                     (if (or (file-name-absolute-p explicit)
-                             (equal invocation hook-cwd))
-                         explicit
-                       (directory-file-name
-                        (expand-file-name explicit invocation)))))
-            ((null top) "GIT_DIR=.")
-            ((equal gitdir
-                    (directory-file-name (expand-file-name ".git" top)))
-             "GIT_DIR")
-            (t (concat "GIT_DIR=" gitdir)))
-           (concat "GIT_PREFIX=" (ngit-hook--prefix repo)))))
+  (let* ((gitdir (ngit-hook--gitdir repo))
+         (changes (list (if gitdir (concat "GIT_DIR=" gitdir) "GIT_DIR")
+                        (concat "GIT_PREFIX=" (ngit-hook--prefix repo)))))
     (when (getenv "GIT_WORK_TREE")
       (setq changes (append changes (list "GIT_WORK_TREE=."))))
     changes))

@@ -66,8 +66,9 @@ item costs ~3 us an entry in NeLisp."
   (let ((dir (concat (file-name-as-directory (ngit-repo-toplevel repo))
                      (decode-coding-string path 'utf-8))))
     (and (file-exists-p (concat dir "/.git"))
-         (let ((head (ngit-resolve-ref (ngit-discover dir) "HEAD")))
-           (and head (ngit-unhex head))))))
+         (ngit-with-other-repo
+           (let ((head (ngit-resolve-ref (ngit-discover dir) "HEAD")))
+             (and head (ngit-unhex head)))))))
 
 (defun ngit--new-entry (repo path st filemode old-mode dry-run)
   "Hash work tree PATH (lstat ST) and return a new entry for it."

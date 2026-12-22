@@ -1551,6 +1551,13 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
     (when (or ngit-patch--context-min ngit-patch--recount)
       (require 'ngit-patch-options))
     (let* ((data (or input (ngit-patch--read-inputs files)))
+           ;; apply uses the directory left by setup, even outside the worktree.
+           (repo (if (and repo (ngit-repo-toplevel repo)
+                          (not (ngit-repo-invocation-inside-worktree-p repo)))
+                     (let ((view (copy-sequence repo)))
+                       (aset view 2 default-directory)
+                       view)
+                   repo))
            (ws-candidate
             (and (not (equal ngit-patch--whitespace-mode "nowarn"))
                  (ngit-patch--whitespace-candidate-p

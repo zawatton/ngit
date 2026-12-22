@@ -652,8 +652,9 @@ diff_flush bases these results on content after whitespace matching."
   (let* ((top (ngit-repo-toplevel repo))
          (dir (expand-file-name (decode-coding-string path 'utf-8) top))
          (populated (file-exists-p (expand-file-name ".git" dir)))
-         (sub (and populated (ngit-discover dir)))
-         (head (and sub (ngit-resolve-ref sub "HEAD")))
+         (head (and populated
+                    (ngit-with-other-repo
+                      (ngit-resolve-ref (ngit-discover dir) "HEAD"))))
          (bin (and head (ngit-unhex head))))
     (concat "Subproject commit "
             (if bin (ngit-hex bin) (make-string 40 ?0)) "\n")))
@@ -1464,7 +1465,9 @@ a path outside the work tree, two paths are compared
         (ngit-diff--check nil) (ngit-diff--check-lines nil)
         (ngit-diff--ignore-submodules
          (let ((value (ngit-config-get repo "diff.ignoreSubmodules")))
-           (and value (not (equal (downcase value) "none")) (intern (downcase value)))))
+           (if value
+               (unless (equal (downcase value) "none") (intern (downcase value)))
+             'untracked)))
         (ngit-diff--filter nil) (ngit-diff--rotate-to nil) (ngit-diff--skip-to nil)
         (ngit-diff--abbrev-length nil)
         (ngit-diff--full-index nil)
@@ -1858,7 +1861,7 @@ a path outside the work tree, two paths are compared
         (setq changes (seq-filter (lambda (c)
                                     (string-prefix-p ngit-diff--relative-prefix (aref c 0)))
                                   changes)))
-      (when ngit-diff--ignore-submodules
+      (when (memq ngit-diff--ignore-submodules '(all dirty))
         (require 'ngit-diff-format)
         (setq changes (ngit-diff--ignore-submodule-changes
                        changes ngit-diff--ignore-submodules)))

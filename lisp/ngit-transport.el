@@ -662,7 +662,13 @@
             (ngit-transport-finish-write conn)
             (ngit-transport-close conn)))))))
 
-(defun ngit-cmd-clone (_repo args)
+(defun ngit-cmd-clone (repo args)
+  (let ((index (getenv "GIT_INDEX_FILE"))
+        (worktree (getenv "GIT_WORK_TREE"))
+        (process-environment (ngit--other-repo-environment t)))
+    (ngit-clone--run repo args index worktree)))
+
+(defun ngit-clone--run (_repo args index worktree)
   (when (equal args '("-h")) (ngit--option-help "clone"))
   (let (bare branch no-checkout no-local quiet source dest template no-tags single (origin "origin")
         (ngit-tr--clone t)
@@ -708,19 +714,36 @@
     (when (and (file-exists-p dest)
                (or (not (file-directory-p dest)) (> (length (directory-files dest)) 2)))
       (ngit--die "fatal: destination path '%s' already exists and is not an empty directory." dest))
+    (when (or bare
+              ;; Local source lookup precedes worktree setup.
+              (and worktree (not (string-search ":" source))
+                   (let ((gitfile (expand-file-name ".git" source)))
+                     (not (or (file-regular-p gitfile)
+                              (ngit--git-directory-p gitfile)
+                              (ngit--git-directory-p source))))))
+      (setq worktree nil))
+    (when (and worktree (file-exists-p worktree))
+      (ngit--die "fatal: working tree '%s' already exists." worktree))
     (unless quiet (ngit-native-write-stderr (concat "Cloning into " (if bare "bare repository " "") "'" dest "'...\n")))
     (let* ((url (if (or (string-search ":" source) (string-prefix-p "/" source)) source (expand-file-name source)))
            (existed (file-directory-p dest))
+           (external (and worktree (file-name-as-directory (expand-file-name worktree))))
+           (gitdir (file-name-as-directory
+                    (expand-file-name (if (or bare external) dest (concat dest "/.git")))))
+           (created-external nil)
            (ngit-ref-hook-env
-            (list (concat "GIT_DIR=" (directory-file-name
-                                     (expand-file-name (if bare dest (concat dest "/.git")))))
+            (list (concat "GIT_DIR=" (directory-file-name gitdir))
                   "GIT_PREFIX"))
            (ngit-ref-hook-cwd default-directory)
            repo conn success (hook-status 0))
       (unwind-protect
           (progn
+            (when external
+              (ngit-make-directory (file-name-directory (directory-file-name external)) t)
+              (ngit-make-directory external)
+              (setq created-external t))
             (setq repo (let ((ngit-ref-inhibit-hooks t))
-                         (ngit-init-repository dest bare nil template))
+                         (ngit-init-repository (or external dest) bare nil template gitdir))
                   conn (ngit-transport-open repo url "git-upload-pack"))
             (let* ((adv (ngit-tr--advertise
                          conn nil (append '("HEAD" "refs/heads/")
@@ -822,7 +845,11 @@
                 (unless bare (ngit--append-reflog repo "HEAD" nil oid (ngit--branch-ident repo) msg))))
             (let ((checkout-oid (and oid (ngit-peel repo oid 'commit))))
               (when (and (not bare) (not no-checkout) checkout-oid)
-                (ngit-transport-checkout repo (ngit--switch-tree repo checkout-oid))
+                (let ((default-directory (ngit-repo-toplevel repo))
+                      (process-environment process-environment))
+                  ;; clone enters the destination before opening its index.
+                  (when index (setenv "GIT_INDEX_FILE" index))
+                  (ngit-transport-checkout repo (ngit--switch-tree repo checkout-oid)))
                 (setq hook-status
                       (ngit-hook-run
                        repo "post-checkout" (list ngit-tr--zero checkout-oid "1") nil
@@ -838,6 +865,7 @@
           (ngit-transport-finish-write conn)
           (ngit-transport-close conn))
         (unless success
+          (when created-external (ngit-delete-directory external t))
           (when (file-directory-p dest) (ngit-delete-directory dest t))
           (when existed (ngit-create-directory dest)))))))
 

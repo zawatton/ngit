@@ -517,6 +517,7 @@ sh test/diff-reverse.sh         # diff -R side swapping across formats and path 
 sh test/status-branch.sh       # status branch headers, upstream counts, flags and path encoding against Git
 sh test/quotepath.sh            # core.quotePath output across log, show, tree, grep, blame and format-patch
 sh test/git-dir-worktree.sh     # GIT_DIR/GIT_WORK_TREE and core.worktree discovery, path interpretation, work-tree commands
+sh test/worktree-env.sh        # linked worktree operations with repository environment overrides
 sh test/smart-http.sh (discovery|fetch|push|auth|e2e) # loopback HTTP and private-CA TLS
 sh test/pathspec-magic.sh (read|write|boundaries|e2e)
 sh test/directory-rename.sh (clean|conflicts|e2e)

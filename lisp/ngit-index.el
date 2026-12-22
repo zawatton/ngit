@@ -17,7 +17,10 @@
 (defun ngit-index-file (repo)
   (let ((env (getenv "GIT_INDEX_FILE")))
     (if (and env (not (string= env "")))
-        (expand-file-name env)
+        (ngit--setup-path env
+                          (if (ngit-repo-invocation-inside-worktree-p repo)
+                              (ngit-repo-toplevel repo)
+                            default-directory))
       (expand-file-name "index" (ngit-repo-gitdir repo)))))
 
 (defsubst ngit--be16 (s pos)

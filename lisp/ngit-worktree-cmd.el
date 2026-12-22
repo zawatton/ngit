@@ -160,10 +160,36 @@
          (ngit--die-with 255 "%s" (cadr err))
        (signal (car err) (cdr err))))))
 
+(defmacro ngit-worktree-cmd--with-child (view &rest body)
+  "Run BODY in VIEW with the worktree child's environment."
+  (declare (indent 1) (debug t))
+  `(let* ((default-directory (ngit-repo-toplevel ,view))
+          (ngit--invocation-directory default-directory)
+          (process-environment process-environment)
+          (ngit--bare-option nil))
+     (ngit-hook-setenv "GIT_DIR" (expand-file-name ".git"))
+     (ngit-hook-setenv "GIT_WORK_TREE" ".")
+     (aset ,view 1 (ngit--common-directory (ngit-repo-gitdir ,view) default-directory))
+     (let ((objects (getenv "GIT_OBJECT_DIRECTORY")))
+       (when objects
+         (aset ,view 5 (file-name-as-directory (ngit--setup-path objects default-directory)))))
+     ,@body))
+
+(defun ngit-worktree-cmd--check-index (view &optional removal)
+  (let* ((override (getenv "GIT_INDEX_FILE"))
+         (errno (and override (ngit--config-access-error (ngit-index-file view)))))
+    (when (and errno (/= errno 0) (/= errno 2))
+      (let ((message (format "fatal: %s: index file open failed: %s"
+                             override (ngit--config-access-message errno))))
+        (if removal
+            (ngit--die "%s\nfatal: failed to run 'git status' on '%s', code 128: Success"
+                       message removal)
+          (ngit--die "%s" message))))))
+
 (defun ngit-worktree-cmd--add (repo args)
   (when (equal args '("-h")) (ngit--option-help "worktree add"))
   (let ((new-branch nil) (detach nil) (positionals nil) (created-branch nil)
-        (keep-locked nil) (lock-reason nil))
+        (keep-locked nil) (lock-reason nil) (force nil) (checkout t))
     (while args
       (setq args (ngit--short-options args "worktree add" "df" "b" nil))
       (let ((arg (pop args)))
@@ -173,6 +199,9 @@
               ((and (string-prefix-p "-b" arg) (> (length arg) 2))
                (setq new-branch (substring arg 2)))
               ((member arg '("-d" "--detach")) (setq detach t))
+              ((member arg '("-f" "--force")) (setq force t))
+              ((string= arg "--checkout") (setq checkout t))
+              ((string= arg "--no-checkout") (setq checkout nil))
               ((string= arg "--lock") (setq keep-locked t))
               ((string= arg "--no-lock") (setq keep-locked nil))
               ((or (string= arg "--reason") (string-prefix-p "--reason=" arg))
@@ -223,7 +252,7 @@
               (setq created-branch t)
               (setq raw-head (concat "ref: refs/heads/" branch)))
             (unless raw-head (setq raw-head hex))))))
-      (when branch
+      (when (and branch (not force))
         (let ((used (ngit--branch-checked-out repo (concat "refs/heads/" branch))))
           (when used
             (ngit--die "fatal: '%s' is already used by worktree at '%s'" branch used))))
@@ -261,28 +290,33 @@
                                  "/worktrees/" id "\n"))
         (ngit-write-file (expand-file-name "commondir" admin) "../..\n")
         (unwind-protect
-            (let* ((view (ngit-discover path))
-                   (tree (ngit--switch-tree repo hex)))
+            (let ((view (ngit--make-repo admin (file-name-as-directory path))))
               (ngit-worktree-cmd--write-initial-head repo view raw-head)
               (ngit-worktree-cmd--initial-head-log view hex ident)
-              (ngit--reset-hard view tree "HEAD")
-              (let ((ngit-ref-hook-env '("GIT_WORK_TREE=.")))
-                (ngit-ref-write view "ORIG_HEAD" hex)
-                (ngit-update-head view hex hex ident "reset: moving to HEAD")
-                ;; reset_head clears AUTO_MERGE in both sequencer and merge cleanup.
-                (ngit-ref-delete-state view "AUTO_MERGE")
-                (ngit-ref-delete-state view "AUTO_MERGE"))
-              (let ((subject (ngit--subject-of repo hex)))
-                (ngit--emit "HEAD is now at " (ngit-abbrev repo hex)
-                            (if (string= subject "") ""
-                              (concat " " (decode-coding-string subject 'utf-8)))
-                            "\n"))
+              (when checkout
+                (let ((tree (ngit--switch-tree repo hex))
+                      (subject (ngit--subject-of repo hex))
+                      (abbrev (ngit-abbrev repo hex)))
+                  (ngit-worktree-cmd--with-child view
+                    (ngit-worktree-cmd--check-index view)
+                    (ngit--reset-hard view tree "HEAD")
+                    (let ((ngit-ref-hook-env '("GIT_WORK_TREE=.")))
+                      (ngit-ref-write view "ORIG_HEAD" hex)
+                      (ngit-update-head view hex hex ident "reset: moving to HEAD")
+                      ;; reset_head clears AUTO_MERGE in sequencer and merge cleanup.
+                      (ngit-ref-delete-state view "AUTO_MERGE")
+                      (ngit-ref-delete-state view "AUTO_MERGE")))
+                  (ngit--emit "HEAD is now at " abbrev
+                              (if (string= subject "") ""
+                                (concat " " (decode-coding-string subject 'utf-8)))
+                              "\n")))
               (unless keep-locked
                 (ngit-delete-file (expand-file-name "locked" admin)))
               (setq keep-worktree t)
-              (ngit-hook-run view "post-checkout"
-                             (list (make-string 40 ?0) hex "1") nil
-                             '("GIT_DIR" "GIT_WORK_TREE")))
+              (when checkout
+                (ngit-hook-run view "post-checkout"
+                               (list (make-string 40 ?0) hex "1") nil
+                               '("GIT_DIR" "GIT_WORK_TREE"))))
           (unless keep-worktree
             (dolist (directory (list path admin))
               (when (file-directory-p directory)
@@ -308,13 +342,13 @@
         (setq found record)))
     found))
 
-(defun ngit-worktree-cmd--validate-removal (repo record)
-  "Check the gitfile backlink before deleting RECORD's worktree."
+(defun ngit-worktree-cmd--validate-location (repo record operation)
+  "Check RECORD's gitfile backlink before OPERATION."
   (let* ((path (aref record 0)) (admin (aref record 1))
          (gitfile (expand-file-name ".git" path)))
     (when (file-exists-p path)
       (unless (file-exists-p gitfile)
-        (ngit--die "fatal: validation failed, cannot remove working tree: '%s' does not exist" gitfile))
+        (ngit--die "fatal: validation failed, cannot %s working tree: '%s' does not exist" operation gitfile))
       (let* ((data (and (file-regular-p gitfile) (ngit--read-file gitfile)))
              (target (and data (string-prefix-p "gitdir: " data)
                           (string-trim (substring data 8))))
@@ -325,14 +359,26 @@
                          ((not resolved) 6)
                          ((not (file-exists-p (expand-file-name "HEAD" resolved))) 7))))
         (when code
-          (ngit--die "fatal: validation failed, cannot remove working tree: '%s' is not a .git file, error code %d"
-                     gitfile code))
+          (ngit--die "fatal: validation failed, cannot %s working tree: '%s' is not a .git file, error code %d"
+                     operation gitfile code))
         (unless (string= (directory-file-name (file-truename resolved))
                          (directory-file-name (file-truename admin)))
-          (ngit--die "fatal: validation failed, cannot remove working tree: '%s' does not point back to '%s'"
-                     path (if (string= (ngit-repo-gitdir repo) (ngit-repo-commondir repo))
+          (ngit--die "fatal: validation failed, cannot %s working tree: '%s' does not point back to '%s'"
+                     operation path (if (string= (ngit-repo-gitdir repo) (ngit-repo-commondir repo))
                               (directory-file-name (file-relative-name admin default-directory))
                             (directory-file-name admin))))))))
+
+(defun ngit-worktree-cmd--validate-no-submodules (view)
+  (let ((top (ngit-repo-toplevel view)))
+    (when (or (file-directory-p (expand-file-name "modules" (ngit-repo-gitdir view)))
+              (seq-some (lambda (entry)
+                          (and (= (aref entry 2) ngit-mode-gitlink)
+                               (file-exists-p
+                                (expand-file-name
+                                 (concat (decode-coding-string (aref entry 0) 'utf-8) "/.git")
+                                 top))))
+                        (ngit-index-entries view)))
+      (ngit--die "fatal: working trees containing submodules cannot be moved or removed"))))
 
 (defun ngit-worktree-cmd--remove (repo args)
   (when (equal args '("-h")) (ngit--option-help "worktree remove"))
@@ -356,13 +402,18 @@
           (let ((reason (string-trim (ngit--read-file locked))))
             (ngit--die "fatal: cannot remove a locked working tree%s\nuse 'remove -f -f' to override or unlock first"
                        (if (string= reason "") ";" (concat ", lock reason: " reason))))))
-      (ngit-worktree-cmd--validate-removal repo record)
+      (ngit-worktree-cmd--validate-location repo record "remove")
       (when (and (file-exists-p (aref record 0)) (= force 0))
-        (let ((view (ngit-discover (aref record 0))))
-          (when (ngit-repo-dirtiness view)
-            (ngit--die
-             "fatal: '%s' contains modified or untracked files, use --force to delete it"
-             path))))
+        (let ((view (ngit--make-repo (aref record 1)
+                                     (file-name-as-directory (aref record 0)))))
+          (ngit-with-other-repo (ngit-worktree-cmd--validate-no-submodules view))
+          (ngit-worktree-cmd--with-child view
+            (aset view 6 nil)
+            (ngit-worktree-cmd--check-index view path)
+            (when (ngit-repo-dirtiness view)
+              (ngit--die
+               "fatal: '%s' contains modified or untracked files, use --force to delete it"
+               path)))))
       (when (file-exists-p (aref record 0))
         (ngit-worktree-cmd--delete-directory (aref record 0)))
       (ngit-worktree-cmd--delete-directory (aref record 1))
@@ -371,6 +422,81 @@
                    (null (directory-files root nil "\\`[^.]")))
           (ngit-delete-directory root)))
       0)))
+
+(defun ngit-worktree-cmd--move (repo args)
+  (when (equal args '("-h")) (ngit--option-help "worktree move"))
+  (let ((force 0) paths)
+    (while args
+      (setq args (ngit--short-options args "worktree move" "f" "" nil))
+      (let ((arg (pop args)))
+        (cond
+         ((member arg '("-f" "--force")) (setq force (1+ force)))
+         ((string= arg "--") (setq paths (append (reverse args) paths) args nil))
+         ((string-prefix-p "-" arg)
+          (ngit--option-error "worktree move" arg "error: unknown option '%s'" arg))
+         (t (push arg paths)))))
+    (unless (= (length paths) 2)
+      (ngit--die-with 129 "error: worktree move needs two paths"))
+    (let* ((source (cadr paths))
+           (record (ngit-worktree-cmd--find repo source))
+           (target (expand-file-name (car paths))))
+      (when (equal (directory-file-name (expand-file-name source))
+                   (ngit-worktree-cmd--main-path repo))
+        (ngit--die "fatal: '%s' is a main working tree" source))
+      (unless record (ngit--die "fatal: '%s' is not a working tree" source))
+      (when (file-directory-p target)
+        (setq target (expand-file-name (file-name-nondirectory (aref record 0)) target)))
+      (when (and (file-exists-p target) (not (ngit-worktree-cmd--directory-empty-p target)))
+        (ngit--die "fatal: '%s' already exists" target))
+      (ngit-with-other-repo
+        (ngit-worktree-cmd--validate-no-submodules
+         (ngit--make-repo (aref record 1) (file-name-as-directory (aref record 0)))))
+      (let ((reason (aref record 5)))
+        (when (and reason (< force 2))
+          (ngit--die "fatal: cannot move a locked working tree%s\nuse 'move -f -f' to override or unlock first"
+                     (if (string= reason "") ";" (concat ", lock reason: " reason)))))
+      (ngit-worktree-cmd--validate-location repo record "move")
+      (let ((lock (ngit-lock (expand-file-name "gitdir" (aref record 1))))
+            (moved nil))
+        (unwind-protect
+            (progn
+              (ngit-rename-file (aref record 0) target t)
+              (setq moved t)
+              (ngit-commit-lock lock (concat (expand-file-name ".git" target) "\n"))
+              (setq lock nil))
+          (when lock
+            (ngit-unlock lock)
+            (when moved (ngit-rename-file target (aref record 0)))))))
+    0))
+
+(defun ngit-worktree-cmd--lock (repo args)
+  (when (equal args '("-h")) (ngit--option-help "worktree lock"))
+  (let (reason path)
+    (while args
+      (let ((arg (pop args)))
+        (cond
+         ((string= arg "--reason")
+          (setq reason (or (pop args) (ngit--option-missing "worktree lock" arg))))
+         ((string-prefix-p "--reason=" arg) (setq reason (substring arg 9)))
+         ((and (string= arg "--") (= (length args) 1)) (setq path (pop args)))
+         ((string-prefix-p "-" arg)
+          (ngit--option-error "worktree lock" arg "error: unknown option '%s'" arg))
+         (path (ngit--die-with 129 "error: worktree lock needs one path"))
+         (t (setq path arg)))))
+    (unless path (ngit--die-with 129 "error: worktree lock needs one path"))
+    (when (equal (directory-file-name (expand-file-name path))
+                 (ngit-worktree-cmd--main-path repo))
+      (ngit--die "fatal: The main working tree cannot be locked or unlocked"))
+    (let ((record (ngit-worktree-cmd--find repo path)))
+      (unless record (ngit--die "fatal: '%s' is not a working tree" path))
+      (let ((old (aref record 5)))
+        (when old
+          (ngit--die "fatal: '%s' is already locked%s" path
+                     (if (string= old "") "" (concat ", reason: " old)))))
+      (ngit-write-file (expand-file-name "locked" (aref record 1))
+                       (if (or (null reason) (string-suffix-p "\n" reason))
+                           (or reason "") (concat reason "\n"))))
+    0))
 
 (defun ngit-worktree-cmd--prune (repo args)
   (when (equal args '("-h")) (ngit--option-help "worktree prune"))
@@ -404,7 +530,7 @@
 
 ;;;###autoload
 (defun ngit-cmd-worktree (repo args)
-  "Implement worktree add/list/remove/prune."
+  "Implement linked worktree commands."
   (when (equal args '("-h")) (ngit--option-help "worktree"))
   (setq args (ngit--short-options args "worktree" "" "" nil))
   (let ((sub (pop args)))
@@ -414,6 +540,8 @@
     (cond ((string= sub "add") (ngit-worktree-cmd--add repo args))
           ((string= sub "list") (ngit-worktree-cmd--list repo args))
           ((string= sub "remove") (ngit-worktree-cmd--remove repo args))
+          ((string= sub "move") (ngit-worktree-cmd--move repo args))
+          ((string= sub "lock") (ngit-worktree-cmd--lock repo args))
           ((string= sub "prune") (ngit-worktree-cmd--prune repo args))
           (t (ngit--die-with 129 "error: unsupported worktree subcommand: %s" sub)))))
 

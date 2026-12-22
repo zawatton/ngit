@@ -32,12 +32,13 @@
          ((file-regular-p from)
           (ngit-write-file to (ngit--read-file from) nil nil (file-modes from))))))))
 
-(defun ngit-init-repository (path bare branch &optional template)
+(defun ngit-init-repository (path bare branch &optional template gitdir)
   "Create or reinitialize a repository at PATH using optional TEMPLATE.
 BARE selects a bare layout and BRANCH selects the initial branch for a new
 repository.  Return its repository vector and do not print anything."
   (let* ((root (file-name-as-directory (expand-file-name path)))
-         (gitdir (if bare root (file-name-as-directory (expand-file-name ".git" root))))
+         (gitdir (or gitdir
+                     (if bare root (file-name-as-directory (expand-file-name ".git" root)))))
          (reinit (file-exists-p (expand-file-name "HEAD" gitdir)))
          (branch (or branch (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME")
                      (ngit-config-get nil "init.defaultbranch") "master")))
@@ -59,14 +60,16 @@ repository.  Return its repository vector and do not print anything."
       (ngit-config-set repo "core.filemode" (if (ngit-windows-p) "false" "true"))
       (when (ngit-windows-p) (ngit-config-set repo "core.symlinks" "false"))
       (ngit-config-set repo "core.bare" (if bare "true" "false"))
-      (if bare
-          (ngit-config-set repo "core.logallrefupdates" nil)
-        (ngit-config-set repo "core.logallrefupdates" "true"))
+      (unless bare
+        (unless (ngit-config-get repo "core.logallrefupdates")
+          (ngit-config-set repo "core.logallrefupdates" "true"))
+        (unless (equal gitdir (file-name-as-directory (expand-file-name ".git" root)))
+          (ngit-config-set repo "core.worktree" (directory-file-name root))))
       (unless reinit
         (ngit-ref-write repo "HEAD" (concat "ref: refs/heads/" branch)))
       repo)))
 
-(defun ngit-cmd-init (repo args)
+(defun ngit-cmd-init (_repo args)
   "Implement `git init' for ARGS, including invocation outside a repository."
   (when (equal args '("-h")) (ngit--option-help "init"))
   (let ((bare nil) (quiet nil) (branch nil) (path nil) (template nil))
@@ -90,26 +93,44 @@ repository.  Return its repository vector and do not print anything."
               (ngit--die "error: unknown option `%s'" a)))
          (path (ngit--die "fatal: cannot mkdir %s: File exists" a))
          (t (setq path a)))))
-    (when (and (not path) repo (null (ngit-repo-toplevel repo))) (setq bare t))
-    (let* ((target (expand-file-name (or path default-directory)))
-           (gitdir (if bare (file-name-as-directory target)
-                     (file-name-as-directory (expand-file-name ".git" target))))
-           (reinit (file-exists-p (expand-file-name "HEAD" gitdir))))
-      (ngit-init-repository target bare branch template)
-      (when (and (not reinit) (not branch) (not quiet)
-                 (not (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME"))
-                 (not (ngit-config-get nil "init.defaultbranch"))
-                 (ngit-config-bool nil "advice.defaultBranchName" t))
-        (ngit-native-write-stderr
-         "hint: Using 'master' as the name for the initial branch. This default branch name\nhint: is subject to change. To configure the initial branch name to use in all\nhint: of your new repositories, which will suppress this warning, call:\nhint:\nhint: \tgit config --global init.defaultBranch <name>\nhint:\nhint: Names commonly chosen instead of 'master' are 'main', 'trunk' and\nhint: 'development'. The just-created branch can be renamed via this command:\nhint:\nhint: \tgit branch -m <name>\n"))
-      (when (and reinit branch)
-        (ngit-native-write-stderr
-         (format "warning: re-init: ignored --initial-branch=%s\n" branch)))
-      (unless quiet
-        (ngit--emit
-         (format "%s %s\n"
-                 (if reinit "Reinitialized existing Git repository in"
-                   "Initialized empty Git repository in") gitdir))))
+    (let* ((target (file-name-as-directory (expand-file-name (or path default-directory))))
+           (environment (getenv "GIT_DIR"))
+           (worktree (getenv "GIT_WORK_TREE"))
+           (git-name (if (and bare (or path (null environment))) target
+                       (or environment ".git"))))
+      (when path (ngit-make-directory target t))
+      (when (and worktree (or bare ngit--bare-option (null environment)))
+        (ngit--die "fatal: GIT_WORK_TREE (or --work-tree=<directory>) not allowed without specifying GIT_DIR (or --git-dir=<directory>)"))
+      (setq bare (or bare ngit--bare-option
+                     (equal git-name ".")
+                     (equal git-name (directory-file-name target))
+                     (not (equal (file-name-nondirectory git-name) ".git"))))
+      (let* ((original (ngit--discovery-expand git-name target))
+             (gitfile (directory-file-name original))
+             (gitdir (if (file-regular-p gitfile)
+                         (ngit--gitdir-from-file gitfile (file-name-directory gitfile))
+                       original))
+             (root (if worktree (ngit--discovery-worktree-path worktree target)
+                     (file-name-directory gitfile)))
+             (reinit (file-exists-p (expand-file-name "HEAD" gitdir))))
+        (when (and (not bare) (not (file-accessible-directory-p root)))
+          (ngit--die "fatal: Cannot access work tree '%s': No such file or directory"
+                     (directory-file-name root)))
+        (ngit-init-repository root bare branch template gitdir)
+        (when (and (not reinit) (not branch) (not quiet)
+                   (not (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME"))
+                   (not (ngit-config-get nil "init.defaultbranch"))
+                   (ngit-config-bool nil "advice.defaultBranchName" t))
+          (ngit-native-write-stderr
+           "hint: Using 'master' as the name for the initial branch. This default branch name\nhint: is subject to change. To configure the initial branch name to use in all\nhint: of your new repositories, which will suppress this warning, call:\nhint:\nhint: \tgit config --global init.defaultBranch <name>\nhint:\nhint: Names commonly chosen instead of 'master' are 'main', 'trunk' and\nhint: 'development'. The just-created branch can be renamed via this command:\nhint:\nhint: \tgit branch -m <name>\n"))
+        (when (and reinit branch)
+          (ngit-native-write-stderr
+           (format "warning: re-init: ignored --initial-branch=%s\n" branch)))
+        (unless quiet
+          (ngit--emit
+           (format "%s %s\n"
+                   (if reinit "Reinitialized existing Git repository in"
+                     "Initialized empty Git repository in") gitdir)))))
     0))
 
 (defun ngit-remote--names (repo)

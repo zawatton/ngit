@@ -229,22 +229,28 @@ second keeps the first three)."
                (* (aref raw (+ pos 22)) 256) (aref raw (+ pos 23)))
             (% (aref st 1) 4294967296)))))))
 
+(defvar ngit-diff--ignore-submodules)
+
 (defun ngit-submodule-state (repo path index-bin)
   "Return (HEAD-BIN . FLAGS) for the submodule checked out at PATH."
   (let* ((top (ngit-repo-toplevel repo))
          (dir (expand-file-name (decode-coding-string path 'utf-8) top)))
     (if (not (file-exists-p (expand-file-name ".git" dir)))
         (cons index-bin nil)
-      (let* ((sub (ngit-discover dir))
-             (head (ngit-resolve-ref sub "HEAD"))
-             (head-bin (and head (ngit-unhex head)))
-             (flags nil))
-        (unless (equal head-bin index-bin) (push 'new-commits flags))
-        (let ((dirty (unwind-protect (ngit-repo-dirtiness sub)
-                       (ngit-wt-setup top))))
-          (when (memq 'untracked dirty) (push 'untracked flags))
-          (when (memq 'modified dirty) (push 'modified flags)))
-        (cons (or head-bin index-bin) flags)))))
+      (ngit-with-other-repo
+        (let* ((sub (ngit-discover dir))
+               (head (ngit-resolve-ref sub "HEAD"))
+               (head-bin (and head (ngit-unhex head)))
+               (flags nil))
+          (unless (equal head-bin index-bin) (push 'new-commits flags))
+          (let ((dirty (unwind-protect
+                           (ngit-repo-dirtiness
+                            sub (or (eq (bound-and-true-p ngit-diff--ignore-submodules) 'untracked)
+                                    (equal (ngit-config-get sub "status.showUntrackedFiles") "no")))
+                         (ngit-wt-setup top))))
+            (when (memq 'untracked dirty) (push 'untracked flags))
+            (when (memq 'modified dirty) (push 'modified flags)))
+          (cons (or head-bin index-bin) flags))))))
 
 (defun ngit-wt-changes (repo &optional want-data size-shortcut selected filemode-policy)
   "Return the changes from REPO's index to its work tree.
@@ -541,14 +547,15 @@ repositories are still reported as \"dir/\"."
 
 ;;;; Whole-repository dirtiness (for submodules)
 
-(defun ngit-repo-dirtiness (repo)
+(defun ngit-repo-dirtiness (repo &optional ignore-untracked)
   "Return a list with `modified' and/or `untracked' for REPO's work tree."
   (let ((flags nil)
         (head (ngit-resolve-ref repo "HEAD")))
     (when (or (ngit-diff-tree-index repo (and head (ngit-unhex (ngit-peel repo head 'tree))))
               (ngit-wt-changes repo nil t))
       (push 'modified flags))
-    (when (ngit-untracked repo t) (push 'untracked flags))
+    (when (and (not ignore-untracked) (ngit-untracked repo t))
+      (push 'untracked flags))
     flags))
 
 ;;;; Rename detection (exact)

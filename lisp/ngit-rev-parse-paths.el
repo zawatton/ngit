@@ -153,8 +153,14 @@ The extension scan follows repo_read_index's link-entry framing."
            (abs (directory-file-name (file-truename base)))
            (prefix (ngit-rev-parse-paths--prefix repo))
            (value (cond ((string= option "--absolute-git-dir") abs)
-                        (common (ngit-rev-parse-paths--display
-                                 repo (ngit-rev-parse-paths--common-storage-dir repo)))
+                        (common
+                         (ngit-rev-parse-paths--display
+                          repo (or (getenv "GIT_COMMON_DIR")
+                                   (if (and prefix (not (string= prefix ""))
+                                            (or (getenv "GIT_WORK_TREE")
+                                                (cdr (ngit--discovery-settings repo))))
+                                       abs
+                                     (ngit-rev-parse-paths--common-storage-dir repo)))))
                         ((and (string= option "--git-dir")
                               (ngit-rev-parse-paths--ordinary-gitdir-p repo)
                               prefix (not (string= prefix "")))

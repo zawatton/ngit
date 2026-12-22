@@ -267,8 +267,7 @@ remove_dirs does."
 ;;;###autoload
 (defun ngit-cmd-clean (repo args)
   "Implement clean -n/-f/-d/-x/-X/-e with pathspecs."
-  (unless (ngit-repo-toplevel repo)
-    (ngit--die "fatal: this operation must be run in a work tree"))
+  (ngit-require-worktree repo)
   (let ((dry-run nil) (force 0) (remove-dirs nil) (ignored-all nil)
         (ignored-only nil) (quiet nil) (excludes nil) (paths nil)
         (ngit-clean--display-prefix (ngit-paths-prefix repo)))

@@ -1747,20 +1747,22 @@ before status prints anything."
                                    "for-each-ref")))
                     (ngit--option-help (car cmd))
                   (let* ((ngit--quote-policy-repo
-                          (if (and (equal (car cmd) "rev-parse")
-                                   (member (cadr args)
-                                           '("--sq-quote" "--local-env-vars")))
+                          (if (or (member (car cmd) '("init" "clone"))
+                                  (and (equal (car cmd) "rev-parse")
+                                       (member (cadr args)
+                                               '("--sq-quote" "--local-env-vars"))))
                               nil
                             (if (member (car cmd)
-                                        '("init" "clone" "ls-remote" "merge-file"
+                                        '("ls-remote" "merge-file"
                                           "index-pack" "verify-pack" "config" "diff"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
                                   (error
-                                   (if (and (stringp (cadr err))
-                                            (string-prefix-p
-                                             "fatal: not a git repository" (cadr err)))
-                                       nil
+                                   (unless (or (and (equal (car cmd) "config")
+                                                    (eq (car err) 'ngit-dubious-ownership))
+                                               (and (stringp (cadr err))
+                                                    (string-prefix-p
+                                                     "fatal: not a git repository" (cadr err))))
                                      (signal (car err) (cdr err)))))
                               (ngit-discover))))
                        (ngit--quote-high-bytes 'config)
@@ -1779,7 +1781,7 @@ before status prints anything."
        (ngit--flush)
        (unless (and (eq (car err) 'ngit-fatal) (equal (cadr err) ""))
          (ngit-native-write-stderr
-          (concat (if (memq (car err) '(ngit-fatal ngit-rev-unknown-name))
+          (concat (if (memq (car err) '(ngit-fatal ngit-rev-unknown-name ngit-dubious-ownership))
                       (cadr err)
                     (error-message-string err))
                   "\n")))

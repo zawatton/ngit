@@ -134,6 +134,8 @@ AUTHOR-OPTION accepts Git's explicit `Name <email>' form."
         (ngit--hook-relative-path path root)
       path)))
 
+(declare-function ngit-hook--gitdir "ngit-hook" (repo))
+
 (defun ngit-commit-run-hook (repo name index-file author &optional args input reflog-action)
   "Run commit hook NAME with Git's index, author and editor environment."
   (if (not (ngit-hook-exists-p repo name)) 0
@@ -141,9 +143,13 @@ AUTHOR-OPTION accepts Git's explicit `Name <email>' form."
       (setq args (cons (ngit-hook-path-arg repo (car args)) (cdr args))))
     (ngit-hook--run repo name args input
                     (ngit-commit-hook-env
-                     (if (string-suffix-p ".lock" index-file)
-                         index-file
-                       (ngit-hook-path-arg repo index-file))
+                     (cond
+                      ((string-suffix-p ".lock" index-file) index-file)
+                      ((equal index-file (ngit-index-file repo))
+                       (or (getenv "GIT_INDEX_FILE")
+                           (concat (file-name-as-directory
+                                    (or (ngit-hook--gitdir repo) ".git")) "index")))
+                      (t (ngit-hook-path-arg repo index-file)))
                      author reflog-action))))
 
 (defun ngit-commit-read-hook-index (repo index-file)
