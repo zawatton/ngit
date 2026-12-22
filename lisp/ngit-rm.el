@@ -118,7 +118,10 @@
                                     (not directory))))
                (local-change
                 (and present
-                     (not (ngit-rm--worktree-matches-p repo entry path st))))
+                     (or (memq 'ita (aref entry 5))
+                         (and (/= (aref entry 2) ngit-mode-gitlink)
+                              (ngit-index-size-changed-p index entry st))
+                         (not (ngit-rm--worktree-matches-p repo entry path st)))))
                (he (ngit-rm--head-entry repo tree path))
                (staged-change
                 (not (and he (= (car he) (aref entry 2))
@@ -185,6 +188,7 @@
     (list cached recursive force dry quiet ignore (nreverse paths))))
 
 (defun ngit-cmd-rm (repo args)
+  (ngit-config-entries repo)
   (let* ((parsed (ngit-rm--parse args))
          (cached (nth 0 parsed)) (recursive (nth 1 parsed))
          (force (nth 2 parsed)) (dry (nth 3 parsed))
@@ -430,6 +434,7 @@
        (signal (car err) (cdr err))))))
 
 (defun ngit-cmd-mv (repo args)
+  (ngit-config-entries repo)
   (let* ((parsed (ngit-mv--parse args))
          (force (nth 0 parsed)) (ignore (nth 1 parsed))
          (dry (nth 2 parsed)) (verbose (nth 3 parsed))

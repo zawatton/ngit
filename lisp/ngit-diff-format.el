@@ -516,7 +516,8 @@ BLOBS holds the contents for a no-index diff."
                (new (or (aref c 7)
                         (if (and (aref c 5) (/= (aref c 4) 0))
                             (ngit--diff-blob repo (aref c 4) (aref c 5)) ""))))
-          (let ((lines (ngit-diff-check--scan repo path old new path)))
+          (let ((lines (unless (ngit--binary-p repo path new)
+                         (ngit-diff-check--scan repo path old new path))))
             (when lines (setq ngit-diff--check-failed t))
             (setq ngit-diff--check-lines
                   (nconc ngit-diff--check-lines lines)))))))

@@ -70,14 +70,15 @@ item costs ~3 us an entry in NeLisp."
            (let ((head (ngit-resolve-ref (ngit-discover dir) "HEAD")))
              (and head (ngit-unhex head)))))))
 
-(defun ngit--new-entry (repo path st filemode old-mode dry-run)
+(defun ngit--new-entry (repo path st filemode old-mode dry-run &optional flags)
   "Hash work tree PATH (lstat ST) and return a new entry for it."
   (let ((mode (ngit-wt-mode st)))
     (when (and (not filemode) old-mode (= (logand mode #o170000) #o100000)
                (= (logand old-mode #o170000) #o100000))
       (setq mode old-mode))
     (let* ((block (ngit-wt-stat-block mode))
-           (bin (ngit-write-object repo "blob" (ngit-wt-content repo path st) dry-run)))
+           (bin (ngit-write-object repo "blob" (ngit-wt-content repo path st (or flags (unless dry-run 'write)))
+                                   dry-run)))
       (ngit-make-entry path bin mode block))))
 
 (defun ngit--intent-entry (repo path mode dry-run)
@@ -94,7 +95,7 @@ bit of regular index entries."
       (if (= chmod ?+) (logior mode #o111) (logand mode (lognot #o111)))
     mode))
 
-(defun ngit-add-tracked (repo index entries items root checked log dry-run &optional intent)
+(defun ngit-add-tracked (repo index entries items root checked log dry-run &optional intent errors)
   "Stage changes to the tracked ENTRIES (a vector, updated in place)
 covered by ITEMS: removed paths become nil, changed ones new entries.
 Invalidate ROOT along changed paths and put clean entries in CHECKED.
@@ -164,15 +165,18 @@ Return the list of items that matched an entry."
                    (ngit--stat-clean-p index e st))
               (puthash (aref e 4) t checked))
              (t
-              (let ((new (ngit--new-entry repo name st filemode mode (or dry-run intent))))
-                ;; add -N reports a modified tracked path but records nothing.
-                (unless intent
-                  (aset entries k new)
-                  (when root (ngit-ct-invalidate root name)))
-                (unless (if intent (memq 'ita (aref e 5))
-                          (and (equal (aref new 1) (aref e 1)) (= (aref new 2) mode)
-                               (= (aref e 3) 0) (not (memq 'ita (aref e 5)))))
-                  (funcall log "add" name))))))))
+              (let ((new (if errors
+                             (ngit-add--try-entry repo name st filemode mode (or dry-run intent) nil errors)
+                           (ngit--new-entry repo name st filemode mode (or dry-run intent)))))
+                (when new
+                  ;; add -N reports a modified tracked path but records nothing.
+                  (unless intent
+                    (aset entries k new)
+                    (when root (ngit-ct-invalidate root name)))
+                  (unless (if intent (memq 'ita (aref e 5))
+                            (and (equal (aref new 1) (aref e 1)) (= (aref new 2) mode)
+                                 (= (aref e 3) 0) (not (memq 'ita (aref e 5)))))
+                    (funcall log "add" name)))))))))
       (setq k (1+ k))
       (while (and (< k n) (null (aref entries k))) (setq k (1+ k))))
     (if (and all (> n 0)) '("") matched)))
@@ -348,15 +352,22 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
             "Disable this message with \"git config advice.addEmbeddedRepo false\"")
       ""))))
 
+(autoload 'ngit-add-renormalize "ngit-add-formats")
+(autoload 'ngit-add--try-entry "ngit-add-formats")
+
 (defun ngit-cmd-add (repo args)
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
-        (chmod nil)
+        (chmod nil) (renormalize nil) (ignore-errors nil)
         (paths nil))
     (while args
       (setq args (ngit--short-options args "add" "AuvnfN" "" nil))
       (let ((a (pop args)))
         (cond ((member a '("-A" "--all")) (setq all t))
               ((member a '("-u" "--update")) (setq update t))
+              ((string= a "--renormalize") (setq renormalize t))
+              ((string= a "--no-renormalize") (setq renormalize nil))
+              ((string= a "--ignore-errors") (setq ignore-errors 'yes))
+              ((string= a "--no-ignore-errors") (setq ignore-errors 'no))
               ((member a '("-v" "--verbose")) (setq verbose t))
               ((member a '("-n" "--dry-run")) (setq dry-run t))
               ((member a '("-f" "--force")) (setq force t))
@@ -378,6 +389,12 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                     "add" a "ngit: add: unsupported option %s" a)
                    (ngit--die "ngit: add: unsupported option %s" a)))
               (t (push a paths)))))
+    (when renormalize (setq update t))
+    (let ((configured nil))
+      (dolist (entry (ngit-config-entries repo))
+        (when (member (car entry) '("add.ignoreerrors" "add.ignore-errors"))
+          (setq configured (ngit--config-boolean-value (cdr entry) (car entry)))))
+      (setq ignore-errors (if ignore-errors (eq ignore-errors 'yes) configured)))
     (when (and chmod (not (member chmod '("+x" "-x"))))
       (ngit--die "fatal: --chmod param '%s' must be either -x or +x" chmod))
     (when chmod (setq chmod (aref chmod 0)))
@@ -415,7 +432,10 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                       ;; Git's add_to_index() and update_callback() print raw paths.
                       (ngit--emit what " '" path "'\n"))))
              (_ (ngit--check-pathspecs repo items names))
-             (matched (ngit-add-tracked repo index entries items root checked log dry-run ita))
+             (errors (and ignore-errors (list nil)))
+             (matched (if renormalize
+                          (ngit-add-renormalize repo index entries items root log dry-run ita errors)
+                        (ngit-add-tracked repo index entries items root checked log dry-run ita errors)))
              (new-entries nil) (ignored nil) (hinted nil))
         (unless update
           (let ((r (ngit-add-untracked repo items (ngit--tracked-set (aref index 0)))))
@@ -441,14 +461,15 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                                                (ngit-wt-stat-block ngit-mode-gitlink)))
                             new-entries))
                   ;; Intent-to-add entries carry no stat data but the mode.
-                  (push (if ita
-                            (ngit--intent-entry repo name (ngit-wt-mode st) dry-run)
-                          (ngit--new-entry repo name st filemode nil dry-run))
-                        new-entries))
+                  (let ((new (cond
+                              (ita (ngit--intent-entry repo name (ngit-wt-mode st) dry-run))
+                              (errors (ngit-add--try-entry repo name st filemode nil dry-run nil errors))
+                              (t (ngit--new-entry repo name st filemode nil dry-run)))))
+                    (when new (push new new-entries))))
                 (when root (ngit-ct-invalidate root name))
                 (funcall log "add" p)))))
         (dolist (item items)
-          (unless (member item matched)
+          (unless (or renormalize (member item matched))
             (let ((display (ngit-add--spelling names item)))
               (if (and update (ngit-wt-lstat item))
                   (ngit--die "error: pathspec '%s' did not match any file(s) known to git" display)
@@ -473,7 +494,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
           (dolist (path chmod-errors)
             (ngit-native-write-stderr
              (format "error: cannot chmod %cx '%s'\n" chmod path))))
-        (cond (chmod-errors 255) (ignored 1) (t 0))))))
+        (cond (chmod-errors 255) ((or ignored (car errors)) 1) (t 0))))))
         (when chmod-lock (ngit-unlock chmod-lock))))))
 
 (provide 'ngit-add)

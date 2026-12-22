@@ -106,43 +106,11 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
             (unless (rassq nil result) (throw 'done nil))))))
     (mapcar (lambda (one) (cons (car one) (or (cdr one) 'unspecified))) result)))
 
-(defun ngit--checkout-eol-action (repo path)
-  "Return (EOL . AUTO-P) for PATH; EOL is `crlf', `lf' or nil."
-  (let* ((attrs (ngit--checkout-attrs repo path '("text" "crlf" "eol")))
-         (text (cdr (assoc "text" attrs)))
-         (text (if (eq text 'unspecified) (cdr (assoc "crlf" attrs)) text))
-         (eol (cdr (assoc "eol" attrs)))
-         (auto (equal text "auto"))
-         (autocrlf (ngit-config-get repo "core.autocrlf"))
-         (core-eol (ngit-config-get repo "core.eol")))
-    (cond
-     ((eq text 'unset) (cons nil nil))
-     ((or (equal eol "lf") (equal text "input")) (cons 'lf auto))
-     ((equal eol "crlf") (cons 'crlf auto))
-     ((and (eq text 'unspecified)
-           (not (or (equal autocrlf "input")
-                    (and autocrlf (ngit-config-bool repo "core.autocrlf" nil)))))
-      (cons nil nil))
-     ((equal autocrlf "input") (cons 'lf (or auto (eq text 'unspecified))))
-     ((and autocrlf (ngit-config-bool repo "core.autocrlf" nil))
-      (cons 'crlf (or auto (eq text 'unspecified))))
-     ((equal core-eol "crlf") (cons 'crlf auto))
-     (t (cons 'lf auto)))))
-
-(defun ngit--checkout-add-crlf (data)
-  "Replace naked LF bytes in DATA with CRLF."
-  (string-replace "\n" "\r\n" (string-replace "\r\n" "\n" data)))
-
 (defun ngit--checkout-smudge (repo path data)
-  "Apply Git's supported checkout-side EOL conversion to DATA."
-  (let ((action (ngit--checkout-eol-action repo path)))
-    (if (or (not (eq (car action) 'crlf))
-            (not (string-match-p "\n" data))
-            (and (cdr action)
-                 (let ((stats (ngit--text-stats data)))
-                   (or (nth 0 stats) (nth 1 stats) (nth 3 stats)))))
-        data
-      (ngit--checkout-add-crlf data))))
+  "Apply Git's checkout EOL conversion using the destination attributes."
+  (if (string-match-p "\n" data)
+      (ngit-convert-to-worktree repo path data #'ngit--checkout-attrs)
+    data))
 
 (defvar ngit--checkout-leading-cache nil
   "Operation-local cache of leading directory checks, cleared on mutations.")
@@ -246,7 +214,7 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
       (ngit-make-entry path (aref entry 1) mode (ngit-wt-stat-block mode) (aref entry 5)))))
 
 (defun ngit--checkout-stat-clean-p (repo index entry &optional options)
-  "Check ENTRY's mode, full stat data and racy contents against INDEX.
+  "Check ENTRY's mode, stat data and racy contents against INDEX.
 OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
   (unless options (ngit-wt-setup (ngit-repo-toplevel repo)))
   (let ((pos (aref entry 4)) (raw (aref index 1))
@@ -267,10 +235,9 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                     (setq wmode mode))
                   (and (= wmode mode)
                        (ngit--stat-match-p raw pos st)
-                       (= (ngit--be32 raw (+ pos 12))
-                          (ptr-read-u64 (nl-ffi-memory-address ngit-wt--stat) 96))
-                       (= (ngit--be32 raw (+ pos 4))
-                          (ptr-read-u64 (nl-ffi-memory-address ngit-wt--stat) 112))
+                       (or (= mode ngit-mode-gitlink)
+                           (/= 0 (logand (aref st 2) #xffffffff))
+                           (equal (aref entry 1) ngit-index--empty-blob))
                        (not (ngit--racily-modified-p repo index entry filemode)))))))))
 
 (defun ngit--checkout-stat-identical-p (index entry)
@@ -281,9 +248,8 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
          (= (ngit--be32 raw (+ pos 28)) (ptr-read-u32 sa 28))
          (= (ngit--be32 raw (+ pos 32)) (ptr-read-u32 sa 32)))))
 
-(defun ngit--checkout-clean-p (repo _index entry)
-  "Non-nil when ENTRY already matches the work tree.
-On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
+(defun ngit--checkout-content-clean-p (repo index entry)
+  "Compare ENTRY to canonical work-tree content as in refresh_cache_ent."
   (let* ((path (aref entry 0)) (mode (aref entry 2))
          (fmt (logand mode #o170000))
          (symlinks (ngit-config-bool repo "core.symlinks" t)))
@@ -306,10 +272,13 @@ On success, leave `ngit-wt--stat' holding ENTRY's lstat result."
                                 (ngit--checkout-entry-data repo entry)))))
                  (t
                   (and (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifreg)
-                       (eq (/= 0 (logand (aref st 0) #o100)) (= mode #o100755))
-                       (equal (ngit-wt-read path (aref st 2))
-                              (ngit--checkout-smudge
-                               repo path (ngit--checkout-entry-data repo entry)))))))))))
+                       (or (eq (/= 0 (logand (aref st 0) #o100)) (= mode #o100755))
+                           (not (ngit-config-bool repo "core.filemode" t)))
+                       (let* ((pos (aref entry 4))
+                              (size (if pos (ngit--be32 (aref index 1) (+ pos 36)) 0)))
+                         (and (or (= size 0) (= size (logand (aref st 2) #xffffffff)))
+                              (equal (ngit-hash-blob (ngit-wt-content repo path st))
+                                     (aref entry 1))))))))))))
 
 (defun ngit--unlink-entry (repo entry)
   "Delete ENTRY's work-tree path and now-empty parent directories safely."
@@ -637,14 +606,10 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                                   (= (aref old-e 2) (aref target 2))
                                   (equal (aref old-e 1) (aref target 1))))
                        (stat-clean (and same (ngit--checkout-stat-clean-p repo index old-e)))
-                       (clean (or stat-clean (ngit--checkout-clean-p repo index target)))
-                       (fresh (if clean
-                                  (prog1
-                                      (ngit-make-entry name (aref target 1) (aref target 2)
-                                                       (ngit-wt-stat-block (aref target 2))
-                                                       (aref target 5))
-                                    (unless stat-clean
-                                      (setq count (1+ count))))
+                       (fresh (if stat-clean
+                                  (ngit-make-entry name (aref target 1) (aref target 2)
+                                                   (ngit-wt-stat-block (aref target 2))
+                                                   (aref target 5))
                                 (setq count (1+ count))
                                 (ngit-checkout-entry repo target))))
                   (if (and (not tree) old-e (/= (aref old-e 3) 0)) nil

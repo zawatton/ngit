@@ -203,28 +203,6 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
 (declare-function ngit-verify-non-filename "ngit-cli" (repo arg))
 (declare-function ngit--misspelt-revision "ngit-log" (repo rev))
 
-(defun ngit--reset-hard-canonical-clean-p (repo entry)
-  "Non-nil when regular-file ENTRY matches canonical work-tree content.
-This is intentionally used only for an index entry unchanged by hard reset:
-Git keeps such a file even when today's checkout filter would smudge it to a
-different byte representation."
-  (let* ((path (aref entry 0)) (mode (aref entry 2))
-         (filemode (ngit-config-bool repo "core.filemode" t)))
-    (and (= (logand mode #o170000) #o100000)
-         (ngit--checkout-leading-clear-p path)
-         (let ((st (ngit-wt-lstat path)))
-           (and st
-                (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifreg)
-                (let ((wmode (ngit-wt-mode st)))
-                  (when (and (not filemode)
-                             (= (logand wmode #o170000) #o100000))
-                    (setq wmode mode))
-                  (and (= wmode mode)
-                       (equal (ngit-hash-blob
-                               (prog1 (ngit-wt-content repo path st)
-                                 (ngit-wt-lstat path)))
-                              (aref entry 1)))))))))
-
 (defun ngit--reset-hard (repo tree rev &optional before-write)
   "Merge TREE onto the index and work tree, as oneway_merge does.
 Call BEFORE-WRITE with the final entries vector under the index lock, after all
@@ -326,12 +304,7 @@ protected entry checks and before the first work-tree deletion or write."
                       (puthash pos t checked)
                       (unless (ngit--checkout-stat-identical-p index e)
                         (push (cons pos (ngit-wt-stat-block (aref e 2))) stats)))
-                  (let ((fresh (if (or (ngit--checkout-clean-p repo index e)
-                                       (and pos
-                                            (ngit--reset-hard-canonical-clean-p repo e)))
-                                   (ngit-make-entry (aref e 0) (aref e 1) (aref e 2)
-                                                    (ngit-wt-stat-block (aref e 2)) (aref e 5))
-                                 (ngit-checkout-entry repo e))))
+                  (let ((fresh (ngit-checkout-entry repo e)))
                     (if pos
                         (progn
                           ;; Keep the raw flags (including CE_VALID) of unchanged

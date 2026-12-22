@@ -475,7 +475,10 @@ Git's remote.c uses the first branch.merge value when a branch has several."
         (concat " (" (mapconcat #'identity (nreverse parts) ", ") ")"))
     ""))
 
-(defun ngit--status-long (repo st &optional quick show-stash)
+(declare-function ngit-status-verbose "ngit-status-verbose" (repo st paths level))
+(autoload 'ngit-status-rebase "ngit-status-operation")
+
+(defun ngit--status-long (repo st &optional quick show-stash verbose paths)
   "Emit long status from ST; QUICK avoids graph walks for tracking differences."
   (let* ((branch (plist-get st :branch))
          (head (plist-get st :head))
@@ -483,8 +486,11 @@ Git's remote.c uses the first branch.merge value when a branch has several."
          (unstaged (plist-get st :unstaged))
          (unmerged (plist-get st :unmerged))
          (merging (plist-get st :merging))
-         (picking (let ((path (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo))))
-                    (and (file-exists-p path) (string-trim (ngit--read-file path)))))
+         (rebase (let ((path (expand-file-name "rebase-merge" (ngit-repo-gitdir repo))))
+                   (and (file-directory-p path) path)))
+         (picking (unless rebase
+                    (let ((path (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo))))
+                      (and (file-exists-p path) (string-trim (ngit--read-file path))))))
          (reverting (or (file-exists-p (expand-file-name "REVERT_HEAD" (ngit-repo-gitdir repo)))
                         ;; sequencer_get_last_command: a range in progress
                         ;; whose next todo command is a revert.
@@ -499,14 +505,16 @@ Git's remote.c uses the first branch.merge value when a branch has several."
           (when head
             (let ((info (ngit-tracking-info repo branch quick)))
               (when info (ngit--emit info "\n")))))
-      (let ((d (ngit-detached-from repo head)))
-        (if d
-            (ngit--emit (if (cdr d) "HEAD detached at " "HEAD detached from ") (car d) "\n")
-          (ngit--emit "Not currently on any branch.\n"))))
+      (unless rebase
+        (let ((d (ngit-detached-from repo head)))
+          (if d
+              (ngit--emit (if (cdr d) "HEAD detached at " "HEAD detached from ") (car d) "\n")
+            (ngit--emit "Not currently on any branch.\n")))))
     (unless head
       (ngit--emit "\n" (if ngit--status-initial-commit "Initial commit\n\n" "No commits yet\n\n")))
     (when (and head ngit--status-initial-commit)
       (ngit--emit "\nInitial commit\n\n"))
+    (when rebase (ngit-status-rebase repo rebase branch unmerged staged))
     (when merging
       (ngit--emit
        (if unmerged
@@ -526,7 +534,7 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                   "  (use \"git revert --abort\" to cancel the revert operation)\n\n"))
     (when staged
       (ngit--emit "Changes to be committed:\n"
-                  (cond (merging "")
+                  (cond ((or merging picking) "")
                   ((and head ngit--status-amend-p
                         (not ngit--status-initial-commit))
                    "  (use \"git restore --source=HEAD^1 --staged <file>...\" to unstage)\n")
@@ -544,7 +552,7 @@ Git's remote.c uses the first branch.merge value when a branch has several."
             (when (memq mask '(1 3 5)) (setq deleted t))
             (unless (= mask 1) (setq only-deleted nil))))
         (ngit--emit "Unmerged paths:\n"
-                    (cond (merging "")
+                    (cond ((or merging picking) "")
                           (head "  (use \"git restore --staged <file>...\" to unstage)\n")
                           (t "  (use \"git rm --cached <file>...\" to unstage)\n"))
                     (cond (only-deleted "  (use \"git rm <file>...\" to mark resolution)\n")
@@ -588,6 +596,9 @@ Git's remote.c uses the first branch.merge value when a branch has several."
       (dolist (p (plist-get st :ignored))
         (ngit--emit "\t" (ngit-quote-path (ngit--status-path p)) "\n"))
       (ngit--emit "\n"))
+    (when (and verbose (> verbose 0))
+      (require 'ngit-status-verbose)
+      (ngit-status-verbose repo st paths verbose))
     (unless (or staged (and merging (null unmerged)))
       (ngit--emit
        (cond (ngit--status-amend-p "No changes\n")
@@ -623,18 +634,23 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                (setq stash (ngit--config-boolean-value value key))))))
     (cons short stash)))
 
+(autoload 'ngit-status--refresh-stat "ngit-status-refresh")
+(autoload 'ngit-status--write-refresh "ngit-status-refresh")
+
 (defun ngit-cmd-status (repo args)
   (let ((status-config (ngit--status-config repo))
         (fmt nil) (paths nil) (branch-option 'default) (ahead-option 'default) (zero nil)
-        (show-stash-option 'default)
+        (show-stash-option 'default) (verbose 0)
         (ngit--status-rename-override 'default)
         (ngit--status-untracked-mode (or (ngit-config-get repo "status.showuntrackedfiles") "normal"))
         (ngit--status-ignored-mode "no"))
     (while args
-      (setq args (ngit--short-options args "status" "sbz" "" '((?u . "--untracked-files"))))
+      (setq args (ngit--short-options args "status" "sbzv" "" '((?u . "--untracked-files"))))
       (let ((a (pop args)))
         (cond ((string= a "--") (setq paths (append paths args) args nil))
               ((member a '("-s" "--short")) (setq fmt 'short))
+              ((member a '("-v" "--verbose")) (setq verbose (1+ verbose)))
+              ((string= a "--no-verbose") (setq verbose 0))
               ((string= a "-b") (setq branch-option t))
               ((member a '("-z" "--null")) (setq zero t))
               ((string= a "--no-null") (setq zero nil))
@@ -675,11 +691,26 @@ Git's remote.c uses the first branch.merge value when a branch has several."
     (when (and zero (eq fmt 'long))
       (ngit--die-with 128 "fatal: options '--long' and '-z' cannot be used together"))
     (ngit-require-worktree repo)
-    (let ((st (ngit-status-collect repo (ngit-pathspec-items repo paths)))
-          (ngit--status-prefix
+    (let* ((items (ngit-pathspec-items repo paths))
+           (refresh nil)
+           (ngit-wt--refresh-clean
+            (unless (or ngit--no-untracked-cache (equal (getenv "GIT_OPTIONAL_LOCKS") "0"))
+              (lambda (source index entry position st)
+                (when (and (eq source repo) (aref entry 4) (null (aref entry 5))
+                           (ngit-paths-match-p items (aref entry 0)))
+                  (let ((replacement (ngit-status--refresh-stat index entry st)))
+                    (when replacement
+                      (push (cons position replacement) refresh)))))))
+           (ngit-wt--content-cache
+            (when (or (> verbose 1) (assoc "core.autocrlf" (ngit-config-entries repo)))
+              (cons repo (make-hash-table :test 'equal))))
+           (st (ngit-status-collect repo items))
+           (ngit--status-prefix
            (if (or zero (eq fmt 'porcelain) (not (ngit-config-bool repo "status.relativepaths" t)))
                "" (ngit-paths-prefix repo))))
-      (let* ((configured-branch (ngit-config-bool repo "status.branch" nil))
+      (when refresh (ngit-status--write-refresh repo refresh))
+      (let* ((ngit-wt--refresh-clean nil)
+             (configured-branch (ngit-config-bool repo "status.branch" nil))
              (configured-ahead (ngit-config-bool repo "status.aheadBehind" t))
              (show-branch (if (eq branch-option 'default)
                               (and (not zero) (eq fmt 'short) configured-branch)
@@ -691,7 +722,7 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                             ;; and suppresses these config defaults in every format.
                             ((or zero (memq fmt '(porcelain v2))) t)
                             (t configured-ahead))))
-        (cond ((eq fmt 'long) (ngit--status-long repo st (not show-ab) show-stash-option))
+        (cond ((eq fmt 'long) (ngit--status-long repo st (not show-ab) show-stash-option verbose paths))
               ((eq fmt 'v2)
                (require 'ngit-status-v2)
                (ngit--status-v2 repo st zero show-branch show-ab show-stash-option))

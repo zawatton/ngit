@@ -150,10 +150,12 @@
 (defun ngit--stash-refresh (repo &optional module-paths)
   (let* ((index (ngit-read-index repo)) (entries (aref index 0))
          (checked (make-hash-table :test 'eql)))
+    (when (aref index 9)
+      (dolist (path (delete-dups (mapcar (lambda (entry) (aref entry 0)) (aref index 9))))
+        (ngit--emit path ": needs merge\n"))
+      (ngit--die-with 1 "error: could not write index"))
     (let ((i 0))
       (while (< i (length entries))
-        (when (/= (aref (aref entries i) 3) 0)
-          (ngit--die-with 1 "%s: needs merge" (aref (aref entries i) 0)))
         (when (and module-paths (= (aref (aref entries i) 2) ngit-mode-gitlink))
           (push (aref (aref entries i) 0) (car module-paths)))
         (setq i (1+ i))))
@@ -353,11 +355,24 @@ Return nil when it fails: the stash is then kept and so are the changes."
               lines)))
     (and lines (apply #'concat lines))))
 
-(defun ngit--stash-push (repo args &optional option-command)
+(autoload 'ngit-update-index--blob "ngit-update-index")
+
+(defun ngit--stash-save-blob (repo path st quiet message &optional index entry mode)
+  "Index PATH as the stash update-index child would."
+  (condition-case err
+      (if entry
+          (ngit-update-index--blob repo index entry path st mode)
+        (ngit-write-object repo "blob" (ngit-wt-content repo path st 'write)))
+    (ngit-fatal
+     (ngit--die-with 1 "%s%s" (cadr err) (if quiet "" (concat "\n" message))))))
+
+(defun ngit--stash-push (repo args &optional option-command create)
   (setq option-command (or option-command "stash push"))
-  (when (equal args '("-h")) (ngit--option-help option-command))
-  (let ((message nil) (keep nil) (untracked nil) (quiet nil) (paths nil) (all nil) (staged-only nil)
-        (status 0))
+  (when (and (not create) (equal args '("-h"))) (ngit--option-help option-command))
+  (let ((message (and create (mapconcat #'identity args " ")))
+        (keep nil) (untracked nil) (quiet nil) (paths nil)
+        (all nil) (staged-only nil) (status 0))
+    (when create (setq args nil))
     (while args
                (setq args (ngit--short-options args option-command "kuaSq" "m" nil))
       (let ((a (pop args)))
@@ -393,7 +408,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
            (visible nil)
            (staged (ngit-diff-tree-index repo base))
            (wt (unless staged-only (seq-filter (lambda (c) (ngit--stash-covered-p items (aref c 0)))
-                           (ngit-wt-changes repo t))))
+                           (ngit-wt-changes repo nil t))))
            (staged-wt (and staged-only
                            (seq-filter (lambda (c) (ngit--stash-covered-p items (aref c 0)))
                                        (ngit-wt-changes repo t))))
@@ -450,7 +465,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
                                 index (car module-paths) items work links)))
                   (when (ngit--stash-gitlink-change-p c) (funcall changed c))))))))
       (if (not (or unames visible))
-          (unless quiet (ngit--emit "No local changes to save\n"))
+          (unless (or create quiet) (ngit--emit "No local changes to save\n"))
         (let* ((ref (ngit-read-ref repo "HEAD"))
                (branch (if (and ref (string-prefix-p "ref: refs/heads/" ref))
                            (substring ref 16) "(no branch)"))
@@ -459,7 +474,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
                (itree (ngit-ct-update repo iroot old))
                (icommit (ngit--stash-commit repo itree (list head) (concat "index on " label "\n")))
                (ucommit nil) (targets nil) (dropped (make-hash-table :test 'equal))
-               (names nil)
+               (names nil) (keep-names nil) (work-changes nil)
                (ordered (and (not staged-only)
                              (ngit-command-path-ordered
                               items (delete-dups (mapcar (lambda (e) (aref e 0)) old)))))
@@ -475,34 +490,73 @@ Return nil when it fails: the stash is then kept and so are the changes."
                     ;; A nested repository cannot be saved.
                     (ngit-native-write-stderr
                      (concat "Ignoring path " (decode-coding-string p 'utf-8) "\n"))
-                  (push (ngit--new-entry repo p (ngit-wt-lstat p) t nil nil) entries)))
+                  (let* ((st (ngit-wt-lstat p))
+                         (mode (ngit-wt-mode st))
+                         (bin (ngit--stash-save-blob repo p st quiet "Cannot save the untracked files")))
+                    (push (ngit--switch-entry p mode bin nil) entries))))
               (setq ucommit
                     (ngit--stash-commit repo (ngit-ct-update repo (ngit-ct-new) (vconcat (nreverse entries)))
                                         nil (concat "untracked files on " label "\n")))))
           (dolist (c wt)
-            (let ((path (aref c 0)))
-              (push path names)
-              (puthash path t dropped)
-              (when (/= (aref c 4) 0)
-                (let ((bin (if (aref c 7) (ngit-write-object repo "blob" (aref c 7)) (aref c 5))))
-                  (push (ngit--switch-entry path (aref c 4) bin nil) targets)))))
+            (puthash (aref c 0) c dropped)
+            (push (aref c 0) names))
           (dolist (c staged)
-            (when (ngit--stash-covered-p items (aref c 0)) (push (aref c 0) names)))
+            (when (ngit--stash-covered-p items (aref c 0))
+              (push (aref c 0) names)
+              (unless (or staged-only (gethash (aref c 0) dropped))
+                (puthash (aref c 0) c dropped))))
+          (unless staged-only
+            (ngit-wt-setup (ngit-repo-toplevel repo))
+            (dolist (path (sort (delete-dups (copy-sequence names)) #'string<))
+              (let* ((c (gethash path dropped))
+                     (mode (aref c 4))
+                     (bin (aref c 5))
+                     (entry (ngit-index-lookup old path))
+                     (st (and (/= mode ngit-mode-gitlink)
+                              (or (/= mode 0)
+                                  (and (not entry) (ngit--checkout-leading-clear-p path)))
+                              (ngit-wt-lstat path))))
+                (push c work-changes)
+                ;; The worktree diff is against HEAD, even for a staged removal.
+                (when (and st (= mode 0))
+                  (let ((type (logand (aref st 0) ngit-s-ifmt)))
+                    (when (memq type (list ngit-s-ifreg ngit-s-iflnk))
+                      (setq mode (if (or (= type ngit-s-iflnk)
+                                         (ngit-config-bool repo "core.filemode" t))
+                                     (ngit-wt-mode st) #o100644)))))
+                (when (and st (/= mode 0))
+                  (setq bin (ngit--stash-save-blob repo path st quiet "Cannot save the current worktree state"
+                                                  index entry mode)))
+                (when bin
+                  (push (ngit--switch-entry path mode bin nil) targets)))))
           (let* ((entries (ngit-index-overlay old targets dropped))
-                 (tree (ngit--stash-tree repo index entries wt))
+                 (tree (ngit--stash-tree repo index entries work-changes))
                  (msg (if (and message (not (string= message "")))
                           (concat "On " branch ": " (encode-coding-string message 'utf-8))
                         (concat "WIP on " label)))
                  (hex (ngit--stash-commit repo tree (append (list head icommit) (and ucommit (list ucommit))) msg))
                  (log (ngit--stash-log-file repo)))
+            (when create
+              (ngit--emit hex "\n")
+              (throw 'ngit-stash-created 0))
             ;; refs/stash is always logged, even with logAllRefUpdates=false.
             (ngit-make-directory (file-name-directory log) t)
             (unless (file-exists-p log) (ngit-write-file log ""))
             (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") msg t)
             (unless quiet (ngit--emit "Saved working directory and index state " (decode-coding-string msg 'utf-8) "\n"))
             ;; Git adds the pathspecs before it removes anything.
-            (if (and paths untracked (not (ngit--stash-add repo paths (and all '("--force")))))
-                (setq status 1)
+            (when (and paths (not staged-only))
+              (when keep (setq keep-names names))
+              (unless (ngit--stash-add repo paths
+                                       (cond (all '("--force")) ((not untracked) '("-u"))))
+                (ngit--die-with 1 ""))
+              (let ((changed (make-hash-table :test 'equal)))
+                (dolist (c (ngit-diff-tree-index repo base))
+                  (when (ngit--stash-covered-p items (aref c 0))
+                    (puthash (aref c 0) t changed)))
+                (setq names (seq-filter (lambda (path) (gethash path changed)) names))
+                (when (= (hash-table-count changed) 0)
+                  (ngit--die-with 1 "error: No valid patches in input (allow with \"--allow-empty\")"))))
             (when ordered-new
               (setq unames (seq-filter (lambda (p) (or (string-suffix-p "/" p)
                                                        (gethash p ordered-new)))
@@ -518,7 +572,6 @@ Return nil when it fails: the stash is then kept and so are the changes."
                                                  (and (ngit--stash-covered-p items (aref c 0)) t))))
                             (ngit-wt-changes repo t))))
                 (when apart
-                  (unless untracked (ngit--stash-add repo paths '("-u")))
                   (let ((errors nil))
                     (dolist (c apart)
                       (let ((path (aref c 0)))
@@ -560,10 +613,10 @@ Return nil when it fails: the stash is then kept and so are the changes."
                           ;; The saved index is read by plain matching, and
                           ;; written out in one pass.
                           (ngit--stash-restore-paths
-                           repo itree (if ordered (seq-filter (lambda (p) (gethash p ordered)) names)
-                                        names))
+                           repo itree (if ordered (seq-filter (lambda (p) (gethash p ordered)) keep-names)
+                                        keep-names))
                           (when ordered
-                            (let ((rest (seq-remove (lambda (p) (gethash p ordered)) names)))
+                            (let ((rest (seq-remove (lambda (p) (gethash p ordered)) keep-names)))
                               (when rest
                                 (require 'ngit-restore)
                                 (ngit-cmd-restore
@@ -575,7 +628,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
                       (ngit--flush)
                       (ngit-native-write-stderr misses)
                       (setq status 1)))
-                (ngit--reset-hard repo itree head))))))))
+                (ngit--reset-hard repo itree head)))))))
     status))
 
 (defun ngit--stash-ref-lock (repo &optional revision)
@@ -1002,11 +1055,15 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
 
 ;;;###autoload
 (defun ngit-cmd-stash (repo args)
+  (ngit-config-entries repo)
   (let* ((explicit-command (and args (not (string-prefix-p "-" (car args)))))
          (command (if explicit-command (pop args) "push")))
     (cond
      ((string= command "push")
       (ngit--stash-push repo args (if explicit-command "stash push" "stash")))
+     ((string= command "create")
+      (catch 'ngit-stash-created
+        (ngit--stash-push repo args "stash create" t)))
      ((string= command "store")
       (ngit--stash-store repo args))
      ((string= command "clear")

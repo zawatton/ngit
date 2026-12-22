@@ -1444,6 +1444,13 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-rerere "ngit-rerere")
 (autoload 'ngit-cmd-merge-base "ngit-merge-base")
 
+(declare-function ngit-update-index-command "ngit-update-index" (repo args))
+
+(defun ngit-cli-update-index (repo args)
+  "Load index mutation support for update-index."
+  (require 'ngit-update-index)
+  (ngit-update-index-command repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -1497,7 +1504,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("fsck" . ngit-cmd-fsck)
     ("hash-object" . ngit-cmd-hash-object)
     ("write-tree" . ngit-cmd-write-tree)
-    ("update-index" . ngit-cmd-update-index)
+    ("update-index" . ngit-cli-update-index)
     ("add" . ngit-cmd-add)
     ("commit" . ngit-cmd-commit)
     ("reset" . ngit-cmd-reset)

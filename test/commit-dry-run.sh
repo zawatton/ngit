@@ -30,11 +30,40 @@ pass=0 fail=0 serial=0 prefix=.
 # Inodes and nanosecond timestamps also detect same-byte replacements.
 snapshot() {
   (cd "$1" && find .git -type f -print | LC_ALL=C sort | while IFS= read -r f; do
+    if [ "$#" -eq 2 ] && [ -s "$2" ] && grep -Fxq "$f" "$2"; then
+      continue
+    fi
     sha256sum "$f"
     stat -c '%i %s %y %z %n' "$f"
   done)
 }
+object_files() {
+  (cd "$1" && find .git/objects -type f -print | LC_ALL=C sort)
+}
+compare_new_objects() {
+  saw_blob=false
+  while IFS= read -r f; do
+    leaf=${f#.git/objects/}
+    oid=${leaf%/*}${leaf#*/}
+    type=$(git -C "$pair/git" cat-file -t "$oid") || return 1
+    case "$type" in
+      blob) saw_blob=true ;;
+      tree) ;;
+      *) return 1 ;;
+    esac
+    [ "$(git -C "$pair/ngit" cat-file -t "$oid")" = "$type" ] || return 1
+    git -C "$pair/git" cat-file "$type" "$oid" > "$pair/git-object" || return 1
+    git -C "$pair/ngit" cat-file "$type" "$oid" > "$pair/ngit-object" || return 1
+    cmp "$pair/git-object" "$pair/ngit-object" || return 1
+  done < "$pair/git-new-objects"
+  "$saw_blob"
+}
 check() {
+  compare_objects=false
+  if [ "$1" = --compare-new-objects ]; then
+    compare_objects=true
+    shift
+  fi
   label=$1; shift
   serial=$((serial + 1))
   pair="$out/case-$serial"
@@ -42,11 +71,30 @@ check() {
   cp -R "$fixture" "$pair/git" || exit 1
   cp -R "$fixture" "$pair/ngit" || exit 1
   snapshot "$pair/ngit" > "$pair/before"
+  if "$compare_objects"; then
+    object_files "$pair/git" > "$pair/git-objects-before"
+    object_files "$pair/ngit" > "$pair/ngit-objects-before"
+  fi
   (cd "$pair/git/$prefix" && git "$@") > "$pair/go" 2> "$pair/ge"; gr=$?
   (cd "$pair/ngit/$prefix" && "$ngit" "$@") > "$pair/no" 2> "$pair/ne"; nr=$?
-  snapshot "$pair/ngit" > "$pair/after"
+  # These previews add blobs and their cache trees in Git.
+  # Compare the new object paths and contents, and snapshot all other files.
+  objects_match=true
+  if "$compare_objects"; then
+    object_files "$pair/git" > "$pair/git-objects-after"
+    object_files "$pair/ngit" > "$pair/ngit-objects-after"
+    comm -13 "$pair/git-objects-before" "$pair/git-objects-after" > "$pair/git-new-objects"
+    comm -13 "$pair/ngit-objects-before" "$pair/ngit-objects-after" > "$pair/ngit-new-objects"
+    if ! cmp "$pair/git-new-objects" "$pair/ngit-new-objects" || ! compare_new_objects; then
+      objects_match=false
+    fi
+    snapshot "$pair/ngit" "$pair/git-new-objects" > "$pair/after"
+  else
+    snapshot "$pair/ngit" > "$pair/after"
+  fi
   if [ "$gr" = "$nr" ] && cmp -s "$pair/go" "$pair/no" && \
      cmp -s "$pair/ge" "$pair/ne" && cmp -s "$pair/before" "$pair/after" && \
+     "$objects_match" && \
      [ ! -e "$out/invoked" ]; then
     pass=$((pass + 1))
   else
@@ -97,7 +145,10 @@ for opts in '--short' '--porcelain' '--long' '-z' '--short -z' '--porcelain -z' 
   '--amend --only'; do
   # Intentional splitting of option words.
   # shellcheck disable=SC2086
-  check "dirty $opts" commit --dry-run $opts
+  case "$opts" in
+    -a|-a\ *) check --compare-new-objects "dirty $opts" commit --dry-run $opts ;;
+    *) check "dirty $opts" commit --dry-run $opts ;;
+  esac
 done
 check 'long implies dry-run' commit --long
 check 'short implies dry-run' commit --short
@@ -126,7 +177,7 @@ check 'status branch with short config' -c status.short=true -c status.branch=tr
 git config core.untrackedCache true || exit 1
 git status --porcelain > "$out/cache-warm" || exit 1
 check 'untracked cache long' commit --dry-run
-check 'untracked cache all' commit --dry-run -a
+check --compare-new-objects 'untracked cache all' commit --dry-run -a
 git config --unset core.untrackedCache || exit 1
 # UNTR records are location-bound; do not leak one into later copied fixtures.
 git update-index --no-untracked-cache || exit 1

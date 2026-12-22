@@ -190,12 +190,12 @@ Only this literal internal metadata suffix bypasses the user-path guard."
   "Return the 20-byte blob name of unibyte DATA."
   (ngit-native-object-id 'blob data))
 
-(defun ngit--count-literal (lit s)
-  "Count occurrences of literal string LIT in S (~1 ms per occurrence)."
-  (let ((n 0) (pos 0) (re (regexp-quote lit)))
-    (while (string-match re s pos)
-      (setq n (1+ n) pos (match-end 0)))
-    n))
+(defun ngit--count-literal (literal data)
+  "Count nonoverlapping occurrences of LITERAL in DATA."
+  (let ((count 0) (pos 0) (width (length literal)) hit)
+    (while (setq hit (string-search literal data pos))
+      (setq count (1+ count) pos (+ hit width)))
+    count))
 
 (defconst ngit--nonprintables
   (let ((l (list (string 127))) (c 0))
@@ -206,88 +206,133 @@ Only this literal internal metadata suffix bypasses the user-path guard."
   "Bytes convert.c gather_stats counts as non-printable.")
 
 (defun ngit--text-stats (s)
-  "Return (CRLF-P LONECR-P NUL-P BINARYP) for S, following convert.c
-gather_stats.  Character-class regexps scan at ~0.5 ms per byte in
-NeLisp, so only literal searches are used, and counts are taken only
-when the binary test needs them."
-  (let* ((crlf (and (string-match-p "\r\n" s) t))
-         (lonecr (and (string-match-p "\r" (if crlf (ngit--strip-crlf s) s)) t))
-         (nul (and (string-match-p "\0" s) t))
-         (nonprint 0))
-    (dolist (c ngit--nonprintables)
-      (when (string-match-p (regexp-quote c) s)
-        (setq nonprint (+ nonprint (ngit--count-literal c s)))))
-    (when (and (> (length s) 0) (= (aref s (1- (length s))) 26))
-      (setq nonprint (1- nonprint)))
+  "Return CRLF, bare CR, NUL, binary and LF-normalized data for S."
+  (let* ((crlf (and (string-search "\r\n" s) t))
+         (lf-data (if crlf (ngit--strip-crlf s) s))
+         (lonecr (and (string-search "\r" lf-data) t))
+         (nul (and (string-search "\0" s) t))
+         (nonprint 0)
+         (eof (and (> (length s) 0) (= (aref s (1- (length s))) 26))))
+    (unless (or lonecr nul)
+      (dolist (c ngit--nonprintables)
+        (setq nonprint (+ nonprint (ngit--count-literal c s))))
+      (when eof (setq nonprint (1- nonprint))))
     (list crlf lonecr nul
           (or lonecr nul
               (and (> nonprint 0)
-                   (let ((printable (- (length s) (ngit--count-literal "\r" s)
-                                       (ngit--count-literal "\n" s) nonprint)))
-                     (< (ash printable -7) nonprint)))))))
+                   (let ((printable (- (length lf-data) (ngit--count-literal "\n" lf-data)
+                                       nonprint (if eof 1 0))))
+                     (< (ash printable -7) nonprint))))
+          lf-data)))
 
 (defun ngit--strip-crlf (data)
   "Return DATA with every CR LF replaced by LF."
   (let ((parts nil) (pos 0) (hit nil))
-    (while (setq hit (string-match "\r\n" data pos))
+    (while (setq hit (string-search "\r\n" data pos))
       (push (substring data pos hit) parts)
       (setq pos (1+ hit)))
     (push (substring data pos) parts)
     (apply #'concat (nreverse parts))))
 
-(defun ngit--crlf-action (repo path)
-  "Return the convert.c crlf_action symbol for PATH."
-  (let* ((attrs (ngit-attrs repo path '("text" "crlf" "eol")))
-         (text (cdr (assoc "text" attrs)))
-         (text (if (eq text 'unspecified) (cdr (assoc "crlf" attrs)) text))
-         (eol (cdr (assoc "eol" attrs)))
-         (action (cond ((eq text 'set) 'text)
-                       ((eq text 'unset) 'binary)
-                       ((equal text "auto") 'auto)
-                       ((equal text "input") 'text-input)
-                       (t nil))))
-    (unless (eq action 'binary)
-      (cond ((and (eq action 'auto) (equal eol "lf")) (setq action 'auto-input))
-            ((and (eq action 'auto) (equal eol "crlf")) (setq action 'auto-crlf))
-            ((equal eol "lf") (setq action 'text-input))
-            ((equal eol "crlf") (setq action 'text-crlf))))
-    (let ((autocrlf (ngit-config-get repo "core.autocrlf")))
-      (cond (action (if (eq action 'text) 'text-input action))
-            ((equal autocrlf "input") 'auto-input)
-            ((and autocrlf (ngit-config-bool repo "core.autocrlf" nil)) 'auto-crlf)
-            (t 'binary)))))
+(defun ngit--crlf-attribute (value)
+  (cond ((eq value 'set) 'text)
+        ((eq value 'unset) 'binary)
+        ((equal value "auto") 'auto)
+        ((equal value "input") 'text-input)))
+
+(defun ngit--crlf-attr-action (attrs)
+  (let ((action (or (ngit--crlf-attribute (cdr (assoc "text" attrs)))
+                    (ngit--crlf-attribute (cdr (assoc "crlf" attrs)))))
+        (eol (cdr (assoc "eol" attrs))))
+    (cond ((eq action 'binary) action)
+          ((equal eol "lf") (if (eq action 'auto) 'auto-input 'text-input))
+          ((equal eol "crlf") (if (eq action 'auto) 'auto-crlf 'text-crlf))
+          (t action))))
+
+(defun ngit--crlf-action (repo path &optional attr-reader)
+  "Return the effective CRLF action for PATH."
+  (let ((action (ngit--crlf-attr-action
+                 (funcall (or attr-reader #'ngit-attrs)
+                          repo path '("text" "crlf" "eol")))))
+    (if (memq action '(binary text-input text-crlf auto-input auto-crlf))
+        action
+      (let* ((value (ngit-config-get repo "core.autocrlf"))
+             (auto (cond ((and (stringp value) (string-equal (downcase value) "input")) 'input)
+                         ((ngit--config-boolean-value value "core.autocrlf") 'crlf))))
+        (cond ((null action) (cond ((eq auto 'input) 'auto-input)
+                                  ((eq auto 'crlf) 'auto-crlf)
+                                  (t 'binary)))
+              ((or (eq auto 'crlf)
+                   (and (null auto)
+                        (let ((eol (ngit-config-get repo "core.eol")))
+                          (and (stringp eol) (string-equal (downcase eol) "crlf")))))
+               (if (eq action 'auto) 'auto-crlf 'text-crlf))
+              ((eq action 'auto) 'auto-input)
+              (t 'text-input))))))
+
+(defvar ngit-convert-ignore-index-crlf nil
+  "Non-nil when clean conversion runs without a loaded index.")
 
 (defun ngit--index-has-crlf-p (repo path)
-  (let* ((entries (ngit-index-entries repo))
-         (e (ngit-index-lookup entries path)))
-    ;; read_blob_data_from_index uses our side during a conflict.
-    (when (and e (> (aref e 3) 0))
-      (setq e (aref (cdr (ngit-index-group entries (ngit-index-find entries path))) 2)))
-    (and e
-         (let ((data (cdr (ngit-read-object repo (aref e 1)))))
-           (and (string-match-p "\r" data)
-                (let ((st (ngit--text-stats data)))
-                  (and (not (nth 3 st)) (nth 0 st))))))))
+  (unless ngit-convert-ignore-index-crlf
+    (let* ((entries (ngit-index-entries repo))
+           (e (ngit-index-lookup entries path)))
+      ;; read_blob_data_from_index uses our side during a conflict.
+      (when (and e (> (aref e 3) 0))
+        (setq e (aref (cdr (ngit-index-group entries (ngit-index-find entries path))) 2)))
+      (and e
+           (let ((object (ngit-read-object repo (aref e 1))))
+             (and (eq (car object) 'blob)
+                  (string-match-p "\r" (cdr object))
+                  (let ((stats (ngit--text-stats (cdr object))))
+                    (and (not (nth 3 stats)) (car stats)))))))))
 
-(defun ngit-convert-to-git (repo path data)
-  "Apply git's clean-side end-of-line conversion for PATH to DATA."
-  ;; Regexps, not `string-search': the latter costs ~0.2 ms per byte in
-  ;; NeLisp, while a literal regexp scans file-sized data in milliseconds.
-  (if (or (string= data "") (not (string-match-p "\r\n" data)))
-      data
+(autoload 'ngit--convert-to-git-with-flags "ngit-convert")
+(autoload 'ngit-convert-to-worktree "ngit-convert")
+(autoload 'ngit-convert-eol-info "ngit-convert")
+(autoload 'ngit-convert-attr-info "ngit-convert")
+
+(defun ngit-convert-to-git (repo path data &optional flags)
+  "Apply Git's clean-side end-of-line conversion for PATH to DATA.
+FLAGS selects write, diff, or renormalize behavior."
+  (cond
+   ((string= data "") data)
+   (flags
     (let ((action (ngit--crlf-action repo path)))
-      (if (or (eq action 'binary)
-              (and (memq action '(auto auto-input auto-crlf))
-                   (or (nth 3 (ngit--text-stats data))
-                       (ngit--index-has-crlf-p repo path))))
-          data
-        (ngit--strip-crlf data)))))
+      (if (eq action 'binary) data
+        (ngit--convert-to-git-with-flags repo path data flags action))))
+   ((not (string-search "\r\n" data)) data)
+   (t
+    (let ((action (ngit--crlf-action repo path)))
+      (cond ((eq action 'binary) data)
+            ((memq action '(auto-input auto-crlf))
+             (let ((stats (ngit--text-stats data)))
+               (if (or (nth 3 stats) (ngit--index-has-crlf-p repo path))
+                   data
+                 (nth 4 stats))))
+            (t (ngit--strip-crlf data)))))))
 
-(defun ngit-wt-content (repo rel st)
-  "Return the git-side content of work tree path REL with lstat ST."
+(defvar ngit-wt--content-cache nil
+  "Optional (REPO . TABLE) of raw content for a worktree scan.")
+
+(defun ngit-wt--cached-content (rel st)
+  (let* ((table (cdr ngit-wt--content-cache))
+         (entry (gethash rel table)))
+    (if (and entry (equal st (car entry))) (cdr entry)
+      (let ((data (ngit-wt-read rel (aref st 2))))
+        (puthash rel (cons st data) table)
+        data))))
+
+(defun ngit-wt-content (repo rel st &optional flags)
+  "Return the git-side content of work tree path REL with lstat ST.
+FLAGS controls round-trip diagnostics and renormalization."
   (if (= (logand (aref st 0) ngit-s-ifmt) ngit-s-iflnk)
       (ngit-wt-readlink rel)
-    (ngit-convert-to-git repo rel (ngit-wt-read rel (aref st 2)))))
+    (ngit-convert-to-git repo rel
+                         (if (eq repo (car ngit-wt--content-cache))
+                             (ngit-wt--cached-content rel st)
+                           (ngit-wt-read rel (aref st 2)))
+                         flags)))
 
 (defun ngit-wt-mode (st)
   "Return the git mode for lstat ST (regular file, executable, symlink)."

@@ -333,6 +333,16 @@ when the command fails before committing; return 2."
          (ngit-merge-ancestor-label (if revert label (concat "parent of " label)))
          (message (ngit-seq-message repo c parent action record))
          (result nil))
+    (when (and (not no-commit) (ngit-diff-tree-index repo ours))
+      (ngit-seq-unmerged repo action)
+      (ngit--die-with
+       128 "error: your local changes would be overwritten by %s.\n%sfatal: %s failed"
+       action
+       (if (and (not ngit--no-advice)
+                (ngit-config-bool repo "advice.commitbeforemerge" t))
+           "hint: commit your changes or stash them to proceed.\n"
+         "")
+       action))
     (when (and (cdr parents) (= mainline 0))
       (ngit--die-with 128 "error: commit %s is a merge but no -m option was given.\nfatal: %s failed" hex action))
     (when (and (> mainline 0) (not parent))
@@ -852,8 +862,21 @@ when the command fails before committing; return 2."
              (branch (if (string-prefix-p "refs/heads/" ref) (substring ref 11) "HEAD"))
              (commits nil) (upstream-commits nil) (ids (make-hash-table :test 'equal))
              (skipped nil))
-        (when (or (ngit-diff-tree-index repo (ngit-seq-tree repo old)) (ngit-wt-changes repo t))
-          (ngit--die-with 1 "error: cannot rebase: You have unstaged changes.\nerror: Please commit or stash them."))
+        (ngit-seq-refresh repo)
+        (dolist (name (delete-dups (mapcar (lambda (entry) (aref entry 0))
+                                          (aref (ngit-read-index repo) 9))))
+          (ngit--emit name ": needs merge\n"))
+        (let ((unstaged (ngit-wt-changes repo nil t))
+              (staged (ngit-diff-tree-index repo (ngit-seq-tree repo old))))
+          (when (or unstaged staged)
+            (ngit--die-with
+             1 "%s%s%s"
+             (if unstaged "error: cannot rebase: You have unstaged changes.\n" "")
+             (if staged
+                 (concat (if unstaged "error: additionally, your" "error: cannot rebase: Your")
+                         " index contains uncommitted changes.\n")
+               "")
+             "error: Please commit or stash them.")))
         (unless (equal ref "detached HEAD")
           (let ((path (ngit--branch-checked-out repo ref)))
             (when (and path (not (equal (file-name-as-directory path)

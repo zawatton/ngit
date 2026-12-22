@@ -15,6 +15,7 @@
 
 (defvar ngit-diff--zero nil)
 (defvar ngit-diff-stat--no-oid)
+(defvar ngit-diff-no-index--eol-warnings nil)
 (require 'ngit-rename)
 (declare-function ngit-diff-options--validate-algorithm-config "ngit-diff-options" (repo))
 (declare-function ngit--color-log-diff "ngit-log" (text))
@@ -623,8 +624,17 @@ terminal here, so only \"always\" colors."
       (when (equal p2 "/dev/null") (setq p2 nil))
       (catch 'ngit-diff-no-index--failed
         (let* ((blobs (make-hash-table :test 'equal))
+               (ngit-diff-no-index--eol-warnings nil)
+               (stats (seq-some (lambda (f) (memq f '(stat shortstat numstat dirstat))) formats))
+               (pickaxe-reloads (and (memq (car ngit-diff--pickaxe) '(?S ?G))
+                                     (not ngit-diff--pickaxe-all)
+                                     (or stats (memq 'patch formats))))
+               (ngit-convert-warning-observer
+                (and (not quiet) (or pickaxe-reloads (and stats (memq 'patch formats)))
+                     (lambda (path message)
+                       (push (cons path message) ngit-diff-no-index--eol-warnings))))
                (pairs (and (or p1 p2) (ngit-diff-no-index--walk p1 p2 locate fail reverse-diff)))
-               (changes (ngit-diff-no-index--changes pairs locate blobs)))
+               (changes (ngit-diff-no-index--changes repo prefix pairs locate blobs)))
           (let ((ngit--spec-data-table blobs))
             (if break-scores
                 (progn
@@ -649,8 +659,9 @@ terminal here, so only \"always\" colors."
                     (new (or (and (aref c 5) (gethash (aref c 5) blobs)) "")))
                 (setq ngit-diff--check-lines
                       (nconc ngit-diff--check-lines
-                             (ngit-diff-check--scan repo (aref c 0) old new
-                                                   (aref c 0)))))))
+                             (unless (ngit-diff-no-index--binary-p repo prefix (aref c 0) new)
+                               (ngit-diff-check--scan repo (aref c 0) old new
+                                                     (aref c 0))))))))
           (when ngit-diff--filter
             (require 'ngit-diff-format)
             (setq changes (ngit-diff--filter-changes changes ngit-diff--filter)))
@@ -673,6 +684,8 @@ terminal here, so only \"always\" colors."
              (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n"
                      ngit-rename-limit-warning)))
           (unless (or quiet ngit-diff--check)
+            (when (and pickaxe-reloads ngit-diff-no-index--eol-warnings)
+              (ngit-diff-no-index--repeat-eol-warnings prefix changes))
             (ngit-diff-no-index--emit
              repo changes formats ctx blobs prefix
              (and (memq 'raw formats) (or renames copies-harder)
@@ -716,7 +729,18 @@ terminal here, so only \"always\" colors."
                          1 0))
                     (t 0))))))))))))
 
-(defun ngit-diff-no-index--changes (pairs locate blobs)
+(defun ngit-diff-no-index--clean-data (repo prefix side locate)
+  (let* ((name (car side))
+         (mode (cdr side))
+         (data (ngit-diff-no-index--data name (funcall locate name) mode)))
+    (if (and repo (= (logand mode #o170000) #o100000)
+             (not (ngit-diff-no-index--special-p name)))
+        (ngit-convert-to-git repo (ngit-diff-no-index--path-bytes
+                                   (ngit-diff-no-index--path prefix name))
+                             data 'diff)
+      data)))
+
+(defun ngit-diff-no-index--changes (repo prefix pairs locate blobs)
   "Change vectors for PAIRS, identical pairs dropped; BLOBS maps each
 side's object name to its content.
 [PATH STATUS OLD-MODE OLD-BIN NEW-MODE NEW-BIN nil NEW-DATA OLD-PATH]:
@@ -726,8 +750,8 @@ the first name, or nil when it is absent."
     (dolist (p pairs)
       (let* ((one (car p)) (two (cdr p))
              (m1 (if one (cdr one) 0)) (m2 (if two (cdr two) 0))
-             (d1 (and one (ngit-diff-no-index--data (car one) (funcall locate (car one)) m1)))
-             (d2 (and two (ngit-diff-no-index--data (car two) (funcall locate (car two)) m2)))
+             (d1 (and one (ngit-diff-no-index--clean-data repo prefix one locate)))
+             (d2 (and two (ngit-diff-no-index--clean-data repo prefix two locate)))
              (b1 (and one (ngit-hash-blob d1)))
              (b2 (and two (ngit-hash-blob d2))))
         (when b1 (puthash b1 d1 blobs))
@@ -922,6 +946,15 @@ The driver is the old file's, so a lone new file has none."
               (ngit-diff-no-index--whitespace-visible-change-p repo c blobs prefix context))
             changes))
 
+(defun ngit-diff-no-index--repeat-eol-warnings (prefix changes)
+  (dolist (change changes)
+    (dolist (name (ngit-diff-no-index--sides change))
+      (when name
+        (let ((warning (assoc (ngit-diff-no-index--path-bytes
+                               (ngit-diff-no-index--path prefix name))
+                              ngit-diff-no-index--eol-warnings)))
+          (when warning (ngit-native-write-stderr (cdr warning))))))))
+
 (defun ngit-diff-no-index--emit (repo changes formats ctx blobs prefix &optional hash-candidates reverse copy-candidates)
   "Emit CHANGES in FORMATS as diff_flush does."
   (let* ((out (cond ((memq 'name-status formats) 'name-status)
@@ -1039,6 +1072,9 @@ The driver is the old file's, so a lone new file has none."
                         (ngit-diff-stat--counts-separator-p repo formats))
                    summary-output))
       (ngit--emit (if ngit-diff--zero "\0" "\n")))
+    (when (and ngit-diff-no-index--eol-warnings (eq out 'patch)
+               (seq-some (lambda (f) (memq f '(stat shortstat numstat dirstat))) formats))
+      (ngit-diff-no-index--repeat-eol-warnings prefix changes))
     (dolist (c (if (memq out '(name-only name-status)) changes visible-changes))
       (let* ((sides (ngit-diff-no-index--sides c))
              (one (car sides)) (two (cadr sides)) (status (aref c 1)))

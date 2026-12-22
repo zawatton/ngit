@@ -208,6 +208,8 @@ parsed.  Commits usually change a few entries of a large tree."
 
 ;;;; Index versus work tree
 
+(defconst ngit-index--empty-blob (ngit-unhex "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"))
+
 (defun ngit--stat-clean-p (index e st)
   "Non-nil when the cached stat data of E matches lstat ST and is not racy.
 Compares mtime, ctime, size and inode (a file replaced within the same
@@ -222,6 +224,7 @@ second keeps the first three)."
          (= (+ (* (aref raw (+ pos 36)) 16777216) (* (aref raw (+ pos 37)) 65536)
                (* (aref raw (+ pos 38)) 256) (aref raw (+ pos 39)))
             (% (aref st 2) 4294967296))
+         (or (/= 0 (aref st 2)) (equal (aref e 1) ngit-index--empty-blob))
          (= (+ (* (aref raw pos) 16777216) (* (aref raw (+ pos 1)) 65536)
                (* (aref raw (+ pos 2)) 256) (aref raw (+ pos 3)))
             (aref st 5))
@@ -230,6 +233,11 @@ second keeps the first three)."
             (% (aref st 1) 4294967296)))))))
 
 (defvar ngit-diff--ignore-submodules)
+
+(defun ngit-index-size-changed-p (index entry st)
+  "Return non-nil if ST differs from ENTRY's known cached size."
+  (let ((cached (aref (ngit-index-stat index entry) 4)))
+    (and (/= cached 0) (/= cached (logand (aref st 2) #xffffffff)))))
 
 (defun ngit-submodule-state (repo path index-bin)
   "Return (HEAD-BIN . FLAGS) for the submodule checked out at PATH."
@@ -252,7 +260,22 @@ second keeps the first three)."
             (when (memq 'modified dirty) (push 'modified flags)))
           (cons (or head-bin index-bin) flags))))))
 
-(defun ngit-wt-changes (repo &optional want-data size-shortcut selected filemode-policy)
+(declare-function ngit-paths-match-p "ngit-paths" (items path))
+(defvar ngit-diff--relative-prefix)
+(defvar ngit-wt--refresh-clean nil)
+(defvar ngit-convert--defer-warning nil)
+(declare-function ngit--stat-match-p "ngit-write" (raw pos st))
+(declare-function ngit--convert-emit-warning "ngit-convert" (path message))
+
+(defun ngit-wt--diff-content (repo name st items)
+  (ngit-wt-content
+   repo name st
+   (and (or (string= ngit-diff--relative-prefix "")
+            (string-prefix-p ngit-diff--relative-prefix name))
+        (ngit-paths-match-p items name)
+        'diff)))
+
+(defun ngit-wt-changes (repo &optional want-data size-shortcut selected filemode-policy diff-items)
   "Return the changes from REPO's index to its work tree.
 With WANT-DATA, changed regular files and symlinks carry their content.
 With SIZE-SHORTCUT (git's refresh logic, read-cache.c ie_modified), a
@@ -280,7 +303,9 @@ element is the certified core.filemode boolean; nil reads current config."
                    (st (ngit-wt-lstat name))
                    (wmode (if st (ngit-wt-mode st) 0))
                    (data (and want-data st (/= wmode ngit-mode-tree)
-                              (/= wmode ngit-mode-gitlink) (ngit-wt-content repo name st))))
+                              (/= wmode ngit-mode-gitlink) (if diff-items
+                                  (ngit-wt--diff-content repo name st (cdr diff-items))
+                                (ngit-wt-content repo name st)))))
               (when (= wmode ngit-mode-tree)
                 (setq wmode (if (= mode ngit-mode-gitlink) ngit-mode-gitlink 0)))
               (when (and (not filemode) (= (logand wmode #o170000) #o100000)
@@ -312,19 +337,33 @@ element is the certified core.filemode boolean; nil reads current config."
                  ((= wmode ngit-mode-tree)
                   (push (ngit-change name ?D mode (aref e 1) 0 nil) out))
                  ((memq 'ita (aref e 5))
-                  (let ((data (ngit-wt-content repo name st)))
+                  (let ((data (if diff-items
+                                  (ngit-wt--diff-content repo name st (cdr diff-items))
+                                (ngit-wt-content repo name st))))
                     (push (ngit-change name ?A 0 nil wmode (ngit-hash-blob data) 'ita
                                        (and want-data data))
                           out)))
                  ((and (= wmode mode) (ngit--stat-clean-p index e st)))
                  ((and size-shortcut (= wmode mode)
-                       (let ((cached (aref (ngit-index-stat index e) 4)))
-                         (and (/= cached 0) (/= cached (logand (aref st 2) #xffffffff)))))
+                       (ngit-index-size-changed-p index e st))
                   (push (ngit-change name ?M mode (aref e 1) wmode nil) out))
                  (t
-                  (let* ((data (ngit-wt-content repo name st))
+                  (let* ((matching-stat
+                          (and (or diff-items ngit-wt--refresh-clean)
+                               (aref e 4) (= wmode mode)
+                               (ngit--stat-match-p raw (aref e 4) st)))
+                         (warning nil)
+                         (ngit-convert--defer-warning
+                          (and diff-items matching-stat
+                               (lambda (message) (setq warning message))))
+                         (data (if diff-items
+                                   (ngit-wt--diff-content repo name st (cdr diff-items))
+                                 (ngit-wt-content repo name st)))
                          (bin (ngit-hash-blob data)))
-                    (unless (and (equal bin (aref e 1)) (= wmode mode))
+                    (if (and (equal bin (aref e 1)) (= wmode mode))
+                        (when (and ngit-wt--refresh-clean (not matching-stat))
+                          (funcall ngit-wt--refresh-clean repo index e k st))
+                      (when warning (ngit--convert-emit-warning name warning))
                       (push (ngit-change name
                                          (if (eq (ngit--type-class wmode) (ngit--type-class mode)) ?M ?T)
                                          mode (aref e 1) wmode bin nil (and want-data data))

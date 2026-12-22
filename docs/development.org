@@ -444,6 +444,8 @@ sh test/switch-dwim.sh          # checkout/switch name resolution: tags and comm
 sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directories
 sh test/log-commit-graph.sh     # walks over a current, stale, removed and tampered commit-graph
 sh test/diff-attr-index.sh      # log, show and two-tree diffs ignore index-only .gitattributes
+sh test/line-ending-warnings.sh # line-ending diagnostics and repository state against Git
+sh test/merge-stopped-keeps-changes.sh # a merge stopped by local changes leaves every file as it was
 sh test/diff-parallel.sh        # patches and diffstats from forked workers match git and a serial run
 sh test/pack-index-corrupt.sh   # a corrupt fanout in a mapped pack index errors, never faults
 sh test/diffstat-classify.sh    # diffstat counts where xdiff's whole-file line classes matter

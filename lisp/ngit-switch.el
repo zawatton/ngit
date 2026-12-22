@@ -33,7 +33,7 @@
 (defun ngit--switch-worktree-clean-p (repo index entry)
   "Non-nil when ENTRY is clean or absent in the work tree."
   (or (ngit--checkout-stat-clean-p repo index entry)
-      (ngit--checkout-clean-p repo index entry)
+      (ngit--checkout-content-clean-p repo index entry)
       (progn
         (ngit-wt-setup (ngit-repo-toplevel repo))
         (and (ngit--checkout-leading-clear-p (aref entry 0))
@@ -115,17 +115,22 @@
               (ngit-win-validate-worktree-records (ngit-merge-tree-entries repo base))
               (ngit-win-validate-worktree-records (ngit-merge-tree-entries repo target))))
          (staged (ngit-diff-tree-index repo base))
-         (wt (ngit-wt-changes repo t))
+         (wt (ngit-wt-changes repo nil t))
          (drop (make-hash-table :test 'equal)) (local nil))
     (when staged
       (ngit--die "fatal: cannot continue with staged changes in the following files:\n%s"
-                 (mapconcat (lambda (c) (aref c 0)) staged "\n")))
+                 (mapconcat (lambda (c) (aref c 0)) staged " ")))
+    (ngit-wt-setup (ngit-repo-toplevel repo))
     (dolist (c wt)
-      (puthash (aref c 0) t drop)
-      (when (/= (aref c 4) 0)
-        (push (ngit--switch-entry (aref c 0) (aref c 4)
-                                  (if (aref c 7) (ngit-write-object repo "blob" (aref c 7)) (aref c 5)) nil) local)))
-    (let* ((work (ngit-ct-update repo (ngit-ct-new) (ngit-index-overlay old local drop)))
+      (let ((path (aref c 0)) (mode (aref c 4)))
+        (puthash path t drop)
+        (when (/= mode 0)
+          (let ((bin (if (= mode ngit-mode-gitlink) (aref c 5)
+                       (ngit-write-object repo "blob"
+                                          (ngit-wt-content repo path (ngit-wt-lstat path) 'write)))))
+            (push (ngit--switch-entry path mode bin nil) local)))))
+    (let* ((work-entries (ngit-index-overlay old local drop))
+           (work (ngit-ct-update repo (ngit-ct-new) work-entries))
            (ngit--config-cache (cons repo (append (ngit-config-entries repo)
                                                   (and style (list (cons "merge.conflictstyle" style))))))
            (ngit-merge-ancestor-label ancestor)
@@ -143,7 +148,8 @@
                  (ngit--die-with 128 "error: failed to execute internal merge")))))
            (image (plist-get result :worktree))
            (conflicts (plist-get result :conflicts))
-           (final (ngit-merge-tree-entries repo target))
+           (target-entries (ngit-merge-tree-entries repo target))
+           (final target-entries)
            (relocations (make-hash-table :test 'equal))
            (directory-conflicts nil)
            (unmerged nil) (dropped (make-hash-table :test 'equal))
@@ -192,8 +198,27 @@
                 (unless (ngit-index-lookup image (aref e 0)) (ngit--unlink-entry repo e)))
               (setq i (1+ i)))
             (aset index 0 final)
-            (dolist (e (append image nil))
-              (unless (ngit--checkout-clean-p repo index e) (ngit-checkout-entry repo e)))
+            (let ((ngit--checkout-attr-direction 'index-first)
+                  (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
+              (dolist (e (append image nil))
+                (let* ((path (aref e 0))
+                       (before (ngit-index-lookup work-entries path))
+                       (destination (ngit-index-lookup target-entries path))
+                       (installed (ngit-index-lookup final path))
+                       (mode (aref e 2)) (oid (aref e 1))
+                       (stat nil))
+                  ;; The fallback resets the updated index to the destination
+                  ;; and then writes the merge result. A path retained by both
+                  ;; steps keeps the bytes already in the work tree.
+                  (if (and (ngit--switch-same-entry-p before mode oid)
+                           (ngit--switch-same-entry-p destination mode oid)
+                           (or (gethash path drop)
+                               (ngit--switch-worktree-clean-p repo index before)))
+                      (when (ngit-wt-lstat path)
+                        (setq stat (ngit-wt-stat-block mode)))
+                    (setq stat (aref (ngit-checkout-entry repo e) 6)))
+                  (when (and stat (ngit--switch-same-entry-p installed mode oid))
+                    (aset installed 6 stat)))))
             (ngit-commit-lock lock (ngit-index-bytes repo index final (ngit-ct-new) nil))
             (setq lock nil) (aset repo 6 nil) (aset repo 7 nil))
         (when lock (ngit-unlock lock)))
@@ -212,10 +237,16 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          (local nil) (df-blockers nil) (need-untracked nil) (removed-check nil)
          (root (ngit-ct-root index)) (i 0)
          (candidates (list nil)))
-    (while (< i (length old))
-      (when (/= (aref (aref old i) 3) 0)
-        (ngit--die-with 1 "error: you need to resolve your current index first"))
-      (setq i (1+ i)))
+    (let ((unmerged nil))
+      (while (< i (length old))
+        (let ((entry (aref old i)))
+          (when (and (/= (aref entry 3) 0) (not (equal (aref entry 0) (car unmerged))))
+            (push (aref entry 0) unmerged)))
+        (setq i (1+ i)))
+      (when unmerged
+        (when (member command '("checkout" "switch"))
+          (dolist (path (nreverse unmerged)) (ngit--emit path ": needs merge\n")))
+        (ngit--die-with 1 "error: you need to resolve your current index first")))
     ;; Decide every path before touching either the work tree or the index.
     (dolist (c changes)
       (let* ((path (aref c 0))
@@ -425,7 +456,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
     (dolist (c (ngit--compose-tree-wt repo
                 (ngit-diff-tree-index repo tree)
                 (ngit-wt-changes
-                 repo t nil
+                 repo t t
                  (and candidates
                       (let ((entries (ngit-index-entries repo)))
                         (vconcat (delq nil
@@ -958,7 +989,11 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
           (let ((info (ngit--switch-tracking-info
                        repo (if noop-head old-name display))))
             (when info (ngit--emit info)))))
-      (ngit-commit-clear-merge-state repo)
+      (let ((picking (and (not quiet) (ngit-read-ref repo "CHERRY_PICK_HEAD")))
+            (reverting (and (not quiet) (ngit-read-ref repo "REVERT_HEAD"))))
+        (ngit-commit-clear-merge-state repo)
+        (when picking (ngit-native-write-stderr "warning: cancelling a cherry picking in progress\n"))
+        (when reverting (ngit-native-write-stderr "warning: cancelling a revert in progress\n")))
       (ngit-ref-delete-state repo "AUTO_MERGE")
       (if (= (ngit-hook-run repo "post-checkout"
                             (list (ngit--switch-hook-oid old-hex)

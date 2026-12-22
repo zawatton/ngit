@@ -990,15 +990,8 @@ APPLIED tells whether the patches were applied."
               (unless
                   (if (= (logand (aref entry 2) #o170000) #o160000)
                       (= (ngit-wt-mode st) ngit-mode-tree)
-                    (and (or (= (ngit-wt-mode st) (aref entry 2))
-                             (and (= (aref entry 2) ngit-mode-symlink)
-                                  (= (logand (ngit-wt-mode st) ngit-s-ifmt) #o100000)
-                                  (not (ngit-config-bool repo "core.symlinks" t)))
-                             (and (not (ngit-config-bool repo "core.filemode" t))
-                                  (= (logand (ngit-wt-mode st) ngit-s-ifmt) #o100000)
-                                  (= (logand (aref entry 2) ngit-s-ifmt) #o100000)))
-                         (string= (ngit-wt-content repo old-path st)
-                                  (cdr (ngit-read-object repo (aref entry 1))))))
+                    (or (memq 'ita (aref entry 5))
+                        (ngit--checkout-stat-clean-p repo (ngit-read-index repo) entry)))
                 (ngit--die-with 1 "error: %s: does not match index" old-path)))))
         (setq source
               (if previous (plist-get previous :data)

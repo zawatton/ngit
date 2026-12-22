@@ -511,22 +511,7 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
 
 ;;;; Commands
 
-(defun ngit-cmd-hash-object (repo args)
-  (let ((write nil) (type "blob") (filters t) (files nil))
-    (while args
-      (let ((a (pop args)))
-        (cond ((string= a "-w") (setq write t))
-              ((string= a "-t") (setq type (pop args)))
-              ((string= a "--no-filters") (setq filters nil))
-              ((string= a "--") (setq files (append (reverse args) files) args nil))
-              (t (push a files)))))
-    (dolist (f (nreverse files))
-      (let* ((data (ngit--read-file (expand-file-name f)))
-             (data (if (and filters (string= type "blob"))
-                       (ngit-convert-to-git repo (encode-coding-string f 'utf-8) data)
-                     data)))
-        (ngit--emit (ngit-hex (ngit-write-object repo type data (not write))) "\n")))
-    0))
+(autoload 'ngit-cmd-hash-object "ngit-hash-object")
 
 (defun ngit-cmd-write-tree (repo _args)
   (let* ((index (ngit-read-index repo))

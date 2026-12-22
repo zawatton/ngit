@@ -31,8 +31,13 @@
             "\n\n" message))))
 
 (defun ngit--merge-save-state (repo head staged)
-  "Write merge.c's temporary stash objects, without changing refs or files."
-  (let* ((wt (ngit-wt-changes repo t)) (index (ngit-read-index repo))
+  "Refresh the index and write merge.c's temporary stash objects."
+  (let* ((index (ngit-read-index repo))
+         (entries (copy-sequence (aref index 0)))
+         (checked (make-hash-table :test 'eql)))
+    (when (ngit-refresh-entries repo index entries checked)
+      (ngit-write-index repo index entries (ngit-ct-root index) checked)))
+  (let* ((wt (ngit-wt-changes repo nil t)) (index (ngit-read-index repo))
          (old (aref index 0)))
     (when (or wt staged)
       (let* ((raw (ngit-read-ref repo "HEAD"))
@@ -46,14 +51,28 @@
           (when intent
             (ngit--die "error: Entry '%s' not uptodate. Cannot merge.\nCannot save the current worktree state\nfatal: stash failed"
                        (aref intent 0))))
+        (ngit-wt-setup (ngit-repo-toplevel repo))
         (dolist (c wt)
-          (let ((path (aref c 0)))
+          (let ((path (aref c 0)) (mode (aref c 4)))
             (puthash path t dropped)
-            (when (/= (aref c 4) 0)
-              (push (ngit--switch-entry
-                     path (aref c 4)
-                     (if (aref c 7) (ngit-write-object repo "blob" (aref c 7)) (aref c 5)) nil)
-                    targets))))
+            (when (/= mode 0)
+              (let ((bin (if (= mode ngit-mode-gitlink) (aref c 5)
+                           (condition-case err
+                               (ngit-write-object repo "blob"
+                                                  (ngit-wt-content repo path (ngit-wt-lstat path) 'write))
+                             (ngit-fatal
+                              (ngit--die "%s\nCannot save the current worktree state\nfatal: stash failed"
+                                         (cadr err)))))))
+                (push (ngit--switch-entry path mode bin nil) targets)))))
+          ;; A file removed from the index only is still in the work tree.
+          (dolist (c staged)
+            (let ((st (and (= (aref c 4) 0) (ngit-wt-lstat (aref c 0)))))
+              (when (and st (/= (ngit-wt-mode st) ngit-mode-tree))
+                (push (ngit--switch-entry
+                       (aref c 0) (ngit-wt-mode st)
+                       (ngit-write-object repo "blob" (ngit-wt-content repo (aref c 0) st 'write)) nil)
+                      targets))))
+          (setq targets (sort targets (lambda (a b) (string< (aref a 0) (aref b 0)))))
         (let ((tree (ngit-ct-update repo (ngit-ct-new) (ngit-index-overlay old targets dropped))))
           (ngit--merge-snapshot-commit repo tree (list head icommit) (concat "WIP on " label))
           tree)))))
@@ -450,12 +469,17 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
           (let ((staged (ngit-diff-tree-index repo ours)))
             (setq snapshot (ngit--merge-save-state repo head staged))
             (when staged
-              (when snapshot (ngit--merge-write repo "AUTO_MERGE" (concat (ngit-hex snapshot) "\n")))
+              (ngit-native-write-stderr
+               (format "error: Your local changes to the following files would be overwritten by merge:\n  %s\n"
+                       (mapconcat (lambda (c) (aref c 0)) staged " ")))
+              ;; Git resets and applies its temporary stash here.  Nothing was
+              ;; written yet, so leaving every file alone is the same and safer.
+              (if (equal snapshot ours)
+                  (ngit--emit "Already up to date.\n")
+                (when snapshot (ngit--merge-write repo "AUTO_MERGE" (concat (ngit-hex snapshot) "\n"))))
               (ngit--append-reflog repo "HEAD" head head (ngit-ident repo "COMMITTER")
                                    (concat action ": updating HEAD"))
-              (ngit--die-with
-               2 "error: Your local changes to the following files would be overwritten by merge:\n  %s\nMerge with strategy ort failed."
-               (mapconcat (lambda (c) (ngit-quote-path (aref c 0))) staged " "))))
+              (ngit--die-with 2 "Merge with strategy ort failed.")))
           (let* ((message (ngit--merge-message repo title head remote messages log-count cleanup edit into-name))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
@@ -476,8 +500,9 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
               (ngit-fatal
                (if (equal (cadr err) "Aborting")
                    (progn
+                     (ngit-native-write-stderr "Aborting\n")
                      (when snapshot (ngit--merge-write repo "AUTO_MERGE" (concat (ngit-hex snapshot) "\n")))
-                     (ngit--die-with 2 "Aborting\nMerge with strategy ort failed."))
+                     (ngit--die-with 2 "Merge with strategy ort failed."))
                  (signal (car err) (cdr err)))))
             (when squash (ngit--merge-squash-message repo head remote))
             (if (or conflicted no-commit)

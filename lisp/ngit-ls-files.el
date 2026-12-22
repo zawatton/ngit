@@ -48,11 +48,47 @@
                  (t (setq out (append children out))))))))))
     out))
 
+(declare-function ngit-convert-eol-info "ngit-convert" (data))
+(declare-function ngit-convert-attr-info "ngit-convert" (repo path))
+
+(defun ngit-ls-files--eol (repo top entries path entry)
+  "Emit Git's index, work-tree and attribute EOL columns for PATH."
+  (let* ((st (and top (ngit-wt-lstat path)))
+         (work (if (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifreg))
+                   (ngit-convert-eol-info (ngit-wt-read path (aref st 2))) ""))
+         (regular (and entry (= (logand (aref entry 2) #o170000) #o100000)))
+         ;; Git reads the cached content by path, falling back to stage 2.
+         (cached (and regular (if (= (aref entry 3) 0) entry
+                                (aref (cdr (ngit-index-group
+                                            entries (ngit-index-find entries path))) 2))))
+         (object (and cached (ngit-read-object repo (aref cached 1))))
+         (index (cond ((eq (car object) 'blob) (ngit-convert-eol-info (cdr object)))
+                      (regular "none")
+                      (t ""))))
+    (ngit--emit (format "i/%-5s w/%-5s attr/%-17s	"
+                        index work (ngit-convert-attr-info repo path)))))
+
+(defun ngit-ls-files--stage-modified-p (repo entry filemode)
+  "Compare an unmerged ENTRY independently with its work-tree path."
+  (let* ((path (aref entry 0))
+         (st (ngit-wt-lstat path))
+         (mode (aref entry 2)))
+    (or (null st)
+        (let ((work-mode (ngit-wt-mode st)))
+          (if (= mode ngit-mode-gitlink)
+              (or (/= work-mode ngit-mode-tree)
+                  (not (equal (car (ngit-submodule-state repo path (aref entry 1)))
+                              (aref entry 1))))
+            (or (/= (logand work-mode #o170000) (logand mode #o170000))
+                (and filemode (/= work-mode mode))
+                (not (equal (ngit-hash-blob (ngit-wt-content repo path st))
+                            (aref entry 1)))))))))
+
 ;;;###autoload
 (defun ngit-cmd-list-files (repo args)
   "Implement ls-files selection and invocation-relative display."
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
-        (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil))
+        (eol nil) (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil))
     (while args
       (setq args (ngit--short-options args "ls-files" "sumdociz" "" nil))
       (let ((arg (pop args)))
@@ -64,6 +100,8 @@
               ((member arg '("-o" "--others")) (setq others t))
               ((member arg '("-c" "--cached")) (setq cached t))
               ((member arg '("-i" "--ignored")) (setq ignored t))
+              ((string= arg "--eol") (setq eol t))
+              ((string= arg "--no-eol") (setq eol nil))
               ((string= arg "--directory") (setq directory t))
               ((string= arg "--no-empty-directory") (setq noempty t))
               ((string= arg "--exclude-standard") (setq standard t))
@@ -78,6 +116,7 @@
                     "ls-files" arg "unsupported ls-files option %s" arg)
                    (ngit--die "unsupported ls-files option %s" arg)))
               (t (push arg paths)))))
+    (when eol (require 'ngit-convert))
     (unless (or others modified deleted unmerged) (setq cached t))
     (when (and ignored (not standard))
       (ngit--die "fatal: ls-files --ignored needs some exclude pattern"))
@@ -90,7 +129,8 @@
                                       (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
                                   path (concat ":()" path))) paths)))
            (entries (ngit-index-entries repo))
-           (changes (and modified (ngit-wt-changes repo t)))
+           (changes (and modified (ngit-wt-changes repo nil t)))
+           (filemode (and modified (ngit-config-bool repo "core.filemode" t)))
            (changed (make-hash-table :test 'equal))
            (top (and (ngit-repo-toplevel repo) (file-name-as-directory (ngit-repo-toplevel repo))))
            (names nil))
@@ -99,6 +139,7 @@
       (dolist (c changes) (puthash (aref c 0) t changed))
       (when top (ngit-wt-setup top))
       (when others
+        (ngit-config-entries repo)
         (when top
           (ngit-pathspec-directory-warning repo items (and standard (not ignored))))
         (let* ((dir (if (or paths (string= prefix "")) "" (concat prefix "/")))
@@ -120,7 +161,10 @@
                        (or (not unmerged) (/= (aref entry 3) 0)))
               (when (or cached unmerged) (push (cons path entry) names))
               (when missing (push (cons path entry) names))
-              (when (and modified (gethash path changed)) (push (cons path entry) names))))
+              (when (and modified (gethash path changed)
+                         (or (= (aref entry 3) 0)
+                             (ngit-ls-files--stage-modified-p repo entry filemode)))
+                (push (cons path entry) names))))
           (setq i (1+ i))))
       (let (selected)
         (dolist (pair (nreverse names))
@@ -143,6 +187,7 @@
                                     (push (cons mode value) modes) value))))
                   (ngit--emit octal " " (ngit-hex (aref entry 1))
                               (format " %d\t" (aref entry 3)))))
+              (when eol (ngit-ls-files--eol repo top entries (car pair) entry))
               (ngit--emit (aref quoted i) (if nul (string 0) "\n")))
             (setq i (1+ i)))))
       0)))

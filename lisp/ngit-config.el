@@ -526,7 +526,7 @@ Git's repository setup reads the local primary config without following includes
 
 (defconst ngit--config-default-commands
   '("add" "am" "apply" "blame" "branch" "cat-file" "check-attr" "checkout" "cherry-pick"
-    "clean" "clone" "commit" "count-objects" "describe" "diff" "fetch" "format-patch" "fsck"
+    "clean" "clone" "commit" "count-objects" "describe" "diff" "diff-files" "diff-index" "fetch" "format-patch" "fsck"
     "gc" "grep" "hash-object" "index-pack" "init" "log" "ls-files" "ls-tree" "merge"
     "merge-file" "mv" "name-rev" "pack-objects" "pack-refs" "pull" "push" "rebase" "reflog" "repack"
     "reset" "restore" "rev-list" "rev-parse" "revert" "rm" "shortlog" "show" "stash" "status"
@@ -870,6 +870,12 @@ Git's repository setup reads the local primary config without following includes
                                      ;; file read to select Git's first diagnostic.
                                      (ngit-config-entries repo)
                                      (signal (car parameter-error) (cdr parameter-error)))))
+                                ;; Revision parsing otherwise uses the setup config only.
+                                (when (and (equal command "rev-parse")
+                                           (not (member (car arguments) '("--sq-quote" "--parseopt")))
+                                           (or (assoc "core.safecrlf" ngit--config-startup-entries)
+                                               (assoc "core.autocrlf" ngit--config-startup-entries)))
+                                  (ngit-config-entries repo))
                                 (funcall handler repo arguments))))
                       ngit--commands)
               ngit--commands)))
@@ -973,6 +979,14 @@ in NeLisp, and commands look up the same few keys many times.")
     (cond ((member key '("core.compression" "core.loosecompression" "pack.compression"))
            (ngit--config-compression-level (ngit--config-entry-int entry origin) key))
           ((string= key "core.abbrev") (ngit--config-abbrev-value entry origin))
+          ((string= key "core.safecrlf")
+           (let ((value (cdr entry)))
+             (unless (and (stringp value) (string-equal (downcase value) "warn"))
+               (ngit--config-boolean-value value key))))
+          ((string= key "core.autocrlf")
+           (let ((value (cdr entry)))
+             (unless (and (stringp value) (string-equal (downcase value) "input"))
+               (ngit--config-boolean-value value key))))
           ((and (member command ngit--config-diff-commands)
                 (or (string= key "diff.renamelimit")
                     (and (string= command "status") (string= key "status.renamelimit"))))

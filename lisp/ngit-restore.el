@@ -158,6 +158,7 @@
   (let ((checked (make-hash-table :test 'eql))
         (updates nil)
         (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
+    (ngit-wt-setup (ngit-repo-toplevel repo))
     (dolist (e (sort removed #'ngit--entry-less)) (ngit--unlink-entry repo e))
     (when write-index
       (aset index 0 entries)
@@ -172,8 +173,7 @@
                         (= (aref old-e 2) (aref target 2))
                         (equal (aref old-e 1) (aref target 1))))
              (stat-clean (and same (ngit--checkout-stat-clean-p repo index old-e)))
-             (clean (or stat-clean (ngit--checkout-clean-p repo index target)))
-             (fresh (if clean
+             (fresh (if stat-clean
                         (ngit-make-entry name (aref target 1) (aref target 2)
                                          (ngit-wt-stat-block (aref target 2))
                                          (aref target 5))
@@ -218,11 +218,25 @@
                (selected (ngit--restore-index-targets old items matched))
                (targets (if tree
                             (ngit--checkout-source-entries repo tree items matched)
-                          selected)))
+                          selected))
+               (unmerged nil))
+          ;; Reading a source tree replaces stages only for paths it contains.
+          (dolist (entry (aref index 9))
+            (let ((name (aref entry 0)))
+              (when (and (not (memq 'skip-worktree (aref entry 5)))
+                         (ngit--checkout-match-p items name)
+                         (not (seq-find (lambda (target) (equal (aref target 0) name)) targets)))
+                (ngit--checkout-item-matches items name matched)
+                (push name unmerged))))
           (when ordered
             (setq selected (seq-filter (lambda (e) (gethash (aref e 0) ordered)) selected)))
-          (if (ngit--restore-report-misses paths matched)
-              1
+          (when (ngit--restore-report-misses paths matched)
+            (throw 'ngit-restore-done 1))
+          (when unmerged
+            (dolist (name (delete-dups (nreverse unmerged)))
+              (ngit-native-write-stderr (format "error: path '%s' is unmerged\n" name)))
+            (throw 'ngit-restore-done 1))
+          (progn
             (setq targets (ngit--restore-preserve-same old targets))
             ;; Tree entries have no index stat block.  Stage-only restores
             ;; still need their mode in the otherwise-zero stat template.

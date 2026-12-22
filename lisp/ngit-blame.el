@@ -251,7 +251,9 @@
       (unless explicit
         (let ((file (expand-file-name path (ngit-repo-toplevel repo))))
           (unless (file-exists-p file) (ngit--die "fatal: Cannot lstat '%s'" path))
-          (let* ((data (ngit--read-file file)) (bin (secure-hash 'sha1 data nil nil t)))
+          (let* ((data (ngit-convert-to-git repo (encode-coding-string path 'utf-8)
+                                            (ngit--read-file file)))
+                 (bin (secure-hash 'sha1 data nil nil t)))
             (unless (and start (string= data (cdr (ngit-read-object repo (aref start 2)))))
               (let* ((zero (make-string 40 ?0)) (fake (ngit-commit zero))
                      (now (floor (float-time))) (tz (ngit--tz-string (ngit-local-offset now))))

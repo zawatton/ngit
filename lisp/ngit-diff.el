@@ -93,6 +93,7 @@ defaults are 3 and 0; -U and --inter-hunk-context override them."
         (setq ngit-diff--context-defaults (cons entries (cons context inter)))
         (cons context inter)))))
 (defvar ngit-diff--pickaxe nil)
+(defvar ngit-convert-warning-observer nil)
 (defvar ngit-diff--pickaxe-regex nil)
 (defvar ngit-diff--pickaxe-all nil)
 (defvar ngit-diff--ita-visible nil)
@@ -309,7 +310,7 @@ STATUS is nil for name-only; OLD-PATH adds a rename or copy source."
                    (or (= old-mode new-mode)
                        (seq-some (lambda (f) (memq f '(patch stat shortstat numstat dirstat))) formats)))
           (ngit--die "fatal: unable to read %s" (make-string 40 ?0)))
-        (setq new-data (ngit-wt-content repo new-path st)
+        (setq new-data (ngit-wt-content repo new-path st 'diff)
               new-bin (ngit-hash-blob new-data))))
     (let ((change (ngit--pair new-path old-mode old-bin new-mode new-bin)))
       (when change
@@ -1442,6 +1443,15 @@ a path outside the work tree, two paths are compared
           (ngit-diff-options--run-diff repo args (nreverse rest) base-color))
       (ngit--cmd-diff-1 repo (nreverse rest)))))
 
+(defun ngit-diff--repeat-eol-warnings (changes warnings)
+  "Replay file population WARNINGS in diff output order."
+  (dolist (change changes)
+    (let ((warning (assoc (aref change 0) warnings)))
+      (when warning (ngit-native-write-stderr (cdr warning))))))
+
+(autoload 'ngit-status--refresh-stat "ngit-status-refresh")
+(autoload 'ngit-status--write-refresh "ngit-status-refresh")
+
 (defun ngit--cmd-diff-1 (repo args)
   (let* ((config-entries (ngit-config-entries repo))
          (ngit-diff--original-arguments args) (cached nil)
@@ -1831,7 +1841,28 @@ a path outside the work tree, two paths are compared
       (setq ngit-diff--relative-prefix ""))
     ;; Git loads the index only when one side is the index or work tree.
     (let* ((ngit--attr-skip-index (= (length revs) 2))
+           (eol-warnings nil)
+           (stats (seq-some (lambda (f) (memq f '(stat shortstat numstat dirstat))) formats))
+           (pickaxe-reloads (and (memq (car ngit-diff--pickaxe) '(?S ?G))
+                                 (not ngit-diff--pickaxe-all)
+                                 (or stats (eq out 'patch))))
+           (patch-reloads (and stats (eq out 'patch)))
+           (ngit-convert-warning-observer
+            (and (not quiet) (or pickaxe-reloads patch-reloads)
+                 (lambda (path message) (push (cons path message) eol-warnings))))
            (items (unless ngit-diff--blob-pair (ngit-pathspec-items repo paths)))
+           (refresh nil)
+           (ngit-wt--refresh-clean
+            (when (and (equal ngit-cli--option-dispatch-command "diff")
+                       (not (or cached quiet ngit-diff--blob-pair
+                                (= (length revs) 2)
+                                (equal (getenv "GIT_OPTIONAL_LOCKS") "0"))))
+              (lambda (source index entry position st)
+                (when (and (eq source repo) (aref entry 4) (null (aref entry 5))
+                           (ngit-paths-match-p items (aref entry 0))
+                           (not (ngit-index-size-changed-p index entry st)))
+                  (let ((replacement (ngit-status--refresh-stat index entry st)))
+                    (when replacement (push (cons position replacement) refresh)))))))
            (changes
             (ngit-paths-filter-changes
              items
@@ -1847,13 +1878,13 @@ a path outside the work tree, two paths are compared
                                                 (head (ngit--tree-of repo "HEAD"))))))
             (revs
              (let* ((index-changes (ngit-diff-tree-index repo (ngit--tree-of repo (car revs))))
-                    (wt-changes (ngit-wt-changes repo t)))
+                    (wt-changes (ngit-wt-changes repo t nil nil nil (cons t items))))
                (when (memq 'raw formats)
                  (setq raw-zero-paths (make-hash-table :test 'equal))
                  (dolist (c wt-changes) (puthash (aref c 0) t raw-zero-paths)))
                (ngit--compose-tree-wt repo index-changes wt-changes)))
               (t
-               (let ((wt-changes (ngit-wt-changes repo t)))
+               (let ((wt-changes (ngit-wt-changes repo t nil nil nil (cons t items))))
                  (when (memq 'raw formats)
                    (setq raw-zero-paths t))
                  wt-changes)))
@@ -1926,6 +1957,9 @@ a path outside the work tree, two paths are compared
                 ngit-diff--rotate-to ngit-diff--skip-to ngit-diff--check)
         (require 'ngit-diff-format)
         (setq changes (ngit-diff-format--prepare-changes repo changes)))
+      ;; Pickaxe releases its filespec buffers before the output pass.
+      (when (and eol-warnings pickaxe-reloads)
+        (ngit-diff--repeat-eol-warnings changes eol-warnings))
       ;; Combined work-tree diffs flush immediately, before diff_flush emits
       ;; the ordinary queue's stats, summary and patch (combine-diff.c).
       (when (and (eq out 'patch) (not cached) (null revs))
@@ -1963,8 +1997,7 @@ a path outside the work tree, two paths are compared
                                reverse-diff)
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end)
           (setq separator (and changes t)))
-        (when (and (not quiet) (not ngit-diff--check)
-                   (seq-some (lambda (format) (memq format '(stat shortstat numstat dirstat))) formats))
+        (when (and (not quiet) (not ngit-diff--check) stats)
           (require 'ngit-diff-stat)
           (ngit-diff--emit-stats repo changes formats ctx)
           (when (ngit-diff-stat--counts-separator-p repo formats)
@@ -1988,6 +2021,9 @@ a path outside the work tree, two paths are compared
           (ngit--emit (if ngit-diff--zero "\0" "\n"))
           (ngit-diff--color-opaque-mark ngit-diff--color-opaque-end)))
       (when (and (not quiet) out (not (memq 'none formats)))
+       ;; Diffstat releases the filespec buffers before patch output.
+       (when (and eol-warnings patch-reloads)
+         (ngit-diff--repeat-eol-warnings changes eol-warnings))
        ;; Between two trees every change is an ordinary pair: compute the
        ;; patches in workers when there are enough of them.
        (let ((texts (and (not ngit-diff--check)
@@ -2063,6 +2099,8 @@ a path outside the work tree, two paths are compared
       (ngit-native-write-stderr
        (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n"
                ngit-rename-limit-warning)))
+    (when (and refresh (ngit-config-bool repo "diff.autorefreshindex" t))
+      (ngit-status--write-refresh repo refresh))
     (+ (if (and ngit-diff--check ngit-diff--check-lines (not quiet)) 2 0)
        (if (and exit-code
                 (if (ngit-diff--helpers-p repo)

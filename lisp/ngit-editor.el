@@ -12,6 +12,19 @@
 (declare-function ngit-exec-path-find-command "ngit-exec-path" (name))
 (defvar ngit-commit-replay-date nil)
 (defvar ngit-commit-fixup nil)
+(defvar ngit-editor-verbose)
+(defvar ngit-s-iflnk)
+(defvar ngit-s-ifmt)
+(defvar ngit-s-ifreg)
+(declare-function ngit--be32 "ngit-store" (s pos))
+(declare-function ngit-index-find "ngit-index" (entries path))
+(declare-function ngit--stat-clean-p "ngit-changes" (index e st))
+(declare-function ngit-refresh-entries "ngit-index-refresh" (repo index entries checked))
+(declare-function ngit-write-object "ngit-write" (repo type data &optional dry-run))
+(declare-function ngit-convert-to-git "ngit-worktree" (repo path data &optional flags))
+(declare-function ngit-wt-mode "ngit-worktree" (st))
+(declare-function ngit-wt-read "ngit-worktree" (path size))
+(declare-function ngit-wt-readlink "ngit-worktree" (path))
 
 (defun ngit-editor-command (repo)
   "Resolve Git's editor precedence, preserving explicitly empty values."
@@ -148,7 +161,7 @@
 (defun ngit-editor-clean (repo message mode editing)
   "Clean MESSAGE according to MODE, including Git's scissors marker."
   (let ((comment (ngit-editor-comment repo)))
-    (when (and editing (equal mode "scissors"))
+    (when (and editing (or (equal mode "scissors") (> ngit-editor-verbose 0)))
       (let* ((marker (concat comment " ------------------------ >8 ------------------------"))
              (start (if (string-prefix-p marker message) 0
                       (let ((hit (string-search (concat "\n" marker) message)))
@@ -187,6 +200,8 @@
                          (if (or (equal line "") (string-prefix-p "\t" line)) "" " ")
                          line "\n")) lines "")))
 
+(declare-function ngit-status-verbose "ngit-status-verbose" (repo st paths level))
+
 (defun ngit-editor-commit-template (repo message cleanup author committer amend &optional allow-empty-message)
   "Append commit's editable instructions and status to MESSAGE."
   (let* ((comment (ngit-editor-comment repo))
@@ -214,7 +229,56 @@
                                   (concat comment " An empty message aborts the commit.\n"))))))
             comment "\n" ident date committer-line
             (when (or ident date committer-line) (concat comment "\n"))
-            (ngit-editor-status repo amend))))
+            (ngit-editor-status repo amend)
+            (when (> ngit-editor-verbose 0)
+              (require 'ngit-status-verbose)
+              (let ((ngit--out nil))
+                (ngit-status-verbose repo (ngit-status-collect repo) nil ngit-editor-verbose)
+                (when ngit--out
+                  (concat (unless (equal cleanup "scissors")
+                            (concat comment " ------------------------ >8 ------------------------\n"
+                                    comment " Do not modify or remove the line above.\n"
+                                    comment " Everything below it will be ignored.\n"))
+                          (apply #'concat (nreverse ngit--out)))))))))
+
+(defun ngit--commit-merge-editor (repo message &optional cleanup)
+  "Return (CLEANED . TEMPLATE) for a merge using an unchanged editor."
+  (let* ((comment (ngit-editor-comment repo))
+         (clean nil) (ngit--out nil) (status nil))
+    (dolist (line (split-string message "\n"))
+      (unless (string-prefix-p comment line) (push line clean)))
+    (ngit--status-long repo (ngit-status-collect repo) nil
+                       (cdr (ngit--status-config repo)))
+    (dolist (line (split-string (apply #'concat (nreverse ngit--out)) "\n"))
+      (unless (or (string-prefix-p "  (" line)
+                  (string-prefix-p "no changes added" line))
+        (push (concat comment
+                      (if (or (string= line "") (= (aref line 0) ?\t)) "" " ")
+                      line "\n") status)))
+    ;; status has one empty split element after its final blank line.
+    (setq status (nreverse status))
+    (when (and status (equal (car (last status)) (concat comment "\n")))
+      (setq status (butlast status)))
+    (cons
+     (ngit-stripspace (mapconcat #'identity (nreverse clean) "\n"))
+     (concat message
+             (if (equal cleanup "scissors")
+                 (concat comment " ------------------------ >8 ------------------------\n"
+                         comment " Do not modify or remove the line above.\n"
+                         comment " Everything below it will be ignored.\n") "")
+             comment "\n"
+             comment " It looks like you may be committing a merge.\n"
+             comment " If this is not correct, please run\n"
+             comment "\tgit update-ref -d MERGE_HEAD\n"
+             comment " and try again.\n\n\n"
+             (if (equal cleanup "scissors") ""
+               (concat comment " Please enter the commit message for your changes. Lines starting\n"
+                       comment " with '" comment "' "
+                       (if (or (not cleanup) (equal cleanup "strip"))
+                           "will be ignored, and an empty message aborts the commit.\n"
+                         (concat "will be kept; you may remove them yourself if you want to.\n"
+                                 comment " An empty message aborts the commit.\n"))))
+             comment "\n" (apply #'concat status)))))
 
 (defun ngit-editor-ident-hint (who)
   (ngit-native-write-stderr
@@ -360,6 +424,11 @@
 
 (declare-function ngit-pathspec-select "ngit-pathspec" (items paths))
 
+(defun ngit--editor-commit-entry (repo path raw mode block dry-run)
+  (let ((data (if (= (logand mode ngit-s-ifmt) ngit-s-iflnk) raw
+                (ngit-convert-to-git repo path raw (unless dry-run 'write)))))
+    (ngit-make-entry path (ngit-write-object repo "blob" data dry-run) mode block)))
+
 (defun ngit-editor-path-commit (repo paths include thunk &optional dry-run)
   "Run THUNK with the commit index for PATHS, publishing the real index on success."
   (let* ((saved (getenv "GIT_INDEX_FILE"))
@@ -370,6 +439,8 @@
          (items (ngit-pathspec-mixed-items repo paths (ngit-pathspec-items repo paths)))
          (filemode (ngit-config-bool repo "core.filemode" t))
          (selected nil) (updates nil) (real nil) (partial nil)
+         (pending nil)
+         (checked (make-hash-table :test 'eql))
          (temp (expand-file-name (format "next-index-%s" (emacs-pid)) (ngit-repo-gitdir repo)))
          (lock nil) (status nil))
     (when (or (ngit-resolve-ref repo "MERGE_HEAD")
@@ -398,7 +469,8 @@
             (ngit-fatal
              (if include (ngit--die "%s" (cadr err)) (signal (car err) (cdr err))))))
     (dolist (path selected)
-      (let* ((entry (or (ngit-index-lookup old path)
+      (let* ((existing (ngit-index-lookup old path))
+             (entry (or existing
                         (seq-find (lambda (e) (equal (aref e 0) path)) head-entries)))
              (st (ngit-wt-lstat path)))
         (cond ((and entry (memq 'skip-worktree (aref entry 5))) (push entry updates))
@@ -410,12 +482,67 @@
                        (t (ngit--die "error: '%s' does not have a commit checked out\nfatal: updating files failed" path)))))
               ((and st (or (/= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
                            (and entry (= (aref entry 2) ngit-mode-gitlink))))
-               (push (ngit--new-entry repo path st filemode (and entry (aref entry 2)) dry-run) updates)))))
+               (if include
+                   (push (ngit--new-entry repo path st filemode (and entry (aref entry 2)) dry-run)
+                         updates)
+                 (let* ((wt-mode (ngit-wt-mode st))
+                        (mode (if (and (not filemode) entry
+                                       (= (logand wt-mode ngit-s-ifmt) ngit-s-ifreg)
+                                       (= (logand (aref entry 2) ngit-s-ifmt) ngit-s-ifreg))
+                                  (aref entry 2) wt-mode))
+                        (block (ngit-wt-stat-block mode))
+                        (clean (and existing (= (aref existing 3) 0)
+                                    (not (aref existing 5)) (= mode (aref existing 2))
+                                    (ngit--stat-clean-p index existing st)))
+                        (raw (unless clean
+                               (if (= wt-mode #o120000) (ngit-wt-readlink path)
+                                 (ngit-wt-read path (aref st 2)))))
+                        (new (if clean existing
+                               (ngit--editor-commit-entry repo path raw mode block dry-run))))
+                   (push new updates)
+                   (push (list new raw wt-mode block (aref st 2)) pending)))))))
     (setq real (vconcat (sort (append (seq-remove (lambda (e) (member (aref e 0) selected))
-                                                (append old nil)) (copy-sequence updates)) #'ngit--entry-less))
-          partial (if include real
-                    (vconcat (sort (append (seq-remove (lambda (e) (member (aref e 0) selected)) head-entries)
-                                          (copy-sequence updates)) #'ngit--entry-less))))
+                                                (append old nil)) (copy-sequence updates)) #'ngit--entry-less)))
+    (unless dry-run (ngit-refresh-entries repo index real checked))
+    (if include (setq partial real)
+      (let* ((base (vconcat (sort (copy-sequence head-entries) #'ngit--entry-less)))
+             (base-index (copy-sequence index))
+             (saved-attrs (aref repo 7))
+             (replacements nil))
+        ;; The second add uses the HEAD-based index for attributes and CRLF.
+        (aset base-index 0 base)
+        (aset repo 6 base-index)
+        (aset repo 7 nil)
+        (unwind-protect
+            (dolist (one (nreverse pending))
+              (let* ((new (nth 0 one)) (path (aref new 0))
+                     (entry (ngit-index-lookup base path))
+                     (wt-mode (nth 2 one))
+                     (mode (if (and (not filemode) entry
+                                    (= (logand wt-mode ngit-s-ifmt) ngit-s-ifreg)
+                                    (= (logand (aref entry 2) ngit-s-ifmt) ngit-s-ifreg))
+                               (aref entry 2) wt-mode)))
+                (unless (and (not dry-run) entry (= mode (aref new 2))
+                             (= mode (aref entry 2)) (equal (aref new 1) (aref entry 1))
+                             (< (ngit--be32 (nth 3 one) 8) (floor (float-time))))
+                  (let* ((block (nth 3 one))
+                         (block (if (= mode (aref new 2)) block
+                                  (concat (substring block 0 24) (ngit--be32-bytes mode)
+                                          (substring block 28))))
+                         (raw (or (nth 1 one)
+                                  (if (= wt-mode #o120000) (ngit-wt-readlink path)
+                                    (ngit-wt-read path (nth 4 one)))))
+                         (next (ngit--editor-commit-entry repo path raw mode block dry-run))
+                         (pos (ngit-index-find base path)))
+                    (when entry (aset base pos next))
+                    (push (cons path next) replacements)))))
+          (aset repo 6 index)
+          (aset repo 7 saved-attrs))
+        (setq partial
+              (vconcat (sort (append (seq-remove (lambda (e) (member (aref e 0) selected)) head-entries)
+                                     (mapcar (lambda (e) (or (cdr (assoc (aref e 0) replacements)) e))
+                                             updates))
+                             #'ngit--entry-less)))))
     (if dry-run
         (let ((saved-index (aref repo 6))
               (preview (copy-sequence index)))
@@ -431,7 +558,7 @@
     (unwind-protect
         (progn
           (setq lock (ngit-lock index-file))
-          (ngit-write-file lock (ngit-index-bytes repo index real nil))
+          (ngit-write-file lock (ngit-index-bytes repo index real nil checked))
           (ngit-write-file temp (ngit-index-bytes repo index partial nil))
           (setenv "GIT_INDEX_FILE" temp)
           (aset repo 6 nil)
