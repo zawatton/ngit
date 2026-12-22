@@ -334,7 +334,7 @@ marked so that log shows no commit among them; PATHS as in
             (if failure
                 (setq paths (cons "--" (ngit-verify-paths
                                         repo a args nil
-                                        (lambda () (ngit-rev-misspelt-error repo a failure))))
+                                        (lambda () (ngit--misspelt-revision repo a))))
                       args nil)
               (when (and exclude (not range)) (setq walk t))
               (unless dashdash (ngit--verify-revision-name repo a))

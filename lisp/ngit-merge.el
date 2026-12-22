@@ -314,6 +314,11 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
           ((ngit--config-boolean-value value "merge.log") 20)
           (t 0))))
 
+(defun ngit-merge--resolve-parent (repo name)
+  (let ((hex (ngit-rev-try repo name)))
+    (or (and hex (ngit-rev--peel-onion repo hex 'commit name))
+        (ngit--die-with 1 "merge: %s - not something we can merge" name))))
+
 ;;;###autoload
 (defun ngit-cmd-merge (repo args)
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
@@ -360,7 +365,8 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
          ((string-prefix-p "--cleanup=" a) (setq cleanup (substring a 10)))
          ((string= a "--cleanup")
           (setq cleanup (or (pop args) (ngit--option-missing "merge" "--cleanup"))))
-         ((string= a "--") (setq names (append (nreverse names) args) args nil))
+         ((string= a "--") (setq names (append (reverse args) names) args nil))
+         ((string= a "-") (push a names))
          ((string-prefix-p "-" a)
           (when (and (null args) (member a '("--into-name" "--message")))
             (ngit--option-missing "merge" a))
@@ -403,12 +409,12 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
       (when (and squash (eq ff 'no)) (ngit--die "fatal: options '--squash' and '--no-ff.' cannot be used together"))
       (when (and squash explicit-commit) (ngit--die "fatal: options '--squash' and '--commit.' cannot be used together"))
       (unless names (ngit--die "fatal: No remote for the current branch."))
-      (when (cdr names) (ngit--die "ngit: octopus merges are not supported"))
+      (when (equal names '("-")) (setq names '("@{-1}")))
       (let* ((name (car names)) (head (ngit-resolve-ref repo "HEAD"))
              (_ (when (equal name "FETCH_HEAD") (ngit--merge-fetched-title repo)))
-             (remote (condition-case err (ngit-peel repo (ngit-rev-parse repo name) 'commit)
-                       (ngit-fatal (signal (car err) (cdr err)))
-                       (error (ngit--die "merge: %s - not something we can merge" name))))
+             (remotes (mapcar (lambda (rev) (ngit-merge--resolve-parent repo rev)) names))
+             (_ (when (cdr remotes) (ngit--die "ngit: octopus merges are not supported")))
+             (remote (car remotes))
              ;; merge_name: @{-N} and X@{u} are titled by the branch they name.
              (title (let ((it (and (string-search "@{" name)
                                    (ngit-rev-interpret-branch repo name))))

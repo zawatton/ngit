@@ -38,7 +38,8 @@
 
 (defun ngit-bisect--quote (s)
   "Quote S like Git's sq_quote_buf."
-  (concat "'" (replace-regexp-in-string "'" "'\\''" s t t) "'"))
+  (concat "'" (replace-regexp-in-string
+               "['!]" (lambda (char) (concat "'\\" char "'")) s t t) "'"))
 
 (defun ngit-bisect--start-line (args)
   (concat "git bisect start"
@@ -68,9 +69,10 @@
   0)
 
 (defun ngit-bisect--resolve-commit (repo rev)
-  (condition-case nil
-      (ngit-peel repo (ngit-rev-parse repo rev) 'commit)
-    (error (ngit--die "Bad rev input: %s" rev))))
+  (let ((hex (ngit-rev-try repo rev)))
+    (unless hex (ngit--die-with 1 "error: Bad rev input: %s" rev))
+    (or (ngit-rev-lookup-commit repo hex)
+        (ngit--die "fatal: Bad rev input (not a commit): %s" rev))))
 
 (defun ngit-bisect--write-mark (repo state hex terms &optional command)
   (let ((ref (if (string= state (cdr terms))
@@ -81,28 +83,43 @@
     (ngit--write-ref repo ref hex (ngit-resolve-ref repo ref) nil t)
     (ngit-bisect--log-mark repo state hex command)))
 
-(defun ngit-bisect--reachable (repo starts &optional stop)
-  "Return reachable commit names from STARTS, excluding names in STOP."
-  (let ((seen (make-hash-table :test 'equal)) (out nil) (stack (copy-sequence starts)))
-    (while stack
-      (let ((hex (pop stack)))
-        (unless (or (gethash hex seen) (and stop (gethash hex stop)))
-          (puthash hex t seen)
-          (push hex out)
-          (dolist (p (ngit-commit-parents repo hex)) (push p stack)))))
-    (nreverse out)))
+(defun ngit-bisect--paths (repo)
+  "Read the single-quoted path arguments persisted by bisect start."
+  (let ((data (ngit-bisect--read-file repo "BISECT_NAMES"))
+        (pos 0) (paths nil))
+    (when data
+      (while (string-match "\\S-" data pos)
+        (setq pos (match-beginning 0))
+        (let ((value "") (more t))
+          (while more
+            (unless (eq (aref data pos) ?')
+              (ngit--die "fatal: Badly quoted content in file '%s'" "BISECT_NAMES"))
+            (let ((end (string-search "'" data (1+ pos))))
+              (unless end
+                (ngit--die "fatal: Badly quoted content in file '%s'" "BISECT_NAMES"))
+              (setq value (concat value (substring data (1+ pos) end))
+                    pos (1+ end)))
+            (setq more (and (< (+ pos 2) (length data))
+                            (eq (aref data pos) ?\\)
+                            (memq (aref data (1+ pos)) '(?' ?!))
+                            (eq (aref data (+ pos 2)) ?')))
+            (when more
+              (setq value (concat value (substring data (1+ pos) (+ pos 2)))
+                    pos (+ pos 2))))
+          (push value paths))))
+    (nreverse paths)))
 
-(defun ngit-bisect--interesting (repo bad good)
-  (let ((excluded (make-hash-table :test 'equal)))
-    (dolist (hex (ngit-bisect--reachable repo good)) (puthash hex t excluded))
-    (ngit-bisect--reachable repo (list bad) excluded)))
-
-(defun ngit-bisect--walk-order (repo bad good)
-  "Return bisect.c's reversed prepared revision-list order."
+(defun ngit-bisect--walk-order (repo bad good paths)
+  "Return bisect.c's reversed prepared revision list."
   (let ((ngit--commit-table (make-hash-table :test 'equal))
         (ngit--rv-repo nil) (ngit--rv-commits nil)
         (ngit--rv-limited nil) (ngit--rv-first-parent nil)
-        (ngit--rv-paths nil) (ngit--rv-dense t)
+        (ngit--rv-paths
+         (when paths
+           (let* ((root (or (ngit-repo-toplevel repo) default-directory))
+                  (default-directory root) (ngit--invocation-directory root))
+             (ngit--log-pathspec repo paths))))
+        (ngit--rv-dense t)
         (ngit--rv-simplify-history t) (ngit--rv-rewrite-parents nil)
         (ngit--rv-topo nil) (ngit--rv-max-age nil) (ngit--rv-min-age nil)
         (ngit--rv-min-parents 0) (ngit--rv-max-parents -1)
@@ -110,23 +127,24 @@
         (ngit--rv-reverse nil) (ngit--rv-boundary nil)
         (ngit--rv-no-walk nil) (starts nil) (out nil))
     (push (cons (ngit-commit bad) 0) starts)
-    (dolist (hex good) (push (cons (ngit-commit hex) ngit-uninteresting) starts))
+    (dolist (hex good)
+      (push (cons (ngit-commit hex) (logior ngit-uninteresting ngit-bottom)) starts))
     (ngit-walk-prepare repo (nreverse starts))
     (dolist (c ngit--rv-commits)
-      (unless (ngit--has c ngit-uninteresting) (push (ngit--c-hex c) out)))
+      (unless (ngit--has c ngit-uninteresting) (push c out)))
     out))
 
-(defun ngit-bisect--weight (repo hex interesting)
+(defun ngit-bisect--weight (hex parents testable)
   (let ((seen (make-hash-table :test 'equal)) (stack (list hex)) (n 0))
     (while stack
       (let ((one (pop stack)))
-        (when (and (gethash one interesting) (not (gethash one seen)))
+        (when (and (gethash one parents) (not (gethash one seen)))
           (puthash one t seen)
-          (setq n (1+ n))
-          (dolist (p (ngit-commit-parents repo one)) (push p stack)))))
+          (when (gethash one testable) (setq n (1+ n)))
+          (dolist (p (cdr (gethash one parents))) (push p stack)))))
     n))
 
-(defun ngit-bisect--weights (repo names interesting)
+(defun ngit-bisect--weights (names parents testable)
   "Return memoized bisect weights for NAMES.
 Single-parent chains are filled once; only merge commits need a reachability
 count, matching bisect.c's cheap path for ordinary history."
@@ -138,17 +156,15 @@ count, matching bisect.c's cheap path for ordinary history."
             (let ((known (gethash hex weights)))
               (if known
                   (setq base known done t)
-                (let ((parents nil))
-                  (dolist (p (ngit-commit-parents repo hex))
-                    (when (gethash p interesting) (push p parents)))
+                (let ((links (cdr (gethash hex parents))))
                   (cond
-                   ((null parents) (push hex path) (setq base 0 done t))
-                   ((null (cdr parents)) (push hex path) (setq hex (car parents)))
+                   ((null links) (push hex path) (setq base 0 done t))
+                   ((null (cdr links)) (push hex path) (setq hex (car links)))
                    (t
-                    (puthash hex (ngit-bisect--weight repo hex interesting) weights)
+                    (puthash hex (ngit-bisect--weight hex parents testable) weights)
                     (setq base (gethash hex weights) done t)))))))
           (dolist (one path)
-            (setq base (1+ base))
+            (when (gethash one testable) (setq base (1+ base)))
             (puthash one base weights)))))
     weights))
 
@@ -168,19 +184,36 @@ count, matching bisect.c's cheap path for ordinary history."
          (choice (nth index items)))
     (if (and (equal choice bad) (> index 0)) (nth (1- index) items) choice)))
 
+(defun ngit-bisect--halfway-p (weight total)
+  (let ((difference (abs (- (* 2 weight) total))))
+    (or (<= difference 1) (< difference (/ total 1024)))))
+
 (defun ngit-bisect--choose (repo bad good skipped)
   "Return (HEX WEIGHT TOTAL TRIED) for the next candidate."
-  (let* ((names (ngit-bisect--interesting repo bad good))
-         (order (ngit-bisect--walk-order repo bad good))
-         (set (make-hash-table :test 'equal)) (weighted nil) weights)
-    (dolist (hex names) (puthash hex t set))
-    (setq weights (ngit-bisect--weights repo names set))
+  (let* ((walk (ngit-bisect--walk-order repo bad good (ngit-bisect--paths repo)))
+         (order (mapcar (lambda (c) (ngit--c-hex c)) walk))
+         (parents (make-hash-table :test 'equal))
+         (testable (make-hash-table :test 'equal))
+         (names nil) (weighted nil) weights)
+    (dolist (c walk)
+      (let ((hex (ngit--c-hex c)))
+        (puthash hex
+                 (cons t (mapcar (lambda (c) (ngit--c-hex c))
+                                 (seq-remove (lambda (p) (ngit--has p ngit-uninteresting))
+                                             (ngit--c-parents c))))
+                 parents)
+        (unless (ngit--has c ngit-treesame)
+          (puthash hex t testable)
+          (push hex names))))
+    (setq weights (ngit-bisect--weights order parents testable))
     (let ((total (length names)))
       (dolist (hex names)
         (let* ((weight (gethash hex weights))
                (distance (min weight (- total weight))))
           (push (list hex weight distance) weighted)))
-      (if skipped
+      (cond
+       ((zerop total) (list nil nil 0 nil))
+       (skipped
           (let ((ordered (sort weighted
                                (lambda (a b)
                                  (if (= (nth 2 a) (nth 2 b))
@@ -194,53 +227,39 @@ count, matching bisect.c's cheap path for ordinary history."
                 (if (gethash (car item) skipped) (push (car item) tried)
                   (push item kept)))
               (setq kept (nreverse kept) tried (nreverse tried))
-              (let* ((chosen (ngit-bisect--skip-away (mapcar #'car kept) bad))
-                     (item (assoc chosen kept)))
-                (ignore item)
-                (list chosen reported-weight total tried))))
+              (let ((chosen (ngit-bisect--skip-away (mapcar #'car kept) bad)))
+                (list chosen reported-weight total tried)))))
+       (t
         (let ((best nil) (best-distance -1)
               (assigned (make-hash-table :test 'equal)) (counted 0))
-          ;; Seed roots exactly as do_find_bisection does.  Their weights do
-          ;; not take the early halfway shortcut.
+          ;; Assign roots, then merges, then single-parent commits.
           (dolist (hex order)
-            (let ((parents 0))
-              (dolist (p (ngit-commit-parents repo hex))
-                (when (gethash p set) (setq parents (1+ parents))))
-              (when (= parents 0)
-                (puthash hex t assigned)
-                (setq counted (1+ counted)))))
-          ;; Merge weights are counted before the single-parent fill loop.
+            (unless (cdr (gethash hex parents))
+              (puthash hex t assigned)
+              (setq counted (1+ counted))))
           (dolist (hex order)
-            (let ((parents 0))
-              (dolist (p (ngit-commit-parents repo hex))
-                (when (gethash p set) (setq parents (1+ parents))))
-              (when (> parents 1)
+            (when (cddr (gethash hex parents))
+              (puthash hex t assigned)
+              (setq counted (1+ counted))
+              (when (and (not best) (gethash hex testable)
+                         (ngit-bisect--halfway-p (gethash hex weights) total))
+                (setq best (assoc hex weighted)))))
+          (while (and (not best) (< counted (length order)))
+            (dolist (hex order)
+              (when (and (not (gethash hex assigned))
+                         (gethash (cadr (gethash hex parents)) assigned))
                 (puthash hex t assigned)
                 (setq counted (1+ counted))
-                (when (and (not best)
-                           (<= (abs (- (* 2 (gethash hex weights)) total)) 1))
+                (when (and (not best) (gethash hex testable)
+                           (ngit-bisect--halfway-p (gethash hex weights) total))
                   (setq best (assoc hex weighted))))))
-          ;; A single-parent weight becomes known as soon as one interesting
-          ;; parent is known.  Scan in the reversed prepared-list order.
-          (while (and (not best) (< counted total))
-            (dolist (hex order)
-              (unless (gethash hex assigned)
-                (let ((known nil))
-                  (dolist (p (ngit-commit-parents repo hex))
-                    (when (and (not known) (gethash p set) (gethash p assigned))
-                      (setq known t)))
-                  (when known
-                    (puthash hex t assigned)
-                    (setq counted (1+ counted))
-                    (when (and (not best)
-                               (<= (abs (- (* 2 (gethash hex weights)) total)) 1))
-                      (setq best (assoc hex weighted))))))))
           (unless best
             (dolist (hex order)
               (let ((item (assoc hex weighted)))
-                (when (> (nth 2 item) best-distance)
+                (when (and item (> (nth 2 item) best-distance))
                   (setq best item best-distance (nth 2 item))))))
-          (list (car best) (nth 1 best) total nil))))))
+          (list (car best) (nth 1 best) total nil)))))))
+
 
 (defun ngit-bisect--refs (repo terms)
   (let ((bad (ngit-resolve-ref repo (concat "refs/bisect/" (car terms))))
@@ -274,16 +293,19 @@ count, matching bisect.c's cheap path for ordinary history."
   (ngit--switch-run repo (list "-q" "--detach" hex) t)
   (ngit--emit "[" hex "] " (ngit-bisect--subject repo hex) "\n"))
 
-(defun ngit-bisect--only-skipped (repo term bad tried)
+(defun ngit-bisect--only-skipped (repo term bad good tried show-bad)
   (let ((log "# only skipped commits left to test\n"))
-    (dolist (one (cons bad (reverse tried)))
-      (setq log (concat log "# possible first " term " commit: [" one "] "
-                        (ngit-bisect--subject repo one) "\n")))
+    (dolist (commit (nreverse (ngit-bisect--walk-order repo bad good
+                                                       (ngit-bisect--paths repo))))
+      (let ((one (ngit--c-hex commit)))
+        (setq log (concat log "# possible first " term " commit: [" one "] "
+                          (ngit-bisect--subject repo one) "\n"))))
     (ngit-bisect--write-file repo "BISECT_LOG" log t))
   (ngit--emit "There are only 'skip'ped commits left to test.\nThe first "
               term " commit could be any of:\n")
   (dolist (one tried) (ngit--emit one "\n"))
-  (ngit--emit bad "\nWe cannot bisect more!\n")
+  (when show-bad (ngit--emit bad "\n"))
+  (ngit--emit "We cannot bisect more!\n")
   (throw 'ngit-bisect-status 2))
 
 (defun ngit-bisect--check-ancestors (repo bad good skipped)
@@ -339,11 +361,17 @@ count, matching bisect.c's cheap path for ordinary history."
     (let* ((choice (ngit-bisect--choose repo bad good skipped))
            (hex (nth 0 choice)) (weight (nth 1 choice)) (all (nth 2 choice))
            (tried (nth 3 choice)))
+      (when (and (zerop all) (member bad good))
+        (ngit--emit (format "%s was both %s and %s\n" bad (cdr terms) (car terms)))
+        (throw 'ngit-bisect-status 1))
+      (when (zerop all)
+        (ngit-native-write-stderr "No testable commit found.\nMaybe you started with bad path arguments?\n")
+        (throw 'ngit-bisect-status 4))
       (unless hex
-        (ngit-bisect--only-skipped repo (car terms) bad tried))
+        (ngit-bisect--only-skipped repo (car terms) bad good tried nil))
       (if (equal hex bad)
           (if tried
-              (ngit-bisect--only-skipped repo (car terms) bad tried)
+              (ngit-bisect--only-skipped repo (car terms) bad good tried t)
             (ngit-bisect--show-first-bad repo bad (car terms))
             'found)
         (let ((left (- all weight 1)) (steps (ngit-bisect--steps all)))
@@ -355,10 +383,17 @@ count, matching bisect.c's cheap path for ordinary history."
           'continue)))))
 
 (defun ngit-bisect--start (repo args)
-  (let ((raw-head nil) (revs nil))
-    (dolist (a args)
-      (when (string-prefix-p "-" a) (ngit--die "error: unrecognized option: '%s'" a))
-      (push (ngit-bisect--resolve-commit repo a) revs))
+  (let ((raw-head nil) (revs nil) (remaining args)
+        (separator (member "--" args)))
+    (while (and remaining (not (equal (car remaining) "--")))
+      (let ((arg (car remaining)))
+        (when (string-prefix-p "--" arg)
+          (ngit--die-with 1 "error: unrecognized option: '%s'" arg))
+        (let ((commit (ngit-rev-try repo (concat arg "^{commit}"))))
+          (cond (commit (push commit revs) (setq remaining (cdr remaining)))
+                (separator (ngit--die "fatal: '%s' does not appear to be a valid revision" arg))
+                (t (setq separator remaining) (setq remaining nil))))))
+    (setq remaining (or separator remaining))
     (setq revs (nreverse revs))
     (when (ngit-bisect--read-file repo "BISECT_START")
       (ngit--switch-run repo (list (ngit-bisect--read-file repo "BISECT_START")) t))
@@ -369,7 +404,11 @@ count, matching bisect.c's cheap path for ordinary history."
      (concat (if (and raw-head (string-prefix-p "ref: refs/heads/" raw-head))
                  (substring raw-head 16)
                (or (ngit-resolve-ref repo "HEAD") "")) "\n"))
-    (ngit-bisect--write-file repo "BISECT_NAMES" "\n")
+    (ngit-bisect--write-file
+     repo "BISECT_NAMES"
+     (concat (when (cdr remaining)
+               (concat " " (mapconcat #'ngit-bisect--quote remaining " ")))
+             "\n"))
     (when revs
       (let ((terms (cons "bad" "good")) (first t))
         (ngit-bisect--write-file repo "BISECT_TERMS" "bad\ngood\n")
@@ -377,21 +416,28 @@ count, matching bisect.c's cheap path for ordinary history."
           (ngit-bisect--write-mark repo (if first "bad" "good") hex terms nil)
           (setq first nil))))
     (ngit-bisect--write-file repo "BISECT_LOG" (ngit-bisect--start-line args) t)
-    (catch 'ngit-bisect-next
-      (ngit-bisect--next repo (cons "bad" "good")))))
+    (condition-case err
+        (catch 'ngit-bisect-next
+          (ngit-bisect--next repo (cons "bad" "good")))
+      (ngit-fatal
+       (when (and (cdr remaining) (= (or (nth 2 err) 128) 1))
+         (ngit-bisect--clean repo))
+       (signal (car err) (cdr err))))))
 
 (defun ngit-bisect--state (repo state revs)
+  (when (and (member state '("good" "bad"))
+             (not (ngit-bisect--read-file repo "BISECT_TERMS")))
+    (ngit-bisect--write-file repo "BISECT_TERMS" "bad\ngood\n"))
   (unless (ngit-bisect--read-file repo "BISECT_START")
     (ngit--die-with 1 "You need to start by \"git bisect start\"\n"))
   (let* ((terms (ngit-bisect--terms repo))
-         (resolved (if revs (mapcar (lambda (r) (ngit-bisect--resolve-commit repo r)) revs)
-                     (list (or (ngit-resolve-ref repo "BISECT_HEAD")
-                               (ngit-resolve-ref repo "HEAD"))))))
-    (when (and (member state '("good" "bad"))
-               (not (file-exists-p (ngit-bisect--path repo "BISECT_TERMS"))))
-      (ngit-bisect--write-file repo "BISECT_TERMS" "bad\ngood\n"))
-    (when (and (string= state (car terms)) (cdr resolved))
-      (ngit--die "'git bisect %s' can take only one argument." state))
+         (resolved
+          (progn
+            (when (and (string= state (car terms)) (cdr revs))
+              (ngit--die-with 1 "error: 'git bisect %s' can take only one argument." state))
+            (if revs (mapcar (lambda (r) (ngit-bisect--resolve-commit repo r)) revs)
+              (list (or (ngit-resolve-ref repo "BISECT_HEAD")
+                        (ngit-resolve-ref repo "HEAD")))))))
     (dolist (hex resolved)
       (ngit-bisect--write-mark repo state hex terms t)
       (let ((expected (ngit-resolve-ref repo "BISECT_EXPECTED_REV")))
@@ -485,7 +531,10 @@ count, matching bisect.c's cheap path for ordinary history."
     (let ((sub (car args)) (rest (cdr args)))
       (cond
        ((or (null sub) (string= sub "start"))
-        (ngit-bisect--start repo (if sub rest nil)) 0)
+        (let ((status (catch 'ngit-bisect-status
+                        (ngit-bisect--start repo (if sub rest nil)) 0)))
+          (when (/= status 0) (ngit-bisect--clean repo))
+          status))
        ((member sub '("good" "bad" "skip"))
         (ngit-bisect--state repo sub rest) 0)
        ((string= sub "reset") (ngit-bisect--reset repo rest))

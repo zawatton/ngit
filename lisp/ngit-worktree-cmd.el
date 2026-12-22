@@ -175,6 +175,26 @@
          (aset ,view 5 (file-name-as-directory (ngit--setup-path objects default-directory)))))
      ,@body))
 
+(defun ngit-worktree-cmd--start-commit (repo name)
+  (let ((oid (ngit-rev-try repo name)))
+    (and oid (ngit-rev-lookup-commit repo oid))))
+
+(defun ngit-worktree-cmd--tracking-start (repo name)
+  "Find the tracking ref for NAME, honoring checkout.defaultRemote."
+  (let ((source (concat "refs/heads/" name))
+        (default (ngit-config-get repo "checkout.defaultremote"))
+        hits preferred)
+    (dolist (entry (ngit-config-entries repo))
+      (let ((key (car entry)))
+        (when (and (string-prefix-p "remote." key)
+                   (string-suffix-p ".fetch" key))
+          (let* ((remote (substring key 7 -6))
+                 (ref (ngit-rev--apply-refspecs (list (cdr entry)) source)))
+            (when (and ref (ngit-resolve-ref repo ref) (not (assoc remote hits)))
+              (push (cons remote ref) hits)
+              (when (equal remote default) (setq preferred ref)))))))
+    (or preferred (and (null (cdr hits)) (cdar hits)))))
+
 (defun ngit-worktree-cmd--check-index (view &optional removal)
   (let* ((override (getenv "GIT_INDEX_FILE"))
          (errno (and override (ngit--config-access-error (ngit-index-file view)))))
@@ -208,9 +228,9 @@
                (setq lock-reason (if (string= arg "--reason")
                                      (or (pop args) (ngit--option-missing "worktree add" arg))
                                    (substring arg 9))))
-              ((string= arg "--") (setq positionals (append (nreverse positionals) args)
+              ((string= arg "--") (setq positionals (append (reverse args) positionals)
                                           args nil))
-              ((string-prefix-p "-" arg)
+              ((and (not (string= arg "-")) (string-prefix-p "-" arg))
                (or (ngit--option-error "worktree add" arg "error: unknown option '%s'"
                                        (string-remove-prefix "--" (string-remove-prefix "-" arg)))
                    (when (and (null args) (equal arg "--reason"))
@@ -226,15 +246,20 @@
       (ngit--die "fatal: options '-b' and '--detach' cannot be used together"))
     (let* ((path-arg (car positionals))
            (start (or (cadr positionals) "HEAD"))
+           (start (if (string= start "-") "@{-1}" start))
            (path (directory-file-name (expand-file-name path-arg default-directory)))
            (head-name (let ((raw (ngit-read-ref repo "HEAD")))
                         (and raw (string-prefix-p "ref: refs/heads/" raw)
                              (substring raw 16))))
-           (hex (condition-case nil
-                    (ngit-peel repo (ngit-rev-parse repo start) 'commit)
-                  (error nil)))
+           (hex (ngit-worktree-cmd--start-commit repo start))
+           (tracking (and (null hex) (cadr positionals) (not detach)
+                          (ngit-worktree-cmd--tracking-start repo start)))
            (branch nil) (raw-head nil))
-      (unless hex (ngit--die "fatal: invalid reference: %s" start))
+      (when tracking
+        (setq new-branch start start tracking))
+      (unless (or hex (and (cadr positionals) (not detach)
+                           (setq hex (ngit-worktree-cmd--start-commit repo start))))
+        (ngit--die "fatal: invalid reference: %s" start))
       (cond
        (new-branch
         (ngit-worktree-cmd--create-branch repo new-branch start head-name)
@@ -269,7 +294,9 @@
           (ngit-native-write-stderr
            (format (if branch "Preparing worktree (checking out '%s')\n"
                      "Preparing worktree (detached HEAD %s)\n")
-                   (or branch (ngit-abbrev repo hex)))))
+                   (cond ((and branch (string= start "@{-1}")) start)
+                         (branch branch)
+                         (t (ngit-abbrev repo hex))))))
         (ngit-make-directory admin t)
         ;; add_worktree() in builtin/worktree.c pre-locks the incomplete tree;
         ;; --lock preserves the requested/default reason after checkout succeeds.

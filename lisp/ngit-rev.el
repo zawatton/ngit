@@ -22,6 +22,19 @@
   "Byte-indexed table: non-nil for hex digits of either case.
 The packed-refs scan accepts both, as its former case-folding regexp did.")
 
+(defun ngit-refname-bytes (name)
+  "Return the bytes of NAME as used by Git's refs backend."
+  (if (and (multibyte-string-p name) (/= (string-bytes name) (length name)))
+      (encode-coding-string name 'utf-8)
+    name))
+
+(defun ngit-refname-text (name)
+  "Decode ref NAME for presentation or config."
+  (if (and (not (multibyte-string-p name))
+           (string-match-p "[\200-\377]" name))
+      (decode-coding-string name 'utf-8)
+    name))
+
 (defun ngit--packed-refs (repo)
   "Return an alist (REFNAME . HEX) from REPO's packed-refs (cached)."
   (or (aref repo 4)
@@ -66,7 +79,8 @@ alist (the cache is replaced, never edited) starts a fresh entry.")
 
 (defun ngit--packed-ref (repo name)
   "The packed value of ref NAME in REPO, or nil."
-  (let ((alist (ngit--packed-refs repo)) (index ngit--packed-refs-index))
+  (let ((name (ngit-refname-bytes name))
+        (alist (ngit--packed-refs repo)) (index ngit--packed-refs-index))
     (unless (eq (car index) alist)
       (setq index (list alist 0) ngit--packed-refs-index index))
     (let ((cell (cdr index)))
@@ -466,105 +480,11 @@ branch without a usable upstream dies with git's message."
   (require 'ngit-date)
   (ngit--parse-approxidate spec t))
 
-(defun ngit-rev--entry-time (line)
-  "(STAMP . TZ) of reflog LINE."
-  (let* ((tab (or (string-search "\t" line) (length line)))
-         (parts (split-string (substring line 0 tab) " " t))
-         (n (length parts)))
-    (cons (string-to-number (nth (- n 2) parts)) (nth (1- n) parts))))
+(declare-function ngit-rev--reflog-at "ngit-rev-reflog" (repo base n at))
 
 (defun ngit-rev-reflog-at (repo base n &optional at)
-  "The object name of BASE@{N}: the new value in its Nth newest reflog entry.
-With AT (N nil), BASE@{date}: the newest entry made at or before time AT
-(read_ref_at), warning when the log only goes back to a later time.
-An empty BASE is the current branch (or HEAD when detached).  Other
-names are found like dwim_log: the first ref rule that resolves and has
-a reflog, its own or its symref target's.  nil when there is none.  N
-equal to the entry count gives the oldest entry's old value when that
-is not null; otherwise a log with N or fewer entries dies (silently
-under `ngit-rev-quietly')."
-  (let* ((it (and (string-search "@{" base) (ngit-rev-interpret-branch repo base)))
-         (log nil) (label base))
-    (cond
-     ((string= base "")
-      (let ((head (ngit-read-ref repo "HEAD")))
-        (setq log (if (and head (string-prefix-p "ref: " head)) (substring head 5) "HEAD")
-              label (if (string-prefix-p "refs/heads/" log) (substring log 11) "HEAD"))))
-     ;; An upstream or push ref is the one candidate.
-     ((cdr it) (when (file-exists-p (ngit-rev--log-file repo (car it)))
-                 (setq log (car it))))
-     (t
-      (let ((name (if it (car it) base)) (rules ngit--ref-rules))
-        (unless (and (string-search "@{" base) (null it))
-          (while (and rules (not log))
-            (let* ((full (format (car rules) name))
-                   (val (and (or (string-prefix-p "refs/" full)
-                                 (let ((case-fold-search nil))
-                                   (string-match-p "\\`[A-Z_]+\\'" full)))
-                             (ngit-resolve-ref repo full))))
-              (when val
-                (let ((target full) (raw nil) (k 0))
-                  (while (and (< k 10) (setq raw (ngit-read-ref repo target))
-                              (string-prefix-p "ref: " raw))
-                    (setq target (substring raw 5) k (1+ k)))
-                  (cond ((file-exists-p (ngit-rev--log-file repo full)) (setq log full))
-                        ((file-exists-p (ngit-rev--log-file repo target)) (setq log target))))))
-            (setq rules (cdr rules)))))))
-    (when log
-      (let* ((file (ngit-rev--log-file repo log))
-             (lines (and (file-exists-p file)
-                         (split-string (ngit--read-file file) "\n" t)))
-             (count (length lines))
-             (null-old (lambda (line) (string-prefix-p (make-string 40 ?0) line))))
-        ;; An empty log still gives the ref itself for @{0}.
-        (when (= count 0)
-          (if (eql n 0)
-              (setq lines (list (concat (make-string 41 ?0) (ngit-resolve-ref repo log)))
-                    count 1)
-            (if ngit-rev-quietly (ngit--die-with 128 "")
-              (ngit--die "fatal: log for %s is empty" log))))
-        (if at
-            (let ((ref-hex (ngit-resolve-ref repo log)) (rev (reverse lines))
-                  (prev nil) (found nil) (warn nil))
-              (require 'ngit-log)
-              (setq warn (lambda (fmt line)
-                           (let ((tm (ngit-rev--entry-time line)))
-                             (ngit-native-write-stderr
-                              (concat "warning: " (format fmt (ngit-show-date (car tm) (cdr tm) '(rfc)))
-                                      "\n")))))
-              (while (and rev (not found))
-                (let* ((line (car rev)) (new (substring line 41 81)))
-                  (if (> (car (ngit-rev--entry-time line)) at)
-                      (setq prev line rev (cdr rev))
-                    (setq found
-                          (cond
-                           ((and prev (not (funcall null-old prev)))
-                            (unless (string-prefix-p new prev)
-                              (funcall warn (concat "log for ref " log " has gap after %s") line))
-                            new)
-                           ((= (car (ngit-rev--entry-time line)) at) new)
-                           (t (unless (equal new ref-hex)
-                                (funcall warn (concat "log for ref " log " unexpectedly ended on %s")
-                                         line))
-                              ref-hex))))))
-              ;; Time 0 (never) reads as an entry count of -1: too few entries.
-              (when (= at 0)
-                (if ngit-rev-quietly (ngit--die-with 128 "")
-                  (ngit--die "fatal: log for '%s' only has %d entries" label count)))
-              (or found
-                  (let ((oldest (car lines)))
-                    (unless ngit-rev-quietly
-                      (funcall warn (concat "log for '" label "' only goes back to %s") oldest))
-                    (if (funcall null-old oldest) (substring oldest 41 81) (substring oldest 0 40)))))
-        ;; One past the newest entries is the oldest entry's old value,
-        ;; unless that is the null object (the ref was created there).
-        (if (and (= n count) (> count 0)
-                 (not (string-prefix-p "0000000000000000000000000000000000000000" (car lines))))
-            (substring (car lines) 0 40)
-          (when (>= n count)
-            (if ngit-rev-quietly (ngit--die-with 128 "")
-              (ngit--die "fatal: log for '%s' only has %d entries" label count)))
-          (substring (nth (- count 1 n) lines) 41 81)))))))
+  (require 'ngit-rev-reflog)
+  (ngit-rev--reflog-at repo base n at))
 
 (defun ngit--resolve-base (repo name)
   (cond
@@ -609,17 +529,12 @@ argument unknown.  The quotes are restored from `format-message'."
 (defvar ngit-rev-diagnose-prefix nil
   "Whether misspelling diagnostics should suggest invocation-relative paths.")
 
-(defun ngit-rev-misspelt-error (repo arg err)
-  "Return Git's diagnostic for ARG after its revision lookup failed with ERR."
-  (when (or (string-prefix-p ":" arg) (ngit-rev--colon arg))
-    (let ((ngit-rev-only-to-die t)
-          (ngit-rev-diagnose-prefix t))
-      (condition-case diagnostic
-          (progn (ngit-rev-parse repo arg) nil)
-        (ngit-fatal (cadr diagnostic))
-        (ngit-rev-unknown-name nil)
-        (error (or (ngit-rev-specific-error err)
-                   (signal (car diagnostic) (cdr diagnostic))))))))
+(declare-function ngit-rev--diagnose-name "ngit-rev-diagnostics" (repo arg err))
+
+(defun ngit-rev-misspelt-error (repo arg &optional err)
+  "Return Git's diagnostic for ARG after its revision lookup failed."
+  (require 'ngit-rev-diagnostics)
+  (ngit-rev--diagnose-name repo arg err))
 
 (defun ngit-rev-parent-shorthand (repo arg)
   "Expand ARG as rev-parse's try_parent_shorthands, or return nil.
@@ -753,6 +668,69 @@ trailing digits after `~' or `^' are a count, and the rest is the base."
   (signal 'ngit-rev-unknown-name
           (list (format "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev))))
 
+(declare-function ngit-rev--name-failed "ngit-rev-diagnostics" (err))
+(declare-function ngit-rev--read-failed "ngit-rev-diagnostics" (err))
+(declare-function ngit-rev--type-error "ngit-rev-diagnostics" (hex actual want))
+(declare-function ngit-rev--onion-error "ngit-rev-diagnostics" (name actual want))
+
+(defun ngit-rev-try (repo rev)
+  "Resolve REV, returning nil for an ordinary lookup miss."
+  (condition-case err
+      (ngit-rev-parse repo rev)
+    (ngit-fatal (signal (car err) (cdr err)))
+    (ngit-rev-unknown-name nil)
+    (error
+     (require 'ngit-rev-diagnostics)
+     (ngit-rev--name-failed err))))
+
+(defun ngit-rev-read (repo hex)
+  "Read HEX, returning nil when the object is missing."
+  (condition-case err
+      (ngit-read-object repo (ngit-unhex hex))
+    (error
+     (require 'ngit-rev-diagnostics)
+     (ngit-rev--read-failed err))))
+
+(defun ngit-rev-lookup-commit (repo hex &optional quiet)
+  "Look up HEX as a commit, following tags as in lookup_commit_reference."
+  (let* ((obj (ngit-rev-read repo hex))
+         (type (car obj)))
+    (cond ((eq type 'commit) hex)
+          ((eq type 'tag)
+           (let ((target (ngit-header (ngit-parse-commit (cdr obj)) "object")))
+             (and target (ngit-rev-lookup-commit repo target quiet))))
+          ((and type (not quiet))
+           (require 'ngit-rev-diagnostics)
+           (ngit-rev--type-error hex type 'commit)
+           nil))))
+
+(defun ngit-rev-lookup-tree (repo hex)
+  "Look up HEX as a tree, following commits and tags."
+  (let ((obj (ngit-rev-read repo hex)))
+    (pcase (car obj)
+      ('tree hex)
+      ('commit (ngit-header (ngit-parse-commit (cdr obj)) "tree"))
+      ('tag (let ((target (ngit-header (ngit-parse-commit (cdr obj)) "object")))
+              (and target (ngit-rev-lookup-tree repo target)))))))
+
+(defun ngit-rev--peel-onion (repo hex want name)
+  "Dereference HEX to WANT for a type suffix in NAME."
+  (let* ((obj (ngit-rev-read repo hex))
+         (type (car obj)))
+    (cond ((null type) nil)
+          ((or (eq want 'object) (eq type want)) hex)
+          ((eq type 'tag)
+           (let ((target (ngit-header (ngit-parse-commit (cdr obj)) "object")))
+             (and target (ngit-rev--peel-onion repo target want name))))
+          ((null want) hex)
+          ((eq type 'commit)
+           (let ((tree (ngit-header (ngit-parse-commit (cdr obj)) "tree")))
+             (and tree (ngit-rev--peel-onion repo tree want name))))
+          (t
+           (require 'ngit-rev-diagnostics)
+           (ngit-rev--onion-error name type want)
+           nil))))
+
 (defun ngit-rev-parse (repo rev)
   "Return the hex object name for revision REV, or signal an error."
   (if (not (string-prefix-p ":" rev))
@@ -784,7 +762,9 @@ trailing digits after `~' or `^' are a count, and the rest is the base."
         ;; matches TEXT; REV^{/} is REV's commit.
         (let* ((end (ngit-rev--onion-end spec pos))
                (pattern (substring spec (+ pos 3) (1- end))))
-          (setq hex (ngit-peel repo hex 'commit) pos end)
+          (setq hex (or (ngit-rev--peel-onion repo hex 'commit (substring spec 0 end))
+                        (ngit-rev--unknown-name rev (and colon spec)))
+                pos end)
           (unless (string= pattern "")
             (require 'ngit-rev-oneline)
             (require 'ngit-log)
@@ -793,18 +773,22 @@ trailing digits after `~' or `^' are a count, and the rest is the base."
        ((and (string-match "\\^{\\([a-z]*\\)}" spec pos)
              (= (match-beginning 0) pos))
         (let ((type (match-string 1 spec)))
-          (setq pos (match-end 0)
-                hex (if (string= type "")
-                        (ngit-peel repo hex nil)
-                      (ngit-peel repo hex (intern type))))))
+          (setq pos (match-end 0))
+          (unless (member type '("" "commit" "tag" "tree" "blob" "object"))
+            (ngit-rev--unknown-name rev (and colon spec)))
+          (setq hex (or (ngit-rev--peel-onion
+                         repo hex (unless (string= type "") (intern type))
+                         (substring spec 0 pos))
+                        (ngit-rev--unknown-name rev (and colon spec))))))
        ((string-match "\\([~^]\\)\\([0-9]*\\)" spec pos)
         (let* ((op (match-string 1 spec))
                (digits (match-string 2 spec))
                (n (if (string= digits "") 1 (string-to-number digits))))
           (unless (= (match-beginning 0) pos)
-            (error "fatal: invalid revision syntax: %s" rev))
+            (ngit-rev--unknown-name rev (and colon spec)))
           (setq pos (match-end 0))
-          (setq hex (ngit-peel repo hex 'commit))
+          (setq hex (or (ngit-rev-lookup-commit repo hex t)
+                        (ngit-rev--unknown-name rev (and colon spec))))
           (if (string= op "~")
               (dotimes (_ n)
                 (setq hex (or (car (ngit-commit-parents repo hex))
@@ -812,7 +796,7 @@ trailing digits after `~' or `^' are a count, and the rest is the base."
             (unless (= n 0)
               (setq hex (or (nth (1- n) (ngit-commit-parents repo hex))
                             (ngit-rev--unknown-name rev (and colon spec))))))))
-       (t (error "fatal: invalid revision syntax: %s" rev))))
+       (t (ngit-rev--unknown-name rev (and colon spec)))))
     (when path
       (when (or (string-prefix-p "./" path) (string-prefix-p "../" path))
         (require 'ngit-rev-index)

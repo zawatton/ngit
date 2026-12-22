@@ -81,15 +81,16 @@
                   ((string-match "\\`\\(?:refs/\\)?stash@{\\([0-9]+\\)}\\'" arg)
                    (string-to-number (match-string 1 arg)))))
          (logs (and n (reverse (ngit--stash-log repo))))
-         (line (and n (nth n logs)))
+         (line (and n (< n (length logs)) (nth n logs)))
          (hex (if n
                   (if line (substring line 41 81)
                     (if (null logs) (ngit--die-with 1 "No stash entries found.")
-                      (ngit--die-with 128 "fatal: log for 'stash' only has %d entries" (length logs))))
-                (condition-case nil (ngit-rev-parse repo arg)
-                  (ngit-rev-unknown-name
-                   (ngit--die-with 1 "error: %s is not a valid reference"
-                                   (if (equal arg "") "refs/stash@{}" arg)))))))
+                      (ngit--die "fatal: log for '%s' only has %d entries"
+                                 (if (string-prefix-p "stash@{" arg) "stash" "refs/stash")
+                                 (length logs))))
+                (or (ngit-rev-try repo arg)
+                    (ngit--die-with 1 "error: %s is not a valid reference"
+                                    (if (equal arg "") "refs/stash@{}" arg))))))
     ;; A path lookup leaves the object type to be determined by commit
     ;; parsing. Plain object names can already identify a noncommit.
     (ngit--stash-check-shape repo hex arg (not (ngit-rev--colon arg)))
@@ -1105,7 +1106,7 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
           (when (equal a "-h") (ngit--option-help (concat "stash " command)))
           (cond ((string= a "--index") (setq restore-index t))
                 ((member a '("-q" "--quiet")) (setq quiet t))
-                ((string-prefix-p "-" a)
+                ((and (not (string= a "-")) (string-prefix-p "-" a))
                  (if (ngit--option-error (concat "stash " command) a "error: unknown option '%s'"
                                          (string-remove-prefix "--" (string-remove-prefix "-" a)))
                      nil

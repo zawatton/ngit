@@ -484,15 +484,18 @@ before traversing trees."
                             from (symbol-name (or to-type 'unknown)) to))))
     (and broken ngit-fsck--error-reachable)))
 
-(defun ngit-fsck--explicit-roots (repo names)
-  "Resolve command-line object NAMES in REPO."
-  (let (roots)
+(defun ngit-fsck--explicit-roots (repo names good)
+  "Return the object error bits and valid roots for NAMES."
+  (let ((status 0) roots)
     (dolist (name names)
-      (condition-case nil
-          (push (ngit-rev-parse repo name) roots)
-        (error
-         (ngit-fsck--stderr "error: invalid parameter: expected sha1, got '%s'" name))))
-    (nreverse roots)))
+      (let ((oid (ngit-rev-try repo name)))
+        (if (and oid (gethash oid good))
+            (push oid roots)
+          (if oid
+              (ngit-fsck--stderr "error: %s: object missing" oid)
+            (ngit-fsck--stderr "error: invalid parameter: expected sha1, got '%s'" name))
+          (setq status (logior status ngit-fsck--error-object)))))
+    (cons status (nreverse roots))))
 
 (defun ngit-fsck--parse-options (args)
   "Parse the supported fsck ARGS into a seven-slot vector."
@@ -513,7 +516,7 @@ before traversing trees."
        ((and options (string= arg "--no-cache")) (setq cache nil))
        ((and options (member arg '("--no-progress" "--progress" "--full"
                                     "--no-full" "--strict"))) nil)
-       ((and options (string-prefix-p "-" arg))
+       ((and options (not (string= arg "-")) (string-prefix-p "-" arg))
         (ngit--die-with 129 "error: unknown option `%s'" arg))
        (t (push arg explicit))))
     (vector unreachable dangling connectivity-only reflogs cache
@@ -559,7 +562,9 @@ before traversing trees."
               (let ((logs (ngit-fsck--reflog-roots repo good)))
                 (setq status (logior status (car logs))
                       roots (append roots (cdr logs))))))
-        (setq roots (ngit-fsck--explicit-roots repo explicit)))
+        (let ((resolved (ngit-fsck--explicit-roots repo explicit good)))
+          (setq status (logior status (car resolved))
+                roots (cdr resolved))))
       (when include-index
         (setq index-roots (ngit-fsck--index-roots repo types used)
               roots (append roots index-roots))

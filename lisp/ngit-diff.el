@@ -1423,6 +1423,8 @@ a path outside the work tree, two paths are compared
       (require 'ngit-diff-format)
       (ngit-diff-format--capture-output repo args kind output))))
 
+(declare-function ngit-rev--read-failed "ngit-rev-diagnostics" (err))
+
 (defun ngit-cmd-diff--repo (repo args)
   "git diff within REPO (see `ngit-cmd-diff')."
   (let* ((_colors (ngit-diff-load-colors repo))
@@ -1699,6 +1701,8 @@ a path outside the work tree, two paths are compared
               ((string= a "--") (setq paths args args nil))
               ((string-prefix-p ":(" a)
                (setq paths (ngit-verify-paths repo a args dashdash nil) args nil))
+              ((and (string= a "-") (or revs cached))
+               (ngit--die-with 129 "%s" ngit-diff--usage))
               ((string-prefix-p "-" a)
                (unless invalid-zero-option
                  (require 'ngit-cli-options)
@@ -1751,7 +1755,7 @@ a path outside the work tree, two paths are compared
                       (hex (condition-case err (ngit-rev-parse repo name)
                              (ngit-fatal (signal (car err) (cdr err)))
                              (error (unless negated
-                                      (setq failure (ngit-rev-misspelt-error repo a err)))
+                                      (setq failure (lambda () (ngit-rev-misspelt-error repo a err))))
                                     nil))))
                  (cond (hex
                         (unless dashdash (ngit-verify-non-filename repo name))
@@ -1782,7 +1786,14 @@ a path outside the work tree, two paths are compared
     (when (cddr revs) (ngit--die "unsupported combined diff of %d revisions" (length revs)))
     (when (cdr (cadr revs)) (setq revs (nreverse revs)))
     (setq operands (mapcar (lambda (rev) (cdr (assq rev operands))) revs))
-    (setq revs (mapcar (lambda (rev) (ngit-peel repo (car rev) nil)) revs))
+    (setq revs
+          (cl-mapcar (lambda (rev name)
+                    (condition-case err (ngit-peel repo (car rev) nil)
+                      (error
+                       (require 'ngit-rev-diagnostics)
+                       (ngit-rev--read-failed err)
+                       (ngit--die "fatal: bad object %s" (or (car name) (car rev))))))
+                  revs operands))
     (let ((blob-count (seq-count (lambda (hex) (eq (ngit--object-type repo hex) 'blob))
                                  revs)))
       (when (> blob-count 0)

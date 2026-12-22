@@ -2182,28 +2182,39 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
 
 ;;;; Revision arguments
 
-(defun ngit--rev-commit (repo rev)
-  "The commit vector REV names (peeling tags), or nil when REV is unknown."
-  (let ((hex (condition-case err (ngit-rev-parse repo rev)
-               ;; X@{u} errors die (branch_get_upstream).
-               (ngit-fatal (signal (car err) (cdr err)))
-               (error nil))))
-    (and hex
-         (let ((peeled (condition-case nil (ngit-peel repo hex 'commit) (error nil))))
-           (and peeled (ngit-commit peeled))))))
+(declare-function ngit-rev--read-failed "ngit-rev-diagnostics" (err))
 
-(defun ngit--other-object-p (repo rev)
-  "Whether REV names an object that is no commit; a commit walk ignores it."
-  (and (or (string-search ":" rev) (not (string-search ".." rev)))
-       (condition-case err
-           (ngit-rev-parse repo (if (string-prefix-p "^" rev) (substring rev 1) rev))
-         (ngit-fatal (signal (car err) (cdr err)))
-         (error nil))))
+(defun ngit-rev-try-merge-base (repo name)
+  "Resolve NAME as an object, or as a unique merge base."
+  (let ((dots (string-search "..." name)))
+    (if (null dots)
+        (ngit-rev-try repo name)
+      (let* ((left (ngit-rev-try repo (if (= dots 0) "HEAD" (substring name 0 dots))))
+             (one (and left (ngit-rev-lookup-commit repo left)))
+             (right (and one (ngit-rev-try
+                              repo (if (= (+ dots 3) (length name))
+                                       "HEAD" (substring name (+ dots 3))))))
+             (two (and right (ngit-rev-lookup-commit repo right)))
+             (bases (and two (ngit-merge-bases repo (ngit-commit one)
+                                              (list (ngit-commit two))))))
+        (and bases (null (cdr bases)) (aref (car bases) 0))))))
+
+(defun ngit--rev-commit (repo rev &optional accept-other)
+  "The commit REV names, nil for an unknown name, or `other' if allowed."
+  (let ((hex (ngit-rev-try repo rev)))
+    (when hex
+      (let ((peeled
+             (condition-case err (ngit-peel repo hex 'commit t)
+               (error
+                (require 'ngit-rev-diagnostics)
+                (ngit-rev--read-failed err)
+                (ngit--die "fatal: bad object %s" rev)))))
+        (if peeled (ngit-commit peeled)
+          (and accept-other 'other))))))
 
 (defun ngit--misspelt-revision (repo rev)
   "What git says about REV, no revision of REPO, if it is a misspelt TREE:PATH."
-  (condition-case err (progn (ngit-rev-parse repo rev) nil)
-    (error (ngit-rev-misspelt-error repo rev err))))
+  (ngit-rev-misspelt-error repo rev))
 
 (defun ngit--bad-revision (rev &optional repo)
   "Die because REV is no revision; with REPO, explain a misspelt TREE:PATH."
@@ -2255,8 +2266,10 @@ the new PENDING, or the symbol `not-a-rev'."
                                          flags))
                           pending))))
               pending)
-          (let ((commit (ngit--rev-commit repo arg)))
-            (if commit (cons (cons commit flags) pending) 'not-a-rev)))))
+          (let ((commit (ngit--rev-commit repo arg t)))
+            (cond ((null commit) 'not-a-rev)
+                  ((eq commit 'other) pending)
+                  (t (cons (cons commit flags) pending)))))))
      ((and dots (not (string-prefix-p "^" arg)))
       (let* ((symmetric (and (< (+ dots 2) (length arg)) (= (aref arg (+ dots 2)) ?.)))
              (a-name (substring arg 0 dots))
@@ -2305,8 +2318,10 @@ the new PENDING, or the symbol `not-a-rev'."
           (push (cons parent (logxor flags (logior ngit-uninteresting ngit-bottom))) pending)
           (push (cons c flags) pending))))
      (t
-      (let ((c (ngit--rev-commit repo arg)))
-        (if (null c) 'not-a-rev (push (cons c flags) pending)))))))
+      (let ((c (ngit--rev-commit repo arg t)))
+        (cond ((null c) 'not-a-rev)
+              ((eq c 'other) pending)
+              (t (cons (cons c flags) pending))))))))
 
 (defun ngit--ref-glob-match (pattern name)
   "git's refs glob: a pattern without wildcards matches as a prefix."
@@ -3692,9 +3707,6 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                    (unless (or (member "--" args) (string-search ".." a))
                      (ngit--verify-revision-name repo a))
                    (setq pending r seen-rev t))
-                  ((ngit--other-object-p repo a)
-                   (unless (member "--" args) (ngit--verify-revision-name repo a))
-                   (setq seen-rev t))
                   (t
                    ;; Everything after the first path is a path too.
                    (setq paths (append paths

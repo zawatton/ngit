@@ -54,24 +54,15 @@
 
 (defun ngit-merge-base--commit (repo arg)
   "The commit ARG names, dying as get_commit_reference does."
-  (let ((hex (condition-case err (ngit-rev-parse repo arg)
-               (ngit-fatal (signal (car err) (cdr err)))
-               (error nil))))
+  (let ((hex (ngit-rev-try repo arg)))
     (unless hex (ngit--die "fatal: Not a valid object name %s" arg))
     (or (ngit-merge-base--peel repo hex)
         (ngit--die "fatal: Not a valid commit name %s" arg))))
 
 (defun ngit-merge-base--peel (repo hex)
   "The commit HEX peels to, or nil after lookup_commit_reference's error."
-  (let ((obj (ngit-read-object repo (ngit-unhex hex))))
-    (while (eq (car obj) 'tag)
-      (setq hex (ngit-header (ngit-parse-commit (cdr obj)) "object")
-            obj (ngit-read-object repo (ngit-unhex hex))))
-    (if (eq (car obj) 'commit)
-        (ngit--parse (ngit-commit hex))
-      (ngit-native-write-stderr
-       (format "error: object %s is a %s, not a commit\n" hex (car obj)))
-      nil)))
+  (let ((commit (ngit-rev-lookup-commit repo hex)))
+    (and commit (ngit--parse (ngit-commit commit)))))
 
 (defun ngit-merge-base--reduce (commits)
   "reduce_heads: drop repeats, then commits reachable from another."

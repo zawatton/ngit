@@ -459,7 +459,7 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
 
 (defun ngit--reflog-message (msg)
   "git's copy_reflog_msg: collapse whitespace runs, trim both ends."
-  (let ((out nil) (wasspace t))
+  (let ((msg (ngit-refname-bytes msg)) (out nil) (wasspace t))
     (dotimes (i (length msg))
       (let* ((c (aref msg i)) (sp (memq c '(?\s ?\t ?\n ?\r ?\v ?\f))))
         (unless (and wasspace sp)
@@ -853,18 +853,9 @@ INCLUDE use the existing partial-index selector in dry-run mode."
 
 (defun ngit-commit--resolve-commit (repo revision)
   "Resolve REVISION to a commit, matching read_commit_message diagnostics."
-  (let ((hex (condition-case nil (ngit-rev-parse repo revision) (error nil))))
-    (unless hex (ngit--die "fatal: could not lookup commit '%s'" revision))
-    (condition-case err
-        (ngit-peel repo hex 'commit)
-      (error
-       (let ((message (if (eq (car err) 'ngit-fatal)
-                          (cadr err)
-                        (error-message-string err))))
-         (ngit-native-write-stderr
-          (concat "error: " (if (string-prefix-p "fatal: " message)
-                                (substring message 7) message) "\n"))
-         (ngit--die "fatal: could not lookup commit '%s'" revision))))))
+  (let ((hex (ngit-rev-try repo revision)))
+    (or (and hex (ngit-rev-lookup-commit repo hex))
+        (ngit--die "fatal: could not lookup commit '%s'" revision))))
 
 (defun ngit--commit-check-unmerged (repo entries)
   "Refuse a commit of unmerged ENTRIES with git's refresh diagnostics."
@@ -1151,6 +1142,10 @@ NUL selects NUL-delimited records; otherwise records use LF and C quoting."
                  (cond ((string-prefix-p "reword:" fixup) "--fixup:reword")
                        ((string-prefix-p "amend:" fixup) "--fixup:amend")
                        (t "--fixup"))))
+    (when (and fixup (string-match-p "\\`[A-Za-z]+:" fixup)
+               (not (or (string-prefix-p "amend:" fixup)
+                        (string-prefix-p "reword:" fixup))))
+      (ngit--die "fatal: unknown option: --fixup=%s" fixup))
     (when (and fixup (or (string-prefix-p "amend:" fixup)
                          (string-prefix-p "reword:" fixup)))
       (setq allow-empty t))
@@ -1252,11 +1247,11 @@ NUL selects NUL-delimited records; otherwise records use LF and C quoting."
            (reuse-parsed (and reuse-data (ngit-parse-commit reuse-data)))
            ;; builtin/commit.c prepare_to_commit() formats fixup and squash
            ;; messages from their resolved commit subjects.
-           (fixup-mode (and fixup (if (string-match "\\`\\([[:alpha:]]+\\):" fixup)
-                                      (match-string 1 fixup) "fixup")))
-           (fixup-rev (and fixup
-                           (if (string-match "\\`[[:alpha:]]+:" fixup)
-                               (substring fixup (match-end 0)) fixup)))
+           (fixup-mode (and fixup (cond ((string-prefix-p "amend:" fixup) "amend")
+                                        ((string-prefix-p "reword:" fixup) "reword")
+                                        (t "fixup"))))
+           (fixup-rev (and fixup (if (equal fixup-mode "fixup") fixup
+                                  (substring fixup (1+ (length fixup-mode))))))
            (fixup-hex (and fixup (not dry-run) fixup-rev
                            (ngit-commit--resolve-commit repo fixup-rev)))
            (fixup-data (and fixup-hex (cdr (ngit-read-object repo (ngit-unhex fixup-hex)))))
@@ -1358,8 +1353,6 @@ NUL selects NUL-delimited records; otherwise records use LF and C quoting."
         (ngit--die "fatal: You have nothing to amend."))
       (when (and amend merge-head)
         (ngit--die "fatal: You are in the middle of a merge -- cannot amend."))
-      (when (and fixup (not (member fixup-mode '("fixup" "amend" "reword"))))
-        (ngit--die "fatal: unknown option: --fixup=%s:%s" fixup-mode fixup-rev))
       (let* ((index (ngit-read-index repo))
              (entries (copy-sequence (aref index 0)))
              (root (or (ngit-ct-root index) (ngit-ct-new)))

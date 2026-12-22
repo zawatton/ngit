@@ -269,7 +269,7 @@
             (ngit-cli-options--missing-if-required "grep" a args)
             (or (ngit-cli-options--option-error "grep" a "error: unknown grep option %s" a)
                 (ngit--die-with 129 "error: unknown grep option %s" a))))
-         ((string-prefix-p "-" a)
+         ((and (not (string= a "-")) (string-prefix-p "-" a))
           (require 'ngit-cli-options)
           (when (and (string= a "--threads") (null args))
             (ngit-cli-options--missing-option-value "grep" a))
@@ -296,6 +296,8 @@
                     (condition-case err (setq hex (ngit-rev-parse repo a))
                       (ngit-fatal (signal (car err) (cdr err)))
                       (error nil)))
+               (unless (ngit-object-exists-p repo (ngit-unhex hex))
+                 (ngit--die "fatal: unable to parse object: %s" a))
                (unless (member "--" rest) (ngit--verify-revision-name repo a))
                (push (list a hex ngit-rev-path-context) trees))
               ((and (null paths) (member "--" rest))
@@ -303,9 +305,7 @@
               (t
                (unless (member "--" rest)
                  (ngit-verify-filename
-                  repo a t (lambda ()
-                             (condition-case err (progn (ngit-rev-parse repo a) nil)
-                               (error (ngit-rev-misspelt-error repo a err)))))
+                  repo a t (lambda () (ngit-rev-misspelt-error repo a)))
                  (dolist (path rest) (ngit-verify-filename repo path nil nil)))
                (setq paths (append paths (list a) rest) rest nil)))))
     (when (and trees cached) (ngit--die "fatal: both --cached and trees are given"))

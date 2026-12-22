@@ -79,7 +79,7 @@
 
 (defun ngit--branch-checked-out (repo ref)
   "Path of a worktree that has REF checked out, or nil."
-  (let ((found nil))
+  (let ((ref (ngit-refname-bytes ref)) (found nil))
     (dolist (wt (ngit--worktrees repo))
       (when (and (not found) (equal (nth 1 wt) ref)) (setq found (nth 0 wt))))
     found))
@@ -235,13 +235,24 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 
 (defun ngit--branch-start-commit (repo hex)
   "Return the commit at HEX, or report a non-commit object and return nil."
-  (let* ((peeled (and (ngit-object-exists-p repo (ngit-unhex hex))
-                      (ngit-peel repo hex nil)))
-         (type (and peeled (ngit--object-type repo peeled))))
-    (cond ((eq type 'commit) (ngit-commit peeled))
-          (type
-           (ngit--branch-error "object %s is a %s, not a commit" peeled type)
-           nil))))
+  (let ((peeled (ngit-rev-lookup-commit repo hex)))
+    (and peeled (ngit-commit peeled))))
+
+(defun ngit--ref-filter-selector (repo kind value)
+  "Resolve the ref-filter option KIND with argument VALUE."
+  (let* ((points (eq kind :points-at))
+         (merge (memq kind '(:merged :no-merged)))
+         (hex (ngit-rev-try repo value)))
+    (unless hex
+      (cond (points (ngit--die-with 129 "error: malformed object name '%s'" value))
+            (merge (ngit--die "fatal: malformed object name %s" value))
+            (t (ngit--die-with 129 "error: malformed object name %s" value))))
+    (if points hex
+      (or (ngit-rev-lookup-commit repo hex)
+          (if merge
+              (ngit--die-with 129 "error: option `%s' must point to a commit"
+                              (substring (symbol-name kind) 1))
+            (ngit--die-with 129 "error: no such commit %s" value))))))
 
 ;;;; Listing
 
@@ -1062,7 +1073,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
 (defun ngit--dwim-start (repo start track)
   "dwim_branch_start: return (HEX . REAL-REF-OR-NIL) for START."
   (let* ((explicit (memq track '(explicit override inherit)))
-         (hex (condition-case nil (ngit-rev-parse repo start) (error nil))))
+         (hex (ngit-rev-try-merge-base repo start)))
     (unless hex
       (if explicit
           (ngit--die "fatal: the requested upstream branch '%s' does not exist\nhint:\nhint: If you are planning on basing your work on an upstream\nhint: branch that already exists at the remote, you may need to\nhint: run \"git fetch\" to retrieve it.\nhint:\nhint: If you are planning to push out a new local branch that\nhint: will track its remote counterpart, you may want to use\nhint: \"git push -u\" to set the upstream config as you push.\nhint: Disable this message with \"git config advice.setUpstreamFailure false\"" start)
@@ -1287,13 +1298,16 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
          ((string= a "--no-abbrev") (setq abbrev 'full))
          ((string-prefix-p "--abbrev=" a) (setq abbrev (max 4 (string-to-number (substring a 9)))))
          ((string-prefix-p "--sort=" a) (setq sort-keys (append sort-keys (list (substring a 7)))))
-         ((member a '("--contains" "--no-contains" "--merged" "--no-merged" "--points-at"))
-          (let ((v (if (and args (not (string-prefix-p "-" (car args)))) (pop args) "HEAD")))
-            (setq opts (plist-put opts (intern (concat ":" (substring a 2)))
-                                  (append (plist-get opts (intern (concat ":" (substring a 2)))) (list v))))))
-         ((string-match "\\`--\\(contains\\|no-contains\\|merged\\|no-merged\\|points-at\\)=\\(.*\\)\\'" a)
-          (let ((k (intern (concat ":" (match-string 1 a)))) (v (match-string 2 a)))
-            (setq opts (plist-put opts k (append (plist-get opts k) (list v))))))
+         ((string-match "\\`--\\(contains\\|no-contains\\|merged\\|no-merged\\|points-at\\)\\(?:=\\(.*\\)\\)?\\'" a)
+          (let* ((k (intern (concat ":" (match-string 1 a))))
+                 (v (or (match-string 2 a)
+                        (and (or (eq k :points-at)
+                                 (and args (or (equal (car args) "-")
+                                               (not (string-prefix-p "-" (car args))))))
+                             (pop args))
+                        (if (eq k :points-at) (ngit--option-missing "branch" a) "HEAD")))
+                 (hex (ngit--ref-filter-selector repo k v)))
+            (setq opts (plist-put opts k (append (plist-get opts k) (list hex))))))
          ((string= a "--edit-description") (setq edit-description t))
          ((string= a "--track=inherit") (setq track 'inherit))
          ((or (string= a "--format") (string-prefix-p "--format=" a))
@@ -1309,7 +1323,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
             (unless (member v '("always" "never" "auto")) (ngit--die "fatal: bad color value '%s' for variable 'command line option'" v))
             (setq color (equal v "always"))))
          ((string= a "--no-color") (setq color nil))
-         ((string-prefix-p "-" a)
+         ((and (not (equal a "-")) (string-prefix-p "-" a))
           (require 'ngit-cli-options)
           (or (ngit-cli-options--option-error
                "branch" a "error: unknown option `%s'"
@@ -1344,31 +1358,17 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
         (when head-ref (ngit--emit head-name "\n"))
         0)
        (list
-        (let ((resolve (lambda (key)
-                         (mapcar (lambda (r)
-                                   (let ((hex (condition-case nil (ngit-rev-parse repo r)
-                                                (ngit-rev-unknown-name nil))))
-                                     (unless hex
-                                       (if (memq key '(:merged :no-merged))
-                                           (ngit--die "fatal: malformed object name %s" r)
-                                         (ngit--die-with 129 "error: malformed object name %s" r)))
-                                     (or (ngit--branch-start-commit repo hex)
-                                         (if (memq key '(:merged :no-merged))
-                                             (ngit--die-with 129 "error: option `%s' must point to a commit"
-                                                             (substring (symbol-name key) 1))
-                                           (ngit--die-with 129 "error: no such commit %s" r)))))
-                                 (plist-get opts key)))))
-          (ngit--branch-list
-           repo
-           (list :kinds kinds :verbose (and (> verbose 0) verbose) :patterns positional
-                 :icase icase :sort sort-keys :format format :omit-empty omit-empty :column column :color color
-                 :abbrev (or abbrev (ngit-default-abbrev repo))
-                 :contains (funcall resolve :contains)
-                 :no-contains (funcall resolve :no-contains)
-                 :merged (funcall resolve :merged)
-                 :no-merged (funcall resolve :no-merged)
-                 :points-at (mapcar (lambda (r) (ngit-rev-parse repo r)) (plist-get opts :points-at)))
-           head-ref)))
+        (ngit--branch-list
+         repo
+         (append (list :kinds kinds :verbose (and (> verbose 0) verbose) :patterns positional
+                       :icase icase :sort sort-keys :format format :omit-empty omit-empty :column column :color color
+                       :abbrev (or abbrev (ngit-default-abbrev repo)))
+                 (list :contains (mapcar #'ngit-commit (plist-get opts :contains))
+                       :no-contains (mapcar #'ngit-commit (plist-get opts :no-contains))
+                       :merged (mapcar #'ngit-commit (plist-get opts :merged))
+                       :no-merged (mapcar #'ngit-commit (plist-get opts :no-merged))
+                       :points-at (plist-get opts :points-at)))
+         head-ref))
        ((or (> copy 0) (> rename 0))
         (let ((is-copy (> copy 0)) (force (or force (= copy 2) (= rename 2))))
           (cond ((null positional) (ngit--die "fatal: branch name required"))

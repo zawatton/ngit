@@ -507,7 +507,7 @@ Return nil after reporting a failed merge driver (checkout_merged)."
       (ngit--die-with 1 ""))
     (nreverse targets)))
 
-(defun ngit--checkout-parse (repo args)
+(defun ngit--checkout-parse (repo args &optional resolution)
   "Return (TREE SOURCE PATHS EXPLICIT QUIET) for checkout ARGS."
   (let ((quiet nil) (before nil) (after nil) (explicit nil) (overlay t) (stage nil) (merge nil) (force nil) (style (or (ngit-config-get repo "merge.conflictstyle") "merge")))
     (while args
@@ -523,7 +523,7 @@ Return nil after reporting a failed merge driver (checkout_merged)."
               ((string-prefix-p "--conflict=" a) (setq merge t style (substring a 11)))
               ((member a '("-f" "--force")) (setq force t))
               ((member a '("--guess" "--no-guess")) nil)
-              ((string-prefix-p "-" a)
+              ((and (not (string= a "-")) (string-prefix-p "-" a))
                (ngit--die-with 129 "error: checkout option '%s' is not supported" a))
               (t (push a before)))))
     (when (or (and stage merge) (and force (or stage merge)))
@@ -531,29 +531,14 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                  (if ngit--checkout-as-restore "git restore" "git checkout")))
     (unless (member style '("merge" "diff3" "zdiff3"))
       (ngit--die "fatal: unknown style '%s' given for 'merge.conflictstyle'" style))
-    (setq before (nreverse before))
-    (let ((result (if explicit
-        (if before
-            (let ((tree (condition-case nil
-                            (ngit-unhex (ngit-peel repo (ngit-rev-parse repo (car before)) 'tree))
-                          (error (ngit--die "fatal: invalid reference: %s" (car before))))))
-              (when (cdr before) (ngit--die "fatal: only one reference expected"))
-              (list tree (ngit-hex tree) after t quiet))
-          (list nil nil after t quiet))
-      (let ((tree (and before
-                       (condition-case nil
-                           (ngit-unhex (ngit-peel repo (ngit-rev-parse repo (car before)) 'tree))
-                         (error nil)))))
-        (cond ((and tree (null (cdr before)))
-               (ngit--die "fatal: checkout branch switching is not supported"))
-              (tree (list tree (ngit-hex tree) (cdr before) nil quiet))
-              (t (list nil nil before nil quiet)))))))
+    (let ((result (append (or resolution (list nil nil (if explicit after (nreverse before)) explicit))
+                          (list quiet))))
       (when (and (car result) (or stage merge))
         (ngit--die "fatal: '%s' cannot be used with switching branches" (if stage "--ours/--theirs" "--merge")))
       (append result (list overlay stage merge style)))))
 
-(defun ngit--checkout-path-command (repo args)
-  (let* ((parsed (ngit--checkout-parse repo args))
+(defun ngit--checkout-path-command (repo args &optional resolution)
+  (let* ((parsed (ngit--checkout-parse repo args resolution))
          (tree (nth 0 parsed)) (source (nth 1 parsed))
          (paths (nth 2 parsed)) (explicit (nth 3 parsed)) (quiet (nth 4 parsed))
          (overlay (nth 5 parsed)) (stage (nth 6 parsed)) (merge (nth 7 parsed)) (style (nth 8 parsed))

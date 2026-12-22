@@ -656,9 +656,14 @@ KNOWN is a membership table for a pack successfully written by this command."
                                 repo logs spec dry verbose rewrite update))))
         status))))
 
+(declare-function ngit-reflog-show "ngit-reflog-show" (repo args))
+
 (defun ngit-cmd-reflog (repo args)
   (let ((sub (pop args)))
-    (cond ((string= sub "expire") (ngit-maint--reflog-expire repo args))
+    (cond ((or (null sub) (equal sub "show"))
+           (require 'ngit-reflog-show)
+           (ngit-reflog-show repo args))
+          ((string= sub "expire") (ngit-maint--reflog-expire repo args))
           ((string= sub "delete") (ngit-maint--reflog-delete repo args))
           (t (ngit--die-with 129 "error: unsupported reflog subcommand %s" (or sub ""))))))
 

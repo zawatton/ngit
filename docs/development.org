@@ -461,6 +461,7 @@ sh test/format-patch-renames.sh  # format-patch rename/copy config and CLI optio
 sh test/format-patch-binary.sh  # format-patch binary bodies: diff-delta.c deltas vs literals, am round trip
 sh test/merge-base.sh       # merge-base, --all, --octopus, --independent, --is-ancestor, --fork-point and option errors
 sh test/oneline-rev.sh      # :/TEXT and REV^{/TEXT}: search order, regexp syntax, !- and !!, suffixes, failures
+sh test/bad-revisions.sh    # malformed revisions and object types compared with Git
 sh test/index-revisions.sh  # index revisions: :PATH, :N:PATH and error cases
 sh test/log-path-arguments.sh  # log/rev-list/shortlog/show arguments before "--": revision or pathspec, magic, wildcards, messages
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents

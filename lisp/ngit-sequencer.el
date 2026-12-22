@@ -9,6 +9,10 @@
 
 (require 'ngit-merge)
 
+(declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
+(declare-function ngit-history-replay-object-error "ngit-history-diagnostics"
+                  (repo action object))
+
 (defun ngit-rebase-action ()
   (or (getenv "GIT_REFLOG_ACTION") "rebase"))
 
@@ -34,9 +38,10 @@
 (defun ngit-seq-commit-object (repo hex)
   (ngit-parse-commit-object repo (ngit-commit hex)))
 
-(defun ngit-seq-resolve (repo name)
-  (condition-case nil (ngit-peel repo (ngit-rev-parse repo name) 'commit)
-    (error (ngit--die "fatal: bad revision '%s'" name))))
+(defun ngit-seq-resolve (repo name &optional diagnostic)
+  (let ((hex (ngit-rev-try repo name)))
+    (or (and hex (ngit-rev-lookup-commit repo hex))
+        (ngit--die (or diagnostic "fatal: bad revision '%s'") name))))
 
 (defun ngit-seq-tree (repo hex)
   (and hex (ngit--commit-tree-of repo hex)))
@@ -62,15 +67,27 @@
       (string-suffix-p "^!" rev) (string-suffix-p "^@" rev)
       (string-search "^-" rev)))
 
-(defun ngit-seq-commits (repo revisions revert)
+(defun ngit-seq-commits (repo revisions revert &optional action)
   "Resolve REVISIONS, walking ranges once in replay order."
-  (let ((pending nil) (range nil) (out nil) (empty-range nil)
+  (let ((pending nil) (range nil) (out nil) (empty-range nil) bad-object
         (ngit--rv-repo repo) (ngit--commit-table (make-hash-table :test 'equal)))
     (dolist (rev revisions)
-      (when (ngit-seq--range-arg-p rev) (setq range t))
-      (let ((next (ngit--handle-revision repo rev 0 pending)))
-        (when (eq next 'not-a-rev) (ngit--die "fatal: bad revision '%s'" rev))
-        (setq pending next)))
+      (if (ngit-seq--range-arg-p rev)
+          (let ((next (ngit--handle-revision repo rev 0 pending)))
+            (setq range t)
+            (when (eq next 'not-a-rev) (ngit--die "fatal: bad revision '%s'" rev))
+            (setq pending next))
+        (let ((hex (ngit-rev-try repo rev)))
+          (unless hex (ngit--die "fatal: bad revision '%s'" rev))
+          (unless (ngit-object-exists-p repo (ngit-unhex hex))
+            (ngit--die "fatal: bad object %s" rev))
+          (let ((commit (ngit-rev-lookup-commit repo hex t)))
+            (if commit
+                (push (cons (ngit-commit commit) 0) pending)
+              (unless bad-object (setq bad-object (cons rev hex))))))))
+    (when bad-object
+      (require 'ngit-history-diagnostics)
+      (ngit-history-replay-object-error repo action bad-object))
     (when (and range (null (cdr revisions)) (= (length pending) 2)
                (string-search ".." (car revisions)) (not (string-search "..." (car revisions))))
       (let ((a (car (cadr pending))) (b (car (car pending))))
@@ -471,6 +488,8 @@ when the command fails before committing; return 2."
                                                       "0")))))
          ((string-prefix-p "--mainline=" arg) (setq opts (plist-put opts :mainline (string-to-number (substring arg 11)))))
          ((equal arg "--no-edit") nil)
+         ((equal arg "--") (setq revisions (append (reverse args) revisions) args nil))
+         ((equal arg "-") (push arg revisions))
          ((string-prefix-p "-" arg)
           (if (equal action "cherry-pick")
               (or (ngit--option-error action arg nil)
@@ -487,7 +506,12 @@ when the command fails before committing; return 2."
           (ngit--die "fatal: %s: %s cannot be used with %s" action bad control))))
     (if control (ngit-seq-control repo action control)
       (unless revisions (ngit--die-with 129 "error: no commits specified"))
-      (let* ((commits (ngit-seq-commits repo (nreverse revisions) (equal action "revert")))
+      (cond ((equal revisions '("-")) (setq revisions '("@{-1}")))
+            ((member "-" revisions)
+             (require 'ngit-cli-usage)
+             (ngit-native-write-stderr (ngit-cli--usage-text action))
+             (ngit--die-with 129 "")))
+      (let* ((commits (ngit-seq-commits repo (nreverse revisions) (equal action "revert") action))
              (directory (or (cdr commits) (seq-some #'ngit-seq--range-arg-p revisions))))
         (unless commits (ngit--die-with 128 "error: empty commit set passed\nfatal: %s failed" action))
         (unless directory (ngit-seq-unmerged repo action))
@@ -787,6 +811,8 @@ when the command fails before committing; return 2."
               ((string= arg "--no-verify") (setq no-verify t))
               ((member arg '("--rerere-autoupdate" "--no-rerere-autoupdate")) (setq rerere arg))
               ((string= arg "--verify") (setq no-verify nil))
+              ((equal arg "--") (setq names (append (reverse args) names) args nil))
+              ((equal arg "-") (push arg names))
               ((string-prefix-p "-" arg)
                (or (ngit--option-error "rebase" arg "error: unknown option '%s'"
                                        (string-remove-prefix "--" (string-remove-prefix "-" arg)))
@@ -805,15 +831,20 @@ when the command fails before committing; return 2."
          (ngit-hook-path-arg repo (ngit--merge-file repo "rebase-merge"))))
       (setq names (nreverse names))
       (unless (car names) (ngit--die "ngit: rebase requires an upstream"))
-      (let* ((upstream-name (car names)) (branch-name (cadr names))
-             (upstream (ngit-seq-resolve repo upstream-name))
-             (onto-name (or onto-name upstream-name))
-             (onto (ngit-seq-resolve repo onto-name))
+      (let* ((upstream-name (if (equal (car names) "-") "@{-1}" (car names)))
+             (branch-name (cadr names))
+             (upstream (ngit-seq-resolve repo upstream-name "fatal: invalid upstream '%s'"))
              (old (ngit-resolve-ref repo "HEAD"))
-             (original (if branch-name (ngit-seq-resolve repo branch-name) old))
              (target-ref (and branch-name
                               (if (string-prefix-p "refs/heads/" branch-name) branch-name
                                 (concat "refs/heads/" branch-name))))
+             (original (if branch-name
+                           (ngit-seq-resolve repo branch-name "fatal: no such branch/commit '%s'")
+                         old))
+             (onto (if onto-name
+                       (ngit-seq-resolve repo onto-name "fatal: Does not point to a valid commit '%s'")
+                     upstream))
+             (onto-name (or onto-name upstream-name))
              (raw (if branch-name
                       (if (ngit-resolve-ref repo target-ref) (concat "ref: " target-ref) original)
                     (ngit-read-ref repo "HEAD")))

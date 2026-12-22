@@ -50,12 +50,12 @@
     (unless paths (ngit--die "fatal: you must specify path(s) to restore"))
     (let ((tree nil))
       (when source
-        (let ((hex (condition-case nil (ngit-rev-parse repo source)
-                     (error (ngit--die "fatal: could not resolve %s" source)))))
+        (let ((hex (or (ngit-rev-try-merge-base repo source)
+                       (ngit--die "fatal: could not resolve %s" source))))
           (setq tree
-                (condition-case nil
-                    (ngit-unhex (ngit-peel repo hex 'tree))
-                  (error (ngit--die "fatal: unable to read tree (%s)" hex))))))
+                (ngit-unhex
+                 (or (ngit-rev-lookup-tree repo hex)
+                     (ngit--die "fatal: unable to read tree (%s)" hex))))))
       (when (and unmerged-options staged)
         (ngit--die (if (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
                        "fatal: '--ours' or '--theirs' cannot be used with --staged"

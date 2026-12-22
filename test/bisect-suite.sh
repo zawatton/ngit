@@ -54,4 +54,17 @@ wsteps "$b" '' 'bisect branching history' \
 wrun "$tie" '' bisect start tip base
 wrun "$tie" '' bisect start 'tip^2' 'tip^1'
 
+wsteps "$b" '' 'bisect path-limited to side history' \
+  'g bisect start HEAD base -- side; g bisect bad; g bisect reset'
+wsteps "$b" '' 'bisect path-limited to main history' \
+  'g bisect start HEAD base -- main; g bisect good; g bisect reset'
+wsteps "$b" '' 'bisect path-limited to both branches with skip' \
+  'g bisect start HEAD base -- side main; g bisect skip; g bisect bad; g bisect reset'
+wsteps "$b" '' 'bisect skips every path-limited candidate' \
+  'g bisect start HEAD base -- side; g bisect skip side side~1 || [ $? -eq 2 ]; g bisect log; g bisect reset'
+wrun "$b" '' bisect start HEAD base -- missing-path
+wrun "$b" '' bisect start HEAD base side
+wsteps "$b" '' 'bisect no testable commit after recording bounds' \
+  'g bisect start -- missing-path; g bisect good base; g bisect bad HEAD || [ $? -eq 4 ]; g bisect log; g bisect reset'
+
 WTREE= WREFS= WSTDERR=

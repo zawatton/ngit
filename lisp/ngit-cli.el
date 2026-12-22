@@ -1343,7 +1343,7 @@ that caused each mode so diagnostics match the user's option order."
                      name-only t))
               ((string= a "--full-name") (setq full-name t))
               ((string= a "--full-tree") (setq full-tree t full-name t))
-                ((string-prefix-p "-" a)
+              ((and (not (string= a "-")) (string-prefix-p "-" a))
                (require 'ngit-cli-options)
                (cond
                 ((and (string-match-p "=" a)

@@ -9,22 +9,7 @@
 
 (defun ngit-for-each-ref--add-selector (repo name value selectors)
   "Resolve VALUE and append it under NAME in SELECTORS."
-  (let ((hex (condition-case nil (ngit-rev-parse repo value)
-               (error nil))))
-    (unless hex
-      (pcase name
-        (:points (ngit--die-with 129 "error: malformed object name '%s'" value))
-        ((or :contains :no-contains)
-         (ngit--die-with 129 "error: malformed object name %s" value))
-        (_ (ngit--die "fatal: malformed object name %s" value))))
-    (unless (or (eq name :points)
-                (condition-case nil (ngit-peel repo hex 'commit) (error nil)))
-      (ngit--branch-error "object %s is a %s, not a commit"
-                          hex (ngit--object-type repo hex))
-      (if (memq name '(:contains :no-contains))
-          (ngit--die-with 129 "error: no such commit %s" value)
-        (ngit--die-with 129 "error: option `%s' must point to a commit"
-                        (substring (symbol-name name) 1))))
+  (let ((hex (ngit--ref-filter-selector repo (if (eq name :points) :points-at name) value)))
     (plist-put selectors name (append (plist-get selectors name) (list hex)))))
 
 

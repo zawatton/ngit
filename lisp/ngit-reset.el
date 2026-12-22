@@ -199,11 +199,9 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
     (ngit--reset-refresh repo index entries checked quiet)
     (ngit-write-index repo index entries root checked)))
 
-(defun ngit--reset-unknown (rev)
-  (ngit--die-with 128
-                  (concat "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.\n"
-                          "Use '--' to separate paths from revisions, like this:\n"
-                          "'git <command> [<revision>...] -- [<file>...]'") rev))
+(declare-function ngit-verify-filename "ngit-cli" (repo arg diagnose failure))
+(declare-function ngit-verify-non-filename "ngit-cli" (repo arg))
+(declare-function ngit--misspelt-revision "ngit-log" (repo rev))
 
 (defun ngit--reset-hard-canonical-clean-p (repo entry)
   "Non-nil when regular-file ENTRY matches canonical work-tree content.
@@ -563,7 +561,7 @@ protected entry checks and before the first work-tree deletion or write."
         (when lock (ngit-unlock lock))))))
 
 (defun ngit-cmd-reset (repo args)
-  (let ((mode nil) (quiet nil) (rest nil) (rev "HEAD") (paths nil) (explicit nil))
+  (let ((mode nil) (quiet nil) (rest nil) (rev "HEAD") (paths nil) (explicit nil) (oid nil))
     (while args
       (setq args (ngit--short-options args "reset" "q" "" nil))
       (let ((a (pop args)))
@@ -576,7 +574,7 @@ protected entry checks and before the first work-tree deletion or write."
          ((and (string= a "--pathspec-from-file") (null args))
           (require 'ngit-cli-options)
           (ngit-cli-options--missing-option-value "reset" a))
-         ((string-prefix-p "-" a)
+         ((and (not (string= a "-")) (string-prefix-p "-" a))
           (require 'ngit-cli-options)
           (or (ngit-cli-options--option-error
                "reset" a "error: reset option '%s' is not supported" a)
@@ -587,32 +585,28 @@ protected entry checks and before the first work-tree deletion or write."
      ((equal (car rest) "--") (setq paths (cdr rest)))
      ((equal (cadr rest) "--") (setq rev (car rest) paths (cddr rest)))
      (rest
-      (let ((hex (condition-case nil
-                     (ngit-peel repo (ngit-rev-parse repo (car rest))
-                                (if (cdr rest) 'tree 'commit))
-                   (error nil)))
-            (file (let ((name (expand-file-name (car rest))))
-                    (or (file-exists-p name) (file-symlink-p name)))))
-        (cond
-         (hex
-          (when file
-            (ngit--die (concat "fatal: ambiguous argument '%s': both revision and filename\n"
-                               "Use '--' to separate paths from revisions, like this:\n"
-                               "'git <command> [<revision>...] -- [<file>...]'") (car rest)))
-          (setq rev (car rest) paths (cdr rest)))
-         ((or file (string-prefix-p ":(" (car rest))
-              (ngit--glob-special-p (car rest) 0)) (setq paths rest))
-         (t (ngit--reset-unknown (car rest)))))))
+      (let ((arg (car rest)))
+        (if (setq oid (ngit-rev-try repo arg))
+            (progn
+              (ngit-verify-non-filename repo arg)
+              (setq rev arg paths (cdr rest)))
+          (ngit-verify-filename repo arg t
+                                (lambda () (ngit--misspelt-revision repo arg)))
+          (setq paths rest)))))
     (when (string= rev "@") (setq rev "HEAD"))
     (when (member "" paths)
       (ngit--die "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"))
     (let* ((head (ngit-resolve-ref repo "HEAD"))
            (unborn (and (string= rev "HEAD") (not head)))
-           (hex (unless unborn
-                  (condition-case nil
-                      (ngit-peel repo (ngit-rev-parse repo rev) (if paths 'tree 'commit))
-                    (error (ngit--die "fatal: Failed to resolve '%s' as a valid %s."
-                                      rev (if paths "tree" "revision")))))))
+           (hex
+            (unless unborn
+              (setq oid (or oid (ngit-rev-try repo rev)))
+              (unless oid
+                (ngit--die "fatal: Failed to resolve '%s' as a valid %s."
+                           rev (if paths "tree" "revision")))
+              (or (if paths (ngit-rev-lookup-tree repo oid)
+                    (ngit-rev-lookup-commit repo oid))
+                  (ngit--die "fatal: Could not parse object '%s'." rev)))))
       (when paths
         (cond ((equal mode "--soft") (ngit--die "fatal: Cannot do soft reset with paths."))
               ((equal mode "--hard") (ngit--die "fatal: Cannot do hard reset with paths."))
@@ -629,7 +623,7 @@ protected entry checks and before the first work-tree deletion or write."
           (ngit--die (if (equal mode "--hard")
                          "fatal: this operation must be run in a work tree"
                        "fatal: mixed reset is not allowed in a bare repository")))
-        (let ((tree (and hex (ngit-unhex (ngit-peel repo hex 'tree)))))
+        (let ((tree (and hex (ngit-unhex (if paths hex (ngit-peel repo hex 'tree))))))
           (cond ((equal mode "--hard") (ngit--reset-hard repo tree rev))
                 ((member mode '("--merge" "--keep"))
                  (require 'ngit-switch)

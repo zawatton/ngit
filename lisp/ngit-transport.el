@@ -15,6 +15,9 @@
 (require 'ngit-negotiate)
 (require 'ngit-remote)
 
+(declare-function ngit-rev-try "ngit-rev" (repo rev))
+(declare-function ngit-tr--push-unqualified "ngit-push-diagnostics" (repo src oid dst url))
+
 (defconst ngit-tr--zero "0000000000000000000000000000000000000000")
 (defvar ngit-tr--action "fetch")
 (defvar ngit-tr--merge-heads nil)
@@ -26,7 +29,8 @@
   "Special pull mode whose ancestry must be checked before publishing fetch.")
 
 (defun ngit-tr--pkt (text)
-  (concat (format "%04x" (+ 4 (length text))) text))
+  (let ((bytes (if (multibyte-string-p text) (encode-coding-string text 'utf-8) text)))
+    (concat (format "%04x" (+ 4 (length bytes))) bytes)))
 
 (defun ngit-tr--read (conn &optional pack-fd)
   "Read one packet, returning a payload, flush, delim or response-end."
@@ -123,7 +127,8 @@
                         line (substring line 0 nul)))
         (when (and (> (length line) 41) (ngit-hex-p (substring line 0 40) 40)
                    (not (string= (substring line 0 40) ngit-tr--zero)))
-          (push (list (substring line 41) (substring line 0 40)) refs))))
+          (push (list (substring line 41)
+                      (substring line 0 40)) refs))))
     (setq refs (nreverse refs))
     (dolist (ref refs)
       (when (string-suffix-p "^{}" (car ref))
@@ -183,7 +188,9 @@
   (let (prefixes)
     (dolist (spec specs)
       (unless (string-prefix-p "^" spec)
-        (let* ((src (car (ngit-tr--refspec spec))) (star (string-search "*" src)))
+        (let* ((src (car (ngit-tr--refspec spec)))
+               (src (if (equal src "") "HEAD" src))
+               (star (string-search "*" src)))
           (unless (ngit-hex-p src 40)
             (setq prefixes
                   (append prefixes
@@ -269,15 +276,40 @@
   (let ((head (ngit-read-ref repo "HEAD")))
     (and head (string-prefix-p "ref: refs/heads/" head) (substring head 16))))
 
+(defun ngit-tr--branch-merge (repo branch)
+  (let ((merge (and branch (ngit-config-get
+                            repo (concat "branch." (ngit-refname-text branch) ".merge")))))
+    (and merge (ngit-refname-bytes merge))))
+
+(defun ngit-tr--tag-refspecs (specs fetch)
+  "Expand command-line tag shorthand in SPECS."
+  (let (out)
+    (while specs
+      (let ((spec (pop specs)))
+        (if (equal spec "tag")
+            (let ((name (pop specs)))
+              (unless name
+                (ngit--die (if fetch "fatal: you need to specify a tag name"
+                             "fatal: tag shorthand without <tag>")))
+              (let ((ref (concat "refs/tags/" name)))
+                (push (if fetch (concat ref ":" ref) ref) out)))
+          (push spec out))))
+    (nreverse out)))
+
 (defun ngit-tr--default-remote (repo)
   (or (and (ngit-tr--branch repo)
-           (ngit-config-get repo (concat "branch." (ngit-tr--branch repo) ".remote"))) "origin"))
+           (ngit-config-get repo (concat "branch." (ngit-refname-text (ngit-tr--branch repo)) ".remote"))) "origin"))
 
 (defun ngit-tr--config-all (repo key)
   (let (values)
     (dolist (entry (ngit-config-entries repo))
       (when (equal (car entry) key) (push (cdr entry) values)))
     (nreverse values)))
+
+(defun ngit-tr--local-refs (repo)
+  "List local refs using the wire representation for their names."
+  (mapcar (lambda (ref) (cons (ngit-refname-bytes (car ref)) (cdr ref)))
+          (ngit-list-refs repo)))
 
 (defun ngit-tr--match (pattern name)
   "Return the wildcard capture, t for an exact match, or nil."
@@ -294,17 +326,57 @@
     (if star (concat (substring pattern 0 star) capture (substring pattern (1+ star))) pattern)))
 
 (defun ngit-tr--refspec (spec)
+  (setq spec (ngit-refname-bytes spec))
   (let* ((force (string-prefix-p "+" spec))
-         (spec (if force (substring spec 1) spec)) (colon (string-search ":" spec)))
-    (list (if colon (substring spec 0 colon) spec)
-          (and colon (substring spec (1+ colon))) force)))
+         (negative (string-prefix-p "^" spec))
+         (body (if (or force negative) (substring spec 1) spec))
+         (colon (cl-position ?: body :from-end t))
+         (src (if colon (substring body 0 colon) body)))
+    (list (if (equal src "@") "HEAD" src)
+          (and colon (substring body (1+ colon))) force negative)))
+
+(defun ngit-tr--refname-p (name pattern)
+  ;; The synthetic component permits one-level refnames and leading dashes.
+  (and (not (equal name "@"))
+       (let ((star (and pattern (string-search "*" name))))
+         (ngit--valid-branch-name-p
+          (concat "x/" (if star (concat (substring name 0 star) "x"
+                                        (substring name (1+ star))) name))))))
+
+(defun ngit-tr--validate-refspec (spec fetch)
+  (let* ((parsed (ngit-tr--refspec spec))
+         (src (car parsed)) (dst (nth 1 parsed)) (negative (nth 3 parsed))
+         (src-wild (and (string-search "*" src) t))
+         (dst-wild (and dst (string-search "*" dst) t)))
+    (unless
+        (cond
+         (negative (and (null dst) (not (ngit-hex-p src 40))
+                        (ngit-tr--refname-p src src-wild)))
+         ((and (not fetch) (member spec '(":" "+:"))) t)
+         ((and dst (not (eq src-wild dst-wild))) nil)
+         (fetch
+          (and (or (not src-wild) dst)
+               (or (equal src "") (ngit-tr--refname-p src src-wild))
+               (or (null dst) (equal dst "") (ngit-tr--refname-p dst dst-wild))))
+         (t
+          (and (or (not src-wild) (ngit-tr--refname-p src src-wild))
+               (if dst (ngit-tr--refname-p dst dst-wild)
+                 (ngit-tr--refname-p src src-wild)))))
+      (ngit--die "fatal: invalid refspec '%s'" spec))))
+
+(defun ngit-tr--fetch-dst (dst)
+  (when (and dst (not (equal dst "")))
+    (cond ((string-prefix-p "refs/" dst) dst)
+          ((or (string-prefix-p "heads/" dst) (string-prefix-p "tags/" dst)
+               (string-prefix-p "remotes/" dst))
+           (concat "refs/" dst))
+          (t (concat "refs/heads/" dst)))))
 
 (defun ngit-tr--find (refs name)
-  (or (assoc name refs) (assoc (concat "refs/heads/" name) refs)
-      (assoc (concat "refs/tags/" name) refs)))
+  (seq-some (lambda (rule) (assoc (format rule name) refs)) ngit--ref-rules))
 
 (defun ngit-tr--safe-ref (ref)
-  (unless (and (string-prefix-p "refs/" ref) (ngit--valid-branch-name-p (substring ref 5)))
+  (unless (and (string-prefix-p "refs/" ref) (ngit-tr--refname-p ref nil))
     (ngit--die "fatal: invalid refspec destination '%s'" ref))
   ref)
 
@@ -631,7 +703,7 @@
                    (string-prefix-p "--server-option=" a) (string-prefix-p "-o" a))
                (setq args (ngit-tr--parse-server-option a args)))
               ((string-prefix-p "-" a) (ngit--die-with 129 "error: unknown option `%s'" a))
-              ((null remote) (setq remote a)) (t (push a names)))))
+              ((null remote) (setq remote a)) (t (push (ngit-refname-bytes a) names)))))
     (setq ngit-tr--server-options (nreverse ngit-tr--server-options))
     (let* ((implicit (null remote)) (remote (or remote (if repo (ngit-tr--default-remote repo) "origin")))
            (url (ngit-tr--url repo remote)))
@@ -702,7 +774,8 @@
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null source) (setq source a)) ((null dest) (setq dest a))
               (t (ngit--die-with 129 "fatal: Too many arguments.")))))
-    (setq ngit-tr--server-options (nreverse ngit-tr--server-options))
+    (setq ngit-tr--server-options (nreverse ngit-tr--server-options)
+          branch (and branch (ngit-refname-bytes branch)))
     (unless source (ngit--die-with 129 "fatal: You must specify a repository to clone."))
     (unless dest
       (setq dest (file-name-nondirectory (directory-file-name source)))
@@ -798,7 +871,8 @@
             (unless bare
               (ngit-config-set repo (concat "remote." origin ".fetch")
                                (if (and single head-ref)
-                                   (concat "+" head-ref ":refs/remotes/" origin "/" (substring head-ref 11))
+                                   (concat "+" (ngit-refname-text head-ref) ":refs/remotes/" origin "/"
+                                           (ngit-refname-text (substring head-ref 11)))
                                  (concat "+refs/heads/*:refs/remotes/" origin "/*"))))
             (when packed
               (setq packed (sort packed (lambda (a b) (string< (car a) (car b)))))
@@ -829,7 +903,8 @@
               (when (nth 2 head)
                 (ngit-ref-write repo "HEAD" (concat "ref: " (nth 2 head)))
                 (unless bare
-                  (ngit--install-tracking repo (substring (nth 2 head) 11) origin (nth 2 head) t)))
+                  (ngit--install-tracking repo (ngit-refname-text (substring (nth 2 head) 11))
+                                            origin (ngit-refname-text (nth 2 head)) t)))
               (unless quiet
                 (ngit-native-write-stderr
                  (if wants "warning: remote HEAD refers to nonexistent ref, unable to checkout\n"
@@ -838,7 +913,8 @@
               (ngit-ref-write repo "HEAD" (concat "ref: " head-ref))
               (unless bare
                 (ngit-update-head repo oid nil (ngit--branch-ident repo) msg)
-                (ngit--install-tracking repo (substring head-ref 11) origin head-ref t)))
+                (ngit--install-tracking repo (ngit-refname-text (substring head-ref 11))
+                                        origin (ngit-refname-text head-ref) t)))
              (t (ngit-ref-write repo "HEAD" oid)
                 (when (and (not bare) (not quiet) (ngit-config-bool repo "advice.detachedHead" t))
                   (ngit--switch-detach-advice oid))
@@ -873,12 +949,14 @@
   "Return (SOURCE OID DEST FORCE MERGE IGNORE-HEAD) entries in fetch order."
   (let (out seen)
     (dolist (spec (seq-remove (lambda (spec) (string-prefix-p "^" spec)) specs))
-      (let* ((parsed (ngit-tr--refspec spec)) (src (car parsed)) (dst (nth 1 parsed))
+      (let* ((parsed (ngit-tr--refspec spec))
+             (src (if (equal (car parsed) "") "HEAD" (car parsed)))
+             (dst (ngit-tr--fetch-dst (nth 1 parsed)))
              (force (nth 2 parsed)) (wild (string-search "*" src)) (found nil))
-        (dolist (ref refs)
+        (dolist (ref (if (ngit-hex-p src 40) (list (list src (downcase src))) refs))
           (let* ((name (car ref))
                  (capture (if wild (ngit-tr--match src name)
-                            (and (equal ref (ngit-tr--find refs src)) t))))
+                            (and (or (ngit-hex-p src 40) (equal ref (ngit-tr--find refs src))) t))))
             (when (and capture (nth 1 ref) (not (string-suffix-p "^{}" name)))
               (setq found t)
               (unless (member name seen) (push name seen))
@@ -901,7 +979,7 @@
             (let* ((p (ngit-tr--refspec track))
                    (capture (ngit-tr--match (car p) name))
                    (dest (and capture (nth 1 p)
-                              (ngit-tr--expand (nth 1 p) capture))))
+                              (ngit-tr--fetch-dst (ngit-tr--expand (nth 1 p) capture)))))
               (when (and dest
                          (not (seq-some
                                (lambda (item)
@@ -975,27 +1053,34 @@
     (ngit-native-write-stderr (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n"))
     (let ((source-width (or width 10)) (summary-width 17))
       (dolist (row rows)
-        (unless width (setq source-width (max source-width (length (nth 2 row)))))
+        (unless width (setq source-width (max source-width (ngit--display-width (nth 2 row)))))
         (setq summary-width (max summary-width (length (nth 1 row)))))
       (dolist (row rows)
-        (ngit-native-write-stderr
-         (concat " " (car row) " " (ngit--pad-to (nth 1 row) summary-width) " "
-                 (ngit--pad-to (nth 2 row) source-width) " -> " (nth 3 row)
-                 (if (nth 4 row) (concat "  (" (nth 4 row) ")") "") "\n"))))))
+        ;; Git measures the ref column in display cells, then uses printf's
+        ;; byte-based padding to render each field.
+        (let* ((source (nth 2 row))
+               (padding (make-string (max 0 (- source-width (string-bytes source))) ?\s)))
+          (ngit-native-write-stderr
+           (concat " " (car row) " " (ngit--pad-to (nth 1 row) summary-width) " "
+                   source padding " -> " (nth 3 row)
+                   (if (nth 4 row) (concat "  (" (nth 4 row) ")") "") "\n")))))))
 
 (defun ngit-cmd-fetch (repo args)
   (when (equal args '("-h")) (ngit--option-help "fetch"))
   (let ((ngit-tr--action
          (if (equal ngit-tr--action "fetch")
              (or (getenv "GIT_REFLOG_ACTION")
-                 (concat "fetch" (if args (concat " " (mapconcat #'identity args " ")) "")))
+                 (concat "fetch" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
         (ngit-tr--server-options nil))
     (while args
       (setq args (ngit--short-options args "fetch" "ptqvfa" "o" nil))
       (let ((a (pop args)))
-        (cond ((member a '("--prune" "-p")) (setq prune t))
+        (cond ((equal a "--")
+               (unless remote (setq remote (pop args)))
+               (setq specs (nconc (reverse args) specs) args nil))
+              ((member a '("--prune" "-p")) (setq prune t))
               ((member a '("--tags" "-t")) (setq tags t))
               ((equal a "--no-tags") (setq no-tags t))
               ((member a '("-q" "--quiet")) (setq quiet t))
@@ -1006,14 +1091,15 @@
               ((or (member a '("-o" "--server-option" "--no-server-option"))
                    (string-prefix-p "--server-option=" a) (string-prefix-p "-o" a))
                (setq args (ngit-tr--parse-server-option a args)))
-              ((string-prefix-p "-" a)
+              ((and (not (equal a "-")) (string-prefix-p "-" a))
                (when (and (null args) (equal a "--depth"))
                  (ngit--option-missing "fetch" a))
                (or (ngit--option-error "fetch" a "error: unknown option '%s'"
                                        (string-remove-prefix "--" (string-remove-prefix "-" a)))
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
-    (setq remote (or remote (ngit-tr--default-remote repo)) specs (nreverse specs)
+    (setq remote (or remote (ngit-tr--default-remote repo))
+          specs (ngit-tr--tag-refspecs (nreverse specs) t)
           ngit-tr--server-options (nreverse ngit-tr--server-options))
     (let* ((url (ngit-tr--url repo remote))
            (tracking (ngit-tr--config-all repo (concat "remote." remote ".fetch")))
@@ -1021,24 +1107,27 @@
            (specs (or specs tracking '("HEAD")))
            (conn nil)
            (branch (ngit-tr--branch repo))
-           (merge (and branch (ngit-config-get repo (concat "branch." branch ".merge"))))
+           (merge (ngit-tr--branch-merge repo branch))
            (fetch-head nil) (rows nil) (failed nil) (missing-tags nil)
            (source-width 10))
       (unless (or tags no-tags)
         (let ((tagopt (ngit-config-get repo (concat "remote." remote ".tagOpt"))))
           (setq no-tags (equal tagopt "--no-tags") tags (equal tagopt "--tags"))))
+      (dolist (spec specs) (ngit-tr--validate-refspec spec t))
+      (when explicit
+        (dolist (spec tracking) (ngit-tr--validate-refspec spec t)))
       (setq ngit-tr--merge-heads nil)
       (unwind-protect
           (let* ((adv (progn
                         ;; Git clears FETCH_HEAD before reading advertisements
-                        ;; or validating ref mappings, even when fetch fails.
+                        ;; or matching refs, even when fetch fails.
                         (unless (or append ngit-tr--pull-rebase-mode)
                           (ngit-write-file
                            (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
                         (setq conn (ngit-transport-open repo url "git-upload-pack"))
                         (let ((prefixes (ngit-tr--ref-prefixes (if explicit specs tracking))))
                           (when (and (not explicit) merge
-                                     (equal remote (ngit-config-get repo (concat "branch." branch ".remote"))))
+                                     (equal remote (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".remote"))))
                             (setq prefixes (append prefixes (list merge))))
                           (when (and prefixes (or tags (not no-tags)))
                             (setq prefixes (append prefixes '("refs/tags/"))))
@@ -1080,7 +1169,7 @@
             (dolist (item mapping)
               (when (and (nth 2 item) (not (equal (car item) "HEAD"))
                          (or verbose (not (equal (ngit-resolve-ref repo (nth 2 item)) (nth 1 item)))))
-                (setq source-width (max source-width (length (ngit-tr--short (car item)))))))
+                (setq source-width (max source-width (ngit--display-width (ngit-tr--short (car item)))))))
             (let ((needed (seq-some
                            (lambda (oid)
                              (and oid (not (ngit-object-exists-p repo (ngit-unhex oid)))))
@@ -1122,10 +1211,11 @@
             (setq ngit-tr--merge-heads (ngit-tr--merge-candidates mapping explicit merge))
             (when (or prune (ngit-config-bool repo (concat "remote." remote ".prune")
                                             (ngit-config-bool repo "fetch.prune" nil)))
-              (dolist (local (ngit-list-refs repo))
+              (dolist (local (ngit-tr--local-refs repo))
                 (dolist (spec (if explicit specs tracking))
                   (let* ((p (ngit-tr--refspec spec))
-                         (capture (and (nth 1 p) (ngit-tr--match (nth 1 p) (car local)))))
+                         (dst (ngit-tr--fetch-dst (nth 1 p)))
+                         (capture (and dst (ngit-tr--match dst (car local)))))
                     (when (and capture
                                (not (string-prefix-p "ref: " (or (ngit-read-ref repo (car local)) "")))
                                (not (assoc (ngit-tr--expand (car p) capture) refs)))
@@ -1154,7 +1244,7 @@
                                              (cond ((equal src "HEAD") "") (tag (concat "tag '" short "' of "))
                                                    ((string-prefix-p "refs/heads/" src) (concat "branch '" short "' of "))
                                                    (t (concat "'" src "' of ")))
-                                             (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n")) fetch-head))
+                                             (ngit-refname-bytes (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url))) "\n")) fetch-head))
                 (cond
                  ((null dest) (setq code "*" summary "branch"))
                  ((equal old oid) (when verbose (setq code "=" summary "[up to date]")))
@@ -1163,8 +1253,12 @@
                   (setq code "!" summary "[rejected]" reason "non-commit object" failed t))
                  ((and old dest-tag (not (or force (nth 3 item))))
                   (setq code "!" summary "[rejected]" reason "would clobber existing tag" failed t))
-                 ((null old) (setq code "*" summary (if tag "[new tag]" "[new branch]")
-                                  message (if tag "storing tag" "storing head")))
+                 ((null old) (setq code "*" summary (cond (tag "[new tag]")
+                                                             ((string-prefix-p "refs/heads/" src) "[new branch]")
+                                                             (t "[new ref]"))
+                                  message (cond (tag "storing tag")
+                                                ((string-prefix-p "refs/heads/" src) "storing head")
+                                                (t "storing ref"))))
                  (dest-tag (setq code "t" summary "[tag update]" message "updating tag"))
                  ((ngit-tr--ff-p repo old oid)
                   (setq code " " summary (concat (ngit-abbrev repo old) ".." (ngit-abbrev repo oid)) message "fast-forward"))
@@ -1173,7 +1267,8 @@
                         reason "forced update" message "forced-update"))
                  (t (setq code "!" summary "[rejected]" reason "non-fast-forward" failed t)))
                 (when message
-                  (ngit--write-ref repo dest oid old (concat ngit-tr--action ": " message)))
+                  (ngit--write-ref repo dest oid old
+                                   (concat (ngit-refname-bytes ngit-tr--action) ": " message)))
                 (when code
                   (push (list code summary short (if dest (ngit-tr--short dest) "FETCH_HEAD") reason) rows))))
             (setq fetch-head (nreverse fetch-head))
@@ -1323,7 +1418,7 @@
 (defun ngit-cmd-pull (repo args)
   (let ((fetch-args nil) (merge-args nil) (rebase nil) (rebase-set nil) ff-option
         autostash
-        (action (concat "pull" (if args (concat " " (mapconcat #'identity args " ")) ""))))
+        (action (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) ""))))
     (while args
       (setq args (ngit--short-options args "pull" "qr" "o" nil))
       (let ((a (pop args)))
@@ -1344,7 +1439,7 @@
               ((member a '("-q" "--quiet")) (push a merge-args) (push a fetch-args))
               (t (push a fetch-args)))))
     (unless rebase-set
-      (let ((key (concat "branch." (or (ngit-tr--branch repo) "") ".rebase")))
+      (let ((key (concat "branch." (ngit-refname-text (or (ngit-tr--branch repo) "")) ".rebase")))
         (setq rebase (ngit-tr--config-rebase
                       repo (if (ngit-config-get repo key) key "pull.rebase")))))
     (unless ff-option
@@ -1398,7 +1493,7 @@
                 "fatal: Not possible to fast-forward, aborting.")))
             (when (and (not rebase-set)
                        (not (ngit-config-get repo "pull.rebase"))
-                       (not (ngit-config-get repo (concat "branch." (or (ngit-tr--branch repo) "") ".rebase")))
+                       (not (ngit-config-get repo (concat "branch." (ngit-refname-text (or (ngit-tr--branch repo) "")) ".rebase")))
                        (not (ngit-config-get repo "pull.ff"))
                        (not (seq-some (lambda (arg) (member arg '("--ff" "--no-ff" "--ff-only"))) merge-args))
                        (not (equal head incoming))
@@ -1408,7 +1503,7 @@
                "hint: You have divergent branches and need to specify how to reconcile them.\nhint: You can do so by running one of the following commands sometime before\nhint: your next pull:\nhint:\nhint:   git config pull.rebase false  # merge\nhint:   git config pull.rebase true   # rebase\nhint:   git config pull.ff only       # fast-forward only\nhint:\nhint: You can replace \"git config\" with \"git config --global\" to set a default\nhint: preference for all repositories. You can also pass --rebase, --no-rebase,\nhint: or --ff-only on the command line to override the configured default per\nhint: invocation.\nfatal: Need to specify how to reconcile divergent branches."))
             (unwind-protect
                 (progn
-                  (setenv "GIT_REFLOG_ACTION" action)
+                  (setenv "GIT_REFLOG_ACTION" (ngit-refname-bytes action))
                   (when (and ngit-tr--pull-rebase-mode (ngit-tr--ff-p repo head incoming))
                     ;; builtin/pull.c uses merge --ff-only even with pull.ff=false.
                     (setq merge-args (cons "--ff-only" (seq-remove
@@ -1424,47 +1519,65 @@
                                          autostash head incoming)))
               (setenv "GIT_REFLOG_ACTION" old-action))))))))
 
-(defun ngit-tr--push-map (repo refs specs all tags delete)
+(defun ngit-tr--push-map (repo refs specs all tags url)
   "Build updates as [SOURCE DEST NEW OLD FORCE REASON]."
-  (let (out seen expanded)
+  (let (out seen expanded negative)
     (when all
-      (dolist (ref (ngit-list-refs repo))
+      (dolist (ref (ngit-tr--local-refs repo))
         (when (string-prefix-p "refs/heads/" (car ref)) (push (car ref) specs))))
     (when tags
-      (dolist (ref (ngit-list-refs repo))
+      (dolist (ref (ngit-tr--local-refs repo))
         (when (string-prefix-p "refs/tags/" (car ref)) (push (car ref) specs))))
     (dolist (spec specs)
       (let* ((p (ngit-tr--refspec spec)) (src (car p)) (dst (nth 1 p)))
         (cond
-         ((equal spec ":")
-          (dolist (ref (ngit-list-refs repo))
+         ((member spec '(":" "+:"))
+          (dolist (ref (ngit-tr--local-refs repo))
             (when (and (string-prefix-p "refs/heads/" (car ref)) (assoc (car ref) refs))
-              (push (car ref) expanded))))
+              (push (concat (if (nth 2 p) "+" "") (car ref)) expanded))))
+         ((nth 3 p) (push src negative))
          ((string-search "*" src)
-          (unless (and dst (string-search "*" dst)) (ngit--die "fatal: invalid refspec '%s'" spec))
-          (dolist (ref (ngit-list-refs repo))
+          (dolist (ref (ngit-tr--local-refs repo))
             (let ((capture (ngit-tr--match src (car ref))))
               (when capture
-                (push (concat (if (nth 2 p) "+" "") (car ref) ":" (ngit-tr--expand dst capture)) expanded)))))
+                (push (concat (if (nth 2 p) "+" "") (car ref) ":"
+                              (ngit-tr--expand (or dst src) capture)) expanded)))))
          (t (push spec expanded)))))
     (setq specs (nreverse expanded))
     (dolist (spec specs)
       (let* ((p (ngit-tr--refspec spec))
-             (src (if delete "" (car p)))
-             (dst (if delete (car p) (or (nth 1 p) (car p))))
+             (src (car p))
+             (dst (nth 1 p))
              (local (and (not (equal src "")) (ngit-dwim-ref repo src)))
+             (resolved (if (and (equal (car local) "HEAD") (ngit-tr--branch repo))
+                           (concat "refs/heads/" (ngit-tr--branch repo))
+                         (car local)))
              (oid (if (equal src "") ngit-tr--zero
-                    (or (cdr local) (condition-case nil (ngit-rev-parse repo src) (error nil))))))
-        (unless oid (ngit--die-with 1 "error: src refspec %s does not match any" src))
+                    (or (cdr local) (ngit-rev-try repo src)))))
+        (unless oid
+          (ngit--die-with 1 "error: src refspec %s does not match any\nerror: failed to push some refs to '%s'"
+                          src (ngit-tr--display-url url)))
+        (unless dst
+          (setq dst (or resolved
+                        (ngit--die "fatal: %s cannot be resolved to branch\nfatal: the remote end hung up unexpectedly" src))))
         (unless (string-prefix-p "refs/" dst)
-          (setq dst (or (car (ngit-tr--find refs dst))
-                        (and local (if (string-prefix-p "refs/tags/" (car local))
-                                       (concat "refs/tags/" dst) (concat "refs/heads/" dst)))
-                        (concat "refs/heads/" dst))))
+          (setq dst
+                (or (car (ngit-tr--find refs dst))
+                    (cond
+                     ((equal oid ngit-tr--zero)
+                      (ngit--die-with 1 "error: unable to delete '%s': remote ref does not exist\nerror: failed to push some refs to '%s'"
+                                      dst (ngit-tr--display-url url)))
+                     ((and resolved (string-prefix-p "refs/tags/" resolved))
+                      (concat "refs/tags/" dst))
+                     ((and resolved (string-prefix-p "refs/heads/" resolved))
+                      (concat "refs/heads/" dst))
+                     (t (require 'ngit-push-diagnostics)
+                        (ngit-tr--push-unqualified repo src oid dst (ngit-tr--display-url url)))))))
         (ngit-tr--safe-ref dst)
-        (unless (member dst seen)
+        (unless (or (member dst seen)
+                    (seq-some (lambda (pattern) (ngit-tr--match pattern dst)) negative))
           (push dst seen)
-          (push (vector (if delete "" (or (car local) src)) dst oid
+          (push (vector (or (car local) src) dst oid
                         (or (nth 1 (assoc dst refs)) ngit-tr--zero) (nth 2 p) nil) out))))
     (sort out (lambda (a b) (string< (aref a 1) (aref b 1))))))
 
@@ -1536,7 +1649,7 @@ The first matching named lease wins, and explicit force overrides leases."
            (leased (or lease lease-all))
            (expect (if lease (cdr lease) 'tracking)))
       (cond
-       ((equal old new) (aset update 5 'uptodate))
+       ((and (equal old new) (not (equal new ngit-tr--zero))) (aset update 5 'uptodate))
        (forced nil)
        (leased
         (when (eq expect 'tracking) (setq expect (ngit-tr--lease-tracking repo remote dst)))
@@ -1556,7 +1669,11 @@ REPORTS maps each update to its ordered report-status-v2 option records."
     (dolist (u updates)
       (unless (aref u 5) (puthash (aref u 1) u expected)))
     (unless (equal (car report) "unpack ok")
-      (ngit--die-with 1 "error: remote unpack failed: %s" (car report)))
+      (setq failed t)
+      (ngit-native-write-stderr
+       (format "error: remote unpack failed: %s\n"
+               (if (string-prefix-p "unpack " (car report)) (substring (car report) 7)
+                 (car report)))))
     (catch 'invalid-status
       (dolist (line (cdr report))
         (let ((space (string-search " " line)))
@@ -1578,7 +1695,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                          (key (if split (substring tail 0 split) tail))
                          (val (and split (substring tail (1+ split)))))
                     (cond
-                     ((equal key "refname") (aset current 0 val))
+                     ((and (equal key "refname") val)
+                       (aset current 0 val))
                      ((and (member key '("old-oid" "new-oid")) val
                            (>= (length val) 40) (ngit-hex-p (substring val 0 40) 40))
                       (aset current (if (equal key "old-oid") 1 2) (downcase (substring val 0 40))))
@@ -1610,7 +1728,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
     (while args
       (setq args (ngit--short-options args "push" "fduqv" "o" nil))
       (let ((a (pop args)))
-        (cond ((member a '("-f" "--force")) (setq force t))
+        (cond ((equal a "--")
+               (unless remote (setq remote (pop args)))
+               (setq specs (nconc (reverse args) specs) args nil))
+              ((member a '("-f" "--force")) (setq force t))
               ((equal a "--no-force") (setq force nil))
               ((equal a "--atomic") (setq atomic t))
               ((equal a "--no-atomic") (setq atomic nil))
@@ -1618,11 +1739,11 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((equal a "--no-force-with-lease") (setq leases nil lease-all nil))
               ((string-prefix-p "--force-with-lease=" a)
                (let* ((value (substring a 19)) (colon (string-search ":" value))
-                      (name (if colon (substring value 0 colon) value))
+                      (name (ngit-refname-bytes (if colon (substring value 0 colon) value)))
                       (expect (if colon (substring value (1+ colon)) 'tracking)))
                  (when (stringp expect)
                    (setq expect (if (equal expect "") ngit-tr--zero
-                                  (condition-case nil (ngit-rev-parse repo expect)
+                                  (condition-case nil (ngit-rev-parse repo (ngit-refname-bytes expect))
                                     (error (ngit--die-with 129 "error: cannot parse expected object name '%s'" expect))))))
                  (push (cons name expect) leases)))
               ((equal a "--tags") (setq tags t))
@@ -1638,7 +1759,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (push (pop args) push-options))
               ((string-prefix-p "--push-option=" a)
                (push (substring a 14) push-options))
-              ((string-prefix-p "-" a)
+              ((and (not (equal a "-")) (string-prefix-p "-" a))
                (when (and (null args) (equal a "--repo"))
                  (ngit--option-missing "push" a))
                (or (ngit--option-error "push" a "error: unknown option '%s'"
@@ -1646,22 +1767,30 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
     (let* ((branch (ngit-tr--branch repo))
-           (remote (or remote (and branch (ngit-config-get repo (concat "branch." branch ".pushremote")))
+           (remote (or remote (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".pushremote")))
                        (ngit-config-get repo "remote.pushdefault") (ngit-tr--default-remote repo)))
            (url (ngit-tr--url repo remote t))
-           (specs (or (nreverse specs) (ngit-tr--config-all repo (concat "remote." remote ".push"))))
+           (specs (or (ngit-tr--tag-refspecs (nreverse specs) nil)
+                      (ngit-tr--config-all repo (concat "remote." remote ".push"))))
            (conn nil) failed sent updates rows started reports)
       (when (and delete (or (null specs) tags all))
         (ngit--die "fatal: --delete doesn't make sense without any refs"))
       (unless (or specs tags all)
         (unless branch (ngit--die "fatal: You are not currently on a branch."))
-        (let ((merge (ngit-config-get repo (concat "branch." branch ".merge")))
+        (let ((merge (ngit-tr--branch-merge repo branch))
               (mode (or (ngit-config-get repo "push.default") "simple")))
           (when (and (not upstream) (null merge) (member mode '("simple" "upstream")))
             (ngit--die "fatal: The current branch %s has no upstream branch.\nTo push the current branch and set the remote as upstream, use\n\n    git push --set-upstream %s %s\n\nTo have this happen automatically for branches without a tracking\nupstream, see 'push.autoSetupRemote' in 'git help config'." branch remote branch))
           (when (and (equal mode "simple") merge (not (equal merge (concat "refs/heads/" branch))))
             (ngit--die "fatal: The upstream branch of your current branch does not match\nthe name of your current branch.  To push to the upstream branch\non the remote, use\n\n    git push %s HEAD:%s\n\nTo push to the branch of the same name on the remote, use\n\n    git push %s HEAD\n\nTo choose either option permanently, see push.default in 'git help config'.\n\nTo avoid automatically configuring an upstream branch when its name\nwon't match the local branch, see option 'simple' of branch.autoSetupMerge\nin 'git help config'." remote (ngit-tr--short merge) remote))
           (setq specs (list (concat "refs/heads/" branch ":" (if (and merge (equal mode "upstream")) merge (concat "refs/heads/" branch)))))))
+      (when delete
+        (setq specs (mapcar (lambda (spec)
+                              (when (or (equal spec "") (string-search ":" spec))
+                                (ngit--die "fatal: --delete only accepts plain target ref names"))
+                              (concat ":" spec))
+                            specs)))
+      (dolist (spec specs) (ngit-tr--validate-refspec spec nil))
       (setq conn (ngit-transport-open repo url "git-receive-pack"))
       (unwind-protect
           (let* ((adv (ngit-tr--advertise conn t)) (refs (car adv))
@@ -1673,12 +1802,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               (ngit--die "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly"))
             (when (and push-options (not (member "push-options" caps)))
               (ngit--die "fatal: the receiving end does not support push options"))
-            (setq updates (ngit-tr--push-map repo refs specs all tags delete))
-            (dolist (update updates)
-              (let ((old (aref update 3)) (dst (aref update 1)))
-                (when (and delete (equal old ngit-tr--zero))
-                  (ngit--die-with 1 "error: unable to delete '%s': remote ref does not exist\nerror: failed to push some refs to '%s'"
-                                  (ngit-tr--short dst) (ngit-tr--display-url url)))))
+            (setq updates (ngit-tr--push-map repo refs specs all tags url))
             (ngit-tr--push-validate repo remote updates force (nreverse leases) lease-all)
             (dolist (update updates)
               (when (stringp (aref update 5)) (setq failed (or failed (aref update 5)))))
@@ -1738,18 +1862,22 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ;; Exclude only advertised histories actually present locally.
               (dolist (ref refs)
                 (when (ngit-object-exists-p repo (ngit-unhex (nth 1 ref))) (push (nth 1 ref) haves)))
-              (let* ((reachable (ngit-tr--push-objects repo wants haves))
-                     (ngit-pack--loose-only t)
-                     (base (expand-file-name (concat "objects/pack/push-" (number-to-string (emacs-pid))) (ngit-repo-commondir repo)))
-                     (sha nil) path)
-                (dolist (oid reachable)
-                  (unless (file-regular-p (ngit--loose-path repo oid)) (setq ngit-pack--loose-only nil)))
-                (setq sha (ngit-pack-write repo reachable base 0 0 t)
-                      path (concat base "-" sha ".pack"))
-                (unwind-protect (ngit-transport-send-file conn path)
-                  (ngit-native-close path)
-                  (ngit-delete-file path)
-                  (ngit-delete-file (concat base "-" sha ".idx")))))
+              (let ((missing (seq-find (lambda (oid) (not (ngit-object-exists-p repo (ngit-unhex oid))))
+                                       wants)))
+                (if missing
+                    (ngit-native-write-stderr (format "fatal: bad object %s\n" missing))
+                  (let* ((reachable (ngit-tr--push-objects repo wants haves))
+                         (ngit-pack--loose-only t)
+                         (base (expand-file-name (concat "objects/pack/push-" (number-to-string (emacs-pid))) (ngit-repo-commondir repo)))
+                         (sha nil) path)
+                    (dolist (oid reachable)
+                      (unless (file-regular-p (ngit--loose-path repo oid)) (setq ngit-pack--loose-only nil)))
+                    (setq sha (ngit-pack-write repo reachable base 0 0 t)
+                          path (concat base "-" sha ".pack"))
+                    (unwind-protect (ngit-transport-send-file conn path)
+                      (ngit-native-close path)
+                      (ngit-delete-file path)
+                      (ngit-delete-file (concat base "-" sha ".idx")))))))
             (ngit-transport-finish-write conn)
             (when sent
               (let ((status (ngit-tr--push-status (ngit-tr--push-report conn sideband) updates)))
@@ -1793,7 +1921,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                          upstream (not (equal (aref u 2) ngit-tr--zero))
                          (string-prefix-p "refs/heads/" (aref u 0))
                          (string-prefix-p "refs/heads/" (aref u 1)))
-                (ngit--install-tracking repo (substring (aref u 0) 11) remote (aref u 1) quiet)))
+                (ngit--install-tracking repo (ngit-refname-text (substring (aref u 0) 11))
+                                        remote (ngit-refname-text (aref u 1)) quiet)))
             (when (or (not quiet) failed)
               (if rows
                   (progn

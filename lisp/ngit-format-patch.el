@@ -659,7 +659,7 @@ so the walk reports it under its own name."""
                (unless mail-options (setq mail-options (ngit-patch-mail-new)))
                (setq args (ngit-patch-mail-option mail-options repo arg args)))
               ((string-prefix-p "-" arg)
-               (ngit--die "ngit: format-patch: unsupported argument %s" arg))
+               (ngit--die "fatal: unrecognized argument: %s" arg))
               (t (push arg revisions)))))
     ;; git_format_config: format.coverLetter (bool or auto) and
     ;; format.coverFromDescription; the command line wins.
