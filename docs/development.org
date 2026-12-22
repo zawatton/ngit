@@ -17,6 +17,8 @@ The progress meter is a Notes workspace tool, not an ngit dependency.
   index v2 lookup (lazy fanout, per-first-byte name slices), pack entries
   with OFS_DELTA/REF_DELTA, delta application, commit/tree parsing.
 - =lisp/ngit-rev.el= — loose/packed/symbolic refs and gitrevisions subset.
+- =lisp/ngit-rev-oneline.el= — =:/TEXT= and =REV^{/TEXT}= revisions
+  (object-name.c get_oid_oneline), with the POSIX matcher of =ngit-ere=.
 - =lisp/ngit-cli.el= — commands and git-compatible formatting (C-style path
   quoting, default date format, automatic abbreviation length).
 - =lisp/ngit-paths.el= — invocation-relative literal path selection and
@@ -458,6 +460,7 @@ sh test/format-patch-base.sh     # format-patch --base, stable prerequisite patc
 sh test/format-patch-renames.sh  # format-patch rename/copy config and CLI options compared byte-for-byte with Git
 sh test/format-patch-binary.sh  # format-patch binary bodies: diff-delta.c deltas vs literals, am round trip
 sh test/merge-base.sh       # merge-base, --all, --octopus, --independent, --is-ancestor, --fork-point and option errors
+sh test/oneline-rev.sh      # :/TEXT and REV^{/TEXT}: search order, regexp syntax, !- and !!, suffixes, failures
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)

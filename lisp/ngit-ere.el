@@ -748,7 +748,14 @@ Emacs' matcher could take exponential time."
     (when (and (eq found 'unsupported) (null (aref re 4)))
       (ngit-ere--err "regular expression too big"))
     (when (eq found 'unsupported)
-      (setq found (string-match (ngit-ere-regexp re (and (not wide) (string-search "\0" subject) t) wide)
+      ;; The fast `.' matches neither LF (needed without REG_NEWLINE) nor
+      ;; only non-NUL bytes; the strict form is right for both subjects.
+      (setq found (string-match (ngit-ere-regexp re (and (not wide)
+                                                         (or (string-search "\0" subject)
+                                                             (and (not (aref re 3))
+                                                                  (string-search "\n" subject)))
+                                                         t)
+                                                 wide)
                                 subject from))
       (when (and found (aref re 6))
         (require 'ngit-ere-longest)

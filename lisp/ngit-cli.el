@@ -972,7 +972,7 @@ fast paths, which use raw bytes."
 
 (defun ngit--cat-file-textconv (repo name)
   "Print the blob NAME, COMMIT:PATH, as diff's text conversion shows it."
-  (let* ((hex (condition-case err (ngit-rev-parse repo name)
+  (let* ((hex (condition-case err (let ((ngit-rev-only-to-die t)) (ngit-rev-parse repo name))
                 (ngit-fatal (signal (car err) (cdr err)))
                 (error (ngit--die "fatal: Not a valid object name %s" name))))
          (object (ngit-read-object repo (ngit-unhex hex))))
@@ -1048,7 +1048,8 @@ fast paths, which use raw bytes."
           (ngit-native-write-stderr (ngit-cli--option-error-usage "cat-file"))
           (ngit--die-with 129 ""))
          (t (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))))
-      (let ((hex (condition-case err (ngit-rev-parse repo name)
+      ;; GET_OID_ONLY_TO_DIE: no :/TEXT here (--batch takes it).
+      (let ((hex (condition-case err (let ((ngit-rev-only-to-die t)) (ngit-rev-parse repo name))
                    (ngit-fatal (signal (car err) (cdr err)))
                    (error nil))))
         (if (string= mode "-e")

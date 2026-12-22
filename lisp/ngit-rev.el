@@ -691,8 +691,47 @@ A colon inside {...}, as in a date, does not count."
       (setq i (1+ i)))
     found))
 
+(defun ngit-rev--onion-end (spec pos)
+  "The end of the ^{...} group at POS in SPEC as get_oid_1 reads it, or nil.
+git parses suffixes from the right: a trailing `}' closes the last `^{',
+trailing digits after `~' or `^' are a count, and the rest is the base."
+  (let ((end (length spec)) (result nil) (done nil))
+    (while (and (not done) (> end pos))
+      (cond
+       ((= (aref spec (1- end)) ?})
+        (let ((k (- end 2)))
+          (while (and (> k 0) (not (and (= (aref spec k) ?{) (= (aref spec (1- k)) ?^))))
+            (setq k (1- k)))
+          (cond ((<= k 0) (setq done t))
+                ((= (1- k) pos) (setq result end done t))
+                (t (setq end (1- k))))))
+       (t
+        (let ((k end))
+          (while (and (> k 0) (<= ?0 (aref spec (1- k)) ?9)) (setq k (1- k)))
+          (if (and (> k 0) (memq (aref spec (1- k)) '(?~ ?^)))
+              (setq end (1- k))
+            (setq done t))))))
+    result))
+
+(declare-function ngit-rev-oneline "ngit-rev-oneline" (repo pattern starts))
+(declare-function ngit-rev-oneline-all "ngit-rev-oneline" (repo pattern))
+
+(defvar ngit-rev-only-to-die nil
+  "Non-nil as GET_OID_ONLY_TO_DIE: :/TEXT is then no commit search.")
+
 (defun ngit-rev-parse (repo rev)
   "Return the hex object name for revision REV, or signal an error."
+  (if (and (not ngit-rev-only-to-die) (> (length rev) 2) (string-prefix-p ":/" rev))
+      ;; :/TEXT, the youngest commit reachable from a ref whose message
+      ;; matches; the whole rest is the pattern.
+      (progn
+        (require 'ngit-rev-oneline)
+        (or (ngit-rev-oneline-all repo (substring rev 2))
+            (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev)))
+    (ngit-rev--parse repo rev)))
+
+(defun ngit-rev--parse (repo rev)
+  "Return the hex object name for revision REV (not :/TEXT), or signal."
   (let* ((colon (and (not (string-prefix-p ":" rev)) (ngit-rev--colon rev)))
          (path (and colon (substring rev (1+ colon))))
          (spec (if colon (substring rev 0 colon) rev))
@@ -703,6 +742,18 @@ A colon inside {...}, as in a date, does not count."
       (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev))
     (while (< pos (length spec))
       (cond
+       ((and (string-prefix-p "^{/" (substring spec pos))
+             (ngit-rev--onion-end spec pos))
+        ;; REV^{/TEXT}: the youngest commit from REV whose message
+        ;; matches TEXT; REV^{/} is REV's commit.
+        (let* ((end (ngit-rev--onion-end spec pos))
+               (pattern (substring spec (+ pos 3) (1- end))))
+          (setq hex (ngit-peel repo hex 'commit) pos end)
+          (unless (string= pattern "")
+            (require 'ngit-rev-oneline)
+            (require 'ngit-log)
+            (setq hex (or (ngit-rev-oneline repo pattern (list (ngit-commit hex)))
+                          (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev))))))
        ((and (string-match "\\^{\\([a-z]*\\)}" spec pos)
              (= (match-beginning 0) pos))
         (let ((type (match-string 1 spec)))
