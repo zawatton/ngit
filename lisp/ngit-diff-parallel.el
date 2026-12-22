@@ -121,8 +121,8 @@ NGIT_DIFF_PARALLEL=force, which shares everything).
 Every process, the caller included, takes the next item from a pipe
 holding all item indexes, so one large file does not hold back a fixed
 share.  Workers fork without exec and return their texts through a memfd
-each, so nothing is left behind when a pager quits early.  Any worker
-failure returns nil, and the caller redoes everything serially, so errors
+each, so nothing is left behind when a pager quits early.  Any failure,
+the caller's included, returns nil and the caller redoes everything serially, so errors
 and exit codes are those of a serial run.  FN must only emit output:
 whatever else a worker changes is lost."
   (when (eq (ngit-diff--parallel-mode) 'force) (setq own nil))
@@ -173,10 +173,15 @@ whatever else a worker changes is lost."
                             ((< pid 0) (throw 'ngit-diff--serial nil))
                             (t (push pid pids)))))
                   (setq share (1+ share))))
-              (dolist (k own)
-                (aset texts k (ngit-diff-parallel--item-text fn (aref items k))))
-              (dolist (r (ngit-diff-parallel--work fn items queue))
-                (aset texts (car r) (cdr r)))
+              ;; The caller's own error, like a worker's, must not lose the
+              ;; texts before it: git prints those first.
+              (condition-case nil
+                  (progn
+                    (dolist (k own)
+                      (aset texts k (ngit-diff-parallel--item-text fn (aref items k))))
+                    (dolist (r (ngit-diff-parallel--work fn items queue))
+                      (aset texts (car r) (cdr r))))
+                (error (throw 'ngit-diff--serial nil)))
               (setq ok t)
               (while pids
                 (let ((w -4))

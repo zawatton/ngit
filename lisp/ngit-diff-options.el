@@ -30,6 +30,7 @@
 (declare-function ngit--cmd-diff-1 "ngit-diff" (repo args))
 (declare-function ngit--color-log-diff "ngit-log" (text))
 (declare-function ngit--emit "ngit-cli" (&rest parts))
+(declare-function ngit--collect-output "ngit-cli" (fn render))
 
 (defun ngit-diff--color-output (parts)
   "Color text segments in queued PARTS, preserving marked -z byte records."
@@ -485,12 +486,13 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
                (list (car moved-settings) (cdr moved-settings)
                      (ngit-diff-options--moved-palette) repo)))
          (ngit-diff--color-opaque-used nil) (status nil)
-         (text (let ((ngit--out nil))
-                 (setq status (ngit--cmd-diff-1 repo args))
-                 (if (and color ngit-diff--color-opaque-used)
-                     (ngit-diff--color-output (nreverse ngit--out))
-                   (let ((plain (apply #'concat (nreverse ngit--out))))
-                     (if color (ngit--color-log-diff plain) plain))))))
+         (text (ngit--collect-output
+                (lambda () (setq status (ngit--cmd-diff-1 repo args)))
+                (lambda (parts)
+                  (if (and color ngit-diff--color-opaque-used)
+                      (ngit-diff--color-output parts)
+                    (let ((plain (apply #'concat parts)))
+                      (if color (ngit--color-log-diff plain) plain)))))))
     (ngit--emit text)
     status))
 

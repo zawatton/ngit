@@ -32,6 +32,21 @@
       (princ (if ngit--out-externals (ngit-diff-helper-expand text) text)))
     (setq ngit--out nil)))
 
+(defun ngit--collect-output (fn render)
+  "Call FN and return RENDER of the list of strings it emitted.
+After an error, emit that much before signalling it again: git has
+already written what precedes the failure."
+  (let ((failure nil) (parts nil))
+    (let ((ngit--out nil))
+      (condition-case err (funcall fn)
+        (error (setq failure err)))
+      (setq parts (nreverse ngit--out)))
+    (let ((text (funcall render parts)))
+      (when failure
+        (ngit--emit text)
+        (signal (car failure) (cdr failure)))
+      text)))
+
 (defun ngit--die (fmt &rest args)
   (signal 'ngit-fatal (list (apply #'format fmt args))))
 

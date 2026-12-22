@@ -221,6 +221,19 @@ diff.cc.funcname=Alpha*
   check "$repo" -c diff.nosuch.wordRegex='[a-z]+' diff --word-diff HEAD~ HEAD
   check "$repo" diff --word-diff-regex='[a-z_]+' HEAD~ HEAD
   check "$repo" -c diff.cpp.wordRegex='[a-' diff --word-diff HEAD~ HEAD
+  # A driver that fails partway: git has printed the files before it, whether
+  # the patches are computed in this process or shared with workers.
+  for mode in 0 force; do
+    export NGIT_DIFF_PARALLEL=$mode
+    check "$repo" -c diff.cpp.xfuncname='[a-' diff HEAD~ HEAD
+    check "$repo" -c diff.cpp.xfuncname='[a-' diff --word-diff HEAD~ HEAD
+    check "$repo" -c diff.cpp.wordRegex='[a-' diff --word-diff HEAD~ HEAD
+    check "$repo" -c diff.cpp.xfuncname='[a-' log -p
+    check "$repo" -c diff.cpp.xfuncname='[a-' show --stat -p
+    check "$repo" -c diff.cpp.textconv=false log -p --word-diff
+    check "$repo" -c diff.cpp.xfuncname='[a-' log --graph -p --color
+    unset NGIT_DIFF_PARALLEL
+  done
   check "$cases" -c 'diff.custom.wordRegex=[a-z]+' diff --word-diff a.t
   check "$cases" -c 'diff.custom.wordRegex=[a-z]+|[0-9]+' diff --word-diff=porcelain a.t
   check "$cases" -c 'diff.cc.wordRegex=\\w+' diff --word-diff a.c
