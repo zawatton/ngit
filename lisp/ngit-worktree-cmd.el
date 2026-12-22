@@ -69,7 +69,7 @@
           (ngit--emit "worktree " (aref item 0) "\n")
           (when (aref item 2) (ngit--emit "HEAD " (aref item 2) "\n"))
           (if (and (aref item 1) (string-prefix-p "ref: " (aref item 1)))
-              (ngit--emit "branch " (substring (aref item 1) 5) "\n")
+              (ngit--emit "branch " (ngit-refname-text (substring (aref item 1) 5)) "\n")
             (ngit--emit "detached\n"))
           ;; builtin/worktree.c's show_worktree_porcelain() emits lock reasons
           ;; as a separate record after the HEAD state.
@@ -87,7 +87,7 @@
         (dolist (pair (nreverse shown))
           (let* ((item (car pair)) (abbr (cdr pair)) (raw (aref item 1))
                  (label (if (and raw (string-prefix-p "ref: refs/heads/" raw))
-                            (concat "[" (substring raw 16) "]")
+                            (concat "[" (ngit-refname-text (substring raw 16)) "]")
                           "(detached HEAD)"))
                  (locked (aref item 3)))
             (ngit--emit (aref item 0)

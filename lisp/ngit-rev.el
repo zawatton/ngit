@@ -30,10 +30,10 @@ The packed-refs scan accepts both, as its former case-folding regexp did.")
 
 (defun ngit-refname-text (name)
   "Decode ref NAME for presentation or config."
-  (if (and (not (multibyte-string-p name))
-           (string-match-p "[\200-\377]" name))
-      (decode-coding-string name 'utf-8)
-    name))
+  (if (multibyte-string-p name) name
+    (let ((i 0) (len (length name)))
+      (while (and (< i len) (< (aref name i) 128)) (setq i (1+ i)))
+      (if (= i len) name (decode-coding-string name 'utf-8)))))
 
 (defun ngit--packed-refs (repo)
   "Return an alist (REFNAME . HEX) from REPO's packed-refs (cached)."
@@ -116,26 +116,70 @@ alist (the cache is replaced, never edited) starts a fresh entry.")
            (ngit-resolve-ref repo (substring val 5) (1+ depth)))
           ((ngit-hex-p val 40) (downcase val)))))
 
-(defun ngit-dwim-ref (repo name)
+(defun ngit-rev--rule-ref (repo rule name)
+  (let ((full (if (equal rule "%s") name (format rule name))))
+    (when (or (string-prefix-p "refs/" full)
+              (let ((case-fold-search nil))
+                (string-match-p "\\`[A-Z_]+\\'" full)))
+      (let ((hex (ngit-resolve-ref repo full)))
+        (and hex (cons full hex))))))
+
+(defun ngit-rev--alternative-p (repo rules name)
+  (let ((dir (file-name-as-directory (ngit-repo-commondir repo)))
+        (packed (ngit--packed-refs repo)) (found nil))
+    (while (and rules (not found))
+      (let ((ref (format (pop rules) name)))
+        (setq found (or (assoc (ngit-refname-bytes ref) packed)
+                        (and (file-regular-p (concat dir ref))
+                             (ngit-resolve-ref repo ref))))))
+    found))
+
+(defvar ngit-rev-quietly nil
+  "Non-nil (rev-parse -q) when a too short reflog exits silently.")
+
+(defun ngit-rev-head-oid (repo &optional alias)
+  "Read HEAD and check for competing refs after it resolves."
+  (let ((hex (ngit-resolve-ref repo "HEAD")))
+    (when (and hex (not ngit-rev-quietly))
+      (let ((dir (ngit-repo-commondir repo)))
+        (when (and (or (file-exists-p (concat dir "refs/HEAD"))
+                       (file-exists-p (concat dir "refs/tags/HEAD"))
+                       (file-exists-p (concat dir "refs/heads/HEAD"))
+                       (file-exists-p (concat dir "refs/remotes/HEAD"))
+                       (file-exists-p (concat dir "refs/remotes/HEAD/HEAD"))
+                       (file-exists-p (concat dir "packed-refs")))
+                   (ngit-rev--alternative-p repo (cdr ngit--ref-rules) "HEAD")
+                   (ngit-config-bool repo "core.warnambiguousrefs" t))
+          (ngit-rev--warn-ambiguous (or alias "HEAD")))))
+    hex))
+
+(autoload 'ngit-rev--warn-ambiguous "ngit-rev-diagnostics")
+(autoload 'ngit-rev--hex-ref-warning "ngit-rev-diagnostics")
+
+(defun ngit-dwim-ref (repo name &optional check)
   "Resolve NAME by the ref rules; return (REFNAME . HEX) or nil.
-@{-N} and X@{upstream} are expanded first (substitute_branch_name)."
-  (let ((rules ngit--ref-rules) (found nil)
-        (it (and (string-search "@{" name) (ngit-rev-interpret-branch repo name))))
+CHECK is \='warn for object lookup or \='branch for branch creation."
+  (let* ((input name) (rules ngit--ref-rules) found
+         (it (and (string-search "@{" name) (ngit-rev-interpret-branch repo name))))
     (cond ((cdr it)
            (let ((hex (ngit-resolve-ref repo (car it))))
              (setq rules nil found (and hex (cons (car it) hex)))))
           (it (setq name (car it))))
-    ;; check_refname_format: no component starts with a dot, so "./x" is
-    ;; never the ref x.
+    (when (and it (not (cdr it)) (ngit-hex-p name 40))
+      (setq rules nil found (cons nil (downcase name))))
     (when (or (string-prefix-p "." name) (string-search "/." name)) (setq rules nil))
     (while (and rules (not found))
-      (let* ((full (format (car rules) name))
-             (hex (and (or (string-prefix-p "refs/" full)
-                           (let ((case-fold-search nil))
-                             (string-match-p "\\`[A-Z_]+\\'" full)))
-                       (ngit-resolve-ref repo full))))
-        (when hex (setq found (cons full hex))))
-      (setq rules (cdr rules)))
+      (setq found (ngit-rev--rule-ref repo (pop rules) name)))
+    (when (and found check)
+      (let ((ambiguous
+             (or (ngit-rev--alternative-p repo rules name)
+                 (and (eq check 'warn) (>= (length input) 4) (ngit-hex-p input)
+                      (let ((matches (ngit-find-prefix repo input)))
+                        (and matches (null (cdr matches))))))))
+        (when (and ambiguous (ngit-config-bool repo "core.warnambiguousrefs" t))
+          (if (eq check 'branch)
+              (ngit--die "fatal: ambiguous object name: '%s'" input)
+            (ngit-rev--warn-ambiguous input)))))
     found))
 
 ;;;; Reference transactions
@@ -233,7 +277,7 @@ when no executable reference-transaction hook exists."
   "Push the names of loose refs below DIR (named PREFIX...) onto ACC."
   (dolist (f (directory-files dir nil nil t))
     (unless (member f '("." ".."))
-      (let ((path (concat dir "/" f)))
+      (let ((path (concat dir "/" f)) (f (ngit-refname-bytes f)))
         (if (file-directory-p path)
             (setq acc (ngit--loose-ref-names path (concat prefix f "/") acc))
           (unless (string-suffix-p ".lock" f)
@@ -244,7 +288,7 @@ when no executable reference-transaction hook exists."
   "Return the refs of REPO below PREFIX (default \"refs/\"), sorted by name.
 Each element is (REFNAME HEX SYMREF-TARGET); loose refs override packed
 ones and refs that do not resolve are left out."
-  (let* ((prefix (or prefix "refs/"))
+  (let* ((prefix (ngit-refname-bytes (or prefix "refs/")))
          (common (ngit-repo-commondir repo))
          (dir (directory-file-name (expand-file-name prefix common)))
          (names (make-hash-table :test 'equal))
@@ -456,9 +500,6 @@ branch without a usable upstream dies with git's message."
             (cons (ngit-rev-push-ref repo branch) t))))
        ((not (string-search "@{" rest)) (cons rest nil))))))
 
-(defvar ngit-rev-quietly nil
-  "Non-nil (rev-parse -q) when a too short reflog exits silently.")
-
 (defun ngit-rev--log-file (repo ref)
   "The reflog file of full REF."
   (expand-file-name (concat "logs/" ref)
@@ -488,6 +529,8 @@ branch without a usable upstream dies with git's message."
 
 (defun ngit--resolve-base (repo name)
   (cond
+   ((equal name "HEAD") (ngit-rev-head-oid repo))
+   ((equal name "@") (ngit-rev-head-oid repo "@"))
    ;; X@{n} or X@{date}: the last @{ that is not @{-N}, u, upstream or push.
    ((and (string-search "@{" name)
          (string-match "\\`\\(.*\\)@{\\([^{}]*\\)}\\'" name)
@@ -501,14 +544,11 @@ branch without a usable upstream dies with git's message."
             (digits (ngit-rev-reflog-at repo base nil number))
             (t (let ((at (ngit-rev--approxidate spec)))
                  (and at (ngit-rev-reflog-at repo base nil at)))))))
-   ((string-search "@{" name)
-    (let ((it (ngit-rev-interpret-branch repo name)))
-      (cond ((null it) nil)
-            ((cdr it) (ngit-resolve-ref repo (car it)))
-            (t (ngit--resolve-base repo (car it))))))
-   ((member name '("@")) (ngit-resolve-ref repo "HEAD"))
-   ((ngit-hex-p name 40) (downcase name))
-   (t (or (cdr (ngit-dwim-ref repo name))
+   ((ngit-hex-p name 40)
+    (when (ngit-rev--alternative-p repo (cdr ngit--ref-rules) name)
+      (ngit-rev--hex-ref-warning repo name))
+    (downcase name))
+   (t (or (cdr (ngit-dwim-ref repo name (unless ngit-rev-quietly 'warn)))
           (and (ngit-hex-p name) (>= (length name) 4)
                (let ((hits (ngit-find-prefix repo name)))
                  (cond ((null hits) nil)

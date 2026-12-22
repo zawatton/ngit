@@ -2,13 +2,12 @@
 
 (require 'ngit-pack)
 
-(defun ngit-tr--push-unqualified (repo src oid dst url)
+(defun ngit-tr--push-unqualified (repo src oid dst)
   (let* ((type (and (ngit-object-exists-p repo (ngit-unhex oid))
                     (car (ngit-read-object repo (ngit-unhex oid)))))
          (advice (and type (ngit-config-bool repo "advice.pushUnqualifiedRefName" t)
                       (not (equal (getenv "GIT_ADVICE") "0")))))
-    (ngit--die-with
-     1 "%s%s\nerror: failed to push some refs to '%s'"
+    (concat
      (format (concat "error: The destination you provided is not a full refname (i.e.,\n"
                      "starting with \"refs/\"). We tried to guess what you meant by:\n\n"
                      "- Looking for a ref that matches '%s' on the remote side.\n"
@@ -23,8 +22,7 @@
                             ((eq type 'tag) "create a new tag")
                             (t (format "tag a new %s" type)))
                  src (if (eq type 'commit) "heads" "tags") dst)
-       "")
-     url)))
+       ""))))
 
 (provide 'ngit-push-diagnostics)
 ;;; ngit-push-diagnostics.el ends here

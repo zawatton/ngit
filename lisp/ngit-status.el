@@ -441,7 +441,8 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                (ours (and head (ngit-unhex head)))
                ;; stat_branch_pair compares OIDs before any graph walk.
                (ab (and theirs ours (ngit--status-tracking-counts repo ours (ngit-unhex theirs) (not ahead))))
-               (rel (if (null head) (concat "No commits yet on " branch) branch))
+               (name (if zero branch (ngit-refname-text branch)))
+               (rel (if (null head) (concat "No commits yet on " name) name))
                (counts (cond ((eq ab 'different) " [different]")
                              ((and ab (or (> (car ab) 0) (> (cdr ab) 0)))
                               (concat " [" (if (> (car ab) 0) (format "ahead %d" (car ab)) "")
@@ -494,7 +495,7 @@ Git's remote.c uses the first branch.merge value when a branch has several."
          (untracked (plist-get st :untracked)))
     (if branch
         (progn
-          (ngit--emit "On branch " branch "\n")
+          (ngit--emit "On branch " (ngit-refname-text branch) "\n")
           (when head
             (let ((info (ngit-tracking-info repo branch quick)))
               (when info (ngit--emit info "\n")))))

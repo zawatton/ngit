@@ -523,10 +523,10 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
   (let ((quiet nil) (create nil) (force-create nil) (detach nil)
         (force nil) (discard nil) (orphan nil) (track 'default)
         (guess (ngit-config-bool repo "checkout.guess" t))
-        (pos nil) (merge nil) (style nil))
+        (pos nil) (merge nil) (style nil) (create-log nil))
     (while args
       (setq args (ngit--short-options args (if checkout "checkout" "switch")
-                                      (if checkout "qfmd" "qfmd")
+                                      (if checkout "qfmdl" "qfmd")
                                       (if checkout "bB" "cC")
                                       nil))
       (let ((a (pop args)))
@@ -534,6 +534,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          ((string= a "--") (setq pos (append pos args) args nil))
          ((string= a "-") (setq pos (append pos (list a))))
          ((member a '("-q" "--quiet")) (setq quiet t))
+         ((and checkout (string= a "-l")) (setq create-log t))
          ((member a '("-f" "--force")) (setq force t discard t))
          ((member a '("-m" "--merge")) (setq merge t))
          ((string-prefix-p "--conflict=" a) (setq merge t style (substring a 11)))
@@ -593,7 +594,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
     (when (and merge discard) (ngit--die "fatal: options '-f' and '-m' cannot be used together"))
     (list :merge merge :style style :quiet quiet :create create :force-create force-create
           :detach detach :force force :discard discard :orphan orphan :track track
-          :guess guess :pos pos :checkout checkout)))
+          :guess guess :pos pos :checkout checkout :create-log create-log)))
 
 (defun ngit--switch-expected-branch-got (repo name)
   "Describe NAME for \"a branch is expected, got ...\", as git's
@@ -656,8 +657,8 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
             (list orphan (concat "refs/heads/" orphan) hex start t nil t nil)))
       (let* ((local-name (or new start))
              (local-ref (concat "refs/heads/" local-name))
-             (local-hex (and (not new) (ngit--valid-branch-name-p start)
-                             (ngit-resolve-ref repo local-ref)))
+             (local-hex (and (ngit--valid-branch-name-p start)
+                             (ngit-resolve-ref repo (concat "refs/heads/" start))))
              (remote nil))
         ;; As parse_branchname_arg: a remote branch is guessed only when
         ;; START names nothing, so a tag or commit wins over a remote of
@@ -799,8 +800,9 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
     (if (and force (equal (ngit-refname-bytes ref) old-ref))
         (let ((r (ngit--dwim-start repo start track))
               (previous (ngit-resolve-ref repo ref)))
-          (ngit--write-ref repo ref (car r) previous
-                           (concat "branch: Reset to " start) t)
+          (unless (equal previous (car r))
+            (ngit--write-ref repo ref (car r) previous
+                             (concat "branch: Reset to " start) t))
           (ngit--append-reflog repo "HEAD" previous (car r)
                                (ngit-ident repo "COMMITTER")
                                (concat "branch: Reset to " start))
@@ -810,7 +812,30 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
                            (unless (eq track 'none) track)
                            (or (and old-ref (substring old-ref 11)) "HEAD")))))
 
-(defun ngit--switch-run (repo args checkout &optional source)
+(defun ngit--switch-check-operation (repo)
+  (let ((dir (ngit-repo-gitdir repo)))
+    (dolist (state '(("MERGE_HEAD" "while merging" "merge")
+                     ("rebase-apply/applying" "in the middle of an am session" "am")
+                     ("rebase-apply" "while rebasing" "rebase")
+                     ("rebase-merge" "while rebasing" "rebase")
+                     ("CHERRY_PICK_HEAD" "while cherry-picking" "cherry-pick")
+                     ("REVERT_HEAD" "while reverting" "revert")))
+      (when (file-exists-p (expand-file-name (car state) dir))
+        (ngit--die "fatal: cannot switch branch %s\nConsider \"git %s --quit\" or \"git worktree add\"."
+                   (nth 1 state) (nth 2 state))))
+    (when (file-exists-p (expand-file-name "BISECT_START" dir))
+      (ngit-native-write-stderr "warning: you are switching branch while bisecting\n"))))
+
+(defun ngit--switch-create-orphan-log (repo ref)
+  (let ((config (ngit-config-get repo "core.logallrefupdates"))
+        (file (ngit-rev--log-file repo ref)))
+    (when (and config (not (equal config "always"))
+               (not (ngit-config-bool repo "core.logallrefupdates" nil))
+               (not (file-exists-p file)))
+      (ngit-make-directory (file-name-directory file) t)
+      (ngit-write-file file "" nil t))))
+
+(defun ngit--switch-run (repo args checkout &optional source skip-default-merge)
   (ngit-require-worktree repo)
   (catch 'ngit-switch-done
    (let* ((opts (ngit--switch-parse repo args checkout))
@@ -823,6 +848,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
     (when (and old-ref (null old-hex)
                (or (plist-get opts :create) (plist-get opts :force-create))
                (null (plist-get opts :pos)))
+      (unless checkout (ngit--switch-check-operation repo))
       (let ((name (or (plist-get opts :create) (plist-get opts :force-create))))
         (ngit--check-branch-name name)
         (when (ngit-resolve-ref repo (concat "refs/heads/" name))
@@ -852,7 +878,10 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
            (branch-existed (and ref (ngit-resolve-ref repo ref)))
            (new-tree (and hex (ngit--switch-tree repo hex)))
            (old-tree (and old-hex (ngit--switch-tree repo old-hex)))
+           (skip-merge (and (or (not checkout) skip-default-merge)
+                            (not (plist-get opts :pos)) (not orphan)))
            (candidates nil))
+      (unless checkout (ngit--switch-check-operation repo))
       ;; Reject branch/ref problems before the tree merge can write anything.
       (when new
         (ngit--check-branch-name display)
@@ -862,41 +891,49 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
         (let ((path (ngit--branch-checked-out repo ref)))
           (when path
             (ngit--die "fatal: '%s' is already used by worktree at '%s'" display path))))
-      (if (plist-get opts :discard)
-          (progn
-            (unless (plist-get opts :force)
-              (ngit--switch-protect-untracked
-               repo old-tree new-tree (if checkout "checkout" "switch")))
-            (ngit--reset-hard
-             repo new-tree start
-             (lambda (entries)
-               (ngit--switch-clear-target-directories repo entries))))
-        (let ((ngit--switch-allow-merge (plist-get opts :merge)))
-          (setq candidates
-                (catch 'ngit-switch-merge-needed
-                  (ngit--switch-twoway repo old-tree new-tree (if checkout "checkout" "switch")))))
-        (when (eq candidates 'merge)
-          (setq candidates (ngit--switch-merge-local repo old-tree new-tree display quiet (plist-get opts :style) (or old-name (ngit-abbrev repo old-hex))))))
-      (unless (eq candidates 'merged)
-        (ngit--switch-show-local repo new-tree (or quiet (plist-get opts :discard)) candidates))
+      (unless skip-merge
+        (if (plist-get opts :discard)
+            (progn
+              (unless (plist-get opts :force)
+                (ngit--switch-protect-untracked
+                 repo old-tree new-tree (if checkout "checkout" "switch")))
+              (ngit--reset-hard
+               repo new-tree start
+               (lambda (entries)
+                 (ngit--switch-clear-target-directories repo entries))))
+          (let ((ngit--switch-allow-merge (plist-get opts :merge)))
+            (setq candidates
+                  (catch 'ngit-switch-merge-needed
+                    (ngit--switch-twoway repo old-tree new-tree (if checkout "checkout" "switch")))))
+          (when (eq candidates 'merge)
+            (setq candidates (ngit--switch-merge-local repo old-tree new-tree display quiet
+                                                       (plist-get opts :style)
+                                                       (or old-name (ngit-abbrev repo old-hex))))))
+        (unless (eq candidates 'merged)
+          (ngit--switch-show-local repo new-tree (or quiet (plist-get opts :discard)) candidates)))
       (ngit--flush)
-      (when (and (null old-ref) old-hex)
+      (when (and (null old-ref) old-hex (not (equal old-hex hex)))
         (ngit--switch-leaving-detached repo old-hex hex quiet))
       (when new
         (unless orphan
-          (ngit--switch-create-branch repo display start force-create quiet
-                                      (plist-get opts :track) old-ref)
+          (let ((ngit--force-reflog (and (plist-get opts :create-log) ref)))
+            (ngit--switch-create-branch repo display start force-create quiet
+                                       (plist-get opts :track) old-ref))
           (ngit--flush)))
       (let* ((old-desc (or old-name old-hex "(invalid)"))
+             (new-head (if (and new ref (not orphan)) (ngit-resolve-ref repo ref) hex))
              (action (getenv "GIT_REFLOG_ACTION"))
              (msg (or action (concat "checkout: moving from " old-desc " to " display))))
         ;; `checkout HEAD' is the one no-op expression that does not detach.
         (if orphan
-            (ngit--switch-write-orphan-head repo ref)
+            (progn
+              (when (plist-get opts :create-log)
+                (ngit--switch-create-orphan-log repo ref))
+              (ngit--switch-write-orphan-head repo ref))
           (unless (and checkout (string= display "HEAD") (not detach) (not new))
             (ngit--switch-write-head
-             repo (and (not detach) ref) hex
-             (if (and force-create (equal ref old-ref)) hex old-hex) msg))))
+             repo (and (not detach) ref) new-head
+             (if (and force-create (equal ref old-ref)) new-head old-hex) msg))))
       (unless quiet
         (unless noop-head
           (cond
@@ -969,9 +1006,9 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
 (defun ngit-dispatch-checkout (repo args)
   "Dispatch checkout ARGS between path checkout and branch switching."
   (let ((before nil) (after nil) (explicit nil) (scan args)
-        (branch-options nil) (plain nil) (guess (ngit-config-bool repo "checkout.guess" t)))
+        (branch-options nil) (create-log nil) (plain nil) (guess (ngit-config-bool repo "checkout.guess" t)))
     (while scan
-      (setq scan (ngit--short-options scan "checkout" "qfmd23" "bB" nil))
+      (setq scan (ngit--short-options scan "checkout" "qfmdl23" "bB" nil))
       (let ((a (pop scan)))
         (cond
          ((equal a "--") (setq explicit t after scan scan nil))
@@ -981,7 +1018,8 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
           (when scan (push (pop scan) before)))
          (t
           (when (ngit--checkout-option-p a) (setq branch-options t))
-          (cond ((equal a "--no-guess") (setq guess nil))
+          (cond ((equal a "-l") (setq create-log t))
+                ((equal a "--no-guess") (setq guess nil))
                 ((equal a "--guess") (setq guess t))
                 ((or (equal a "-") (not (string-prefix-p "-" a))) (push a plain)))
           (push a before)))))
@@ -1013,8 +1051,11 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
         (ngit-verify-non-filename repo name))
       (cond
        ((or remote (null paths))
-        (ngit--switch-run repo before t hex))
+        (ngit--switch-run repo before t hex
+                          (and (equal (car args) "-b") (= (length args) 2))))
        (t
+        (when (and create-log (or (null track) (eq track 'default)))
+          (ngit--die "fatal: '-l' cannot be used with updating paths"))
         (when (and paths (or create detach (and track (not (eq track 'default)))))
           (require 'ngit-checkout-errors)
           (ngit-checkout--branch-paths repo paths detach create tree track))

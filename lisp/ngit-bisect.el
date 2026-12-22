@@ -12,6 +12,8 @@
 (require 'ngit-branch)
 (require 'ngit-switch)
 
+(declare-function ngit-cmd-show "ngit-show" (repo args))
+
 (defconst ngit-bisect--state-files
   '("BISECT_ANCESTORS_OK" "BISECT_LOG" "BISECT_NAMES" "BISECT_RUN"
     "BISECT_TERMS" "BISECT_FIRST_PARENT" "BISECT_START"))
@@ -284,8 +286,8 @@ count, matching bisect.c's cheap path for ordinary history."
    (concat "# first " term " commit: [" hex "] "
            (ngit-bisect--subject repo hex) "\n") t)
   (ngit--emit hex " is the first " term " commit\n")
-  (let ((ngit--commit-table (make-hash-table :test 'equal)))
-    (ngit-cmd-log repo (list "--stat" "--summary" "-1" hex))))
+  (require 'ngit-show)
+  (ngit-cmd-show repo (list "--stat" "--summary" "--no-abbrev-commit" "--first-parent" hex)))
 
 (defun ngit-bisect--checkout (repo hex)
   (ngit--write-ref repo "BISECT_EXPECTED_REV" hex

@@ -25,6 +25,7 @@ under `ngit-rev-quietly')."
          (log nil) (label base))
     (cond
      ((string= base "")
+      (ngit-rev-head-oid repo "")
       (let ((head (ngit-read-ref repo "HEAD")))
         (setq log (if (and head (string-prefix-p "ref: " head)) (substring head 5) "HEAD")
               label (if (string-prefix-p "refs/heads/" log) (substring log 11) "HEAD"))))
@@ -32,22 +33,24 @@ under `ngit-rev-quietly')."
      ((cdr it) (when (file-exists-p (ngit-rev--log-file repo (car it)))
                  (setq log (car it))))
      (t
-      (let ((name (if it (car it) base)) (rules ngit--ref-rules))
+      (let ((name (if it (car it) base)) (rules ngit--ref-rules) check)
         (unless (and (string-search "@{" base) (null it))
-          (while (and rules (not log))
-            (let* ((full (format (car rules) name))
-                   (val (and (or (string-prefix-p "refs/" full)
-                                 (let ((case-fold-search nil))
-                                   (string-match-p "\\`[A-Z_]+\\'" full)))
-                             (ngit-resolve-ref repo full))))
-              (when val
-                (let ((target full) (raw nil) (k 0))
+          (while (and rules (or (not log) check))
+            (let ((match (ngit-rev--rule-ref repo (pop rules) name)))
+              (when match
+                (let ((full (car match)) (target (car match)) raw (k 0) candidate)
                   (while (and (< k 10) (setq raw (ngit-read-ref repo target))
                               (string-prefix-p "ref: " raw))
                     (setq target (substring raw 5) k (1+ k)))
-                  (cond ((file-exists-p (ngit-rev--log-file repo full)) (setq log full))
-                        ((file-exists-p (ngit-rev--log-file repo target)) (setq log target))))))
-            (setq rules (cdr rules)))))))
+                  (setq candidate
+                        (cond ((file-exists-p (ngit-rev--log-file repo full)) full)
+                              ((file-exists-p (ngit-rev--log-file repo target)) target)))
+                  (when candidate
+                    (if log
+                        (progn (ngit-rev--warn-ambiguous base) (setq check nil))
+                      (setq log candidate
+                            check (and (not ngit-rev-quietly)
+                                       (ngit-config-bool repo "core.warnambiguousrefs" t)))))))))))))
     (when log
       (let* ((file (ngit-rev--log-file repo log))
              (lines (and (file-exists-p file)

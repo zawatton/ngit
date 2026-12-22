@@ -658,14 +658,18 @@ KNOWN is a membership table for a pack successfully written by this command."
 
 (declare-function ngit-reflog-show "ngit-reflog-show" (repo args))
 
+(declare-function ngit-reflog-command "ngit-reflog-show" (repo sub args))
+
 (defun ngit-cmd-reflog (repo args)
-  (let ((sub (pop args)))
-    (cond ((or (null sub) (equal sub "show"))
+  (let ((sub (car args)))
+    (cond ((equal sub "expire") (ngit-maint--reflog-expire repo (cdr args)))
+          ((equal sub "delete") (ngit-maint--reflog-delete repo (cdr args)))
+          ((member sub '("list" "exists"))
            (require 'ngit-reflog-show)
-           (ngit-reflog-show repo args))
-          ((string= sub "expire") (ngit-maint--reflog-expire repo args))
-          ((string= sub "delete") (ngit-maint--reflog-delete repo args))
-          (t (ngit--die-with 129 "error: unsupported reflog subcommand %s" (or sub ""))))))
+           (ngit-reflog-command repo sub (cdr args)))
+          (t
+           (require 'ngit-reflog-show)
+           (ngit-reflog-show repo (if (equal sub "show") (cdr args) args))))))
 
 ;;;; Prune
 

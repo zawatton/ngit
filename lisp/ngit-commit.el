@@ -470,6 +470,8 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
 
 ;;;; Refs
 
+(defvar ngit--force-reflog nil)
+
 (defun ngit--append-reflog (repo ref old new ident msg)
   (let* ((dir (if (or (string= ref "HEAD") (not (string-prefix-p "refs/" ref)))
                   (ngit-repo-gitdir repo)
@@ -478,7 +480,8 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
          (auto (let ((v (ngit-config-get repo "core.logallrefupdates")))
                  (if (null v) (ngit-repo-toplevel repo)
                    (or (equal v "always") (ngit-config-bool repo "core.logallrefupdates" nil))))))
-    (when (or (file-exists-p file)
+    (when (or (equal (ngit-refname-bytes ref) ngit--force-reflog)
+              (file-exists-p file)
               (and auto (or (string= ref "HEAD") (string-prefix-p "refs/heads/" ref)
                             (string-prefix-p "refs/remotes/" ref)
                             (string-prefix-p "refs/notes/" ref))))

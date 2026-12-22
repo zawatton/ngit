@@ -38,7 +38,7 @@
     ("count-objects" "ngit-objects" "ngit-maint")
     ("reflog" "ngit-objects" "ngit-maint")
     ("fsck" "ngit-objects" "ngit-pack" "ngit-fsck")
-    ("log" "ngit-rename" "ngit-log")
+    ("log" "ngit-log")
     ("blame" "ngit-rename" "ngit-log" "ngit-lines" "ngit-blame")
     ("grep" "ngit-rename" "ngit-log" "ngit-lines" "ngit-grep")
     ("describe" "ngit-rename" "ngit-log" "ngit-describe")

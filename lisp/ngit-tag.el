@@ -203,7 +203,7 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
                                 (or keys (ngit-config-get-all repo "tag.sort")
                                     '("refname")) icase))
     (if (or format (and (null lines) (ngit--column-options repo "tag" column)))
-        (let ((output (mapcar (lambda (it) (if format (ngit--ref-format repo (concat "refs/tags/" (aref it 0)) (aref it 1) format) (aref it 0))) items))
+        (let ((output (mapcar (lambda (it) (if format (ngit--ref-format repo (concat "refs/tags/" (aref it 0)) (aref it 1) format) (ngit-refname-text (aref it 0)))) items))
               (options (and (null lines) (ngit--column-options repo "tag" column))))
           (when omit-empty
             ;; ref-filter.c's filter_and_format_one() checks output.len before
@@ -215,7 +215,7 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
               (ngit--emit line "\n"))))
     (dolist (it items)
       (if (or (null lines) (= lines 0))
-          (ngit--emit (aref it 0) "\n")
+          (ngit--emit (ngit-refname-text (aref it 0)) "\n")
         (let* ((parsed (ngit--tag-object repo it))
                (msg (or (plist-get parsed :message) ""))
                (start 0) (limit (length msg)) (parts nil) (count 0))

@@ -273,6 +273,23 @@ With --reverse the commits are counted before they are selected."
         (ngit--emit text))
       status)))
 
+(declare-function ngit-refname-bytes "ngit-rev" (name))
+(declare-function ngit--glob-special-p "ngit-match" (s from))
+(declare-function ngit-wildmatch "ngit-match" (pattern text &optional pathname ignore-case))
+
+(defun ngit-log-ref-pattern (pattern)
+  (ngit-refname-bytes
+   (if (or (equal pattern "HEAD") (string-prefix-p "refs/" pattern))
+       pattern
+     (concat "refs/" pattern))))
+
+(defun ngit-log-ref-visible-p (ref includes excludes)
+  (let ((match (lambda (pattern)
+                 (if (ngit--glob-special-p pattern 0) (ngit-wildmatch pattern ref)
+                   (or (equal pattern ref) (string-prefix-p (concat pattern "/") ref))))))
+    (and (not (seq-some match excludes))
+         (or (null includes) (seq-some match includes)))))
+
 (provide 'ngit-log-diff-options)
 
 ;;; ngit-log-diff-options.el ends here

@@ -397,7 +397,7 @@ LF terminates a line, and CR is removed only immediately before LF."
             (if plain-default
                 ;; Emit the default fields without parsing atoms for each ref.
                 (ngit--emit (concat hex " " (symbol-name (ngit--object-type repo hex))
-                                   "\t" ref "\n"))
+                                   "\t" (ngit-refname-text ref) "\n"))
               (let ((value (ngit--ref-format repo ref hex format)))
                 (unless (and omit-empty (string-empty-p value))
                   (ngit--emit value "\n")))))))

@@ -59,7 +59,8 @@
          (aset ngit--log-show-state 0 t)
          (ngit--show-object repo (ngit-header parsed "object") name opts paths tag-format date-mode)))
       ('commit
-       (ngit-cmd-log repo (append opts (list hex) paths))))))
+       (let ((ngit--log-source-label name))
+         (ngit-cmd-log repo (append opts (list hex) paths)))))))
 
 (defun ngit--show-diff-format-option-p (arg)
   "Whether ARG explicitly selects a diff format in the show command."
@@ -310,7 +311,8 @@ marked so that log shows no commit among them; PATHS as in
               (setq tag-format (ngit--show-tag-format spec))))
            ((string-prefix-p "--date=" a) (setq date-mode (ngit-parse-date-mode (substring a 7)))))
           (when (member a '("-n" "--max-count" "--skip" "--date" "--since" "--after" "--until"
-                             "--before" "--author" "--committer" "--grep"))
+                             "--before" "--author" "--committer" "--grep"
+                             "--decorate-refs" "--decorate-refs-exclude"))
             (when args
               (let ((v (pop args)))
                 (push v opts)

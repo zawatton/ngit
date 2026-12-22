@@ -720,6 +720,7 @@ parsed entry by entry."
   "Find CHANGE's source among PARENT's files, using tree-diff's follow pass.
 CHANGES identifies deleted, modified and unchanged sources.  Exact copies
 compete with exact renames before any inexact candidate is considered."
+  (require 'ngit-rename)
   (let ((minimum (if (or (null minimum) (= minimum 0))
                      ngit--default-rename-score minimum))
         (sources nil) (by-path (make-hash-table :test 'equal))
@@ -980,6 +981,10 @@ This follows revision.c:limit_left_right after cherry selection."
 
 ;;;; Parents (process_parents)
 
+(defvar ngit--log-sources nil)
+(defvar ngit--log-source-names nil)
+(defvar ngit--log-source-label nil)
+
 (defun ngit--process-parents (c use-list)
   "Queue the parents of C onto `ngit--rv-commits' when USE-LIST."
   (unless (ngit--has c ngit-added)
@@ -1004,6 +1009,8 @@ This follows revision.c:limit_left_right after cherry selection."
           (while parents
             (let ((p (car parents)))
               (ngit--parse p)
+              (when (and ngit--log-sources (not (gethash p ngit--log-sources)))
+                (puthash p (gethash c ngit--log-sources) ngit--log-sources))
               (ngit--set p pass)
               (unless (ngit--has p ngit-seen)
                 (ngit--set p ngit-seen)
@@ -1493,6 +1500,11 @@ strftime format string."
 (defvar ngit--decorations nil "Hash: commit hex -> list of (TYPE . REFNAME), git's order.")
 (defvar ngit--decorate-full nil)
 
+(defvar ngit--decorate-include nil)
+(defvar ngit--decorate-exclude nil)
+(declare-function ngit-log-ref-visible-p "ngit-log-diff-options" (ref includes excludes))
+(declare-function ngit-log-ref-pattern "ngit-log-diff-options" (pattern))
+
 (defun ngit--load-decorations (repo)
   (let ((table (make-hash-table :test 'equal))
         (add (lambda (table hex item) (puthash hex (cons item (gethash hex table)) table))))
@@ -1502,7 +1514,8 @@ strftime format string."
                          ((string-prefix-p "refs/tags/" name) 'tag)
                          ((string-prefix-p "refs/remotes/" name) 'remote)
                          ((string= name "refs/stash") 'stash))))
-        (when type
+        (when (and type (or (not (or ngit--decorate-include ngit--decorate-exclude))
+                            (ngit-log-ref-visible-p name ngit--decorate-include ngit--decorate-exclude)))
           (let ((hex (nth 1 r)))
             (funcall add table hex (cons type name))
             (let ((obj (ngit-read-object repo (ngit-unhex hex))))
@@ -1511,7 +1524,9 @@ strftime format string."
                 (funcall add table hex (cons 'tag name))
                 (setq obj (ngit-read-object repo (ngit-unhex hex)))))))))
     (let ((head (ngit-resolve-ref repo "HEAD")))
-      (when head (funcall add table head (cons 'head "HEAD"))))
+      (when (and head (or (not (or ngit--decorate-include ngit--decorate-exclude))
+                          (ngit-log-ref-visible-p "HEAD" ngit--decorate-include ngit--decorate-exclude)))
+        (funcall add table head (cons 'head "HEAD"))))
     (setq ngit--decorations table)))
 
 (defun ngit--short-refname (name)
@@ -1543,13 +1558,13 @@ strftime format string."
             (push (concat
                    (if (eq (car d) 'tag) (ngit--pretty-color "tag: " 'decorate-tag) "")
                    (ngit--pretty-color
-                    (ngit--short-refname (cdr d))
+                    (ngit-refname-text (ngit--short-refname (cdr d)))
                     (pcase (car d) ('head 'decorate-head) ('local 'decorate-branch)
                       ('remote 'decorate-remotebranch) ('tag 'decorate-tag)
                       (_ 'decorate-stash)))
                    (if (and current (eq (car d) 'head))
                        (concat (ngit--pretty-color " -> " 'commit)
-                               (ngit--pretty-color (ngit--short-refname (cdr current)) 'decorate-branch)) "")) parts)))
+                               (ngit--pretty-color (ngit-refname-text (ngit--short-refname (cdr current))) 'decorate-branch)) "")) parts)))
         (concat (ngit--pretty-color prefix 'commit)
                 (mapconcat #'identity (nreverse parts) (ngit--pretty-color ", " 'commit))
                 (ngit--pretty-color suffix 'commit))))))
@@ -1955,6 +1970,17 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
                 (t (setq done t))))))
     (substring msg pos)))
 
+(defvar ngit--reflog-default nil)
+(defvar ngit--reflog-entry nil)
+(defvar ngit--reflog-date-given nil)
+(defvar ngit--reflog-until nil)
+(declare-function ngit-reflog--placeholder "ngit-reflog-show" (part date-mode))
+(declare-function ngit-reflog--print "ngit-reflog-show" (repo pretty date-mode))
+(declare-function ngit-reflog--prepare "ngit-reflog-show" (repo names))
+(declare-function ngit-reflog--next "ngit-reflog-show" (repo logs greps))
+(declare-function ngit-reflog--refs "ngit-reflog-show" (repo prefix pattern excludes flags &optional heads))
+(declare-function ngit-reflog--revision "ngit-reflog-show" (arg pending flags))
+
 (defun ngit--format-one (c fmt i date-mode)
   "Expand the placeholder of user format FMT at I (after %); return
 (STRING . CONSUMED) or nil when it is not a placeholder."
@@ -1963,6 +1989,9 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
          (next (and (< (1+ i) n) (aref fmt (1+ i)))))
     (pcase ch
       (?n '("\n" . 1))
+      (?g (when (memq next '(?d ?D ?s ?n ?e ?N ?E))
+            (if ngit--reflog-entry (ngit-reflog--placeholder next date-mode)
+              '("" . 2))))
       (?x (if (and next (< (+ i 2) n))
               (let ((v (string-to-number (substring fmt (1+ i) (+ i 3)) 16)))
                 (cons (string v) 3))
@@ -1977,6 +2006,8 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
                 1))
       (?d (cons (ngit-format-decorations ngit--rv-repo c " (" ")") 1))
       (?D (cons (ngit-format-decorations ngit--rv-repo c "" "") 1))
+      (?S (let ((source (and ngit--log-sources (gethash c ngit--log-sources))))
+            (and source (cons (ngit-refname-text source) 1))))
       (?m (cons (cond ((ngit--has c ngit-boundary) "-")
                       ((ngit--has c ngit-uninteresting) "^")
                       ((ngit--has c ngit-patchsame) "=")
@@ -2055,7 +2086,8 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
                    (r (ngit--format-one c fmt at date-mode)))
               (if (null r)
                   (push "%" out)
-                (let ((s (car r)))
+                (let ((s (if (memq (aref fmt at) '(?x ?n)) (car r)
+                           (ngit-refname-text (car r)))))
                   (when (and ngit--pp-auto-color (= (aref fmt at) ?C)
                              (string-prefix-p "C(auto)" (substring fmt at))
                              (or finished (seq-some (lambda (part) (> (length part) 0)) out)))
@@ -2199,18 +2231,24 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
                                               (list (ngit-commit two))))))
         (and bases (null (cdr bases)) (aref (car bases) 0))))))
 
-(defun ngit--rev-commit (repo rev &optional accept-other)
+(defvar ngit--rev-reflog-walk nil)
+
+(defun ngit--rev-commit (repo rev &optional accept-other resolved)
   "The commit REV names, nil for an unknown name, or `other' if allowed."
-  (let ((hex (ngit-rev-try repo rev)))
+  (let ((hex (if (or resolved (and ngit--log-source-label (ngit-hex-p rev 40)))
+                 rev (ngit-rev-try repo rev))))
     (when hex
-      (let ((peeled
+      (if (and accept-other ngit--rev-reflog-walk
+               (eq (car (ngit-rev-read repo hex)) 'tag))
+          'other
+       (let ((peeled
              (condition-case err (ngit-peel repo hex 'commit t)
                (error
                 (require 'ngit-rev-diagnostics)
                 (ngit-rev--read-failed err)
                 (ngit--die "fatal: bad object %s" rev)))))
         (if peeled (ngit-commit peeled)
-          (and accept-other 'other))))))
+          (and accept-other 'other)))))))
 
 (defun ngit--misspelt-revision (repo rev)
   "What git says about REV, no revision of REPO, if it is a misspelt TREE:PATH."
@@ -2330,7 +2368,7 @@ the new PENDING, or the symbol `not-a-rev'."
     (let ((p (if (string-suffix-p "/" pattern) pattern (concat pattern "/"))))
       (string-prefix-p p name))))
 
-(defun ngit--add-refs (repo prefix pattern flags pending)
+(defun ngit--add-refs (repo prefix pattern flags pending &optional sources)
   "Add the refs below PREFIX (matching PATTERN when given) to PENDING."
   (dolist (r (ngit-list-refs repo prefix))
     (when (or (null pattern)
@@ -2343,7 +2381,12 @@ the new PENDING, or the symbol `not-a-rev'."
             (setq hex (ngit-header (ngit-parse-commit (cdr obj)) "object")
                   obj (ngit-read-object repo (ngit-unhex hex))))
           (when (eq (car obj) 'commit)
-            (push (cons (ngit-commit hex) flags) pending))))))
+            (let ((c (ngit-commit hex)))
+              (when sources
+                (push (cons c (if (equal prefix "refs/") (car r)
+                                (substring (car r) (length prefix))))
+                      ngit--log-source-names))
+              (push (cons c flags) pending)))))))
   pending)
 
 ;;;; History graph (graph.c)
@@ -2854,7 +2897,9 @@ NUL path fields remain grouped in their record."
       (ngit--diffcore-apply-options repo changes ngit--ld-renames
                                     ngit--ld-minimum ngit--ld-copies
                                     copy-sources ngit--ld-break-scores)))
-   (ngit--ld-renames (ngit-diffcore-rename repo changes nil ngit--ld-minimum))
+   (ngit--ld-renames
+    (require 'ngit-rename)
+    (ngit-diffcore-rename repo changes nil ngit--ld-minimum))
    (t changes)))
 
 (defun ngit--log-changes (repo c)
@@ -3272,7 +3317,11 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          (ngit-diff--textconv (if ngit--log-diff-options-active ngit-diff--textconv t)) (pending nil) (flags 0) (paths nil) (seen-rev nil)
         (single-worktree nil) (original-args args)
         (ngit--notes-refs nil) (ngit--notes-disabled nil) (ngit--notes-explicit nil)
-        (pretty-given nil)
+        (pretty-given nil) (source nil) (ngit--log-source-names nil)
+        (ngit--decorate-include nil) (ngit--decorate-exclude nil)
+        (ngit--log-sources nil)
+        (reflog ngit--reflog-default) reflog-names reflog-grep reflog-excludes
+        (ngit--reflog-entry nil) (ngit--reflog-date-given nil)
         (ngit--notes-resolved nil) (ngit--notes-active-refs nil)
         (config-entries (ngit-config-entries repo))
         (diff-config-present
@@ -3285,8 +3334,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                    entries (cdr entries)))
            found))
         (no-output (or (member "-q" args) (member "--quiet" args)))
-        (fmt (let ((cfg (ngit-config-get repo "format.pretty"))) (if cfg (list 'spec cfg) nil)))
-        (abbrev-commit (ngit-config-bool repo "log.abbrevCommit" nil))
+        (fmt (if ngit--reflog-default '(oneline)
+               (let ((cfg (ngit-config-get repo "format.pretty"))) (if cfg (list 'spec cfg) nil))))
+        (abbrev-commit (or ngit--reflog-default (ngit-config-bool repo "log.abbrevCommit" nil)))
         (abbrev-given nil)
         (date-mode (let ((cfg (ngit-config-get repo "log.date")))
                      (if cfg (ngit-parse-date-mode cfg) '(normal))))
@@ -3422,7 +3472,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
           (setq args
                 (if (= (aref arg 1) ?q)
                     (ngit--short-options args nil "q" "" nil t)
-                    (ngit--short-options args nil "psuzwbR" ""
+                    (ngit--short-options args nil "gpsuzwbR" ""
                                        '((?U . "--unified") (?M . "--find-renames")
                                          (?C . "--find-copies") (?B . "--break-rewrites")))))))
       (let* ((a (pop args))
@@ -3435,6 +3485,12 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
              (v nil))
         (cond
          (option-result (setq args (cdr option-result)))
+         ((member a '("-g" "--walk-reflogs"))
+          (require 'ngit-reflog-show)
+          (setq reflog t))
+         ((setq v (ngit--log-opt-value a "--grep-reflog" args))
+          (push (car v) reflog-grep)
+          (setq args (cdr v)))
          ((string= a "--") (setq paths (append paths args) args nil))
          ((and (string-match "\\`-n?\\([0-9]+\\)\\'" a))
           (setq ngit--rv-max-count (string-to-number (match-string 1 a))))
@@ -3540,12 +3596,25 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 ngit--merge-abbrev (or ngit-diff--abbrev-length 'default)
                 ngit-diff--raw-no-abbrev nil no-abbrev-requested nil))
          ((string= a "--no-abbrev")
+          (when reflog (setq abbrev-commit nil))
           (setq ngit--merge-abbrev 'full ngit--pp-abbrev 40 ngit-diff--abbrev-length nil
                 ngit-diff--raw-no-abbrev t no-abbrev-requested t))
          ((ngit-xdiff--whitespace-option a)
           (push (ngit-xdiff--whitespace-option a) ngit-xdiff--whitespace-options))
          ((setq v (ngit--log-opt-value a "--date" args))
           (setq date-mode (ngit-parse-date-mode (car v)) date-given t args (cdr v)))
+         ((string= a "--source") (setq source t))
+         ((string= a "--no-source") (setq source nil))
+         ((string= a "--clear-decorations")
+          (setq ngit--decorate-include nil ngit--decorate-exclude nil))
+         ((setq v (ngit--log-opt-value a "--decorate-refs" args))
+          (require 'ngit-log-diff-options)
+          (push (ngit-log-ref-pattern (car v)) ngit--decorate-include)
+          (setq args (cdr v)))
+         ((setq v (ngit--log-opt-value a "--decorate-refs-exclude" args))
+          (require 'ngit-log-diff-options)
+          (push (ngit-log-ref-pattern (car v)) ngit--decorate-exclude)
+          (setq args (cdr v)))
          ((string= a "--decorate") (setq decorate 'short decorate-given t))
          ((string-prefix-p "--decorate=" a)
           (let ((d (substring a 11)))
@@ -3555,31 +3624,61 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                                  ((member d '("no" "false" "off" "0" "auto")) nil)
                                  (t (ngit--die "fatal: invalid --decorate option: %s" d))))))
          ((string= a "--no-decorate") (setq decorate nil decorate-given t))
+         ((and reflog (setq v (ngit--log-opt-value a "--exclude" args)))
+          (push (car v) reflog-excludes)
+          (setq args (cdr v)))
+         ((and reflog (setq v (ngit--log-opt-value a "--glob" args)))
+          (let ((pattern (car v)))
+            (unless (string-prefix-p "refs/" pattern) (setq pattern (concat "refs/" pattern)))
+            (setq reflog-names (nconc (ngit-reflog--refs repo nil pattern reflog-excludes flags)
+                                     reflog-names)
+                  reflog-excludes nil seen-rev t args (cdr v))))
          ((string= a "--all")
           (setq seen-rev t)
-          (setq pending (ngit--add-refs repo "refs/" nil flags pending))
-          (let ((head (ngit-resolve-ref repo "HEAD")))
-            (when head
-              (let ((c (ngit--rev-commit repo head)))
-                (when c (push (cons c flags) pending)))))
-          ;; revision.c: --all also takes the other worktrees' HEADs
-          ;; (other_head_refs) unless --single-worktree came before it.
-          (unless single-worktree
-            (require 'ngit-worktree-heads)
-            (setq pending (ngit-worktree-heads-add repo flags pending))))
+          (if reflog
+              (setq reflog-names
+                    (nconc (ngit-reflog--refs repo nil nil reflog-excludes flags
+                                             (if single-worktree 'single 'all))
+                           reflog-names)
+                    reflog-excludes nil)
+            (setq pending (ngit--add-refs repo "refs/" nil flags pending t))
+            (let ((head (ngit-resolve-ref repo "HEAD")))
+              (when head
+                (let ((c (ngit--rev-commit repo head nil t)))
+                  (when c (push (cons c "HEAD") ngit--log-source-names)
+                  (push (cons c flags) pending)))))
+            ;; revision.c also takes other worktree HEADs for --all.
+            (unless single-worktree
+              (require 'ngit-worktree-heads)
+              (setq pending (ngit-worktree-heads-add repo flags pending)))))
          ((string= a "--single-worktree") (setq single-worktree t))
          ((or (string= a "--branches") (string-prefix-p "--branches=" a))
           (setq seen-rev t)
-          (setq pending (ngit--add-refs repo "refs/heads/" (and (> (length a) 10) (substring a 11))
-                                        flags pending)))
+          (let ((pattern (and (> (length a) 10) (substring a 11))))
+            (if reflog
+                (setq reflog-names
+                      (nconc (ngit-reflog--refs repo "refs/heads/" pattern reflog-excludes flags)
+                             reflog-names)
+                      reflog-excludes nil)
+              (setq pending (ngit--add-refs repo "refs/heads/" pattern flags pending t)))))
          ((or (string= a "--tags") (string-prefix-p "--tags=" a))
           (setq seen-rev t)
-          (setq pending (ngit--add-refs repo "refs/tags/" (and (> (length a) 6) (substring a 7))
-                                        flags pending)))
+          (let ((pattern (and (> (length a) 6) (substring a 7))))
+            (if reflog
+                (setq reflog-names
+                      (nconc (ngit-reflog--refs repo "refs/tags/" pattern reflog-excludes flags)
+                             reflog-names)
+                      reflog-excludes nil)
+              (setq pending (ngit--add-refs repo "refs/tags/" pattern flags pending t)))))
          ((or (string= a "--remotes") (string-prefix-p "--remotes=" a))
           (setq seen-rev t)
-          (setq pending (ngit--add-refs repo "refs/remotes/" (and (> (length a) 9) (substring a 10))
-                                        flags pending)))
+          (let ((pattern (and (> (length a) 9) (substring a 10))))
+            (if reflog
+                (setq reflog-names
+                      (nconc (ngit-reflog--refs repo "refs/remotes/" pattern reflog-excludes flags)
+                             reflog-names)
+                      reflog-excludes nil)
+              (setq pending (ngit--add-refs repo "refs/remotes/" pattern flags pending t)))))
          ((string= a "--not") (setq flags (logxor flags (logior ngit-uninteresting ngit-bottom))))
          ((string= a "--first-parent") (setq ngit--rv-first-parent t))
          ((string= a "--merges") (setq ngit--rv-min-parents 2))
@@ -3701,11 +3800,20 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                "log" a "fatal: unrecognized argument: %s" a)))
           (ngit--die "fatal: unrecognized argument: %s" a))
          (t
-          (let ((r (ngit--handle-revision repo a flags pending)))
+          (let* ((ngit--rev-reflog-walk reflog)
+                 (r (ngit--handle-revision repo a flags pending)))
             (cond ((not (eq r 'not-a-rev))
                    ;; cmd_log's revarg_opt makes handle_dotdot skip the check.
                    (unless (or (member "--" args) (string-search ".." a))
                      (ngit--verify-revision-name repo a))
+                   (when (and reflog (not (eq r pending)))
+                     (push (ngit-reflog--revision a r flags) reflog-names))
+                   (unless reflog
+                     (let ((entries r))
+                       (while (not (eq entries pending))
+                         (push (cons (caar entries) (or ngit--log-source-label (string-remove-prefix "^" a)))
+                               ngit--log-source-names)
+                         (setq entries (cdr entries)))))
                    (setq pending r seen-rev t))
                   (t
                    ;; Everything after the first path is a path too.
@@ -3742,7 +3850,16 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
       (ngit-graph-init)
       (unless ngit--rv-topo (setq ngit--rv-topo 'graph))
       (setq ngit--rv-rewrite-parents t))
-    (when grep
+    (when reflog
+      (when (or graph ngit--rv-reverse)
+        (ngit--die "fatal: options '%s' and '--walk-reflogs' cannot be used together"
+                   (if graph "--graph" "--reverse")))
+      (when (or ngit--rv-follow ngit--rv-ancestry ngit--rv-side
+                ngit--rv-cherry ngit--rv-boundary ngit--rv-topo ngit--rv-simplify-merges)
+        (ngit--die "fatal: cannot combine --walk-reflogs with history-limiting options")))
+    (when (and reflog-grep (not reflog))
+      (ngit--die "fatal: the option '--grep-reflog' requires '--walk-reflogs'"))
+    (when (or grep reflog-grep)
       (setq ngit--rv-grep (plist-put grep :mode grep-mode)))
     (when ngit--pp-mailmap
       (setq ngit--pp-mailmap
@@ -3770,10 +3887,14 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
               (caar ngit--rv-paths))))
     ;; Default revision, unless a revision option was given (even one that
     ;; named no commits).
-    (unless (or pending seen-rev)
-      (let ((head (ngit-resolve-ref repo "HEAD")))
+    (when (and reflog (not seen-rev))
+      (when (ngit-rev-head-oid repo) (push "HEAD" reflog-names)))
+    (unless (or reflog pending seen-rev)
+      (let ((head (ngit-rev-head-oid repo)))
         (if head
-            (push (cons (ngit-commit head) 0) pending)
+            (let ((c (ngit-commit head)))
+              (push (cons c 0) pending)
+              (push (cons c "HEAD") ngit--log-source-names))
           (let ((raw (ngit-read-ref repo "HEAD")))
             (if (and raw (string-prefix-p "ref: refs/heads/" raw))
                 (ngit--die "fatal: your current branch '%s' does not have any commits yet"
@@ -3819,14 +3940,22 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 (string-search "%+D" user) (string-search "%-D" user) (string-search "% D" user))
             (unless decorate (setq decorate 'short))
           (setq decorate nil)))
+      (when (or source (and user (string-match-p "%[-+ ]?S" user)))
+        (setq ngit--log-sources (make-hash-table :test 'eq))
+        (dolist (entry ngit--log-source-names)
+          (puthash (car entry) (cdr entry) ngit--log-sources)))
       (when decorate
         (setq ngit--decorate-full (eq decorate 'full))
         (ngit--load-decorations repo))
       (setq ngit--pp-abbrev-format ngit--pp-abbrev)
       (setq ngit--cg-body (or pretty ngit--rv-grep (and user (ngit--format-needs-body user))))
-      (let ((commit-abbrev (and abbrev-commit (or ngit--pp-abbrev (ngit-default-abbrev repo)))))
-        (ngit-walk-prepare repo (nreverse pending))
-        (ngit--log-parallel-setup)
+      (let ((commit-abbrev (and abbrev-commit (or ngit--pp-abbrev (ngit-default-abbrev repo))))
+            (ngit--reflog-date-given date-given)
+            (ngit--reflog-until ngit--rv-min-age)
+            (logs (and reflog (ngit-reflog--prepare repo (nreverse reflog-names)))))
+        (unless reflog
+          (ngit-walk-prepare repo (nreverse pending))
+          (ngit--log-parallel-setup))
         (let ((commits nil) (c nil)
               (shown-one (and ngit--log-show-state (aref ngit--log-show-state 0)))
               (missing-newline nil))
@@ -3834,7 +3963,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
               (progn
                 (while (setq c (ngit-walk-next)) (push c commits))
                 (setq c (pop commits)))
-            (setq c (ngit--log-next repo)))
+            (setq c (if reflog (ngit-reflog--next repo logs reflog-grep)
+                      (ngit--log-next repo))))
           (while c
             (let ((entries (if (and (eq ngit--ld-merge 'separate)
                                           (or ngit--ld-formats ngit--ld-selection-only)
@@ -3882,24 +4012,31 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                      (concat " (from " (if commit-abbrev (ngit-abbrev repo (ngit--c-hex parent) commit-abbrev)
                                           (ngit--c-hex parent)) ")") "")
                  (if ngit--pp-color "\e[m" "")
+                 (if (and ngit--log-sources (gethash c ngit--log-sources))
+                     (concat "\t" (ngit-refname-text (gethash c ngit--log-sources))) "")
                  (if decorate
                      (let ((ngit--pp-auto-color ngit--pp-color)) (ngit-format-decorations repo c " (" ")")) ""))
                 (if (eq pretty 'oneline)
                     (ngit--emit " ")
                   (ngit--emit "\n")
                   (ngit-graph-show-oneline)))
-              (let* ((notes (and (not user) (or ngit--notes-explicit (not pretty-given))
-                                 (ngit--log-notes-block repo c)))
-                     (msg (if user (ngit-format-user c user date-mode)
-                            (ngit-pretty-builtin c pretty date-mode))))
-                (when notes
-                  (setq msg (concat msg (if (eq pretty 'email) "---\n" "") notes)))
-                (setq missing-newline (or (= (length msg) 0)
-                                          (/= (aref msg (1- (length msg))) ?\n)))
-                (ngit-graph-show-commit-msg msg)
-                (when (and terminator (not (and user (string= user ""))))
-                  (unless missing-newline (ngit-graph-show-padding))
-                  (ngit--emit (if ngit-diff--zero "\0" "\n"))))
+              (when (and reflog (not user) (not (memq pretty '(email mboxrd))))
+                (ngit-reflog--print repo pretty date-mode))
+              (unless (and reflog (eq pretty 'oneline))
+                (let* ((notes (and (not user) (or ngit--notes-explicit (not pretty-given))
+                                  (ngit--log-notes-block repo c)))
+                      (msg (if user (ngit-format-user c user date-mode)
+                             (ngit-pretty-builtin c pretty date-mode))))
+                 (when (and (not user) (or reflog decorate source))
+                   (setq msg (ngit-refname-text msg)))
+                 (when notes
+                   (setq msg (concat msg (if (eq pretty 'email) "---\n" "") notes)))
+                 (setq missing-newline (or (= (length msg) 0)
+                                           (/= (aref msg (1- (length msg))) ?\n)))
+                 (ngit-graph-show-commit-msg msg)
+                 (when (and terminator (not (and user (string= user ""))))
+                   (unless missing-newline (ngit-graph-show-padding))
+                   (ngit--emit (if ngit-diff--zero "\0" "\n")))))
               (when (and (or changes combined) ngit--ld-formats)
                 ;; log_tree_diff_flush: a separator after a verbose header,
                 ;; then the diff, each line behind the graph padding.
@@ -3934,7 +4071,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                              (t (ngit--emit-log-diff repo changes)))))
                    show)))
               )))
-            (setq c (if ngit--rv-reverse (pop commits) (ngit--log-next repo)))))))
+            (setq c (cond (reflog (ngit-reflog--next repo logs reflog-grep))
+                          (ngit--rv-reverse (pop commits))
+                          (t (ngit--log-next repo))))))))
     (if ngit--log-diff-options-active (ngit-log-diff-options--status) 0))))))
 
 (defvar ngit--log-pre nil

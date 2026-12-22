@@ -284,7 +284,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 
 (defun ngit--track-string (repo branch brackets)
   "%(upstream:track): \"[ahead N, behind M]\", \"[gone]\" or \"\"."
-  (let ((up (ngit--upstream repo branch)))
+  (let ((up (ngit--upstream repo (ngit-refname-text branch))))
     (if up (ngit--track-ref-string repo up
                                    (ngit-resolve-ref repo (concat "refs/heads/" branch)) brackets)
       "")))
@@ -357,7 +357,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
   (catch 'ngit-branch-listed
   (let* ((kinds (plist-get opts :kinds))
          (verbose (plist-get opts :verbose))
-         (patterns (plist-get opts :patterns))
+         (patterns (mapcar #'ngit-refname-bytes (plist-get opts :patterns)))
          (icase (plist-get opts :icase))
          (detached (not head-ref))
          (items (ngit--branch-items repo kinds detached))
@@ -371,10 +371,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                    (lambda (it)
                      (or (eq (aref it 0) 'detached)
                          (seq-find (lambda (p)
-                                     (let ((case-fold-search icase))
-                                       (if icase
-                                           (ngit-wildmatch (downcase p) (downcase (ngit--branch-short it)))
-                                         (ngit-wildmatch p (ngit--branch-short it)))))
+                                     (ngit-wildmatch p (ngit--branch-short it) nil icase))
                                    patterns)))
                    items))
       ;; A detached HEAD is only listed when it matches too.
@@ -410,7 +407,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
         (dolist (it items)
           (let ((w (+ (ngit--display-width (if (eq (aref it 0) 'detached)
                                                (ngit--head-description repo head-hex)
-                                             (ngit--branch-short it)))
+                                             (ngit-refname-text (ngit--branch-short it))))
                       (if (eq (aref it 0) 'remote) (length remote-prefix) 0))))
             (setq maxwidth (max maxwidth w)))))
       (dolist (it items)
@@ -420,7 +417,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                (symref (aref it 3))
                (is-head (or (eq kind 'detached) (and head-ref (string= refname head-ref))))
                (short (if (eq kind 'detached) (ngit--head-description repo head-hex)
-                        (ngit--branch-short it)))
+                        (ngit-refname-text (ngit--branch-short it))))
                ;; Only verbose output shows the object; abbreviating every
                ;; ref costs a pack index search each.
                (obj (and verbose (if (eq abbrev 'full) hex (ngit-abbrev repo hex abbrev)))))
@@ -429,10 +426,10 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                           (if verbose
                               (concat (ngit--pad-to (concat remote-prefix short) maxwidth)
                                       (if symref
-                                          (concat " -> " (ngit-shorten-ref repo symref))
-                                        (concat " " obj " " (ngit--subject-of repo hex))))
+                                          (concat " -> " (ngit-refname-text (ngit-shorten-ref repo symref)))
+                                        (concat " " obj " " (ngit-refname-text (ngit--subject-of repo hex)))))
                             (concat remote-prefix short
-                                    (if symref (concat " -> " (ngit-shorten-ref repo symref)) "")))
+                                    (if symref (concat " -> " (ngit-refname-text (ngit-shorten-ref repo symref))) "")))
                           "\n")
             (let ((path (and (eq kind 'local) (funcall wt-path refname))))
               (ngit--emit
@@ -446,13 +443,13 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                          (let ((up (and (eq kind 'local) (ngit--upstream repo short))))
                            (if up
                                (let ((tr (ngit--track-string repo short nil)))
-                                 (concat "[" (ngit-shorten-ref repo up)
+                                 (concat "[" (ngit-refname-text (ngit-shorten-ref repo up))
                                          (if (string= tr "") "" (concat ": " tr)) "] "))
                              "")))
                       (let ((tr (if (eq kind 'local) (ngit--track-string repo short t) "")))
                         (if (string= tr "") "" (concat tr " "))))
-                    (ngit--subject-of repo hex))
-                 (concat short (if symref (concat " -> " (ngit-shorten-ref repo symref)) "")))
+                    (ngit-refname-text (ngit--subject-of repo hex)))
+                 (concat short (if symref (concat " -> " (ngit-refname-text (ngit-shorten-ref repo symref))) "")))
                "\n"))))))
     0)))
 
@@ -582,7 +579,8 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
         (if value (if (and (string= ref "HEAD") ngit--ref-detached-description)
                       value (ngit--refname-format repo value mod)) "")))
      ((string= name "upstream")
-      (let* ((branch (and (string-prefix-p "refs/heads/" ref) (substring ref 11)))
+      (let* ((branch (and (string-prefix-p "refs/heads/" ref)
+                          (ngit-refname-text (substring ref 11))))
              (up (and branch (ngit--upstream repo branch t))))
         (cond
          ((null up) "")
@@ -602,7 +600,8 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
           (ngit--die "fatal: unrecognized %%(upstream) argument: %s" mod))
          (t (ngit--refname-format repo up mod)))))
      ((string= name "push")
-      (let* ((branch (and (string-prefix-p "refs/heads/" ref) (substring ref 11)))
+      (let* ((branch (and (string-prefix-p "refs/heads/" ref)
+                          (ngit-refname-text (substring ref 11))))
              (remotes (and branch (ngit--ref-push-remote-details repo branch)))
              (explicit-remote (car remotes))
              (remote (cadr remotes))
@@ -778,8 +777,12 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 Control parsing follows Git v2.47.3 ref-filter.c's
 parse_ref_filter_atom(), if_atom_handler(), then_atom_handler(),
 else_atom_handler(), end_atom_handler(), and align_atom_handler()."
-  (let ((i 0) (start 0) (n (length fmt)) (buf "") (stack nil) (reset nil))
-    (let ((append-text (lambda (s) (setq buf (concat buf s))))
+  (let* ((fmt (ngit-refname-bytes fmt))
+         (i 0) (start 0) (n (length fmt)) (buf "") (stack nil) (reset nil))
+    (let ((append-text (lambda (s)
+                         (setq buf (concat buf (if (multibyte-string-p s)
+                                                   (encode-coding-string s 'utf-8)
+                                                 s)))))
           (truncate-buffer (lambda (length) (setq buf (substring buf 0 length)))))
       (while (< i n)
         (if (/= (aref fmt i) ?%) (setq i (1+ i))
@@ -856,7 +859,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
               (setq i (1+ end))))
            ((and (< (+ i 2) n)
                  (string-match-p "\\`[0-9a-fA-F][0-9a-fA-F]\\'" (substring fmt (1+ i) (+ i 3))))
-            (funcall append-text (string (string-to-number (substring fmt (1+ i) (+ i 3)) 16)))
+            (funcall append-text (unibyte-string (string-to-number (substring fmt (1+ i) (+ i 3)) 16)))
             (setq i (+ i 3)))
            ((and (< (1+ i) n) (= (aref fmt (1+ i)) ?%))
             (funcall append-text "%") (setq i (+ i 2)))
@@ -865,10 +868,11 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
       (funcall append-text (substring fmt start))
       (when stack
         (ngit--ref-format-structure-error "%(end) atom missing"))
-      (if reset
-          (concat buf (if ngit--ref-quote-color-reset
-                          (ngit--ref-quote-value "\e[m") "\e[m"))
-        buf))))
+      (ngit-refname-text
+       (if reset
+           (concat buf (if ngit--ref-quote-color-reset
+                           (ngit--ref-quote-value "\e[m") "\e[m"))
+         buf)))))
 
 (defun ngit--column-options (repo command option)
   "Resolve column.* configuration and an optional command line override."
@@ -930,7 +934,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
         (ngit--ref-color (plist-get opts :color))
         (verbose (plist-get opts :verbose)) (lines nil) (maxwidth 0))
     (when verbose
-      (dolist (it items) (setq maxwidth (max maxwidth (ngit--display-width (ngit--branch-short it))))))
+      (dolist (it items) (setq maxwidth (max maxwidth (ngit--display-width (ngit-refname-text (ngit-refname-text (ngit--branch-short it))))))))
     (dolist (it items)
       (let* ((ref (aref it 1)) (hex (aref it 2)) (kind (aref it 0))
              (ngit--ref-detached-description (and (eq kind 'detached) (ngit--head-description repo hex)))
@@ -951,19 +955,20 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                                                 (concat
                                                  (if path (concat "(" path ") ") "")
                                                  (let* ((branch (ngit--branch-short it))
-                                                        (up (and (eq kind 'local) (ngit--upstream repo branch))))
+                                                        (up (and (eq kind 'local)
+                                                                 (ngit--upstream repo (ngit-refname-text branch)))))
                                                    (if (null up) ""
                                                      (let* ((name (ngit--refname-short repo up))
                                                             (tr (ngit--track-string repo branch nil))
                                                             (up-color (and color (ngit--format-color
                                                                                  (or (ngit-config-get repo "color.branch.upstream") "blue")))))
-                                                       (concat "[" (or up-color "") name (if color "\e[m" "")
+                                                       (concat "[" (or up-color "") (ngit-refname-text name) (if color "\e[m" "")
                                                                (if (string= tr "") "" (concat ": " tr)) "] ")))))
                                               (let ((tr (and (eq kind 'local)
                                                              (ngit--track-string repo (ngit--branch-short it) t))))
                                                 (if (or (null tr) (string= tr "")) "" (concat tr " "))))
-                                            (ngit--subject-of repo hex))
-                          (if (aref it 3) (concat " -> " (ngit-shorten-ref repo (aref it 3))) "")))) lines)))
+                                            (ngit-refname-text (ngit--subject-of repo hex)))
+                          (if (aref it 3) (concat " -> " (ngit-refname-text (ngit-shorten-ref repo (aref it 3)))) "")))) lines)))
     (setq lines (nreverse lines))
     (when (and fmt (plist-get opts :omit-empty))
       (setq lines (seq-remove (lambda (line) (string= line "")) lines)))
@@ -1080,7 +1085,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
         (ngit--die "fatal: not a valid object name: '%s'" start)))
     (let* ((dwim (and (not (string-search "~" start)) (not (string-search "^" start))
                       (not (string-search ":" start))
-                      (ngit-dwim-ref repo (if (string= start "@") "HEAD" start))))
+                      (ngit-dwim-ref repo (if (string= start "@") "HEAD" start) 'branch)))
            (real (and dwim (car dwim)))
            ;; dwim_ref reports the ref a symbolic ref finally names.
            (real (let ((r real) (depth 0))

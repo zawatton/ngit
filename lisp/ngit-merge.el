@@ -125,8 +125,8 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                      ((ngit-resolve-ref repo (concat "refs/remotes/" name)) "remote-tracking branch")
                      (t "commit"))))
     (concat "Merge " (or (and (equal name "FETCH_HEAD") (car (ngit--merge-fetched-title repo)))
-                         (concat kind " '" name "'"))
-            (if suppressed "" (concat " into " branch)) "\n")))
+                         (concat kind " '" (ngit-refname-text name) "'"))
+            (if suppressed "" (concat " into " (ngit-refname-text branch))) "\n")))
 
 (defun ngit--merge-message (repo name head remote messages log-count &optional cleanup edit into-name)
   (let ((msg (if messages
@@ -145,13 +145,13 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
           (unless (cdr (ngit--c-parents c)) (push c commits)))
         (setq commits (nreverse commits))
         (setq msg (concat msg "\n* "
-                          (or (and (equal name "FETCH_HEAD") (cdr (ngit--merge-fetched-title repo))) name)
+                          (ngit-refname-text (or (and (equal name "FETCH_HEAD") (cdr (ngit--merge-fetched-title repo))) name))
                           ":"
                           (if (> (length commits) log-count)
                               (format " (%d commits)" (length commits)) "") "\n"))
         (dolist (c commits)
           (when (< i log-count)
-            (setq msg (concat msg "  " (ngit--subject (ngit--c-message c)) "\n")))
+            (setq msg (concat msg "  " (ngit-refname-text (ngit--subject (ngit--c-message c))) "\n")))
           (setq i (1+ i)))
         (when (> i log-count) (setq msg (concat msg "  ...\n")))))
     (when (and (or edit (equal cleanup "verbatim"))

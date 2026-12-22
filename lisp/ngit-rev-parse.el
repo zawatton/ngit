@@ -133,7 +133,7 @@ before it is a bad revision."
                        strict-abbrev))))))
            ;; show_rev: under --abbrev-ref a named revision is its ref,
            ;; or nothing at all.
-           (show-rev (lambda (hex excluded name &optional enumerated)
+           (show-rev (lambda (hex excluded name &optional _enumerated)
                        (setq excluded (if negate (not excluded) excluded))
                        (cond
                         ((and (or abbrev-ref full-name) name)
@@ -145,15 +145,13 @@ before it is a bad revision."
                                                    (ngit-config-bool
                                                     repo "core.warnambiguousrefs" t)))
                                           (ngit-rev-parse--ambiguous-ref
-                                           repo name (and (not enumerated) (not quiet)) t))))
+                                           repo name nil t))))
                                (unless ambiguous
                                  (funcall emit-arg (if excluded "^" "")
                                           (if (and full-name (not abbrev-ref))
                                               (car (ngit-rev-parse--full-ref repo name))
                                             ref) "\n"))))))
                         ((and symbolic name)
-                         (unless enumerated
-                           (ngit-rev-parse--ambiguous-ref repo name (not quiet) nil))
                          (funcall emit-arg (if excluded "^" "") name "\n"))
                         (t (funcall show hex excluded)))))
            (no-single (lambda ()

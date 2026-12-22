@@ -462,6 +462,9 @@ sh test/format-patch-binary.sh  # format-patch binary bodies: diff-delta.c delta
 sh test/merge-base.sh       # merge-base, --all, --octopus, --independent, --is-ancestor, --fork-point and option errors
 sh test/oneline-rev.sh      # :/TEXT and REV^{/TEXT}: search order, regexp syntax, !- and !!, suffixes, failures
 sh test/bad-revisions.sh    # malformed revisions and object types compared with Git
+sh test/everyday-options.sh  # everyday fetch, push, reflog, describe and checkout options compared with Git
+sh test/ambiguous-refs.sh  # names that are both a branch and a tag; non-ASCII names in output
+sh test/push-ambiguous-refs.sh  # the same names in push and fetch
 sh test/index-revisions.sh  # index revisions: :PATH, :N:PATH and error cases
 sh test/log-path-arguments.sh  # log/rev-list/shortlog/show arguments before "--": revision or pathspec, magic, wildcards, messages
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents

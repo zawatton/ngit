@@ -543,15 +543,7 @@ before it is a bad revision."
                                 (string-match-p "\\`--\\(?:branches\\|tags\\|remotes\\)=" arg)))
                    (setq extended t)))
                (setq rest (cdr rest)))
-             ;; Plain --abbrev-ref stays here for HEAD and @ (the common
-             ;; prompt query); other names need the ambiguity rules there.
-             (or extended
-                 (and (member "--abbrev-ref" args)
-                      (seq-find (lambda (arg)
-                                  (not (or (string-prefix-p "-" arg)
-                                           (member arg '("HEAD" "@")))))
-                                args)
-                      t))))
+             (or extended (member "--abbrev-ref" args))))
       (progn
         (require 'ngit-rev-parse)
         (ngit-cmd-rev-parse-extended repo args))
