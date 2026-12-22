@@ -280,6 +280,43 @@ STATUS is nil for name-only; OLD-PATH adds a rename or copy source."
       (setq n (1+ n)))
     (substring path n)))
 
+(defvar ngit-diff--blob-pair nil
+  "Whether the diff queue compares a blob with another blob or file.")
+
+(defun ngit-diff--blob-change (repo revs operands paths reverse formats)
+  "Build a change for the blob operands, or a blob and work-tree path."
+  (let* ((old-context (cdar operands))
+         (new-context (cdadr operands))
+         (old-mode (or (cdr old-context) #o100644))
+         (old-path (or (car old-context) (caar operands) (car revs)))
+         (old-bin (ngit-unhex (car revs)))
+         (new-path (if paths (ngit--pathspec-item repo (car paths))
+                     (or (car new-context) (caadr operands) (cadr revs))))
+         (new-mode (or (cdr new-context) #o100644))
+         (new-bin (and (cadr revs) (ngit-unhex (cadr revs))))
+         (new-data nil))
+    (when paths
+      (ngit-wt-setup (ngit-repo-toplevel repo))
+      (let ((st (and new-path (ngit-wt-lstat new-path))))
+        (when (or (null st) (equal new-path ""))
+          (ngit--die "fatal: failed to stat '%s': No such file or directory" new-path))
+        (unless (memq (logand (aref st 0) ngit-s-ifmt) (list ngit-s-ifreg ngit-s-iflnk))
+          (ngit--die "fatal: '%s': not a regular file or symlink" new-path))
+        ;; Git swaps the filespecs before loading the work-tree side, whose
+        ;; object name is null.  It then tries to read that name as a blob.
+        (setq new-mode (ngit-wt-mode st))
+        (when (and reverse
+                   (or (= old-mode new-mode)
+                       (seq-some (lambda (f) (memq f '(patch stat shortstat numstat dirstat))) formats)))
+          (ngit--die "fatal: unable to read %s" (make-string 40 ?0)))
+        (setq new-data (ngit-wt-content repo new-path st)
+              new-bin (ngit-hash-blob new-data))))
+    (let ((change (ngit--pair new-path old-mode old-bin new-mode new-bin)))
+      (when change
+        (aset change 7 new-data)
+        (unless (equal old-path new-path) (aset change 8 old-path))
+        (list change)))))
+
 (defun ngit-diff--reverse-change (repo change)
   "Return CHANGE with its old and new sides swapped (diff.c:diff_change)."
   (let* ((c (copy-sequence change))
@@ -310,7 +347,7 @@ STATUS is nil for name-only; OLD-PATH adds a rename or copy source."
     (aset c 7 old-data)
     (aset c 8 nil)
     ;; For a rename pair, the two display paths exchange roles.
-    (when (and (= status ?R) (aref change 8))
+    (when (and (or ngit-diff--blob-pair (= status ?R)) (aref change 8))
       (aset c 0 (aref change 8))
       (aset c 8 path))
     c))
@@ -890,8 +927,10 @@ worker (`ngit-diff--parallel-off') nothing splits."
      (external (ngit-diff-helper-run-change repo external c))
      ((and (aref c 3) (or new-bin (aref c 7))
            (/= (logand old-mode #o170000) (logand new-mode #o170000)))
-          (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data 0 nil nil nil nil ctx reverse)
-          (ngit--emit-patch-part repo old-path path 0 nil nil new-mode new-bin (aref c 7) nil nil ctx reverse))
+          (ngit--emit-patch-part repo old-path (if ngit-diff--blob-pair old-path path)
+                                 old-mode (aref c 3) old-data 0 nil nil nil nil ctx reverse)
+          (ngit--emit-patch-part repo (if ngit-diff--blob-pair path old-path) path
+                                 0 nil nil new-mode new-bin (aref c 7) nil nil ctx reverse))
      (t
       (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data new-mode new-bin
                              (aref c 7) new-dirty
@@ -1407,7 +1446,7 @@ a path outside the work tree, two paths are compared
          (ctx (car context-defaults)) (out nil)
          (changes-emitted nil) (formats nil)
          (rename-setting (ngit-config-get repo "diff.renames")) (renames nil)
-        (dashdash (member "--" args)) (revs nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
+        (dashdash (member "--" args)) (revs nil) (operands nil) (ngit-diff--blob-pair nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
         (copies nil) (copies-harder nil)
         (break-rewrites nil) (break-scores '(30000 . 36000))
         (exit-code nil) (quiet nil) (combined-output nil) (reverse-diff nil)
@@ -1704,6 +1743,8 @@ a path outside the work tree, two paths are compared
                (let* ((negated (string-prefix-p "^" a))
                       (name (if negated (substring a 1) a))
                       (failure nil)
+                      (ngit-rev-record-path t)
+                      (ngit-rev-path-context nil)
                       (hex (condition-case err (ngit-rev-parse repo name)
                              (ngit-fatal (signal (car err) (cdr err)))
                              (error (unless negated
@@ -1712,6 +1753,7 @@ a path outside the work tree, two paths are compared
                  (cond (hex
                         (unless dashdash (ngit-verify-non-filename repo name))
                         (push (cons hex negated) revs)
+                        (push (cons (car revs) (cons name ngit-rev-path-context)) operands)
                         (setq others (1+ others)))
                        (t (setq paths (ngit-verify-paths repo a args dashdash failure)
                                 args nil))))))))
@@ -1735,12 +1777,19 @@ a path outside the work tree, two paths are compared
     ;; the first diffs from an excluded second end.
     (when (and cached (cdr revs)) (ngit--die-with 129 "%s" ngit-diff--usage))
     (when (cddr revs) (ngit--die "unsupported combined diff of %d revisions" (length revs)))
+    (when (cdr (cadr revs)) (setq revs (nreverse revs)))
+    (setq operands (mapcar (lambda (rev) (cdr (assq rev operands))) revs))
+    (setq revs (mapcar (lambda (rev) (ngit-peel repo (car rev) nil)) revs))
+    (let ((blob-count (seq-count (lambda (hex) (eq (ngit--object-type repo hex) 'blob))
+                                 revs)))
+      (when (> blob-count 0)
+        (unless (and (not cached) (= blob-count (length revs))
+                     (if (= blob-count 2) (null paths) (= (length paths) 1)))
+          (ngit--die-with 129 "%s" ngit-diff--usage))
+        (setq ngit-diff--blob-pair t)))
     ;; The work tree side needs one (setup_work_tree).
     (unless (or cached (cdr revs) (ngit-repo-toplevel repo))
       (ngit--die "fatal: this operation must be run in a work tree"))
-    (setq revs (if (cdr (cadr revs))
-                   (list (car (cadr revs)) (car (car revs)))
-                 (mapcar #'car revs)))
     (when (or (eq ngit-diff-format--src-prefix 'ngit-diff-format--mnemonic-src)
               (eq ngit-diff-format--dst-prefix 'ngit-diff-format--mnemonic-dst))
       (require 'ngit-diff-format)
@@ -1764,14 +1813,18 @@ a path outside the work tree, two paths are compared
                     ((memq 'patch formats) 'patch)
                     ((memq 'raw formats) 'raw)))
     (when (memq out '(name-only name-status)) (setq formats (list out)))
-    (unless relative (setq ngit-diff--relative-prefix ""))
+    (when (or (not relative) ngit-diff--blob-pair)
+      (setq ngit-diff--relative-prefix ""))
     ;; Git loads the index only when one side is the index or work tree.
     (let* ((ngit--attr-skip-index (= (length revs) 2))
-           (items (ngit-pathspec-items repo paths))
+           (items (unless ngit-diff--blob-pair (ngit-pathspec-items repo paths)))
            (changes
             (ngit-paths-filter-changes
              items
              (cond
+            (ngit-diff--blob-pair
+             (when paths (setq raw-zero-paths t))
+             (ngit-diff--blob-change repo revs operands paths reverse-diff formats))
             ((= (length revs) 2)
              (ngit-diff-trees repo (ngit--tree-of repo (car revs)) (ngit--tree-of repo (cadr revs))))
             (cached
@@ -1792,7 +1845,7 @@ a path outside the work tree, two paths are compared
                  wt-changes)))
              (= (length revs) 2)))
            (copy-source-list
-            (and copies-harder
+            (and copies-harder (not ngit-diff--blob-pair)
                  (ngit--copy-harder-sources
                   repo
                   (cond (revs (ngit--tree-of repo (car revs)))
@@ -1949,16 +2002,16 @@ a path outside the work tree, two paths are compared
                    (ngit-diff--emit-name-record nil (ngit-diff--display (aref c 0)))
                  (ngit--emit (ngit-quote-path (ngit-diff--display (aref c 0))) "\n")))
               ('name-status
-               (if ngit-diff--zero
-                   (ngit-diff--emit-name-record
-                    (ngit--diff-status-label c)
-                    (ngit-diff--display (aref c 0))
-                    (and (aref c 8) (ngit-diff--display (aref c 8))))
-                 (ngit--emit (ngit--diff-status-label c)
-                             "\t"
-                             (if (aref c 8)
-                                 (concat (ngit-quote-path (ngit-diff--display (aref c 8))) "\t") "")
-                             (ngit-quote-path (ngit-diff--display (aref c 0))) "\n")))
+               (let* ((old-path (aref c 8))
+                      (path (ngit-diff--display
+                             (if ngit-diff--blob-pair (or old-path (aref c 0)) (aref c 0))))
+                      (source (and old-path (not ngit-diff--blob-pair)
+                                   (ngit-diff--display old-path))))
+                 (if ngit-diff--zero
+                     (ngit-diff--emit-name-record (ngit--diff-status-label c) path source)
+                   (ngit--emit (ngit--diff-status-label c) "\t"
+                               (if source (concat (ngit-quote-path source) "\t") "")
+                               (ngit-quote-path path) "\n"))))
               ('raw nil)
               (_ (ngit--emit-patch repo c ctx reverse-diff)))
           (let* ((stages (ngit--unmerged-stages c))

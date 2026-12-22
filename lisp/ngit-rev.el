@@ -259,32 +259,45 @@ ones and refs that do not resolve are left out."
 (defun ngit--object-type (repo hex)
   (car (ngit-read-object repo (ngit-unhex hex))))
 
-(defun ngit-peel (repo hex want)
-  "Peel object HEX to type WANT (a symbol), or to a non-tag when WANT is nil."
+(defun ngit-peel (repo hex want &optional soft)
+  "Peel HEX to type WANT, or to a non-tag when WANT is nil.
+With SOFT, return nil if the object cannot be peeled to WANT."
   (let ((obj (ngit-read-object repo (ngit-unhex hex))))
     (cond
      ((and want (eq (car obj) want)) hex)
      ((eq (car obj) 'tag)
-      (ngit-peel repo (ngit-header (ngit-parse-commit (cdr obj)) "object") want))
+      (ngit-peel repo (ngit-header (ngit-parse-commit (cdr obj)) "object") want soft))
      ((null want) hex)
      ((and (eq want 'tree) (eq (car obj) 'commit))
       (ngit-header (ngit-parse-commit (cdr obj)) "tree"))
+     (soft nil)
      (t (error "fatal: object %s is a %s, not a %s" hex (car obj) want)))))
 
 (defun ngit-commit-parents (repo hex)
   (ngit-header-all (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex))))
                    "parent"))
 
+(defun ngit-tree-lookup-entry (repo tree-hex path)
+  "Return (HEX . MODE) for PATH inside TREE-HEX, or nil."
+  (let ((result (cons tree-hex #o40000))
+        (parts (unless (string= path "") (split-string path "/"))))
+    (while (and result parts)
+      (let ((part (pop parts)))
+        (setq result
+              (when (= (cdr result) #o40000)
+                (if (and (string= part "") (null parts))
+                    result
+                  (let* ((object (ngit-read-object repo (ngit-unhex (car result))))
+                         (entry (and (eq (car object) 'tree)
+                                     (assoc part (mapcar (lambda (e) (cons (nth 1 e) e))
+                                                         (ngit-parse-tree (cdr object)))))))
+                    (when entry
+                      (cons (ngit-hex (nth 3 entry)) (string-to-number (nth 1 entry) 8)))))))))
+    result))
+
 (defun ngit-tree-lookup (repo tree-hex path)
   "Return the hex name of PATH inside tree TREE-HEX, or nil."
-  (let ((hex tree-hex))
-    (dolist (part (split-string path "/" t))
-      (when hex
-        (let ((entry (assoc part (mapcar (lambda (e) (cons (nth 1 e) e))
-                                         (ngit-parse-tree
-                                          (cdr (ngit-read-object repo (ngit-unhex hex))))))))
-          (setq hex (and entry (ngit-hex (nth 3 entry)))))))
-    hex))
+  (car (ngit-tree-lookup-entry repo tree-hex path)))
 
 ;;;; Revision parsing
 
@@ -590,18 +603,23 @@ argument unknown.  The quotes are restored from `format-message'."
     (when (and msg (string-prefix-p "fatal: path " msg))
       (replace-regexp-in-string (string ?\[ #x2018 #x2019 ?\]) "'" msg))))
 
+(defvar ngit-rev-only-to-die nil
+  "Non-nil as GET_OID_ONLY_TO_DIE: :/TEXT is then no commit search.")
+
+(defvar ngit-rev-diagnose-prefix nil
+  "Whether misspelling diagnostics should suggest invocation-relative paths.")
+
 (defun ngit-rev-misspelt-error (repo arg err)
-  "The message git dies with when ARG, which failed with ERR, is no path.
-Like maybe_die_on_misspelt_object_name: in TREE:PATH an unknown TREE
-is \"invalid object name\" and a missing PATH is reported by ERR;
-otherwise nil, for the general \"ambiguous argument\"."
-  (let ((colon (and (not (string-prefix-p ":" arg)) (ngit-rev--colon arg))))
-    (when colon
-      (let ((tree (substring arg 0 colon)))
-        (if (condition-case nil (ngit-rev-parse repo tree)
-              (ngit-fatal nil) (error nil))
-            (ngit-rev-specific-error err)
-          (format "fatal: invalid object name '%s'." tree))))))
+  "Return Git's diagnostic for ARG after its revision lookup failed with ERR."
+  (when (or (string-prefix-p ":" arg) (ngit-rev--colon arg))
+    (let ((ngit-rev-only-to-die t)
+          (ngit-rev-diagnose-prefix t))
+      (condition-case diagnostic
+          (progn (ngit-rev-parse repo arg) nil)
+        (ngit-fatal (cadr diagnostic))
+        (ngit-rev-unknown-name nil)
+        (error (or (ngit-rev-specific-error err)
+                   (signal (car diagnostic) (cdr diagnostic))))))))
 
 (defun ngit-rev-parent-shorthand (repo arg)
   "Expand ARG as rev-parse's try_parent_shorthands, or return nil.
@@ -716,30 +734,48 @@ trailing digits after `~' or `^' are a count, and the rest is the base."
 (declare-function ngit-rev-oneline "ngit-rev-oneline" (repo pattern starts))
 (declare-function ngit-rev-oneline-all "ngit-rev-oneline" (repo pattern))
 
-(defvar ngit-rev-only-to-die nil
-  "Non-nil as GET_OID_ONLY_TO_DIE: :/TEXT is then no commit search.")
+(declare-function ngit-rev-index "ngit-rev-index" (repo rev))
+(declare-function ngit-rev-resolve-relative-path "ngit-rev-index" (repo path))
+(declare-function ngit-rev-diagnose-tree-path "ngit-rev-index" (repo tree path spec))
+
+(defvar ngit-rev-record-path nil
+  "Whether revision lookup records object path and mode.")
+
+(defvar ngit-rev-path-context nil
+  "A recorded revision path and mode, as (PATH . MODE).")
+
+(define-error 'ngit-rev-unknown-name "Unknown revision")
+
+(defun ngit-rev--unknown-name (rev &optional tree)
+  "Signal an unknown revision REV, or diagnose invalid TREE."
+  (when (and tree ngit-rev-only-to-die)
+    (ngit--die "fatal: invalid object name '%s'." tree))
+  (signal 'ngit-rev-unknown-name
+          (list (format "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev))))
 
 (defun ngit-rev-parse (repo rev)
   "Return the hex object name for revision REV, or signal an error."
-  (if (and (not ngit-rev-only-to-die) (> (length rev) 2) (string-prefix-p ":/" rev))
-      ;; :/TEXT, the youngest commit reachable from a ref whose message
-      ;; matches; the whole rest is the pattern.
-      (progn
-        (require 'ngit-rev-oneline)
-        (or (ngit-rev-oneline-all repo (substring rev 2))
-            (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev)))
-    (ngit-rev--parse repo rev)))
+  (if (not (string-prefix-p ":" rev))
+      (ngit-rev--parse repo rev)
+    (if (and (not ngit-rev-only-to-die) (> (length rev) 2) (= (aref rev 1) ?/))
+        ;; :/TEXT uses the whole rest as a commit message pattern.
+        (progn
+          (require 'ngit-rev-oneline)
+          (or (ngit-rev-oneline-all repo (substring rev 2))
+              (ngit-rev--unknown-name rev)))
+      (require 'ngit-rev-index)
+      (ngit-rev-index repo rev))))
 
 (defun ngit-rev--parse (repo rev)
   "Return the hex object name for revision REV (not :/TEXT), or signal."
-  (let* ((colon (and (not (string-prefix-p ":" rev)) (ngit-rev--colon rev)))
+  (let* ((colon (ngit-rev--colon rev))
          (path (and colon (substring rev (1+ colon))))
          (spec (if colon (substring rev 0 colon) rev))
          (base-end (or (string-match "[~^]" spec) (length spec)))
          (hex (ngit--resolve-base repo (substring spec 0 base-end)))
          (pos base-end))
     (unless hex
-      (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev))
+      (ngit-rev--unknown-name rev (and colon spec)))
     (while (< pos (length spec))
       (cond
        ((and (string-prefix-p "^{/" (substring spec pos))
@@ -753,7 +789,7 @@ trailing digits after `~' or `^' are a count, and the rest is the base."
             (require 'ngit-rev-oneline)
             (require 'ngit-log)
             (setq hex (or (ngit-rev-oneline repo pattern (list (ngit-commit hex)))
-                          (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev))))))
+                          (ngit-rev--unknown-name rev (and colon spec)))))))
        ((and (string-match "\\^{\\([a-z]*\\)}" spec pos)
              (= (match-beginning 0) pos))
         (let ((type (match-string 1 spec)))
@@ -772,22 +808,29 @@ trailing digits after `~' or `^' are a count, and the rest is the base."
           (if (string= op "~")
               (dotimes (_ n)
                 (setq hex (or (car (ngit-commit-parents repo hex))
-                              (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev))))
+                              (ngit-rev--unknown-name rev (and colon spec)))))
             (unless (= n 0)
               (setq hex (or (nth (1- n) (ngit-commit-parents repo hex))
-                            (error "fatal: ambiguous argument '%s': unknown revision or path not in the working tree." rev)))))))
+                            (ngit-rev--unknown-name rev (and colon spec))))))))
        (t (error "fatal: invalid revision syntax: %s" rev))))
     (when path
-      (let ((tree (ngit-peel repo hex 'tree)))
-        (setq hex (if (string= path "")
-                      tree
-                    (or (ngit-tree-lookup repo tree path)
-                        ;; diagnose_invalid_oid_path.
-                        (error (if (and (ngit-repo-toplevel repo)
-                                        (file-exists-p (expand-file-name path (ngit-repo-toplevel repo))))
-                                   "fatal: path '%s' exists on disk, but not in '%s'"
-                                 "fatal: path '%s' does not exist in '%s'")
-                               path spec))))))
+      (when (or (string-prefix-p "./" path) (string-prefix-p "../" path))
+        (require 'ngit-rev-index)
+        (setq path (ngit-rev-resolve-relative-path repo path)))
+      (let* ((tree (condition-case err (ngit-peel repo hex 'tree t)
+                     (error
+                      (unless (equal (cadr err) (format "fatal: Not a valid object name %s" hex))
+                        (signal (car err) (cdr err))))))
+             (raw (encode-coding-string path 'utf-8))
+             (entry (and tree (ngit-tree-lookup-entry repo tree raw))))
+        (unless entry
+          (when ngit-rev-only-to-die
+            (require 'ngit-rev-index)
+            (ngit-rev-diagnose-tree-path repo tree path spec))
+          (ngit-rev--unknown-name rev))
+        (when ngit-rev-record-path
+          (setq ngit-rev-path-context (cons raw (cdr entry))))
+        (setq hex (car entry))))
     hex))
 
 (provide 'ngit-rev)

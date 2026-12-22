@@ -333,9 +333,13 @@ before it is a bad revision."
                               (let ((ngit-rev-quietly quiet)) (ngit-rev-parse repo name))
                             ;; X@{u} errors die; -q makes them an unknown name.
                             ;; A short reflog under -q exits 128 silently.
-                            (ngit-fatal (if (and quiet (not (equal (cadr err) ""))) nil
-                                          (signal (car err) (cdr err))))
-                            (error (setq failure (ngit-rev-misspelt-error repo a err))
+                            (ngit-fatal
+                             (unless (and quiet (not (string-prefix-p ":" name))
+                                          (string-search "@{" (substring name 0 (ngit-rev--colon name)))
+                                          (not (equal (cadr err) "")))
+                               (signal (car err) (cdr err))))
+                            (error (setq failure (lambda ()
+                                                   (ngit-rev-misspelt-error repo a err)))
                                    nil))))
                 (cond
                  ;; Under --verify the one revision is printed last.

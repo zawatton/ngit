@@ -52,8 +52,11 @@
 (defun ngit--decimal-width (n)
   (length (number-to-string n)))
 
+(defvar ngit-diff--blob-pair)
+
 (defun ngit--stat-print-name (c)
-  (if (memq (aref c 1) '(?R ?C))
+  (if (and (aref c 8)
+           (or ngit-diff--blob-pair (memq (aref c 1) '(?R ?C))))
       (ngit--pprint-rename (aref c 8) (aref c 0))
     (ngit-quote-path (aref c 0))))
 

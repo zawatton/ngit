@@ -252,6 +252,25 @@ to ask for four addresses.")
               (t (push (ptr-read-bytes addr n) parts)))))
     (apply #'concat (nreverse parts))))
 
+(defun ngit-native-map-stdin-records (separator function)
+  "Call FUNCTION with each unibyte stdin record delimited by SEPARATOR."
+  (let ((pattern (regexp-quote separator)) parts)
+    (ngit-native--with-memory (owner 65536)
+      (let ((address (nl-ffi-memory-address owner)) count)
+        (while (> (setq count (ngit-native-fd-read 0 address 65536)) 0)
+          (let ((chunk (ptr-read-bytes address count)) (start 0) end)
+            (while (setq end (string-match pattern chunk start))
+              (push (substring chunk start end) parts)
+              (setq start (1+ end))
+              (funcall function (apply #'concat (nreverse parts)))
+              (setq parts nil))
+            (when (< start count)
+              (push (substring chunk start) parts))))
+        (when (< count 0)
+          (error "ngit: stdin read failed (errno %d)" (- count)))
+        (when parts
+          (funcall function (apply #'concat (nreverse parts))))))))
+
 (defun ngit-native--write-bytes (addr bytes)
   "Copy unibyte BYTES to ADDR."
   (ptr-write-bytes addr bytes))

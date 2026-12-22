@@ -55,7 +55,7 @@
           (setq tree
                 (condition-case nil
                     (ngit-unhex (ngit-peel repo hex 'tree))
-                  (error (ngit--die "fatal: reference is not a tree: %s" source))))))
+                  (error (ngit--die "fatal: unable to read tree (%s)" hex))))))
       (when (and unmerged-options staged)
         (ngit--die (if (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
                        "fatal: '--ours' or '--theirs' cannot be used with --staged"

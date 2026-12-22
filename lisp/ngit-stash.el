@@ -86,13 +86,65 @@
                   (if line (substring line 41 81)
                     (if (null logs) (ngit--die-with 1 "No stash entries found.")
                       (ngit--die-with 128 "fatal: log for 'stash' only has %d entries" (length logs))))
-                (ngit-rev-parse repo arg))))
-    (let* ((commit (ngit--commit-of repo hex))
-           (parents (ngit--stash-parents repo commit)))
-      (unless (and (car parents) (cadr parents))
-        (ngit--die-with 1 "'%s' is not a stash-like commit" arg)))
+                (condition-case nil (ngit-rev-parse repo arg)
+                  (ngit-rev-unknown-name
+                   (ngit--die-with 1 "error: %s is not a valid reference"
+                                   (if (equal arg "") "refs/stash@{}" arg)))))))
+    ;; A path lookup leaves the object type to be determined by commit
+    ;; parsing. Plain object names can already identify a noncommit.
+    (ngit--stash-check-shape repo hex arg (not (ngit-rev--colon arg)))
     (list hex n (if (and n (or (null args) (string-match "\\`[0-9]+\\'" arg)))
                     (format "refs/stash@{%d}" n) arg))))
+
+(defun ngit--stash-check-shape (repo hex display &optional report-type)
+  "Require HEX to be a stash-like commit, printing DISPLAY on failure."
+  (let* ((peeled (and (ngit-object-exists-p repo (ngit-unhex hex))
+                      (ngit-peel repo hex nil)))
+         (type (and peeled (car (ngit-read-object repo (ngit-unhex peeled)))))
+         (parents (and (eq type 'commit)
+                       (ngit--stash-parents repo (ngit-commit peeled)))))
+    (when (and report-type type (not (eq type 'commit)))
+      (ngit-native-write-stderr
+       (format "error: object %s is a %s, not a commit\n" peeled type)))
+    (unless (cadr parents)
+      (ngit--die "fatal: '%s' is not a stash-like commit" display))))
+
+(defun ngit--stash-store (repo args)
+  (let (message quiet revs)
+    (while args
+      (setq args (ngit--short-options args nil "q" "m" nil t))
+      (let ((arg (pop args)))
+        (cond
+         ((equal arg "--") (setq revs (append (reverse args) revs) args nil))
+         ((equal arg "-h")
+          (princ (concat "usage: git stash store [(-m | --message) <message>] [-q | --quiet] <commit>\n\n"
+                         "    -q, --[no-]quiet      be quiet\n"
+                         "    -m, --[no-]message <message>\n"
+                         "                          stash message\n\n"))
+          (ngit--die-with 129 ""))
+         ((member arg '("-q" "--quiet")) (setq quiet t))
+         ((equal arg "--no-quiet") (setq quiet nil))
+         ((member arg '("-m" "--message"))
+          (unless args
+            (ngit--die-with 129 "error: %s requires a value"
+                            (if (equal arg "-m") "switch `m'" "option `message'")))
+          (setq message (pop args)))
+         ((string-prefix-p "--message=" arg) (setq message (substring arg 10)))
+         ((equal arg "--no-message") (setq message nil))
+         (t (push arg revs)))))
+    (unless (and revs (null (cdr revs)))
+      (ngit--die-with 1 "\"git stash store\" requires one <commit> argument"))
+    (let* ((rev (car revs))
+           (hex (condition-case nil (ngit-rev-parse repo rev)
+                  (ngit-rev-unknown-name nil))))
+      (if (null hex)
+          (if quiet 1 (ngit--die-with 1 "Cannot update refs/stash with %s" rev))
+        (ngit--stash-check-shape repo hex hex t)
+        (let ((old (ngit-resolve-ref repo "refs/stash")))
+          (unless (equal old hex)
+            (ngit--write-ref repo "refs/stash" hex old
+                             (or message "Created via \"git stash store\".") t)))
+        0))))
 
 (defun ngit--stash-refresh (repo &optional module-paths)
   (let* ((index (ngit-read-index repo)) (entries (aref index 0))
@@ -954,6 +1006,8 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
     (cond
      ((string= command "push")
       (ngit--stash-push repo args (if explicit-command "stash push" "stash")))
+     ((string= command "store")
+      (ngit--stash-store repo args))
      ((string= command "clear")
       (when args (ngit--die-with 129 "error: too many arguments"))
       (ngit--stash-clear repo))

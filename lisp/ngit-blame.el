@@ -230,7 +230,11 @@
     (unless (and positional (<= (length positional) 2)) (ngit--die "usage: git blame [rev] -- file"))
     (let* ((path (car (ngit-paths-items repo (last positional))))
            (rev (if (cdr positional) (car positional) "HEAD"))
-           (hex (ngit-peel repo (ngit-rev-parse repo rev) 'commit))
+           (raw (condition-case nil (ngit-rev-parse repo rev)
+                  (ngit-rev-unknown-name
+                   (ngit--die "fatal: bad revision '%s'" rev))))
+           (hex (or (ngit-peel repo raw 'commit t)
+                    (ngit--die "fatal: Non commit %s?" rev)))
            (c (ngit-commit hex))
            (ngit-blame--origins (make-hash-table :test 'equal))
            (ngit-blame--blobs (make-hash-table :test 'equal))

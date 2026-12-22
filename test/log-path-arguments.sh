@@ -2,7 +2,7 @@
 # Compare git and ngit on how log, rev-list, shortlog and show take arguments before
 # (or without) "--": revision, pathspec or neither, as revision.c's
 # setup_revisions and setup.c's verify_filename decide.  Covers pathspec
-# magic, wildcards, existence relative to the current directory, names that
+# magic, wildcards, index revisions, existence relative to the current directory, names that
 # are both, and the error messages.  Output, errors and status must agree.
 set -u
 : "${TMPDIR:?set TMPDIR to a writable directory outside any repository}"
@@ -53,16 +53,12 @@ multi += [[a, b] for a in ('nofile', 'nobranch:f1', 'HEAD:nofile', ':(top)f1', '
 multi += [['main', 'nofile', 'f1'], ['nofile', 'nofile2'], ['main', 'dup'], ['dup', 'nofile'], ['nofile', 'dup']]
 multi += [['side', 'main', 'f1'], ['main', '^side', 'f1'], ['main', '*.el', '--'], ['main', '--', 'f1', '--'],
           ['f1', '--end-of-options']]
-# Not here (general gaps): index revisions, :PATH and :N:PATH, and
-# --end-of-options.
-skip = {':f1', ':nofile', ':0:f1', ':colon'}
 cases = []
 for cmd in ('log', 'rl', 'sl', 'show'):
     for where in ('r', 'r/sub'):
         lists = [[p] for p in paths] + (multi if where == 'r' or cmd == 'log' else [])
         # rev-list has no default revision, and shortlog reads standard input.
         for a in lists:
-            if skip & set(a): continue
             # shortlog's own option parser takes options after paths first.
             if cmd == 'sl' and '--' not in a and any(x.startswith('-') for x in a[1:]): continue
             cases.append((pre[cmd] + a, where))

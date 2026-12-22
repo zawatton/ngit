@@ -35,6 +35,7 @@
 (declare-function ngit-diff-slot "ngit-cli" (slot))
 (declare-function ngit-diff-palette-parse-ws-highlight "ngit-diff-palette" (value))
 (defvar ngit-diff--raw-no-abbrev)
+(defvar ngit-diff--blob-pair)
 (defvar ngit-diff--zero)
 (defvar ngit--invocation-directory)
 (defvar ngit--out-externals)
@@ -575,7 +576,9 @@ pairs, abbreviated object names, status and quoted paths."
                     (if ngit-diff--zero "\0" "\t")
                     (ngit-diff--output-path (ngit-diff--display (aref c 0))))
           (ngit-diff--output-path (ngit-diff--display
-                                   (if (and (= status ?U) (aref c 8)) (aref c 8) (aref c 0)))))
+                                   (if (or ngit-diff--blob-pair (= status ?U))
+                                       (or (aref c 8) (aref c 0))
+                                     (aref c 0)))))
         (if ngit-diff--zero "\0" "\n"))))))
 
 (defun ngit-diff-format--emit-combined-raw (repo c)

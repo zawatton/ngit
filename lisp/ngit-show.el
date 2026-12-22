@@ -90,21 +90,13 @@ A missing TREE:PATH is an unknown name too."
   "The object NAME names in REPO; a bad name dies as git show does.
 PATHS is non-nil when paths were given; WHOLE is the argument when
 NAME, part of it, cannot be a path."
-  (let* ((colon (string-search ":" name))
-         (path (and colon (substring name (1+ colon))))
-         ;; revision:path stays root-relative, except Git's explicit
-         ;; ./ and ../ spellings which use the invocation directory.
-         (spec (if (and path (or (string-prefix-p "./" path) (string-prefix-p "../" path)))
-                   (concat (encode-coding-string (substring name 0 (1+ colon)) 'utf-8)
-                           (car (ngit-paths-items repo (list path))))
-                 (if colon (encode-coding-string name 'utf-8) name)))
-         (hex (condition-case err (or (cdr (assoc name ngit-show--resolved))
-                                      (ngit-rev-parse repo spec))
+  (let* ((hex (condition-case err (or (cdr (assoc name ngit-show--resolved))
+                                      (ngit-rev-parse repo name))
                 (error
                  (cond ((eq (car err) 'ngit-fatal) (signal (car err) (cdr err)))
                        ((or paths whole)
                         (ngit--die "fatal: bad revision '%s'" (or whole name)))
-                       ((string-prefix-p "fatal: ambiguous argument" (error-message-string err))
+                       ((eq (car err) 'ngit-rev-unknown-name)
                         (ngit--bad-revision name))
                        (t (signal (car err) (cdr err))))))))
     (unless hex (ngit--bad-revision name))
@@ -112,12 +104,16 @@ NAME, part of it, cannot be a path."
       (ngit--die "fatal: bad object %s" name))
     hex))
 
-(defun ngit-show--range-p (arg)
-  "Whether ARG names several commits or excludes one."
-  (and (not (string-search ":" arg)) (not (string= arg ".."))
-       (or (string-search ".." arg) (string-prefix-p "^" arg)
-           (string-suffix-p "^!" arg) (string-suffix-p "^@" arg)
-           (string-search "^-" arg))))
+(defun ngit-show--range-p (repo arg)
+  "Whether ARG names several objects or excludes one."
+  (let ((dots (string-search ".." arg))
+        (path (string-search ":" arg)))
+    (and (not (string= arg ".."))
+         (or (string-prefix-p "^" arg)
+             (and dots (or (not path) (ngit-rev-range repo arg)))
+             (and (not path)
+                  (or (string-suffix-p "^!" arg) (string-suffix-p "^@" arg)
+                      (string-search "^-" arg)))))))
 
 (defvar ngit-show--excluding nil
   "Set when `ngit-show--pending' meets an excluded object.")
@@ -173,7 +169,7 @@ marked so that log shows no commit among them; PATHS as in
                                     '(("branches" . "refs/heads/") ("tags" . "refs/tags/")
                                       ("remotes" . "refs/remotes/"))))
                    (match-string 2 token)))
-         ((ngit-show--range-p token)
+         ((ngit-show--range-p repo token)
           (let ((dots (string-search ".." token)))
             (cond
              ((and dots (not (string-prefix-p "^" token)))
@@ -181,9 +177,10 @@ marked so that log shows no commit among them; PATHS as in
                      (a (substring token 0 dots))
                      (b (substring token (+ dots (if symmetric 3 2))))
                      (a (if (string= a "") "HEAD" a)) (b (if (string= b "") "HEAD" b))
-                     (ca (ngit--rev-commit repo a)) (cb (ngit--rev-commit repo b)))
-                (unless (and ca cb) (ngit--bad-revision token))
+                     (ca (and symmetric (ngit--rev-commit repo a)))
+                     (cb (and symmetric (ngit--rev-commit repo b))))
                 (when symmetric
+                  (unless (and ca cb) (ngit--bad-revision token))
                   (dolist (base (ngit-merge-bases repo ca (list cb)))
                     (funcall add (ngit--c-hex base) token t)))
                 (funcall add (ngit-show--resolve repo a paths) a (not symmetric))
@@ -319,7 +316,7 @@ marked so that log shows no commit among them; PATHS as in
                 (push v opts)
                 (when (string= a "--date") (setq date-mode (ngit-parse-date-mode v)))))))
          (t
-          (let* ((dashdash (member "--" args)) (range (ngit-show--range-p a))
+          (let* ((dashdash (member "--" args)) (range (ngit-show--range-p repo a))
                  ;; Without "--", why A is no revision; then it starts the paths.
                  (failure
                   (condition-case err

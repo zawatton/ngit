@@ -547,7 +547,15 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
     (let ((suffix (if (and dirty (or (ngit-wt-changes repo)
                                       (ngit-diff-tree-index repo (ngit--tree-of repo "HEAD")))) dirty "")))
       (dolist (rev (if revs (nreverse revs) '("HEAD")))
-        (let* ((hex (ngit-peel repo (ngit-rev-parse repo rev) 'commit))
+        (let* ((raw (condition-case nil (ngit-rev-parse repo rev)
+                      (ngit-rev-unknown-name
+                       (ngit--die "fatal: Not a valid object name %s" rev))))
+               (hex (or (ngit-peel repo raw 'commit t)
+                        (let ((type (car (ngit-read-object
+                                          repo (ngit-unhex (ngit-peel repo raw nil))))))
+                          (if (eq type 'blob)
+                              (ngit--die "fatal: describing blobs is not supported")
+                            (ngit-peel repo raw 'commit)))))
                (start (ngit-commit hex)) (exact (gethash hex known))
                (q nil) (seen (make-hash-table :test 'equal)) (ordered nil)
                (candidates nil) (unannotated nil))
@@ -620,7 +628,7 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
   "Implement name-rev for REPO using ARGS.
 DESCRIBE-CONTAINS enables the internal filters used by describe --contains."
   (let ((name-only nil) (tags-only nil) (no-undefined nil) (always nil)
-        (peel-tag nil) (revs nil)
+        (peel-tag nil) (revs nil) (resolved nil)
         (include-refs nil) (exclude-refs nil) (cutoff most-positive-fixnum)
         (names (make-hash-table :test 'equal)) (exact (make-hash-table :test 'equal)))
     (dolist (a args)
@@ -635,11 +643,19 @@ DESCRIBE-CONTAINS enables the internal filters used by describe --contains."
              (push (substring a 10) exclude-refs))
             ((string-prefix-p "-" a) (ngit--die "unsupported name-rev option %s" a))
             (t (push a revs))))
-    (dolist (rev revs)
-      (let ((hex (condition-case nil (ngit-peel repo (ngit-rev-parse repo rev) 'commit) (error nil))))
-        (when hex
-          (let ((c (ngit-commit hex)))
-            (ngit-parse-commit-object repo c) (setq cutoff (min cutoff (ngit--c-date c)))))))
+    (dolist (rev (nreverse revs))
+      (let ((raw (condition-case nil (ngit-rev-parse repo rev)
+                   (ngit-rev-unknown-name
+                    (ngit-native-write-stderr
+                     (format "Could not get sha1 for %s. Skipping.\n" rev))
+                    nil))))
+        (when raw
+          (push (cons rev raw) resolved)
+          (let ((hex (ngit-peel repo raw 'commit t)))
+            (when hex
+              (let ((c (ngit-commit hex)))
+                (ngit-parse-commit-object repo c)
+                (setq cutoff (min cutoff (ngit--c-date c)))))))))
     (setq cutoff (if no-undefined 0 (max 0 (- cutoff 86400))))
     (dolist (r (ngit-inspect--name-refs repo))
       (let* ((tagp (string-prefix-p "refs/tags/" (car r)))
@@ -681,8 +697,9 @@ DESCRIBE-CONTAINS enables the internal filters used by describe --contains."
                                                         "^" (number-to-string i))
                                                 0 (+ (aref name 2) 65535) date tagp))) next))
                         (setq todo (append (nreverse next) todo))))))))))))
-    (dolist (rev (nreverse revs))
-      (let* ((raw (ngit-rev-parse repo rev))
+    (dolist (entry (nreverse resolved))
+      (let* ((rev (car entry))
+             (raw (cdr entry))
              (raw-object (ngit-read-object repo (ngit-unhex raw)))
              (hex (if (and peel-tag (eq (car raw-object) 'tag))
                       (ngit-peel repo raw 'commit) raw))

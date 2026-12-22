@@ -233,6 +233,16 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
   (let ((peeled (condition-case nil (ngit-peel repo hex 'commit) (error nil))))
     (and peeled (ngit-commit peeled))))
 
+(defun ngit--branch-start-commit (repo hex)
+  "Return the commit at HEX, or report a non-commit object and return nil."
+  (let* ((peeled (and (ngit-object-exists-p repo (ngit-unhex hex))
+                      (ngit-peel repo hex nil)))
+         (type (and peeled (ngit--object-type repo peeled))))
+    (cond ((eq type 'commit) (ngit-commit peeled))
+          (type
+           (ngit--branch-error "object %s is a %s, not a commit" peeled type)
+           nil))))
+
 ;;;; Listing
 
 (defun ngit--head-description (repo head-hex)
@@ -1075,8 +1085,9 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
              (not (ngit--remote-for-tracking-ref repo real)))
         (when explicit (ngit--die "fatal: cannot set up tracking information; starting point '%s' is not a branch" start))
         (setq real nil)))
-      (let ((c (ngit--commit-of repo hex)))
-        (unless c (ngit--die "fatal: not a valid branch point: '%s'" start))
+      (let ((c (ngit--branch-start-commit repo hex)))
+        (unless c
+          (ngit--die "fatal: not a valid branch point: '%s'" start))
         (cons (ngit--c-hex c) real)))))
 
 ;;;; Actions
@@ -1333,23 +1344,29 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
         (when head-ref (ngit--emit head-name "\n"))
         0)
        (list
-        (let ((resolve (lambda (revs)
+        (let ((resolve (lambda (key)
                          (mapcar (lambda (r)
-                                   (let ((hex (condition-case nil (ngit-rev-parse repo r) (error nil))))
-                                     (unless hex (ngit--die-with 129 "error: malformed object name %s" r))
-                                     (or (ngit--commit-of repo hex)
-                                         (ngit--die "error: object %s is a %s, not a commit" hex
-                                                    (car (ngit-read-object repo (ngit-unhex hex)))))))
-                                 revs))))
+                                   (let ((hex (condition-case nil (ngit-rev-parse repo r)
+                                                (ngit-rev-unknown-name nil))))
+                                     (unless hex
+                                       (if (memq key '(:merged :no-merged))
+                                           (ngit--die "fatal: malformed object name %s" r)
+                                         (ngit--die-with 129 "error: malformed object name %s" r)))
+                                     (or (ngit--branch-start-commit repo hex)
+                                         (if (memq key '(:merged :no-merged))
+                                             (ngit--die-with 129 "error: option `%s' must point to a commit"
+                                                             (substring (symbol-name key) 1))
+                                           (ngit--die-with 129 "error: no such commit %s" r)))))
+                                 (plist-get opts key)))))
           (ngit--branch-list
            repo
            (list :kinds kinds :verbose (and (> verbose 0) verbose) :patterns positional
                  :icase icase :sort sort-keys :format format :omit-empty omit-empty :column column :color color
                  :abbrev (or abbrev (ngit-default-abbrev repo))
-                 :contains (funcall resolve (plist-get opts :contains))
-                 :no-contains (funcall resolve (plist-get opts :no-contains))
-                 :merged (funcall resolve (plist-get opts :merged))
-                 :no-merged (funcall resolve (plist-get opts :no-merged))
+                 :contains (funcall resolve :contains)
+                 :no-contains (funcall resolve :no-contains)
+                 :merged (funcall resolve :merged)
+                 :no-merged (funcall resolve :no-merged)
                  :points-at (mapcar (lambda (r) (ngit-rev-parse repo r)) (plist-get opts :points-at)))
            head-ref)))
        ((or (> copy 0) (> rename 0))

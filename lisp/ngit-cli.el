@@ -465,7 +465,12 @@ or the general unknown-name message; a later argument is no such path."
         ((not diagnose)
          (ngit--die "fatal: %s: no such path in the working tree.
 Use 'git <command> -- <path>...' to specify paths that do not exist locally." arg))
-        ((setq failure (if (functionp failure) (funcall failure) failure))
+        ;; Leave short pathspec magic to the general path diagnostic.
+        ((and (or (not (string-prefix-p ":" arg))
+                  (and (> (length arg) 1)
+                       (let ((case-fold-search nil))
+                         (string-match-p "[A-Za-z0-9]" (substring arg 1 2)))))
+              (setq failure (if (functionp failure) (funcall failure) failure)))
          (ngit--die "%s" failure))
         (t (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
 Use '--' to separate paths from revisions, like this:
@@ -689,9 +694,13 @@ before it is a bad revision."
                               (let ((ngit-rev-quietly quiet)) (ngit-rev-parse repo name))
                             ;; X@{u} errors die; -q makes them an unknown name.
                             ;; A short reflog under -q exits 128 silently.
-                            (ngit-fatal (if (and quiet (not (equal (cadr err) ""))) nil
-                                          (signal (car err) (cdr err))))
-                            (error (setq failure (ngit-rev-misspelt-error repo a err))
+                            (ngit-fatal
+                             (unless (and quiet (not (string-prefix-p ":" name))
+                                          (string-search "@{" (substring name 0 (ngit-rev--colon name)))
+                                          (not (equal (cadr err) "")))
+                               (signal (car err) (cdr err))))
+                            (error (setq failure (lambda ()
+                                                   (ngit-rev-misspelt-error repo a err)))
                                    nil))))
                 (cond
                  ;; Under --verify the one revision is printed last.
@@ -983,27 +992,99 @@ fast paths, which use raw bytes."
               (ngit-pack--write-bytes 1 "\n")))))
     0))
 
-(defun ngit--cat-file-textconv (repo name)
-  "Print the blob NAME, COMMIT:PATH, as diff's text conversion shows it."
-  (let* ((hex (condition-case err (let ((ngit-rev-only-to-die t)) (ngit-rev-parse repo name))
-                (ngit-fatal (signal (car err) (cdr err)))
-                (error (ngit--die "fatal: Not a valid object name %s" name))))
-         (object (ngit-read-object repo (ngit-unhex hex))))
-    (unless (string-search ":" name)
+(defun ngit--cat-file-batch-option-p (arg)
+  "Return non-nil if ARG selects stdin batch contents or metadata."
+  (string-match-p "\\`--batch\\(?:-check\\)?\\(?:=\\|\\'\\)" arg))
+
+(declare-function ngit-native-map-stdin-records "ngit-native" (separator function))
+(declare-function ngit--checkout-smudge "ngit-checkout" (repo path data))
+
+(defun ngit--cat-file-batch-input (repo args)
+  "Read revision names from stdin and emit cat-file batch records."
+  (require 'ngit-pack)
+  (let ((input-sep "\n") (output-sep "\n") mode check format)
+    (dolist (arg args)
+      (cond
+       ((ngit--cat-file-batch-option-p arg)
+        (when mode
+          (ngit--die-with 129 "error: only one batch option may be specified"))
+        (setq mode arg check (string-prefix-p "--batch-check" arg)
+              format (and (string-match "=" arg) (substring arg (match-end 0)))))
+       ((equal arg "-Z") (setq input-sep "\0" output-sep "\0"))
+       ((equal arg "-z") (setq input-sep "\0"))
+       ((string-prefix-p "-" arg)
+        (ngit--option-error "cat-file" arg "unsupported cat-file option %s" arg))
+       (t
+        (require 'ngit-cli-usage)
+        (ngit-native-write-stderr
+         (concat "fatal: batch modes take no arguments\n\n"
+                 (ngit-cli--option-error-usage "cat-file")))
+        (ngit--die-with 129 ""))))
+    (when format (ngit--cat-file-batch-format-validate format))
+    (let ((split-rest (and format (string-search "%(rest)" format))))
+      (ngit-native-map-stdin-records
+       input-sep
+       (lambda (line)
+         (let* ((split (and split-rest (string-match "[ \t]+" line)))
+                (rest (and split (substring line (match-end 0))))
+                (name (if split (substring line 0 split) line))
+                (hex (condition-case nil
+                         (ngit-rev-parse repo (decode-coding-string name 'utf-8))
+                       (ngit-rev-unknown-name nil)))
+                (oid (and hex (ngit-unhex hex))))
+           (if (and oid (ngit-object-exists-p repo oid))
+               (let* ((object (ngit-read-object repo oid))
+                      (type (symbol-name (car object)))
+                      (data (cdr object))
+                      (metadata
+                       (if format
+                           (ngit--cat-file-batch-format repo format hex type (length data)
+                                                        (and rest (decode-coding-string rest 'utf-8)))
+                         (format "%s %s %d" hex type (length data)))))
+                 (ngit-pack--write-bytes 1 (encode-coding-string metadata 'utf-8))
+                 (ngit-pack--write-bytes 1 output-sep)
+                 (unless check
+                   (ngit-pack--write-bytes 1 data)
+                   (ngit-pack--write-bytes 1 output-sep)))
+             (ngit-pack--write-bytes 1 (concat name " missing" output-sep)))))))
+    0))
+
+(defun ngit--cat-file-convert (repo mode name)
+  "Print object NAME with MODE's path-dependent conversion."
+  (let* ((ngit-rev-record-path t)
+         (ngit-rev-path-context nil)
+         (ngit-rev-only-to-die t)
+         (hex (condition-case nil (ngit-rev-parse repo name)
+                (ngit-rev-unknown-name
+                 (ngit--die "fatal: Not a valid object name %s" name))))
+         (object (ngit-read-object repo (ngit-unhex hex)))
+         (path (car ngit-rev-path-context))
+         (file-mode (cdr ngit-rev-path-context)))
+    (unless path
       (ngit--die "fatal: <object>:<path> required, only <object> '%s' given" name))
-    (require 'ngit-show-options)
-    (cond ((eq (car object) 'blob)
-           (ngit--emit (ngit-show-options-blob-text repo name (cdr object))))
-          ((eq (car object) 'tree) (ngit--emit-tree repo hex "" nil nil nil))
-          (t (ngit--emit (cdr object))))
+    (cond
+     ((equal mode "--filters")
+      (require 'ngit-checkout)
+      (ngit--emit (if (and (eq (car object) 'blob)
+                           (= (logand file-mode #o170000) #o100000))
+                      (ngit--checkout-smudge repo path (cdr object))
+                    (cdr object))))
+     ((eq (car object) 'blob)
+      (require 'ngit-show-options)
+      (ngit--emit (ngit-show-options-blob-text repo
+                                              (concat ":" (decode-coding-string path 'utf-8))
+                                              (cdr object))))
+     ((eq (car object) 'tree) (ngit--emit-tree repo hex "" nil nil nil))
+     (t (ngit--emit (cdr object))))
     0))
 
 (defun ngit-cmd-cat-file (repo args)
   (cond
    ((member "--batch-all-objects" args) (ngit--cat-file-batch-all repo args))
-   ((and (equal (car args) "--textconv") (cdr args) (null (cddr args))
+   ((seq-some #'ngit--cat-file-batch-option-p args) (ngit--cat-file-batch-input repo args))
+   ((and (member (car args) '("--textconv" "--filters")) (cdr args) (null (cddr args))
          (not (string-prefix-p "-" (cadr args))))
-    (ngit--cat-file-textconv repo (cadr args)))
+    (ngit--cat-file-convert repo (car args) (cadr args)))
    (t
   (let ((parsed-mode nil) (options '("-t" "-s" "-e" "-p")) (scanning t)
         (cluster-budget (let ((arg (car args)))
@@ -1062,13 +1143,20 @@ fast paths, which use raw bytes."
           (ngit--die-with 129 ""))
          (t (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))))
       ;; GET_OID_ONLY_TO_DIE: no :/TEXT here (--batch takes it).
-      (let ((hex (condition-case err (let ((ngit-rev-only-to-die t)) (ngit-rev-parse repo name))
-                   (ngit-fatal (signal (car err) (cdr err)))
-                   (error nil))))
+      (let* ((ngit-rev-only-to-die t)
+             (hex (condition-case nil (ngit-rev-parse repo name)
+                    (ngit-rev-unknown-name
+                     (ngit--die "fatal: Not a valid object name %s" name))))
+             (oid (ngit-unhex hex)))
         (if (string= mode "-e")
-            (if (and hex (ngit-object-exists-p repo (ngit-unhex hex))) 0 1)
-          (unless hex (ngit--die "fatal: Not a valid object name %s" name))
-          (let ((obj (ngit-read-object repo (ngit-unhex hex))))
+            (if (ngit-object-exists-p repo oid) 0 1)
+          (unless (ngit-object-exists-p repo oid)
+            (cond ((member mode '("blob" "tree" "commit" "tag"))
+                   (ngit--die "fatal: git cat-file %s: bad file" name))
+                  ((member mode '("-s" "-t"))
+                   (ngit--die "fatal: git cat-file: could not get object info"))
+                  (t (ngit--die "fatal: Not a valid object name %s" name))))
+          (let ((obj (ngit-read-object repo oid)))
             (cond
              ((string= mode "-t") (ngit--emit (symbol-name (car obj)) "\n"))
              ((string= mode "-s") (ngit--emit (number-to-string (length (cdr obj))) "\n"))
@@ -1078,9 +1166,14 @@ fast paths, which use raw bytes."
                 (ngit--emit (cdr obj))))
              ((member mode '("blob" "tree" "commit" "tag"))
               (let ((want (intern mode)))
-                (ngit--emit (cdr (if (eq (car obj) want)
-                                     obj
-                                   (ngit-read-object repo (ngit-unhex (ngit-peel repo hex want))))))))
+                (when (and (eq (car obj) 'tag) (not (eq want 'tag)))
+                  (setq hex (ngit-peel repo hex nil)
+                        obj (ngit-read-object repo (ngit-unhex hex))))
+                (when (and (eq want 'tree) (eq (car obj) 'commit))
+                  (setq obj (ngit-read-object repo (ngit-unhex (ngit-peel repo hex 'tree)))))
+                (unless (eq (car obj) want)
+                  (ngit--die "fatal: git cat-file %s: bad file" name))
+                (ngit--emit (cdr obj))))
              (t (ngit--die "fatal: unsupported cat-file mode %s" mode))))
           0)))))))
 
@@ -1261,6 +1354,8 @@ that caused each mode so diagnostics match the user's option order."
            ;; `parse_tree_indirect' rejects non-tree objects after parsing.
            (hex (condition-case err
                     (ngit-rev-parse repo rev)
+                  (ngit-rev-unknown-name
+                   (ngit--die-with 128 "fatal: Not a valid object name %s" rev))
                   (error
                    (let ((message (error-message-string err)))
                      (cond
@@ -1684,7 +1779,7 @@ before status prints anything."
        (ngit--flush)
        (unless (and (eq (car err) 'ngit-fatal) (equal (cadr err) ""))
          (ngit-native-write-stderr
-          (concat (if (eq (car err) 'ngit-fatal)
+          (concat (if (memq (car err) '(ngit-fatal ngit-rev-unknown-name))
                       (cadr err)
                     (error-message-string err))
                   "\n")))

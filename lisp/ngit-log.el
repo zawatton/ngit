@@ -2194,7 +2194,7 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
 
 (defun ngit--other-object-p (repo rev)
   "Whether REV names an object that is no commit; a commit walk ignores it."
-  (and (not (string-search ".." rev))
+  (and (or (string-search ":" rev) (not (string-search ".." rev)))
        (condition-case err
            (ngit-rev-parse repo (if (string-prefix-p "^" rev) (substring rev 1) rev))
          (ngit-fatal (signal (car err) (cdr err)))
@@ -2240,6 +2240,23 @@ the new PENDING, or the symbol `not-a-rev'."
         (ngit--handle-revision repo (substring arg 1)
                                (logxor flags (logior ngit-uninteresting ngit-bottom))
                                pending)))
+     ((and dots (not (string-prefix-p "^" arg))
+           (string-search ":" arg)
+           (not (string-prefix-p "..." (substring arg dots))))
+      ;; A two-dot range accepts arbitrary objects and walks its commits.
+      (let ((range (ngit-rev-range repo arg)))
+        (if range
+            (progn
+              (dolist (side (reverse (car range)))
+                (let ((commit (ngit--rev-commit repo (car side))))
+                  (when commit
+                    (push (cons commit (if (nth 1 side)
+                                           (logxor flags (logior ngit-uninteresting ngit-bottom))
+                                         flags))
+                          pending))))
+              pending)
+          (let ((commit (ngit--rev-commit repo arg)))
+            (if commit (cons (cons commit flags) pending) 'not-a-rev)))))
      ((and dots (not (string-prefix-p "^" arg)))
       (let* ((symmetric (and (< (+ dots 2) (length arg)) (= (aref arg (+ dots 2)) ?.)))
              (a-name (substring arg 0 dots))
