@@ -39,8 +39,11 @@
         (buffer-string))
     (file-error
      ;; A process may exit during any read. The caller checks its identity.
+     ;; One of its threads may too, so check the directory that held FILE.
      (if (or (equal file "smaps_rollup")
-             (not (file-exists-p (format "/proc/%d" pid))))
+             (not (file-exists-p
+                   (directory-file-name
+                    (file-name-directory (format "/proc/%d/%s" pid file))))))
          nil
        (signal (car err) (cdr err))))))
 
