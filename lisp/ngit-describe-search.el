@@ -10,10 +10,10 @@
   (let* ((hex (nth 1 ref)) (obj (ngit-read-object repo (ngit-unhex hex))))
     (if (eq (car obj) 'tag)
         (let ((parsed (ngit-parse-commit (cdr obj))))
-          (vector (ngit-rev-lookup-commit repo hex t)
+          (vector (ngit-peel repo hex nil)
                   (or (ngit-header parsed "tag") (substring (car ref) 10)) t
                   (nth 1 (ngit--split-ident (or (ngit-header parsed "tagger") ""))) hex))
-      (vector (and (eq (car obj) 'commit) hex) (substring (car ref) 10) nil 0 hex))))
+      (vector hex (substring (car ref) 10) nil 0 hex))))
 
 (defun ngit-describe--name (repo ref all matches excludes)
   (let* ((path (car ref))
@@ -27,7 +27,7 @@
                (not (seq-some (lambda (p) (ngit-wildmatch p short)) excludes)))
       (let* ((name (if all (substring path 5) short))
              (data (if tag (ngit-describe--tag repo ref)
-                     (vector (ngit-rev-lookup-commit repo (nth 1 ref) t) name nil 0 (nth 1 ref))))
+                     (vector (ngit-peel repo (nth 1 ref) nil) name nil 0 (nth 1 ref))))
              (priority (cond ((aref data 2) 2) (tag 1) (t 0))))
         (when (aref data 0)
           (vector (aref data 0) name priority (aref data 3)
@@ -118,18 +118,40 @@
        (format "warning: tag '%s' is externally known as '%s'\n"
                (ngit-refname-text (aref name 1))
                (ngit-refname-text (string-remove-prefix "tags/" (aref name 4))))))
-    (ngit--emit (ngit-refname-text (aref name 4))
+    (ngit--emit (aref name 4)
                 (if (or misnamed long)
                     (concat "-" (number-to-string depth) "-g"
                             (if (eq abbrev 0) hex (ngit-abbrev repo hex abbrev)))
                   "")
-                suffix "\n")))
+                suffix)))
+
+(declare-function ngit-describe-blob-find "ngit-describe-blob" (repo hex))
+
+(defun ngit-describe--commit (repo hex known tags all maximum first-parent debug
+                              abbrev long always suffix)
+  (let ((exact (gethash hex known)))
+    (cond
+     ((and exact (or tags all (= (aref exact 2) 2)))
+      (ngit-describe--emit repo exact hex 0 abbrev suffix long))
+     ((zerop maximum) (ngit--die "fatal: no tag exactly matches '%s'" hex))
+     (t
+      (when debug
+        (ngit-native-write-stderr "No exact match on refs or tags, searching to describe\n"))
+      (let* ((result (ngit-describe--search repo (ngit-commit hex) known all tags
+                                            maximum first-parent debug))
+             (best (car result)))
+        (cond (best (ngit-describe--emit repo (aref best 0) hex (aref best 1)
+                                         abbrev suffix (not (eq abbrev 0))))
+              (always (ngit--emit (if (eq abbrev 0) hex (ngit-abbrev repo hex abbrev)) suffix))
+              ((cdr result)
+               (ngit--die "fatal: No annotated tags can describe '%s'.\nHowever, there were unannotated tags: try --tags." hex))
+              (t (ngit--die "fatal: No tags can describe '%s'.\nTry --always, or create some tags." hex))))))))
 
 (defun ngit-describe-run (repo args)
   ;; `cmd_describe' in builtin/describe.c (Git v2.47.3) delegates --contains
   ;; to name-rev, translating match/exclude patterns into ref filters.
   (catch 'ngit-describe-done
-  (let ((tags nil) (all nil) (contains nil) (always nil) (long nil) (dirty nil)
+  (let ((tags nil) (all nil) (contains nil) (always nil) (long nil) (dirty nil) (broken nil)
         (abbrev nil) (revs nil) (matches nil) (excludes nil)
         (maximum 10) (first-parent nil) (debug nil)
         (known (make-hash-table :test 'equal)))
@@ -143,6 +165,9 @@
               ((string= a "--no-always") (setq always nil))
               ((string= a "--no-long") (setq long nil))
               ((string= a "--no-dirty") (setq dirty nil))
+              ((string= a "--no-broken") (setq broken nil))
+              ((string= a "--broken") (setq broken "-broken"))
+              ((string-prefix-p "--broken=" a) (setq broken (substring a 9)))
               ((string= a "--first-parent") (setq first-parent t))
               ((string= a "--no-first-parent") (setq first-parent nil))
               ((member a '("--exact-match" "--no-candidates")) (setq maximum 0))
@@ -151,7 +176,7 @@
               ((string= a "--no-debug") (setq debug nil))
               ((string= a "--no-match") (setq matches nil))
               ((string= a "--no-exclude") (setq excludes nil))
-              ((string= a "--") (setq revs (append (reverse args) revs) args nil))
+              ((ngit--option-stop-p a) (setq revs (append (reverse args) revs) args nil))
               ((setq v (ngit--log-opt-value a "--candidates" args))
                (unless (string-match-p "\\`[+-]?[0-9]+\\'" (car v))
                  (ngit--die-with 129 "error: option `candidates' expects a numerical value"))
@@ -209,37 +234,35 @@
       (ngit--die "fatal: No names found, cannot describe anything."))
     (when (and dirty revs)
       (ngit--die "fatal: option '--dirty' and commit-ishes cannot be used together"))
-    (let ((suffix (if (and dirty (or (ngit-wt-changes repo)
-                                      (ngit-diff-tree-index repo (ngit--tree-of repo "HEAD")))) dirty "")))
+    (when (and broken revs)
+      (ngit--die "fatal: option '--broken' and commit-ishes cannot be used together"))
+    (let ((suffix
+           (if (or dirty broken)
+               (condition-case err
+                   (if (or (ngit-wt-changes repo)
+                           (ngit-diff-tree-index repo (ngit--tree-of repo "HEAD")))
+                       (or dirty "-dirty")
+                     "")
+                 (error (if broken broken (signal (car err) (cdr err)))))
+             "")))
       (dolist (rev (if revs (nreverse revs) '("HEAD")))
         (when debug (ngit-native-write-stderr (format "describe %s\n" rev)))
         (let* ((raw (or (ngit-rev-try repo rev)
                         (ngit--die "fatal: Not a valid object name %s" rev)))
-               (hex (or (ngit-rev-lookup-commit repo raw t)
-                        (let ((object (ngit-rev-read repo raw)))
-                          (while (eq (car object) 'tag)
-                            (let ((target (ngit-header (ngit-parse-commit (cdr object)) "object")))
-                              (setq object (and target (ngit-rev-read repo target)))))
-                          (if (eq (car object) 'blob)
-                              (ngit--die "fatal: describing blobs is not supported")
-                            (ngit--die "fatal: %s is neither a commit nor blob" rev)))))
-               (exact (gethash hex known)))
+               (hex (ngit-rev-lookup-commit repo raw t)))
           (cond
-           ((and exact (or tags all (= (aref exact 2) 2)))
-            (ngit-describe--emit repo exact hex 0 abbrev suffix long))
-           ((zerop maximum) (ngit--die "fatal: no tag exactly matches '%s'" hex))
-           (t
-            (when debug
-              (ngit-native-write-stderr "No exact match on refs or tags, searching to describe\n"))
-            (let* ((result (ngit-describe--search repo (ngit-commit hex) known all tags
-                                                  maximum first-parent debug))
-                   (best (car result)))
-              (cond (best (ngit-describe--emit repo (aref best 0) hex (aref best 1)
-                                               abbrev suffix (not (eq abbrev 0))))
-                    (always (ngit--emit (if (eq abbrev 0) hex (ngit-abbrev repo hex abbrev)) suffix "\n"))
-                    ((cdr result)
-                     (ngit--die "fatal: No annotated tags can describe '%s'.\nHowever, there were unannotated tags: try --tags." hex))
-                    (t (ngit--die "fatal: No tags can describe '%s'.\nTry --always, or create some tags." hex)))))))))
+           (hex (ngit-describe--commit repo hex known tags all maximum first-parent
+                                       debug abbrev long always suffix))
+           ((eq (car (ngit-rev-read repo raw)) 'blob)
+            (require 'ngit-describe-blob)
+            (let ((found (ngit-describe-blob-find repo raw)))
+              (when found
+                (ngit-describe--commit repo (car found) known tags all maximum
+                                       first-parent debug abbrev long always "")
+                (ngit--emit ":" (cdr found)))))
+           (t (ngit--die "fatal: %s is neither a commit nor blob" rev)))
+          (ngit--emit "\n"))))
+
     0)))
 
 

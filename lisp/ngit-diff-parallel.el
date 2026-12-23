@@ -27,24 +27,25 @@
 
 (defvar ngit-diff-parallel--cpu-count nil "Cached `ngit-diff-parallel--cpus'.")
 
-(defun ngit-diff-parallel--shares (n)
+(defun ngit-diff-parallel--shares (n &optional workers)
   "How many processes should compute N patches, or nil to stay serial.
 The cheap tests come first: a run pinned to one CPU pays one syscall."
   (let ((mode (ngit-diff--parallel-mode)))
-    (and (not (eq mode 'off))
+    (and (or workers (not (eq mode 'off)))
          (eq system-type 'gnu/linux)
-         (>= n (if (eq mode 'force) 2 (or ngit-diff--parallel-least ngit-diff--parallel-min)))
-         (or (eq mode 'force)
+         (>= n (if (or workers (eq mode 'force)) 2 (or ngit-diff--parallel-least ngit-diff--parallel-min)))
+         (or workers (eq mode 'force)
              (>= (or ngit-diff-parallel--cpu-count (setq ngit-diff-parallel--cpu-count (ngit-diff-parallel--cpus))) 2))
          (file-directory-p "/proc/self/fd")
          ;; fork is safe only while this process has one thread.
          (= (length (directory-files (concat "/proc/" (number-to-string (emacs-pid)) "/task")
                                      nil "\\`[0-9]"))
             1)
-         (let ((shares (if (eq mode 'force) 3
+         (let ((shares (if workers (min workers ngit-diff-parallel--max)
+                           (if (eq mode 'force) 3
                          (require 'ngit-transport-memory)
                          (min ngit-diff-parallel--max ngit-diff-parallel--cpu-count (/ n 2)
-                              (1+ (ngit-transport-memory-workers ngit-diff-parallel--max))))))
+                              (1+ (ngit-transport-memory-workers ngit-diff-parallel--max)))))))
            (and (>= shares 2) (min shares n))))))
 
 (defun ngit-diff-parallel--item-text (fn item)
@@ -110,7 +111,7 @@ as INDEX, a space, the length in bytes, a newline and the bytes; exit."
         (aset texts k (substring data (1+ nl) (+ nl 1 len)))
         (setq pos (+ nl 1 len))))))
 
-(defun ngit-diff-parallel--texts (fn items &optional prewarm own)
+(defun ngit-diff-parallel--texts (fn items &optional prewarm own workers)
   "Return the outputs of FN (which emits with `ngit--emit') for ITEMS, as a
 vector in ITEMS order, computed by forked workers; nil to run serially.
 PREWARM, when given, runs before the fork: what it caches the workers
@@ -124,9 +125,9 @@ share.  Workers fork without exec and return their texts through a memfd
 each, so nothing is left behind when a pager quits early.  Any failure,
 the caller's included, returns nil and the caller redoes everything serially, so errors
 and exit codes are those of a serial run.  FN must only emit output:
-whatever else a worker changes is lost."
+whatever else a worker changes is lost.  WORKERS requests a process limit."
   (when (eq (ngit-diff--parallel-mode) 'force) (setq own nil))
-  (let ((shares (ngit-diff-parallel--shares (- (length items) (length own)))))
+  (let ((shares (ngit-diff-parallel--shares (- (length items) (length own)) workers)))
     (when shares
       (when prewarm (funcall prewarm))
       (let* ((items (vconcat items)) (n (length items))

@@ -372,7 +372,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
               ((member a '("-n" "--dry-run")) (setq dry-run t))
               ((member a '("-f" "--force")) (setq force t))
               ((member a '("-N" "--intent-to-add")) (setq ita t))
-              ((string= a "--") (setq paths (append (reverse args) paths) args nil))
+              ((ngit--option-stop-p a) (setq paths (append (reverse args) paths) args nil))
               ((and (string= a "--pathspec-from-file") (null args))
                (require 'ngit-cli-options)
                (ngit-cli-options--missing-option-value "add" a))

@@ -562,7 +562,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                                       nil))
       (let ((a (pop args)))
         (cond
-         ((string= a "--") (setq pos (append pos args) args nil))
+         ((ngit--option-stop-p a) (setq pos (append pos args) args nil))
          ((string= a "-") (setq pos (append pos (list a))))
          ((member a '("-q" "--quiet")) (setq quiet t))
          ((and checkout (string= a "-l")) (setq create-log t))
@@ -688,7 +688,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
             (list orphan (concat "refs/heads/" orphan) hex start t nil t nil)))
       (let* ((local-name (or new start))
              (local-ref (concat "refs/heads/" local-name))
-             (local-hex (and (ngit--valid-branch-name-p start)
+             (local-hex (and (ngit--valid-branch-name-p start t)
                              (ngit-resolve-ref repo (concat "refs/heads/" start))))
              (remote nil))
         ;; As parse_branchname_arg: a remote branch is guessed only when
@@ -1041,12 +1041,14 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
 (defun ngit-dispatch-checkout (repo args)
   "Dispatch checkout ARGS between path checkout and branch switching."
   (let ((before nil) (after nil) (explicit nil) (scan args)
-        (branch-options nil) (create-log nil) (plain nil) (guess (ngit-config-bool repo "checkout.guess" t)))
+        (branch-options nil) (literal nil) (create-log nil) (plain nil) (guess (ngit-config-bool repo "checkout.guess" t)))
     (while scan
-      (setq scan (ngit--short-options scan "checkout" "qfmdl23" "bB" nil))
+      (unless literal (setq scan (ngit--short-options scan "checkout" "qfmdl23" "bB" nil)))
       (let ((a (pop scan)))
         (cond
          ((equal a "--") (setq explicit t after scan scan nil))
+         (literal (push a plain) (push a before))
+         ((ngit--end-of-options-p a) (setq literal t) (push a before))
          ((member a '("-b" "-B" "--orphan" "--conflict"))
           (when (ngit--checkout-option-p a) (setq branch-options t))
           (push a before)
@@ -1068,7 +1070,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
            (track (plist-get opts :track))
            (name (and plain (ngit--checkout-reference-name (car plain))))
            (oid (and name (ngit-rev-try-merge-base repo name)))
-           (hex (and oid (or (and (ngit--valid-branch-name-p name)
+           (hex (and oid (or (and (ngit--valid-branch-name-p name t)
                                  (ngit-resolve-ref repo (concat "refs/heads/" name)))
                             oid)))
            (remote (and name (null hex) guess (null create)

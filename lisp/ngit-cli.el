@@ -29,7 +29,10 @@
 (defun ngit--flush ()
   (when ngit--out
     (let ((text (apply #'concat (nreverse ngit--out))))
-      (princ (if ngit--out-externals (ngit-diff-helper-expand text) text)))
+      ;; NeLisp's `princ' writes a raw byte inside a multibyte string in its
+      ;; internal two-byte form, so hand it bytes.
+      (princ (ngit-refname-bytes
+              (if ngit--out-externals (ngit-diff-helper-expand text) text))))
     (setq ngit--out nil)))
 
 (defun ngit--collect-output (fn render)
@@ -119,6 +122,22 @@ already written what precedes the failure."
 (declare-function ngit-cli-options--short-options "ngit-cli-options"
                   (args command flags required optional keep-unknown))
 
+(defsubst ngit--end-of-options-p (arg)
+  (equal arg "--end-of-options"))
+
+(defsubst ngit--option-stop-p (arg)
+  (or (equal arg "--") (ngit--end-of-options-p arg)))
+
+(defmacro ngit--revision-option-case (arg literal separator &rest clauses)
+  "Parse revision options until the marker, leaving the final clause for operands."
+  (declare (indent 3))
+  `(cond
+    ((equal ,arg "--") ,separator)
+    ((and (not ,literal) (ngit--end-of-options-p ,arg)) (setq ,literal t))
+    ((and (not ,literal)
+          (cond ,@(mapcar (lambda (clause) (append clause '(t))) (butlast clauses)))))
+    ,(car (last clauses))))
+
 (defun ngit--short-options (args command flags required optional &optional keep-unknown)
   "Expand the leading short-option cluster in ARGS when needed.
 COMMAND, FLAGS, REQUIRED, OPTIONAL, and KEEP-UNKNOWN follow the shared
@@ -182,7 +201,7 @@ color.diff, else color.ui.  Output is never a terminal here, so only
         (end nil))
     (dolist (a args)
       (cond (end)
-            ((string= a "--") (setq end t))
+            ((ngit--option-stop-p a) (setq end t))
             ((ngit--color-option-p a)
              (setq value (cond ((string= a "--color") "always")
                                ((string= a "--no-color") "never")
@@ -593,7 +612,7 @@ before it is a bad revision."
             (when (eq as-is 1) (funcall verify-filename a nil nil))))
          ((string= a "--") (setq as-is 2) (unless verify (ngit--emit a "\n")))
          ((and (not end-of-options) (string-prefix-p "-" a))
-          (cond ((string= a "--end-of-options")
+          (cond ((ngit--end-of-options-p a)
                  (setq end-of-options t) (unless verify (ngit--emit a "\n")))
                 ((string= a "--verify") (setq verify t))
                 ((member a '("--quiet" "-q")) (setq quiet t))
@@ -725,8 +744,12 @@ before it is a bad revision."
     0)))
 
 (defun ngit-cmd-symbolic-ref (repo args)
-  (let* ((short (member "--short" args))
-         (name (or (let ((r nil)) (dolist (a args) (unless (or r (string-prefix-p "-" a)) (setq r a))) r) "HEAD"))
+  (let* ((stop (seq-position args t (lambda (a _) (ngit--option-stop-p a))))
+         (options (if stop (seq-take args stop) args))
+         (short (member "--short" options))
+         (name (or (seq-find (lambda (a) (not (string-prefix-p "-" a))) options)
+                   (and stop (nth (1+ stop) args))
+                   "HEAD"))
          (val (ngit-read-ref repo name)))
     (unless (and val (string-prefix-p "ref: " val))
       (ngit--die "fatal: ref %s is not a symbolic ref" name))
@@ -739,113 +762,6 @@ before it is a bad revision."
 
 ;;;; cat-file / ls-tree
 
-(defvar ngit--cat-file-pack-info (make-hash-table :test 'equal))
-
-(defun ngit--cat-file-pack-info (pack)
-  "Index packed object disk sizes and pack offsets to IDs for PACK."
-  (let ((path (aref pack 0)))
-    (or (gethash path ngit--cat-file-pack-info)
-        (let* ((n (aref pack 2))
-               (names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 n)))
-               (entries nil) (offsets nil)
-               (sizes (make-hash-table :test 'eql))
-               (oids (make-hash-table :test 'eql)))
-          (dotimes (i n)
-            (let ((offset (ngit--pack-offset pack i)))
-              (push offset offsets)
-              (puthash offset (ngit-hex (substring names (* i 20) (* (1+ i) 20))) oids)))
-          (setq offsets (sort offsets #'<))
-          (setq entries offsets)
-          (while (cdr entries)
-            (puthash (car entries) (- (cadr entries) (car entries)) sizes)
-            (setq entries (cdr entries)))
-          (when entries
-            (puthash (car entries)
-                     (- (ngit-native-file-size path) 20 (car entries)) sizes))
-          (puthash path (vector sizes oids) ngit--cat-file-pack-info)))))
-
-(defun ngit--cat-file-delta-base (repo hex)
-  "Return HEX's pack delta base, or an all-zero ID for a non-delta object."
-  (let* ((hit (ngit--find-packed repo (ngit-unhex hex)))
-         (zero (make-string 40 ?0)))
-    (if (not hit) zero
-      (let* ((pack (car hit)) (offset (ngit--pack-offset pack (cdr hit)))
-             (path (aref pack 0)) (got (ngit-native-read-head path offset 32))
-             (header (ngit-native-head-bytes (min got 32)))
-             (c (aref header 0)) (type (logand (ash c -4) 7)) (p 1))
-        (while (/= 0 (logand c 128)) (setq c (aref header p) p (1+ p)))
-        (cond
-         ((= type 6)
-          (setq c (aref header p) p (1+ p))
-          (let ((rel (logand c 127)))
-            (while (/= 0 (logand c 128))
-              (setq c (aref header p) p (1+ p)
-                    rel (+ (ash (1+ rel) 7) (logand c 127))))
-            (or (gethash (- offset rel)
-                         (aref (ngit--cat-file-pack-info pack) 1)) zero)))
-         ((= type 7) (ngit-hex (substring header p (+ p 20))))
-         (t zero))))))
-
-(defun ngit--cat-file-disk-size (repo hex)
-  "Return the stored size for HEX, using loose files or pack index offsets."
-  (let ((hit (ngit--find-packed repo (ngit-unhex hex))))
-    (if hit
-        (let* ((pack (car hit)) (offset (ngit--pack-offset pack (cdr hit))))
-          (gethash offset (aref (ngit--cat-file-pack-info pack) 0)))
-      (let ((loose (ngit--loose-path repo hex)))
-        (if (file-exists-p loose) (file-attribute-size (file-attributes loose)) 0)))))
-
-(defun ngit--cat-file-batch-format-validate (format)
-  "Validate custom batch FORMAT before object enumeration, like expand_atom."
-  (let ((i 0) (n (length format)))
-    (while (< i n)
-      (let ((p (string-match "%" format i)))
-        (if (null p) (setq i n)
-          (setq i (1+ p))
-          (when (< i n)
-            (if (= (aref format i) ?%)
-                (setq i (1+ i))
-              (when (= (aref format i) ?\()
-                (let ((end (string-match ")" format i)))
-                  (unless end (ngit--die "fatal: bad cat-file format: %s" (substring format (1- i))))
-                  (unless (member (substring format (1+ i) end)
-                                  '("objectname" "objecttype" "objectsize"
-                                    "objectsize:disk" "deltabase" "rest"))
-                    (ngit--die "fatal: bad cat-file format: %%(%s)"
-                               (substring format (1+ i) end)))
-                  (setq i (1+ end)))))))))))
-
-(defun ngit--cat-file-batch-format (repo format hex type size &optional rest)
-  "Expand FORMAT for a batch cat-file record, per builtin/cat-file.c.
-The Git v2.47.3 `expand_format' recognizes metadata atoms and C-style escapes."
-  (let ((i 0) (n (length format)) (out nil))
-    (while (< i n)
-      (let ((p (string-match "%" format i)))
-        (if (null p)
-            (progn (push (substring format i) out) (setq i n))
-          (when (> p i) (push (substring format i p) out))
-          (setq i (1+ p))
-          (if (>= i n)
-              (push "%" out)
-            (let ((c (aref format i)))
-              (cond ((= c ?%) (push "%" out) (setq i (1+ i)))
-                    ((= c ?\()
-                     (let ((end (string-match ")" format i)))
-                       (unless end (ngit--die "fatal: bad cat-file format: %s" (substring format (1- i))))
-                       (let ((atom (substring format (1+ i) end)))
-                         (push (cond ((string= atom "objectname") hex)
-                                     ((string= atom "objecttype") type)
-                                     ((string= atom "objectsize") (number-to-string size))
-                                   ((string= atom "objectsize:disk")
-                                    (number-to-string (ngit--cat-file-disk-size repo hex)))
-                                   ((string= atom "deltabase") (ngit--cat-file-delta-base repo hex))
-                                     ((string= atom "rest") (or rest ""))
-                                     (t (ngit--die "fatal: bad cat-file format: %%(%s)" atom))) out))
-                       (setq i (1+ end))))
-                    (t (push (substring format (1- i) (1+ i)) out)
-                       (setq i (1+ i)))))))))
-    (apply #'concat (nreverse out))))
-
 (defun ngit--tree-line (mode type hex path)
   (concat (make-string (max 0 (- 6 (length mode))) ?0) mode " " type " " hex
           "\t" (ngit-quote-path path) "\n"))
@@ -854,84 +770,6 @@ The Git v2.47.3 `expand_format' recognizes metadata atoms and C-style escapes."
   "Emit one -z record like builtin/ls-tree.c's show_tree_common_default_long."
   (concat (make-string (max 0 (- 6 (length mode))) ?0) mode " " type " " hex
           "\t" path "\0"))
-
-(defun ngit--ls-tree-object-size (repo mode hex)
-  ;; `expand_objectsize' in builtin/ls-tree.c resolves the stored object size.
-  "Return the object payload size for MODE and HEX, or nil for a gitlink."
-  (unless (string= mode "160000")
-    (length (cdr (ngit-read-object repo (ngit-unhex hex))))))
-
-(defun ngit--ls-tree-format-size (repo type hex padded)
-  ;; `expand_objectsize' uses '-' for non-blobs; `show_tree_long' uses BAD
-  ;; when a blob's object data cannot be read.
-  "Return generic ls-tree size text for TYPE and HEX, padded when PADDED."
-  (if (not (string= type "blob"))
-      (if padded (format "%7s" "-") "-")
-    (let ((size (condition-case nil
-                    (ngit--ls-tree-object-size repo "100644" hex)
-                  (error (ngit--die "fatal: could not get object info about '%s'" hex)))))
-      (if padded (format "%7d" size) (number-to-string size)))))
-
-(defun ngit--ls-tree-format-value (repo format atom mode type hex full-hex path zero)
-  "Return the formatted value of ls-tree ATOM for one entry."
-  (cond
-   ((string= atom "objectmode") (concat (make-string (max 0 (- 6 (length mode))) ?0) mode))
-   ((string= atom "objecttype") type)
-   ((string= atom "objectname") hex)
-   ((string= atom "objectsize") (ngit--ls-tree-format-size repo type full-hex nil))
-   ((string= atom "objectsize:padded")
-    (if (and (string= format "%(objectmode) %(objecttype) %(objectname) %(objectsize:padded)%x09%(path)")
-             (not (string= type "blob")))
-        (format "%7s" "-")
-      (condition-case nil
-          (ngit--ls-tree-format-size repo type full-hex t)
-        (ngit-fatal
-         (if (string= format "%(objectmode) %(objecttype) %(objectname) %(objectsize:padded)%x09%(path)")
-             (format "%7s" "BAD")
-           (signal 'ngit-fatal (list (format "fatal: could not get object info about '%s'" full-hex))))))))
-   ((string= atom "path")
-    (if (and zero (member format '("%(path)"
-                                   "%(objectmode) %(objecttype) %(objectname)%x09%(path)"
-                                   "%(objectmode) %(objecttype) %(objectname) %(objectsize:padded)%x09%(path)")))
-        path
-      (ngit-quote-path path)))
-   (t (ngit--die "fatal: bad ls-tree format: %%(%s)" atom))))
-
-(defun ngit--ls-tree-format (repo format mode type hex full-hex path zero)
-  ;; `strbuf_expand_literal' and `strbuf_expand_bad_format' define these escapes
-  ;; and diagnostics; `cmd_ls_tree' dispatches canonical formats specially.
-  "Expand ls-tree FORMAT for one entry, following builtin/ls-tree.c.
-PATH is raw; generic format paths use Git quoting, except recognized -z
-fast paths, which use raw bytes."
-  (let ((i 0) (n (length format)) (pieces nil))
-    (while (< i n)
-      (let ((percent (string-match "%" format i)))
-        (if (null percent)
-            (progn (push (substring format i) pieces) (setq i n))
-          (when (> percent i) (push (substring format i percent) pieces))
-          (setq i (1+ percent))
-          (when (>= i n) (ngit--die "fatal: bad ls-tree format: element '%s' does not start with '('" ""))
-          (let ((c (aref format i)))
-            (cond
-             ((= c ?%) (push "%" pieces) (setq i (1+ i)))
-             ((= c ?n) (push "\n" pieces) (setq i (1+ i)))
-             ((= c ?x)
-              (if (and (<= (+ i 2) (1- n))
-                       (string-match-p "\\`[[:xdigit:]][[:xdigit:]]\\'" (substring format (1+ i) (+ i 3))))
-                  (progn
-                    (push (unibyte-string (string-to-number (substring format (1+ i) (+ i 3)) 16)) pieces)
-                    (setq i (+ i 3)))
-                (ngit--die "fatal: bad ls-tree format: element '%s' does not start with '('" (substring format i))))
-             ((= c ?\()
-              (let ((end (string-match ")" format i)))
-                (unless end
-                  (ngit--die "fatal: bad ls-tree format: element '%s' does not end in ')'" (substring format i)))
-                (push (ngit--ls-tree-format-value repo format (substring format (1+ i) end)
-                                                 mode type hex full-hex path zero)
-                      pieces)
-                (setq i (1+ end))))
-             (t (ngit--die "fatal: bad ls-tree format: element '%s' does not start with '('" (substring format i))))))))
-    (apply #'concat (nreverse pieces))))
 
 (defun ngit--emit-tree (repo hex prefix recursive show-trees name-only)
   (dolist (e (ngit-parse-tree (cdr (ngit-read-object repo (ngit-unhex hex)))))
@@ -947,473 +785,66 @@ fast paths, which use raw bytes."
       (when descend
         (ngit--emit-tree repo ehex (concat path "/") t show-trees name-only)))))
 
-(defun ngit--cat-file-batch-all (repo args)
-  "Emit REPO's objects in cat-file batch mode according to ARGS."
-  ;; `batch_one_object' and `expand_atom' in builtin/cat-file.c (Git v2.47.3)
-  ;; define the batch record formats and the object metadata atoms.
-  (require 'ngit-objects)
-  (require 'ngit-cli-usage)
-  (let ((check nil) (format nil) (batch-mode nil) (unordered nil))
-      (dolist (a args)
-        (cond ((or (equal a "--batch") (string-prefix-p "--batch=" a))
-               (when batch-mode
-                 (ngit--die-with 129 "error: only one batch option may be specified"))
-               (setq batch-mode "--batch"
-                     format (and (string-match "=" a) (substring a (1+ (string-match "=" a))))))
-              ((or (equal a "--batch-check") (string-prefix-p "--batch-check=" a))
-               (when batch-mode
-                 (ngit--die-with 129 "error: only one batch option may be specified"))
-               (setq batch-mode "--batch-check" check t
-                     format (and (string-match "=" a) (substring a (1+ (string-match "=" a))))))
-              ((equal a "--batch-all-objects"))
-              ((equal a "--unordered") (setq unordered t))
-              ((string-prefix-p "-" a)
-               (ngit--option-error "cat-file" a "unsupported cat-file option %s" a))
-              (t
-               (require 'ngit-cli-usage)
-               (ngit-native-write-stderr
-                (concat "fatal: batch modes take no arguments\n\n"
-                        (apply #'concat (cdr (assoc "cat-file" ngit-cli--usage-texts)))))
-               (ngit--die-with 129 ""))))
-      (unless batch-mode
-        (require 'ngit-cli-usage)
-        (ngit-native-write-stderr
-         (concat "fatal: '--batch-all-objects' requires a batch mode\n\n"
-                 (apply #'concat (cdr (assoc "cat-file" ngit-cli--usage-texts)))))
-        (ngit--die-with 129 ""))
-      (when format (ngit--cat-file-batch-format-validate format))
-      (let ((objects (ngit-pack-all-oids repo unordered)))
-        ;; Git's batch-all-objects path enumerates object IDs directly; it does
-        ;; not resolve them as revision names (builtin/cat-file.c).
-        (dolist (hex objects)
-          (let* ((obj (ngit-read-object repo (ngit-unhex hex)))
-                 (type (symbol-name (car obj))) (data (cdr obj))
-                 (metadata (if format
-                               (ngit--cat-file-batch-format repo format hex type (length data))
-                             (concat hex " " type " " (number-to-string (length data))))))
-            (ngit--emit metadata "\n")
-            (ngit--flush)
-            (unless check
-              (require 'ngit-pack)
-              (ngit-pack--write-bytes 1 data)
-              (ngit-pack--write-bytes 1 "\n")))))
-    0))
+(declare-function ngit-cat-file-options "ngit-cat-file" (repo args))
+(declare-function ngit-cat-file--mapped-data "ngit-cat-file" (repo object))
 
-(defun ngit--cat-file-batch-option-p (arg)
-  "Return non-nil if ARG selects stdin batch contents or metadata."
-  (string-match-p "\\`--batch\\(?:-check\\)?\\(?:=\\|\\'\\)" arg))
+(defun ngit-cmd-cat-file (repo args)
+  (let ((mode (car args)) (name (cadr args)))
+    (if (and name (null (cddr args)) (not (string-prefix-p "-" name))
+             (member mode '("-p" "-t" "-s" "-e" "blob" "tree" "commit" "tag")))
+        (ngit-cat-file--single repo mode name)
+      (require 'ngit-cat-file)
+      (ngit-cat-file-options repo args))))
 
-(declare-function ngit-native-map-stdin-records "ngit-native" (separator function))
-(declare-function ngit--checkout-smudge "ngit-checkout" (repo path data))
-
-(defun ngit--cat-file-batch-input (repo args)
-  "Read revision names from stdin and emit cat-file batch records."
-  (require 'ngit-pack)
-  (let ((input-sep "\n") (output-sep "\n") mode check format)
-    (dolist (arg args)
-      (cond
-       ((ngit--cat-file-batch-option-p arg)
-        (when mode
-          (ngit--die-with 129 "error: only one batch option may be specified"))
-        (setq mode arg check (string-prefix-p "--batch-check" arg)
-              format (and (string-match "=" arg) (substring arg (match-end 0)))))
-       ((equal arg "-Z") (setq input-sep "\0" output-sep "\0"))
-       ((equal arg "-z") (setq input-sep "\0"))
-       ((string-prefix-p "-" arg)
-        (ngit--option-error "cat-file" arg "unsupported cat-file option %s" arg))
-       (t
-        (require 'ngit-cli-usage)
-        (ngit-native-write-stderr
-         (concat "fatal: batch modes take no arguments\n\n"
-                 (ngit-cli--option-error-usage "cat-file")))
-        (ngit--die-with 129 ""))))
-    (when format (ngit--cat-file-batch-format-validate format))
-    (let ((split-rest (and format (string-search "%(rest)" format))))
-      (ngit-native-map-stdin-records
-       input-sep
-       (lambda (line)
-         (let* ((split (and split-rest (string-match "[ \t]+" line)))
-                (rest (and split (substring line (match-end 0))))
-                (name (if split (substring line 0 split) line))
-                (hex (condition-case nil
-                         (ngit-rev-parse repo (decode-coding-string name 'utf-8))
-                       (ngit-rev-unknown-name nil)))
-                (oid (and hex (ngit-unhex hex))))
-           (if (and oid (ngit-object-exists-p repo oid))
-               (let* ((object (ngit-read-object repo oid))
-                      (type (symbol-name (car object)))
-                      (data (cdr object))
-                      (metadata
-                       (if format
-                           (ngit--cat-file-batch-format repo format hex type (length data)
-                                                        (and rest (decode-coding-string rest 'utf-8)))
-                         (format "%s %s %d" hex type (length data)))))
-                 (ngit-pack--write-bytes 1 (encode-coding-string metadata 'utf-8))
-                 (ngit-pack--write-bytes 1 output-sep)
-                 (unless check
-                   (ngit-pack--write-bytes 1 data)
-                   (ngit-pack--write-bytes 1 output-sep)))
-             (ngit-pack--write-bytes 1 (concat name " missing" output-sep)))))))
-    0))
-
-(defun ngit--cat-file-convert (repo mode name)
-  "Print object NAME with MODE's path-dependent conversion."
-  (let* ((ngit-rev-record-path t)
-         (ngit-rev-path-context nil)
-         (ngit-rev-only-to-die t)
+(defun ngit-cat-file--single (repo mode name &optional mailmap allow-unknown)
+  ;; GET_OID_ONLY_TO_DIE: no :/TEXT here (--batch takes it).
+  (let* ((ngit-rev-only-to-die t)
          (hex (condition-case nil (ngit-rev-parse repo name)
                 (ngit-rev-unknown-name
                  (ngit--die "fatal: Not a valid object name %s" name))))
-         (object (ngit-read-object repo (ngit-unhex hex)))
-         (path (car ngit-rev-path-context))
-         (file-mode (cdr ngit-rev-path-context)))
-    (unless path
-      (ngit--die "fatal: <object>:<path> required, only <object> '%s' given" name))
-    (cond
-     ((equal mode "--filters")
-      (require 'ngit-checkout)
-      (ngit--emit (if (and (eq (car object) 'blob)
-                           (= (logand file-mode #o170000) #o100000))
-                      (ngit--checkout-smudge repo path (cdr object))
-                    (cdr object))))
-     ((eq (car object) 'blob)
-      (require 'ngit-show-options)
-      (ngit--emit (ngit-show-options-blob-text repo
-                                              (concat ":" (decode-coding-string path 'utf-8))
-                                              (cdr object))))
-     ((eq (car object) 'tree) (ngit--emit-tree repo hex "" nil nil nil))
-     (t (ngit--emit (cdr object))))
-    0))
-
-(defun ngit-cmd-cat-file (repo args)
-  (cond
-   ((member "--batch-all-objects" args) (ngit--cat-file-batch-all repo args))
-   ((seq-some #'ngit--cat-file-batch-option-p args) (ngit--cat-file-batch-input repo args))
-   ((and (member (car args) '("--textconv" "--filters")) (cdr args) (null (cddr args))
-         (not (string-prefix-p "-" (cadr args))))
-    (ngit--cat-file-convert repo (car args) (cadr args)))
-   (t
-  (let ((parsed-mode nil) (options '("-t" "-s" "-e" "-p")) (scanning t)
-        (cluster-budget (let ((arg (car args)))
-                          (if (and (stringp arg) (> (length arg) 2)
-                                   (= (aref arg 0) ?-) (/= (aref arg 1) ?-))
-                              (1- (length arg)) 0))))
-    (while (and args scanning (or (null parsed-mode) (> cluster-budget 0)))
-      (setq args (ngit--short-options args "cat-file" "tsep" "" nil))
-      (if (member (car args) options)
-          (let ((next (pop args)))
-            (when (> cluster-budget 0) (setq cluster-budget (1- cluster-budget)))
-            (if (and parsed-mode (not (equal parsed-mode next)))
-                (ngit--die-with 129 "error: options '%s' and '%s' cannot be used together"
-                                next parsed-mode)
-              (setq parsed-mode (or parsed-mode next))))
-        (setq scanning nil)))
-    (let* ((mode (or parsed-mode (car args)))
-           (name (if parsed-mode (car args) (cadr args))))
-      (when (and (not parsed-mode) (stringp mode) (string-prefix-p "-" mode))
-        (require 'ngit-cli-options)
-        (let* ((description (ngit-cli-options--option-description "cat-file" mode))
-               (takes-value (and description
-                                 (string-match-p
-                                  (concat (regexp-quote (if (string-match "=" mode)
-                                                            (substring mode 0 (match-beginning 0)) mode))
-                                          "\\(?:[ =]\\|\\[=\\)")
-                                  description))))
-          (cond
-           ((not (ngit-cli-options--known-option-p "cat-file" mode))
-            (ngit--option-error "cat-file" mode
-                                (if (and (= (length mode) 2) (= (aref mode 0) ?-))
-                                    "error: unknown switch `%c'"
-                                  "error: unknown option `%s'")
-                                (if (and (= (length mode) 2) (= (aref mode 0) ?-))
-                                    (aref mode 1) (substring mode 2))))
-           ((and (string-match-p "=" mode) (not takes-value))
-            (ngit--option-error "cat-file" mode "")))))
-      (unless (and mode name)
+         (oid (ngit-unhex hex)))
+    (if (string= mode "-e")
+        (if (ngit-object-exists-p repo oid) 0 1)
+      (unless (ngit-object-exists-p repo oid)
+        (cond ((member mode '("blob" "tree" "commit" "tag"))
+               (ngit--die "fatal: git cat-file %s: bad file" name))
+              ((member mode '("-s" "-t"))
+               (ngit--die "fatal: git cat-file: could not get object info"))
+              (t (ngit--die "fatal: Not a valid object name %s" name))))
+      (let* ((raw (ngit-read-object repo oid))
+             (obj (if (and mailmap (member mode '("-s" "-p")))
+                      (cons (car raw) (ngit-cat-file--mapped-data repo raw))
+                    raw)))
+        (when (and (not allow-unknown) (member mode '("-s" "-t"))
+                   (not (memq (car raw) '(commit tree blob tag))))
+          (ngit--die "fatal: invalid object type"))
         (cond
-         ((and mode
-               parsed-mode)
-          (require 'ngit-cli-usage)
-          (ngit-native-write-stderr
-           (concat (format "fatal: <object> required with '%s'\n\n" mode)
-                   (ngit-cli--option-error-usage "cat-file")))
-          (ngit--die-with 129 ""))
-         ((and mode (member mode '("blob" "tree" "commit" "tag")))
-          (require 'ngit-cli-usage)
-          (ngit-native-write-stderr
-           (concat "fatal: only two arguments allowed in <type> <object> mode, not 1\n\n"
-                   (ngit-cli--option-error-usage "cat-file")))
-          (ngit--die-with 129 ""))
-         ((null args)
-          (require 'ngit-cli-usage)
-          (ngit-native-write-stderr (ngit-cli--option-error-usage "cat-file"))
-          (ngit--die-with 129 ""))
-         (t (ngit--die "usage: git cat-file (-t | -s | -e | -p | <type>) <object>"))))
-      ;; GET_OID_ONLY_TO_DIE: no :/TEXT here (--batch takes it).
-      (let* ((ngit-rev-only-to-die t)
-             (hex (condition-case nil (ngit-rev-parse repo name)
-                    (ngit-rev-unknown-name
-                     (ngit--die "fatal: Not a valid object name %s" name))))
-             (oid (ngit-unhex hex)))
-        (if (string= mode "-e")
-            (if (ngit-object-exists-p repo oid) 0 1)
-          (unless (ngit-object-exists-p repo oid)
-            (cond ((member mode '("blob" "tree" "commit" "tag"))
-                   (ngit--die "fatal: git cat-file %s: bad file" name))
-                  ((member mode '("-s" "-t"))
-                   (ngit--die "fatal: git cat-file: could not get object info"))
-                  (t (ngit--die "fatal: Not a valid object name %s" name))))
-          (let ((obj (ngit-read-object repo oid)))
-            (cond
-             ((string= mode "-t") (ngit--emit (symbol-name (car obj)) "\n"))
-             ((string= mode "-s") (ngit--emit (number-to-string (length (cdr obj))) "\n"))
-             ((string= mode "-p")
-              (if (eq (car obj) 'tree)
-                  (ngit--emit-tree repo hex "" nil nil nil)
-                (ngit--emit (cdr obj))))
-             ((member mode '("blob" "tree" "commit" "tag"))
-              (let ((want (intern mode)))
-                (when (and (eq (car obj) 'tag) (not (eq want 'tag)))
-                  (setq hex (ngit-peel repo hex nil)
-                        obj (ngit-read-object repo (ngit-unhex hex))))
-                (when (and (eq want 'tree) (eq (car obj) 'commit))
-                  (setq obj (ngit-read-object repo (ngit-unhex (ngit-peel repo hex 'tree)))))
-                (unless (eq (car obj) want)
-                  (ngit--die "fatal: git cat-file %s: bad file" name))
-                (ngit--emit (cdr obj))))
-             (t (ngit--die "fatal: unsupported cat-file mode %s" mode))))
-          0)))))))
+         ((string= mode "-t") (ngit--emit (symbol-name (car obj)) "\n"))
+         ((string= mode "-s") (ngit--emit (number-to-string (length (cdr obj))) "\n"))
+         ((string= mode "-p")
+          (if (eq (car obj) 'tree)
+              (ngit--emit-tree repo hex "" nil nil nil)
+            (ngit--emit (cdr obj))))
+         ((member mode '("blob" "tree" "commit" "tag"))
+          (let ((want (intern mode)))
+            (when (and (eq (car obj) 'tag) (not (eq want 'tag)))
+              (setq hex (ngit-peel repo hex nil)
+                    obj (ngit-read-object repo (ngit-unhex hex))))
+            (when (and (eq want 'tree) (eq (car obj) 'commit))
+              (setq obj (ngit-read-object repo (ngit-unhex (ngit-peel repo hex 'tree)))))
+            (unless (eq (car obj) want)
+              (ngit--die "fatal: git cat-file %s: bad file" name))
+            (ngit--emit (if mailmap
+                            (ngit-cat-file--mapped-data repo obj)
+                          (cdr obj)))))
+         (t (ngit--die "fatal: invalid object type \"%s\"" mode))))
+      0)))
 
-(defun ngit--ls-tree-emit (repo hex prefix items display-prefix recursive show-trees name-only zero
-                                directories long abbrev object-only format)
-  ;; `show_tree_common' filters blobs for -d; `cmd_ls_tree' implies -t for -dr.
-  "Emit literal ITEMS from HEX, following builtin/ls-tree.c's tree printers.
-The -z name-only path follows show_tree_name_only; paths stay raw bytes."
-  (dolist (entry (ngit-parse-tree (cdr (ngit-read-object repo (ngit-unhex hex)))))
-    (let* ((mode (nth 0 entry))
-           (type (ngit-mode-type mode))
-           (path (concat prefix (nth 1 entry)))
-           (ehex (ngit-hex (nth 2 entry)))
-           (display-hex (if (< abbrev 40) (ngit-abbrev repo ehex abbrev) ehex))
-           (selected (ngit-paths-match-p items (if (string= mode "160000") (concat path "/") path)))
-           (ancestor (seq-some (lambda (item) (string-prefix-p (concat path "/") item)) items))
-           (tree (string= type "tree"))
-           (descend (and tree (or ancestor (and recursive selected)))))
-      (when (and (or (and selected (not descend))
-                     (and tree show-trees (or selected ancestor)))
-                 (or (not directories) (not (string= type "blob"))))
-        (let ((display (ngit-paths-relative display-prefix path)))
-          (cond
-           (object-only
-            (ngit--emit display-hex (if zero "\0" "\n")))
-           (format
-            (ngit--emit (ngit--ls-tree-format repo format mode type display-hex ehex display zero)
-                        (if zero "\0" "\n")))
-           (long
-            (let ((size (and (string= type "blob")
-                             (condition-case nil
-                                 (ngit--ls-tree-object-size repo mode ehex)
-                               (error 'bad))))
-                  (size-text nil))
-              (setq size-text (if (eq size 'bad) "    BAD"
-                                (if size (format "%7d" size) "      -")))
-              (ngit--emit (concat (make-string (max 0 (- 6 (length mode))) ?0) mode " " type " "
-                                  display-hex " "
-                                  size-text "\t"
-                                  (if zero display (ngit-quote-path display)) (if zero "\0" "\n")))))
-           (zero
-            (ngit--emit (if name-only (concat display "\0")
-                          (ngit--tree-line-zero mode type
-                                                display-hex display))))
-           (t
-            (ngit--emit (if name-only (concat (ngit-quote-path display) "\n")
-                          (ngit--tree-line mode type
-                                          display-hex display)))))))
-      (when descend
-        (ngit--ls-tree-emit repo ehex (concat path "/") items display-prefix
-                            recursive show-trees name-only zero directories long abbrev object-only format)))))
-
-(defconst ngit--ls-tree-format-usage
-  (concat "usage: git ls-tree [<options>] <tree-ish> [<path>...]\n\n"
-          "    -d                    only show trees\n"
-          "    -r                    recurse into subtrees\n"
-          "    -t                    show trees when recursing\n"
-          "    -z                    terminate entries with NUL byte\n"
-          "    -l, --long            include object size\n"
-          "    --name-only           list only filenames\n"
-          "    --name-status         list only filenames\n"
-          "    --object-only         list only objects\n"
-          "    --[no-]full-name      use full path names\n"
-          "    --[no-]full-tree      list entire tree; not just current directory (implies --full-name)\n"
-          "    --format <format>     format to use for the output\n"
-          "    --[no-]abbrev[=<n>]   use <n> digits to display object names\n"))
-
-(defun ngit--ls-tree-record-output-mode (seen mode spelling)
-  "Record MODE with SPELLING in output-mode order, rejecting conflicts.
-Git's `cmd_ls_tree' checks conflicts as options are parsed; retain the spelling
-that caused each mode so diagnostics match the user's option order."
-  (let ((prior
-         (seq-find (lambda (entry)
-                     (not (eq mode (car entry))))
-                   seen)))
-    (when (and prior (not (eq mode 'format)) (not (eq (car prior) 'format)))
-      (ngit--die-with 129 "error: options '%s' and '%s' cannot be used together"
-                      spelling (cdr prior)))
-    (if (seq-find (lambda (entry) (and (eq mode (car entry))
-                                        (string= spelling (cdr entry)))) seen)
-        seen
-      (append seen (list (cons mode spelling))))))
-
-;; `parse_opt_abbrev_cb' in parse-options-cb.c clamps explicit lengths to
-;; Git's full hash width and minimum abbreviation size.
-(defun ngit--ls-tree-parse-abbrev (value)
-  "Parse an explicit --abbrev VALUE as parse-options-cb.c does."
-  (unless (string-match-p "\\`[ \t\n\r\f\v]*[+-]?[0-9]+\\'" value)
-    (ngit--die-with 129 "error: option `abbrev' expects a numerical value"))
-  (let ((number (string-to-number value)))
-    (cond ((= number 0) 40) ((> number 40) 40) ((< number 4) 4) (t number))))
-
-(defun ngit--ls-tree-object-candidate (repo oid)
-  "Format Git's ambiguous-name hint for OID in REPO, as show_ambiguous_object."
-  (let* ((object (ngit-read-object repo (ngit-unhex oid)))
-         (type (car object))
-         (parsed (and (memq type '(commit tag)) (ngit-parse-commit (cdr object))))
-         (detail
-          (pcase type
-            ('commit
-             (require 'ngit-log)
-             (let ((author (ngit--split-ident (ngit-header parsed "author"))))
-               (format "%s - %s"
-                       (ngit-show-date (nth 1 author) (nth 2 author) '(short))
-                       (ngit--subject (or (plist-get parsed :message) "")))))
-            ('tag
-             (require 'ngit-log)
-             (let ((tagger (ngit--split-ident (ngit-header parsed "tagger"))))
-               (format "%s - %s"
-                       (ngit-show-date (nth 1 tagger) "+0000" '(short))
-                       (or (ngit-header parsed "tag") ""))))
-            (_ nil))))
-    (format "hint:   %s %s%s"
-            (ngit-abbrev repo oid) type
-            (if detail (concat " " detail) ""))))
+(declare-function ngit-ls-tree-run "ngit-ls-files" (repo args))
 
 (defun ngit-cmd-ls-tree (repo args)
-  "Parse Git-compatible `ls-tree' options and emit the selected tree entries."
-  (let ((recursive nil) (show-trees nil) (name-only nil) (zero nil) (rev nil)
-        (full-name nil) (full-tree nil) (paths nil) (literal nil)
-        (directories nil) (long nil) (abbrev nil) (object-only nil) (format nil)
-        (output-modes nil))
-    (while args
-      (unless literal
-        (setq args (ngit--short-options args "ls-tree" "rtzdl" "" nil)))
-      (let ((a (pop args)))
-        (cond (literal (if rev (push a paths) (setq rev a)))
-              ((string= a "--") (setq literal t))
-              ((string= a "-z") (setq zero t))
-              ((string= a "-r") (setq recursive t))
-              ((string= a "-t") (setq show-trees t))
-              ((string= a "-d") (setq directories t))
-              ((string= a "-l")
-               (setq output-modes (ngit--ls-tree-record-output-mode output-modes 'long "-l")
-                     long t))
-              ((string= a "--long")
-               (setq output-modes (ngit--ls-tree-record-output-mode output-modes 'long "--long")
-                     long t))
-              ((string= a "--object-only")
-               (setq output-modes (ngit--ls-tree-record-output-mode output-modes 'object-only "--object-only")
-                     object-only t))
-              ((string= a "--abbrev") (setq abbrev (ngit-default-abbrev repo)))
-              ((string-prefix-p "--abbrev=" a)
-               (setq abbrev (ngit--ls-tree-parse-abbrev (substring a 9))))
-              ((string-prefix-p "--format=" a)
-               (setq format (substring a 9)))
-              ((string= a "--format")
-               (setq format (or (pop args) (ngit--die-with 129 "error: option `format' requires a value"))))
-              ((member a '("--name-only" "--name-status"))
-               (setq output-modes (ngit--ls-tree-record-output-mode
-                                   output-modes (if (string= a "--name-only") 'name-only 'name-status) a)
-                     name-only t))
-              ((string= a "--full-name") (setq full-name t))
-              ((string= a "--full-tree") (setq full-tree t full-name t))
-              ((and (not (string= a "-")) (string-prefix-p "-" a))
-               (require 'ngit-cli-options)
-               (cond
-                ((and (string-match-p "=" a)
-                      (ngit-cli-options--known-option-p "ls-tree" a))
-                 (ngit--option-error "ls-tree" a "unsupported ls-tree option %s" a))
-                ((ngit-cli-options--known-option-p "ls-tree" a)
-                 (ngit--die "unsupported ls-tree option %s" a))
-                ((and (= (length a) 2) (= (aref a 0) ?-))
-                 (ngit--option-error "ls-tree" a "error: unknown switch `%c'" (aref a 1)))
-                (t
-                 (ngit--option-error "ls-tree" a "error: unknown option `%s'"
-                                     (if (string-prefix-p "--" a) (substring a 2) a)))))
-              ((null rev) (setq rev a))
-              (t (push a paths)))))
-    (when (and format (or long object-only name-only))
-      (ngit--die-with 129 "fatal: --format can't be combined with other format-altering options\n\n%s"
-                      ngit--ls-tree-format-usage))
-    (unless rev (ngit--die "usage: git ls-tree [<options>] <tree-ish>"))
-    (unless abbrev (setq abbrev 40))
-    (when (and directories recursive) (setq show-trees t))
-    (let* ((invocation-prefix (ngit-paths-prefix repo))
-           ;; `cmd_ls_tree' resolves the argument before pathspecs, then
-           ;; `parse_tree_indirect' rejects non-tree objects after parsing.
-           (hex (condition-case err
-                    (ngit-rev-parse repo rev)
-                  (ngit-rev-unknown-name
-                   (ngit--die-with 128 "fatal: Not a valid object name %s" rev))
-                  (error
-                   (let ((message (error-message-string err)))
-                     (cond
-                      ((string-match "\\`error: short object ID \\(.*\\) is ambiguous\\'" message)
-                       (let* ((prefix (match-string 1 message))
-                              ;; sort_ambiguous in object-name.c groups tag, commit, tree, blob.
-                              (type-order '((tag . 0) (commit . 1) (tree . 2) (blob . 3)))
-                              (hits (sort
-                                     (ngit-find-prefix repo prefix)
-                                     (lambda (left right)
-                                       (let* ((left-type (ngit--object-type repo left))
-                                              (right-type (ngit--object-type repo right))
-                                              (left-order (or (cdr (assq left-type type-order)) 9))
-                                              (right-order (or (cdr (assq right-type type-order)) 9)))
-                                         (if (= left-order right-order)
-                                             (string< left right)
-                                           (< left-order right-order))))))
-                              (candidates
-                               (mapconcat (lambda (oid)
-                                            (ngit--ls-tree-object-candidate repo oid))
-                                          hits "\n")))
-                         (ngit--die-with
-                          128 "error: short object ID %s is ambiguous\nhint: The candidates are:\n%s\nfatal: Not a valid object name %s"
-                          prefix candidates rev)))
-                      ((or (string-match-p "\\`fatal: ambiguous argument .*unknown revision or path" message)
-                           (string-prefix-p "fatal: path " message))
-                       (ngit--die-with 128 "fatal: Not a valid object name %s" rev))
-                      (t (signal (car err) (cdr err))))))))
-           (ngit--invocation-directory
-            (if full-tree (file-name-as-directory (ngit-repo-toplevel repo))
-              ngit--invocation-directory))
-           (items (if paths
-                      (mapcar (lambda (path)
-                                (let ((item (ngit-pathspec-ls-tree-item
-                                             (or (ngit-pathspec-compile repo path)
-                                                 (car (ngit-paths-items repo (list path)))))))
-                                  ;; Dot components request directory contents, like a trailing slash.
-                                  (if (and (not (string= item ""))
-                                           (not (string-suffix-p "/" item))
-                                           (member (car (last (split-string path "/" t))) '("." "..")))
-                                      (concat item "/") item)))
-                              (nreverse paths))
-                    (list (if (or full-tree (string= invocation-prefix "")) ""
-                            (concat invocation-prefix "/"))))))
-      (let ((tree (condition-case err
-                       (ngit-peel repo hex 'tree)
-                     (error (ngit--die-with 128 "fatal: not a tree object")))))
-        (ngit--ls-tree-emit repo tree "" items
-                          (if full-name "" invocation-prefix) recursive show-trees name-only zero
-                          directories long abbrev object-only format)))
-    0))
+  (require 'ngit-ls-files)
+  (ngit-ls-tree-run repo args))
 
 ;;;; log
 
@@ -1451,6 +882,12 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-update-index)
   (ngit-update-index-command repo args))
 
+(declare-function ngit-show-ref-run "ngit-for-each-ref" (repo args))
+
+(defun ngit-cli-show-ref (repo args)
+  (require 'ngit-for-each-ref)
+  (ngit-show-ref-run repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -1463,6 +900,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("test-cat-all" . ngit-cmd-test-cat-all)
     ("rev-parse" . ngit-cmd-rev-parse)
     ("symbolic-ref" . ngit-cmd-symbolic-ref)
+    ("show-ref" . ngit-cli-show-ref)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)
@@ -1716,6 +1154,8 @@ before status prints anything."
           (require (intern module))))
       args))))
 
+(declare-function ngit-worktree-repair--discovery-error "ngit-worktree-repair" ())
+
 (defun ngit-cli--dispatch-command (args)
   "Dispatch command line ARGS after global configuration processing."
   (let ((default-directory default-directory)
@@ -1767,7 +1207,7 @@ before status prints anything."
                                                '("--sq-quote" "--local-env-vars"))))
                               nil
                             (if (member (car cmd)
-                                        '("ls-remote" "merge-file"
+                                        '("ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
@@ -1792,6 +1232,11 @@ before status prints anything."
                        (funcall (cdr cmd) ngit--quote-policy-repo cmd-args)))
                   (ngit--flush))))))))
       (error
+       (when (and (eq (car err) 'ngit-dubious-ownership)
+                  (equal (car args) "worktree") (equal (cadr args) "repair"))
+         (require 'ngit-worktree-repair)
+         (let ((diagnostic (ngit-worktree-repair--discovery-error)))
+           (when diagnostic (setq err (list 'ngit-fatal diagnostic 128)))))
        (ngit--flush)
        (unless (and (eq (car err) 'ngit-fatal) (equal (cadr err) ""))
          (ngit-native-write-stderr

@@ -2283,6 +2283,9 @@ the new PENDING, or the symbol `not-a-rev'."
   (let ((dots (string-search ".." arg)))
     (cond
      ((string= arg "..") 'not-a-rev)    ; The parent directory.
+     ((and (string-prefix-p "^-" arg) (> (length arg) 2)
+           (not (string-match-p "\\`[1-9][0-9]*\\'" (substring arg 2))))
+      'not-a-rev)
      ((and (string-prefix-p "^" arg) (not dots))
       ;; "^" also turns the selection of X^!, X^@ and X^-N around.
       (if (string-prefix-p "^" (substring arg 1)) 'not-a-rev
@@ -3286,7 +3289,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
   ;; load the option support layer for it; parameterized stat options still
   ;; need that layer to preserve their newer parsing behavior.
   (let ((diff-option nil) (rest args))
-    (while (and rest (not diff-option))
+    (while (and rest (not diff-option) (not (ngit--option-stop-p (car rest))))
       (setq diff-option (ngit--log-diff-option-candidate-p (car rest))
             rest (cdr rest)))
   (if (or diff-option
@@ -3302,7 +3305,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                  configured)))
       (progn (require (quote ngit-log-diff-options))
              (let ((needed nil) (remaining args))
-               (while (and remaining (not needed))
+               (while (and remaining (not needed) (not (ngit--option-stop-p (car remaining))))
                  (setq needed (ngit-log-diff-options--needed-p (car remaining))
                        remaining (cdr remaining)))
              (if needed
@@ -3315,7 +3318,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          ;; log and show convert by default but run no external diff.
          (ngit-diff--pickaxe-icase nil)
          (ngit-diff--textconv (if ngit--log-diff-options-active ngit-diff--textconv t)) (pending nil) (flags 0) (paths nil) (seen-rev nil)
-        (single-worktree nil) (original-args args)
+        (single-worktree nil) (literal nil) (original-args args)
         (ngit--notes-refs nil) (ngit--notes-disabled nil) (ngit--notes-explicit nil)
         (pretty-given nil) (source nil) (ngit--log-source-names nil)
         (ngit--decorate-include nil) (ngit--decorate-exclude nil)
@@ -3458,32 +3461,34 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
               ngit-diff--word-diff-regex-cfg
               (ngit-config-get repo "diff.wordregex"))))
     (while args
-      (let ((arg (car args)))
-        (when (string-prefix-p "-I" arg)
-          (let ((tail (substring arg 2)))
-            (setq args (cons (if (string= tail "") "--ignore-matching-lines"
-                               (concat "--ignore-matching-lines=" tail))
-                             (cdr args)))))
-        (when (and (not (string-prefix-p "-I" arg))
-                   (> (length arg) 2) (= (aref arg 0) ?-)
-                   (/= (aref arg 1) ?-)
-                   (/= (aref arg 1) ?n)
-                   (not (and (>= (aref arg 1) ?0) (<= (aref arg 1) ?9))))
-          (setq args
-                (if (= (aref arg 1) ?q)
-                    (ngit--short-options args nil "q" "" nil t)
-                    (ngit--short-options args nil "gpsuzwbR" ""
-                                       '((?U . "--unified") (?M . "--find-renames")
-                                         (?C . "--find-copies") (?B . "--break-rewrites")))))))
+      (unless literal
+        (let ((arg (car args)))
+          (when (string-prefix-p "-I" arg)
+            (let ((tail (substring arg 2)))
+              (setq args (cons (if (string= tail "") "--ignore-matching-lines"
+                                 (concat "--ignore-matching-lines=" tail))
+                               (cdr args)))))
+          (when (and (not (string-prefix-p "-I" arg))
+                     (> (length arg) 2) (= (aref arg 0) ?-)
+                     (/= (aref arg 1) ?-)
+                     (/= (aref arg 1) ?n)
+                     (not (and (>= (aref arg 1) ?0) (<= (aref arg 1) ?9))))
+            (setq args
+                  (if (= (aref arg 1) ?q)
+                      (ngit--short-options args nil "q" "" nil t)
+                      (ngit--short-options args nil "gpsuzwbR" ""
+                                         '((?U . "--unified") (?M . "--find-renames")
+                                           (?C . "--find-copies") (?B . "--break-rewrites"))))))))
       (let* ((a (pop args))
              (option-result
-              (or (and ngit--log-diff-options-active
-                       (ngit-log-diff-options--parse a args))
-                  (and (ngit-diff--advanced-option-p a)
-                       (require 'ngit-diff-options)
-                       (ngit-diff-options--parse a args "log"))))
+              (and (not literal)
+                   (or (and ngit--log-diff-options-active
+                            (ngit-log-diff-options--parse a args))
+                       (and (ngit-diff--advanced-option-p a)
+                            (require 'ngit-diff-options)
+                            (ngit-diff-options--parse a args "log")))))
              (v nil))
-        (cond
+        (ngit--revision-option-case a literal (setq paths (append paths args) args nil)
          (option-result (setq args (cdr option-result)))
          ((member a '("-g" "--walk-reflogs"))
           (require 'ngit-reflog-show)
@@ -3491,7 +3496,6 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
          ((setq v (ngit--log-opt-value a "--grep-reflog" args))
           (push (car v) reflog-grep)
           (setq args (cdr v)))
-         ((string= a "--") (setq paths (append paths args) args nil))
          ((and (string-match "\\`-n?\\([0-9]+\\)\\'" a))
           (setq ngit--rv-max-count (string-to-number (match-string 1 a))))
          ((and (> (length a) 2) (= (aref a 0) ?-)

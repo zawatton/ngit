@@ -300,7 +300,7 @@ terminal here, so only \"always\" colors."
       (setq color (cdr (ngit-diff-options--word-color-state repo args))))
     (dolist (a args)
       (cond (end (push a rest))
-            ((string= a "--") (setq end t) (push a rest))
+            ((ngit--option-stop-p a) (setq end t) (push a rest))
             ((ngit--color-option-p a))
             (t (push a rest))))
     (setq rest (nreverse rest))
@@ -418,7 +418,7 @@ terminal here, so only \"always\" colors."
       (cond (end (push a paths))
             (option-result
              (setq args (cdr option-result)))
-            ((string= a "--") (setq end t))
+            ((ngit--option-stop-p a) (setq end t))
             ((or (string= a "-") (not (string-prefix-p "-" a))) (push a paths))
             ((string= a "--no-index"))
             ((string= a "-R") (setq reverse-diff t))

@@ -174,7 +174,7 @@ before it is a bad revision."
             (when (eq as-is 1) (funcall verify-filename a nil nil))))
          ((string= a "--") (setq as-is 2) (unless verify (funcall emit-arg a "\n")))
          ((and (not end-of-options) (string-prefix-p "-" a))
-          (cond ((string= a "--end-of-options")
+          (cond ((ngit--end-of-options-p a)
                  (setq end-of-options t) (unless verify (funcall emit-arg a "\n")))
                 ((string= a "--verify") (setq verify t))
                 ((member a '("--quiet" "-q")) (setq quiet t))

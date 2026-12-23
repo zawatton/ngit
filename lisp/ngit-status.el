@@ -45,9 +45,11 @@ one concatenation for each byte that needs quoting."
          (plain nil) (i 0))
     (while (< i n)
       (let ((name (aref names i)))
-        (if (= (length (decode-coding-string name 'utf-8)) (length name))
-            (push name plain)
-          (aset out i (ngit-quote-path name))))
+        ;; An invalid byte stays one character, but takes two bytes.
+        (let ((text (decode-coding-string name 'utf-8)))
+          (if (= (length text) (string-bytes text) (length name))
+              (push name plain)
+            (aset out i (ngit-quote-path name)))))
       (setq i (1+ i)))
     (let* ((blob (apply #'concat plain))
            (special (ngit--any-literal-p ngit--quote-specials blob)))
@@ -647,7 +649,7 @@ Git's remote.c uses the first branch.merge value when a branch has several."
     (while args
       (setq args (ngit--short-options args "status" "sbzv" "" '((?u . "--untracked-files"))))
       (let ((a (pop args)))
-        (cond ((string= a "--") (setq paths (append paths args) args nil))
+        (cond ((ngit--option-stop-p a) (setq paths (append paths args) args nil))
               ((member a '("-s" "--short")) (setq fmt 'short))
               ((member a '("-v" "--verbose")) (setq verbose (1+ verbose)))
               ((string= a "--no-verbose") (setq verbose 0))

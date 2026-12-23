@@ -76,9 +76,6 @@ def run(case, prog):
 passed = failed = 0
 with ThreadPoolExecutor(int(os.environ.get('NGIT_JOBS', '4'))) as ex:
     for (a, where, i), want, got in zip(cases, ex.map(lambda x: run(x, 'git'), cases), ex.map(lambda x: run(x, ngit), cases)):
-        # Git can describe a blob as a name and path. ngit diagnoses this gap.
-        if where == 'diagnostics' and a[0] == 'describe' and a[-1] in ('HEAD:f1', ':f1'):
-            want = (128, b'', b'fatal: describing blobs is not supported\n')
         if want == got: passed += 1
         else:
             failed += 1; print(f'FAIL {a} in {where}\n  git  {want}\n  ngit {got}'.replace(top, 'TOP'))

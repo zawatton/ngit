@@ -365,7 +365,7 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
       (setq args (ngit--short-options args "tag" "adfil" "mF" '((?n . nil))))
       (let ((a (pop args)))
         (cond
-         ((string= a "--") (setq names (append names args) args nil))
+         ((ngit--option-stop-p a) (setq names (append names args) args nil))
          ((member a '("-l" "--list")) (setq list t list-explicit t))
          ((member a '("-d" "--delete")) (setq delete t))
          ((member a '("-a" "--annotate")) (setq annotate t))

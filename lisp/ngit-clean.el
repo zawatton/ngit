@@ -274,7 +274,7 @@ remove_dirs does."
     (while args
       (let ((arg (pop args)))
         (cond
-         ((string= arg "--") (setq paths (append (reverse args) paths) args nil))
+         ((ngit--option-stop-p arg) (setq paths (append (reverse args) paths) args nil))
          ((member arg '("--dry-run")) (setq dry-run t))
          ((member arg '("--force")) (setq force (1+ force)))
          ((string= arg "--exclude")

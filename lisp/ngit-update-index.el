@@ -145,7 +145,7 @@
             (while args
               (let ((arg (pop args)))
                 (cond
-                 ((and options (equal arg "--")) (setq options nil))
+                 ((and options (ngit--option-stop-p arg)) (setq options nil))
                  ((and options (member arg '("--add" "--no-add")))
                   (setq add (equal arg "--add")))
                  ((and options (member arg '("--remove" "--no-remove")))

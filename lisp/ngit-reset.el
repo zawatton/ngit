@@ -539,6 +539,8 @@ protected entry checks and before the first work-tree deletion or write."
       (setq args (ngit--short-options args "reset" "q" "" nil))
       (let ((a (pop args)))
         (cond
+         ((ngit--end-of-options-p a)
+          (setq rest (append (nreverse rest) args) explicit t args nil))
          ((string= a "--") (setq rest (append (nreverse rest) (cons a args)) args nil explicit t))
          ((member a '("-q" "--quiet")) (setq quiet t))
          ((member a '("--soft" "--mixed" "--hard" "--merge" "--keep")) (setq mode a))

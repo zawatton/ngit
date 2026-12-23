@@ -15,6 +15,8 @@
 
 (require 'ngit-log)
 
+(declare-function ngit-cli-options--usage-error "ngit-cli-options" (command fmt &rest args))
+
 ;;;; Config file events (config.c git_parse_source with event_fn)
 
 (require 'ngit-config-edit)
@@ -28,11 +30,11 @@
 
 ;;;; Branch names (check_refname_format for refs/heads/NAME)
 
-(defun ngit--valid-branch-name-p (name)
+(defun ngit--valid-branch-name-p (name &optional existing)
   "Non-nil when refs/heads/NAME passes git's check_refname_format."
   (and (> (length name) 0)
        (not (string= name "HEAD"))
-       (not (string-prefix-p "-" name))
+       (or existing (not (string-prefix-p "-" name)))
        (let ((ok t))
          (dolist (comp (split-string name "/"))
            (when (or (string= comp "")
@@ -305,6 +307,14 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
   (let ((w (ngit--display-width s)))
     (if (< w width) (concat s (make-string (- width w) ?\s)) s)))
 
+(defun ngit--branch-bytes (&rest parts)
+  "Join PARTS as bytes.
+In `concat', one multibyte part would turn the raw bytes of names and
+subjects in the others into characters."
+  (apply #'concat (mapcar (lambda (part)
+                            (if (multibyte-string-p part) (encode-coding-string part 'utf-8) part))
+                          parts)))
+
 (defun ngit--subject-of (repo hex)
   (let ((c (ngit--commit-of repo hex)))
     (if c (progn (ngit-parse-commit-object repo c) (ngit--subject (ngit--c-message c))) "")))
@@ -416,40 +426,40 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                (hex (aref it 2))
                (symref (aref it 3))
                (is-head (or (eq kind 'detached) (and head-ref (string= refname head-ref))))
-               (short (if (eq kind 'detached) (ngit--head-description repo head-hex)
-                        (ngit-refname-text (ngit--branch-short it))))
+               (short (if (eq kind 'detached) (ngit-refname-bytes (ngit--head-description repo head-hex))
+                        (ngit--branch-short it)))
                ;; Only verbose output shows the object; abbreviating every
                ;; ref costs a pack index search each.
                (obj (and verbose (if (eq abbrev 'full) hex (ngit-abbrev repo hex abbrev)))))
           (if (eq kind 'remote)
               (ngit--emit "  "
                           (if verbose
-                              (concat (ngit--pad-to (concat remote-prefix short) maxwidth)
+                              (ngit--branch-bytes (ngit--pad-to (ngit--branch-bytes remote-prefix short) maxwidth)
                                       (if symref
-                                          (concat " -> " (ngit-refname-text (ngit-shorten-ref repo symref)))
-                                        (concat " " obj " " (ngit-refname-text (ngit--subject-of repo hex)))))
-                            (concat remote-prefix short
-                                    (if symref (concat " -> " (ngit-refname-text (ngit-shorten-ref repo symref))) "")))
+                                          (ngit--branch-bytes " -> " (ngit-shorten-ref repo symref))
+                                        (ngit--branch-bytes " " obj " " (ngit--subject-of repo hex))))
+                            (ngit--branch-bytes remote-prefix short
+                                    (if symref (ngit--branch-bytes " -> " (ngit-shorten-ref repo symref)) "")))
                           "\n")
             (let ((path (and (eq kind 'local) (funcall wt-path refname))))
               (ngit--emit
                (cond (is-head "* ") (path "+ ") (t "  "))
                (if verbose
-                   (concat
+                   (ngit--branch-bytes
                     (ngit--pad-to short maxwidth) " " obj " "
                     (if (>= verbose 2)
-                        (concat
-                         (if (and (not is-head) path) (concat "(" path ") ") "")
-                         (let ((up (and (eq kind 'local) (ngit--upstream repo short))))
+                        (ngit--branch-bytes
+                         (if (and (not is-head) path) (ngit--branch-bytes "(" (ngit-refname-bytes path) ") ") "")
+                         (let ((up (and (eq kind 'local) (ngit--upstream repo (ngit-refname-text short)))))
                            (if up
-                               (let ((tr (ngit--track-string repo short nil)))
-                                 (concat "[" (ngit-refname-text (ngit-shorten-ref repo up))
-                                         (if (string= tr "") "" (concat ": " tr)) "] "))
+                               (let ((tr (ngit--track-string repo (ngit-refname-text short) nil)))
+                                 (ngit--branch-bytes "[" (ngit-shorten-ref repo up)
+                                         (if (string= tr "") "" (ngit--branch-bytes ": " tr)) "] "))
                              "")))
-                      (let ((tr (if (eq kind 'local) (ngit--track-string repo short t) "")))
-                        (if (string= tr "") "" (concat tr " "))))
-                    (ngit-refname-text (ngit--subject-of repo hex)))
-                 (concat short (if symref (concat " -> " (ngit-refname-text (ngit-shorten-ref repo symref))) "")))
+                      (let ((tr (if (eq kind 'local) (ngit--track-string repo (ngit-refname-text short) t) "")))
+                        (if (string= tr "") "" (ngit--branch-bytes tr " "))))
+                    (ngit--subject-of repo hex))
+                 (ngit--branch-bytes short (if symref (ngit--branch-bytes " -> " (ngit-shorten-ref repo symref)) "")))
                "\n"))))))
     0)))
 
@@ -868,11 +878,10 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
       (funcall append-text (substring fmt start))
       (when stack
         (ngit--ref-format-structure-error "%(end) atom missing"))
-      (ngit-refname-text
-       (if reset
-           (concat buf (if ngit--ref-quote-color-reset
-                           (ngit--ref-quote-value "\e[m") "\e[m"))
-         buf)))))
+      (if reset
+          (concat buf (if ngit--ref-quote-color-reset
+                          (ngit--ref-quote-value "\e[m") "\e[m"))
+        buf))))
 
 (defun ngit--column-options (repo command option)
   "Resolve column.* configuration and an optional command line override."
@@ -953,7 +962,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                         (if verbose (concat " " (ngit-abbrev repo hex (plist-get opts :abbrev)) " "
                                             (if (>= verbose 2)
                                                 (concat
-                                                 (if path (concat "(" path ") ") "")
+                                                 (if path (concat "(" (if color (or paint "") "") path (if color "\e[m" "") ") ") "")
                                                  (let* ((branch (ngit--branch-short it))
                                                         (up (and (eq kind 'local)
                                                                  (ngit--upstream repo (ngit-refname-text branch)))))
@@ -1276,7 +1285,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
       (setq args (ngit--short-options args "branch" "dDmMcCfqvarli" "u" nil))
       (let ((a (pop args)))
         (cond
-         ((string= a "--") (setq positional (append positional args) args nil))
+         ((ngit--option-stop-p a) (setq positional (append positional args) args nil))
          ((member a '("-d" "--delete")) (setq delete (max delete 1)))
          ((string= a "-D") (setq delete 2))
          ((member a '("-m" "--move")) (setq rename (max rename 1)))
@@ -1307,7 +1316,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
           (let* ((k (intern (concat ":" (match-string 1 a))))
                  (v (or (match-string 2 a)
                         (and (or (eq k :points-at)
-                                 (and args (or (equal (car args) "-")
+                                 (and args (or (ngit--end-of-options-p (car args)) (equal (car args) "-")
                                                (not (string-prefix-p "-" (car args))))))
                              (pop args))
                         (if (eq k :points-at) (ngit--option-missing "branch" a) "HEAD")))
@@ -1427,7 +1436,8 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
           (ngit--branch-create repo (car positional) (cadr positional) force quiet
                                (if (eq track 'none) nil track) head-name))
         0)
-       (t (ngit--die "fatal: too many arguments"))))))
+       (t (require 'ngit-cli-options)
+          (ngit-cli-options--usage-error "branch" ""))))))
 
 (provide 'ngit-branch)
 

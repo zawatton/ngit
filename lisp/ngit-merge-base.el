@@ -139,7 +139,7 @@ rule or several rules match."
       (setq args (ngit--short-options args "merge-base" "ah" "" nil))
       (let ((arg (pop args)))
         (cond
-         ((string= arg "--") (setq words (append (reverse args) words) args nil))
+         ((ngit--option-stop-p arg) (setq words (append (reverse args) words) args nil))
          ((string= arg "-h") (ngit--option-help "merge-base"))
          ((string= arg "-a") (setq all t))
          ((string-prefix-p "--" arg)

@@ -80,11 +80,11 @@ A false hit (a path argument spelled like a command) only costs time.")
 tools/compile.el also concatenates their byte code into ngit-core.elc.")
 
 (let ((dir (file-name-directory (or load-file-name buffer-file-name)))
-      (args (cdr (member "--" command-line-args)))
+      (args (mapcar (lambda (a) (if (string-prefix-p "@" a) (substring a 1) a)) (cdr (member "--" command-line-args))))
       (files (copy-sequence ngit-main--core-modules)))
   (setq load-path (cons dir load-path))
   (dolist (entry ngit-main--lazy-modules)
-    (when (or (member (car entry) args) (member (concat "@" (car entry)) args))
+    (when (member (car entry) args)
       (dolist (f (cdr entry))
         (unless (member f files) (setq files (append files (list f)))))))
   ;; tools/build-elc.sh compiles every module and then touches .elc-stamp.

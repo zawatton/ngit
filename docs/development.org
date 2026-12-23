@@ -465,6 +465,10 @@ sh test/merge-base.sh       # merge-base, --all, --octopus, --independent, --is-
 sh test/oneline-rev.sh      # :/TEXT and REV^{/TEXT}: search order, regexp syntax, !- and !!, suffixes, failures
 sh test/bad-revisions.sh    # malformed revisions and object types compared with Git
 sh test/everyday-options.sh  # everyday fetch, push, reflog, describe and checkout options compared with Git
+sh test/inspection-options.sh  # inspection options, output, diagnostics and repository effects against Git
+sh test/cat-file-streaming.sh  # cat-file --batch answers each request while the input stays open
+sh test/name-bytes.sh  # UTF-8 and invalid bytes in names and messages, in the output of everyday commands
+sh test/worktree-add-failure.sh  # what a rejected worktree add leaves behind
 sh test/ambiguous-refs.sh  # names that are both a branch and a tag; non-ASCII names in output
 sh test/push-ambiguous-refs.sh  # the same names in push and fetch
 sh test/index-revisions.sh  # index revisions: :PATH, :N:PATH and error cases

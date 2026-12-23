@@ -503,7 +503,7 @@ before traversing trees."
         (reflogs t) (cache nil) (explicit nil) (options t))
     (dolist (arg args)
       (cond
-       ((and options (string= arg "--")) (setq options nil))
+       ((and options (ngit--option-stop-p arg)) (setq options nil))
        ((and options (string= arg "--unreachable")) (setq unreachable t))
        ((and options (string= arg "--no-unreachable")) (setq unreachable nil))
        ((and options (string= arg "--dangling")) (setq dangling t))

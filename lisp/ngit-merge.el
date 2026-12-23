@@ -384,7 +384,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
          ((string-prefix-p "--cleanup=" a) (setq cleanup (substring a 10)))
          ((string= a "--cleanup")
           (setq cleanup (or (pop args) (ngit--option-missing "merge" "--cleanup"))))
-         ((string= a "--") (setq names (append (reverse args) names) args nil))
+         ((ngit--option-stop-p a) (setq names (append (reverse args) names) args nil))
          ((string= a "-") (push a names))
          ((string-prefix-p "-" a)
           (when (and (null args) (member a '("--into-name" "--message")))

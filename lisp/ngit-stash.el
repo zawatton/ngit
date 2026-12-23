@@ -376,7 +376,10 @@ Return nil when it fails: the stash is then kept and so are the changes."
     (while args
                (setq args (ngit--short-options args option-command "kuaSq" "m" nil))
       (let ((a (pop args)))
-        (cond ((string= a "--") (setq paths args args nil))
+        (cond ((equal a "--")
+               (setq paths (nconc (reverse args) (cons a paths)) args nil))
+              ((ngit--end-of-options-p a)
+               (setq paths (nconc (reverse args) paths) args nil))
               ((member a '("-m" "--message"))
                (setq message (or (pop args) (ngit--option-missing option-command a))))
               ((string-prefix-p "--message=" a) (setq message (substring a 10)))
@@ -392,7 +395,12 @@ Return nil when it fails: the stash is then kept and so are the changes."
                (or (ngit--option-error option-command a "error: unknown option '%s'"
                                        (string-remove-prefix "--" (string-remove-prefix "-" a)))
                    (ngit--die-with 129 "error: stash option '%s' is not supported" a)))
-              (t (setq paths (cons a args) args nil)))))
+              (t (push a paths)))))
+    (setq paths (nreverse paths))
+    (cond ((equal (car paths) "--") (pop paths))
+          ((and paths (equal option-command "stash"))
+           (ngit--die "fatal: subcommand wasn't specified; 'push' can't be assumed due to unexpected token '%s'"
+                      (car paths))))
     (when (and staged-only untracked)
       (ngit--die-with 1 "Can't use --staged and --include-untracked or --all at the same time"))
     (when (member "" paths)

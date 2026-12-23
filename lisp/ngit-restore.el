@@ -18,7 +18,7 @@
       (setq args (ngit--short-options args "restore" "qSW" "s" nil))
       (let ((a (pop args)))
         (cond
-         ((string= a "--") (setq paths (append (reverse args) paths) args nil))
+         ((ngit--option-stop-p a) (setq paths (append (reverse args) paths) args nil))
          ((member a '("-q" "--quiet")) (setq quiet t))
          ((member a '("-S" "--staged"))
           (unless selected (setq staged nil worktree nil selected t))

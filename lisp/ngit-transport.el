@@ -691,12 +691,14 @@
           (when (file-exists-p tmp) (ngit-delete-file tmp)))))))
 
 (defun ngit-cmd-ls-remote (repo args)
-  (let (heads tags symrefs refs-only quiet exit-code names remote sort-key
+  (let (heads tags symrefs refs-only quiet exit-code names remote sort-key literal
         (ngit-tr--server-options nil))
     (while args
-      (setq args (ngit--short-options args "ls-remote" "qth" "" nil))
+      (unless literal (setq args (ngit--short-options args "ls-remote" "qth" "" nil)))
       (let ((a (pop args)))
-        (cond ((member a '("--heads" "-h" "--branches")) (setq heads t))
+        (cond (literal (if remote (push (ngit-refname-bytes a) names) (setq remote a)))
+              ((ngit--option-stop-p a) (setq literal t))
+              ((member a '("--heads" "-h" "--branches")) (setq heads t))
               ((member a '("--tags" "-t")) (setq tags t))
               ((equal a "--refs") (setq refs-only t))
               ((equal a "--symref") (setq symrefs t))
@@ -1198,10 +1200,7 @@
     (while args
       (setq args (ngit--short-options args "fetch" "pPtqvfamknu" "oj" nil))
       (let ((a (pop args)))
-        (cond ((equal a "--end-of-options")
-               (unless remote (setq remote (pop args)))
-               (setq specs (nconc (reverse args) specs) args nil))
-              ((equal a "--")
+        (cond ((ngit--option-stop-p a)
                (unless remote (setq remote (pop args)))
                (setq specs (nconc (reverse args) specs) args nil))
               ((member a '("--prune" "-p")) (setq prune t))
@@ -2168,7 +2167,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
     (while args
       (setq args (ngit--short-options args "push" "fduqvn46" "o" nil))
       (let ((a (pop args)))
-        (cond ((equal a "--")
+        (cond ((ngit--option-stop-p a)
                (unless remote (setq remote (pop args)))
                (setq specs (nconc (reverse args) specs) args nil))
               ((member a '("-f" "--force")) (setq force t))

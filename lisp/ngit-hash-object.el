@@ -29,7 +29,7 @@
               ((string= a "--no-path") (setq path nil))
               ((string= a "--path") (setq path (or (pop args) (ngit--option-missing "hash-object" a))))
               ((string-prefix-p "--path=" a) (setq path (substring a 7)))
-              ((string= a "--") (setq files (append (reverse args) files) args nil))
+              ((ngit--option-stop-p a) (setq files (append (reverse args) files) args nil))
               ((and (not (string= a "-")) (string-prefix-p "-" a))
                (ngit--option-error "hash-object" a "error: unknown option '%s'" a)
                (ngit--die "ngit: hash-object: unsupported option %s" a))

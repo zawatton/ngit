@@ -807,7 +807,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
               ((string-prefix-p "--template=" a) (setq template (substring a 11)))
               ((member a '("-o" "--only")) (setq only t path-option t))
               ((member a '("-i" "--include")) (setq include t path-option t))
-              ((string= a "--") (setq paths (append paths args) args nil path-option t))
+              ((ngit--option-stop-p a) (setq paths (append paths args) args nil path-option t))
               ((member a '("-n" "--no-verify")) (setq no-verify t))
               ((string= a "--no-post-rewrite") (setq no-post-rewrite t))
               ((string-prefix-p "-" a)

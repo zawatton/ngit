@@ -1253,7 +1253,7 @@ otherwise exactly two paths trigger implicit mode when either is outside."
   (let ((rest args) (explicit nil) (done nil))
     (while (and rest (not done))
       (let ((a (car rest)))
-        (cond ((string= a "--") (setq rest (cdr rest) done t))
+        (cond ((ngit--option-stop-p a) (setq rest (cdr rest) done t))
               ((not (string-prefix-p "-" a)) (setq done t))
               ((member a '("--src-prefix" "--dst-prefix" "--line-prefix"
                            "--output-indicator-new" "--output-indicator-old"
@@ -1293,7 +1293,7 @@ parse-options.c's `do_get_value' rejects values on OPT_BOOL options."
   "Whether ARGS contains --cached or --staged before its path separator."
   (catch 'found
     (while args
-      (cond ((string= (car args) "--") (throw 'found nil))
+      (cond ((ngit--option-stop-p (car args)) (throw 'found nil))
             ((member (car args) '("--cached" "--staged"))
              (throw 'found t)))
       (setq args (cdr args)))
@@ -1394,15 +1394,14 @@ a path outside the work tree, two paths are compared
 \(`ngit-cmd-diff-no-index')."
   (let* ((ngit-diff-format--line-prefix nil)
          (ngit-diff--ws-error-highlight nil)
+         (options (let ((end (seq-position args t (lambda (a _) (ngit--option-stop-p a)))))
+                    (if end (seq-take args end) args)))
          (has-output (seq-some (lambda (arg)
                                  (or (equal arg "--output")
-                                     (string-prefix-p "--output=" arg))) args))
-         (has-line-prefix
-          (let* ((end (seq-position args "--"))
-                 (options (if end (seq-take args end) args)))
-            (seq-some (lambda (arg)
-                        (or (equal arg "--line-prefix")
-                            (string-prefix-p "--line-prefix=" arg))) options)))
+                                     (string-prefix-p "--output=" arg))) options))
+         (has-line-prefix (seq-some (lambda (arg)
+                                      (or (equal arg "--line-prefix")
+                                          (string-prefix-p "--line-prefix=" arg))) options))
          (output-args (when has-output
                         (require 'ngit-diff-format)
                         (ngit-diff-format--extract-output args "diff")))
@@ -1459,7 +1458,7 @@ a path outside the work tree, two paths are compared
          (ctx (car context-defaults)) (out nil)
          (changes-emitted nil) (formats nil)
          (rename-setting (ngit-config-get repo "diff.renames")) (renames nil)
-        (dashdash (member "--" args)) (revs nil) (operands nil) (ngit-diff--blob-pair nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
+        (dashdash (member "--" args)) (literal nil) (revs nil) (operands nil) (ngit-diff--blob-pair nil) (symmetric nil) (ranges 0) (others 0) (paths nil) (expanded-unmerged nil) (minimum nil)
         (copies nil) (copies-harder nil)
         (break-rewrites nil) (break-scores '(30000 . 36000))
         (exit-code nil) (quiet nil) (combined-output nil) (reverse-diff nil)
@@ -1549,16 +1548,18 @@ a path outside the work tree, two paths are compared
                (member (downcase rename-setting) '("copy" "copies")))
       (setq copies 1))
     (while args
-      (unless (and (stringp (car args))
-                   (or (string-prefix-p "-S" (car args))
-                       (string-prefix-p "-G" (car args))))
+      (unless (or literal
+                  (and (stringp (car args))
+                       (or (string-prefix-p "-S" (car args))
+                           (string-prefix-p "-G" (car args)))))
         (setq args (ngit-diff--short-options args)))
         (let* ((a (pop args))
                (option-result
-                (and (ngit-diff--advanced-option-p a)
+                (and (not literal) (ngit-diff--advanced-option-p a)
                      (require 'ngit-diff-options)
                      (ngit-diff-options--parse a args "diff"))))
-        (cond (option-result (setq args (cdr option-result)))
+        (ngit--revision-option-case a literal (setq paths args args nil)
+             (option-result (setq args (cdr option-result)))
               ((member a '("--cached" "--staged")) (setq cached t))
               ;; diff.c:diff_opt_parse treats -z as a boolean, not --null.
               ((string= a "-z") (setq ngit-diff--zero t))
@@ -1708,7 +1709,6 @@ a path outside the work tree, two paths are compared
                (setq break-rewrites t break-scores (ngit--parse-break-scores (match-string 1 a))))
               ((string-match "\\`-B\\(.+\\)\\'" a)
                (setq break-rewrites t break-scores (ngit--parse-break-scores (match-string 1 a))))
-              ((string= a "--") (setq paths args args nil))
               ((string-prefix-p ":(" a)
                (setq paths (ngit-verify-paths repo a args dashdash nil) args nil))
               ((and (string= a "-") (or revs cached))
@@ -1728,52 +1728,54 @@ a path outside the work tree, two paths are compared
                   ((ngit-diff--cached-argument-p ngit-diff--original-arguments)
                    (ngit--option-error "diff" a nil))
                   (t (ngit--option-error "diff" a "error: invalid option: %s" a)))))
-              ((let ((range (ngit-diff--range repo a)))
-                 (cond ((null range) nil)
-                       ((eq range 'unknown)
-                        (setq paths (ngit-verify-paths repo a args dashdash nil) args nil)
-                        t)
-                       ((progn (unless dashdash (ngit-verify-non-filename repo a)) nil))
-                       ((eq (car range) 'symmetric) (push range symmetric) (setq ranges (1+ ranges)) t)
-                       (t (push (cons (car range) t) revs) (push (cons (cadr range) nil) revs)
-                          (setq ranges (1+ ranges)) t))))
-              ((let* ((negated (and (> (length a) 1) (= (aref a 0) ?^)))
-                      (sh (ngit-rev-parent-shorthand repo (if negated (substring a 1) a))))
-                 ;; X^! and X^-N are X and its excluded parents, X^@ the
-                 ;; parents; add_parents_only queues the parents before X,
-                 ;; and a leading "^" flips every end's exclusion.
-                 (when sh
-                   ;; add_parents_only returns before X^@'s name is checked.
-                   (unless (or dashdash (string-suffix-p "^@" a))
-                     (ngit-verify-non-filename
-                      repo (substring a (if negated 1 0) (string-match "\\^[!-][0-9]*\\'" a))))
-                   (let ((entries (cdr sh)))
-                     (unless (string-suffix-p "^@" a)
-                       (setq entries (append (cdr entries) (list (car entries)))))
-                     (dolist (e entries)
-                       (push (cons (car e) (if negated (not (cdr e)) (cdr e))) revs)
-                       (setq others (1+ others))))
-                   t)))
               (t
-               ;; A name is a revision, ^X excluding X, unless it is
-               ;; unknown (X^-3 included): then it starts the paths.
-               (let* ((negated (string-prefix-p "^" a))
-                      (name (if negated (substring a 1) a))
-                      (failure nil)
-                      (ngit-rev-record-path t)
-                      (ngit-rev-path-context nil)
-                      (hex (condition-case err (ngit-rev-parse repo name)
-                             (ngit-fatal (signal (car err) (cdr err)))
-                             (error (unless negated
-                                      (setq failure (lambda () (ngit-rev-misspelt-error repo a err))))
-                                    nil))))
-                 (cond (hex
-                        (unless dashdash (ngit-verify-non-filename repo name))
-                        (push (cons hex negated) revs)
-                        (push (cons (car revs) (cons name ngit-rev-path-context)) operands)
-                        (setq others (1+ others)))
-                       (t (setq paths (ngit-verify-paths repo a args dashdash failure)
-                                args nil))))))))
+               (cond
+                ((let ((range (ngit-diff--range repo a)))
+                   (cond ((null range) nil)
+                         ((eq range 'unknown)
+                          (setq paths (ngit-verify-paths repo a args dashdash nil) args nil)
+                          t)
+                         ((progn (unless dashdash (ngit-verify-non-filename repo a)) nil))
+                         ((eq (car range) 'symmetric) (push range symmetric) (setq ranges (1+ ranges)) t)
+                         (t (push (cons (car range) t) revs) (push (cons (cadr range) nil) revs)
+                            (setq ranges (1+ ranges)) t))))
+                ((let* ((negated (and (> (length a) 1) (= (aref a 0) ?^)))
+                        (sh (ngit-rev-parent-shorthand repo (if negated (substring a 1) a))))
+                   ;; X^! and X^-N are X and its excluded parents, X^@ the
+                   ;; parents; add_parents_only queues the parents before X,
+                   ;; and a leading "^" flips every end's exclusion.
+                   (when sh
+                     ;; add_parents_only returns before X^@'s name is checked.
+                     (unless (or dashdash (string-suffix-p "^@" a))
+                       (ngit-verify-non-filename
+                        repo (substring a (if negated 1 0) (string-match "\\^[!-][0-9]*\\'" a))))
+                     (let ((entries (cdr sh)))
+                       (unless (string-suffix-p "^@" a)
+                         (setq entries (append (cdr entries) (list (car entries)))))
+                       (dolist (e entries)
+                         (push (cons (car e) (if negated (not (cdr e)) (cdr e))) revs)
+                         (setq others (1+ others))))
+                     t)))
+                (t
+                 ;; A name is a revision, ^X excluding X, unless it is
+                 ;; unknown (X^-3 included): then it starts the paths.
+                 (let* ((negated (string-prefix-p "^" a))
+                        (name (if negated (substring a 1) a))
+                        (failure nil)
+                        (ngit-rev-record-path t)
+                        (ngit-rev-path-context nil)
+                        (hex (condition-case err (ngit-rev-parse repo name)
+                               (ngit-fatal (signal (car err) (cdr err)))
+                               (error (unless negated
+                                        (setq failure (lambda () (ngit-rev-misspelt-error repo a err))))
+                                      nil))))
+                   (cond (hex
+                          (unless dashdash (ngit-verify-non-filename repo name))
+                          (push (cons hex negated) revs)
+                          (push (cons (car revs) (cons name ngit-rev-path-context)) operands)
+                          (setq others (1+ others)))
+                         (t (setq paths (ngit-verify-paths repo a args dashdash failure)
+                                  args nil))))))))))
     (if copies-harder
         (setq copies (max 2 (or copies 0)))
       (when (> (or copies 0) 1) (setq copies 1)))

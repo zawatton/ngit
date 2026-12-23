@@ -32,6 +32,7 @@
 (defvar ngit-diff-stat--dirstat-cumulative)
 (defvar ngit-diff--ws-error-highlight)
 (defvar ngit-diff--ws-error-default)
+(declare-function ngit--option-stop-p "ngit-cli" (arg))
 (declare-function ngit-diff-slot "ngit-cli" (slot))
 (declare-function ngit-diff-palette-parse-ws-highlight "ngit-diff-palette" (value))
 (defvar ngit-diff--raw-no-abbrev)
@@ -109,13 +110,13 @@ run_diff_files, run_diff_index, and builtin_diff_tree entry points."
     args))
 
 (defun ngit-diff-format--extract-output (args command)
-  "Return (OUTPUT . ARGS), removing --output options before `--'."
+  "Return (OUTPUT . ARGS), removing --output options before a separator."
   (let ((rest args) (kept nil) (output nil) (end nil))
     (while rest
       (let ((arg (pop rest)))
         (cond
          (end (push arg kept))
-         ((equal arg "--") (setq end t) (push arg kept))
+         ((ngit--option-stop-p arg) (setq end t) (push arg kept))
          ((string-prefix-p "--output=" arg)
           (setq output (substring arg 9)))
          ((equal arg "--output")

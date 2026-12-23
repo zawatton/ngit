@@ -429,31 +429,29 @@ repository.  Return its repository vector and do not print anything."
               (ngit--die "fatal: Will not delete all non-push URLs"))
             (ngit-remote--set-all repo key out))))))))
 
+(declare-function ngit-remote-inspect "ngit-remote-inspect" (repo sub args verbose))
+
 (defun ngit-cmd-remote (repo args)
-  "Implement local `git remote' operations for REPO and ARGS."
+  "Implement local Git remote operations for REPO and ARGS."
   (when (equal args '("-h")) (ngit--option-help "remote"))
-  (let ((verbose nil))
-    (when (and args (member (car args) '("-v" "--verbose")))
-      (setq verbose t args (cdr args)))
-    (if (null args)
-        (dolist (name (ngit-remote--names repo))
-          (if verbose
-              (let ((fetch (car (ngit-remote--urls repo name nil)))
-                    (push (car (ngit-remote--urls repo name t))))
-                (when fetch (ngit--emit (format "%s\t%s (fetch)\n" name fetch)))
-                (when push (ngit--emit (format "%s\t%s (push)\n" name push))))
-            (ngit--emit (concat name "\n"))))
-      (let ((sub (pop args)))
-        (when (string-prefix-p "-" sub)
-          (ngit--option-error "remote" sub "error: unknown option '%s'"
-                              (string-remove-prefix "--" (string-remove-prefix "-" sub))))
-        (cond ((string= sub "add") (ngit-remote--add repo args))
-              ((member sub '("remove" "rm")) (ngit-remote--remove repo args))
-              ((string= sub "rename") (ngit-remote--rename repo args))
-              ((string= sub "get-url") (ngit-remote--get-url repo args))
-              ((string= sub "set-url") (ngit-remote--set-url repo args))
-              (t (ngit--die "error: unknown subcommand: `%s'" sub)))))
-    0))
+  (let (verbose end)
+    (while (and (not end) args)
+      (setq args (ngit--short-options args "remote" "v" "" nil))
+      (let ((arg (car args)))
+        (cond ((member arg '("-v" "--verbose")) (pop args) (setq verbose t))
+              ((equal arg "--no-verbose") (pop args) (setq verbose nil))
+              ((member arg '("--" "--end-of-options")) (pop args) (setq end t))
+              ((string-prefix-p "-" arg) (ngit--option-error "remote" arg "error: unknown option %s" arg))
+              (t (setq end t)))))
+    (let ((sub (pop args)))
+      (cond
+       ((string= sub "add") (ngit-remote--add repo args) 0)
+       ((member sub '("remove" "rm")) (ngit-remote--remove repo args) 0)
+       ((string= sub "rename") (ngit-remote--rename repo args) 0)
+       ((string= sub "get-url") (ngit-remote--get-url repo args) 0)
+       ((string= sub "set-url") (ngit-remote--set-url repo args) 0)
+       (t (require 'ngit-remote-inspect)
+          (ngit-remote-inspect repo sub args verbose))))))
 
 (provide 'ngit-remote)
 

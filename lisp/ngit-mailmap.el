@@ -69,7 +69,7 @@
     (unwind-protect
         (progn
           (fset 'ngit-inspect--ident
-                (lambda (ident) (funcall original (ngit-mailmap-ident repo ident))))
+                (lambda (ident) (funcall original (if repo (ngit-mailmap-ident repo ident) ident))))
           (ngit-cmd-shortlog repo args))
       (fset 'ngit-inspect--ident original))))
 

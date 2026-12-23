@@ -199,13 +199,38 @@
         (push (cons (1- a) (min n b)) ranges) (setq anchor (min n b))))
     (or ranges (list (cons 0 n)))))
 
+(declare-function ngit-cli-options--usage-error "ngit-cli-options" (command fmt &rest args))
+
+(defun ngit--blame-usage ()
+  (require 'ngit-cli-options)
+  (ngit-cli-options--usage-error "blame" ""))
+
 (defun ngit-cmd-blame (repo args)
   (let ((short nil) (email nil) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
-        (abbrev nil) (positional nil) (explicit nil) (textconv t))
+        (abbrev nil) (positional nil) (explicit nil) (textconv t) marker)
     (while args
       (setq args (ngit--short-options args "blame" "sew" "L" nil))
       (let ((a (pop args)))
-        (cond ((string= a "--") (setq positional (append positional args) args nil))
+        (cond ((ngit--end-of-options-p a)
+               ;; Blame records parse-options' stopping position even when
+               ;; the marker was removed from argv.
+               (setq marker t)
+               (pcase (length args)
+                 (2 (let ((rev (car args)))
+                      (unless (or (string-prefix-p "-" rev) (ngit-rev-try repo rev))
+                        (ngit-verify-filename repo rev t (lambda () (ngit--misspelt-revision repo rev))))
+                      (setq positional (append positional
+                                               (unless (or (string-prefix-p "-" rev)
+                                                           (not (ngit-rev-try repo rev)))
+                                                 (list rev))
+                                               (cdr args)))))
+                 (3 (if positional (ngit--blame-usage)
+                      (let ((rev (nth 2 args)))
+                        (setq positional (append (unless (string-prefix-p "-" rev) (list rev))
+                                                 (list (nth 1 args)))))))
+                 (_ (ngit--blame-usage)))
+               (setq args nil))
+              ((equal a "--") (setq positional (append positional args) args nil))
               ((string= a "-s") (setq short t))
               ((string= a "-e") (setq email t))
               ((string= a "--line-porcelain") (setq porcelain t line-porcelain t))
@@ -250,7 +275,9 @@
       ;; The default final image is the work tree, including uncommitted lines.
       (unless explicit
         (let ((file (expand-file-name path (ngit-repo-toplevel repo))))
-          (unless (file-exists-p file) (ngit--die "fatal: Cannot lstat '%s'" path))
+          (unless (file-exists-p file)
+            (if marker (ngit--die "fatal: no such path '%s' in HEAD" path)
+              (ngit--die "fatal: Cannot lstat '%s'" path)))
           (let* ((data (ngit-convert-to-git repo (encode-coding-string path 'utf-8)
                                             (ngit--read-file file)))
                  (bin (secure-hash 'sha1 data nil nil t)))

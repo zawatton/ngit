@@ -225,7 +225,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((member arg '("--list" "-l")) (setq action 'list))
               ((string= arg "--unset") (setq action 'unset))
               ((string= arg "--add") (setq action 'add))
-              ((string= arg "--") (setq rest (append (nreverse rest) args) args nil))
+              ((ngit--option-stop-p arg) (setq rest (append (reverse args) rest) args nil))
               ((string-prefix-p "-" arg)
                (or (ngit--option-error "config" arg "error: unknown option '%s'"
                                        (string-remove-prefix "--" (string-remove-prefix "-" arg)))

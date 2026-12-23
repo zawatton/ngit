@@ -11,6 +11,8 @@
 (declare-function ngit-worktree-heads-add "ngit-worktree-heads" (repo flags pending))
 
 (defvar ngit-inspect--pending nil)
+(defvar ngit-inspect--grep nil)
+(defvar ngit-inspect--unrecognized-command nil)
 (defvar ngit-inspect--object-directories nil)
 
 (defvar ngit-inspect--implicit-separator nil
@@ -25,16 +27,17 @@
         ngit--rv-first-parent nil ngit--rv-paths nil ngit--rv-dense t
         ngit--rv-simplify-history t ngit--rv-rewrite-parents nil ngit--rv-topo nil
         ngit--rv-max-age nil ngit--rv-min-age nil ngit--rv-min-parents 0
-        ngit--rv-max-parents -1 ngit--rv-grep nil ngit--rv-max-count -1
+        ngit--rv-max-parents -1 ngit--rv-grep ngit-inspect--grep ngit--rv-max-count -1
         ngit--rv-skip 0 ngit--rv-reverse nil ngit--rv-no-walk nil
         ngit--rv-left-right nil ngit--rv-side nil ngit--rv-cherry nil
         ngit--rv-author-date-order nil ngit--rv-boundary nil)
   (let ((pending nil) (seen nil) (flags 0) (commits nil) (c nil) (graph nil)
         (cherry-pick-option nil) (cherry-mark-option nil) (single-worktree nil)
-        (no-walk nil))
+        (no-walk nil) (literal nil))
     (while args
       (let* ((a (pop args)) (v nil))
-        (cond
+        (ngit--revision-option-case a literal
+            (setq ngit--rv-paths (ngit--log-pathspec repo args) args nil)
          ((string= a "--all")
           (setq seen t pending (ngit--add-refs repo "refs/" nil flags pending))
           (let ((h (ngit-resolve-ref repo "HEAD")))
@@ -44,6 +47,13 @@
           (unless single-worktree
             (require 'ngit-worktree-heads)
             (setq pending (ngit-worktree-heads-add repo flags pending))))
+         ((string-match "\\`--\\(branches\\|tags\\|remotes\\)\\(?:=\\(.*\\)\\)?\\'" a)
+          (setq seen t pending
+                (ngit--add-refs repo (concat "refs/" (if (equal (match-string 1 a) "branches")
+                                                        "heads" (match-string 1 a)) "/")
+                                (match-string 2 a) flags pending t)))
+         ((setq v (ngit--log-opt-value a "--skip" args))
+          (setq ngit--rv-skip (string-to-number (car v)) args (cdr v)))
          ((string= a "--single-worktree") (setq single-worktree t))
          ((string= a "--not") (setq flags (logxor flags (logior ngit-uninteresting ngit-bottom))))
          ((string= a "--reverse")
@@ -79,23 +89,31 @@
           (when cherry-pick-option
             (ngit--die "fatal: options '--cherry-mark' and '--cherry-pick' cannot be used together"))
           (setq ngit--rv-cherry 'mark cherry-mark-option t))
-         ((and require-revision
-               (or (string= a "--no-walk") (string-prefix-p "--no-walk=" a)))
+         ((or (string= a "--no-walk") (string-prefix-p "--no-walk=" a))
           (setq no-walk (ngit--no-walk-option a pending))
           (unless no-walk
             (require 'ngit-cli-options)
             (ngit-cli-options--usage-error "rev-list" "error: invalid argument to --no-walk")))
-         ((and require-revision (string= a "--do-walk")) (setq no-walk nil))
+         ((string= a "--do-walk") (setq no-walk nil))
          ((string= a "--parents") (setq ngit--rv-rewrite-parents t))
          ((string= a "--first-parent") (setq ngit--rv-first-parent t))
          ((string= a "--topo-order")
           (setq ngit--rv-author-date-order nil ngit--rv-topo 'graph))
          ((string= a "--date-order")
           (setq ngit--rv-author-date-order nil ngit--rv-topo 'date))
-         ((and require-revision (string= a "--author-date-order"))
+         ((string= a "--author-date-order")
           (setq ngit--rv-author-date-order t ngit--rv-topo 'date))
          ((string= a "--no-merges") (setq ngit--rv-max-parents 1))
          ((string= a "--merges") (setq ngit--rv-min-parents 2))
+         ((string= a "--full-history") (setq ngit--rv-simplify-history nil))
+         ((string= a "--dense") (setq ngit--rv-dense t))
+         ((string= a "--sparse") (setq ngit--rv-dense nil))
+         ((string= a "--no-min-parents") (setq ngit--rv-min-parents 0))
+         ((string= a "--no-max-parents") (setq ngit--rv-max-parents -1))
+         ((string-prefix-p "--min-parents=" a)
+          (setq ngit--rv-min-parents (ngit--log-count-value (substring a 14))))
+         ((string-prefix-p "--max-parents=" a)
+          (setq ngit--rv-max-parents (ngit--log-count-value (substring a 14))))
          ((and (string= a "-n") (null args))
           (ngit--die "error: -n requires an argument"))
          ((setq v (or (ngit--log-opt-value a "--max-count" args)
@@ -115,15 +133,16 @@
          ((setq v (ngit--log-opt-value a "--min-age" args))
           (require 'ngit-date)
           (setq ngit--rv-min-age (ngit--log-age-value (car v) "--min-age") args (cdr v)))
-         ((and (string-match "\\`-n?\\([0-9]+\\)\\'" a)
-               (or require-revision (not (string-prefix-p "-n" a))))
+         ((string-match "\\`-n?\\([0-9]+\\)\\'" a)
           (setq ngit--rv-max-count (string-to-number (match-string 1 a))))
-         ((string= a "--")
-          (setq ngit--rv-paths (ngit--log-pathspec repo args) args nil))
          (t
-          (when (and require-revision (string-prefix-p "-" a))
+          (when (and (not literal) (string-prefix-p "-" a)
+                     (or require-revision ngit-inspect--unrecognized-command))
             (require 'ngit-cli-options)
-            (ngit-cli-options--option-error "rev-list" a nil))
+            (if ngit-inspect--unrecognized-command
+                (ngit-cli-options--usage-error ngit-inspect--unrecognized-command
+                                               "error: unrecognized argument: %s" a)
+              (ngit-cli-options--option-error "rev-list" a nil)))
           (let ((r (ngit--handle-revision repo a flags pending)))
             (cond ((not (eq r 'not-a-rev))
                    (unless (member "--" args) (ngit--verify-revision-name repo a))
@@ -193,9 +212,10 @@ list-objects instead requires a matching tree name or a literal prefix."
   "Visit a tree and its blobs in list-objects.c order, once per object."
   (unless (gethash hex seen)
     (puthash hex t seen)
-    (when emit
-      (let ((nl (string-search "\n" path)))
-        (ngit--emit hex " " (if nl (substring path 0 nl) path) "\n")))
+    (cond ((functionp emit) (funcall emit hex path))
+          (emit
+           (let ((nl (string-search "\n" path)))
+             (ngit--emit hex " " (if nl (substring path 0 nl) path) "\n"))))
     (let ((obj (ngit-read-object repo (ngit-unhex hex))))
       (when (eq (car obj) 'tree)
         (dolist (e (ngit-parse-tree (cdr obj)))
@@ -223,7 +243,7 @@ list-objects instead requires a matching tree name or a literal prefix."
 (defun ngit-inspect--option-args (args)
   "Return command options before the path separator in ARGS."
   (let (options)
-    (while (and args (not (string= (car args) "--")))
+    (while (and args (not (ngit--option-stop-p (car args))))
       (push (pop args) options))
     (nreverse options)))
 
@@ -271,7 +291,8 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
          (graph (member "--graph" option-args))
          (ngit--graph graph)
          (parents (member "--parents" option-args))
-         (walk-args (delete "--objects" (delete "--count" (copy-sequence args))))
+         (walk-args (append (remove "--objects" (remove "--count" option-args))
+                            (nthcdr (length option-args) args)))
          (commits (ngit-inspect--walk repo walk-args t))
          (ngit-inspect--object-directories
           (when (and objects (eq (cdar ngit--rv-paths) 'magic))
@@ -407,18 +428,6 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
           (if (and lt gt) (substring who lt (1+ gt)) "<>")
           (nth 1 parts) (nth 2 parts))))
 
-(defun ngit-inspect--wrap (text)
-  "Wrap a shortlog subject at column 76, with six/nine column indents."
-  (let ((words (split-string text "[ \t\r\n]+" t)) (line "      ") (width 6) (have nil))
-    (dolist (word words)
-      (let ((w (ngit--display-width word)))
-        (if (and have (> (+ width 1 w) 76))
-            (progn (ngit--emit line "\n") (setq line (concat "         " word) width (+ 9 w)))
-          (let ((space (if have " " "")))
-            (setq line (concat line space word) width (+ width (length space) w))))
-        (setq have t)))
-    (ngit--emit line "\n")))
-
 (defun ngit-inspect--stdin-tty-p ()
   "Test stdin with Linux TCGETS, without consuming any input."
   (if (ngit-windows-p)
@@ -426,45 +435,11 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
     (ngit-native--with-memory (memory 64)
       (= (syscall-direct 16 0 #x5401 (nl-ffi-memory-address memory) 0 0 0) 0))))
 
+(declare-function ngit-shortlog-run "ngit-shortlog" (repo args))
+
 (defun ngit-cmd-shortlog (repo args)
-  (let ((summary nil) (number nil) (email nil) (wrap nil) (revs nil)
-        (groups (make-hash-table :test 'equal)) (names nil))
-    (while args
-      (setq args (ngit--short-options args "shortlog" "sne" "" nil))
-      (let ((a (pop args)))
-      (if (string= a "-w") (setq wrap t)
-        (if (and (string-prefix-p "-" a) (not (string-prefix-p "--" a))
-               (string-match-p "\\`-[sne]+\\'" a))
-          (progn (when (string-search "s" a) (setq summary t))
-                 (when (string-search "n" a) (setq number t))
-                 (when (string-search "e" a) (setq email t)))
-        (push a revs)))))
-    ;; Without a revision shortlog reads standard input unless that is a
-    ;; terminal; ngit does not read a log there.
-    (when (member "-" revs)
-      (ngit--option-error "shortlog" "-" "error: unrecognized argument: -"))
-    (dolist (c (let ((ngit-inspect--default-head (ngit-inspect--stdin-tty-p)))
-                 (and (or revs ngit-inspect--default-head)
-                      (ngit-inspect--walk repo (nreverse revs)))))
-      (let* ((ident (ngit-inspect--ident (ngit--c-author c)))
-             (name (concat (car ident) (if email (concat " " (nth 1 ident)) "")))
-             (g (gethash name groups)))
-        (unless g (push name names) (setq g (cons 0 nil)) (puthash name g groups))
-        (setcar g (1+ (car g)))
-        (unless summary (setcdr g (cons (ngit--subject (ngit--c-message c)) (cdr g))))))
-    (setq names (sort names (lambda (a b)
-                             (let ((ac (car (gethash a groups))) (bc (car (gethash b groups))))
-                               (if (and number (/= ac bc)) (> ac bc) (string< a b))))))
-    (dolist (name names)
-      (let ((g (gethash name groups)))
-        (if summary (ngit--emit (format "%6d\t%s\n" (car g) name))
-          (ngit--emit name " (" (number-to-string (car g)) "):\n")
-          (dolist (subject (cdr g))
-            (let ((s (if (string= subject "") "<none>" subject)))
-              (when (string-match "\\`\\[PATCH[^]]*\\] *" s) (setq s (substring s (match-end 0))))
-              (if wrap (ngit-inspect--wrap s) (ngit--emit "      " s "\n"))))
-          (ngit--emit "\n"))))
-    0))
+  (require 'ngit-shortlog)
+  (ngit-shortlog-run repo args))
 
 (declare-function ngit-describe-run "ngit-describe-search" (repo args))
 
@@ -509,10 +484,12 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
 DESCRIBE-CONTAINS enables the internal filters used by describe --contains."
   (let ((name-only nil) (tags-only nil) (no-undefined nil) (always nil)
         (peel-tag nil) (revs nil) (resolved nil)
-        (include-refs nil) (exclude-refs nil) (cutoff most-positive-fixnum)
+        (include-refs nil) (exclude-refs nil) (literal nil) (cutoff most-positive-fixnum)
         (names (make-hash-table :test 'equal)) (exact (make-hash-table :test 'equal)))
     (dolist (a args)
-      (cond ((string= a "--name-only") (setq name-only t))
+      (cond (literal (push a revs))
+            ((ngit--option-stop-p a) (setq literal t))
+            ((string= a "--name-only") (setq name-only t))
             ((string= a "--tags") (setq tags-only t))
             ((and describe-contains (string= a "--no-undefined")) (setq no-undefined t))
             ((and describe-contains (string= a "--always")) (setq always t))
@@ -531,8 +508,10 @@ DESCRIBE-CONTAINS enables the internal filters used by describe --contains."
          ((not (ngit-rev-read repo raw))
           (ngit-native-write-stderr (format "Could not get object for %s. Skipping.\n" rev)))
          (t
-          (push (cons rev raw) resolved)
           (let ((hex (ngit-rev-lookup-commit repo raw t)))
+            (if (and peel-tag (not hex))
+                (ngit-native-write-stderr (format "Could not get commit for %s. Skipping.\n" rev))
+              (push (cons rev (if peel-tag hex raw)) resolved))
             (when hex
               (let ((c (ngit-commit hex)))
                 (ngit-parse-commit-object repo c)

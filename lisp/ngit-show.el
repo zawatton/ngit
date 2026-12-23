@@ -130,7 +130,7 @@ NAME, part of it, cannot be a path."
 Return (HEX . NAME) in order.  Excluded objects are included, and
 marked so that log shows no commit among them; PATHS as in
 `ngit-show--resolve'."
-  (let ((out nil) (exclude nil) (given nil) (ngit--rv-repo repo) (seen (make-hash-table :test 'equal)))
+  (let ((out nil) (exclude nil) (given nil) (literal nil) (ngit--rv-repo repo) (seen (make-hash-table :test 'equal)))
     (let* ((add
             (lambda (hex name excluded)
               (let* ((hidden (not (eq excluded exclude)))
@@ -155,17 +155,19 @@ marked so that log shows no commit among them; PATHS as in
                            (if pattern (nth 0 r) (string-remove-prefix prefix (nth 0 r)))
                            nil))))))
       (dolist (token tokens)
-        (unless (string= token "--not") (setq given t))
+        (unless (and (not literal) (member token '("--not" "--end-of-options")))
+          (setq given t))
         (cond
-         ((string= token "--not") (setq exclude (not exclude)))
-         ((string= token "--all")
+         ((and (not literal) (ngit--end-of-options-p token)) (setq literal t))
+         ((and (not literal) (string= token "--not")) (setq exclude (not exclude)))
+         ((and (not literal) (string= token "--all"))
           (dolist (r (ngit-list-refs repo "refs/"))
             (funcall add (nth 1 r) (nth 0 r) nil))
           (let ((head (ngit-resolve-ref repo "HEAD")))
             (when head (funcall add head "HEAD" nil)))
           (require 'ngit-worktree-heads)
           (dolist (hex (ngit-worktree-other-heads repo)) (funcall add hex "HEAD" nil)))
-         ((string-match "\\`--\\(branches\\|tags\\|remotes\\)\\(?:=\\(.*\\)\\)?\\'" token)
+         ((and (not literal) (string-match "\\`--\\(branches\\|tags\\|remotes\\)\\(?:=\\(.*\\)\\)?\\'" token))
           (funcall refs (cdr (assoc (match-string 1 token)
                                     '(("branches" . "refs/heads/") ("tags" . "refs/tags/")
                                       ("remotes" . "refs/remotes/"))))
@@ -184,8 +186,8 @@ marked so that log shows no commit among them; PATHS as in
                   (unless (and ca cb) (ngit--bad-revision token))
                   (dolist (base (ngit-merge-bases repo ca (list cb)))
                     (funcall add (ngit--c-hex base) token t)))
-                (funcall add (ngit-show--resolve repo a paths) a (not symmetric))
-                (funcall add (ngit-show--resolve repo b paths) b nil)))
+                (funcall add (ngit-show--resolve repo a paths (and paths token)) a (not symmetric))
+                (funcall add (ngit-show--resolve repo b paths (and paths token)) b nil)))
              (t
               (let* ((negated (string-prefix-p "^" token))
                      (whole token)
@@ -221,7 +223,7 @@ marked so that log shows no commit among them; PATHS as in
         (opts nil) (objects nil) (paths nil) (diff-given nil) (dashdash nil)
         (ngit-show--resolved nil)
         ;; rev.no_walk is on until an option or an excluded commit clears it.
-        (walk nil) (exclude nil)
+        (walk nil) (exclude nil) (literal nil)
         (graph-option nil) (reverse-option nil) (output-file nil)
         (status 0)
         (tag-format (ngit--show-tag-format (ngit-config-get repo "format.pretty")))
@@ -233,14 +235,15 @@ marked so that log shows no commit among them; PATHS as in
     (let ((cfg (ngit-config-get repo "log.date")))
       (when cfg (setq date-mode (ngit-parse-date-mode cfg))))
     (while args
-      (setq args
+      (unless literal
+        (setq args
             (if (and (> (length (car args)) 2)
                      (string-prefix-p "-q" (car args)))
                 (ngit--short-options args nil "q" "" nil t)
-              (ngit--short-options args nil "psuzwbR" "" '((?U . "--unified")))))
+              (ngit--short-options args nil "psuzwbR" "" '((?U . "--unified"))))))
       (let ((a (pop args)) (option-value nil))
-        (cond
-         ((string= a "--") (setq paths (cons "--" args) args nil dashdash t))
+        (ngit--revision-option-case a literal
+            (setq paths (cons "--" args) args nil dashdash t)
          ((member a '("--no-walk" "--no-walk=unsorted" "--no-walk=sorted"))
           (setq walk nil))
          ((string= a "--do-walk") (setq walk t))
@@ -318,6 +321,8 @@ marked so that log shows no commit among them; PATHS as in
                 (push v opts)
                 (when (string= a "--date") (setq date-mode (ngit-parse-date-mode v)))))))
          (t
+          (when (and literal (not (member "--end-of-options" objects)))
+            (push "--end-of-options" objects))
           (let* ((dashdash (member "--" args)) (range (ngit-show--range-p repo a))
                  ;; Without "--", why A is no revision; then it starts the paths.
                  (failure

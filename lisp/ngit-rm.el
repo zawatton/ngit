@@ -155,7 +155,7 @@
     (while args
       (let ((arg (pop args)))
         (cond
-         ((and options (string= arg "--")) (setq options nil))
+         ((and options (ngit--option-stop-p arg)) (setq options nil))
          ((and options (string= arg "--cached")) (setq cached t))
          ((and options (member arg '("-r" "--recursive"))) (setq recursive t))
          ((and options (member arg '("-f" "--force"))) (setq force t))
@@ -396,7 +396,7 @@
     (while args
       (let ((arg (pop args)))
         (cond
-         ((and options (string= arg "--")) (setq options nil))
+         ((and options (ngit--option-stop-p arg)) (setq options nil))
          ((and options (member arg '("-f" "--force"))) (setq force t))
          ((and options (string= arg "-k")) (setq ignore t))
          ((and options (member arg '("-n" "--dry-run"))) (setq dry t))
