@@ -3,21 +3,29 @@ ngit_image_key() {
   LC_ALL=C TZ=UTC0 QUOTING_STYLE=shell-escape-always
   export LC_ALL TZ QUOTING_STYLE
   cd "$ngit_here" || return
-  printf '%s\n' "$ngit_ffi"
+  printf '%s\n' "$ngit_here $ngit_ffi"
   ngit_format='%d %i %s %y %z %N\n'
   set -- "$ngit_runtime_file" "$ngit_here/tools/startup-image.el" "$ngit_here/tools/startup-image.sh" "$ngit_here/bin/ngit"
   for ngit_file in "$ngit_runtime_file".cold "$ngit_runtime_file".cold.digest "$ngit_runtime_file".native-startup.el; do
     if [ -e "$ngit_file" ] || [ -L "$ngit_file" ]; then set -- "$@" "$ngit_file"; fi
   done
   stat -L --printf="$ngit_format" -- "$@" || return
-  find lisp "$ngit_ffi" -maxdepth 2 \( -name '*.el' -o -name '*.elc' -o -name '.elc-stamp' \) \
+  find lisp "$ngit_ffi" -maxdepth 2 \( -name '*.el' -o -name '*.elc' -o -name '.elc-stamp' -o -name '.bundle-elc' \) \
     -exec stat -L --printf="$ngit_format" -- {} +
 }
 
-ngit_private_cache() {
+ngit_cache_directory() {
   [ -d "$1" ] || (umask 077; mkdir -p -- "$1") || return
-  [ ! -L "$1" ] && [ -w "$1" ] || return 1
-  ngit_cache_owner "$1"
+  [ ! -L "$1" ] && [ -w "$1" ]
+}
+
+ngit_open_cache() {
+  ngit_cache_directory "$1" || return
+  { command exec 7<"$1"; } 2>/dev/null || return
+  if ! ngit_cache_owner "/proc/$$/fd/7"; then
+    exec 7<&-
+    return 1
+  fi
 }
 
 ngit_cache_owner() {
@@ -81,20 +89,22 @@ ngit_start_image() {
   ngit_runtime_file=$(readlink -f -- "$ngit_runtime_file" 2>/dev/null) || return
   [ -f "$ngit_runtime_file" ] || return 1
   ngit_nelisp_root=${NGIT_NELISP_ROOT:-$ngit_here/../nelisp}
+  if [ -z "${NGIT_NELISP_ROOT:-}" ] && [ -f "$ngit_here/packages/nl-ffi/src/nl-ffi.el" ]; then
+    ngit_nelisp_root=$ngit_here
+  fi
   case $ngit_nelisp_root in /*) ;; *) ngit_nelisp_root=$PWD/$ngit_nelisp_root ;; esac
   ngit_ffi=$ngit_nelisp_root/packages/nl-ffi/src
   [ -f "$ngit_ffi/nl-ffi.el" ] || return 1
   ngit_cache=$ngit_here/target/startup-image
-  if ! ngit_private_cache "$ngit_cache" 2>/dev/null; then
+  if [ -f "$ngit_here/runtime/nelisp" ] || ! ngit_open_cache "$ngit_cache" 2>/dev/null; then
     ngit_cache=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
     case $ngit_cache in "") return 1 ;; /*) ;; *) ngit_cache=$PWD/$ngit_cache ;; esac
     ngit_cache=$ngit_cache/ngit
-    ngit_private_cache "$ngit_cache" 2>/dev/null || return
+    ngit_cache_directory "$ngit_cache" 2>/dev/null && ngit_cache_owner "$ngit_cache" 2>/dev/null || return
     ngit_tree=$(stat -Lc '%d-%i' -- "$ngit_here") || return
     ngit_cache=$ngit_cache/$ngit_tree
-    ngit_private_cache "$ngit_cache" 2>/dev/null || return
+    ngit_open_cache "$ngit_cache" 2>/dev/null || return
   fi
-  { command exec 7<"$ngit_cache"; } 2>/dev/null || return
   ngit_start_in_cache "$@"
   exec 7<&-
 }
@@ -109,7 +119,6 @@ ngit_try_image() {
 ngit_start_in_cache() {
   # Operate within the directory we checked, even if its name changes.
   ngit_cache=/proc/$$/fd/7
-  ngit_cache_owner "$ngit_cache" || return
   ngit_image=$ngit_cache/ngit.cold
   ngit_key=$(ngit_image_key 2>/dev/null) || return
   if [ -f "$ngit_image" ] && [ -f "$ngit_image.key" ]; then

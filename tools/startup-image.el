@@ -6,14 +6,15 @@
   (ngit-main--load dir (mapcar #'car ngit-main--lazy-modules)))
 ;; Reject bytecode that initialized live state while loading definitions.
 (dolist (table '(nl-ffi--libraries nl-ffi--dlsym-cache ngit-native--direct
-                 ngit-native--fds ngit-wt--top-fds))
-  (unless (zerop (hash-table-count (symbol-value table)))
+                 ngit-native--fds ngit-wt--top-fds ngit-native--library-handles
+                 ngit-http--functions))
+  (when (and (boundp table) (not (zerop (hash-table-count (symbol-value table)))))
     (error "Startup image contains live state in %s" table)))
 (dolist (variable '(ngit-native--sha1-context ngit-native--sha1-functions
                     ngit-native--gnutls-stream ngit-native--lookup-unavailable
                     ngit-codec-cache--addresses ngit-codec-cache--pid
                     ngit-native--memfd ngit-native--umask ngit-transport-kernel--attempted
-                    ngit-transport-kernel--address))
+                    ngit-transport-kernel--address ngit-http-wire--tls-initialized))
   (when (and (boundp variable) (symbol-value variable))
     (error "Startup image contains live state in %s" variable)))
 (let ((out (getenv "NGIT_IMAGE_OUT")))

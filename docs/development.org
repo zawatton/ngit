@@ -4,6 +4,41 @@
 Shell commands and source paths on this page are relative to the ngit checkout.
 The progress meter is a Notes workspace tool, not an ngit dependency.
 
+* Build the Linux bundle
+
+Set =NGIT_NELISP= to the supported dynamic Linux x86-64 reader and
+=NGIT_NELISP_ROOT= to the directory containing its =packages/nl-ffi/src=.
+The builder also needs GNU Emacs, Python 3, Git and the NeLisp compiler
+sources. Set =NGIT_NELISP_COMPILER_ROOT= if they are in a separate checkout.
+
+#+begin_src sh
+tools/build-bundle.sh target/bundle
+sh test/bundle.sh
+#+end_src
+
+The builder makes a copy of the runtime with only libc and libm required
+at startup. It checks the ELF layout and the full import list before the
+edit, then parses the result again. If the runtime changes, review its
+imports and optional library calls before updating the allowlist. The
+builder removes build-machine paths from known runtime strings without
+changing their lengths, checks every bundled file for path leaks, and
+tests that the runtime starts with its adjacent cold image. The archive
+uses fixed modes, ownership, entry order and timestamps. =MANIFEST=
+records source revisions and SHA-256 hashes of the bundled files.
+
+The bundle records the contents of the Lisp and nl-ffi sources at compile
+time. An image build checks these digests before using the byte code.
+Commands using a warm image reuse that decision. The launcher checks
+file identity and change time, so edits and moves invalidate the image.
+The shipped native kernels are keyed by source hash and checked before
+mapping. The launcher saves the image under =XDG_CACHE_HOME= for a bundle
+and in =target/startup-image= for a writable source checkout.
+
+The smoke test builds twice, verifies the archive, and checks local
+repository commands with Git 2.47.3 and with Git absent from =PATH=.
+It uses any available local Debian, Fedora and Arch Podman images with
+networking disabled and image pulls disabled.
+
 * Design
 
 - =lisp/ngit-native.el= — file reads via =syscall-direct= into reusable
@@ -45,11 +80,10 @@ The progress meter is a Notes workspace tool, not an ngit dependency.
   like diff.c sane_truncate_line).
 - =lisp/ngit-status.el=, =lisp/ngit-diff.el= — status and diff output.
 - =lisp/ngit-codec-*.el=, =lisp/ngit-native-codec-stream.el= — SHA-1, CRC-32,
-  inflate and deflate compiled by NeLisp, used when GnuTLS or libz is not
-  mapped. =NGIT_NATIVE_CODECS=1= selects them; =NGIT_TEST_MISSING_LIBZ=1=
+  inflate and deflate compiled by NeLisp, used when GnuTLS or zlib is unavailable. =NGIT_NATIVE_CODECS=1= selects them; =NGIT_TEST_MISSING_LIBZ=1=
   and =NGIT_TEST_MISSING_GNUTLS=1= simulate a missing library. Building them
-  the first time needs GNU Emacs, =flock= and the NeLisp compiler sources
-  (=NGIT_NELISP_COMPILER_ROOT=).
+  in a source checkout needs GNU Emacs, =flock= and NeLisp compiler sources
+  (=NGIT_NELISP_COMPILER_ROOT=). The bundle ships the prebuilt kernels.
 - =lisp/ngit-write.el= — loose objects (zlib =compress2= at
   core.looseCompression, default 1 as in git), locks, the index writer
   (byte-identical to git: version choice, v4 names, racy-clean smudge,
@@ -275,8 +309,10 @@ On NeLisp r101 (2026-12-09) these changes took =rev-parse HEAD= from
   load time because the host Emacs lacks nl-ffi.
 - nl-ffi.el would load its 2400-line ELF loader (12 ms), which only a
   static runtime without dlopen uses.  =ngit-native= autoloads the
-  loader's entry points instead.  SHA-1 comes from GnuTLS and zlib from the
-  libz that NeLisp has already mapped, so no library is opened.
+  loader's entry points instead. SHA-1 and zlib operations first look in
+  the running process, then open =libgnutls.so.30= or =libz.so.1= on demand.
+  The FFI resolves symbols in the returned local handle. HTTPS uses the
+  same GnuTLS lookup and requires the library to be available.
 - nl-ffi ships as source.  =tools/build-elc.sh= compiles
   =nl-ffi-memory.el= and =nl-ffi.el= of =NGIT_NELISP_ROOT= into
   =lisp/nl-ffi-cache/= under names carrying their size and modification
@@ -322,7 +358,7 @@ The load-time state audit for the image includes these categories.
 |-------+---------------------|
 | Installation paths | =ngit-native--dir=, =ngit-nelisp-root=, =nl-ffi--package-directory=, the FFI loader autoload path, and the Lisp =load-path= entry. All derive from the validated installation. |
 | Loader settings | =ngit-main--building-image= is cleared. =ngit-main--image-elc= and the =require= wrapper record the checked source/bytecode selection. =command-line-args=, =process-environment= and =load-history= are cleared before dumping. |
-| Native state | =ngit-native--sha1-context=, =ngit-native--sha1-functions=, =ngit-native--gnutls-stream=, =ngit-native--lookup-unavailable=, =ngit-native--umask= and =ngit-native--memfd= start nil. =ngit-native--direct=, =ngit-native--fds= and =ngit-native--sizes= start empty. =ngit-native--buffers= and =ngit-native--addresses= hold placeholders. =nl-ffi--libraries= and =nl-ffi--dlsym-cache= are empty and =nl-ffi--library-order= and =nl-ffi--pending-cstring-releases= start nil. |
+| Native state | =ngit-native--sha1-context=, =ngit-native--sha1-functions=, =ngit-native--gnutls-stream=, =ngit-native--lookup-unavailable=, =ngit-native--umask= and =ngit-native--memfd= start nil. =ngit-native--direct=, =ngit-native--fds= and =ngit-native--sizes= start empty. =ngit-native--buffers= and =ngit-native--addresses= hold placeholders. The library handles and HTTP symbol cache start empty. =nl-ffi--libraries= and =nl-ffi--dlsym-cache= are empty and =nl-ffi--library-order= and =nl-ffi--pending-cstring-releases= start nil. |
 | Repository and object caches | =ngit--pack-maps=, =ngit--loose-names=, =ngit--abbrev-cache=, =ngit--cat-file-pack-info=, =ngit--config-normalized=, =ngit--hook-root-cache=, =ngit-wt--top-fds=, =ngit--tree-mode-values=, =ngit--diff-blob-cache=, =ngit-xdiff--split-shared-cache=, =ngit--span-cache=, =ngit--commit-table=, =ngit--tree-data-cache=, =ngit-object--links=,
 =ngit-object--hex-cache= and =ngit-pack--validated-sources= start empty. Packed ref, config, mailmap, worktree, diff, index and hook context starts unset. |
 | Platform and command state | Windows module, symbol, owner and allocation tables start empty on Linux and Windows stdio initialization is skipped. CLI, add, commit, diff, status, grep, show, ref, graph and revision-walk variables are literal defaults. Feature declarations and command dispatch registrations are installation-independent. |

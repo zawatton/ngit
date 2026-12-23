@@ -29,14 +29,32 @@ The native implementation supports *Linux x86_64* and has a
 :CUSTOM_ID: install
 :END:
 
-** Requirements
+** Install the Linux x86-64 bundle
+
+Extract the release archive and add its =bin= directory to =PATH=.
+
+#+begin_src sh
+tar -xzf ngit-2.47.3-linux-x86_64.tar.gz
+export PATH="$PWD/ngit-2.47.3-linux-x86_64/bin:$PATH"
+ngit --version
+#+end_src
+
+The bundle includes NeLisp, compiled Lisp and the codec kernels. Local
+repository commands need a glibc-based Linux system with =/proc= and
+standard shell tools. HTTPS uses =libgnutls.so.30= and trusted CA
+certificates. SSH remotes use OpenSSH. Local path and =file://= remotes
+need no other program. Hooks and helpers run the programs you configure.
+The launcher works through a symlink and the startup cache uses
+=$XDG_CACHE_HOME/ngit= (default =~/.cache/ngit=).
+
+** Requirements for a source installation
 
 | Component | Requirement |
 |-----------+-------------|
 | OS / CPU | Linux x86_64; see the separate Windows setup for Windows x86-64 |
 | Runtime | A compatible standalone NeLisp binary and its =packages/nl-ffi= source |
-| Libraries | None beyond those NeLisp itself loads (GnuTLS =libgnutls.so.30= and zlib =libz.so.1=) |
-| HTTPS | The system's CA certificates |
+| Libraries | NeLisp runtime dependencies; zlib is optional for ngit |
+| HTTPS | GnuTLS =libgnutls.so.30= and the system's CA certificates |
 | Linux transport supervision | Linux pidfds and =/proc= |
 | Startup image cache | GNU coreutils, GNU findutils and util-linux =flock= |
 | SSH remotes | OpenSSH client and a working key/agent configuration |
@@ -96,8 +114,7 @@ command -v ngit
 Add the three =export= lines to your shell's startup file, such as
 =~/.bashrc= or =~/.zshrc=, to keep them in new terminals.
 Keep both checkouts; copying only =bin/ngit= does not install its Lisp modules.
-Add the original =bin= directory to =PATH=: a symlink to the launcher does
-not preserve its relative module lookup.
+Add the original =bin= directory to =PATH= or symlink its =ngit= launcher.
 
 ** Use an existing NeLisp installation
 

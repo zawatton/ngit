@@ -87,7 +87,7 @@ when the host loads nl-ffi's byte code while compiling ngit.")
 ;; as byte code.  `ngit-native--load-nl-ffi' looks for a copy named after
 ;; the size and modification time of its source; build-elc.sh computes
 ;; the same name to decide whether to call this.
-(defun ngit-compile--nl-ffi (outdir srcdir)
+(defun ngit-compile--nl-ffi (outdir srcdir &optional bundled)
   "Compile nl-ffi-memory.el and nl-ffi.el of SRCDIR into OUTDIR."
   (let ((failed 0) (ngit-compile--plain-definitions nil))
     (dolist (name '("nl-ffi-memory" "nl-ffi"))
@@ -95,21 +95,22 @@ when the host loads nl-ffi's byte code while compiling ngit.")
              (attributes (file-attributes source))
              (byte-compile-dest-file-function
               (lambda (_file)
-                (format "%s%s-%d-%d.elc" outdir name
+                (if bundled (concat outdir name ".elc")
+                  (format "%s%s-%d-%d.elc" outdir name
                         (file-attribute-size attributes)
                         (truncate (float-time
-                                   (file-attribute-modification-time attributes)))))))
+                                   (file-attribute-modification-time attributes))))))))
         (unless (byte-compile-file source)
           (setq failed (1+ failed))
           (message "FAILED %s" source))))
     failed))
 
-(when (equal (car command-line-args-left) "--nl-ffi")
-  (pop command-line-args-left)
-  (let ((outdir (file-name-as-directory (pop command-line-args-left)))
+(when (member (car command-line-args-left) '("--nl-ffi" "--bundle-ffi"))
+  (let ((bundled (equal (pop command-line-args-left) "--bundle-ffi"))
+        (outdir (file-name-as-directory (pop command-line-args-left)))
         (srcdir (file-name-as-directory (pop command-line-args-left))))
     (setq command-line-args-left nil)
-    (kill-emacs (if (> (ngit-compile--nl-ffi outdir srcdir) 0) 1 0))))
+    (kill-emacs (if (> (ngit-compile--nl-ffi outdir srcdir bundled) 0) 1 0))))
 
 (let* ((outdir (file-name-as-directory (pop command-line-args-left)))
        (byte-compile-dest-file-function

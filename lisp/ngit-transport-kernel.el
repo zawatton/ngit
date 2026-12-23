@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'ngit-native)
+(declare-function ngit-codec-cache-address "ngit-codec-cache" (name feature program))
 
 (defvar ngit-transport-kernel--directory
   (file-name-directory (or load-file-name buffer-file-name default-directory)))
@@ -46,41 +47,47 @@ Failure is remembered so callers can use their ordinary Lisp fallback."
   (unless ngit-transport-kernel--attempted
     (setq ngit-transport-kernel--attempted t)
     (condition-case err
-        (let* ((binary (ngit-transport-kernel--executable))
-               (source (expand-file-name "ngit-transport-kernel-source.el"
-                                         ngit-transport-kernel--directory))
-               (prefix (make-temp-file "ngit-delta-kernel-"))
-               (artifact (concat prefix ".nelr"))
-               staged published unit address)
-          (unwind-protect
-              (let ((invocation-directory (file-name-directory binary))
-                    (invocation-name (file-name-nondirectory binary))
-                    (command-line-args (cons binary (cdr command-line-args))))
-                (progn
-                  (ngit-transport-kernel--load-compiler binary)
-                  (when (file-exists-p prefix) (ngit-delete-file prefix))
-                  (nelisp-native-load-raw-compile-file
-                   source artifact nil "ngit-transport-kernel"
-                   (nelisp-native-load--running-binary-sha256))
-                  (setq staged
-                        (nelisp-native-unit-stage artifact nil '("ngitDeltaKernel")))
-                  (unless (eq (plist-get staged :status) 'staged)
-                    (error "ngit: delta kernel stage failed: %s"
-                           (or (plist-get staged :reason) staged)))
-                  (setq published
-                        (nelisp-native-unit-publish (plist-get staged :candidate-id)))
-                  (unless (eq (plist-get published :status) 'published)
-                    (error "ngit: delta kernel publish failed: %s"
-                           (or (plist-get published :reason) published)))
-                  (setq unit (plist-get published :unit-id)
-                        address (nelisp-native-unit-address unit "ngitDeltaKernel"))
-                  (unless (and (integerp address) (> address 0))
-                    (error "ngit: delta kernel has no callable address"))
-                  (setq ngit-transport-kernel--unit-id unit
-                        ngit-transport-kernel--address address
-                        ngit-transport-kernel--ready t)))
-            (when (file-exists-p prefix) (ngit-delete-file prefix))
-            (when (file-exists-p artifact) (ngit-delete-file artifact))))
+        (if (file-directory-p (expand-file-name "../kernels" ngit-transport-kernel--directory))
+            (progn
+              (require 'ngit-codec-cache)
+              (setq ngit-transport-kernel--address
+                    (ngit-codec-cache-address 'ngitDeltaKernel 'ngit-transport-kernel-source nil)
+                    ngit-transport-kernel--ready t))
+          (let* ((binary (ngit-transport-kernel--executable))
+                 (source (expand-file-name "ngit-transport-kernel-source.el"
+                                           ngit-transport-kernel--directory))
+                 (prefix (make-temp-file "ngit-delta-kernel-"))
+                 (artifact (concat prefix ".nelr"))
+                 staged published unit address)
+            (unwind-protect
+                (let ((invocation-directory (file-name-directory binary))
+                      (invocation-name (file-name-nondirectory binary))
+                      (command-line-args (cons binary (cdr command-line-args))))
+                  (progn
+                    (ngit-transport-kernel--load-compiler binary)
+                    (when (file-exists-p prefix) (ngit-delete-file prefix))
+                    (nelisp-native-load-raw-compile-file
+                     source artifact nil "ngit-transport-kernel"
+                     (nelisp-native-load--running-binary-sha256))
+                    (setq staged
+                          (nelisp-native-unit-stage artifact nil '("ngitDeltaKernel")))
+                    (unless (eq (plist-get staged :status) 'staged)
+                      (error "ngit: delta kernel stage failed: %s"
+                             (or (plist-get staged :reason) staged)))
+                    (setq published
+                          (nelisp-native-unit-publish (plist-get staged :candidate-id)))
+                    (unless (eq (plist-get published :status) 'published)
+                      (error "ngit: delta kernel publish failed: %s"
+                             (or (plist-get published :reason) published)))
+                    (setq unit (plist-get published :unit-id)
+                          address (nelisp-native-unit-address unit "ngitDeltaKernel"))
+                    (unless (and (integerp address) (> address 0))
+                      (error "ngit: delta kernel has no callable address"))
+                    (setq ngit-transport-kernel--unit-id unit
+                          ngit-transport-kernel--address address
+                          ngit-transport-kernel--ready t)))
+              (when (file-exists-p prefix) (ngit-delete-file prefix))
+              (when (file-exists-p artifact) (ngit-delete-file artifact)))))
       (error (setq ngit-transport-kernel--error (error-message-string err)
                    ngit-transport-kernel--ready nil))))
   ngit-transport-kernel--ready)

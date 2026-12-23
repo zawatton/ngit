@@ -1,11 +1,22 @@
 #!/bin/sh
 # Run ngit (git implemented in NeLisp) with git-style arguments.
-case $0 in
-  */*) ngit_bin_dir=${0%/*} ;;
+ngit_launcher=$0
+case $ngit_launcher in
+  */*) ;;
+  *) ngit_launcher=$(command -v "$ngit_launcher") || exit 1 ;;
+esac
+if [ -L "$ngit_launcher" ]; then
+  ngit_launcher=$(readlink -f -- "$ngit_launcher") || exit 1
+fi
+case $ngit_launcher in
+  */*) ngit_bin_dir=${ngit_launcher%/*} ;;
   *) ngit_bin_dir=. ;;
 esac
 ngit_here=$(CDPATH= cd -P "$ngit_bin_dir/.." && pwd -P) || exit
 ngit_runtime=${NGIT_NELISP:-nelisp}
+if [ -z "${NGIT_NELISP:-}" ] && [ -x "$ngit_here/runtime/nelisp" ]; then
+  ngit_runtime=$ngit_here/runtime/nelisp
+fi
 # The NeLisp runtime drops -q, -Q, --batch and --no-init-file even after
 # "--", so every argument travels with an "@" prefix behind a "--@" marker.
 ngit_version=

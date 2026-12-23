@@ -37,15 +37,32 @@
           (file-attribute-modification-time a)
           (file-attribute-status-change-time a))))
 
+(defun ngit-codec-cache--bundled-p ()
+  (file-directory-p (expand-file-name "kernels" ngit-codec-cache--root)))
+
+(defun ngit-codec-cache--bundle-path (feature)
+  "Locate a portable raw x86-64 kernel for FEATURE's current source."
+  (let ((source (expand-file-name (concat "lisp/" (symbol-name feature) ".el")
+                                  ngit-codec-cache--root)))
+    (expand-file-name
+     (concat "kernels/" (symbol-name feature) "-"
+             (with-temp-buffer
+               (set-buffer-multibyte nil)
+               (insert-file-contents-literally source)
+               (secure-hash 'sha256 (current-buffer))))
+     ngit-codec-cache--root)))
+
 (defun ngit-codec-cache--path (feature binary)
   "Locate FEATURE's cache for BINARY and the current source file."
-  (let* ((source (expand-file-name (concat (symbol-name feature) ".el")
-                                   (expand-file-name "lisp/" ngit-codec-cache--root)))
-         (key (prin1-to-string
-               (list 2 (ngit-codec-cache--fingerprint source)
-                     (ngit-codec-cache--fingerprint binary)))))
-    (expand-file-name (concat (symbol-name feature) "-" (secure-hash 'sha256 key))
-                      ngit-codec-cache--directory)))
+  (if (ngit-codec-cache--bundled-p)
+      (ngit-codec-cache--bundle-path feature)
+    (let* ((source (expand-file-name (concat (symbol-name feature) ".el")
+                                     (expand-file-name "lisp/" ngit-codec-cache--root)))
+           (key (prin1-to-string
+                 (list 2 (ngit-codec-cache--fingerprint source)
+                       (ngit-codec-cache--fingerprint binary)))))
+      (expand-file-name (concat (symbol-name feature) "-" (secure-hash 'sha256 key))
+                        ngit-codec-cache--directory))))
 
 (defun ngit-codec-cache--kernel-hash (address size)
   "Try Linux SHA-256 for cache verification, returning nil if unavailable."
@@ -97,7 +114,7 @@
 
 (defun ngit-codec-cache--ensure (feature binary file)
   "Build FEATURE's missing cache FILE for the running BINARY."
-  (unless (file-exists-p file)
+  (unless (or (file-exists-p file) (ngit-codec-cache--bundled-p))
     (let* ((builder (expand-file-name "tools/build-native-codecs.sh" ngit-codec-cache--root))
            (status (call-process "sh" nil nil nil builder "--missing" binary file
                                  (symbol-name feature))))

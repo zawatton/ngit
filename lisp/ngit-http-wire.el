@@ -10,6 +10,7 @@
 (declare-function ngit-http--string "ngit-transport-http" (text))
 (declare-function ngit-http--url "ngit-transport-http" (url))
 (declare-function ngit-transport--fail "ngit-transport-process" (format-string &rest args))
+(declare-function ngit-http--tls-symbol "ngit-transport-http" (name))
 (declare-function ptr-read-bytes "ext:nelisp" (address size))
 (declare-function ptr-read-u32 "ext:nelisp" (address offset))
 (declare-function ptr-read-u64 "ext:nelisp" (address offset))
@@ -432,9 +433,11 @@
                (+ (ngit-http-wire--clock) (* 1000 (or (plist-get options :connect-timeout) 10)))))
          (ngit-http-wire--speed-end nil)
          (tls (equal (nth 3 parts) "https"))
-         (conn (ngit-http-wire--make
-                :key key :fd (ngit-http-wire--tcp (car endpoint) (cadr endpoint)
-                                                 ngit-http-wire--deadline proxy)))
+         (conn (progn
+                 (when tls (ngit-http--tls-symbol "gnutls_global_init"))
+                 (ngit-http-wire--make
+                  :key key :fd (ngit-http-wire--tcp (car endpoint) (cadr endpoint)
+                                                   ngit-http-wire--deadline proxy))))
          success)
     (unwind-protect
         (progn

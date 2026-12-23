@@ -3,7 +3,7 @@
 ;;; Commentary:
 
 ;; Native I/O works directly with mmap-backed buffers. Linux can use
-;; NeLisp codec kernels or symbols from libraries already mapped at startup.
+;; NeLisp codec kernels or symbols from system libraries.
 
 ;;; Code:
 
@@ -11,11 +11,12 @@
   (file-name-directory (or load-file-name buffer-file-name default-directory)))
 
 (defvar ngit-nelisp-root
-  (let ((env (getenv "NGIT_NELISP_ROOT")))
-    (if (and env (not (string= env "")))
-        (file-name-as-directory env)
-      (expand-file-name "../../nelisp/" ngit-native--dir)))
-  "Root of the NeLisp checkout that provides packages/nl-ffi.")
+  (let ((env (getenv "NGIT_NELISP_ROOT"))
+        (bundle (expand-file-name "../" ngit-native--dir)))
+    (cond ((and env (not (equal env ""))) (file-name-as-directory env))
+          ((file-exists-p (expand-file-name "packages/nl-ffi/src/nl-ffi.el" bundle)) bundle)
+          (t (expand-file-name "../../nelisp/" ngit-native--dir))))
+  "Root of the NeLisp checkout or bundle that provides packages/nl-ffi.")
 
 (require 'ngit-windows (expand-file-name "ngit-windows.el" ngit-native--dir))
 
@@ -35,7 +36,7 @@ replaces it: no loader handle can exist before the loader is loaded."
         (defalias 'nl-ffi-loader-handle-p #'ignore))
       (provide 'nl-ffi-loader))))
 
-(defun ngit-native--load-nl-ffi (src name)
+(defun ngit-native--load-nl-ffi (src name &optional bundle-elc)
   "Load nl-ffi's file NAME from directory SRC.
 tools/build-elc.sh compiles it into lisp/nl-ffi-cache/ under a name
 carrying the source's size and modification time; load that byte code
@@ -43,13 +44,15 @@ when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
   (let* ((source (expand-file-name (concat name ".el") src))
          (attributes (file-attributes source))
          (compiled
-          (and attributes (not (getenv "NGIT_NO_ELC"))
-               (expand-file-name
-                (format "nl-ffi-cache/%s-%d-%d.elc" name
-                        (file-attribute-size attributes)
-                        (truncate (float-time
-                                   (file-attribute-modification-time attributes))))
-                ngit-native--dir))))
+          (cond (bundle-elc (concat source "c"))
+                ((and attributes (not (getenv "NGIT_NO_ELC"))
+                      (not (file-exists-p (expand-file-name ".bundle-elc" src))))
+                 (expand-file-name
+                  (format "nl-ffi-cache/%s-%d-%d.elc" name
+                          (file-attribute-size attributes)
+                          (truncate (float-time
+                                     (file-attribute-modification-time attributes))))
+                  ngit-native--dir)))))
     (load (if (and compiled (file-exists-p compiled)) compiled source) nil t)))
 
 (defvar ngit-native--compiled-codecs nil
@@ -68,15 +71,44 @@ when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
 (autoload 'ngit-native-sha1-stream-close "ngit-native-codec-stream")
 (autoload 'ngit-native--inflate-raw-library "ngit-native-codec-stream")
 
+(declare-function ngit-main--bundle-elc-p "ngit-main" (dir))
+
 (unless (ngit-windows-p)
-  (let ((src (expand-file-name "packages/nl-ffi/src/" ngit-nelisp-root)))
+  (let* ((src (expand-file-name "packages/nl-ffi/src/" ngit-nelisp-root))
+         (bundle-elc (and (not (getenv "NGIT_NO_ELC"))
+                          (fboundp 'ngit-main--bundle-elc-p)
+                          (ngit-main--bundle-elc-p src))))
     (ngit-native--defer-elf-loader src)
     ;; Load memory first so nl-ffi.el can also load from its byte-code cache.
-    (unless (featurep 'nl-ffi-memory) (ngit-native--load-nl-ffi src "nl-ffi-memory"))
-    (unless (featurep 'nl-ffi) (ngit-native--load-nl-ffi src "nl-ffi"))))
+    (unless (featurep 'nl-ffi-memory) (ngit-native--load-nl-ffi src "nl-ffi-memory" bundle-elc))
+    (unless (featurep 'nl-ffi) (ngit-native--load-nl-ffi src "nl-ffi" bundle-elc))))
 
 (defvar ngit-native--direct (make-hash-table :test 'equal))
 (defvar ngit-native--lookup-unavailable nil)
+(defvar ngit-native--library-handles (make-hash-table :test 'equal))
+
+(declare-function nl-ffi--dlopen "ext:nelisp" (soname))
+
+(defun ngit-native--library-symbol (soname symbol)
+  "Resolve SYMBOL in the running process or open SONAME on first use."
+  (if (or ngit-native--lookup-unavailable (not (fboundp 'nl-ffi--dlsym)))
+      0
+    (condition-case err
+        (let ((address (nl-ffi--dlsym 0 symbol)))
+          (if (/= address 0) address
+            (let ((handle (gethash soname ngit-native--library-handles)))
+              (unless handle
+                (setq handle
+                      (puthash soname
+                               (condition-case nil
+                                   (nl-ffi--dlopen soname)
+                                 (nl-ffi-library-open-failed 0))
+                               ngit-native--library-handles)))
+              (if (zerop handle) 0 (nl-ffi--dlsym handle symbol)))))
+      (nl-ffi-unavailable
+       (setq ngit-native--lookup-unavailable err)
+       0))))
+
 (defvar ngit-native--skip-zlib nil)
 (defvar ngit-native--skip-gnutls nil)
 
@@ -89,23 +121,22 @@ when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
 (ngit-native-read-environment)
 
 (defun ngit-native--resolve (symbol)
-  "Resolve SYMBOL from the running process or the Windows codec DLLs."
+  "Resolve codec SYMBOL from the current process or a system library."
   (if (ngit-windows-p)
       (let* ((name (if (string-prefix-p "SHA1" symbol) "libcrypto-3-x64.dll" "zlib1.dll"))
              (directory (getenv "NGIT_WINDOWS_DLL_DIR")))
         (ngit-win-symbol (if (and directory (not (equal directory "")))
                              (expand-file-name name directory) name) symbol))
-    (if (or ngit-native--compiled-codecs ngit-native--lookup-unavailable
-            (if (string-prefix-p "gnutls_" symbol)
-                ngit-native--skip-gnutls ngit-native--skip-zlib)
-            (not (fboundp 'nl-ffi--dlsym)))
-        0
-      (condition-case err
-          (nl-ffi--dlsym 0 symbol)
-        (nl-ffi-unavailable
-         ;; Static NeLisp builds have no process symbol lookup.
-         (setq ngit-native--lookup-unavailable err)
-         0)))))
+    (cond (ngit-native--compiled-codecs 0)
+          ((string-prefix-p "gnutls_" symbol)
+           (if ngit-native--skip-gnutls 0
+             (ngit-native--library-symbol "libgnutls.so.30" symbol)))
+          ((member symbol '("adler32" "compress2" "crc32" "deflate" "deflateEnd"
+                            "deflateInit2_" "inflate" "inflateEnd" "inflateInit2_"
+                            "uncompress" "uncompress2" "zlibVersion"))
+           (if ngit-native--skip-zlib 0
+             (ngit-native--library-symbol "libz.so.1" symbol)))
+          (t 0))))
 
 (defun ngit-native--codec-address (symbol)
   (or (gethash symbol ngit-native--direct)

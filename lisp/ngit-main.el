@@ -89,16 +89,36 @@ tools/compile.el also concatenates their byte code into ngit-core.elc.")
         (mapcar (lambda (arg) (substring arg 1)) (cdr args))
       args)))
 
+(defun ngit-main--bundle-elc-p (dir)
+  "Check the shipped source digests in DIR when loading an image or sources."
+  (let ((stamp (expand-file-name ".bundle-elc" dir)))
+    (when (file-readable-p stamp)
+      (let ((sources (directory-files dir nil "\\.el\\'" nil)))
+        (with-temp-buffer
+          (insert-file-contents stamp)
+          (equal (split-string (buffer-string) "\n" t)
+                 (mapcar
+                  (lambda (name)
+                    (concat (with-temp-buffer
+                              (set-buffer-multibyte nil)
+                              (insert-file-contents-literally (expand-file-name name dir))
+                              (secure-hash 'sha256 (current-buffer)))
+                            " " name))
+                  sources)))))))
+
 (defun ngit-main--fresh-elc-p (dir)
-  (let ((stamp (file-attributes (expand-file-name ".elc-stamp" dir))))
-    (and stamp (not (getenv "NGIT_NO_ELC"))
-         (let ((time (float-time (nth 5 stamp))))
-           (catch 'stale
-             (dolist (el (directory-files-and-attributes dir t "\\.el\\'" t) t)
-               (let ((change (nth 7 el)))
-                 (when (or (> (float-time (nth 6 el)) time)
-                           (and change (> (float-time change) time)))
-                   (throw 'stale nil)))))))))
+  (unless (getenv "NGIT_NO_ELC")
+    (if (file-exists-p (expand-file-name ".bundle-elc" dir))
+        (ngit-main--bundle-elc-p dir)
+      (let ((stamp (file-attributes (expand-file-name ".elc-stamp" dir))))
+        (and stamp
+              (let ((time (float-time (nth 5 stamp))))
+                (catch 'stale
+                  (dolist (el (directory-files-and-attributes dir t "\\.el\\'" t) t)
+                    (let ((change (nth 7 el)))
+                      (when (or (> (float-time (nth 6 el)) time)
+                                (and change (> (float-time change) time)))
+                        (throw 'stale nil)))))))))))
 
 (defun ngit-main--load (dir args &optional resumed)
   (let ((files (copy-sequence ngit-main--core-modules)))
@@ -108,11 +128,9 @@ tools/compile.el also concatenates their byte code into ngit-core.elc.")
       (when (member (car entry) args)
         (dolist (f (cdr entry))
           (unless (member f files) (setq files (append files (list f)))))))
-    ;; tools/build-elc.sh compiles every module and then touches .elc-stamp.
-    ;; Byte code skips NeLisp's first-call cost for each function (tens of
-    ;; ms), so use it only when the stamp is newer than every source file;
-    ;; otherwise load all sources.  NeLisp's `require' always reads the .el,
-    ;; so ngit features are routed to their .elc too.
+    ;; Byte code skips NeLisp's first-call cost for each function. Check
+    ;; freshness once when building an image, and reuse that decision at
+    ;; resume. Route ngit features to their .elc files too.
     (let ((elc (if resumed ngit-main--image-elc (ngit-main--fresh-elc-p dir))))
       (when ngit-main--building-image (setq ngit-main--image-elc elc))
       (when (and elc (not (featurep 'ngit-native)))

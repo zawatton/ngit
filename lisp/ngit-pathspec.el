@@ -189,6 +189,14 @@ that text, and the rest of the pattern has to match the name in it."
               (ngit-wildmatch (substring pattern (length directory))
                               (substring path (length directory)) pathname icase)))))
 
+(defvar ngit-pathspec--gitlink nil
+  "Non-nil when the path to match, given with a slash, is a submodule.")
+
+(defun ngit-pathspec-gitlink-match-p (items path)
+  "Match the submodule PATH, which literal ITEMS may name with a slash."
+  (let ((ngit-pathspec--gitlink t))
+    (ngit-pathspec-match-p items (concat path "/"))))
+
 (defun ngit-pathspec-item-match-p (item path)
   "Whether root-relative PATH is selected by ITEM, ignoring exclusion."
   (if (not (vectorp item))
@@ -227,7 +235,10 @@ that text, and the rest of the pattern has to match the name in it."
                                 (aref item 0) attr-path (aref item 2) (aref item 3)))
                           (and (not (aref item 1)) (ngit--glob-special-p pattern 0)
                                (ngit-wildmatch (if directory (concat pattern "/") pattern)
-                                               (if suffix-trailing (concat path "/") path)
+                                               ;; Wildcards see a submodule without its slash.
+                                               (if (and suffix-trailing
+                                                        (not ngit-pathspec--gitlink))
+                                                   (concat path "/") path)
                                                (aref item 2) (aref item 3)))))))))))
 
 (defun ngit-pathspec-match-p (items path)

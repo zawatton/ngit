@@ -36,10 +36,21 @@
             (aset code (+ at i) (logand 255 (ash delta (* -8 i))))))))
     code))
 
-(defun ngit-codec-build--compile (feature variable binary identity)
+(defun ngit-codec-build--forms (feature variable source)
+  (if variable
+      (progn (require feature) (symbol-value variable))
+    (with-temp-buffer
+      (insert-file-contents source)
+      (let (forms)
+        (condition-case nil
+            (while t (push (read (current-buffer)) forms))
+          (end-of-file (nreverse forms)))))))
+
+(defun ngit-codec-build--compile (feature variable binary identity bundled)
   (let* ((source (expand-file-name (concat "lisp/" (symbol-name feature) ".el")
                                   ngit-codec-cache--root))
-         (path (ngit-codec-cache--path feature binary))
+         (path (if bundled (ngit-codec-cache--bundle-path feature)
+                 (ngit-codec-cache--path feature binary)))
          (key (cons (ngit-codec-build--hash source) identity)))
     (unless (and (file-readable-p path)
                  (file-regular-p path)
@@ -58,10 +69,10 @@
                                    (secure-hash 'sha256 payload nil nil t))
                             (equal key (nth 2 (car (read-from-string
                                                     (substring payload 4 (+ 4 n)))))))))))
-      (require feature)
       (let* ((nelisp-aot-compiler--runtime-entry-params nil)
              (unit (nelisp-aot-compile-to-link-unit
-                    (cons 'seq (symbol-value variable)) :arch 'x86_64 :format 'elf))
+                    (cons 'seq (ngit-codec-build--forms feature variable source))
+                    :arch 'x86_64 :format 'elf))
              (code (ngit-codec-build--link unit))
              (defs (plist-get unit :defuns))
              (symbols (plist-get unit :symbols))
@@ -86,13 +97,15 @@
                 (set-buffer-multibyte nil)
                 (setq-local coding-system-for-write 'no-conversion)
                 (insert (secure-hash 'sha256 payload nil nil t) payload))
-              (unless (equal path (ngit-codec-cache--path feature binary))
+              (unless (equal path (if bundled (ngit-codec-cache--bundle-path feature)
+                                    (ngit-codec-cache--path feature binary)))
                 (error "ngit: codec source or runtime changed during build for %s" feature))
               (rename-file file path t))
           (when (file-exists-p file) (delete-file file)))))))
 
 (let* ((binary (pop command-line-args-left))
-       (selected command-line-args-left)
+       (bundled (equal (car command-line-args-left) "--bundle"))
+       (selected (unless bundled command-line-args-left))
        (compiler (file-name-directory (locate-library "nelisp-aot-compiler")))
        (identity (list (ngit-codec-build--hash binary)
                        (mapcar (lambda (source)
@@ -100,10 +113,13 @@
                                '("nelisp-aot-compiler.el" "nelisp-asm-x86_64.el"
                                  "nelisp-elf-write.el" "nelisp-sexp-layout.el")))))
   (setq command-line-args-left nil)
-  (make-directory ngit-codec-cache--directory t)
+  (make-directory (if bundled (expand-file-name "kernels" ngit-codec-cache--root)
+                    ngit-codec-cache--directory) t)
   (dolist (codec '("checksum" "inflate" "deflate"))
     (when (or (null selected) (member codec selected))
       (ngit-codec-build--compile
        (intern (format "ngit-codec-%s-source" codec))
        (intern (format "ngit-codec-%s--program" codec))
-       binary identity))))
+       binary identity bundled)))
+  (when bundled
+    (ngit-codec-build--compile 'ngit-transport-kernel-source nil binary identity t)))

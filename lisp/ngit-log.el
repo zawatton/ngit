@@ -560,7 +560,9 @@ commit object rather than only its name, parents, tree or refs."
   "Classify log PATH with directory literal intent, including GITLINK entries."
   (let ((ngit-pathspec-tree-walk t))
   (if (eq (cdar ngit--rv-paths) 'magic)
-      (ngit-pathspec-class (caar ngit--rv-paths) (if gitlink (concat path "/") path) dirp)
+      (if (and gitlink (not dirp))
+          (and (ngit-pathspec-gitlink-match-p (caar ngit--rv-paths) path) 'full)
+        (ngit-pathspec-class (caar ngit--rv-paths) path dirp))
    (let ((items nil))
     (dolist (item ngit--rv-paths)
       (if (eq (cdr item) 'directory)

@@ -1,0 +1,17 @@
+ngit for Linux x86-64 (glibc)
+
+Extract the archive and add its bin directory to PATH. You can also
+symlink bin/ngit into a directory on PATH. The bundle can be moved or
+mounted read-only. Its startup cache lives under XDG_CACHE_HOME/ngit
+(default ~/.cache/ngit). The cache uses GNU coreutils, find and flock.
+
+Local repository commands include their NeLisp runtime and codec kernels.
+HTTPS needs libgnutls.so.30 and trusted CA certificates. zlib is optional.
+SSH URLs run the OpenSSH client, with its usual keys, agent and config.
+The SSH server needs Git's upload-pack or receive-pack. Local path and
+file:// remotes need no other program. Hooks and configured helpers run as
+external programs and need their own interpreters and dependencies.
+
+To check the archive, run sha256sum -c on its .sha256 file. Inside the
+bundle, run sha256sum -c MANIFEST to check the files. The NeLisp licence
+is in LICENSE.NeLisp. Source is at https://github.com/zawatton/nelisp.

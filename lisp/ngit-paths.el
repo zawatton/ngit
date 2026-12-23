@@ -59,11 +59,9 @@ TREES says that they come from two tree objects, where directories match more."
  (let ((ngit-pathspec-tree-walk trees))
   (if (null items) changes
     (seq-filter (lambda (change)
-                  (ngit-paths-match-p
-                   items
-                   (if (or (= (aref change 2) #o160000) (= (aref change 4) #o160000))
-                       (concat (aref change 0) "/")
-                     (aref change 0))))
+                  (if (or (= (aref change 2) #o160000) (= (aref change 4) #o160000))
+                      (ngit-pathspec-gitlink-match-p items (aref change 0))
+                    (ngit-pathspec-match-p items (aref change 0))))
                 changes))))
 
 (defun ngit-paths-prefix (repo)

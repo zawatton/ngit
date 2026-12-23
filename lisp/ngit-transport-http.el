@@ -30,13 +30,22 @@
 
 (defvar ngit-http--functions (make-hash-table :test 'equal))
 
+(defun ngit-http--tls-symbol (name)
+  (let ((address (if ngit-native--skip-gnutls 0
+                   (ngit-native--library-symbol "libgnutls.so.30" name))))
+    (when (zerop address)
+      (ngit-transport--fail "fatal: HTTPS requires libgnutls.so.30 (%s unavailable)" name))
+    address))
+
 (defun ngit-http--call (name &rest args)
   "Call an external-library NAME with integer or pointer ARGS."
   (let ((fn (or (gethash name ngit-http--functions)
                 (let ((p (if (ngit-windows-p)
                              (ngit-http--windows-symbol name)
-                           (let ((address (nl-ffi--dlsym 0 name)))
-                             (if (zerop address) (nl-ffi--resolve-via-dlsym name) address)))))
+                           (if (string-prefix-p "gnutls_" name)
+                               (ngit-http--tls-symbol name)
+                             (let ((address (nl-ffi--dlsym 0 name)))
+                               (if (zerop address) (nl-ffi--resolve-via-dlsym name) address))))))
                   (when (zerop p) (ngit-transport--fail "fatal: missing HTTP library function %s" name))
                   (puthash name p ngit-http--functions)))))
     (apply #'ptr-call fn (append args (make-list (- 6 (length args)) 0)))))
