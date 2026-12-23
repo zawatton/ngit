@@ -44,6 +44,12 @@ The progress meter is a Notes workspace tool, not an ngit dependency.
   indent heuristic, function-name hunk headers cut at invalid UTF-8
   like diff.c sane_truncate_line).
 - =lisp/ngit-status.el=, =lisp/ngit-diff.el= — status and diff output.
+- =lisp/ngit-codec-*.el=, =lisp/ngit-native-codec-stream.el= — SHA-1, CRC-32,
+  inflate and deflate compiled by NeLisp, used when GnuTLS or libz is not
+  mapped. =NGIT_NATIVE_CODECS=1= selects them; =NGIT_TEST_MISSING_LIBZ=1=
+  and =NGIT_TEST_MISSING_GNUTLS=1= simulate a missing library. Building them
+  the first time needs GNU Emacs, =flock= and the NeLisp compiler sources
+  (=NGIT_NELISP_COMPILER_ROOT=).
 - =lisp/ngit-write.el= — loose objects (zlib =compress2= at
   core.looseCompression, default 1 as in git), locks, the index writer
   (byte-identical to git: version choice, v4 names, racy-clean smudge,
@@ -107,15 +113,21 @@ The progress meter is a Notes workspace tool, not an ngit dependency.
 - =lisp/ngit-remote.el= (init, remotes), =lisp/ngit-transport.el= (smart
   protocol client, fetch/pull/push and clone) with
   =ngit-transport-process.el= (local and ssh subprocesses),
-  =ngit-transport-http.el= (libcurl smart HTTP(S) discovery and RPCs),
+  =ngit-transport-http.el= (smart HTTP(S) discovery and RPCs),
+  =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
+  only on Windows),
   =ngit-negotiate.el= (Git's default fetch negotiator),
   =ngit-transport-index.el= (received-pack indexing),
   =ngit-transport-delta.el= and =ngit-transport-kernel.el= (delta
   application compiled to native code once per process) and
   =ngit-transport-checkout.el= (parallel initial checkout).
   =ngit-transport-memory.el= plans worker/cache allowances and
-  =tools/transport-memory.py= supervises owned descendants using Linux
-  subreaping and pidfd signals.
+  =ngit-transport-guard.el= supervises owned descendants using Linux
+  subreaping and pidfd signals. The foreground process relays HUP, INT
+  and TERM and waits for cleanup. After SIGKILL, the detached watchdog
+  observes the control pipe close, kills and reaps its descendants, and
+  exits. Its own exit is reaped by the system's adopting process.
+  =tools/transport-memory.py= remains a standalone measurement harness.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
 - =lisp/ngit-patch.el= (format-patch, apply, am), =lisp/ngit-clean.el=,
@@ -143,7 +155,7 @@ times of GNU Emacs, =string-match= is 9 to 18 times slower (a raw-byte class
 such as =[\200-\377]= costs about a millisecond per call), and byte-code
 loops run at GNU byte-code speed. A line split by =string-search= is about 3.6 times faster than the
 =aref= loop, so line and byte scans now use it. Still slow there:
-=secure-hash= (ngit uses libcrypto instead), =string-to-number= with a base,
+=secure-hash= (ngit uses GnuTLS instead), =string-to-number= with a base,
 =maphash= and =mapconcat=. Startup is covered under Byte code below.
 
 In byte code, a string returned by =ptr-read-bytes= is about 20 times
@@ -258,8 +270,8 @@ On NeLisp r101 (2026-12-09) these changes took =rev-parse HEAD= from
   load time because the host Emacs lacks nl-ffi.
 - nl-ffi.el would load its 2400-line ELF loader (12 ms), which only a
   static runtime without dlopen uses.  =ngit-native= autoloads the
-  loader's entry points instead, and opens libcrypto only on the first
-  SHA-1.
+  loader's entry points instead.  SHA-1 comes from GnuTLS and zlib from the
+  libz that NeLisp has already mapped, so no library is opened.
 - nl-ffi ships as source.  =tools/build-elc.sh= compiles
   =nl-ffi-memory.el= and =nl-ffi.el= of =NGIT_NELISP_ROOT= into
   =lisp/nl-ffi-cache/= under names carrying their size and modification
@@ -269,6 +281,96 @@ On NeLisp r101 (2026-12-09) these changes took =rev-parse HEAD= from
 
 The rest is about 27 ms of reading and evaluating the core modules' byte
 code (the reader takes about half) plus the nl-ffi load.
+
+** Saved startup image
+
+=bin/ngit= fingerprints the executable, its adjacent boot files, the
+launcher and builder, the Lisp source and bytecode inventory, and the
+selected NeLisp FFI directory. Executable wrappers use file loading
+because they can choose programs based on their environment. The
+fingerprint includes device, inode,
+size, and nanosecond change and modification times. A symlink to a
+different runtime or FFI root changes the identity. The launcher holds
+open the checked cache directory, executable and image through startup.
+It verifies the image owner's UID and file mode before passing it to
+NeLisp. The standalone loader checks the image header and relocation
+bounds. The local NeLisp source also shows a build-digest check in the
+flat reader. The newer shipped reader rejects the pinned image's packed
+format. These checks do not bind the image to ngit's sources or FFI root;
+the launcher verifies those separately. A nonblocking =flock= serializes rebuilds. The builder verifies
+the new image with the current runtime and renames the image and its
+identity record into place. Readers with mismatched records load files.
+
+The builder uses an empty environment apart from its paths, starts at
+=/= with stdin closed to user input. It loads definitions from the core
+and the modules listed in =ngit-main--lazy-modules=. The image contains no
+repository operation. At resume, NeLisp supplies the
+live command line, process environment and cwd. Ngit closes the three
+launcher descriptors, restores the executable name, reseeds =random=,
+and reads the codec settings from the live environment. A failed build
+leaves =ngit.cold.failed= with the fingerprint, and commands with the same
+fingerprint load files for an hour instead of building again.
+
+The load-time state audit for the image includes these categories.
+
+| State | Values at dump time |
+|-------+---------------------|
+| Installation paths | =ngit-native--dir=, =ngit-nelisp-root=, =nl-ffi--package-directory=, the FFI loader autoload path, and the Lisp =load-path= entry. All derive from the validated installation. |
+| Loader settings | =ngit-main--building-image= is cleared. =ngit-main--image-elc= and the =require= wrapper record the checked source/bytecode selection. =command-line-args=, =process-environment= and =load-history= are cleared before dumping. |
+| Native state | =ngit-native--sha1-context=, =ngit-native--sha1-functions=, =ngit-native--gnutls-stream=, =ngit-native--lookup-unavailable=, =ngit-native--umask= and =ngit-native--memfd= start nil. =ngit-native--direct=, =ngit-native--fds= and =ngit-native--sizes= start empty. =ngit-native--buffers= and =ngit-native--addresses= hold placeholders. =nl-ffi--libraries= and =nl-ffi--dlsym-cache= are empty and =nl-ffi--library-order= and =nl-ffi--pending-cstring-releases= start nil. |
+| Repository and object caches | =ngit--pack-maps=, =ngit--loose-names=, =ngit--abbrev-cache=, =ngit--cat-file-pack-info=, =ngit--config-normalized=, =ngit--hook-root-cache=, =ngit-wt--top-fds=, =ngit--tree-mode-values=, =ngit--diff-blob-cache=, =ngit-xdiff--split-shared-cache=, =ngit--span-cache=, =ngit--commit-table=, =ngit--tree-data-cache=, =ngit-object--links=,
+=ngit-object--hex-cache= and =ngit-pack--validated-sources= start empty. Packed ref, config, mailmap, worktree, diff, index and hook context starts unset. |
+| Platform and command state | Windows module, symbol, owner and allocation tables start empty on Linux and Windows stdio initialization is skipped. CLI, add, commit, diff, status, grep, show, ref, graph and revision-walk variables are literal defaults. Feature declarations and command dispatch registrations are installation-independent. |
+| Transport state | The image build does not run any transport. Kernel =--attempted=, =--ready=, =--error=, =--unit-id= and =--address= start nil. =ngit-transport-kernel--directory= is an installation path. The kernel is prepared in the running process. |
+
+The Linux load-time =ffi:defun= forms in =ngit-native=, =ngit-pack=
+and =ngit-transport-index= install signatures and Lisp wrappers. Lookup
+of zlib and libc addresses happens when those wrappers run. The Windows
+load-time native calls sit behind the platform check. Other saved
+values are literal options, dispatch and format tables, or empty
+per-command state.
+
+On the pinned runtime, five warm starts of each candidate on a local
+24-commit fixture gave the medians below. Each reading is wall
+milliseconds followed by Callgrind millions of instructions. The
+comparison starts NeLisp directly from the image. Launcher validation
+is included in the end-to-end comparison below.
+
+| Preload | Image bytes | rev-parse HEAD | log -20 | Local fetch |
+|---------+-------------+----------------+---------+-------------|
+| Core bytecode | 29,370,094 | 50.8 / 42.4 | 67.5 / 141.8 | 236.6 / 1,169.8 |
+| Core and log/show/branch/grep bytecode | 29,854,709 | 28.5 / 42.4 | 42.6 / 81.4 | 210.7 / 907.8 |
+| Core and all command-module entries | 31,534,178 | 23.5 / 42.6 | 34.2 / 81.6 | 107.0 / 382.9 |
+| Core and log/show/branch/grep source | 33,739,988 | 71.4 / 479.6 | 161.3 / 1,142.6 | 363.5 / 3,838.6 |
+| All eligible bytecode files | 34,073,477 | 26.9 / 54.8 | 31.8 / 89.7 | 109.4 / 323.7 |
+
+The all-file trial excluded Windows process support, the on-demand
+watchdog, and the HTTP module that opens libcurl at load time. The
+command-module image uses less space and starts =rev-parse HEAD= faster.
+
+The pinned artifact compiler failed to find =nelisp-regexp-native-layout=
+for all three output kinds. The newer compiler produced =.nelc= and
+=.neln= for =ngit-rename.el=. Its =elc= mode requires the Emacs host
+helper. Direct loads rejected both artifacts, and the newer replay
+helper reported a missing bytecode replay path for =.nelc= and an
+invalid native section for =.neln=. The source-only startup image
+remains available on both runtimes.
+
+Six interleaved warm runs measured the full launcher against the base
+tree, on the same fixture. Instructions include launcher and helper
+processes recorded by Callgrind. The fetch remote was local and already
+up to date.
+
+| Command | Base ms | Image ms | Base M instructions | Image M instructions |
+|---------+---------+----------+---------------------+----------------------|
+| rev-parse HEAD | 93.0 | 26.6 | 278.9 | 55.8 |
+| status | 76.6 | 34.2 | 308.3 | 91.1 |
+| log -20 | 139.4 | 55.4 | 380.9 | 94.8 |
+| diff HEAD~1 | 133.8 | 67.8 | 349.2 | 132.0 |
+| add x | 122.5 | 51.3 | 326.1 | 99.8 |
+| commit -qm changed | 129.5 | 92.5 | 368.7 | 155.6 |
+| grep x | 107.1 | 37.3 | 385.4 | 87.4 |
+| fetch --quiet origin | 253.0 | 131.3 | 850.1 | 419.2 |
 
 ** Command startup
 

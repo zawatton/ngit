@@ -10,7 +10,8 @@
                     "ngit-changes" "ngit-status" "ngit-xdiff" "ngit-diff"
                     "ngit-write" "ngit-add" "ngit-commit" "ngit-objects"
                     "ngit-pack" "ngit-transport-kernel" "ngit-transport-delta" "ngit-transport-index"))
-    (load (expand-file-name (concat module ".el") directory) nil t)))
+    (load (expand-file-name (concat module ".el") directory) nil t))
+  (push directory load-path))
 
 (condition-case error
     (let* ((ngit-transport-index--workers
@@ -21,7 +22,7 @@
             (if (getenv "NGIT_TRANSPORT_WORKERS") 1
               ngit-transport-index--parallel-threshold))
            (ngit-transport-index--native-threshold
-            (if (getenv "NGIT_TRANSPORT_NATIVE") 1
+            (if (equal (getenv "NGIT_TRANSPORT_NATIVE") "1") 1
               ngit-transport-index--native-threshold))
            (ngit-transport-index--cache-count
             (if (getenv "NGIT_TRANSPORT_CACHE_COUNT")

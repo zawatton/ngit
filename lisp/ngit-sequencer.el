@@ -597,7 +597,7 @@ when the command fails before committing; return 2."
                 (unless (or (string-prefix-p "@@" line) (string-prefix-p "\\ " line))
                   (push line lines)))
               (push (ngit-seq-without-space (apply #'concat (nreverse lines))) parts)))
-          (let ((digest (ngit-unhex (secure-hash 'sha1 (apply #'concat (nreverse parts))))))
+          (let ((digest (ngit-native-sha1 (apply #'concat (nreverse parts)))))
             ;; Git sums the twenty hash octets with little-endian carry.
             (while (< i 20)
               (setq carry (+ carry (aref sum i) (aref digest i)))

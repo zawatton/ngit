@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Bounded policy and cleanup checks, including an executable old-bin control."""
+import ctypes
 import importlib.util
 import hashlib
 import json
@@ -19,6 +20,8 @@ BIN = ROOT / "bin/ngit"
 FIXTURE = ROOT / "test/transport-memory-fixture.py"
 FIXTURE.chmod(0o755)
 ENV = dict(os.environ, NGIT_NELISP=str(FIXTURE))
+REAL = os.environ.get("NGIT_NELISP", "nelisp")
+GUARD = [REAL, "--load", str(ROOT / "test/transport-memory-guard.el")]
 
 
 def run(command, env=ENV, **kwargs):
@@ -32,7 +35,8 @@ def fixture(binary, mode, name, budget="128", extra=()):
     directory.mkdir()
     env = dict(ENV, NGIT_MEMORY_FIXTURE_MODE=mode,
                NGIT_MEMORY_PID_DIR=str(directory), NGIT_MEMORY_BUDGET_MIB=budget)
-    result = run([*extra, str(binary), "-C", ".", "-C", ".", "clone", "a", "b"], env)
+    command = GUARD if binary == BIN else [str(binary), "-C", ".", "-C", ".", "clone", "a", "b"]
+    result = run([*extra, *command], env)
     return result, directory
 
 
@@ -60,7 +64,7 @@ def policy():
     result = run([str(BIN), "status"], env)
     assert result.returncode == 0, result.stderr
     for bad in ("", "0", "-1", "1.5", "abc", " 128"):
-        result = run([str(BIN), "status"], dict(ENV, NGIT_MEMORY_BUDGET_MIB=bad))
+        result = run([str(BIN), "status"], dict(os.environ, NGIT_NELISP=REAL, NGIT_MEMORY_BUDGET_MIB=bad))
         assert result.returncode == 2 and "positive integer" in result.stderr, (bad, result)
     elisp = """(progn (require 'ngit-transport-memory)
       (dolist (pair '((\"8192\" 8 238609294) (\"1536\" 2 134217728) (\"512\" 1 67108864)))
@@ -147,6 +151,7 @@ def cache_copy():
 
 
 def cleanup():
+    assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
     baseline = OUT / "old-ngit"
     baseline.write_bytes(subprocess.check_output(["git", "show", os.environ.get("NGIT_MEMORY_BASE_REV", "e38c3c0") + ":bin/ngit"], cwd=ROOT))
     baseline.chmod(0o755)
@@ -155,11 +160,13 @@ def cleanup():
         old, oldp = fixture(baseline, "private", "old-private")
         assert old.returncode == 0, (old.returncode, old.stderr)
         dead(oldp)
-        new, newp = fixture(BIN, "private", "new-private")
+        # The Lisp watchdog shares NeLisp pages with its caller and still
+        # charges them to the same budget as the fixture.
+        new, newp = fixture(BIN, "private", "new-private", "192")
         assert new.returncode == 137 and "budget exceeded" in new.stderr, new
         dead(newp)
         assert sentinel.poll() is None, "unrelated sentinel killed"
-        shared, sharedp = fixture(BIN, "shared", "new-shared")
+        shared, sharedp = fixture(BIN, "shared", "new-shared", "192")
         assert shared.returncode == 0, shared.stderr
         dead(sharedp)
         zombie, zombiep = fixture(BIN, "zombie", "new-zombie", "512")
@@ -171,19 +178,31 @@ def cleanup():
         orphan, orphanp = fixture(BIN, "orphan", "new-orphan", "512")
         assert orphan.returncode != 0 and "leaving descendants" in orphan.stderr, orphan
         dead(orphanp)
-        directory = OUT / "signal"
-        shutil.rmtree(directory, ignore_errors=True)
-        directory.mkdir()
-        env = dict(ENV, NGIT_MEMORY_FIXTURE_MODE="signal", NGIT_MEMORY_PID_DIR=str(directory), NGIT_MEMORY_BUDGET_MIB="512")
-        process = subprocess.Popen([str(BIN), "fetch"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        deadline = time.monotonic() + 5
-        while len(list(directory.iterdir())) < 3 and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert len(list(directory.iterdir())) == 3
-        process.send_signal(signal.SIGTERM)
-        process.communicate(timeout=5)
-        assert process.returncode == 143, process.returncode
-        dead(directory)
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+            directory = OUT / sig.name
+            shutil.rmtree(directory, ignore_errors=True)
+            directory.mkdir()
+            env = dict(ENV, NGIT_MEMORY_FIXTURE_MODE="signal", NGIT_MEMORY_PID_DIR=str(directory), NGIT_MEMORY_BUDGET_MIB="512")
+            process = subprocess.Popen(GUARD, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            deadline = time.monotonic() + 5
+            while len(list(directory.iterdir())) < 3 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert len(list(directory.iterdir())) == 3, process.poll()
+            process.send_signal(sig)
+            _, stderr = process.communicate(timeout=5)
+            assert process.returncode == (-sig if sig == signal.SIGKILL else 128 + sig), stderr
+            dead(directory)
+            if sig == signal.SIGKILL:
+                # The kernel reparents the watchdog after SIGKILL. This test
+                # owns it as a subreaper so reaping does not depend on PID 1.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    pid, _ = os.waitpid(-1, os.WNOHANG)
+                    if pid:
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("watchdog did not exit")
         assert sentinel.poll() is None
     finally:
         sentinel.terminate()

@@ -268,12 +268,15 @@ def main(mode):
                     check("repeated headers preserve order",["ls-remote",aurl],expected=expected)
                     invariant("ordered repeated headers",bool(auth.requests) and
                               [v for k,v in auth.requests[0][4] if k.lower()=="x-order"]==["first","second"])
-                    with SmartHTTPServer(root,tls=False) as capture:
+                    with SmartHTTPServer(root) as capture:
+                        bundle=root/"redirect-ca.pem"
+                        bundle.write_bytes(Path(auth.ca_file).read_bytes()+Path(capture.ca_file).read_bytes())
+                        trust=["-c","http.sslCAInfo="+str(bundle)]
                         suffix="/info/refs?service=git-upload-pack"
                         auth.routes["/redirect.git"+suffix]=(302,{"Location":capture.url("repo.git")+suffix},b"")
-                        expected=run(["git","ls-remote",capture.url("repo.git")])
+                        expected=run(["git"]+trust+["ls-remote",capture.url("repo.git")])
                         capture.requests.clear()
-                        check("cross origin redirect",["ls-remote",aurl.replace("repo.git","redirect.git")],expected=expected)
+                        check("cross origin redirect",trust+["ls-remote",aurl.replace("repo.git","redirect.git")],expected=expected)
                         invariant("cross origin strips secrets",bool(capture.requests) and all(not any(k.lower() in ("authorization","x-fixture","x-order") for k in r[2]) for r in capture.requests))
                     check("URL secrets redacted",["-C",str(source),"push",aurl,"HEAD:refs/heads/diagnostic"],expected=(0,b"",b""),
                           predicate=lambda r:r[0]==0 and b"password" not in r[2] and b"alice" not in r[2])

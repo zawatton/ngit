@@ -234,9 +234,22 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
             (nreverse helpers) path nil nil)))
 
 (defun ngit-credential--complete (context)
-  (and (assoc "username" (aref context 1)) (assoc "password" (aref context 1))
-       (let ((expiry (cdr (assoc "password_expiry_utc" (aref context 1)))))
+  (let* ((fields (aref context 1)) (expiry (cdr (assoc "password_expiry_utc" fields))))
+    (and (or (assoc "credential" fields)
+             (and (assoc "username" fields) (assoc "password" fields)))
          (or (null expiry) (> (string-to-number expiry) (float-time))))))
+
+(defun ngit-credential-set-challenges (context headers)
+  "Advertise Bearer support to helpers when HEADERS offer a Bearer challenge."
+  (let ((challenges (seq-filter (lambda (entry) (equal (car entry) "www-authenticate"))
+                                headers)))
+    (when (seq-some (lambda (entry)
+                      (string-match-p "\\(?:\\`\\|,[ \t]*\\)[Bb][Ee][Aa][Rr][Ee][Rr]\\(?:[ \t]\\|\\'\\)"
+                                      (cdr entry)))
+                    challenges)
+      (aset context 1
+            (append '(("capability[]" . "authtype")) (aref context 1)
+                    (mapcar (lambda (entry) (cons "wwwauth[]" (cdr entry))) challenges))))))
 
 (defun ngit-credential--command (helper operation)
   (concat
@@ -278,7 +291,9 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                      (unless (equal value (cdr (assoc key (aref context 1))))
                        (ngit-credential--fail)))
                     ((equal key "quit") (setq quit (member (downcase value) '("1" "true" "yes" "on"))))
-                    ((member key '("username" "password" "password_expiry_utc"))
+                    ((or (member key '("username" "password" "password_expiry_utc"))
+                         (and (assoc "capability[]" (aref context 1))
+                              (member key '("authtype" "credential" "ephemeral"))))
                      (let ((entry (assoc key (aref context 1))))
                        (if entry (setcdr entry value) (aset context 1 (append (aref context 1) (list (cons key value))))))))))))))
     quit))
@@ -294,11 +309,22 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
     (while (and helpers (not (ngit-credential--complete context)) (not quit))
       (when (let ((expiry (cdr (assoc "password_expiry_utc" (aref context 1)))))
               (and expiry (<= (string-to-number expiry) (float-time))))
-        (aset context 1 (seq-filter (lambda (entry) (not (member (car entry) '("password" "password_expiry_utc")))) (aref context 1))))
+        (aset context 1 (seq-filter (lambda (entry)
+                                      (not (member (car entry) '("password" "password_expiry_utc"
+                                                                 "authtype" "credential" "ephemeral"))))
+                                    (aref context 1))))
       (setq quit (ngit-credential--parse context
                    (ngit-credential--exchange (ngit-credential--command (pop helpers) "get")
-                                              (ngit-credential--input context) (aref context 5)))))
-    (unless (ngit-credential--complete context) (ngit-credential--fail)))
+                                              (ngit-credential--input context) (aref context 5))))
+      (let ((token (cdr (assoc "credential" (aref context 1)))))
+        (when (and token
+                   (not (and (equal (downcase (or (cdr (assoc "authtype" (aref context 1))) ""))
+                                    "bearer")
+                             (string-match-p "\\`[A-Za-z0-9._~+/-]+=*\\'" token))))
+          (ngit-credential--fail))))
+    (unless (ngit-credential--complete context) (ngit-credential--fail))
+    (aset context 1 (seq-remove (lambda (entry) (equal (car entry) "wwwauth[]"))
+                                (aref context 1))))
   context)
 
 (defun ngit-credential--notify (context operation)
@@ -313,7 +339,10 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
       (nl-ffi-memory-release clock))))
 
 (defun ngit-credential-approve (context)
-  (when (and (ngit-credential--complete context) (not (equal (aref context 4) (aref context 1))))
+  (when (and (ngit-credential--complete context)
+             (not (member (downcase (or (cdr (assoc "ephemeral" (aref context 1))) ""))
+                          '("1" "true" "yes" "on")))
+             (not (equal (aref context 4) (aref context 1))))
     (ngit-credential--notify context "store")
     (aset context 4 (copy-tree (aref context 1)))))
 

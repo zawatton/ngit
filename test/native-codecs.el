@@ -1,0 +1,172 @@
+;;; native-codecs.el --- raw codec differential test driver -*- lexical-binding: t; -*-
+
+(require 'ngit-native)
+(require 'ngit-codec-checksum)
+(require 'ngit-codec-inflate)
+(require 'ngit-codec-deflate)
+
+(let ((mode (getenv "NGIT_CODEC_TEST_MODE")))
+  (unless (and (eq (> (ngit-native--codec-address "gnutls_hash_fast") 0)
+                   (and (member mode '("libraries" "missing-libz")) t))
+               (eq (> (ngit-native--codec-address "uncompress2") 0)
+                   (and (member mode '("libraries" "missing-gnutls")) t)))
+    (error "ngit: unexpected codec dispatch for %s" mode))
+  (princ (format "Codec dispatch: %s\n" mode)))
+
+(defvar read-eval)
+
+(defun ngit-test-codecs--sets (name operation)
+  (with-temp-buffer
+    (insert-file-contents-literally (expand-file-name name (getenv "NGIT_CODEC_FIXTURES")))
+    (let ((index 0) (read-eval nil))
+      (while (progn (skip-chars-forward " \t\r\n") (not (eobp)))
+        (funcall operation index (read (current-buffer)))
+        (setq index (1+ index)))
+      (princ (format "%s: %d cases\n" name index)))))
+
+(defun ngit-test-codecs--hash (source n expected crc adler)
+  (unless (and (equal expected (ngit-native-sha1-pointer source n))
+               (equal expected (ngit-codec-checksum-sha1 source n))
+               (= crc (ngit-codec-checksum-crc32 source n))
+               (= adler (ngit-codec-checksum-adler32 source n)))
+    (error "checksum mismatch, length %d" n))
+  (dolist (split (if (<= n 129) (number-sequence 0 n) (list (/ n 2))))
+    (let ((ctx (ngit-codec-checksum-sha1-create)))
+      (unwind-protect
+          (progn
+            (ngit-codec-checksum-sha1-update ctx source split)
+            (ngit-codec-checksum-sha1-update ctx (+ source split) (- n split))
+            (unless (and (equal expected (ngit-codec-checksum-sha1-final ctx))
+                         (= crc (ngit-codec-checksum-crc32
+                                 (+ source split) (- n split)
+                                 (ngit-codec-checksum-crc32 source split)))
+                         (= adler (ngit-codec-checksum-adler32
+                                   (+ source split) (- n split)
+                                   (ngit-codec-checksum-adler32 source split))))
+              (error "streaming checksum mismatch, length %d split %d" n split)))
+        (ngit-codec-checksum-sha1-release ctx)))))
+
+(let ((output-file (expand-file-name "deflate" (getenv "NGIT_CODEC_FIXTURES"))))
+  (with-temp-buffer
+    (let ((out (current-buffer)))
+      (ngit-test-codecs--sets
+       "hashes"
+       (lambda (index record)
+         (let* ((data (base64-decode-string (nth 0 record)))
+                (n (length data))
+                (capacity (+ n (/ n 8) 128))
+                (source (ngit-native--buffer-address 0 n))
+                (target (ngit-native--buffer-address 1 capacity)))
+           (ptr-write-bytes source data)
+           (ngit-test-codecs--hash source n (base64-decode-string (nth 1 record))
+                                   (nth 2 record) (nth 3 record))
+           (dolist (level (number-sequence -1 9))
+             (let ((r (ngit-codec-deflate source n target capacity level)))
+               (unless (and (= (car r) 0) (<= 6 (cdr r) capacity))
+                 (error "deflate case %d, level %d: %S" index level r))
+               (with-current-buffer out
+                 (insert (format "%d %d %s\n" index level
+                                 (base64-encode-string (ptr-read-bytes target (cdr r)) t)))))
+             (ptr-write-u8 target 1 91)
+             (unless (and (= -5 (car (ngit-codec-deflate source n target 1 level)))
+                          (= 91 (ptr-read-u8 target 1)))
+               (error "deflate bounds case %d, level %d" index level))))))
+      (let ((coding-system-for-write 'no-conversion))
+        (write-region nil nil output-file nil 'silent)))))
+
+(ngit-test-codecs--sets
+ "inflate"
+ (lambda (index record)
+   (let* ((data (base64-decode-string (nth 0 record)))
+          (n (length data))
+          (cap (nth 1 record))
+          (raw (nth 2 record))
+          (consumed (nth 3 record))
+          (wanted (base64-decode-string (nth 4 record)))
+          (source (ngit-native--buffer-address 0 n))
+          (target (ngit-native--buffer-address 1 (1+ cap))))
+     (ptr-write-bytes source data)
+     (ptr-write-u8 target cap 91)
+     (let ((r (ngit-codec-inflate source n target cap raw)))
+       (unless (and (<= 0 (nth 1 r) n) (<= 0 (nth 2 r) cap)
+                    (= 91 (ptr-read-u8 target cap))
+                    (if (< consumed 0)
+                        (memq (car r) '(-3 -5))
+                      (and (= (car r) 0) (= consumed (nth 1 r))
+                           (= (length wanted) (nth 2 r))
+                           (equal wanted (ptr-read-bytes target (length wanted))))))
+         (error "inflate case %d: expected %d compressed bytes, got %S" index consumed r))))))
+
+(ngit-test-codecs--sets
+ "stream"
+ (lambda (index record)
+   (let* ((data (base64-decode-string (nth 0 record)))
+          (raw (nth 1 record))
+          (wanted (base64-decode-string (nth 2 record)))
+          (n (length data))
+          (wire (concat data "next pack entry"))
+          (available (length wire))
+          (source (ngit-native--buffer-address 0 available))
+          (target (ngit-native--buffer-address 1 16)))
+     (ptr-write-bytes source wire)
+     (dotimes (split (1+ n))
+       (let ((ctx (ngit-codec-inflate-stream-open raw))
+             (at 0) (end split) (done nil) (total 0) parts)
+         (unwind-protect
+             (progn
+               (while (not done)
+                 (let* ((dest (+ target (if (= (logand total 1) 0) 0 8)))
+                        (cap 7))
+                   (ptr-write-u8 dest cap 91)
+                   (let* ((r (ngit-codec-inflate-stream-feed
+                              ctx (+ source at) (- end at) dest cap))
+                          (status (nth 0 r))
+                          (consumed (nth 1 r))
+                          (produced (nth 2 r)))
+                     (unless (and (<= 0 consumed (- end at))
+                                  (<= 0 produced cap)
+                                  (<= (+ total produced) (length wanted))
+                                  (= 91 (ptr-read-u8 dest cap)))
+                       (error "stream bounds case %d, split %d: %S" index split r))
+                     (setq at (+ at consumed) total (+ total produced))
+                     (push (ptr-read-bytes dest produced) parts)
+                     (cond ((= status 0) (setq done t))
+                           ((and (= status 1) (< end available)) (setq end available))
+                           ((and (= status -5) (> produced 0)))
+                           (t (error "stream case %d, split %d: %S" index split r))))))
+               (unless (and (= n at) (equal wanted (apply #'concat (nreverse parts))))
+                 (error "stream data case %d, split %d" index split)))
+           (ngit-codec-inflate-stream-close ctx)))))))
+
+;; Cross the 32-bit byte count without allocating a huge input.
+(let* ((ctx (ngit-codec-checksum-sha1-create))
+       (source (ngit-native--buffer-address 0 64))
+       (size (+ (ash 1 32) 37)))
+  (unwind-protect
+      (progn
+        (ptr-write-bytes source (make-string 64 0))
+        (setf (ngit-codec-checksum--sha1-length ctx) (- (ash 1 32) 32))
+        (ngit-codec-checksum-sha1-update ctx source 64)
+        (ngit-codec-checksum-sha1-update ctx source 5)
+        (unless (= size (ngit-codec-checksum--sha1-length ctx))
+          (error "SHA-1 length wrapped at 4 GiB"))
+        (ngit-codec-checksum-sha1-final ctx)
+        (let* ((tail (+ (ngit-codec-checksum--sha1-address ctx) 352))
+               (encoded (ptr-read-bytes (+ tail 56) 8)))
+          (unless (equal encoded (unibyte-string 0 0 0 8 0 0 1 40))
+            (error "SHA-1 padding did not encode the 64-bit message length"))))
+    (ngit-codec-checksum-sha1-release ctx)))
+
+(let* ((stream (ngit-codec-inflate-stream-open t))
+       (state (nl-ffi-memory-address stream))
+       (source (ngit-native--buffer-address 0 8))
+       (target (ngit-native--buffer-address 1 3)))
+  (unwind-protect
+      (progn
+        (ptr-write-bytes source (unibyte-string 1 3 0 252 255 97 98 99))
+        (ptr-write-u64 state 1920 #xfffffffe)
+        (unless (and (equal '(0 8 3) (ngit-codec-inflate-stream-feed stream source 8 target 3))
+                     (= #x100000001 (ptr-read-u64 state 1920))
+                     (equal "abc" (ptr-read-bytes target 3)))
+          (error "Inflate byte count wrapped at 4 GiB")))
+    (ngit-codec-inflate-stream-close stream)))

@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'ngit-objects)
+(require 'ngit-pack)
 
 (defconst ngit-fsck--error-object 1)
 (defconst ngit-fsck--error-reachable 2)
@@ -37,31 +38,11 @@
     (if (string-prefix-p "../" relative) path relative)))
 
 (defun ngit-fsck--object-id (obj)
-  (let ((type (symbol-name (car obj)))
-        (data (cdr obj)))
-    (secure-hash 'sha1
-                 (concat type " " (number-to-string (length data)) "\0" data))))
-
-(defconst ngit-fsck--crc32-table
-  (let ((table (make-vector 256 0)))
-    (dotimes (i 256)
-      (let ((value i))
-        (dotimes (_ 8)
-          (setq value (if (/= 0 (logand value 1))
-                          (logxor #xedb88320 (ash value -1))
-                        (ash value -1))))
-        (aset table i (logand value #xffffffff))))
-    table))
+  (ngit-hex (ngit-native-object-id (car obj) (cdr obj))))
 
 (defun ngit-fsck--crc32 (bytes)
-  "Return the unsigned zlib CRC-32 of BYTES."
-  (let ((crc #xffffffff))
-    (dotimes (i (length bytes))
-      (setq crc
-            (logxor (aref ngit-fsck--crc32-table
-                          (logand (logxor crc (aref bytes i)) 255))
-                    (ash crc -8))))
-    (logand (logxor crc #xffffffff) #xffffffff)))
+  "Return the unsigned CRC-32 of BYTES."
+  (ngit-pack--crc-bytes bytes))
 
 (defun ngit-fsck--pack-records (pack)
   "Return PACK index records [HEX CRC OFFSET], sorted by pack offset."
@@ -99,14 +80,12 @@
              (records (ngit-fsck--pack-records pack)))
         (unless (and (>= idx-end 0)
                      (string= (substring idx-raw idx-end)
-                              (ngit-unhex
-                               (secure-hash 'sha1
-                                            (substring idx-raw 0 idx-end)))))
+                              (ngit-native-sha1 (substring idx-raw 0 idx-end))))
           (ngit-fsck--stderr "error: Packfile index for %s hash mismatch" shown)
           (setq status (logior status ngit-fsck--error-pack)))
         (unless (and (>= end 12)
                      (string= (substring raw end)
-                              (ngit-unhex (secure-hash 'sha1 (substring raw 0 end)))))
+                              (ngit-native-sha1 (substring raw 0 end))))
           (ngit-fsck--stderr "error: %s pack checksum mismatch" shown)
           (setq status (logior status ngit-fsck--error-pack)))
         (let ((rest records))

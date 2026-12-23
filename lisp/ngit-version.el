@@ -8,12 +8,10 @@
 ;;; Code:
 
 (declare-function ngit-native-write-stderr "ngit-native" (string))
-(declare-function ngit-native--resolve "ngit-native" (symbol))
-(declare-function ngit-native--zlib-address "ngit-native" (symbol))
+(declare-function ngit-native--codec-address "ngit-native" (symbol))
 ;; NeLisp FFI primitives; callers guard them with `fboundp' or
 ;; `condition-case'.
 (declare-function ptr-call "ext:nelisp")
-(declare-function ffi:library "ext:nelisp")
 
 ;; Git v2.47.3: help.c (cmd_version/get_version_info) and parse-options.c define
 ;; the command's output and option parsing contract. The exposed release
@@ -147,31 +145,11 @@ ERROR is nil, `help', or a (MESSAGE . USAGE-STREAM) pair."
              (fboundp 'ptr-call)
              (require 'ngit-native nil t)
              (fboundp 'nl-ffi-get-string))
-    (let ((address (ngit-native--zlib-address "zlibVersion")))
+    (let ((address (ngit-native--codec-address "zlibVersion")))
       (when (and (integerp address) (> address 0))
         (let ((pointer (apply #'ptr-call address '(0 0 0 0 0 0))))
           (when (and (integerp pointer) (> pointer 0))
             (nl-ffi-get-string pointer)))))))
-
-(defun ngit-version--curl-version ()
-  "Return libcurl's runtime version when libcurl and the FFI are available."
-  (when (and (eq system-type 'gnu/linux)
-             (require 'ngit-native nil t)
-             (fboundp 'nl-ffi-get-string))
-    (condition-case nil
-        (progn
-          ;; `ffi:library' makes the external symbol resolvable through the
-          ;; same nl-ffi lookup path used by the HTTP transport.
-          (ffi:library "libcurl.so.4")
-          (let ((address (ngit-native--resolve "curl_version")))
-            (when (and (integerp address) (> address 0))
-              (let* ((pointer (apply #'ptr-call address '(0 0 0 0 0 0)))
-                     (full (and (integerp pointer) (> pointer 0)
-                                (nl-ffi-get-string pointer))))
-                (when (and (stringp full)
-                           (string-match "\\`libcurl/\\([^ ]+\\)" full))
-                  (match-string 1 full))))))
-      (error nil))))
 
 (defun ngit-version--build-output ()
   "Print version and host build metadata.
@@ -186,10 +164,10 @@ libraries are not inferred from the running Lisp process."
                  (ngit-version--long-size) (ngit-version--pointer-size)))
   (princ (format "shell-path: %s\n"
                  (if (eq system-type 'windows-nt) "sh" "/bin/sh")))
-  (let ((curl (condition-case nil (ngit-version--curl-version) (error nil)))
-        (zlib (condition-case nil (ngit-version--zlib-version) (error nil))))
-    (when (and (stringp curl) (not (string= curl "")))
-      (princ (format "libcurl: %s\n" curl)))
+  (pcase system-type
+    ('gnu/linux (princ "http: HTTP/1.1 (GnuTLS)\n"))
+    ('windows-nt (princ "http: libcurl\n")))
+  (let ((zlib (ngit-version--zlib-version)))
     (when (and (stringp zlib) (not (string= zlib "")))
       (princ (format "zlib: %s\n" zlib)))))
 

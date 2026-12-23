@@ -2,14 +2,8 @@
 
 ;;; Commentary:
 
-;; NeLisp standalone has no zlib primitive and its interpreter is too slow
-;; for a pure Lisp inflate, so ngit reads file ranges with raw syscalls into
-;; mmap-backed external memory and inflates them with libz's `uncompress2'
-;; through the nl-ffi dlsym path.  Lisp only ever sees the final unibyte
-;; result via `ptr-read-bytes'.
-;;
-;; Linux uses direct syscalls; Windows uses the application's owned OS
-;; adapter and native external compression/crypto DLLs.
+;; Native I/O works directly with mmap-backed buffers. Linux can use
+;; NeLisp codec kernels or symbols from libraries already mapped at startup.
 
 ;;; Code:
 
@@ -58,77 +52,64 @@ when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
                 ngit-native--dir))))
     (load (if (and compiled (file-exists-p compiled)) compiled source) nil t)))
 
+(defvar ngit-native--compiled-codecs nil
+  "Whether to use the raw NeLisp codec kernels.")
+
+(autoload 'ngit-codec-checksum-sha1 "ngit-codec-checksum")
+(autoload 'ngit-codec-checksum-crc32 "ngit-codec-checksum")
+(autoload 'ngit-codec-inflate "ngit-codec-inflate")
+(autoload 'ngit-codec-deflate "ngit-codec-deflate")
+
+(autoload 'ngit-native-object-id "ngit-native-codec-stream")
+(autoload 'ngit-native-object-id-pointer "ngit-native-codec-stream")
+(autoload 'ngit-native-sha1-stream-open "ngit-native-codec-stream")
+(autoload 'ngit-native-sha1-stream-update "ngit-native-codec-stream")
+(autoload 'ngit-native-sha1-stream-final "ngit-native-codec-stream")
+(autoload 'ngit-native-sha1-stream-close "ngit-native-codec-stream")
+(autoload 'ngit-native--inflate-raw-library "ngit-native-codec-stream")
+
 (unless (ngit-windows-p)
- (let ((src (expand-file-name "packages/nl-ffi/src/" ngit-nelisp-root)))
-  (ngit-native--defer-elf-loader src)
-  ;; Memory first: nl-ffi.el would load it from its own directory, which
-  ;; is the cache when nl-ffi.el loads as byte code.
-  (unless (featurep 'nl-ffi-memory) (ngit-native--load-nl-ffi src "nl-ffi-memory"))
-  (unless (featurep 'nl-ffi) (ngit-native--load-nl-ffi src "nl-ffi")))
+  (let ((src (expand-file-name "packages/nl-ffi/src/" ngit-nelisp-root)))
+    (ngit-native--defer-elf-loader src)
+    ;; Load memory first so nl-ffi.el can also load from its byte-code cache.
+    (unless (featurep 'nl-ffi-memory) (ngit-native--load-nl-ffi src "nl-ffi-memory"))
+    (unless (featurep 'nl-ffi) (ngit-native--load-nl-ffi src "nl-ffi"))))
 
-(ffi:library "libz.so.1")
-;; `ffi:defun' is a macro of nl-ffi, which the host Emacs that compiles
-;; this file does not load, so expand the definitions when they load.
-(eval '(progn
-         (ffi:defun ngit-native--sha1 "SHA1"
-           [:pointer :pointer :uint64 :pointer]
-           "SHA1(data, length, output).")
-         (ffi:defun ngit-native--uncompress2 "uncompress2"
-           [:sint32 :pointer :pointer :pointer :pointer]
-           "uncompress2(dest, &destLen, source, &sourceLen).")
-         (ffi:defun ngit-native--compress2 "compress2"
-           [:sint32 :pointer :pointer :pointer :uint64 :sint32]
-           "compress2(dest, &destLen, source, sourceLen, level)."))
-      t))
+(defvar ngit-native--direct (make-hash-table :test 'equal))
+(defvar ngit-native--lookup-unavailable nil)
+(defvar ngit-native--skip-zlib nil)
+(defvar ngit-native--skip-gnutls nil)
 
-(defvar ngit-native--sha1-context nil)
-(defvar ngit-native--sha1-functions nil)
-
-(defvar ngit-native--crypto nil
-  "Non-nil once libcrypto has been declared to nl-ffi.")
-
-(defun ngit-native--declare-crypto ()
-  "Declare libcrypto to nl-ffi unless that was done already."
-  (unless (or ngit-native--crypto (ngit-windows-p))
-    (ffi:library "libcrypto.so.3")
-    (setq ngit-native--crypto t)))
+(defun ngit-native-read-environment ()
+  "Read the codec settings; a startup image calls this in the new process."
+  (setq ngit-native--compiled-codecs
+        (and (eq system-type 'gnu/linux) (equal (getenv "NGIT_NATIVE_CODECS") "1"))
+        ngit-native--skip-zlib (getenv "NGIT_TEST_MISSING_LIBZ")
+        ngit-native--skip-gnutls (getenv "NGIT_TEST_MISSING_GNUTLS")))
+(ngit-native-read-environment)
 
 (defun ngit-native--resolve (symbol)
-  "Resolve a compression or crypto entry for the current platform.
-libcrypto is opened on the first SHA-1 lookup: commands that only read
-refs or objects never hash, and opening it costs 1.6 ms."
+  "Resolve SYMBOL from the running process or the Windows codec DLLs."
   (if (ngit-windows-p)
-      (let* ((crypto (string-prefix-p "SHA1" symbol))
-             (name (if crypto "libcrypto-3-x64.dll" "zlib1.dll"))
+      (let* ((name (if (string-prefix-p "SHA1" symbol) "libcrypto-3-x64.dll" "zlib1.dll"))
              (directory (getenv "NGIT_WINDOWS_DLL_DIR")))
         (ngit-win-symbol (if (and directory (not (equal directory "")))
                              (expand-file-name name directory) name) symbol))
-    (when (string-prefix-p "SHA1" symbol) (ngit-native--declare-crypto))
-    (nl-ffi--resolve-via-dlsym symbol)))
+    (if (or ngit-native--compiled-codecs ngit-native--lookup-unavailable
+            (if (string-prefix-p "gnutls_" symbol)
+                ngit-native--skip-gnutls ngit-native--skip-zlib)
+            (not (fboundp 'nl-ffi--dlsym)))
+        0
+      (condition-case err
+          (nl-ffi--dlsym 0 symbol)
+        (nl-ffi-unavailable
+         ;; Static NeLisp builds have no process symbol lookup.
+         (setq ngit-native--lookup-unavailable err)
+         0)))))
 
-(defvar ngit-native--direct (make-hash-table :test 'equal)
-  "Resolved addresses of the zlib functions, for direct `ptr-call's.")
-
-(defun ngit-native--zlib-call (symbol fallback &rest args)
-  "Call zlib SYMBOL with ARGS (at most six integers) through `ptr-call'.
-`ffi:defun' wrappers convert arguments, miss the build-time table and
-re-resolve the symbol on every call, which costs most of a millisecond;
-the address resolved once by nl-ffi's own lookup is equivalent.  Falls
-back to FALLBACK, the `ffi:defun' wrapper, when that lookup is missing."
-  (let ((addr (ngit-native--zlib-address symbol)))
-    (if (zerop addr)
-        (apply fallback args)
-      (let ((padded (append args (make-list (- 6 (length args)) 0))))
-        (apply #'ptr-call addr padded)))))
-
-(defun ngit-native--zlib-address (symbol)
-  "The resolved address of zlib SYMBOL, or 0 when it cannot be called directly."
+(defun ngit-native--codec-address (symbol)
   (or (gethash symbol ngit-native--direct)
-      (puthash symbol
-               (if (and (or (ngit-windows-p) (fboundp 'nl-ffi--resolve-via-dlsym)) (fboundp 'ptr-call))
-                   (ngit-native--resolve symbol)
-                 0)
-               ngit-native--direct)))
+      (puthash symbol (ngit-native--resolve symbol) ngit-native--direct)))
 
 (defconst ngit-native--sys-close 3)
 (defconst ngit-native--sys-open 2)
@@ -218,11 +199,11 @@ back to FALLBACK, the `ffi:defun' wrapper, when that lookup is missing."
 (defvar ngit-native--fds (make-hash-table :test 'equal)
   "Open read-only descriptors keyed by path; kept for the process lifetime.")
 
-(defvar ngit-native--buffers (make-vector 4 nil)
+(defvar ngit-native--buffers (make-vector 5 nil)
   "Reusable external buffers: 0 read/source, 1 inflate destination,
-2 length words, 3 C strings.  Allocation costs milliseconds here.")
+2 length words, 3 C strings, 4 loose object input.")
 
-(defvar ngit-native--addresses (make-vector 4 0)
+(defvar ngit-native--addresses (make-vector 5 0)
   "The address of each owner in `ngit-native--buffers'.
 `nl-ffi-memory-address' costs about 1.2 us, and reading one commit used
 to ask for four addresses.")
@@ -275,57 +256,26 @@ to ask for four addresses.")
   "Copy unibyte BYTES to ADDR."
   (ptr-write-bytes addr bytes))
 
-(defun ngit-native--sha1-fallback (&rest args)
-  "Call the `ffi:defun' wrapper of SHA1 with ARGS, declaring libcrypto."
-  (ngit-native--declare-crypto)
-  (apply #'ngit-native--sha1 args))
+(defun ngit-native-sha1-pointer (source length)
+  "Return the SHA-1 of LENGTH bytes at SOURCE."
+  (let* ((windows (ngit-windows-p))
+         (fn (ngit-native--codec-address (if windows "SHA1" "gnutls_hash_fast")))
+         (out (ngit-native--buffer-address 2 20)))
+    (cond
+     (windows
+      (unless (and (> fn 0) (= out (ptr-call fn source length out 0 0 0)))
+        (error "ngit: SHA-1 crypto failure"))
+      (ptr-read-bytes out 20))
+     ((and (> fn 0) (= 0 (ptr-call fn 3 source length out 0 0)))
+      (ptr-read-bytes out 20))
+     (t (ngit-codec-checksum-sha1 source length)))))
 
 (defun ngit-native-sha1 (bytes)
-  "Return the twenty-byte SHA-1 of BYTES through the crypto library.
-Standalone secure-hash is interpreted Lisp; hashing a received pack's
-100,000 objects there dominates transport time.  Crypto, like zlib, is
-an external library boundary rather than a delegated Git operation."
+  "Return the twenty-byte SHA-1 of BYTES."
   (let* ((length (length bytes))
-         (source (nl-ffi-memory-address (ngit-native--buffer 0 length)))
-         (output (nl-ffi-memory-address (ngit-native--buffer 2 32))))
+         (source (ngit-native--buffer-address 0 length)))
     (ptr-write-bytes source bytes)
-    (ngit-native--zlib-call "SHA1" #'ngit-native--sha1-fallback source length output)
-    (ptr-read-bytes output 20)))
-
-(defun ngit-native-object-id (type data)
-  "Return the binary Git object name of TYPE and unibyte DATA."
-  (let ((address (nl-ffi-memory-address (ngit-native--buffer 0 (length data)))))
-    (ptr-write-bytes address data)
-    (ngit-native-object-id-pointer type address (length data))))
-
-(defun ngit-native-object-id-pointer (type address length)
-  "Hash a Git object already held at ADDRESS without copying its payload.
-Use an independent SHA_CTX, header and digest allocation: inflate's source,
-destination and length buffers remain live throughout this call."
-  (unless ngit-native--sha1-context
-    ;; OpenSSL's public SHA_CTX occupies 96 bytes.  Reserve 128 for the
-    ;; context, then 32 for the digest and 96 for the small object header.
-    (setq ngit-native--sha1-context (nl-ffi-memory-allocate 256)
-          ngit-native--sha1-functions
-          (vector (ngit-native--resolve "SHA1_Init")
-                  (ngit-native--resolve "SHA1_Update")
-                  (ngit-native--resolve "SHA1_Final")))
-    (dotimes (i 3)
-      (when (zerop (aref ngit-native--sha1-functions i))
-        (error "ngit: missing SHA-1 crypto function"))))
-  (let* ((context (nl-ffi-memory-address ngit-native--sha1-context))
-         (digest (+ context 128)) (header-address (+ context 160))
-         (header (concat (if (symbolp type) (symbol-name type) type) " "
-                         (number-to-string length) "\0"))
-         (functions ngit-native--sha1-functions))
-    (when (> (length header) 96) (error "ngit: invalid object type"))
-    (ptr-write-bytes header-address header)
-    (unless (and (= 1 (ptr-call (aref functions 0) context 0 0 0 0 0))
-                 (= 1 (ptr-call (aref functions 1) context header-address (length header) 0 0 0))
-                 (= 1 (ptr-call (aref functions 1) context address length 0 0 0))
-                 (= 1 (ptr-call (aref functions 2) digest context 0 0 0 0)))
-      (error "ngit: SHA-1 crypto failure"))
-    (ptr-read-bytes digest 20)))
+    (ngit-native-sha1-pointer source length)))
 
 (defun ngit-native-try-open (path)
   "Open PATH read-only and cache the descriptor; return nil when that fails."
@@ -487,26 +437,45 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
             (ngit-win-call "ucrtbase.dll" "_write" 2 addr (length bytes))
           (syscall-direct 1 2 addr (length bytes) 0 0 0))))))
 
+(defun ngit-native-inflate-pointer (source length destination capacity &optional raw)
+  "Inflate native buffers and return (STATUS CONSUMED PRODUCED)."
+  (let ((fn (if raw 0 (ngit-native--codec-address "uncompress2"))))
+    (if (= fn 0)
+        (or (and raw (ngit-native--inflate-raw-library source length destination capacity))
+            (ngit-codec-inflate source length destination capacity raw))
+      (let* ((probe (and (= capacity 0) (not (ngit-windows-p))))
+             (lens (ngit-native--buffer-address 2 (if probe 17 16))))
+        (ptr-write-u64 lens 0 (if probe 1 capacity))
+        (ptr-write-u64 lens 8 length)
+        (let* ((rc (ptr-call fn (if probe (+ lens 16) destination) lens source (+ lens 8) 0 0))
+               (windows (ngit-windows-p))
+               (produced (if windows (ptr-read-u32 lens 0) (ptr-read-u64 lens 0)))
+               (consumed (if windows (ptr-read-u32 lens 8) (ptr-read-u64 lens 8))))
+          (list (if (and probe (> produced 0)) -5 (ngit-native--signed-status rc))
+                consumed (if probe 0 produced)))))))
+
+(defun ngit-native--signed-status (rc)
+  (setq rc (logand rc #xffffffff))
+  (if (>= rc #x80000000) (- rc #x100000000) rc))
+
 (defun ngit-native--inflate-once (src-len dst-cap &optional skip)
-  "Inflate SRC-LEN bytes of the read buffer (from byte SKIP) into a DST-CAP
-buffer.  Return (RC . (DATA . CONSUMED)); DATA is nil unless RC is Z_OK.
-DATA indexes fast (`ngit-native--read-out')."
+  "Inflate the read buffer and return (STATUS DATA . CONSUMED) on success."
   (let* ((da (ngit-native--buffer-address 1 dst-cap))
-         (la (ngit-native--buffer-address 2 16))
          (sa (+ (aref ngit-native--addresses 0) (or skip 0)))
-         (zlib (ngit-native--zlib-address "uncompress2")))
-    (ptr-write-u64 la 0 dst-cap)
-    (ptr-write-u64 la 8 src-len)
-    (let ((rc (if (zerop zlib)
-                  (ngit-native--uncompress2 da la sa (+ la 8))
-                (ptr-call zlib da la sa (+ la 8) 0 0))))
-      ;; The dlsym path returns :sint32 zero-extended; sign-extend it.
-      (setq rc (logand rc #xffffffff))
-      (when (>= rc #x80000000) (setq rc (- rc #x100000000)))
-      (cons rc
-            (and (= rc ngit-native--z-ok)
-                 (cons (ngit-native--read-out da (if (ngit-windows-p) (ptr-read-u32 la 0) (ptr-read-u64 la 0)))
-                       (if (ngit-windows-p) (ptr-read-u32 la 8) (ptr-read-u64 la 8))))))))
+         (fn (ngit-native--codec-address "uncompress2")))
+    (if (and (> dst-cap 0) (> fn 0) (not (ngit-windows-p)))
+        (let ((lens (ngit-native--buffer-address 2 16)))
+          (ptr-write-u64 lens 0 dst-cap)
+          (ptr-write-u64 lens 8 src-len)
+          (let ((rc (ptr-call fn da lens sa (+ lens 8) 0 0)))
+            (if (= rc 0)
+                (cons 0 (cons (ngit-native--read-out da (ptr-read-u64 lens 0))
+                              (ptr-read-u64 lens 8)))
+              (list (ngit-native--signed-status rc)))))
+      (let ((r (ngit-native-inflate-pointer sa src-len da dst-cap)))
+        (cons (car r)
+              (and (= (car r) ngit-native--z-ok)
+                   (cons (ngit-native--read-out da (nth 2 r)) (nth 1 r))))))))
 
 (defun ngit-native-inflate-file (path offset &optional size)
   "Inflate the zlib stream of PATH that starts at OFFSET.
@@ -570,6 +539,21 @@ inflated size.  Return the data, or nil when it does not inflate."
               (t (setq done t)))))
     result))
 
+(defun ngit-native-deflate-pointer (source length destination capacity level)
+  "Deflate native buffers and return the number of bytes written."
+  (let* ((fn (ngit-native--codec-address "compress2"))
+         (result
+          (if (= fn 0)
+              (ngit-codec-deflate source length destination capacity level)
+            (let ((lens (ngit-native--buffer-address 2 16)))
+              (ptr-write-u64 lens 0 capacity)
+              (cons (ngit-native--signed-status
+                     (ptr-call fn destination lens source length level 0))
+                    (if (ngit-windows-p) (ptr-read-u32 lens 0) (ptr-read-u64 lens 0)))))))
+    (unless (= (car result) ngit-native--z-ok)
+      (error "ngit: deflate failed (zlib %d)" (car result)))
+    (cdr result)))
+
 (defun ngit-native-deflate-file (path len level)
   "Return the first LEN bytes of PATH compressed as one zlib stream.
 The data goes through a file because copying a Lisp string into
@@ -578,14 +562,10 @@ native memory costs a primitive call per four bytes."
          (n (prog1 (ngit-native--pread path src 0 len)
               (ngit-native-close path)))
          (cap (+ n (ash n -12) (ash n -14) 64))
-         (da (nl-ffi-memory-address (ngit-native--buffer 1 cap)))
-         (la (nl-ffi-memory-address (ngit-native--buffer 2 16))))
-    (ptr-write-u64 la 0 cap)
-    (let ((rc (logand (ngit-native--zlib-call "compress2" #'ngit-native--compress2 da la (nl-ffi-memory-address src) n level)
-                      #xffffffff)))
-      (unless (= rc ngit-native--z-ok)
-        (error "ngit: deflate of %s failed (zlib %d)" path rc))
-      (ptr-read-bytes da (if (ngit-windows-p) (ptr-read-u32 la 0) (ptr-read-u64 la 0))))))
+         (da (ngit-native--buffer-address 1 cap)))
+    (unless (= n len) (error "ngit: short read from %s" path))
+    (ptr-read-bytes da (ngit-native-deflate-pointer
+                       (nl-ffi-memory-address src) n da cap level))))
 
 (provide 'ngit-native)
 

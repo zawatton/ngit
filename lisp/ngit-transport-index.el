@@ -50,10 +50,14 @@
               (concat "/proc/" (number-to-string (emacs-pid)) "/task")
               nil "\\`[0-9]")) 1))
 
-(unless (ngit-windows-p)
- (ffi:defun ngit-transport-index--memcpy "memcpy"
-           [:pointer :pointer :pointer :uint64]
-           "memcpy(destination, source, count)."))
+(declare-function nl-ffi--dlsym "ext:nelisp" (handle name))
+(declare-function ptr-call "ext:nelisp")
+
+(defun ngit-transport-index--memcpy (destination source count)
+  ;; glibc exposes memcpy as an indirect symbol.
+  (let ((address (nl-ffi--dlsym 0 "memcpy")))
+    (unless (> address 0) (error "ngit: cannot resolve memcpy for pack indexing"))
+    (ptr-call address destination source count 0 0 0)))
 
 (defun ngit-transport-index--data-size (data)
   (if (stringp data) (length data) (aref data 2)))
@@ -69,7 +73,7 @@
         (progn
           (if (ngit-windows-p)
               (ngit-win-call "ucrtbase.dll" "memcpy" destination address size)
-            (ngit-native--zlib-call "memcpy" #'ngit-transport-index--memcpy destination address size))
+            (ngit-transport-index--memcpy destination address size))
           (setq success t)
           (vector owner destination size))
       (unless success (nl-ffi-memory-release owner)))))
@@ -156,21 +160,14 @@ non-delta object, hash the native output in place and set
             (< size 0) (> size #x7fffffff))
     (error "fatal: malformed pack entry bounds"))
   (let* ((available (- ngit-transport-index--map-size 20 data-at))
-         (dst-owner (ngit-native--buffer 1 (max 1 size)))
-         (len-owner (ngit-native--buffer 2 16))
-         (dst (nl-ffi-memory-address dst-owner))
-         (lens (nl-ffi-memory-address len-owner)))
-    (ptr-write-u64 lens 0 size)
-    (ptr-write-u64 lens 8 available)
-    (let ((rc (ngit-native--zlib-call
-               "uncompress2" #'ngit-native--uncompress2 dst lens
-               (+ ngit-transport-index--map-address data-at) (+ lens 8))))
-      (setq rc (logand rc #xffffffff))
-      (when (>= rc #x80000000) (setq rc (- rc #x100000000)))
-      (unless (= rc ngit-native--z-ok)
-        (error "fatal: pack inflate failed at %d (zlib %d)" data-at rc))
-      (unless (= (ptr-read-u64 lens 0) size)
-        (error "fatal: pack entry inflated size mismatch at %d" data-at))
+         (dst (ngit-native--buffer-address 1 (max 1 size)))
+         (result (ngit-native-inflate-pointer
+                  (+ ngit-transport-index--map-address data-at) available dst size))
+         (rc (car result)))
+    (unless (= rc ngit-native--z-ok)
+      (error "fatal: pack inflate failed at %d (zlib %d)" data-at rc))
+    (unless (= (nth 2 result) size)
+      (error "fatal: pack entry inflated size mismatch at %d" data-at))
       (setq ngit-transport-index--inflated-id
             (and direct-type
                  (ngit-native-object-id-pointer direct-type dst size)))
@@ -179,7 +176,7 @@ non-delta object, hash the native output in place and set
                  (if (and direct-type (>= size ngit-transport-index--native-threshold))
                      (ngit-transport-index--native-copy dst size)
                    (ptr-read-bytes dst size)))
-            (ptr-read-u64 lens 8)))))
+            (nth 1 result))))
 
 (defun ngit-transport-index--header (offset)
   (when (or (< offset 12) (>= offset (- ngit-transport-index--map-size 20)))
@@ -452,9 +449,8 @@ non-delta object, hash the native output in place and set
            (prepared (when (and (not (ngit-windows-p))
                                 (>= count ngit-transport-index--parallel-threshold)
                                 (fboundp 'ngit-transport-kernel-prepare))
-                       (unless (ngit-transport-kernel-prepare)
-                         (error "fatal: cannot prepare delta kernel: %s"
-                                ngit-transport-kernel--error))))
+                       ;; Without compiler sources the Lisp code applies deltas.
+                       (ngit-transport-kernel-prepare)))
            (parallel (and (not (ngit-windows-p))
                           (>= count ngit-transport-index--parallel-threshold)
                           (> ngit-transport-index--workers 1)

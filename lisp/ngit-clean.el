@@ -225,7 +225,8 @@ remove_dirs does."
   (let* ((cwd-p (string= (directory-file-name (file-truename directory)) ngit-clean--cwd))
          (ngit-clean--from-cwd (or ngit-clean--from-cwd cwd-p))
          (gone t) (deleted nil))
-    (dolist (path (directory-files directory t nil t))
+    ;; An unsorted list is in the reverse of the order git reads.
+    (dolist (path (nreverse (directory-files directory t nil t)))
       (let ((name (file-name-nondirectory path)))
         (unless (member name '("." ".."))
           (let* ((bytes (if (multibyte-string-p name)

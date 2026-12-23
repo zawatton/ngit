@@ -121,7 +121,8 @@ def count_reads(repo, env, base):
    (ngit-native-write-stderr "AUDIT-CONFIG-READ\\n"))
   (funcall original path))))
 """
-    at = source.rindex('(let ((args (cdr (member "--" command-line-args))))')
+    # After the modules are loaded, before the command runs.
+    at = source.rindex('(kill-emacs (ngit-main args))')
     driver = base / "count-driver.el"
     driver.write_text(source[:at] + injection + source[at:])
     # Discovery reads the local config once for core.bare and core.worktree

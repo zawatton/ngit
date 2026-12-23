@@ -205,14 +205,10 @@
   "Compress DATA at Git's configured zlib LEVEL (default one)."
   (let* ((size (length data)) (capacity (+ size (/ size 8) 64))
          (source (nl-ffi-memory-address (ngit-native--buffer 0 size)))
-         (destination (nl-ffi-memory-address (ngit-native--buffer 1 capacity)))
-         (length-address (nl-ffi-memory-address (ngit-native--buffer 2 8))))
+         (destination (ngit-native--buffer-address 1 capacity)))
     (ptr-write-bytes source data)
-    (ptr-write-u64 length-address 0 capacity)
-    (unless (= 0 (ngit-native--zlib-call "compress2" #'ngit-native--compress2
-                                        destination length-address source size level))
-      (error "ngit: binary patch compression failed"))
-    (ptr-read-bytes destination (ptr-read-u64 length-address 0))))
+    (ptr-read-bytes destination (ngit-native-deflate-pointer
+                                 source size destination capacity level))))
 
 ;;;; Delta creation, ported from diff-delta.c byte for byte
 

@@ -11,22 +11,8 @@
 (require 'ngit-objects)
 (require 'ngit-write)
 
-(unless (ngit-windows-p)
- (ffi:defun ngit-pack--crc32-ffi "crc32"
-  [:uint64 :uint64 :pointer :uint64]
-  "zlib crc32(crc, bytes, length)."))
+(declare-function ptr-call "ext:nelisp")
 
-(defconst ngit-pack--sys-read 0)
-(defconst ngit-pack--sys-write 1)
-(defconst ngit-pack--sys-close 3)
-(defconst ngit-pack--sys-open 2)
-(defconst ngit-pack--sys-socket 41)
-(defconst ngit-pack--sys-accept 43)
-(defconst ngit-pack--sys-sendto 44)
-(defconst ngit-pack--sys-bind 49)
-(defconst ngit-pack--af-alg 38)
-(defconst ngit-pack--sock-seqpacket 5)
-(defconst ngit-pack--msg-more #x8000)
 (defconst ngit-pack--o-wronly #o1)
 (defconst ngit-pack--o-creat #o100)
 (defconst ngit-pack--o-trunc #o1000)
@@ -34,7 +20,7 @@
 (defconst ngit-pack--copy-chunk (* 4 1024 1024))
 
 (defvar ngit-pack--hash-stream nil
-  "Dynamically bound [SOCKET OP VALID] for pack body SHA-1 streaming.")
+  "Dynamically bound SHA-1 stream for the pack body.")
 
 (defvar ngit-pack--payload-temp nil
   "Dynamically bound reusable temp path for large pack payloads.")
@@ -95,13 +81,8 @@
     (while (< done len)
       (let ((n (ngit-native-fd-write fd (+ addr done) (- len done))))
         (when (<= n 0) (error "ngit: pack write failed (errno %d)" (- n)))
-        (when (and ngit-pack--hash-stream (aref ngit-pack--hash-stream 2))
-          (let ((sent (syscall-direct ngit-pack--sys-sendto
-                                      (aref ngit-pack--hash-stream 1)
-                                      (+ addr done) n ngit-pack--msg-more 0 0)))
-            ;; The pack write already succeeded.  A hashing error only loses
-            ;; the optimization; the caller validates by rereading the file.
-            (unless (= sent n) (aset ngit-pack--hash-stream 2 nil))))
+        (when ngit-pack--hash-stream
+          (ngit-native-sha1-stream-update ngit-pack--hash-stream (+ addr done) n))
         (setq done (+ done n))))))
 
 (defun ngit-pack--write-bytes (fd bytes)
@@ -112,8 +93,10 @@
       (ngit-pack--write-pointer fd addr (length bytes)))))
 
 (defun ngit-pack--crc-pointer (crc addr len)
-  (logand (ngit-native--zlib-call "crc32" #'ngit-pack--crc32-ffi crc addr len)
-          #xffffffff))
+  (let ((fn (ngit-native--codec-address "crc32")))
+    (if (= fn 0)
+        (ngit-codec-checksum-crc32 addr len crc)
+      (logand (ptr-call fn crc addr len 0 0 0) #xffffffff))))
 
 (defun ngit-pack--crc-bytes (bytes &optional crc)
   (if (= (length bytes) 0) (or crc 0)
@@ -148,88 +131,30 @@
     crc))
 
 (defun ngit-pack--sha1-stream-open ()
-  "Return [SOCKET OP VALID] for a streaming Linux AF_ALG SHA-1, or nil."
-  (let ((sock (if (ngit-windows-p) -1
-                (syscall-direct ngit-pack--sys-socket ngit-pack--af-alg
-                                ngit-pack--sock-seqpacket 0 0 0 0))))
-    (when (>= sock 0)
-      (let* ((sa (ngit-native--buffer 2 88))
-             (addr (nl-ffi-memory-address sa)))
-        (dotimes (i 88) (ptr-write-u8 addr i 0))
-        (ptr-write-u8 addr 0 ngit-pack--af-alg)
-        (ptr-write-u8 addr 1 0)
-        (ptr-write-bytes (+ addr 2) "hash")
-        (ptr-write-bytes (+ addr 24) "sha1")
-        (let ((rc (syscall-direct ngit-pack--sys-bind sock addr 88 0 0 0)))
-          (if (< rc 0)
-              (progn (syscall-direct ngit-pack--sys-close sock 0 0 0 0 0) nil)
-            (let ((op (syscall-direct ngit-pack--sys-accept sock 0 0 0 0 0)))
-              (if (< op 0)
-                  (progn (syscall-direct ngit-pack--sys-close sock 0 0 0 0 0) nil)
-                (vector sock op t)))))))))
-
-(defun ngit-pack--sha1-stream-close (stream)
-  (when stream
-    (when (>= (aref stream 1) 0)
-      (syscall-direct ngit-pack--sys-close (aref stream 1) 0 0 0 0 0)
-      (aset stream 1 -1))
-    (when (>= (aref stream 0) 0)
-      (syscall-direct ngit-pack--sys-close (aref stream 0) 0 0 0 0 0)
-      (aset stream 0 -1))))
+  (unless (ngit-windows-p) (ngit-native-sha1-stream-open)))
 
 (defun ngit-pack--sha1-stream-final (stream)
-  "Finish STREAM and return its binary SHA-1, or nil to request rereading."
   (when stream
-    (unwind-protect
-        (when (aref stream 2)
-          ;; A zero-length send without MSG_MORE terminates the hash request.
-          (when (= (syscall-direct ngit-pack--sys-sendto
-                                   (aref stream 1) 0 0 0 0 0) 0)
-            (let* ((owner (ngit-native--buffer 0 20))
-                   (addr (nl-ffi-memory-address owner))
-                   (got (syscall-direct ngit-pack--sys-read
-                                        (aref stream 1) addr 20 0 0 0)))
-              (and (= got 20) (ptr-read-bytes addr 20)))))
-      (ngit-pack--sha1-stream-close stream))))
+    (unwind-protect (ngit-native-sha1-stream-final stream)
+      (ngit-native-sha1-stream-close stream))))
 
 (defun ngit-pack--sha1-file (path len)
-  "Return the binary SHA-1 of the first LEN bytes of PATH using Linux AF_ALG."
-  (let ((sock (if (ngit-windows-p) -1
-                (syscall-direct ngit-pack--sys-socket ngit-pack--af-alg
-                                ngit-pack--sock-seqpacket 0 0 0 0))))
-    (if (< sock 0)
-        ;; Seccomp profiles sometimes deny AF_ALG; libcrypto is also native.
-        (ngit-native-sha1 (ngit-native-read-bytes path 0 len))
+  "Return binary SHA-1 of the first LEN bytes of PATH."
+  (if (ngit-windows-p)
+      (ngit-native-sha1 (ngit-native-read-bytes path 0 len))
+    (let* ((address (ngit-native--buffer-address 0 (max 1 (min len ngit-pack--copy-chunk))))
+           (stream (ngit-native-sha1-stream-open))
+           (at 0))
       (unwind-protect
-        (let* ((sa (ngit-native--buffer 2 88))
-               (addr (nl-ffi-memory-address sa)))
-          (dotimes (i 88) (ptr-write-u8 addr i 0))
-          (ptr-write-u8 addr 0 ngit-pack--af-alg)
-          (ptr-write-u8 addr 1 0)
-          (ptr-write-bytes (+ addr 2) "hash")
-          (ptr-write-bytes (+ addr 24) "sha1")
-          (let ((rc (syscall-direct ngit-pack--sys-bind sock addr 88 0 0 0)))
-            (when (< rc 0) (error "ngit: AF_ALG SHA-1 bind failed (errno %d)" (- rc))))
-          (let ((op (syscall-direct ngit-pack--sys-accept sock 0 0 0 0 0)))
-            (when (< op 0) (error "ngit: AF_ALG SHA-1 accept failed (errno %d)" (- op)))
-            (unwind-protect
-                (let ((fd (ngit-native--open path)) (at 0) (left len))
-                  (while (> left 0)
-                    (let* ((want (min left ngit-pack--copy-chunk))
-                           (owner (ngit-native--buffer 0 want))
-                           (got (ngit-native--pread path owner at want))
-                           (flags (if (> left got) ngit-pack--msg-more 0))
-                           (sent (syscall-direct ngit-pack--sys-sendto op
-                                                 (nl-ffi-memory-address owner) got flags 0 0)))
-                      (unless (= sent got) (error "ngit: AF_ALG SHA-1 send failed"))
-                      (setq at (+ at got) left (- left got))))
-                  (let* ((owner (ngit-native--buffer 0 20))
-                         (got (syscall-direct ngit-pack--sys-read op
-                                              (nl-ffi-memory-address owner) 20 0 0 0)))
-                    (unless (= got 20) (error "ngit: AF_ALG SHA-1 read failed"))
-                    (ptr-read-bytes (nl-ffi-memory-address owner) 20)))
-              (syscall-direct ngit-pack--sys-close op 0 0 0 0 0))))
-        (syscall-direct ngit-pack--sys-close sock 0 0 0 0 0)))))
+          (progn
+            (while (< at len)
+              (let* ((want (min (- len at) ngit-pack--copy-chunk))
+                     (got (ngit-native--pread-at path address at want)))
+                (unless (= got want) (error "ngit: short read from %s" path))
+                (ngit-native-sha1-stream-update stream address got)
+                (setq at (+ at got))))
+            (ngit-native-sha1-stream-final stream))
+        (ngit-native-sha1-stream-close stream)))))
 
 (defun ngit-pack--parse-header-bytes (h offset &optional hash-width)
   "Parse entry bytes H at absolute OFFSET; return [TYPE SIZE DATA-OFF BASE]."
@@ -406,21 +331,16 @@ a large Lisp-string-to-native copy for blobs."
             (ngit-write-file tmp payload)
             (setq got (prog1 (ngit-native--pread tmp src 0 n)
                         (ngit-native-close tmp))))
+          (unless (= got n) (error "ngit: short read from %s" tmp))
           (let* ((cap (+ got (ash got -12) (ash got -14) 64))
-                 (dst (ngit-native--buffer 1 cap))
-                 (da (nl-ffi-memory-address dst))
-                 (la (nl-ffi-memory-address (ngit-native--buffer 2 16))))
-            (ptr-write-u64 la 0 cap)
-            (let ((rc (logand (ngit-native--zlib-call
-                               "compress2" #'ngit-native--compress2 da la
-                               (nl-ffi-memory-address src) got level) #xffffffff)))
-              (unless (= rc 0) (error "ngit: pack deflate failed (zlib %d)" rc))
-              (let* ((zlen (ptr-read-u64 la 0))
-                     (crc (ngit-pack--crc-bytes header)))
-                (ngit-pack--write-bytes fd header)
-                (setq crc (ngit-pack--crc-pointer crc da zlen))
-                (ngit-pack--write-pointer fd da zlen)
-                (cons crc (+ (length header) zlen))))))
+                 (da (ngit-native--buffer-address 1 cap))
+                 (zlen (ngit-native-deflate-pointer
+                        (nl-ffi-memory-address src) got da cap level))
+                 (crc (ngit-pack--crc-bytes header)))
+            (ngit-pack--write-bytes fd header)
+            (setq crc (ngit-pack--crc-pointer crc da zlen))
+            (ngit-pack--write-pointer fd da zlen)
+            (cons crc (+ (length header) zlen))))
       (when (and own-temp tmp (file-exists-p tmp)) (ngit-delete-file tmp)))))
 
 (defun ngit-pack--compression-level (repo)
@@ -590,30 +510,17 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
           (catch 'fallback
             (let* ((compressed (ngit-native--buffer 0 compressed-size))
                    (got (ngit-native--pread path compressed 0 compressed-size))
-                   (head-owner (ngit-native--buffer 1 128))
-                   (head-address (nl-ffi-memory-address head-owner))
-                   (lengths (ngit-native--buffer 2 16))
-                   (length-address (nl-ffi-memory-address lengths)))
+                   (head-address (ngit-native--buffer-address 1 128)))
               (unless (= got compressed-size)
                 (error "ngit: short read of loose object %s" hex))
-              ;; A bounded first inflate reveals the textual loose-object
-              ;; header without constructing the full payload in Lisp.
-              (ptr-write-u64 length-address 0 128)
-              (ptr-write-u64 length-address 8 compressed-size)
-              (let ((rc (logand
-                         (ngit-native--zlib-call
-                          "uncompress2" #'ngit-native--uncompress2
-                          head-address length-address
-                          (nl-ffi-memory-address compressed) (+ length-address 8))
-                         #xffffffff)))
-                (when (>= rc #x80000000) (setq rc (- rc #x100000000)))
-                (unless (or (= rc ngit-native--z-ok)
-                            (= rc ngit-native--z-buf-error))
-                  (throw 'fallback nil)))
-              (let* ((head-length (ptr-read-u64 length-address 0))
+              (let* ((head-result (ngit-native-inflate-pointer
+                                   (nl-ffi-memory-address compressed) got head-address 128))
+                     (head-length (nth 2 head-result))
                      (head (ptr-read-bytes head-address head-length))
                      (space (ngit--byte-pos head ?\s 0))
                      (nul (and space (ngit--byte-pos head 0 (1+ space)))))
+                (unless (memq (car head-result) (list ngit-native--z-ok ngit-native--z-buf-error))
+                  (throw 'fallback nil))
                 (unless (and space (> space 0) nul (> nul (1+ space)))
                   (throw 'fallback nil))
                 (let* ((type-name (substring head 0 space))
@@ -633,17 +540,10 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
                     (let* ((raw-size (+ header-size payload-size))
                            (raw (ngit-native--buffer 1 raw-size))
                            (raw-address (nl-ffi-memory-address raw)))
-                      (ptr-write-u64 length-address 0 raw-size)
-                      (ptr-write-u64 length-address 8 compressed-size)
-                      (let ((rc (logand
-                                 (ngit-native--zlib-call
-                                  "uncompress2" #'ngit-native--uncompress2
-                                  raw-address length-address
-                                  (nl-ffi-memory-address compressed)
-                                  (+ length-address 8))
-                                 #xffffffff)))
-                        (unless (and (= rc 0)
-                                     (= (ptr-read-u64 length-address 0) raw-size))
+                      (let ((result (ngit-native-inflate-pointer
+                                     (nl-ffi-memory-address compressed)
+                                     compressed-size raw-address raw-size)))
+                        (unless (and (= (car result) 0) (= (nth 2 result) raw-size))
                           (throw 'fallback nil)))
                       (unless (string= (ptr-read-bytes raw-address header-size)
                                        (substring head 0 header-size))
@@ -657,18 +557,10 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
                         (ngit-pack--write-bytes fd pack-head)
                         (let* ((cap (+ payload-size (ash payload-size -12)
                                        (ash payload-size -14) 64))
-                               (packed (ngit-native--buffer 0 cap))
-                               (packed-address (nl-ffi-memory-address packed)))
-                          (ptr-write-u64 length-address 0 cap)
-                          (let ((rc (logand
-                                     (ngit-native--zlib-call
-                                      "compress2" #'ngit-native--compress2
-                                      packed-address length-address
-                                      (+ raw-address header-size) payload-size level)
-                                     #xffffffff)))
-                            (unless (= rc 0)
-                              (error "ngit: pack deflate failed (zlib %d)" rc)))
-                          (let ((packed-size (ptr-read-u64 length-address 0)))
+                               (packed-address (ngit-native--buffer-address 0 cap)))
+                          (let ((packed-size (ngit-native-deflate-pointer
+                                              (+ raw-address header-size) payload-size
+                                              packed-address cap level)))
                             (setq crc (ngit-pack--crc-pointer
                                        crc packed-address packed-size))
                             (ngit-pack--write-pointer fd packed-address packed-size)
@@ -924,9 +816,10 @@ TRUSTED skips textual OID validation for a caller-provided graph closure."
                 (setq position (+ position (nth 2 r))))))
           (unless (= (length records) count)
             (error "ngit: packed %d objects, expected %d" (length records) count))
-          (let ((stream-sum (ngit-pack--sha1-stream-final ngit-pack--hash-stream)))
-            ;; Disable streaming before writing the checksum trailer itself.
-            (setq ngit-pack--hash-stream nil)
+          (let* ((stream ngit-pack--hash-stream)
+                 (stream-sum (progn
+                               (setq ngit-pack--hash-stream nil)
+                               (ngit-pack--sha1-stream-final stream))))
             (let* ((sum (or stream-sum (ngit-pack--sha1-file tmp position)))
                    (hex (ngit-hex sum))
                    (pack-path (concat base-name "-" hex ".pack"))
@@ -940,7 +833,7 @@ TRUSTED skips textual OID validation for a caller-provided graph closure."
                 (ngit-write-file idx-tmp (ngit-pack--idx-bytes records sum))
                 (ngit-rename-file idx-tmp idx-path t))
               hex)))
-      (ngit-pack--sha1-stream-close ngit-pack--hash-stream)
+      (ngit-native-sha1-stream-close ngit-pack--hash-stream)
       (when (stringp ngit-pack--payload-temp)
         (ngit-native-close ngit-pack--payload-temp)
         (when (file-exists-p ngit-pack--payload-temp)

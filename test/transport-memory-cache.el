@@ -1,5 +1,6 @@
 ;;; transport-memory-cache.el --- reject needless direct copies -*- lexical-binding: t; -*-
 (let ((directory (expand-file-name "lisp/" (getenv "NGIT_MEMORY_CACHE_SOURCE"))))
+  (push directory load-path)
   (dolist (module '("ngit-native" "ngit-store" "ngit-rev" "ngit-cli"
                     "ngit-config" "ngit-match" "ngit-index" "ngit-worktree"
                     "ngit-changes" "ngit-status" "ngit-xdiff" "ngit-diff"

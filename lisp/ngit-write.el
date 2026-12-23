@@ -84,7 +84,13 @@ With MODE, set final permissions after writing, before the rename."
   "Store DATA as a loose object of TYPE (a string); return its 20-byte name.
 With DRY-RUN, only compute the name."
   (let* ((obj (concat type " " (number-to-string (length data)) "\0" data))
-         (bin (ngit-native-sha1 obj))
+         (size (length obj))
+         (source (unless (ngit-windows-p) (ngit-native--buffer-address 4 size)))
+         (bin (if source
+                  (progn
+                    (ngit-native--write-bytes source obj)
+                    (ngit-native-sha1-pointer source size))
+                (ngit-native-sha1 obj)))
          (hex (ngit-hex bin))
          (level (unless dry-run (ngit--loose-level repo))))
     (when (and dry-run (boundp 'ngit--dry-object-data) ngit--dry-object-data
@@ -96,8 +102,13 @@ With DRY-RUN, only compute the name."
              (tmp (concat dir "tmp_obj_" (number-to-string (emacs-pid))
                           "_" (number-to-string (random 1000000000)))))
         (ngit-make-directory dir t)
-        (ngit-write-file tmp obj t nil 'defer)
-        (ngit-write-file tmp (ngit-native-deflate-file tmp (length obj) level))
+        (if source
+            (let* ((cap (+ size (ash size -12) (ash size -14) 64))
+                   (dest (ngit-native--buffer-address 1 cap))
+                   (written (ngit-native-deflate-pointer source size dest cap level)))
+              (ngit-write-file tmp (ngit-native--read-out dest written) t nil 'defer))
+          (ngit-write-file tmp obj t nil 'defer)
+          (ngit-write-file tmp (ngit-native-deflate-file tmp size level)))
         (unless (ngit-windows-p) (set-file-modes tmp #o444))
         (ngit-rename-file tmp path t)
         (ngit-abbrev-forget)))

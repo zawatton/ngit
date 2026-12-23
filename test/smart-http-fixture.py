@@ -16,7 +16,8 @@ class SmartHTTPServer(contextlib.AbstractContextManager):
     def __init__(self, root, tls=True, auth=None, headers=None, routes=None,
                  chunked=False, hostname="localhost", before_rpc=None,
                  forward_protocol=False, rewrite_response=None,
-                 backend_env=None, run_process=None):
+                 backend_env=None, run_process=None, keep_alive=False,
+                 family=None, certificate=None, client_ca=None):
         self.root = Path(root).resolve()
         self.tls, self.auth = tls, auth
         self.headers = headers or {}
@@ -30,10 +31,15 @@ class SmartHTTPServer(contextlib.AbstractContextManager):
         self.rewrite_response = rewrite_response
         self.backend_env = backend_env
         self.run_process = run_process or subprocess.run
+        self.keep_alive, self.family, self.certificate = keep_alive, family, certificate
+        self.client_ca = client_ca
+        self.clients = []
 
     def __enter__(self):
         owner = self
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1" if owner.keep_alive else "HTTP/1.0"
+
             def log_message(self, *args):
                 pass
 
@@ -60,15 +66,18 @@ class SmartHTTPServer(contextlib.AbstractContextManager):
                 else:
                     body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 self.request_body = body
+                owner.clients.append(self.client_address)
                 owner.requests.append((self.command, self.path, dict(self.headers), body,
                                        list(self.headers.items())))
                 if owner.auth and self.headers.get("Authorization") != "Basic " + base64.b64encode(owner.auth.encode()).decode():
                     self.send_response(401)
                     self.send_header("WWW-Authenticate", 'Basic realm="fixture"')
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 if any(self.headers.get(k) != v for k, v in owner.headers.items()):
                     self.send_response(403)
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 if self.path in owner.routes:
@@ -134,18 +143,27 @@ class SmartHTTPServer(contextlib.AbstractContextManager):
                 error = sys.exc_info()[1]
                 if not isinstance(error, (ConnectionResetError, BrokenPipeError, ssl.SSLError)):
                     owner.errors.append(repr(error))
-        self.server = Server(("127.0.0.1", 0), Handler)
+        if self.family is not None:
+            Server.address_family = self.family
+        address = "::1" if self.hostname == "[::1]" else "127.0.0.1"
+        self.server = Server((address, 0), Handler)
         self.temp = tempfile.TemporaryDirectory(prefix="ngit-http-cert-")
         self.ca_file = str(Path(self.temp.name) / "cert.pem")
         if self.tls:
             key = str(Path(self.temp.name) / "key.pem")
-            self.run_process(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                            "-keyout", key, "-out", self.ca_file, "-days", "1",
-                            "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           env=self.backend_env, timeout=20)
+            if self.certificate:
+                self.ca_file, key = self.certificate
+            else:
+                self.run_process(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                                "-keyout", key, "-out", self.ca_file, "-days", "1",
+                                "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+                               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=self.backend_env, timeout=20)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(self.ca_file, key)
+            if self.client_ca:
+                ctx.load_verify_locations(self.client_ca)
+                ctx.verify_mode = ssl.CERT_REQUIRED
             self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

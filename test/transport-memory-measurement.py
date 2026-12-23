@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Same-source real clone PSS/time comparison against immutable baseline.
 
-Both samples include this lane's supervisor overhead; baseline is observed,
-not budget-enforced, and retains its original index/checkout policy.  This is
+Both samples include the same outer observer. The changed launcher supplies
+its own enforcement, and the baseline retains its original index/checkout policy.  This is
 a reproducible cache-heavy 128 MiB object fixture, not a general speed claim.
 Evidence is reused only if all source, harness and runtime hashes match.
 """
@@ -31,7 +31,8 @@ def run(args, **kwargs):
     return subprocess.run([str(arg) for arg in args], check=True, timeout=150, **kwargs)
 
 
-sources = [ROOT / "bin/ngit", ROOT / "tools/transport-memory.py", Path(__file__), *sorted((ROOT / "lisp").glob("*.el"))]
+sources = [ROOT / "bin/ngit", ROOT / "tools/transport-memory.py", Path(__file__),
+           *sorted((ROOT / "tools").glob("startup-image.*")), *sorted((ROOT / "lisp").glob("*.el"))]
 manifest = {str(path.relative_to(ROOT)): sha(path) for path in sources}
 manifest["runtime_sha256"] = sha(RUNTIME)
 manifest["runtime_path"] = str(RUNTIME)
@@ -80,15 +81,11 @@ for name, tree in (("baseline", baseline), ("changed", ROOT)):
     shutil.rmtree(target, ignore_errors=True)
     report = OUT / (name + ".json")
     with (OUT / (name + ".log")).open("w") as log:
-        # Both commands are wrapped once with identical measurement overhead.
-        # The changed launcher would otherwise add a second supervisor; run
-        # its exact encoded runtime command directly for this comparison.
-        if name == "baseline":
-            command = [str(tree / "bin/ngit"), "clone", "-q", "--template=", "file://" + str(source), str(target)]
-        else:
-            command = [str(RUNTIME), "--load", str(tree / "lisp/ngit-main.el"), "--", "--@", "@clone", "@-q", "@--template=", "@file://" + str(source), "@" + str(target)]
-        flags = ["--observe"] if name == "baseline" else []
-        run([sys.executable, ROOT / "tools/transport-memory.py", *flags, "--report", report, "--", *command], env=env, stdout=log, stderr=log)
+        command = [str(tree / "bin/ngit"), "clone", "-q", "--template=",
+                   "file://" + str(source), str(target)]
+        # Observe the real launcher without enforcing a second budget.
+        run([sys.executable, ROOT / "tools/transport-memory.py", "--observe",
+             "--report", report, "--", *command], env=env, stdout=log, stderr=log)
     state = subprocess.check_output(["git", "-C", str(target), "ls-files", "--stage"], env=env)
     refs = subprocess.check_output(["git", "-C", str(target), "for-each-ref", "--format=%(refname) %(objectname) %(symref)"], env=env)
     assert all(sha(target / f"blob-{i:03}.dat") == sha(source / f"blob-{i:03}.dat") for i in range(64))

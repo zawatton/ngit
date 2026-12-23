@@ -10,7 +10,7 @@ emacs=${EMACS:-emacs}
 stamp=$lisp/.elc-stamp
 
 fresh() {
-  [ -f "$stamp" ] && [ -z "$(find "$lisp" -maxdepth 1 -name '*.el' -newer "$stamp")" ]
+  [ -f "$stamp" ] && [ -z "$(find "$lisp" -maxdepth 1 -name '*.el' \( -newer "$stamp" -o -cnewer "$stamp" \))" ]
 }
 
 # nl-ffi's two sources, compiled into lisp/nl-ffi-cache/ under names that
@@ -55,7 +55,7 @@ touch "$tmp/stamp"
 set --
 for f in "$lisp"/*.el; do
   case ${f##*/} in
-    ngit-main.el|ngit-profile.el|ngit-transport-kernel-source.el) ;;
+    ngit-main.el|ngit-profile.el|ngit-transport-kernel-source.el|ngit-codec-*-source.el) ;;
     *) set -- "$@" "$f" ;;
   esac
 done

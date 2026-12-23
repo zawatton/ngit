@@ -14,6 +14,9 @@
 
 (require 'ngit-pack)
 
+(declare-function ptr-call "ext:nelisp")
+(declare-function ptr-write-bytes "ext:nelisp")
+
 (defconst ngit-office--part-limit (* 256 1024 1024)
   "Largest inflated part read, in bytes.")
 
@@ -49,6 +52,21 @@
       (nreverse entries))))
 
 (defun ngit-office--inflate (raw size crc)
+  "Inflate the raw ZIP stream, then validate its size and CRC."
+  (if (not (ngit-windows-p))
+      (let* ((n (length raw))
+             (source (ngit-native--buffer-address 0 n))
+             (target (ngit-native--buffer-address 1 size)))
+        (ptr-write-bytes source raw)
+        (let ((result (ngit-native-inflate-pointer source n target size t)))
+          (unless (and (= (car result) 0) (= (nth 1 result) n)
+                       (= (nth 2 result) size)
+                       (= crc (ngit-pack--crc-pointer 0 target size)))
+            (ngit-office--fail "damaged ZIP entry")))
+        (ngit-native--read-out target size))
+    (ngit-office--inflate-library raw size crc)))
+
+(defun ngit-office--inflate-library (raw size crc)
   "Inflate the deflate stream RAW to SIZE bytes with checksum CRC.
 The library entry point ngit uses wants a zlib stream, whose trailer checksums
 the output.  ZIP has none, so the call reports a data error after it has written
@@ -60,8 +78,9 @@ all the output; the CRC of the archive decides instead."
     (ngit-native--write-bytes source (concat (unibyte-string #x78 #x9c) raw (make-string 4 0)))
     (ptr-write-u64 lengths 0 (+ size 64))
     (ptr-write-u64 lengths 8 n)
-    (ngit-native--zlib-call "uncompress2" #'ngit-native--uncompress2
-                            target lengths source (+ lengths 8))
+    (let ((fn (ngit-native--codec-address "uncompress2")))
+      (when (= fn 0) (error "ngit: missing Windows zlib uncompress2"))
+      (ptr-call fn target lengths source (+ lengths 8) 0 0))
     (unless (= crc (ngit-pack--crc-pointer 0 target size)) (ngit-office--fail "damaged ZIP entry"))
     (ngit-native--read-out target size)))
 

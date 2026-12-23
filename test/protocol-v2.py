@@ -258,7 +258,9 @@ printf '%s' "$1" >"$log/command"
 if [ -f "$base/fault-command" ]; then set -- "$(cat "$base/fault-command")"; fi
 mkfifo "$log/input"
 exec 3<&0
-tee "$log/stdin" <&3 >"$log/input" &
+# tee writes standard output first: record a packet before the server can
+# read it, answer and end the recorder.
+tee "$log/input" <&3 >"$log/stdin" &
 recorder=$!
 sh -c "$1" <"$log/input" 3<&-
 status=$?
@@ -278,7 +280,9 @@ printf 'git-upload-pack\n' >"$log/command"
 printf '%s\n' "$@" >>"$log/command"
 mkfifo "$log/input"
 exec 3<&0
-tee "$log/stdin" <&3 >"$log/input" &
+# tee writes standard output first: record a packet before the server can
+# read it, answer and end the recorder.
+tee "$log/input" <&3 >"$log/stdin" &
 recorder=$!
 "$NGIT_PV2_REAL_UPLOAD_PACK" "$@" <"$log/input" 3<&-
 status=$?
@@ -393,21 +397,18 @@ class Suite:
                 # Preserve spelling, order, absent vs empty and duplicates.
                 selected = [(k, v) for k, v in raw if k.lower() in
                             ('git-protocol', 'content-type', 'accept', 'content-encoding')]
-                # A gzip body is compared after decompression so the agent value
-                # inside it is normalised; Content-Encoding itself stays compared.
+                wire_length = len(body)
+                # Compare the decoded bytes and validate the encoded length.
+                # Different deflate encoders can produce different wire sizes.
                 if any(k.lower() == 'content-encoding' and v.strip() == 'gzip'
                        for k, v in selected):
                     body = gzip.decompress(body)
-                    length_delta = (len(gzip.compress(wire_normalize(body), mtime=0)) -
-                                    len(gzip.compress(body, mtime=0)))
-                else:
-                    length_delta = len(wire_normalize(body)) - len(body)
+                normalized = wire_normalize(body)
                 record = dict(method=method, path=path, headers=selected,
-                              body_b64=b64(wire_normalize(body)))
+                              body_b64=b64(normalized))
                 if method == 'POST':
-                    # Adjust only the agent-induced byte difference, retaining
-                    # any discrepancy between the declared and actual length.
-                    record.update(content_length=[str(int(v) + length_delta) for k, v in raw
+                    # Retain any discrepancy between the declared and actual length.
+                    record.update(content_length=[str(len(normalized) + int(v) - wire_length) for k, v in raw
                                                   if k.lower() == 'content-length'],
                                   transfer_encoding=[(k, v) for k, v in raw
                                                      if k.lower() == 'transfer-encoding'])
@@ -553,8 +554,8 @@ class Suite:
                     reference_ok = reference_ok and bool(expected['wire'])
                     reference_ok = reference_ok and all(
                         r['command'].startswith('git-upload-pack\n') for r in expected['wire'])
-                if rejects_options and version == 1:
-                    # Git 2.47.3 races here: the v1 server may close the pipe
+                if rejects_options:
+                    # Git 2.47.3 races here: the server may close the pipe
                     # around the client's option error, and Git then prints this
                     # line first, last or not at all.
                     expected, actual = (without_hangup(r) for r in (expected, actual))
@@ -736,13 +737,21 @@ class Suite:
         repo = self.active / 'client'
         runtime = self.root / 'runtime'
         observation = self.root / 'supervision'
-        runtime.write_text('#!' + sys.executable + '\n'
-                           'import os\nfrom pathlib import Path\n'
-                           'parent = Path(f"/proc/{os.getppid()}/cmdline").read_bytes()\n'
-                           'Path(os.environ["PV2_OBSERVATION"]).write_text(str(any(\n'
-                           '    Path(os.fsdecode(arg)).name == "transport-memory.py"\n'
-                           '    for arg in parent.split(b"\\0") if arg)))\n')
+        # The runtime records each start; a stand-in for the watchdog module
+        # records that the command was run under supervision.
+        real = shutil.which(os.environ.get('NGIT_NELISP') or 'nelisp')
+        guard = self.root / 'guard.el'
+        guard.write_text('(defun ngit-transport-guard (_budget command)\n'
+                         '  (write-region "True" nil (getenv "PV2_OBSERVATION") nil \'quiet)\n'
+                         '  (funcall command))\n(provide \'ngit-transport-guard)\n'
+                         '(load (getenv "PV2_MAIN") nil t)\n')
+        # bin/ngit runs: RUNTIME --load MAIN -- --@ ARGS
+        runtime.write_text('#!/bin/sh\nprintf False >"$PV2_OBSERVATION"\n'
+                           '[ "$1" = --load ] || exit 126\nexport PV2_MAIN="$2"; shift 2\n'
+                           f'exec {shlex.quote(real)} --load {shlex.quote(str(guard))} "$@"\n')
         runtime.chmod(0o755)
+        if os.environ.get('NGIT_NELISP_ROOT'):
+            env['NGIT_NELISP_ROOT'] = os.environ['NGIT_NELISP_ROOT']
         env.update(NGIT_NELISP=str(runtime), PV2_OBSERVATION=str(observation),
                    PV2_CONFIG='fixture')
         globals_cases = [

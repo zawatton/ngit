@@ -185,8 +185,9 @@ source = (root / "lisp/ngit-main.el").read_text()
 source = source.replace(
     '(file-name-directory (or load-file-name buffer-file-name))',
     json.dumps(str(root / "lisp") + "/"))
-old = '(let ((args (cdr (member "--" command-line-args))))'
-new = '''(let ((ngit--out nil) first second)
+old = '(unless ngit-main--building-image'
+new = '(ngit-main--load ' + json.dumps(str(root / "lisp") + "/") + ''' nil)
+(let ((ngit--out nil) first second)
   (setq first (ngit-main '("diff" "--binary")))
   (ngit--flush)
   (princ "NGIT-BINARY-SPLIT")

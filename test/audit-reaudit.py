@@ -725,9 +725,11 @@ def counts(repo, env, base):
    (ngit-native-write-stderr "AUDIT-PARSE\n"))
   (apply original args))))
 '''
-    at = source.rindex('(let ((args (cdr (member "--" command-line-args))))')
+    at = source.rindex('(unless ngit-main--building-image')
     driver = base / 'count-driver.el'
-    driver.write_text(source[:at] + injection + source[at:])
+    driver.write_text(source[:at] + '(ngit-main--load ' + json.dumps(str(candidate / 'lisp') + '/') +
+                      ' (ngit-main--args))\n' + injection +
+                      '(kill-emacs (ngit-main (ngit-main--args)))\n')
     result = run([os.environ.get('NGIT_NELISP', 'nelisp'), '--load', str(driver),
                   '--', '--@', '@config', '@--get', '@core.bare'], repo,
                  env | dict(NGIT_NO_ELC='1', NGIT_COUNT_CONFIG=str(repo / '.git/config')))

@@ -181,8 +181,7 @@ KNOWN is a membership table for a pack successfully written by this command."
           (error "fatal: invalid pack mtimes file"))
         (unless (and (string= (substring mtimes trailer (+ trailer 20)) pack-hash)
                      (string= (substring mtimes (+ trailer 20))
-                              (secure-hash 'sha1 (substring mtimes 0 (+ trailer 20))
-                                           nil nil t)))
+                              (ngit-native-sha1 (substring mtimes 0 (+ trailer 20)))))
           (error "fatal: pack mtimes checksum mismatch"))))
     mtimes))
 
@@ -251,7 +250,7 @@ KNOWN is a membership table for a pack successfully written by this command."
     (setq parts (nreverse parts))
     (let* ((body (concat "MTME" (ngit--be32-bytes 1) (ngit--be32-bytes 1)
                          (mapconcat #'identity parts "") (ngit-unhex sha)))
-           (data (concat body (secure-hash 'sha1 body nil nil t)))
+           (data (concat body (ngit-native-sha1 body)))
            (path (concat base "-" sha ".mtimes"))
            (lock (ngit-lock path)))
       (unwind-protect

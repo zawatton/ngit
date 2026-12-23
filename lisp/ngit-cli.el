@@ -857,9 +857,7 @@ Each object is also verified against its SHA-1 before it is printed."
   (dolist (hex (split-string (ngit--read-file (getenv "NGIT_BATCH_LIST")) "\n" t))
     (let* ((obj (ngit-read-object repo (ngit-unhex hex)))
            (type (symbol-name (car obj))))
-      (unless (string= hex (secure-hash 'sha1 (concat type " "
-                                                      (number-to-string (length (cdr obj)))
-                                                      "\0" (cdr obj))))
+      (unless (string= hex (ngit-hex (ngit-native-object-id type (cdr obj))))
         (ngit--die "SHA-1 mismatch for %s" hex))
       (ngit--emit type "\n")
       ;; Keep text headers separate from raw, unibyte object bodies.
@@ -1265,6 +1263,15 @@ before status prints anything."
     (ngit-cli-version nil (cdr args)))
    (t (ngit-cli--dispatch-command args))))
 
+(defvar ngit-cli--supervised nil)
+(declare-function ngit-transport-guard "ngit-transport-guard" (budget command))
+(declare-function ngit-transport-memory-budget "ngit-transport-memory" ())
+
+(defun ngit-cli--run (args)
+  (if (fboundp 'ngit--config-main)
+      (ngit--config-main #'ngit-cli--main args)
+    (ngit-cli--main args)))
+
 (defun ngit-main (args)
   "Run the git-style command line ARGS; return the exit status."
   ;; Config may load before or after the CLI.  Resolve the boundary on each
@@ -1277,13 +1284,25 @@ before status prints anything."
         (unless (member option '("-p" "--paginate" "-P" "--no-pager"))
           (push option kept)
           (when (member option '("-C" "-c" "--config-env" "--git-dir"
-                                 "--work-tree" "--namespace" "--attr-source"))
+                                 "--work-tree" "--namespace" "--super-prefix"
+                                 "--shallow-file" "--attr-source"))
             (when scan (push (pop scan) kept))))))
     (setq server (equal (car scan) "status-server"))
     (when server (setq args (append (nreverse kept) scan)))
-    (if (fboundp 'ngit--config-main)
-        (ngit--config-main #'ngit-cli--main args)
-      (ngit-cli--main args))))
+    (if (or ngit-cli--supervised (ngit-windows-p)
+            (not (or (getenv "NGIT_MEMORY_BUDGET_MIB")
+                     (member (car scan) '("clone" "fetch" "pull")))))
+        (ngit-cli--run args)
+      (require 'ngit-transport-memory)
+      (let ((budget (condition-case err
+                        (ngit-transport-memory-budget)
+                      (error
+                       (ngit-native-write-stderr (concat (error-message-string err) "\n"))
+                       nil))))
+        (if (not budget) 2
+          (require 'ngit-transport-guard)
+          (let ((ngit-cli--supervised t))
+            (ngit-transport-guard budget (lambda () (ngit-cli--run args)))))))))
 
 (provide 'ngit-cli)
 

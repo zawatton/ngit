@@ -35,15 +35,18 @@ The native implementation supports *Linux x86_64* and has a
 |-----------+-------------|
 | OS / CPU | Linux x86_64; see the separate Windows setup for Windows x86-64 |
 | Runtime | A compatible standalone NeLisp binary and its =packages/nl-ffi= source |
-| Libraries | zlib =libz.so.1= and OpenSSL 3 =libcrypto.so.3= |
-| HTTPS | libcurl =libcurl.so.4= with its TLS backend and CA certificates |
-| Transport supervisor | Python 3 for clone, fetch and pull |
+| Libraries | None beyond those NeLisp itself loads (GnuTLS =libgnutls.so.30= and zlib =libz.so.1=) |
+| HTTPS | The system's CA certificates |
+| Linux transport supervision | Linux pidfds and =/proc= |
+| Startup image cache | GNU coreutils, GNU findutils and util-linux =flock= |
 | SSH remotes | OpenSSH client and a working key/agent configuration |
 | Build tools | Git, POSIX shell, make and GNU Emacs 30.2 or newer |
 
-Emacs builds NeLisp and optionally compiles ngit's Lisp files. Normal ngit
-commands run in the standalone NeLisp process. Local/file remotes also use
-Git's =git-upload-pack= / =git-receive-pack= executables; keep Git installed.
+Emacs builds NeLisp and optionally compiles ngit's Lisp files. With a
+compatible NeLisp installation, Linux =bin/ngit= does not need Emacs.
+Python, OpenSSL and libcurl are not used either. The optional =ngit-git=
+dispatcher still uses Python. Local/file remotes use Git's
+=git-upload-pack= / =git-receive-pack= executables; keep Git installed.
 Install the tools and libraries with your distribution's package manager.
 Check the Emacs version; older distribution packages may not meet the
 runtime build requirement.
@@ -52,7 +55,6 @@ runtime build requirement.
 uname -sm
 emacs --version
 git --version
-python3 --version
 #+end_src
 
 ** Build NeLisp and install ngit
@@ -277,20 +279,30 @@ implemented. Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
 can select a private CA.
 
-=clone=, =fetch= and =pull= start the Python memory supervisor with an
-8192 MiB budget. =NGIT_MEMORY_BUDGET_MIB= overrides it and also enables
-supervision for other commands. This sampled process-tree budget is not a
-hard allocation ceiling. See the [[file:docs/command-reference.org][transport reference]].
+=clone=, =fetch= and =pull= load a Lisp watchdog with an 8192 MiB
+aggregate memory budget and an inherited address-space limit of at most
+8 GiB. =NGIT_MEMORY_BUDGET_MIB= overrides the sampled budget and also
+enables supervision for other Linux commands. Individual allocations can
+overshoot between samples. See the [[file:docs/command-reference.org][transport reference]].
 
 * Performance and editor integration
 :PROPERTIES:
 :CUSTOM_ID: performance-and-editor-integration
 :END:
 
-Rerun =sh tools/build-elc.sh= after updating ngit or NeLisp, and after a
-checkout that rewrites ngit's sources, to reduce startup overhead.
-Stale bytecode is ignored and execution falls back to source;
-=NGIT_NO_ELC=1= explicitly selects source.
+On Linux, the first command builds a startup image from source or
+existing bytecode. Later commands reuse it until the runtime or inputs
+change. The private cache lives under =target/startup-image= or, for
+read-only installations, under =${XDG_CACHE_HOME:-$HOME/.cache}/ngit=.
+If the cache cannot be built, ngit loads its files and tries again after
+an hour; =NGIT_IMAGE_LOG=FILE= records the reason. Set =NGIT_NO_IMAGE=1=
+to force file loading or =NGIT_NO_ELC=1= to force source loading.
+
+If Emacs is available, rerun =sh tools/build-elc.sh= after updating ngit
+or NeLisp to reduce the cost of building the image and loading additional
+modules. On the pinned runtime, a small local fixture measured =rev-parse
+HEAD= at 27 ms with a warm image, down from 93 ms on the base tree.
+See the [[file:docs/development.org][startup measurements]] for other commands.
 
 =git config core.untrackedCache true= lets =status= reuse its last untracked
 scan while no directory or =.gitignore= changed (ngit keeps its own cache
@@ -328,7 +340,7 @@ See [[file:docs/status-session.org][the API and filesystem limits]] and
 | =ngit: command not found= | Add the original checkout's =bin= directory to =PATH= and open a new shell |
 | =nelisp: not found= | Set =NGIT_NELISP= to an executable or put =nelisp= on =PATH= |
 | Cannot load =nl-ffi.el= | Set =NGIT_NELISP_ROOT= to the checkout containing =packages/nl-ffi/src= |
-| Missing library / symbol | Check the required SONAMEs and the runtime/source pairing |
+| Missing library / symbol | Check that the NeLisp binary loads GnuTLS and zlib, and the runtime/source pairing |
 | Emacs not found during byte compilation | Set =EMACS= to the host executable; otherwise ngit runs from source |
 | Unexpected behavior after an update | Rebuild bytecode and verify the selected NeLisp binary and sources |
 | HTTPS authentication fails | Check the noninteractive helper and its =PATH= / =GIT_EXEC_PATH= dependencies |

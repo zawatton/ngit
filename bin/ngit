@@ -1,26 +1,21 @@
 #!/bin/sh
 # Run ngit (git implemented in NeLisp) with git-style arguments.
-here=$(cd "$(dirname "$0")/.." && pwd)
-# Inspect the command without changing the argument vector.  Ordinary commands
-# keep the shell-to-runtime fast path and do not start Python.
-supervise=${NGIT_MEMORY_BUDGET_MIB+x}
-skip=
-for arg do
-  if [ -n "$skip" ]; then skip=; continue; fi
-  case $arg in
-    -C|-c|--config-env|--git-dir|--work-tree|--namespace|--super-prefix|--shallow-file|--attr-source)
-      skip=yes ;;
-    --config-env=*|--git-dir=*|--work-tree=*|--namespace=*|--exec-path=*|--super-prefix=*|--attr-source=*) ;;
-    --bare|-p|--paginate|-P|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--literal-pathspecs|--no-literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs) ;;
-    clone|fetch|pull) supervise=yes; break ;;
-    *) break ;;
-  esac
-done
+case $0 in
+  */*) ngit_bin_dir=${0%/*} ;;
+  *) ngit_bin_dir=. ;;
+esac
+ngit_here=$(CDPATH= cd -P "$ngit_bin_dir/.." && pwd -P) || exit
+ngit_runtime=${NGIT_NELISP:-nelisp}
 # The NeLisp runtime drops -q, -Q, --batch and --no-init-file even after
 # "--", so every argument travels with an "@" prefix behind a "--@" marker.
-n=$#
-while [ "$n" -gt 0 ]; do a=$1; shift; set -- "$@" "@$a"; n=$((n - 1)); done
-if [ -n "$supervise" ]; then
-  exec python3 "$here/tools/transport-memory.py" -- "${NGIT_NELISP:-nelisp}" --load "$here/lisp/ngit-main.el" -- --@ "$@"
+ngit_version=
+case ${1-} in
+  --version|-v|version) ngit_version=yes ;;
+esac
+ngit_n=$#
+while [ "$ngit_n" -gt 0 ]; do ngit_a=$1; shift; set -- "$@" "@$ngit_a"; ngit_n=$((ngit_n - 1)); done
+if [ "${NGIT_NO_IMAGE-}" != 1 ] && [ -z "${NGIT_NO_ELC+x}${NGIT_PROFILE+x}$ngit_version" ]; then
+  . "$ngit_here/tools/startup-image.sh"
+  ngit_start_image "$@"
 fi
-exec "${NGIT_NELISP:-nelisp}" --load "$here/lisp/ngit-main.el" -- --@ "$@"
+exec "$ngit_runtime" --load "$ngit_here/lisp/ngit-main.el" -- --@ "$@"

@@ -280,7 +280,7 @@
               (ngit--die "fatal: Cannot lstat '%s'" path)))
           (let* ((data (ngit-convert-to-git repo (encode-coding-string path 'utf-8)
                                             (ngit--read-file file)))
-                 (bin (secure-hash 'sha1 data nil nil t)))
+                 (bin (ngit-native-sha1 data)))
             (unless (and start (string= data (cdr (ngit-read-object repo (aref start 2)))))
               (let* ((zero (make-string 40 ?0)) (fake (ngit-commit zero))
                      (now (floor (float-time))) (tz (ngit--tz-string (ngit-local-offset now))))
