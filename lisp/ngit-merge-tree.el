@@ -425,7 +425,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
                        (string-prefix-p (concat (string-remove-suffix "/" u) "/") path))
                    (push u collisions)))))))
     (ngit-merge--refuse local collisions dirs)
-    (let ((lock (ngit-lock (ngit-index-file repo)))
+    (let ((lock (ngit-repo-lock repo (ngit-index-file repo)))
           (fresh (make-hash-table :test 'equal))
           (checked (make-hash-table :test 'eql))
           (root (or (plist-get result :cache-tree) (ngit-ct-new)))

@@ -37,6 +37,7 @@
 (defvar ngit-patch--moved-palette)
 (defvar ngit-diff--word-diff-mode)
 (defvar ngit-diff-format--moved)
+(declare-function ngit-patch--collect-diff "ngit-format-patch" (emit))
 
 (defun ngit-patch--mail-extra-diff (repo changes note)
   "Emit the non-default diff body for format-patch, including NOTE."
@@ -50,7 +51,8 @@
            (_options (when ngit-patch--color (require 'ngit-diff-options))))
         (if (not ngit-patch--explicit-diff-format)
             ;; Preserve the baseline accumulator layout for the common path.
-            (let* ((diff (let ((ngit--out nil))
+            (let* ((diff (ngit-patch--collect-diff
+                          (lambda ()
                            (unless ngit-patch--no-stat
                              (let ((entries (ngit--stat-entries repo changes))
                                    (ngit--stat-width-fixed 72))
@@ -61,8 +63,7 @@
                                                   ngit-patch--part-mark "")))
                            (dolist (change changes)
                              (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)
-                                               ngit-patch--reverse))
-                           (apply #'concat (nreverse ngit--out)))))
+                                               ngit-patch--reverse))))))
             (ngit--emit (if (or note (not ngit-patch--no-stat)) "---\n" "")
                         note
                         (if (and note changes) "\n" "")
@@ -72,7 +73,8 @@
                             (if ngit-patch--color
                               (ngit-patch--color-moved-output diff repo)
                               diff))))
-            (let* ((stats (let ((ngit--out nil))
+            (let* ((stats (ngit-patch--collect-diff
+                           (lambda ()
                           (when (or (memq 'stat ngit-patch--diff-formats)
                                     (memq 'numstat ngit-patch--diff-formats)
                                     (memq 'shortstat ngit-patch--diff-formats)
@@ -88,12 +90,11 @@
                                      (seq-find (lambda (c) (or (memq (aref c 1) '(?A ?D ?R ?C))
                                                                (/= (aref c 2) (aref c 4))))
                                                changes))
-                            (ngit--emit-summary changes))
-                          (apply #'concat (nreverse ngit--out))))
-                 (patch (let ((ngit--out nil))
+                            (ngit--emit-summary changes)))))
+                 (patch (ngit-patch--collect-diff
+                         (lambda ()
                           (dolist (change changes) (ngit--emit-patch repo change (if (boundp 'ngit-patch--context) ngit-patch--context 3)
-                                               ngit-patch--reverse))
-                          (apply #'concat (nreverse ngit--out))))
+                                               ngit-patch--reverse)))))
                  (part (if (and ngit-patch--boundary changes) ngit-patch--part-mark ""))
                  (diff (cond
                         ((and (memq 'dirstat ngit-patch--diff-formats)

@@ -172,7 +172,7 @@
          (checked (make-hash-table :test 'eql))
          (ngit--checkout-attr-direction 'index-first)
          (ngit--checkout-attr-cache (make-hash-table :test 'equal))
-         (lock (ngit-lock (ngit-index-file repo))))
+         (lock (ngit-repo-lock repo (ngit-index-file repo))))
     (unwind-protect
         (progn
           (dolist (path (delete-dups names))
@@ -548,7 +548,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
               (ngit--emit hex "\n")
               (throw 'ngit-stash-created 0))
             ;; refs/stash is always logged, even with logAllRefUpdates=false.
-            (ngit-make-directory (file-name-directory log) t)
+            (ngit-repo-make-directory repo (file-name-directory log))
             (unless (file-exists-p log) (ngit-write-file log ""))
             (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") msg t)
             (unless quiet (ngit--emit "Saved working directory and index state " (decode-coding-string msg 'utf-8) "\n"))
@@ -642,7 +642,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
 (defun ngit--stash-ref-lock (repo &optional revision)
   "Lock refs/stash, reporting the nonfatal ref error used by stash."
   (condition-case err
-      (ngit-lock (ngit--ref-file repo "refs/stash"))
+      (ngit-repo-lock repo (ngit--ref-file repo "refs/stash"))
     (ngit-fatal
      (let ((message (cadr err)))
        (ngit--die-with
@@ -666,7 +666,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
                 (push (concat prev (substring line 40) "\n") out)
                 (setq prev (substring line 41 81)))
               (setq i (1+ i)))
-            (let ((lock (ngit-lock (ngit--stash-log-file repo))))
+            (let ((lock (ngit-repo-lock repo (ngit--stash-log-file repo))))
               (ngit-commit-lock lock (apply #'concat (nreverse out))))
             (if out
                 (ngit-commit-lock ref-lock (concat prev "\n"))

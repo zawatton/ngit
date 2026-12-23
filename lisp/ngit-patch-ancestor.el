@@ -105,7 +105,7 @@ The worktree and REPO's normal index are left untouched."
                   entries)))))
     (setq entries (vconcat (sort entries #'ngit--entry-less)))
     (let* ((index (vector [] "" 2 nil 0 0 nil nil nil nil nil))
-           (lock (ngit-lock file)))
+           (lock (ngit-repo-lock repo file)))
       (condition-case err
           (ngit-commit-lock lock (ngit-index-bytes repo index entries nil nil))
         (error (ngit-unlock lock) (signal (car err) (cdr err)))))

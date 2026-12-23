@@ -227,13 +227,34 @@ sample finds it, and SELF adopts orphans and waits until none is left."
     (unless (= watcher pid) (error "fatal: cannot wait for the transport watchdog"))
     (ngit-transport--status (ptr-read-u32 address 8))))
 
+(declare-function ngit-clone--remove "ngit-transport" (path existed))
+(declare-function ngit-clone--checkout-warning "ngit-transport" ())
+
+(defun ngit-guard--clean (fd)
+  "Act on the last state in FD once no process of the command is left."
+  (ngit-native--with-memory (memory 65536)
+    (let* ((address (nl-ffi-memory-address memory))
+           (size (ngit-native-fd-read fd address 65536)))
+      (when (> size 0)
+        (let* ((records (split-string (ngit-native--read-out address size) "\0\0" t))
+               (fields (split-string (car (last records)) "\0" t)))
+          (cond
+           ((equal (car fields) "checkout")
+            (require 'ngit-transport)
+            (ngit-native-write-stderr (concat (ngit-clone--checkout-warning) "\n")))
+           ((equal (car fields) "remove")
+            (require 'ngit-transport)
+            (dolist (field (cdr fields))
+              (ngit-clone--remove (decode-coding-string (substring field 1) 'utf-8)
+                                  (eq (aref field 0) ?1))))))))))
+
 (defun ngit-transport-guard (budget command)
   "Run COMMAND with BUDGET MiB under a watchdog that outlives this PID."
   (let ((parent (syscall-direct 39 0 0 0 0 0 0)))
     (ngit-native--with-memory (memory 160)
       (let* ((address (nl-ffi-memory-address memory))
              (mask (+ address 16)) (old (+ address 24))
-             signal-fd input output watcher)
+             signal-fd input output watcher junk-input junk-output)
         ;; Block HUP, INT and TERM until the worker is detached.
         (ptr-write-u64 mask 0 #x4003)
         (ngit-guard--checked 14 0 mask old 8 0 0)
@@ -242,13 +263,17 @@ sample finds it, and SELF adopts orphans and waits until none is left."
               (setq signal-fd (ngit-guard--checked 289 -1 mask 8 #o2004000 0 0))
               (ngit-guard--checked 293 address #o2004000 0 0 0 0)
               (setq input (ptr-read-u32 address 0)
-                    output (ptr-read-u32 address 4)
+                    output (ptr-read-u32 address 4))
+              (ngit-guard--checked 293 address #o2004000 0 0 0 0)
+              (setq junk-input (ptr-read-u32 address 0)
+                    junk-output (ptr-read-u32 address 4)
                     watcher (ngit-guard--checked 57 0 0 0 0 0 0))
               (if (= watcher 0)
                   (condition-case err
                       (let ((self (ngit-guard--checked 112 0 0 0 0 0 0)))
                         (ngit-native-fd-close output)
                         (ngit-native-fd-close signal-fd)
+                        (ngit-native-fd-close junk-input)
                         (ngit-guard--checked 157 36 1 0 0 0 0)
                         ;; Check pidfd support before the first worker exists.
                         (let ((fd (ngit-guard--checked 434 self 0 0 0 0 0)))
@@ -263,6 +288,7 @@ sample finds it, and SELF adopts orphans and waits until none is left."
                               (progn
                                 (ngit-native-fd-close input)
                                 (ngit-guard--checked 14 2 old 0 8 0 0)
+                                (setq ngit-transport-junk-fd junk-output)
                                 (kill-emacs (funcall command)))
                             (kill-emacs (ngit-guard--watch
                                          parent self worker budget address input)))))
@@ -270,8 +296,9 @@ sample finds it, and SELF adopts orphans and waits until none is left."
                            (kill-emacs 2)))
                 (ngit-native-fd-close input)
                 (setq input nil)
-                (ngit-guard--foreground watcher signal-fd output address)))
-          (dolist (fd (list input output signal-fd))
+                (prog1 (ngit-guard--foreground watcher signal-fd output address)
+                  (ngit-guard--clean junk-input))))
+          (dolist (fd (list input output signal-fd junk-input junk-output))
             (when fd (ngit-native-fd-close fd)))
           (ngit-guard--checked 14 2 old 0 8 0 0))))))
 

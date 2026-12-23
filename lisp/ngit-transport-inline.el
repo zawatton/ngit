@@ -41,7 +41,7 @@
         (ngit-pack--copy-range source fd 0 (ngit-native-file-size source))
       (ngit-native-fd-close fd))))
 
-(defun ngit-tr--inline-copy-pack (source base closure)
+(defun ngit-tr--inline-copy-pack (source repo base closure)
   (let ((pack (seq-find (lambda (candidate) (ngit-tr--inline-pack-matches-p candidate closure))
                         (ngit--all-packs source))))
     (when pack
@@ -49,16 +49,18 @@
       (let* ((path (aref pack 0))
              (sha (ngit-hex (ngit-native-read-bytes path (- (ngit-native-file-size path) 20) 20)))
              (final (concat base "-" sha))
+             (shared (ngit-repo-shared-mode repo))
              pack-temp idx-temp)
-        (ngit-create-directory (file-name-directory base) t)
+        (ngit-repo-make-directory repo (file-name-directory base))
         (unwind-protect
             (progn
               (setq pack-temp (make-temp-file (concat base "-copy-"))
                     idx-temp (make-temp-file (concat base "-copy-")))
               (ngit-tr--inline-copy-file path pack-temp)
               (ngit-tr--inline-copy-file (aref pack 1) idx-temp)
-              (set-file-modes pack-temp #o444)
-              (set-file-modes idx-temp (ngit-native-creation-mode #o666))
+              (dolist (file (list pack-temp idx-temp))
+                (set-file-modes file (ngit-native-creation-mode #o444))
+                (when shared (ngit--adjust-shared-permissions file shared)))
               (ngit-rename-file pack-temp (concat final ".pack") t)
               (setq pack-temp nil)
               (ngit-rename-file idx-temp (concat final ".idx") t)
@@ -73,6 +75,9 @@
                             (delete-dups (delq nil (copy-sequence wants)))))
          (base (expand-file-name "pack/pack" (ngit--objects-dir repo)))
          (tips (and needs (mapcar #'cadr (ngit-list-refs repo))))
+         ;; Read the setting before the service environment, which has no -c
+         ;; values, could leave REPO's configuration in the cache without them.
+         (_shared (ngit-repo-shared-mode repo))
          (process-environment (aref conn 2)))
     (when needs
       (dolist (oid needs)
@@ -88,9 +93,9 @@
                           (ngit-upload--include-tags source objects (aref conn 3))
                         objects)))
         (unless (and ngit-object--binary-closure (eq objects (car ngit-object--closure))
-                     (ngit-tr--inline-copy-pack source base ngit-object--binary-closure))
+                     (ngit-tr--inline-copy-pack source repo base ngit-object--binary-closure))
           (ngit-pack-write source objects base nil nil
-                           (eq objects (car ngit-object--closure))))
+                           (eq objects (car ngit-object--closure)) repo))
         (aset repo 3 nil)
         (clrhash ngit-native--sizes)))))
 

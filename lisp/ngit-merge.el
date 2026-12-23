@@ -298,7 +298,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
           (ngit--die
            (concat "error: Untracked working tree file '%s' would be overwritten by merge.\n"
                    "fatal: Could not reset index file to revision 'HEAD'.") (aref e 0)))))
-    (let ((lock (ngit-lock (ngit-index-file repo)))
+    (let ((lock (ngit-repo-lock repo (ngit-index-file repo)))
           (checked (make-hash-table :test 'eql)) (fresh nil))
       (unwind-protect
           (progn

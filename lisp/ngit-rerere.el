@@ -332,7 +332,7 @@ that follow each other are passed over together, whatever their names."
   (when ngit-rerere-index-bytes
     ;; git apply still holds the lock its own index is written through, so
     ;; staging fails there and takes that index along.
-    (let* ((file (ngit-index-file repo)) (lock (ngit-lock file)))
+    (let* ((file (ngit-index-file repo)) (lock (ngit-repo-lock repo file)))
       (unwind-protect (ngit-lock file)
         (if (stringp ngit-rerere-index-bytes) (ngit-commit-lock lock ngit-rerere-index-bytes)
           (ngit-delete-file file)

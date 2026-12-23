@@ -1,9 +1,9 @@
-;;; ngit-remote.el --- repository initialization and remotes -*- lexical-binding: t; -*-
+;;; ngit-remote.el --- remote configuration -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 
-;; Repository initialization and the local configuration/ref
-;; parts of `git remote'.  Transport operations live in the transport module.
+;; Local configuration and ref operations for `git remote'.
+;; Network operations live in the transport module.
 
 ;;; Code:
 
@@ -11,127 +11,7 @@
 (require 'ngit-commit)
 (require 'ngit-branch)
 
-(defun ngit-init--valid-branch-p (name)
-  (and (stringp name) (ngit--valid-branch-name-p name)))
-
-(defun ngit-init--copy-template (source target)
-  "Copy missing entries from template directory SOURCE into TARGET."
-  (dolist (name (directory-files source nil nil t))
-    (unless (string-prefix-p "." name)
-      (let ((from (expand-file-name name source))
-            (to (expand-file-name name target)))
-        (cond
-         ((or (file-exists-p to) (file-symlink-p to))
-          (when (and (file-directory-p from) (file-directory-p to)
-                     (not (file-symlink-p from)))
-            (ngit-init--copy-template from to)))
-         ((file-symlink-p from) (make-symbolic-link (file-symlink-p from) to))
-         ((file-directory-p from)
-          (ngit-make-directory to t)
-          (ngit-init--copy-template from to))
-         ((file-regular-p from)
-          (ngit-write-file to (ngit--read-file from) nil nil (file-modes from))))))))
-
-(defun ngit-init-repository (path bare branch &optional template gitdir)
-  "Create or reinitialize a repository at PATH using optional TEMPLATE.
-BARE selects a bare layout and BRANCH selects the initial branch for a new
-repository.  Return its repository vector and do not print anything."
-  (let* ((root (file-name-as-directory (expand-file-name path)))
-         (gitdir (or gitdir
-                     (if bare root (file-name-as-directory (expand-file-name ".git" root)))))
-         (reinit (file-exists-p (expand-file-name "HEAD" gitdir)))
-         (branch (or branch (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME")
-                     (ngit-config-get nil "init.defaultbranch") "master")))
-    (when (and (not reinit) (not (ngit-init--valid-branch-p branch)))
-      (ngit--die "fatal: invalid initial branch name: '%s'" branch))
-    (ngit-make-directory gitdir t)
-    (let ((template (or template (getenv "GIT_TEMPLATE_DIR")
-                        (ngit-config-get nil "init.templatedir"))))
-      (when (and (stringp template) (not (string= template "")))
-        (if (file-directory-p template)
-            (ngit-init--copy-template (expand-file-name template) gitdir)
-          (ngit-native-write-stderr
-           (concat "warning: templates not found in " template "\n")))))
-    (dolist (dir '("objects" "objects/pack" "objects/info" "refs"
-                   "refs/heads" "refs/tags"))
-      (ngit-make-directory (expand-file-name dir gitdir) t))
-    (let ((repo (ngit--make-repo gitdir (and (not bare) root))))
-      (ngit-config-set repo "core.repositoryformatversion" "0")
-      (ngit-config-set repo "core.filemode" (if (ngit-windows-p) "false" "true"))
-      (when (ngit-windows-p) (ngit-config-set repo "core.symlinks" "false"))
-      (ngit-config-set repo "core.bare" (if bare "true" "false"))
-      (unless bare
-        (unless (ngit-config-get repo "core.logallrefupdates")
-          (ngit-config-set repo "core.logallrefupdates" "true"))
-        (unless (equal gitdir (file-name-as-directory (expand-file-name ".git" root)))
-          (ngit-config-set repo "core.worktree" (directory-file-name root))))
-      (unless reinit
-        (ngit-ref-write repo "HEAD" (concat "ref: refs/heads/" branch)))
-      repo)))
-
-(defun ngit-cmd-init (_repo args)
-  "Implement `git init' for ARGS, including invocation outside a repository."
-  (when (equal args '("-h")) (ngit--option-help "init"))
-  (let ((bare nil) (quiet nil) (branch nil) (path nil) (template nil))
-    (while args
-      (setq args (ngit--short-options args "init" "q" "b" nil))
-      (let ((a (pop args)))
-        (cond
-         ((string= a "--bare") (setq bare t))
-         ((member a '("-q" "--quiet")) (setq quiet t))
-         ((member a '("-b" "--initial-branch"))
-          (unless args (ngit--option-missing "init" a))
-          (setq branch (pop args)))
-         ((string-prefix-p "--initial-branch=" a) (setq branch (substring a 17)))
-         ((string= a "--template")
-          (unless args (ngit--option-missing "init" "--template"))
-          (setq template (pop args)))
-         ((string-prefix-p "--template=" a) (setq template (substring a 11)))
-         ((string-prefix-p "-" a)
-          (or (ngit--option-error "init" a "error: unknown option '%s'"
-                                  (string-remove-prefix "--" (string-remove-prefix "-" a)))
-              (ngit--die "error: unknown option `%s'" a)))
-         (path (ngit--die "fatal: cannot mkdir %s: File exists" a))
-         (t (setq path a)))))
-    (let* ((target (file-name-as-directory (expand-file-name (or path default-directory))))
-           (environment (getenv "GIT_DIR"))
-           (worktree (getenv "GIT_WORK_TREE"))
-           (git-name (if (and bare (or path (null environment))) target
-                       (or environment ".git"))))
-      (when path (ngit-make-directory target t))
-      (when (and worktree (or bare ngit--bare-option (null environment)))
-        (ngit--die "fatal: GIT_WORK_TREE (or --work-tree=<directory>) not allowed without specifying GIT_DIR (or --git-dir=<directory>)"))
-      (setq bare (or bare ngit--bare-option
-                     (equal git-name ".")
-                     (equal git-name (directory-file-name target))
-                     (not (equal (file-name-nondirectory git-name) ".git"))))
-      (let* ((original (ngit--discovery-expand git-name target))
-             (gitfile (directory-file-name original))
-             (gitdir (if (file-regular-p gitfile)
-                         (ngit--gitdir-from-file gitfile (file-name-directory gitfile))
-                       original))
-             (root (if worktree (ngit--discovery-worktree-path worktree target)
-                     (file-name-directory gitfile)))
-             (reinit (file-exists-p (expand-file-name "HEAD" gitdir))))
-        (when (and (not bare) (not (file-accessible-directory-p root)))
-          (ngit--die "fatal: Cannot access work tree '%s': No such file or directory"
-                     (directory-file-name root)))
-        (ngit-init-repository root bare branch template gitdir)
-        (when (and (not reinit) (not branch) (not quiet)
-                   (not (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME"))
-                   (not (ngit-config-get nil "init.defaultbranch"))
-                   (ngit-config-bool nil "advice.defaultBranchName" t))
-          (ngit-native-write-stderr
-           "hint: Using 'master' as the name for the initial branch. This default branch name\nhint: is subject to change. To configure the initial branch name to use in all\nhint: of your new repositories, which will suppress this warning, call:\nhint:\nhint: \tgit config --global init.defaultBranch <name>\nhint:\nhint: Names commonly chosen instead of 'master' are 'main', 'trunk' and\nhint: 'development'. The just-created branch can be renamed via this command:\nhint:\nhint: \tgit branch -m <name>\n"))
-        (when (and reinit branch)
-          (ngit-native-write-stderr
-           (format "warning: re-init: ignored --initial-branch=%s\n" branch)))
-        (unless quiet
-          (ngit--emit
-           (format "%s %s\n"
-                   (if reinit "Reinitialized existing Git repository in"
-                     "Initialized empty Git repository in") gitdir)))))
-    0))
+(autoload 'ngit-init-repository "ngit-init")
 
 (defun ngit-remote--names (repo)
   (let (names)
@@ -204,7 +84,7 @@ repository.  Return its repository vector and do not print anything."
             (push (aref record 1) body)
             (when (aref record 2) (push (aref record 2) body)))
           (let ((out (append (nreverse headers) (nreverse body)))
-                (lock (ngit-lock file)))
+                (lock (ngit-repo-lock repo file)))
             (ngit-commit-lock
              lock (if out (concat (mapconcat #'identity out "\n") "\n") ""))))
         (aset repo 4 nil)))))
@@ -221,10 +101,10 @@ repository.  Return its repository vector and do not print anything."
           (progn
             (dolist (ref refs)
               (let ((file (ngit--ref-file repo ref)))
-                (ngit-make-directory (file-name-directory file) t)
-                (push (cons ref (ngit-lock file)) lock-pairs)))
+                (ngit-repo-make-directory repo (file-name-directory file))
+                (push (cons ref (ngit-repo-lock repo file)) lock-pairs)))
             (setq lock-pairs (nreverse lock-pairs)
-                  packed-lock (ngit-lock (expand-file-name "packed-refs" common)))
+                  packed-lock (ngit-repo-lock repo (expand-file-name "packed-refs" common)))
             (let* ((outer-locks (mapcar #'cdr lock-pairs))
                    (all-locks (append outer-locks (list packed-lock))))
               (when has-packed
@@ -265,7 +145,7 @@ repository.  Return its repository vector and do not print anything."
          (msg (concat "remote: renamed " source " to " target)))
     (ngit--delete-ref repo source nil hex)
     (when log-data
-      (ngit-make-directory (file-name-directory newlog) t)
+      (ngit-repo-make-directory repo (file-name-directory newlog))
       (ngit-write-file newlog log-data nil nil log-mode))
     ;; refs_rename_ref copies the new backend ref outside a transaction.
     (let ((ngit-ref-inhibit-hooks t))

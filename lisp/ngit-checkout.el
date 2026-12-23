@@ -581,7 +581,7 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                        (ngit-win-validate-worktree-records removed)
                        (ngit-win-validate-worktree-records targets)
                        (ngit-win-validate-worktree-records entries)))
-             (lock (ngit-lock (ngit-index-file repo)))
+             (lock (ngit-repo-lock repo (ngit-index-file repo)))
              (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
         (unwind-protect
             (progn

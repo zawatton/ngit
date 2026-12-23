@@ -175,7 +175,7 @@ enough and the runtime is safe to fork."
             (aset index 0 entries)
             (aset repo 7 nil)
             (ngit-wt-setup (ngit-repo-toplevel repo))
-            (let ((lock (ngit-lock (ngit-index-file repo))))
+            (let ((lock (ngit-repo-lock repo (ngit-index-file repo))))
               (ngit-transport-checkout--parallel repo index entries lock))))))))
 
 (provide 'ngit-transport-checkout)

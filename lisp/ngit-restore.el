@@ -212,7 +212,7 @@
          (items (mapcar (lambda (path) (if magic (cons path nil) (ngit--ps-item path))) expanded))
          (paths (if magic expanded paths))
          (matched (make-vector (length items) nil))
-         (lock (ngit-lock (ngit-index-file repo))))
+         (lock (ngit-repo-lock repo (ngit-index-file repo))))
     (unwind-protect
         (let* ((index (ngit-read-index repo)) (old (aref index 0))
                (selected (ngit--restore-index-targets old items matched))

@@ -29,7 +29,7 @@
         (error "fatal: ambiguous deepen-not: %s" name))
       (setq state (plist-put state :exclude (cons (car oids) (plist-get state :exclude))))))
    ((equal arg "deepen-relative") (setq state (plist-put state :relative t)))
-   (t (error "fatal: invalid shallow argument '%s'" arg)))
+   (t (error "%s" (format "fatal: invalid shallow argument '%s'" arg))))
   state)
 
 (defun ngit-upload-shallow--request-p (state)

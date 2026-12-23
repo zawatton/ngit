@@ -230,7 +230,7 @@
         (let ((eq (string-search "=" entry)))
           (ngit-hook-setenv (substring entry 0 eq) (substring entry (1+ eq))))))
     (when (or refresh (not valid))
-      (let ((lock (ngit-lock index-file)))
+      (let ((lock (ngit-repo-lock repo index-file)))
         (ngit-commit-lock lock (ngit-index-bytes repo index entries root checked))))
     (when (and pre-ran
                (/= (ngit-commit-run-hook repo "pre-commit" index-file
@@ -655,7 +655,7 @@ when the command fails before committing; return 2."
          (auto (ngit-seq-read repo "AUTO_MERGE"))
          (head (ngit-resolve-ref repo "HEAD")))
     (unless (equal ref "detached HEAD")
-      (let* ((file (ngit--ref-file repo ref)) (lock (ngit-lock file)) input)
+      (let* ((file (ngit--ref-file repo ref)) (lock (ngit-repo-lock repo file)) input)
         (unwind-protect
             (let ((actual (ngit-resolve-ref repo ref)))
               (unless (equal actual original)

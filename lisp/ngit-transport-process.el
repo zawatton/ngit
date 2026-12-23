@@ -562,6 +562,28 @@ An EOF after a partial result is a truncated Git stream and signals an error."
                     ngit-transport--sigterm 0 0 0 0))
   (ngit-transport-close conn))))
 
+(defvar ngit-transport-junk-fd nil
+  "Pipe that tells the supervising process what an interrupted clone leaves.")
+
+(defun ngit-transport-junk (state &rest directories)
+  "Record STATE for the case that this process is killed.
+STATE `remove' names DIRECTORIES, a list of (PATH . EXISTED), before they are
+created; `checkout' says that only the checkout is missing; `none' ends it."
+  (when ngit-transport-junk-fd
+    (let ((bytes (encode-coding-string
+                  (concat (symbol-name state) "\0"
+                          (mapconcat (lambda (entry)
+                                       (concat (if (cdr entry) "1" "0") (car entry) "\0"))
+                                     directories "")
+                          "\0")
+                  'utf-8)))
+      (ngit-native--with-memory (buffer (length bytes))
+        (let ((address (nl-ffi-memory-address buffer)))
+          (ngit-native--write-bytes address bytes)
+          (unless (= (length bytes)
+                     (ngit-native-fd-write ngit-transport-junk-fd address (length bytes)))
+            (error "fatal: cannot report the clone state")))))))
+
 (provide 'ngit-transport-process)
 
 ;;; ngit-transport-process.el ends here

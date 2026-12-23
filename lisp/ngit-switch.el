@@ -190,7 +190,7 @@
       (ngit-win-validate-worktree-records old)
       (ngit-win-validate-worktree-records image)
       (ngit-win-validate-worktree-records final)
-      (setq lock (ngit-lock (ngit-index-file repo)))
+      (setq lock (ngit-repo-lock repo (ngit-index-file repo)))
       (unwind-protect
           (progn
             (while (< i (length old))
@@ -336,7 +336,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
        (ngit--switch-overlay old dropped
                              (mapcar #'cadr (seq-filter (lambda (operation)
                                                        (eq (car operation) 'write)) planned)))))
-    (let ((lock (ngit-lock (ngit-index-file repo)))
+    (let ((lock (ngit-repo-lock repo (ngit-index-file repo)))
           (fresh nil)
           (checked (make-hash-table :test 'eql))
           (ngit--checkout-attr-direction 'index-first)
@@ -726,7 +726,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
 
 (defun ngit--switch-write-head (repo ref hex old-hex msg &optional expected)
   (let* ((file (ngit--ref-file repo "HEAD"))
-         (lock (ngit-lock file)) input)
+         (lock (ngit-repo-lock repo file)) input)
     (unwind-protect
         (progn
           (setq input (ngit-ref-prepare repo (list (list expected (if ref (concat "ref:" ref) hex)
@@ -863,8 +863,9 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
     (when (and config (not (equal config "always"))
                (not (ngit-config-bool repo "core.logallrefupdates" nil))
                (not (file-exists-p file)))
-      (ngit-make-directory (file-name-directory file) t)
-      (ngit-write-file file "" nil t))))
+      (ngit-repo-make-directory repo (file-name-directory file))
+      (ngit-write-file file "" nil t)
+      (ngit-repo-adjust-shared-permissions repo file))))
 
 (defun ngit--switch-run (repo args checkout &optional source skip-default-merge)
   (ngit-require-worktree repo)

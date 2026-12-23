@@ -97,7 +97,7 @@
   "Point the HEAD in GITDIR at NEWREF through a reference transaction."
   (let ((view (copy-sequence repo)) lock input)
     (aset view 0 (file-name-as-directory gitdir))
-    (setq lock (ngit-lock (ngit--ref-file view "HEAD")))
+    (setq lock (ngit-repo-lock repo (ngit--ref-file view "HEAD")))
     (unwind-protect
         (progn
           ;; Use the invoking repository for hook cwd/environment while the
@@ -115,8 +115,8 @@
   "Point REF at NEW (hex), logging MSG with OLD as the previous value.
 UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
   (let* ((file (ngit--ref-file repo ref)))
-    (ngit-make-directory (file-name-directory file) t)
-    (let ((lock (ngit-lock file)) input)
+    (ngit-repo-make-directory repo (file-name-directory file))
+    (let ((lock (ngit-repo-lock repo file)) input)
       (unwind-protect
           (progn
             (unless unchecked
@@ -155,7 +155,7 @@ UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
             (setq skip-peel t changed t))
            (t (setq skip-peel nil) (push line out))))
         (when changed
-          (let ((lock (or held-lock (ngit-lock file))))
+          (let ((lock (or held-lock (ngit-repo-lock repo file))))
             (ngit-commit-lock lock (mapconcat (lambda (l) (concat l "\n")) (nreverse out) ""))))
         (aset repo 4 nil)))))
 
@@ -182,13 +182,13 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
          (packed-updates (list (list nil nil ref)))
          (packed (cdr (assoc ref (ngit--packed-refs repo))))
          lock head-lock packed-lock packed-input input)
-    (ngit-make-directory (file-name-directory file) t)
-    (setq lock (or held-lock (ngit-lock file)))
+    (ngit-repo-make-directory repo (file-name-directory file))
+    (setq lock (or held-lock (ngit-repo-lock repo file)))
     (unwind-protect
         (progn
           (when head-old-value
-            (setq head-lock (ngit-lock (ngit--ref-file repo "HEAD"))))
-          (setq packed-lock (ngit-lock (expand-file-name "packed-refs" common)))
+            (setq head-lock (ngit-repo-lock repo (ngit--ref-file repo "HEAD"))))
+          (setq packed-lock (ngit-repo-lock repo (expand-file-name "packed-refs" common)))
           (let* ((outer-locks (append (list lock)
                                       (and head-lock (list head-lock))))
                  (all-locks (append outer-locks (list packed-lock))))
@@ -1222,7 +1222,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
             (when (and (not copy) (not (string= old new)) (ngit-read-ref repo newref))
               (ngit--delete-ref repo newref))
             (when log-data
-              (ngit-make-directory (file-name-directory newlog) t)
+              (ngit-repo-make-directory repo (file-name-directory newlog))
               (ngit-write-file newlog log-data nil nil log-mode))
             ;; The files backend copies the new ref without a transaction.
             (let ((ngit-ref-inhibit-hooks t))
@@ -1244,7 +1244,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                   (let ((log (expand-file-name "logs/HEAD" gitdir))
                         (ident (ngit--branch-ident repo))
                         (zero (make-string 40 ?0)))
-                    (ngit-make-directory (file-name-directory log) t)
+                    (ngit-repo-make-directory repo (file-name-directory log))
                     (ngit-write-file
                      log (concat (if (string= (file-name-as-directory gitdir)
                                               (file-name-as-directory (ngit-repo-gitdir repo)))
@@ -1255,7 +1255,8 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                                  ;; HEAD's switch from nothing.
                                  (concat (if (string= oldref newref) hex zero)
                                          " " hex " " ident "\t" msg "\n"))
-                     nil t)))))))
+                     nil t)
+                    (ngit-repo-adjust-shared-permissions repo log)))))))
         (if copy
             (unless (string= old new)
               (ngit-config-rename-section repo (concat "branch." old) (concat "branch." new) t))

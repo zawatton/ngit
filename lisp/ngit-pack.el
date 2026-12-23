@@ -635,24 +635,32 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 (defvar ngit-pack--loose-only nil
   "Non-nil when the caller has verified every selected object is loose.")
 
-(defun ngit-pack-write (repo hex-list base-name &optional window depth trusted)
+(defun ngit-pack-write (repo hex-list base-name &optional window depth trusted destination)
   "Pack HEX-LIST and write BASE-NAME-SHA.pack/.idx; return SHA.
 WINDOW defaults to 10 and DEPTH to 50.  The exact unique input set is
 written.  Existing compressed entries and deltas are retained when safe.
-TRUSTED skips textual OID validation for a caller-provided graph closure."
+TRUSTED skips textual OID validation for a caller-provided graph closure.
+DESTINATION defaults to REPO and supplies the shared permission policy.
+Use `temporary' for a pack that will be streamed and discarded."
   (let* ((wanted-pair (ngit-pack--wanted hex-list trusted))
          (wanted (car wanted-pair)) (ordered (cdr wanted-pair))
          (small-set (and (<= (length ordered) 32) (mapcar #'ngit-unhex ordered)))
          (count (length ordered)) (window (if (null window) 10 window))
          (depth (if (null depth) 50 depth))
          (level (ngit-pack--compression-level repo))
+         (target (unless (eq destination 'temporary) (or destination repo)))
+         (shared (ngit-repo-shared-mode target))
          (tmp (concat base-name "-tmp-" (number-to-string (emacs-pid))))
          (fd nil) (position 12) records recent
          (ngit-pack--hash-stream nil)
          (ngit-pack--payload-temp 'deferred)
          (ngit-pack--delta-work-left ngit-pack--delta-work-budget)
          (out-offset (make-hash-table :test 'equal)))
-    (ngit-create-directory (file-name-directory base-name) t)
+    (let ((dir (file-name-directory (expand-file-name base-name))))
+      (if (and shared (string-prefix-p (ngit--objects-dir target)
+                                       (expand-file-name dir)))
+          (ngit-repo-make-directory target dir)
+        (ngit-create-directory dir t)))
     (setq fd (ngit-pack--open-output tmp))
     (unwind-protect
         (progn
@@ -832,11 +840,15 @@ TRUSTED skips textual OID validation for a caller-provided graph closure."
                    (idx-path (concat base-name "-" hex ".idx")))
               (ngit-pack--write-bytes fd sum)
               (ngit-native-fd-close fd) (setq fd nil)
-              (unless (ngit-windows-p) (set-file-modes tmp #o444))
+              (unless (ngit-windows-p)
+                (set-file-modes tmp (ngit-native-creation-mode #o444)))
+              (when shared (ngit--adjust-shared-permissions tmp shared))
               (unless (file-exists-p pack-path) (ngit-rename-file tmp pack-path))
               (when (file-exists-p tmp) (ngit-delete-file tmp))
               (let ((idx-tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid)))))
-                (ngit-write-file idx-tmp (ngit-pack--idx-bytes records sum))
+                (ngit-write-file idx-tmp (ngit-pack--idx-bytes records sum) nil nil
+                                 (ngit-native-creation-mode #o444))
+                (when shared (ngit--adjust-shared-permissions idx-tmp shared))
                 (ngit-rename-file idx-tmp idx-path t))
               hex)))
       (ngit-native-sha1-stream-close ngit-pack--hash-stream)
@@ -982,7 +994,7 @@ DEPTH BASE-OID CRC]."
            (oids (if (or revs all) (ngit-pack--revision-set repo lines all) lines))
            (prefix (or base (make-temp-file "ngit-pack-stdout-")))
            (_ (when (and stdout (file-exists-p prefix)) (ngit-delete-file prefix)))
-           (hex (ngit-pack-write repo oids prefix window depth))
+           (hex (ngit-pack-write repo oids prefix window depth nil (and stdout 'temporary)))
            (path (concat prefix "-" hex ".pack")))
       (if stdout
           (unwind-protect
@@ -1003,7 +1015,7 @@ DEPTH BASE-OID CRC]."
             (t (setq path (expand-file-name a)))))
     (if stdin
         (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
-               (_ (ngit-create-directory dir t))
+               (_ (ngit-repo-make-directory repo dir))
                (tmp (expand-file-name (concat "pack-tmp-" (number-to-string (emacs-pid))) dir))
                (tmp-idx (concat tmp ".idx"))
                (fd (ngit-pack--open-output tmp)))
@@ -1016,7 +1028,12 @@ DEPTH BASE-OID CRC]."
                 (let* ((result (ngit-pack--index-pack tmp tmp-idx))
                        (hex (car result))
                        (pack (expand-file-name (concat "pack-" hex ".pack") dir))
-                       (idx (expand-file-name (concat "pack-" hex ".idx") dir)))
+                       (idx (expand-file-name (concat "pack-" hex ".idx") dir))
+                       (shared (ngit-repo-shared-mode repo)))
+                  (when shared
+                    (dolist (file (list tmp tmp-idx))
+                      (set-file-modes file (ngit-native-creation-mode #o444))
+                      (ngit--adjust-shared-permissions file shared)))
                   (if (file-exists-p pack) (ngit-delete-file tmp) (ngit-rename-file tmp pack))
                   (ngit-rename-file tmp-idx idx t)
                   (ngit--emit "pack\t" hex "\n")))

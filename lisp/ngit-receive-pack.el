@@ -329,7 +329,12 @@
               (let ((non-fast-forwards (ngit-receive--non-fast-forwards checked commands)))
                 (ngit-native-close path)
                 (ngit-native-close idx)
-                (ngit-make-directory (file-name-directory base) t)
+                (ngit-repo-make-directory repo (file-name-directory base))
+                (let ((shared (ngit-repo-shared-mode repo)))
+                  (when shared
+                    (dolist (file (list path idx))
+                      (set-file-modes file (ngit-native-creation-mode #o444))
+                      (ngit--adjust-shared-permissions file shared))))
                 (ngit-rename-file path (concat base ".pack") t)
                 (ngit-rename-file idx (concat base ".idx") t)
                 non-fast-forwards)))
@@ -341,7 +346,7 @@
 (defvar ngit-receive--pack-keeps nil
   "Pack keep files owned by the current receive session.")
 
-(defun ngit-receive--keep-pack (pack)
+(defun ngit-receive--keep-pack (repo pack)
   (let* ((keep (concat (substring pack 0 -5) ".keep"))
          (fd (ngit-native-fd-open keep (logior ngit-pack--o-wronly ngit-pack--o-creat
                                              ngit-pack--o-cloexec #o200) #o644)))
@@ -349,11 +354,12 @@
            (push keep ngit-receive--pack-keeps)
            (unwind-protect
                (ngit-pack--write-bytes fd (format "receive-pack %d\n" (emacs-pid)))
-             (ngit-native-fd-close fd)))
+             (ngit-native-fd-close fd))
+           (ngit-repo-adjust-shared-permissions repo keep))
           ((/= fd -17)
            (ngit--die "fatal: cannot create pack keep '%s' (errno %d)" keep (- fd))))))
 
-(defun ngit-receive--migrate (quarantine objects)
+(defun ngit-receive--migrate (repo quarantine objects)
   ;; Move pack data into view before publishing any index or reference.
   (let ((target (expand-file-name "pack/" objects)))
     (dolist (suffix '(".pack" ".rev" ".idx"))
@@ -361,12 +367,12 @@
         (when (file-directory-p packdir)
           (dolist (file (directory-files packdir t (concat (regexp-quote suffix) "\\'")))
             (let ((destination (expand-file-name (file-name-nondirectory file) target)))
-              (ngit-make-directory target t)
-              (when (equal suffix ".pack") (ngit-receive--keep-pack destination))
+              (ngit-repo-make-directory repo target)
+              (when (equal suffix ".pack") (ngit-receive--keep-pack repo destination))
               (ngit-rename-file file destination t)))))))
   (dolist (dir (directory-files quarantine nil "\\`[0-9a-f][0-9a-f]\\'"))
     (let ((dest (expand-file-name dir objects)))
-      (ngit-make-directory dest t)
+      (ngit-repo-make-directory repo dest)
       (dolist (file (directory-files (expand-file-name dir quarantine) t "\\`[0-9a-f]+\\'"))
         (ngit-rename-file file (expand-file-name (file-name-nondirectory file) dest) t)))))
 
@@ -463,7 +469,7 @@
                                             (append env quarantine-env)))
                   (mapcar (lambda (_) "pre-receive hook declined") commands))
                  ((condition-case err
-                      (progn (ngit-receive--migrate quarantine objects) nil)
+                      (progn (ngit-receive--migrate repo quarantine objects) nil)
                     (error
                      (ngit-native-write-stderr (concat (error-message-string err) "\n"))
                      t))

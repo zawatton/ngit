@@ -486,11 +486,12 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
               (and auto (or (string= ref "HEAD") (string-prefix-p "refs/heads/" ref)
                             (string-prefix-p "refs/remotes/" ref)
                             (string-prefix-p "refs/notes/" ref))))
-      (ngit-make-directory (file-name-directory file) t)
+      (ngit-repo-make-directory repo (file-name-directory file))
       (ngit-write-file
        file (concat (or old (make-string 40 ?0)) " " new " " ident "\t"
                     (ngit--reflog-message msg) "\n")
-       nil t))))
+       nil t)
+      (ngit-repo-adjust-shared-permissions repo file))))
 
 (defun ngit-update-head (repo new old ident msg &optional check-unborn)
   "Point HEAD (or the branch it names) at NEW, logging MSG.
@@ -499,12 +500,12 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
   (let* ((head (ngit-read-ref repo "HEAD"))
          (ref (if (and head (string-prefix-p "ref: " head)) (substring head 5) "HEAD"))
          (file (ngit--ref-file repo ref))
-         (lock (progn (ngit-make-directory (file-name-directory file) t) (ngit-lock file)))
+         (lock (progn (ngit-repo-make-directory repo (file-name-directory file)) (ngit-repo-lock repo file)))
          input head-lock)
     (unwind-protect
         (progn
           (unless (string= ref "HEAD")
-            (setq head-lock (ngit-lock (ngit--ref-file repo "HEAD"))))
+            (setq head-lock (ngit-repo-lock repo (ngit--ref-file repo "HEAD"))))
           ;; Check the expected value while both files are locked, before
           ;; invoking the prepared transaction hook.  A prior hook may have
           ;; moved the ref (including its packed value) since commit began.
@@ -1067,7 +1068,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
                              (ngit-ct-update repo root entries)
                              (ngit-index-bytes repo index entries root checked)))))
           (when bytes
-            (setq lock (ngit-lock index-file))
+            (setq lock (ngit-repo-lock repo index-file))
             (ngit-write-file lock bytes)
             (unless all
               (ngit-rename-file lock index-file t)

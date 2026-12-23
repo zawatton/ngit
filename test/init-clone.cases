@@ -1,0 +1,342 @@
+# One shell line per case.  G runs git or ngit; see init-clone.sh for the fixture.
+G init
+G init new
+G init -q new
+G init -b main new
+G init --bare new.git
+G init --bare
+G init --bare -b main a/b/c.git
+G init full
+G init file
+G init file/x
+G init a b
+G init ''
+G init new && G init new
+G init -b main new && G init -b other new
+G init -q new && G init --bare new
+G init --bare x.git && G init x.git
+G init -b 'bad..name' new
+G init -b '' new
+G init -b
+G init --nope
+G init -Z
+G init --no-bare new
+G init --bare --no-bare new
+G init --no-quiet new
+G init --no-initial-branch new
+G init --template= new
+G init --template=tpl new
+G init --template tpl new
+G init --template="$PWD/tpl" new
+G init --template=missing new
+G init --template=file new
+G init --no-template new
+G init --template=tpl --bare new
+printf '[core]\n\trepositoryformatversion = 1\n[extensions]\n\tweird = 1\n' >tpl/config; G init -q --template=tpl new
+printf '[core]\n\trepositoryformatversion = 0\n[extensions]\n\tobjectFormat = sha256\n\trefStorage = files\n' >tpl/config; G init -q --template=tpl new
+printf '[extensions]\n\tweird = 1\n' >tpl/config; G init -q --template=tpl new
+G init -q new && G init --template=tpl new
+G init -q --template=tpl new && G init --template=tpl new
+GIT_TEMPLATE_DIR=tpl G init new
+GIT_TEMPLATE_DIR="$PWD/tpl" G init new
+GIT_TEMPLATE_DIR= G init new
+GIT_TEMPLATE_DIR=missing G init new
+GIT_TEMPLATE_DIR=missing G init --template=tpl new
+G -c init.templateDir="$PWD/tpl" init new
+G -c init.templateDir=tpl init new
+G -c init.templateDir= init new
+G -c init.templateDir init new
+G config --global init.templateDir '~/../tpl' && G init new
+G -c init.templateDir=missing init --template= new
+G -c init.defaultBranch=trunk init new
+G -c init.defaultBranch=trunk init -b main new
+G -c init.defaultBranch='bad..name' init new
+G -c advice.defaultBranchName=false init new
+GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME=env G init new
+G init --shared new
+G init --shared=group new
+G init --shared=all new
+G init --shared=world new
+G init --shared=umask new
+G init --shared=0640 new
+G init --shared=0660 new
+G init --shared=0600 new
+G init --shared=0400 new
+G init --shared=true new
+G init --shared=false new
+G init --shared=junk new
+G init --bare --shared=group new
+G init --shared=group new && G init new
+G init -q new && G init --shared=all new
+G -c core.sharedRepository=group init new
+umask 077; G init new
+umask 077; G init --shared=group new
+umask 002; G init new
+G init --separate-git-dir=store new
+G init --separate-git-dir store new
+G init --separate-git-dir="$PWD/store" new
+G init --separate-git-dir=deep/er/store new
+G init -q new && G init --separate-git-dir=moved new
+G init -q --separate-git-dir=store new && G init new
+G init -q --separate-git-dir=store new && G init --separate-git-dir=moved new
+G init --bare --separate-git-dir=store new
+G init --separate-git-dir=full new
+G init --separate-git-dir=file new
+GIT_DIR=x.git G init --separate-git-dir=store new
+G init --object-format=sha1 new
+G init --object-format=junk new
+G init --object-format
+GIT_DEFAULT_HASH=sha1 G init new
+GIT_DEFAULT_HASH=junk G init new
+G -c init.defaultObjectFormat=sha1 init new
+G -c init.defaultObjectFormat=junk init new
+G init --ref-format=files new
+G init --ref-format=junk new
+GIT_DEFAULT_REF_FORMAT=files G init new
+GIT_DEFAULT_REF_FORMAT=junk G init new
+G -c init.defaultRefFormat=files init new
+G -c init.defaultRefFormat=junk init new
+G init -q --object-format=sha1 new && G init --object-format=sha1 new
+GIT_DIR=x.git G init
+GIT_DIR=x.git G init new
+GIT_DIR=.git G init
+GIT_DIR="$PWD/x.git" G init --bare
+GIT_DIR=x.git GIT_WORK_TREE=full G init
+GIT_WORK_TREE=full G init
+GIT_DIR=x.git GIT_WORK_TREE=missing G init
+G --git-dir=x.git init
+G --git-dir=x.git --work-tree=full init
+G --bare init
+G --bare init new
+G -C full init
+G -C missing init
+GIT_COMMON_DIR=common G init new
+mkdir common; GIT_COMMON_DIR=common G init new
+mkdir common; GIT_COMMON_DIR="$PWD/common" G init new
+mkdir common; GIT_COMMON_DIR="$PWD/common" G init --bare new
+GIT_COMMON_DIR="$PWD/common" GIT_DIR=x.git G init
+GIT_OBJECT_DIRECTORY=objs G init new
+GIT_OBJECT_DIRECTORY="$PWD/objs" G init new
+GIT_OBJECT_DIRECTORY="$PWD/objs" G init --bare new
+mkdir new; ln -s new link; G init link
+mkdir store; ln -s ../store full/.git; G init full
+mkdir new; echo 'gitdir: ../store' >new/.git; G init new
+mkdir new; echo junk >new/.git; G init new
+mkdir ro; chmod 555 ro; G init ro/new
+mkdir ro; chmod 555 ro; G init ro
+G init 'sp ace'
+G init 日本語
+G init new/
+G init ./new/../other
+G init -- new
+G init -- -dash
+G init -qb main new
+G init -bmain new
+G init --quie new
+G init --templ=tpl new
+G init --s new
+G init -h
+G init -q new && cd new && G status && echo x >f && G add f && G commit -m first && G log --oneline
+G init -q new && cp new/.git/hooks/pre-commit.sample new/.git/hooks/pre-commit && cd new && echo 'x ' >f && G add f && G commit -m first
+shared_init_workflow group 022
+shared_init_workflow group 077
+shared_init_workflow all 022
+shared_init_workflow all 077
+shared_init_workflow 0640 022
+shared_init_workflow 0640 077
+G clone src/repo
+G clone src/repo new
+G clone -q src/repo new
+G clone src/repo/
+G clone src/repo/.git
+G clone src/repo/.git/
+G clone src/bare.git
+G clone src/bare
+G clone src/source.bundle
+G clone src/source new
+G clone "$PWD/src/repo" new
+G clone ./src/repo new
+G clone src/../src/repo new
+G clone "file://$PWD/src/repo" new
+G clone "file://$PWD/src/bare.git"
+G clone "file://$PWD/src/repo/"
+G clone "file://$PWD/src/repo/.git"
+G clone --bare src/repo
+G clone --bare src/repo new.git
+G clone --bare src/bare.git
+G clone --bare "file://$PWD/src/repo" new.git
+G clone --mirror src/repo
+G clone --mirror src/repo new.git
+G clone --mirror "file://$PWD/src/repo" new.git
+G clone --mirror --no-mirror src/repo new
+G clone --bare --no-bare src/repo new
+G clone --bare --origin up src/repo new
+G clone --mirror --origin up src/repo new
+G clone src/empty new
+G clone --bare src/empty new
+G clone "file://$PWD/src/empty" new
+G clone src/detached new
+G clone "file://$PWD/src/detached" new
+G clone src/shallow new
+G clone "file://$PWD/src/shallow" new
+G clone --reject-shallow src/shallow new
+G clone --reject-shallow "file://$PWD/src/shallow" new
+G clone --reject-shallow src/repo new
+G -c clone.rejectShallow=true clone src/shallow new
+G -c clone.rejectShallow=true clone --no-reject-shallow src/shallow new
+G clone .
+G clone ..
+G clone /
+G clone ''
+G clone . new
+G clone src/repo .
+cd src/repo && G clone . ../../new
+cd src/repo && G clone .
+cd src/repo && G clone . sub
+cd full && G clone ../src/repo
+cd full && G clone ../src/repo .
+mkdir e && cd e && G clone ../src/repo .
+G clone src/repo full
+G clone src/repo file
+mkdir new; G clone src/repo new
+G clone src/repo deep/er/new
+G clone missing
+G clone missing new
+G clone "$PWD/missing" new
+G clone "file://$PWD/missing" new
+mkdir new; G clone missing new
+G clone file new
+G clone full new
+G clone
+G clone a b c
+G clone --nope src/repo
+G clone -Z src/repo
+G clone -b topic src/repo new
+G clone --branch=topic src/repo new
+G clone -b v1 src/repo new
+G clone -b light src/repo new
+G clone -b nope src/repo new
+G clone -b nope "file://$PWD/src/repo" new
+mkdir new; G clone -b nope src/repo new
+G clone -b topic --single-branch src/repo new
+G clone --single-branch src/repo new
+G clone --single-branch --bare src/repo new
+G clone --single-branch --mirror src/repo new
+G clone --no-tags src/repo new
+G clone --no-tags --bare src/repo new
+G clone --no-tags --mirror src/repo new
+G clone -n src/repo new
+G clone --no-checkout src/repo new
+G clone -n --checkout src/repo new
+G clone -o up src/repo new
+G clone --origin=up src/repo new
+G clone -o 'bad..name' src/repo new
+G clone -o a/b src/repo new
+G -c clone.defaultRemoteName=up clone src/repo new
+G -c clone.defaultRemoteName='bad..name' clone src/repo new
+G -c clone.defaultRemoteName=up clone -o other src/repo new
+G clone -c user.name=Me src/repo new
+G clone -c user.name=Me -c core.autocrlf=true src/repo new
+G clone --config user.name=Me src/repo new
+G clone --config=user.name=Me src/repo new
+G clone -c a.b src/repo new
+G clone -c junk src/repo new
+G clone -c 'a b.c=1' src/repo new
+G clone -c x.y=1 -c x.y=2 src/repo new
+G clone -c remote.origin.fetch=+refs/tags/*:refs/x/* src/repo new
+G clone -c core.bare=true src/repo new
+G clone --template=tpl src/repo new
+G clone --template= src/repo new
+G clone --template=missing src/repo new
+G clone --no-template src/repo new
+G clone --template=tpl --bare src/repo new
+GIT_TEMPLATE_DIR="$PWD/tpl" G clone src/repo new
+G -c init.templateDir="$PWD/tpl" clone src/repo new
+G -c init.defaultBranch=trunk clone src/empty new
+G clone --separate-git-dir=store src/repo new
+G clone --separate-git-dir store src/repo new
+G clone --separate-git-dir="$PWD/store" src/repo new
+G clone --bare --separate-git-dir=store src/repo new
+G clone --separate-git-dir=full src/repo new
+G clone --separate-git-dir=file src/repo new
+G clone --separate-git-dir=store missing new
+G clone -s src/repo new
+G clone --shared src/repo new
+G clone -s --bare src/repo new
+G clone -l src/repo new
+G clone --local "file://$PWD/src/repo" new
+G clone --no-local src/repo new
+G clone --no-hardlinks src/repo new
+G clone --reference src/bare.git src/repo new
+G clone --reference missing src/repo new
+G clone --reference-if-able missing src/repo new
+G clone --reference src/bare.git --dissociate src/repo new
+G clone --dissociate src/repo new
+G clone --depth 1 src/repo new
+G clone --depth 1 "file://$PWD/src/repo" new
+G clone --depth 0 "file://$PWD/src/repo" new
+G clone --depth -1 "file://$PWD/src/repo" new
+G clone --depth x "file://$PWD/src/repo" new
+G clone --depth 1 --no-single-branch "file://$PWD/src/repo" new
+G clone -v src/repo new
+G clone --no-quiet src/repo new
+G clone -q -v src/repo new
+G clone --ref-format=files src/repo new
+G clone --ref-format=junk src/repo new
+G -c core.sharedRepository=group clone src/repo new
+G -c core.logAllRefUpdates=false clone src/repo new
+G config --global core.logAllRefUpdates false && G clone src/repo new
+umask 077; G clone src/repo new
+GIT_DIR=x.git G clone src/repo new
+GIT_WORK_TREE=wt G clone src/repo new
+GIT_WORK_TREE=full G clone src/repo new
+GIT_WORK_TREE=wt G clone --bare src/repo new
+GIT_COMMON_DIR="$PWD/common" G clone src/repo new
+GIT_OBJECT_DIRECTORY="$PWD/objs" G clone src/repo new
+mkdir ro; chmod 555 ro; G clone src/repo ro/new
+mkdir ro; chmod 555 ro; G clone src/repo ro
+G clone src/repo 'sp ace'
+G clone src/repo 日本語
+G clone src/repo new/
+G clone -- src/repo new
+G clone src/repo -- new
+G clone src/repo new --bare
+G clone -qn src/repo new
+G clone -qo up src/repo new
+G clone -h
+G clone foo::bar new
+G clone foo://bar/baz new
+printf '#!/bin/sh\necho hook "$@"\nexit 3\n' >tpl/hooks/post-checkout; chmod 755 tpl/hooks/post-checkout; G clone --template=tpl src/repo new
+printf '#!/bin/sh\necho hook "$@"\n' >tpl/hooks/post-checkout; chmod 755 tpl/hooks/post-checkout; G clone -n --template=tpl src/repo new
+G config --global url."$PWD/src/".insteadOf my: && G clone my:repo new
+G clone -q src/repo new && cd new && G fetch && G pull && G status && G remote -v
+G clone -q --mirror src/repo m.git && cd m.git && G fetch && G remote show origin
+umask 077; G init -q -b main new && cd new && G config core.sharedRepository 640 && echo first >f && G add f && G commit -qm first && G branch topic/nested && find .git -printf '%y %m %p %l\n' | LC_ALL=C sort
+G clone src/alternate new
+G clone src/relative-alternate new
+G clone src/linked new
+G clone src/linked/.git new
+G clone src/gitfile new
+G clone "file://$PWD/src/gitfile" new
+G clone "file://$PWD/src/linked" new
+G clone "file://$PWD/src/linked/.git" new
+G clone --no-hardlinks src/alternate new
+G clone --dissociate src/alternate new
+G clone -q src/repo new && G -C new fetch ../missing
+G clone -q src/repo new && G -C new pull "file://$PWD/missing"
+G ls-remote ./missing
+G ls-remote "file://$PWD/missing"
+mkdir bad; printf 'invalid\n' >bad/.git; G ls-remote bad
+mkdir bad; printf 'gitdir: invalid\n' >bad/.git; G ls-remote bad
+ln -s nowhere src/repo/.git/objects/info/extra.lock; G clone src/repo new
+mv src/repo/.git/objects src/repo/objects; ln -s ../objects src/repo/.git/objects; G clone src/repo new
+G -c core.sharedRepository=group clone "file://$PWD/src/repo" new
+G -c core.sharedRepository=0640 clone src/repo new
+umask 077; G -c core.sharedRepository=all clone "file://$PWD/src/repo" new
+G clone -c core.sharedRepository=group src/repo new
+G clone -c core.sharedRepository=group "file://$PWD/src/repo" new
+G init -q --shared=group new && cd new && G -c fetch.unpackLimit=1 -c pack.writeReverseIndex=false fetch -q "file://$PWD/../src/repo" main:refs/heads/x
+G init -q --shared new && G -C new -c fetch.unpackLimit=1 -c pack.writeReverseIndex=false fetch -q --depth 1 "file://$PWD/src/repo" main:refs/heads/x
+G clone -c Foo.Bar.BazQux=A -c Core.AbBrev=9 src/repo new
+G clone -q src/repo new && cd new && G push nosuch main; G push ../nosuch main; G push "file://$PWD/nosuch" main; G fetch nosuch; G ls-remote nosuch
+git clone -q src/repo new && cd new && git reset -q --hard HEAD~1 && echo z >z && git add z && git commit -qm z && git update-ref -d refs/remotes/origin/main && git -C ../src/repo commit -q --allow-empty -m more && G -c fetch.unpackLimit=1 -c pack.writeReverseIndex=false -c pull.rebase=true -c branch.main.rebase=false pull -q && G log --format=%s

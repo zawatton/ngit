@@ -23,7 +23,40 @@
 (require 'ngit-cli)
 (require 'ngit-changes)
 
+(autoload 'ngit--shared-mode-from-config "ngit-shared")
+(autoload 'ngit--adjust-shared-permissions "ngit-shared")
+(autoload 'ngit--make-shared-directory "ngit-shared")
+
 ;;;; Files and locks
+
+(defvar ngit--shared-mode-cache (make-hash-table :test 'eq :weakness 'key))
+
+(defvar ngit--shared-mode-fixed 'unset
+  "Permission policy a command keeps although it changes the configuration.")
+
+(defun ngit-repo-shared-mode (repo)
+  "Return REPO's shared permission policy, or nil for umask."
+  (when (and repo (not (ngit-windows-p)))
+    (let ((mode (if (eq ngit--shared-mode-fixed 'unset)
+                    (gethash repo ngit--shared-mode-cache 'unset)
+                  ngit--shared-mode-fixed)))
+      (if (eq mode 'unset)
+          (let* ((value (ngit-config-get repo "core.sharedrepository"))
+                 (shared (and value (ngit--shared-mode-from-config value))))
+            (puthash repo shared ngit--shared-mode-cache)
+            shared)
+        mode))))
+
+(defun ngit-repo-adjust-shared-permissions (repo path)
+  "Adjust PATH's permissions when REPO is shared."
+  (let ((shared (ngit-repo-shared-mode repo)))
+    (when shared (ngit--adjust-shared-permissions path shared))))
+
+(defun ngit-repo-make-directory (repo path)
+  "Create PATH and missing parents with REPO's permissions."
+  (let ((shared (ngit-repo-shared-mode repo)))
+    (if shared (ngit--make-shared-directory path shared)
+      (ngit-make-directory path t))))
 
 (defun ngit-write-file (path data &optional excl append mode)
   "Write unibyte DATA to PATH; with EXCL, fail when PATH exists.
@@ -59,6 +92,17 @@ MODE controls permissions as in `ngit-write-file'."
                           "remove the file manually to continue.")
                   (expand-file-name lock))))
     lock))
+
+(defun ngit-repo-lock (repo path)
+  "Lock a repository file PATH, applying REPO's permissions to the lock."
+  (let ((lock (ngit-lock path))
+        (ready nil))
+    (unwind-protect
+        (progn
+          (ngit-repo-adjust-shared-permissions repo lock)
+          (setq ready t)
+          lock)
+      (unless ready (ngit-unlock lock)))))
 
 (defun ngit-unlock (lock)
   (when (file-exists-p lock) (ngit-delete-file lock)))
@@ -97,20 +141,31 @@ With DRY-RUN, only compute the name."
                (string= type "blob"))
       (puthash bin (cons type data) ngit--dry-object-data))
     (unless (or dry-run (ngit-object-exists-p repo bin))
-      (let* ((path (ngit--loose-path repo hex))
+      (let* ((shared (ngit-repo-shared-mode repo))
+             (path (ngit--loose-path repo hex))
              (dir (file-name-directory path))
              (tmp (concat dir "tmp_obj_" (number-to-string (emacs-pid))
-                          "_" (number-to-string (random 1000000000)))))
-        (ngit-make-directory dir t)
-        (if source
-            (let* ((cap (+ size (ash size -12) (ash size -14) 64))
-                   (dest (ngit-native--buffer-address 1 cap))
-                   (written (ngit-native-deflate-pointer source size dest cap level)))
-              (ngit-write-file tmp (ngit-native--read-out dest written) t nil 'defer))
-          (ngit-write-file tmp obj t nil 'defer)
-          (ngit-write-file tmp (ngit-native-deflate-file tmp size level)))
-        (unless (ngit-windows-p) (set-file-modes tmp #o444))
-        (ngit-rename-file tmp path t)
+                          "_" (number-to-string (random 1000000000))))
+             (owned nil))
+        (if shared (ngit--make-shared-directory dir shared)
+          (ngit-make-directory dir t))
+        (unwind-protect
+            (progn
+              (if source
+                  (let* ((cap (+ size (ash size -12) (ash size -14) 64))
+                         (dest (ngit-native--buffer-address 1 cap))
+                         (written (ngit-native-deflate-pointer source size dest cap level)))
+                    (ngit-write-file tmp (ngit-native--read-out dest written) t nil 'defer)
+                    (setq owned t))
+                (ngit-write-file tmp obj t nil 'defer)
+                (setq owned t)
+                (ngit-write-file tmp (ngit-native-deflate-file tmp size level)))
+              (unless (ngit-windows-p)
+                (set-file-modes tmp (if shared (ngit-native-creation-mode #o444) #o444)))
+              (when shared (ngit--adjust-shared-permissions tmp shared))
+              (ngit-rename-file tmp path t)
+              (setq owned nil))
+          (when (and owned (file-exists-p tmp)) (ngit-delete-file tmp)))
         (ngit-abbrev-forget)))
     bin))
 
@@ -514,7 +569,7 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
 (defun ngit-write-index (repo index entries root &optional checked held-lock)
   "Write ENTRIES and ROOT as REPO's index through index.lock."
   (let* ((file (ngit-index-file repo))
-         (lock (or held-lock (ngit-lock file))))
+         (lock (or held-lock (ngit-repo-lock repo file))))
     (condition-case err
         (ngit-commit-lock lock (ngit-index-bytes repo index entries root checked))
       (error (ngit-unlock lock) (signal (car err) (cdr err))))

@@ -225,7 +225,7 @@ protected entry checks and before the first work-tree deletion or write."
                    (ngit-win-validate-worktree-records changes)
                    (when (ngit-windows-p)
                      (ngit-win-validate-worktree-records (ngit-diff-trees repo nil tree)))))
-         (lock (unless (ngit-windows-p) (ngit-lock (ngit-index-file repo)))))
+         (lock (unless (ngit-windows-p) (ngit-repo-lock repo (ngit-index-file repo)))))
     (unwind-protect
         (progn
           (ngit-wt-setup (ngit-repo-toplevel repo))
@@ -267,7 +267,7 @@ protected entry checks and before the first work-tree deletion or write."
           (setq removed (sort removed #'ngit--entry-less)
                 entries (ngit-index-overlay old targets dropped))
           (ngit-win-validate-worktree-records entries)
-          (when (ngit-windows-p) (setq lock (ngit-lock (ngit-index-file repo))))
+          (when (ngit-windows-p) (setq lock (ngit-repo-lock repo (ngit-index-file repo))))
           ;; Protected entries still undergo verify_uptodate when the
           ;; target changes them, even with UNPACK_RESET_OVERWRITE_UNTRACKED.
           (let ((raw (aref index 1)) (rejected nil))
@@ -515,7 +515,7 @@ protected entry checks and before the first work-tree deletion or write."
                      (ngit-win-validate-worktree-records deletes)
                      (ngit-win-validate-worktree-records writes)
                      (ngit-win-validate-worktree-records entries)))
-           (lock (ngit-lock (ngit-index-file repo)))
+           (lock (ngit-repo-lock repo (ngit-index-file repo)))
            (checked (make-hash-table :test 'eql))
            (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
       (unwind-protect

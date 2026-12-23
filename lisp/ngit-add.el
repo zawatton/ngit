@@ -328,7 +328,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                          "may have crashed in this repository earlier:\n"
                          "remove the file manually to continue.")
                  (expand-file-name lock-file)))
-    (ngit-lock index-file)))
+    (ngit-repo-lock repo index-file)))
 
 (defun ngit-add--embedded-hint (repo name)
   "Explain once per command that NAME is a repository nested in REPO."

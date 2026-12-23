@@ -200,7 +200,7 @@
            (seen (make-vector (length items) nil))
            (recur (make-vector (length items) nil))
            (index-file (ngit-index-file repo))
-           (lock (ngit-lock index-file))
+           (lock (ngit-repo-lock repo index-file))
            (index nil) (old nil) (selected nil)
            (selected-names (make-hash-table :test 'equal)))
       (catch 'ngit-rm-finish
@@ -446,7 +446,7 @@
            (destination (ngit-mv--path repo destination-arg))
            (top (ngit-repo-toplevel repo))
            (index-file (ngit-index-file repo))
-           (lock (ngit-lock index-file))
+           (lock (ngit-repo-lock repo index-file))
            (index nil) (old nil) (plans nil)
            (destinations (make-hash-table :test 'equal)))
       (unwind-protect

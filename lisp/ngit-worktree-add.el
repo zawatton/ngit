@@ -8,16 +8,17 @@
 
 (defun ngit-worktree-add--initial-head-log (repo hex ident)
   (let ((file (expand-file-name "logs/HEAD" (ngit-repo-gitdir repo))))
-    (ngit-make-directory (file-name-directory file) t)
-    (ngit-write-file file (concat (make-string 40 ?0) " " hex " " ident "\n"))))
+    (ngit-repo-make-directory repo (file-name-directory file))
+    (ngit-write-file file (concat (make-string 40 ?0) " " hex " " ident "\n"))
+    (ngit-repo-adjust-shared-permissions repo file)))
 
 (defun ngit-worktree-add--write-initial-head (hook-repo view value)
   "Write VIEW's initial HEAD while hooks run in HOOK-REPO's context."
   (let* ((file (ngit--ref-file view "HEAD"))
          (new (if (string-prefix-p "ref: " value)
                   (concat "ref:" (substring value 5)) value))
-         (lock (progn (ngit-make-directory (file-name-directory file) t)
-                      (ngit-lock file)))
+         (lock (progn (ngit-repo-make-directory hook-repo (file-name-directory file))
+                      (ngit-repo-lock hook-repo file)))
          input)
     (unwind-protect
         (progn
@@ -61,11 +62,15 @@
 (defun ngit-worktree-add--reserve (repo path)
   (let* ((root (ngit-worktree-cmd--admin-root repo))
          (base (ngit-worktree-add--id path)) (id base) (counter 0) admin)
-    (ngit-make-directory root t)
+    (ngit-repo-make-directory repo root)
     (while (not admin)
       (let ((candidate (expand-file-name id root)))
         (condition-case nil
-            (progn (ngit-make-directory candidate) (setq admin candidate))
+            (progn
+              (ngit-make-directory candidate)
+              (when (ngit-repo-shared-mode repo)
+                (set-file-modes candidate (logand (file-modes candidate) #o2700)))
+              (setq admin candidate))
           (file-already-exists
            (setq counter (1+ counter) id (concat base (number-to-string counter)))))))
     (file-name-as-directory admin)))
@@ -117,7 +122,7 @@
                            (cond ((or (equal reason "") (and reason (string-suffix-p "\n" reason))) reason)
                                  (t (concat (or reason "initializing") "\n"))))
           (unless (file-directory-p path)
-            (ngit-make-directory path t)
+            (ngit-repo-make-directory repo path)
             (setq created-path t))
           (unless (ngit-worktree-cmd--directory-empty-p path)
             (ngit--die "fatal: '%s' already exists" path))
@@ -126,7 +131,7 @@
           (ngit-write-file gitfile (concat "gitdir: " (ngit-worktree-cmd--realpath admin) "\n") t)
           (setq created-file t)
           (ngit-write-file (expand-file-name "commondir" admin) "../..\n")
-          (ngit-make-directory (expand-file-name "refs" admin))
+          (ngit-repo-make-directory repo (expand-file-name "refs" admin))
           (let ((view (ngit--make-repo admin (file-name-as-directory path))))
             (ngit-worktree-add--write-initial-head repo view raw-head)
             (let ((ident (and hex (ngit-ident repo "COMMITTER"))))

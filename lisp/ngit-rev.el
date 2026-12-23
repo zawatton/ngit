@@ -246,8 +246,8 @@ when no executable reference-transaction hook exists."
          (new (if (string-prefix-p "ref: " value)
                   (concat "ref:" (substring value 5)) value))
          lock input)
-    (ngit-make-directory (file-name-directory file) t)
-    (setq lock (ngit-lock file))
+    (ngit-repo-make-directory repo (file-name-directory file))
+    (setq lock (ngit-repo-lock repo file))
     (unwind-protect
         (progn
           (setq input (ngit-ref-prepare repo (list (list old new name)) nil (list lock)))
@@ -260,10 +260,10 @@ when no executable reference-transaction hook exists."
 (defun ngit-ref-delete-state (repo name)
   "Delete an unpacked state reference NAME, including when it is absent."
   (let* ((file (ngit--ref-file repo name))
-         (lock (ngit-lock file)) packed-lock input)
+         (lock (ngit-repo-lock repo file)) packed-lock input)
     (unwind-protect
         (progn
-          (setq packed-lock (ngit-lock (expand-file-name "packed-refs" (ngit-repo-commondir repo))))
+          (setq packed-lock (ngit-repo-lock repo (expand-file-name "packed-refs" (ngit-repo-commondir repo))))
           (setq input (ngit-ref-prepare repo (list (list nil nil name)) t
                                         (list lock packed-lock)))
           (when (file-exists-p file) (ngit-delete-file file))

@@ -374,9 +374,8 @@ exit status and a small reproducer. Remove credentials and private data.
 :END:
 
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
-protocol-v2 shallow/partial fetch, packfile-uris, bundle-uri and object-info,
-shallow/partial clones,
-template copying, =--force-if-includes= pushes,
+partial fetch, packfile-uris, bundle-uri and object-info,
+partial clones, =--force-if-includes= pushes,
 push.default=matching/nothing, multi-head pulls, submodules (beyond
 gitlink entries), strategy-specific
 rename thresholds, octopus merges, custom merge
@@ -397,7 +396,7 @@ Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
 config value patterns and --replace-all/--unset-all on multi-valued variables.
 
-Alternates, multi-pack-index, reftable, split or sparse
+Multi-pack-index, reftable, split or sparse
 indexes, SHA-256 repositories, copy detection, commit
 signing, index.version for new indexes,
 custom attribute macros, subdirectory path handling
@@ -412,8 +411,3 @@ fails to read the name back and keeps the change), and apply --index over
 an intent-to-add entry marked valid by an fsmonitor enabled only through
 GIT_TEST_FSMONITOR; =sh test/apply-gen.sh deferred= carries them as failing
 cases d5-disc-1 and d5-deferred-1.
-
-Relative local clone URLs containing =..= can produce different path spellings
-in =remote.origin.url= and clone reflogs: Git preserves the lexical path,
-while ngit records the normalized absolute path. These pre-existing differences
-remain executable in =python3 test/h-transport.py deferred=.

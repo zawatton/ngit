@@ -236,7 +236,7 @@ KNOWN is a membership table for a pack successfully written by this command."
       (unless (gethash hex mtimes) (puthash hex fallback mtimes)))
     mtimes))
 
-(defun ngit-maint--write-pack-mtimes (base sha mtimes)
+(defun ngit-maint--write-pack-mtimes (repo base sha mtimes)
   "Write the MTME sidecar for BASE-SHA using object times from MTIMES."
   (let* ((idx (concat base "-" sha ".idx"))
          (n (ngit--be32 (ngit-native-read-bytes idx 1028 4) 0))
@@ -252,9 +252,16 @@ KNOWN is a membership table for a pack successfully written by this command."
                          (mapconcat #'identity parts "") (ngit-unhex sha)))
            (data (concat body (ngit-native-sha1 body)))
            (path (concat base "-" sha ".mtimes"))
+           (shared (ngit-repo-shared-mode repo))
            (lock (ngit-lock path)))
       (unwind-protect
-          (ngit-commit-lock lock data)
+          (if shared
+              (progn
+                (ngit-write-file lock data)
+                (set-file-modes lock (ngit-native-creation-mode #o444))
+                (ngit--adjust-shared-permissions lock shared)
+                (ngit-rename-file lock path t))
+            (ngit-commit-lock lock data))
         (ngit-unlock lock)))))
 
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
@@ -285,9 +292,9 @@ KNOWN is a membership table for a pack successfully written by this command."
             (dolist (pack old) (ngit-maint--remove-pack pack))
             (ngit-maint--invalidate-packs repo))
           (when delete (ngit-maint--prune-packed repo nil)))
-      (ngit-make-directory (file-name-directory base) t)
+      (ngit-repo-make-directory repo (file-name-directory base))
       (setq sha (ngit-pack-write repo oids base window depth t))
-      (when mtimes (ngit-maint--write-pack-mtimes base sha mtimes))
+      (when mtimes (ngit-maint--write-pack-mtimes repo base sha mtimes))
       (ngit-maint--invalidate-packs repo)
       (when (and delete all)
         (let ((new (concat base "-" sha)))
@@ -351,7 +358,7 @@ KNOWN is a membership table for a pack successfully written by this command."
         (let ((file (ngit--ref-file repo (car ref))))
           (when (file-regular-p file) (push (cons (car ref) file) loose)))))
     (setq refs (sort refs (lambda (a b) (string< (car a) (car b)))))
-    (let ((lock (ngit-lock path)) input)
+    (let ((lock (ngit-repo-lock repo path)) input)
       (unwind-protect
           (progn
             (when (ngit-hook-exists-p repo "reference-transaction")
@@ -486,8 +493,8 @@ KNOWN is a membership table for a pack successfully written by this command."
 (defun ngit-maint--rewrite-old (line old)
   (if (>= (length line) 40) (concat old (substring line 40)) line))
 
-(defun ngit-maint--write-log (path lines)
-  (let ((lock (ngit-lock path)))
+(defun ngit-maint--write-log (repo path lines)
+  (let ((lock (ngit-repo-lock repo path)))
     (unwind-protect
         (progn
           (ngit-commit-lock lock (mapconcat (lambda (line) (concat line "\n")) lines ""))
@@ -518,7 +525,7 @@ KNOWN is a membership table for a pack successfully written by this command."
             (push kept out)
             (when (>= (length kept) 81) (setq previous (substring kept 41 81)))))))
     (setq out (nreverse out))
-    (when (and changed (not dry)) (ngit-maint--write-log path out))
+    (when (and changed (not dry)) (ngit-maint--write-log repo path out))
     out))
 
 (defun ngit-maint--reflog-defaults (repo name now explicit-total explicit-unreachable
@@ -586,9 +593,9 @@ KNOWN is a membership table for a pack successfully written by this command."
   (let* ((raw (ngit-read-ref repo name))
          (name (if (and raw (string-prefix-p "ref: " raw)) (substring raw 5) name))
          (path (ngit--ref-file repo name)))
-    (ngit-make-directory (file-name-directory path) t)
+    (ngit-repo-make-directory repo (file-name-directory path))
     ;; Reflog expiry updates its ref directly in the files backend.
-    (let ((lock (ngit-lock path)))
+    (let ((lock (ngit-repo-lock repo path)))
       (unwind-protect
           (ngit-commit-lock lock (concat hex "\n"))
         (ngit-unlock lock)))
@@ -628,7 +635,7 @@ KNOWN is a membership table for a pack successfully written by this command."
                 (setq i (1+ i)))
               (setq out (nreverse out))
               (unless dry
-                (ngit-maint--write-log (cdr log) out)
+                (ngit-maint--write-log repo (cdr log) out)
                 (when (and update (= index (1- (length lines))) out)
                   (ngit-maint--set-ref-tip
                    repo (car log) (substring (car (last out)) 41 81))))

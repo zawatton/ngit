@@ -3,6 +3,8 @@
 (require 'ngit-config)
 (require 'ngit-objects)
 
+(declare-function ngit--die "ngit-cli" (fmt &rest args))
+
 (define-error 'ngit-upload-refused "upload-pack refused the request")
 
 (defun ngit-pack-server-hangup-p (err)
@@ -10,36 +12,47 @@
   (string-search "transport write failed (errno 32)"
                  (if (stringp (cadr err)) (cadr err) (error-message-string err))))
 
+(defun ngit-pack-server--gitfile (file display)
+  (let ((line (ngit--trim-eol (ngit--read-file file))))
+    (unless (string-prefix-p "gitdir: " line)
+      (ngit--die "fatal: invalid gitfile format: %s" display))
+    (when (= (length line) 8)
+      (ngit--die "fatal: no path in gitfile: %s" display))
+    (let* ((target (substring line 8))
+           (parent (file-name-directory file))
+           (gitdir (file-name-as-directory (expand-file-name target parent))))
+      (unless (ngit--git-directory-p gitdir parent)
+        (ngit--die "fatal: not a git repository: %s"
+                   (if (file-name-absolute-p target) target
+                     (concat (file-name-directory display) target))))
+      gitdir)))
+
 (defun ngit-pack-server-repo (path)
   "Open PATH as a repository, retaining repository ownership checks."
   (when (and (getenv "GIT_NAMESPACE") (not (equal (getenv "GIT_NAMESPACE") "")))
     (error "fatal: pack services do not support GIT_NAMESPACE"))
-  (let* ((directory (file-name-as-directory (expand-file-name path)))
-         (dotgit (expand-file-name ".git" directory))
-         (suffixed (concat (directory-file-name directory) ".git"))
-         (suffixed-dotgit (expand-file-name ".git" suffixed))
-         (process-environment (copy-sequence process-environment)))
+  (let* ((process-environment (copy-sequence process-environment))
+         (name (replace-regexp-in-string "/+\\'" "" path))
+         (name (if (string-empty-p name) "/" name)))
     (setenv "GIT_DIR" nil)
-    (cond
-     ((ngit--git-directory-p dotgit directory)
-      (ngit--discovered-repo (file-name-as-directory dotgit) directory directory))
-     ((file-regular-p dotgit)
-      (ngit--discovered-repo (ngit--gitdir-from-file dotgit directory)
-                            directory directory dotgit))
-     ((ngit--git-directory-p directory directory)
-      (ngit--discovered-repo directory directory))
-     ((file-regular-p (directory-file-name directory))
-      (let* ((file (directory-file-name directory))
-             (parent (file-name-directory file))
-             (gitdir (ngit--gitdir-from-file file parent)))
-        (unless (ngit--git-directory-p gitdir parent)
-          (error "fatal: '%s' does not appear to be a git repository" path))
-        (ngit--discovered-repo gitdir parent nil file)))
-     ((ngit--git-directory-p suffixed-dotgit suffixed)
-      (ngit--discovered-repo (file-name-as-directory suffixed-dotgit) suffixed suffixed))
-     ((ngit--git-directory-p suffixed suffixed)
-      (ngit--discovered-repo (file-name-as-directory suffixed) suffixed))
-     (t (error "fatal: '%s' does not appear to be a git repository" path)))))
+    (or (catch 'repo
+          (dolist (suffix '("/.git" "" ".git/.git" ".git"))
+            (let* ((display (concat (if (equal name "/") "" name) suffix))
+                   (display (if (string-empty-p display) "/" display))
+                   (entry (expand-file-name display))
+                   (directory (file-name-as-directory entry))
+                   (worktree (and (string-suffix-p "/.git" suffix)
+                                  (file-name-directory entry))))
+              (cond
+               ((ngit--git-directory-p directory directory)
+                (throw 'repo
+                       (ngit--discovered-repo directory directory worktree)))
+               ((file-regular-p entry)
+                (let ((gitdir (ngit-pack-server--gitfile entry display))
+                      (parent (file-name-directory entry)))
+                  (throw 'repo
+                         (ngit--discovered-repo gitdir parent worktree entry))))))))
+        (ngit--die "fatal: '%s' does not appear to be a git repository" path))))
 
 (defun ngit-pack-server-hidden-p (name patterns)
   "Apply Git's ordered hideRefs PATTERNS to NAME."

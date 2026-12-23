@@ -144,6 +144,7 @@ means that many columns of the first line are already used."
 (defvar ngit-patch--moved-palette)
 (defvar ngit--attr-skip-index)
 (defvar ngit--out)
+(defvar ngit-patch--diff-failure nil)
 (defvar ngit--pp-color)
 (defvar ngit--stat-width-fixed)
 (defvar ngit-diff--check)
@@ -322,6 +323,15 @@ means that many columns of the first line are already used."
         (ngit-patch-diff-options--run repo args))
     (ngit--cmd-format-patch-impl repo args))))
 
+(defun ngit-patch--collect-diff (emit)
+  "Return the diff from EMIT, saving any error for the mail writer."
+  (let ((ngit--out nil))
+    (unless ngit-patch--diff-failure
+      (condition-case err
+          (funcall emit)
+        (error (setq ngit-patch--diff-failure err))))
+    (apply #'concat (nreverse ngit--out))))
+
 (defun ngit-patch--mail (repo hex number total numbered &optional items)
   (let* ((c (ngit-parse-commit-object repo (ngit-commit hex)))
          (parents (ngit--c-parents c))
@@ -401,7 +411,8 @@ means that many columns of the first line are already used."
         (let* ((ngit--pp-color ngit-patch--color)
                (ngit-diff--mark-blank-eof ngit-patch--color)
                (_options (when ngit-patch--color (require 'ngit-diff-options)))
-               (diff (let ((ngit--out nil))
+               (diff (ngit-patch--collect-diff
+                      (lambda ()
                        (let* ((entries (ngit--stat-entries repo changes))
                               (entries (if (and (boundp 'ngit-patch--relative-active)
                                                 (memq ngit-patch--relative-active '(t config)))
@@ -416,8 +427,7 @@ means that many columns of the first line are already used."
                          (ngit--emit-patch
                           repo change
                           (if (boundp 'ngit-patch--context) ngit-patch--context 3)
-                          ngit-patch--reverse))
-                       (apply #'concat (nreverse ngit--out)))))
+                          ngit-patch--reverse))))))
           (ngit--emit "---\n"
                       (if ngit-patch--color
                           (progn (require 'ngit-format-patch-extra)
@@ -437,7 +447,7 @@ means that many columns of the first line are already used."
           (when at
             (setq mail (concat (substring mail 0 at) (ngit-patch-mail-part)
                                (substring mail (+ at (length mark))))))))
-      (concat mail (ngit-patch--tail)))))
+      (if ngit-patch--diff-failure mail (concat mail (ngit-patch--tail))))))
 
 (defun ngit-patch--signature-text ()
   "print_signature: the signature and the blank line after it, or nothing."
@@ -831,8 +841,15 @@ so the walk reports it under its own name."""
                        (ngit-patch--output-name
                         actual (ngit--sanitized-subject (ngit-patch--subject (ngit--c-message c))))))
                (ngit-patch--file-name name)
+               (ngit-patch--diff-failure nil)
                (mail (ngit-patch--mail repo hex actual (+ start total -1) numbered items))
-               (mail (if series (ngit-patch-series-mail series mail hex actual (= num 1)) mail)))
+               (mail (if series
+                         (ngit-patch-series-mail series mail hex actual
+                                                 (and (= num 1) (not ngit-patch--diff-failure)))
+                       mail)))
+          (when ngit-patch--diff-failure
+            (when (and stdout (not output-file)) (ngit--emit mail))
+            (signal (car ngit-patch--diff-failure) (cdr ngit-patch--diff-failure)))
           (if (or stdout output-file) (ngit--emit mail
                           (if (< num total) (concat (or ngit-diff-format--line-prefix "") "\n")
                             ""))

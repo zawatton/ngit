@@ -945,11 +945,15 @@ in NeLisp, and commands look up the same few keys many times.")
       (when (string= (car e) key) (push (cdr e) vals)))
     (nreverse vals)))
 
+(defvar ngit--shared-mode-cache)
+
 (defun ngit--config-invalidate ()
   "Forget parsed entries and bytes after an in-process config write."
   (setq ngit--config-cache nil ngit--config-entry-origins nil
         ngit--config-startup-repo nil ngit--config-startup-entries nil
         ngit--config-validated-cache 'unvalidated)
+  (when (boundp 'ngit--shared-mode-cache)
+    (clrhash ngit--shared-mode-cache))
   (when ngit--config-text-cache
     (setq ngit--config-text-cache (make-hash-table :test 'equal))))
 

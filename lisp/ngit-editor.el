@@ -557,9 +557,10 @@
           (unwind-protect (funcall thunk) (aset repo 6 saved-index)))
     (unwind-protect
         (progn
-          (setq lock (ngit-lock index-file))
+          (setq lock (ngit-repo-lock repo index-file))
           (ngit-write-file lock (ngit-index-bytes repo index real nil checked))
           (ngit-write-file temp (ngit-index-bytes repo index partial nil))
+          (ngit-repo-adjust-shared-permissions repo temp)
           (setenv "GIT_INDEX_FILE" temp)
           (aset repo 6 nil)
           (let ((ngit-commit-index-publish
