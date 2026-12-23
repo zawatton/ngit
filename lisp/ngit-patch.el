@@ -1114,6 +1114,9 @@ APPLIED tells whether the patches were applied."
           (when path (puthash path one results))
           (push one prepared)))
         (ngit-fatal
+         ;; Git's die ends the process; its error only rejects this patch.
+         (when (and (eql (nth 2 err) 128) (string-prefix-p "fatal: " (or (cadr err) "")))
+           (signal (car err) (cdr err)))
          (unless quiet (ngit-native-write-stderr (concat (cadr err) "\n")))
          (plist-put patch :apply-error t)
          (setq errors t))))

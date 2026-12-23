@@ -101,6 +101,9 @@ def compare(name, args, repo, env, sub="", mutate=False, keep=False, retain=(), 
     if mutate:
         shutil.rmtree(repo)
         shutil.copytree(snapshot, repo, symlinks=True)
+        # The copies have new inodes, which `apply --index' rejects in git too.
+        if "--index" in args:
+            run(["git", "update-index", "-q", "--refresh"], repo, env)
     actual = run([*COMMAND, *args], repo / sub, env, data)
     actual_state = state(repo, env) if mutate else None
     unexpected = actual["exit"] < 0 or bool(BAD.search(

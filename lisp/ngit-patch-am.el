@@ -587,6 +587,8 @@ QUIET drops what it has to say."
 RESUME takes the current one's message, author and patch from the session."
   (let (dirty)
     (ngit-am--unlink repo "dirtyindex")
+    ;; A copied or touched file is unmodified; only its stat data is stale.
+    (ngit-patch--am-refresh-index repo)
     (let ((last nil))
       (mapc (lambda (entry)
               (when (and (/= (aref entry 3) 0) (not (equal (aref entry 0) last)))

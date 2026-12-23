@@ -104,7 +104,7 @@
       (let* ((byte (aref delta position)) (digit (logand byte 127))
              (effective (% shift 64)))
         (when (and (= shift 63) (> digit 1))
-          (ngit--die "fatal: size_t overflow: %d << %d" digit shift))
+          (ngit--die-with 128 "fatal: size_t overflow: %d << %d" digit shift))
         ;; Keep the native 64-bit shift/result semantics for extended headers
         ;; without relying on arbitrary-precision bitwise operations.
         (when (> effective 57)

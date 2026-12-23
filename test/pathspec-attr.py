@@ -43,6 +43,7 @@ SOURCE_POLICY = {
         "restore": "builtin/checkout.c: mask 0",
         "reset": "builtin/reset.c: mask 0",
         "stash": "builtin/stash.c: mask 0",
+        "rerere": "builtin/rerere.c: mask 0 (rerere forget)",
     },
     "reject": {
         "ls-tree": "builtin/ls-tree.c: ALL_MAGIC & ~(FROMTOP | LITERAL)",
@@ -64,7 +65,8 @@ NO_SELECTOR = {
                      'revert', 'rebase', 'pack-objects', 'index-pack', 'verify-pack',
                      'repack', 'gc', 'prune', 'pack-refs', 'count-objects', 'reflog',
                      'fsck', 'hash-object', 'write-tree', 'update-index', 'switch',
-                     'branch', 'tag'), 'no file-selection pathspec in the implemented CLI'),
+                     'branch', 'tag', 'version', 'show-ref', 'status-server',
+                     'for-each-ref', 'merge-base'), 'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
 SOURCE_POLICY['unimplemented_path_form'] = {
