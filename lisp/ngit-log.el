@@ -158,7 +158,8 @@ graph lacks: the walk may already have rewritten its parents."
       (unless (eq (car obj) 'commit)
         (ngit--die "fatal: object %s is a %s, not a commit" (ngit--c-hex c) (car obj)))
       (let* ((parsed (ngit-parse-commit data))
-             (parents (mapcar #'ngit-commit (ngit-header-all parsed "parent")))
+             (parents (unless (ngit-shallow-p repo (ngit--c-hex c))
+                        (mapcar #'ngit-commit (ngit-header-all parsed "parent"))))
              (committer (or (ngit-header parsed "committer") "")))
         (unless (ngit--c-parsed c)
           (aset c 2 parents)
@@ -355,9 +356,7 @@ EDGE COUNT] with chunk offsets into DATA.")
 (defconst ngit--cg-extra-edges 2147483648 "GRAPH_EXTRA_EDGES_NEEDED, 0x80000000.")
 
 (defun ngit--cg-usable-p (repo)
-  "Non-nil unless git would ignore the commit-graph of REPO: it is turned
-off, or grafts, a shallow file or replace refs change parents.  ngit
-implements none of those, so it keeps parsing objects there as before."
+  "Non-nil when REPO can use its commit-graph."
   (let ((common (ngit-repo-commondir repo)))
     (and (ngit-config-bool repo "core.commitGraph" t)
          (not (file-exists-p (expand-file-name "shallow" common)))

@@ -375,6 +375,8 @@ lookups can swap colliding object-table slots."
           (condition-case _parse-error
               (let ((edges (ngit-object-links obj)) bad)
                 (when (eq type 'commit)
+                  (when (ngit-shallow-p repo hex)
+                    (setq edges (assq-delete-all 'commit edges)))
                   (dolist (edge edges)
                     (let ((actual-type
                            (condition-case nil

@@ -680,14 +680,64 @@ Object graph walks bind a larger limit to retain shared delta bases.")
   (or (aref repo 5)
       (aset repo 5 (expand-file-name "objects/" (ngit-repo-commondir repo)))))
 
+(defun ngit--alternate-paths (objects)
+  "Read the immediate alternate object directories listed under OBJECTS."
+  (let ((file (expand-file-name "info/alternates" objects)) paths)
+    (when (file-exists-p file)
+      (dolist (line (split-string (ngit--read-file file) "\n" t))
+        (setq line (string-remove-suffix "\r" line))
+        (unless (or (string-empty-p line) (string-prefix-p "#" line))
+          (push (expand-file-name
+                 (decode-coding-string line (or (bound-and-true-p file-name-coding-system) 'utf-8))
+                 objects)
+                paths))))
+    (nreverse paths)))
+
+(defvar ngit--alternate-stores (make-hash-table :test 'equal)
+  "Cache the alternate object stores visited during this command.")
+
+(defun ngit--forget-alternates (repo)
+  (remhash (ngit--objects-dir repo) ngit--alternate-stores))
+
+(defun ngit--repo-alternates (repo)
+  "Return read-only object-store views of REPO's transitive alternates."
+  (let* ((objects (ngit--objects-dir repo))
+         (cached (gethash objects ngit--alternate-stores 'unknown)))
+    (if (not (eq cached 'unknown)) cached
+      (puthash
+       objects
+       (when (file-exists-p (expand-file-name "info/alternates" objects))
+         (let ((seen (make-hash-table :test 'equal)) views)
+           (puthash (file-truename objects) t seen)
+           (let ((pending (ngit--alternate-paths objects)))
+             (while pending
+               (let* ((path (pop pending))
+                      (absolute (file-name-as-directory (file-truename path))))
+                 (unless (gethash absolute seen)
+                   (puthash absolute t seen)
+                   (if (file-directory-p absolute)
+                       (progn
+                         (push (vector nil nil nil nil nil absolute nil nil) views)
+                         (setq pending (append (ngit--alternate-paths absolute) pending)))
+                     (ngit-native-write-stderr
+                      (format "error: object directory %s does not exist; check .git/objects/info/alternates\n"
+                              (directory-file-name absolute))))))))
+           (nreverse views)))
+       ngit--alternate-stores))))
+
+(defun ngit--all-packs (repo)
+  "Return packs readable from REPO, including packs in alternate stores."
+  (append (ngit-repo-packs repo)
+          (apply #'append (mapcar #'ngit-repo-packs (ngit--repo-alternates repo)))))
+
 (defun ngit--loose-path (repo hex)
   (concat (ngit--objects-dir repo) (substring hex 0 2) "/" (substring hex 2)))
 
 (defconst ngit--loose-head-size 65536
   "Loose objects up to this compressed size are read with one pread.")
 
-(defun ngit--read-loose (repo hex)
-  (let ((path (ngit--loose-path repo hex)))
+(defun ngit--read-loose (repo hex &optional path)
+  (let ((path (or path (ngit--loose-path repo hex))))
     (when (ngit-native-try-open path)
       (let* ((got (ngit-native-read-head path 0 ngit--loose-head-size))
              (raw (prog1 (or (and (< got ngit--loose-head-size)
@@ -729,7 +779,7 @@ table in NeLisp, so callers look lists up instead of iterating)."
 (defvar ngit--pack-order nil
   "REPO's packs, most recently hit first (git's MRU pack list).")
 
-(defun ngit--find-packed (repo bin)
+(defun ngit--find-local-packed (repo bin)
   "Return (PACK . POSITION) of BIN in REPO's packs, or nil."
   (unless (and ngit--pack-order
                (= (length ngit--pack-order) (length (ngit-repo-packs repo)))
@@ -745,6 +795,21 @@ table in NeLisp, so callers look lists up instead of iterating)."
       (setq packs (cdr packs) first nil))
     found))
 
+(defun ngit--find-packed (repo bin)
+  (or (ngit--find-local-packed repo bin)
+      (let ((ngit--pack-order nil))
+        (seq-some (lambda (store) (ngit--find-local-packed store bin))
+                  (ngit--repo-alternates repo)))))
+
+(defun ngit--find-loose-path (repo hex)
+  "Return the path of loose HEX in REPO or one of its alternates."
+  (let ((path (ngit--loose-path repo hex)))
+    (if (file-exists-p path) path
+      (seq-some (lambda (store)
+                  (let ((candidate (ngit--loose-path store hex)))
+                    (and (file-exists-p candidate) candidate)))
+                (ngit--repo-alternates repo)))))
+
 (defun ngit-read-object (repo bin)
   "Return (TYPE . DATA) for object BIN in REPO, or signal an error.
 Packs are searched before loose objects, as in git; the order only
@@ -759,13 +824,15 @@ affects speed, since an object's content is fixed."
         (let ((hit (ngit--find-packed repo bin)))
           (and hit (ngit--pack-entry repo (car hit) (ngit--pack-offset (car hit) (cdr hit)))))
         (ngit--read-loose repo hex)
+        (seq-some (lambda (store) (ngit--read-loose store hex))
+                  (ngit--repo-alternates repo))
         (error "fatal: Not a valid object name %s" hex))))
 
 (defun ngit-object-exists-p (repo bin)
   (or (ngit--find-packed repo bin)
-      (file-exists-p (ngit--loose-path repo (ngit-hex bin)))))
+      (ngit--find-loose-path repo (ngit-hex bin))))
 
-(defun ngit-find-prefix (repo hex)
+(defun ngit--find-local-prefix (repo hex)
   "Return the list of distinct hex names in REPO starting with HEX."
   (let* ((hex (downcase hex))
          (nbytes (/ (length hex) 2))
@@ -794,6 +861,14 @@ affects speed, since an object's content is fixed."
           (when (and (= (length f) 38) (string-prefix-p rest f))
             (let ((h (concat (substring hex 0 2) f)))
               (unless (member h found) (push h found)))))))
+    found))
+
+(defun ngit-find-prefix (repo hex)
+  "Return distinct object names matching HEX, including alternates."
+  (let ((found (ngit--find-local-prefix repo hex)))
+    (dolist (store (ngit--repo-alternates repo))
+      (dolist (name (ngit--find-local-prefix store hex))
+        (unless (member name found) (push name found))))
     found))
 
 ;;;; Object parsing

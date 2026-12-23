@@ -68,8 +68,8 @@
     (if hit
         (let* ((pack (car hit)) (offset (ngit--pack-offset pack (cdr hit))))
           (gethash offset (aref (ngit--cat-file-pack-info pack) 0)))
-      (let ((loose (ngit--loose-path repo hex)))
-        (if (file-exists-p loose) (file-attribute-size (file-attributes loose)) 0)))))
+      (let ((loose (ngit--find-loose-path repo hex)))
+        (if loose (file-attribute-size (file-attributes loose)) 0)))))
 
 (defun ngit-cat-file--batch-format-atoms (format)
   "Validate FORMAT and return its metadata atoms."

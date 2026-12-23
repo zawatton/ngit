@@ -13,6 +13,29 @@
 (unless (featurep 'ngit-transport-process)
   (load (expand-file-name "ngit-transport-process.el" ngit-native--dir) nil t))
 
+(defvar ngit-hook-output-function nil
+  "When set, pass the hook's combined output to this function.")
+
+(defun ngit-hook--capture (argv environment cwd input)
+  (let ((path (make-temp-file "ngit-hook-")))
+    (unwind-protect
+        (let* ((command (append (list "/bin/sh" "-c" "out=$1; shift; exec \"$@\" >\"$out\" 2>&1"
+                                      "ngit-hook" path)
+                                argv))
+               (status (ngit-transport-run-command command environment cwd input))
+               (size (ngit-native-file-size path))
+               (offset 0))
+          (while (< offset size)
+            (let* ((count (min 65515 (- size offset)))
+                   (chunk (ngit-native-read-bytes path offset count)))
+              (unless (= (length chunk) count) (error "ngit: short read from hook output"))
+              (funcall ngit-hook-output-function chunk)
+              (setq offset (+ offset count))))
+          status)
+      (ngit-native-close path)
+      (remhash path ngit-native--sizes)
+      (ngit-delete-file path))))
+
 (defun ngit-hook--env-name (entry)
   (let ((equal (string-search "=" entry)))
     (if equal (substring entry 0 equal) entry)))
@@ -98,9 +121,11 @@ An entry `KEY=value' sets KEY and a bare `KEY' removes it."
                        (let ((shell (getenv "NGIT_WINDOWS_SHELL")))
                          (and shell (append (list shell path) args)))
                      (append (list "/bin/sh" path) args))))
-    (if (null path) 0
-      (ngit-transport-run-command argv environment (ngit--hook-cwd repo)
-                                  input fallback (equal name "pre-push")))))
+    (cond ((null path) 0)
+          (ngit-hook-output-function
+           (ngit-hook--capture argv environment (ngit--hook-cwd repo) input))
+          (t (ngit-transport-run-command argv environment (ngit--hook-cwd repo)
+                                        input fallback (equal name "pre-push"))))))
 
 (provide 'ngit-hook)
 

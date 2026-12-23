@@ -54,9 +54,10 @@
   (let ((connection (ngit-tr--open-fetch repo url)))
     (unwind-protect
         (prog1 (car (ngit-tr--advertise connection))
-          (ngit-transport-write connection "0000"))
-      (ngit-transport-finish-write connection)
-      (ngit-transport-close connection))))
+          (unless (ngit-tr--inline-p connection)
+            (ngit-transport-write connection "0000")))
+      (ngit-tr--finish-write connection)
+      (ngit-tr--close connection))))
 
 (defun ngit-remote-inspect--branch (ref)
   (string-remove-prefix "refs/heads/" ref))

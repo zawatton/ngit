@@ -45,8 +45,9 @@ The native implementation supports *Linux x86_64* and has a
 Emacs builds NeLisp and optionally compiles ngit's Lisp files. With a
 compatible NeLisp installation, Linux =bin/ngit= does not need Emacs.
 Python, OpenSSL and libcurl are not used either. The optional =ngit-git=
-dispatcher still uses Python. Local/file remotes use Git's
-=git-upload-pack= / =git-receive-pack= executables; keep Git installed.
+dispatcher still uses Python. On Linux, local path and =file://= remotes
+use ngit's own upload-pack and receive-pack, so running ngit does not need
+Git either. Building from source and running the tests do.
 Install the tools and libraries with your distribution's package manager.
 Check the Emacs version; older distribution packages may not meet the
 runtime build requirement.

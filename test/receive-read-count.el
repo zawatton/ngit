@@ -1,0 +1,23 @@
+;;; receive-read-count.el --- Count object reads in receive-pack -*- lexical-binding: t; -*-
+
+(add-to-list 'load-path (getenv "NGIT_TEST_LISP"))
+(if-let ((original (getenv "NGIT_TEST_RECEIVE_BASELINE")))
+    (load original nil t)
+  (require 'ngit-receive-pack))
+
+(let ((read-object (symbol-function 'ngit-read-object))
+      (packed-blob-p (and (fboundp 'ngit-receive--packed-blob-p)
+                          (symbol-function 'ngit-receive--packed-blob-p)))
+      (reads 0) (packed-blobs 0) status)
+  (cl-letf (((symbol-function 'ngit-read-object)
+             (lambda (repo oid)
+               (setq reads (1+ reads))
+               (funcall read-object repo oid)))
+            ((symbol-function 'ngit-receive--packed-blob-p)
+             (lambda (repo hit)
+               (when (and packed-blob-p (funcall packed-blob-p repo hit))
+                 (setq packed-blobs (1+ packed-blobs))
+                 t))))
+    (setq status (ngit-receive-pack (cdr (member "--" command-line-args)))))
+  (ngit-write-file (getenv "NGIT_TEST_READS") (format "%d %d\n" reads packed-blobs))
+  (kill-emacs status))

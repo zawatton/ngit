@@ -66,7 +66,7 @@ NO_SELECTOR = {
                      'repack', 'gc', 'prune', 'pack-refs', 'count-objects', 'reflog',
                      'fsck', 'hash-object', 'write-tree', 'update-index', 'switch',
                      'branch', 'tag', 'version', 'show-ref', 'status-server',
-                     'for-each-ref', 'merge-base'), 'no file-selection pathspec in the implemented CLI'),
+                     'for-each-ref', 'merge-base', 'upload-pack', 'receive-pack'), 'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
 SOURCE_POLICY['unimplemented_path_form'] = {

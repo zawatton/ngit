@@ -117,6 +117,11 @@ The progress meter is a Notes workspace tool, not an ngit dependency.
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),
   =ngit-negotiate.el= (Git's default fetch negotiator),
+  =ngit-pack-server.el=, =ngit-upload-pack.el=, =ngit-upload-shallow.el=
+  and =ngit-receive-pack.el= (the serving side for local and =file://=
+  remotes on Linux), =ngit-transport-inline.el= (fetching from a local
+  repository in the same process), =ngit-clone-local.el= (linking or
+  copying objects for a path clone),
   =ngit-transport-index.el= (received-pack indexing),
   =ngit-transport-delta.el= and =ngit-transport-kernel.el= (delta
   application compiled to native code once per process) and

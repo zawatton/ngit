@@ -559,8 +559,13 @@ class Suite:
                     # around the client's option error, and Git then prints this
                     # line first, last or not at all.
                     expected, actual = (without_hangup(r) for r in (expected, actual))
+                if is_file:
+                    # ngit serves local remotes itself, so Git's upload-pack
+                    # records no wire for it.  Everything else must agree.
+                    own_service = actual['wire'] == []
+                    expected, actual = (dict(r, wire=[]) for r in (expected, actual))
                 equal = expected == actual and not actual['unexpected_error']
-                equal = equal and reference_ok
+                equal = equal and reference_ok and (not is_file or own_service)
                 reason = None
                 if (not equal and reference_ok and not actual['unexpected_error']
                         and error and error.startswith('trailing-fetch')

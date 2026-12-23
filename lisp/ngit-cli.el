@@ -886,6 +886,17 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-for-each-ref)
   (ngit-show-ref-run repo args))
 
+(declare-function ngit-upload-pack "ngit-upload-pack" (args))
+(declare-function ngit-receive-pack "ngit-receive-pack" (args))
+
+(defun ngit-cli-upload-pack (_repo args)
+  (require 'ngit-upload-pack)
+  (ngit-upload-pack args))
+
+(defun ngit-cli-receive-pack (_repo args)
+  (require 'ngit-receive-pack)
+  (ngit-receive-pack args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -895,6 +906,8 @@ Each object is also verified against its SHA-1 before it is printed."
     ("push" . ngit-cmd-push)
     ("remote" . ngit-cmd-remote)
     ("ls-remote" . ngit-cmd-ls-remote)
+    ("upload-pack" . ngit-cli-upload-pack)
+    ("receive-pack" . ngit-cli-receive-pack)
     ("test-cat-all" . ngit-cmd-test-cat-all)
     ("rev-parse" . ngit-cmd-rev-parse)
     ("symbolic-ref" . ngit-cmd-symbolic-ref)
@@ -1199,7 +1212,7 @@ before status prints anything."
                                    "for-each-ref")))
                     (ngit--option-help (car cmd))
                   (let* ((ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "clone"))
+                          (if (or (member (car cmd) '("init" "clone" "upload-pack" "receive-pack"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)
                                                '("--sq-quote" "--local-env-vars"))))

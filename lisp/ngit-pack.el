@@ -498,12 +498,10 @@ a large Lisp-string-to-native copy for blobs."
 
 ;;;; Pack writer
 
-(defun ngit-pack--emit-large-loose (fd repo hex offset level)
+(defun ngit-pack--emit-large-loose (fd hex path offset level)
   "Emit a large loose HEX without copying its payload into a Lisp string.
 Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
-  (let* ((path (ngit--loose-path repo hex))
-         (compressed-size (and (file-exists-p path)
-                               (ngit-native-file-size path))))
+  (let ((compressed-size (and path (ngit-native-file-size path))))
     (when (and compressed-size
                (>= compressed-size ngit-pack--native-loose-threshold))
       (unwind-protect
@@ -644,6 +642,7 @@ written.  Existing compressed entries and deltas are retained when safe.
 TRUSTED skips textual OID validation for a caller-provided graph closure."
   (let* ((wanted-pair (ngit-pack--wanted hex-list trusted))
          (wanted (car wanted-pair)) (ordered (cdr wanted-pair))
+         (small-set (and (<= (length ordered) 32) (mapcar #'ngit-unhex ordered)))
          (count (length ordered)) (window (if (null window) 10 window))
          (depth (if (null depth) 50 depth))
          (level (ngit-pack--compression-level repo))
@@ -659,7 +658,13 @@ TRUSTED skips textual OID validation for a caller-provided graph closure."
         (progn
           (setq ngit-pack--hash-stream (ngit-pack--sha1-stream-open))
           (ngit-pack--write-bytes fd (concat "PACK" (ngit-pack--u32 2) (ngit-pack--u32 count)))
-          (dolist (pack (unless ngit-pack--loose-only (ngit-repo-packs repo)))
+          (dolist (pack (when (and ordered (not ngit-pack--loose-only))
+                          (let ((packs (ngit--all-packs repo)))
+                            (if small-set
+                                (seq-filter (lambda (pack)
+                                              (seq-some (lambda (oid) (ngit--pack-find pack oid)) small-set))
+                                            packs)
+                              packs))))
             (ngit-pack--validate-source pack)
             (let* ((infos (ngit-pack--idx-info pack))
                    (chosen-count 0) duplicate previous)
@@ -804,9 +809,10 @@ TRUSTED skips textual OID validation for a caller-provided graph closure."
               ;; Every pack index has already been visited.  An unwritten
               ;; object must therefore be loose; avoid searching all packs
               ;; twice before reading it.
-              (let* ((r (or (ngit-pack--emit-large-loose
-                             fd repo hex position level)
-                            (let ((obj (ngit--read-loose repo hex)))
+              (let* ((path (ngit--find-loose-path repo hex))
+                     (r (or (ngit-pack--emit-large-loose
+                             fd hex path position level)
+                            (let ((obj (and path (ngit--read-loose repo hex path))))
                               (unless obj (error "fatal: bad object %s" hex))
                               (ngit-pack--emit-materialized
                                fd repo hex position recent window depth level obj)))))

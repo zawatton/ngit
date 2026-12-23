@@ -95,17 +95,22 @@ Gitlinks point into another repository and are not graph edges here."
         (when (ngit-hex-p name 38) (push (concat sub name) out))))
     (if unordered (nreverse out) (sort out #'string<))))
 
+(defun ngit-object--all-loose-oids (repo unordered)
+  (let ((stores (cons repo (ngit--repo-alternates repo))))
+    (apply #'append (mapcar (lambda (store) (ngit-pack-loose-oids store unordered))
+                           stores))))
+
 (defun ngit-pack-all-oids (repo &optional unordered)
   "Return distinct object names in REPO; UNORDERED follows Git traversal."
-  (let ((seen (make-hash-table :test 'equal)) out)
+  (let ((seen (make-hash-table :test 'equal))
+        (packs (ngit--all-packs repo)) out)
     (if unordered
         (progn
           ;; builtin/cat-file.c visits loose objects before packed objects.
-          (let ((loose (ngit-pack-loose-oids repo t)))
-            (setq out (reverse loose))
-            (dolist (hex loose) (puthash hex t seen)))
+          (dolist (hex (ngit-object--all-loose-oids repo t))
+            (unless (gethash hex seen) (puthash hex t seen) (push hex out)))
           ;; PACK_ORDER is pack-file offset order; index names are oid-sorted.
-          (dolist (pack (ngit-repo-packs repo))
+          (dolist (pack packs)
             (let* ((n (aref pack 2))
                    (names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 n)))
                    (entries nil))
@@ -117,9 +122,9 @@ Gitlinks point into another repository and are not graph edges here."
                   (puthash (cdr entry) t seen) (push (cdr entry) out)))))
           (nreverse out))
       (progn
-        (dolist (hex (ngit-pack-loose-oids repo))
+        (dolist (hex (ngit-object--all-loose-oids repo nil))
           (unless (gethash hex seen) (puthash hex t seen) (push hex out)))
-        (dolist (pack (ngit-repo-packs repo))
+        (dolist (pack packs)
           (let* ((n (aref pack 2))
                  (names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 n))))
             (dotimes (i n)
@@ -193,6 +198,9 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
       (setq ngit-object--roots-valid seen)
       (nreverse out))))
 
+(defvar ngit-object--keep-binary-closure nil)
+(defvar ngit-object--binary-closure nil)
+
 (defun ngit-pack-reachable (repo roots)
   "Return the object closure of ROOTS in REPO, failing on broken edges."
   (let ((ngit--pack-cache-limit 32768)
@@ -253,13 +261,18 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
                         (error "fatal: bad object %s" (cdr link)))
                       (setcdr link (downcase (cdr link))))
                     (puthash key links ngit-object--links))
-                  (dolist (link links) (push link pending)))))))))
+                  (let ((shallow (and (eq (car obj) 'commit) (ngit-shallow-p repo hex))))
+                    (dolist (link links)
+                      (unless (and shallow (eq (car link) 'commit))
+                        (push link pending)))))))))))
     (when profile
       (ngit-native-write-stderr
        (format "profile/tree-windows: %d cached, %d clears\n"
                (hash-table-count chunks) ngit-object--chunk-cache-clears)))
     (setq out (nreverse out)
           ngit-object--closure (cons out seen))
+    (when ngit-object--keep-binary-closure
+      (setq ngit-object--binary-closure binary-seen))
     out))
 
 (provide 'ngit-objects)

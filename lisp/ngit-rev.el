@@ -203,6 +203,8 @@ ABORT-UPDATES overrides UPDATES for the empty packed transaction abort.
 ABORT-LOCKS remain held until the nested transactions have been aborted.
 Skip all serialization
 when no executable reference-transaction hook exists."
+  (when (getenv "GIT_QUARANTINE_PATH")
+    (ngit--die "fatal: ref updates forbidden inside quarantine environment"))
   (when (and (not ngit-ref-inhibit-hooks)
              (let ((ngit-hook-working-directory ngit-ref-hook-cwd))
                (ngit-hook-exists-p repo "reference-transaction")))
@@ -331,9 +333,12 @@ With SOFT, return nil if the object cannot be peeled to WANT."
      (soft nil)
      (t (error "fatal: object %s is a %s, not a %s" hex (car obj) want)))))
 
+(autoload 'ngit-shallow-p "ngit-shallow")
+
 (defun ngit-commit-parents (repo hex)
-  (ngit-header-all (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex))))
-                   "parent"))
+  (unless (ngit-shallow-p repo hex)
+    (ngit-header-all (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex))))
+                     "parent")))
 
 (defun ngit-tree-lookup-entry (repo tree-hex path)
   "Return (HEX . MODE) for PATH inside TREE-HEX, or nil."

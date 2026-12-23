@@ -28,14 +28,17 @@
           lock)
       (unless prepared (ngit-unlock lock)))))
 
-(defun ngit-tr--atomic-fetch-refs (repo updates deletes)
-  "Publish UPDATES (REF NEW OLD MESSAGE) and DELETES (REF OLD) together."
+(defun ngit-tr--atomic-fetch-refs (repo updates deletes &optional receive)
+  "Publish UPDATES (REF NEW OLD MESSAGE) and DELETES (REF OLD) together.
+RECEIVE is the ordered receive command list, when supplied by receive-pack."
   (when (or updates deletes)
     (let* ((common (ngit-repo-commondir repo))
            (drop (mapcar #'car deletes))
            (head (ngit-read-ref repo "HEAD"))
            (head-update (and head (string-prefix-p "ref: " head)
                              (assoc (substring head 5) updates)))
+           (head-delete (and receive head (string-prefix-p "ref: " head)
+                             (assoc (substring head 5) deletes)))
            (seen (make-hash-table :test 'equal))
            locks update-locks packed-lock packed-input input committed)
       (unwind-protect
@@ -58,7 +61,7 @@
               (let ((lock (ngit-tr--atomic-fetch-lock repo (car entry) (nth 1 entry) (nth 2 entry))))
                 (push lock locks)
                 (push (cons entry lock) update-locks)))
-            (when head-update
+            (when (or head-update head-delete)
               (push (ngit-lock (ngit--ref-file repo "HEAD")) locks)
               (unless (equal head (ngit-read-ref repo "HEAD"))
                 (ngit--die "fatal: HEAD changed during atomic fetch")))
@@ -70,10 +73,14 @@
                    (has-packed (seq-some (lambda (ref) (ngit--packed-ref repo ref)) drop))
                    (hook-updates
                     (append
-                     packed-updates
-                     (mapcar (lambda (entry) (list (nth 2 entry) (nth 1 entry) (car entry))) updates)
+                     (or receive
+                         (append packed-updates
+                                 (mapcar (lambda (entry) (list (nth 2 entry) (nth 1 entry) (car entry)))
+                                         updates)))
                      (when head-update
-                       (list (list (nth 2 head-update) (nth 1 head-update) "HEAD"))))))
+                       (list (list (nth 2 head-update) (nth 1 head-update) "HEAD")))
+                     (when head-delete
+                       (list (list (nth 1 head-delete) nil "HEAD"))))))
               (condition-case err
                   (progn
                     (when has-packed
@@ -99,6 +106,9 @@
             (when (and head-update (nth 3 head-update))
               (ngit--append-reflog repo "HEAD" (nth 2 head-update) (nth 1 head-update)
                                    (ngit--branch-ident repo) (nth 3 head-update)))
+            (when head-delete
+              (ngit--append-reflog repo "HEAD" (nth 1 head-delete) (make-string 40 ?0)
+                                   (ngit--branch-ident repo) (or (getenv "GIT_REFLOG_ACTION") "push")))
             (when packed-lock
               (dolist (ref drop)
                 (let ((log (expand-file-name (concat "logs/" ref) common)))
