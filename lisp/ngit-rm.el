@@ -30,7 +30,7 @@
 (defun ngit-rm--decode (path)
   (decode-coding-string path 'utf-8))
 
-(defun ngit-rm--worktree-matches-p (repo entry path st)
+(defun ngit-rm--worktree-matches-p (repo entry path st &optional index)
   "Non-nil when PATH at ST has ENTRY's indexed mode and contents."
   (let* ((mode (aref entry 2))
          (wmode (ngit-wt-mode st))
@@ -48,8 +48,9 @@
          (if (= mode ngit-mode-gitlink)
              (let ((head (ngit--gitlink-head repo path)))
                (or (null head) (equal head (aref entry 1))))
-           (equal (ngit-hash-blob (ngit-wt-content repo path st))
-                  (aref entry 1))))))
+           (or (and index (ngit--stat-clean-p index entry st))
+               (equal (ngit-hash-blob (ngit-wt-content repo path st))
+                      (aref entry 1)))))))
 
 (defun ngit-rm--head-entry (repo tree path)
   "Return TREE's entry for PATH without expanding unrelated subtrees."
@@ -121,7 +122,7 @@
                      (or (memq 'ita (aref entry 5))
                          (and (/= (aref entry 2) ngit-mode-gitlink)
                               (ngit-index-size-changed-p index entry st))
-                         (not (ngit-rm--worktree-matches-p repo entry path st)))))
+                         (not (ngit-rm--worktree-matches-p repo entry path st index)))))
                (he (ngit-rm--head-entry repo tree path))
                (staged-change
                 (not (and he (= (car he) (aref entry 2))
@@ -348,7 +349,7 @@
     (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i)))
     (substring path (1+ i))))
 
-(defun ngit-mv--renamed-entry (repo index entry destination)
+(defun ngit-mv--renamed-entry (repo index entry destination clean)
   "Rename ENTRY to DESTINATION, refreshing stat data only when clean."
   (let* ((st (ngit-wt-lstat destination))
          (pos (aref entry 4))
@@ -358,7 +359,7 @@
                     (cons 'assume-unchanged flags)
                   flags)))
     (if (and (= (aref entry 3) 0) st
-             (ngit-rm--worktree-matches-p repo entry destination st))
+             (or clean (ngit-rm--worktree-matches-p repo entry destination st)))
         (ngit-make-entry destination (aref entry 1) (aref entry 2)
                          (prog1 (ngit-wt-stat-block (aref entry 2))
                            (ngit-wt-lstat destination))
@@ -448,6 +449,7 @@
            (index-file (ngit-index-file repo))
            (lock (ngit-repo-lock repo index-file))
            (index nil) (old nil) (plans nil)
+           (clean (make-hash-table :test 'eq))
            (destinations (make-hash-table :test 'equal)))
       (unwind-protect
           (progn
@@ -536,6 +538,9 @@
                     (when verbose (ngit-mv--emit-top plan "Renaming "))
                     (condition-case err
                         (progn
+                          (dolist (entry (nth 3 plan))
+                            (when (ngit--checkout-stat-clean-p repo index entry)
+                              (puthash entry t clean)))
                           (ngit-rename-file
                            (expand-file-name (ngit-rm--decode source) top)
                            (expand-file-name (ngit-rm--decode dest) top) force)
@@ -570,7 +575,7 @@
                         (when root
                           (ngit-ct-invalidate root (aref entry 0))
                           (ngit-ct-invalidate root new-name))
-                        (push (ngit-mv--renamed-entry repo index entry new-name) targets)))))
+                        (push (ngit-mv--renamed-entry repo index entry new-name (gethash entry clean)) targets)))))
                 (setq targets (sort targets #'ngit--entry-less))
                 (ngit-commit-lock lock
                                   (ngit-index-bytes repo index

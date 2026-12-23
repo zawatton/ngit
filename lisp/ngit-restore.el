@@ -195,6 +195,7 @@
   (catch 'ngit-restore-done
   (let* ((parsed (ngit--restore-parse repo args))
          (tree (nth 0 parsed)) (staged (nth 2 parsed))
+         (ngit-convert-filter-revision (and tree (cons (nth 1 parsed) nil)))
          (worktree (nth 3 parsed)) (paths (nth 5 parsed))
          (_ (when (and (not tree) (not staged)
                        (nth 6 parsed))

@@ -673,9 +673,11 @@ when the command fails before committing; return 2."
     (let ((rewritten (ngit-seq-read repo "rebase-merge/rewritten-list")))
       (when (and rewritten (not (string= rewritten "")))
         (ngit-hook-run repo "post-rewrite" '("rebase") rewritten)))
-    (ngit-seq-remove repo "rebase-merge")
-    (ngit-native-write-stderr
-     (concat "Successfully rebased and updated " (if (equal ref "detached HEAD") "detached HEAD" ref) ".\n"))
+    (let ((quiet (ngit-rebase-value repo "quiet")))
+      (ngit-seq-remove repo "rebase-merge")
+      (unless quiet
+        (ngit-native-write-stderr
+         (concat "Successfully rebased and updated " (if (equal ref "detached HEAD") "detached HEAD" ref) ".\n"))))
     0))
 
 (defun ngit-rebase-rerere (repo)
@@ -695,7 +697,8 @@ when the command fails before committing; return 2."
         (ngit-rebase-write repo "git-rebase-todo" (ngit-seq-todo repo commits "cherry-pick" t))
         (ngit-write-file (ngit--merge-file repo "rebase-merge/done") line nil t)
         (ngit-rebase-write repo "msgnum" (format "%d\n" number))
-        (ngit-native-write-stderr (format "Rebasing (%d/%d)\r" number total))
+        (unless (ngit-rebase-value repo "quiet")
+          (ngit-native-write-stderr (format "Rebasing (%d/%d)\r" number total)))
         (dolist (name '("AUTO_MERGE" "REBASE_HEAD" "rebase-merge/message"
                         "rebase-merge/stopped-sha" "rebase-merge/patch"))
           (ngit-seq-remove repo name))
@@ -817,13 +820,14 @@ when the command fails before committing; return 2."
 (defun ngit-cmd-rebase (repo args)
   (when (equal args '("-h")) (ngit--option-help "rebase"))
   (let ((onto-name nil) (control nil) (names nil) (no-verify nil) (rerere nil)
-        (alone (null (cdr args))))
+        (quiet nil) (alone (null (cdr args))))
     (while args
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "rebase"))
               ((equal arg "--onto") (setq onto-name (or (pop args) (ngit--option-missing "rebase" "--onto"))))
               ((string-prefix-p "--onto=" arg) (setq onto-name (substring arg 7)))
               ((member arg '("--continue" "--skip" "--abort")) (setq control arg))
+              ((member arg '("-q" "--quiet" "--no-quiet")) (setq quiet (not (equal arg "--no-quiet"))))
               ((string= arg "--no-verify") (setq no-verify t))
               ((member arg '("--rerere-autoupdate" "--no-rerere-autoupdate")) (setq rerere arg))
               ((string= arg "--verify") (setq no-verify nil))
@@ -903,8 +907,9 @@ when the command fails before committing; return 2."
                 (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo original) "rebase")
                 (ngit--reset-hard repo (ngit-seq-tree repo original) original)
                 (ngit--switch-write-head repo (unless (equal ref "detached HEAD") ref) original old (concat "rebase: checkout " branch-name)))
-              (ngit--emit (if (equal branch "HEAD") "HEAD is up to date.\n"
-                            (concat "Current branch " branch " is up to date.\n"))) 0)
+              (unless quiet
+                (ngit--emit (if (equal branch "HEAD") "HEAD is up to date.\n"
+                              (concat "Current branch " branch " is up to date.\n")))) 0)
           (setq upstream-commits (ngit-seq-commits repo (list (concat original ".." upstream)) nil))
           (dolist (hex upstream-commits)
             (let ((id (ngit-seq-patch-id repo hex))) (when id (puthash id t ids))))
@@ -927,6 +932,7 @@ when the command fails before committing; return 2."
           (ngit-make-directory (ngit--merge-file repo "rebase-merge") t)
           (dolist (name '("interactive" "no-reschedule-failed-exec" "drop_redundant_commits"))
             (ngit-rebase-write repo name ""))
+          (when quiet (ngit-rebase-write repo "quiet" "t\n"))
           (ngit-rebase-write repo "head-name" (concat ref "\n"))
           (ngit-rebase-write repo "onto" (concat onto "\n"))
           (ngit-rebase-write repo "orig-head" (concat original "\n"))
@@ -938,7 +944,8 @@ when the command fails before committing; return 2."
                                (concat todo "\n# Rebase " (ngit-abbrev repo upstream) ".." (ngit-abbrev repo original)
                                        " onto " (ngit-abbrev repo onto) (format " (%d command%s)\n" (length commits) (if (= (length commits) 1) "" "s"))
                                        ngit-rebase-todo-help)))
-          (ngit--reset-hard repo (ngit-seq-tree repo onto) onto)
+          (let ((ngit-convert-filter-revision (cons nil onto)))
+            (ngit--reset-hard repo (ngit-seq-tree repo onto) onto))
           (ngit--write-ref repo "ORIG_HEAD" original (ngit-resolve-ref repo "ORIG_HEAD") nil)
           (ngit--switch-write-head repo nil onto old (concat (ngit-rebase-action) " (start): checkout " onto-name) old)
           (ngit-hook-run repo "post-checkout" (list old onto "1"))

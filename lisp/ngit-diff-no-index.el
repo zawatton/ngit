@@ -634,7 +634,9 @@ terminal here, so only \"always\" colors."
                      (lambda (path message)
                        (push (cons path message) ngit-diff-no-index--eol-warnings))))
                (pairs (and (or p1 p2) (ngit-diff-no-index--walk p1 p2 locate fail reverse-diff)))
-               (changes (ngit-diff-no-index--changes repo prefix pairs locate blobs)))
+               (converted nil)
+               (changes (let ((ngit-convert-extra-observer (lambda (path) (push path converted))))
+                          (ngit-diff-no-index--changes repo prefix pairs locate blobs))))
           (let ((ngit--spec-data-table blobs))
             (if break-scores
                 (progn
@@ -683,6 +685,9 @@ terminal here, so only \"always\" colors."
             (ngit-native-write-stderr
              (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least %d and retry the command.\n"
                      ngit-rename-limit-warning)))
+          (when (and converted (not ngit-diff--check) (or quiet stats (memq 'patch formats)))
+            (let ((ngit-convert-warning-observer nil))
+              (ngit-diff-no-index--reload-converted repo prefix changes locate blobs converted)))
           (unless (or quiet ngit-diff--check)
             (when (and pickaxe-reloads ngit-diff-no-index--eol-warnings)
               (ngit-diff-no-index--repeat-eol-warnings prefix changes))
@@ -764,6 +769,22 @@ the first name, or nil when it is absent."
                         m1 b1 m2 b2 nil d2 (and one (car one)))
                 out))))
     (nreverse out)))
+
+(defun ngit-diff-no-index--reload-converted (repo prefix changes locate blobs converted)
+  "Populate converted file sides again for content output."
+  (dolist (change changes)
+    (let ((sides (ngit-diff-no-index--sides change)))
+      (dotimes (side 2)
+        (let* ((name (nth side sides))
+               (mode-slot (+ 2 (* side 2))))
+          (when (and name (member (ngit-diff-no-index--path-bytes
+                                   (ngit-diff-no-index--path prefix name)) converted))
+            (let* ((data (ngit-diff-no-index--clean-data
+                          repo prefix (cons name (aref change mode-slot)) locate))
+                   (bin (ngit-hash-blob data)))
+              (aset change (1+ mode-slot) bin)
+              (when (= side 1) (aset change 7 data))
+              (puthash bin data blobs))))))))
 
 (defun ngit-diff-no-index--sides (c)
   "(ONE TWO) display names of change C, nil for an absent side."

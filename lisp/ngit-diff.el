@@ -23,6 +23,7 @@
 (declare-function ngit-cli-options--long-option-prefix-p "ngit-cli-options"
                   (command arg))
 
+(defvar ngit-wt--items)
 (defvar ngit-rename-limit-warning)
 (defvar ngit-diff-format--src-prefix nil)
 (defvar ngit-diff-format--dst-prefix nil)
@@ -1453,6 +1454,8 @@ a path outside the work tree, two paths are compared
 
 (defun ngit--cmd-diff-1 (repo args)
   (let* ((config-entries (ngit-config-entries repo))
+         (ngit-diff--parallel-off (or ngit-diff--parallel-off
+                                    (ngit-convert-process-filter-configured-p repo)))
          (ngit-diff--original-arguments args) (cached nil)
          (context-defaults (ngit-diff-context-defaults repo))
          (ctx (car context-defaults)) (out nil)
@@ -1886,7 +1889,8 @@ a path outside the work tree, two paths are compared
                  (dolist (c wt-changes) (puthash (aref c 0) t raw-zero-paths)))
                (ngit--compose-tree-wt repo index-changes wt-changes)))
               (t
-               (let ((wt-changes (ngit-wt-changes repo t nil nil nil (cons t items))))
+               (let ((wt-changes (let ((ngit-wt--items items))
+                                   (ngit-wt-changes repo t nil nil nil (cons t items)))))
                  (when (memq 'raw formats)
                    (setq raw-zero-paths t))
                  wt-changes)))

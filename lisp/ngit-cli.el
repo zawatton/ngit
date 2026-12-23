@@ -873,6 +873,9 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-rerere "ngit-rerere")
 (autoload 'ngit-cmd-merge-base "ngit-merge-base")
 
+(autoload 'ngit-cmd-check-attr "ngit-check-attr")
+(autoload 'ngit-cmd-checkout-index "ngit-checkout-index")
+
 (declare-function ngit-update-index-command "ngit-update-index" (repo args))
 
 (defun ngit-cli-update-index (repo args)
@@ -931,6 +934,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("ls-files" . ngit-cli-list-files)
     ("config" . ngit-cmd-config-write)
     ("check-attr" . ngit-cmd-check-attr)
+    ("checkout-index" . ngit-cmd-checkout-index)
     ("status" . ngit-cli-status)
     ("status-server" . ngit-cmd-status-server)
     ("diff" . ngit-cmd-diff)
@@ -1280,10 +1284,14 @@ before status prints anything."
 (declare-function ngit-transport-guard "ngit-transport-guard" (budget command))
 (declare-function ngit-transport-memory-budget "ngit-transport-memory" ())
 
+(declare-function ngit-filter--stop-all "ngit-filter" ())
+
 (defun ngit-cli--run (args)
-  (if (fboundp 'ngit--config-main)
-      (ngit--config-main #'ngit-cli--main args)
-    (ngit-cli--main args)))
+  (unwind-protect
+      (if (fboundp 'ngit--config-main)
+          (ngit--config-main #'ngit-cli--main args)
+        (ngit-cli--main args))
+    (when (fboundp 'ngit-filter--stop-all) (ngit-filter--stop-all))))
 
 (defun ngit-main (args)
   "Run the git-style command line ARGS; return the exit status."

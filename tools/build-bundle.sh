@@ -55,6 +55,7 @@ cp -- "$ngit_root/bin/ngit" "$ngit_stage/bin/"
 cp -- "$ngit_root/lisp/"*.el "$ngit_stage/lisp/"
 cp -- "$ngit_nelisp_root/packages/nl-ffi/src/"*.el "$ngit_ffi/"
 cp -- "$ngit_root/tools/startup-image.sh" "$ngit_root/tools/startup-image.el" "$ngit_stage/tools/"
+cp -- "$ngit_root/tools/startup-manifest.el" "$ngit_stage/tools/"
 cp -- "$ngit_root/tools/bundle-README" "$ngit_stage/README"
 if [ -f "$ngit_nelisp_root/LICENSE" ]; then
     cp -- "$ngit_nelisp_root/LICENSE" "$ngit_stage/LICENSE.NeLisp"
@@ -67,7 +68,7 @@ python3 "$ngit_root/tools/bundle-elf.py" "$ngit_runtime" "$ngit_stage/runtime/ne
 set --
 for ngit_file in "$ngit_stage/lisp/"*.el; do
     case ${ngit_file##*/} in
-        ngit-main.el|ngit-profile.el|ngit-transport-kernel-source.el|ngit-codec-*-source.el) ;;
+        ngit-main.el|ngit-profile.el|ngit-transport-kernel-source.el|ngit-codec-*-source.el|ngit-client-source.el) ;;
         *) set -- "$@" "$ngit_file" ;;
     esac
 done
@@ -79,10 +80,12 @@ done
 "$ngit_emacs" --batch -Q --eval '(setq max-lisp-eval-depth 20000 load-prefer-newer t)' \
     -L "$ngit_stage/lisp" -L "$ngit_compiler/lisp" -L "$ngit_compiler/src" \
     -l "$ngit_root/tools/compile-native-codecs.el" "$ngit_stage/runtime/nelisp" --bundle
+NGIT_NELISP_COMPILER_ROOT=$ngit_compiler EMACS=$ngit_emacs sh "$ngit_root/tools/build-ngit-client.sh" "$ngit_stage/bin/ngit-client"
+[ -x "$ngit_stage/bin/ngit-client" ] || ngit_fail 'ngit client build failed'
 
 find "$ngit_stage" -type d -exec chmod 755 {} +
 find "$ngit_stage" -type f -exec chmod 644 {} +
-chmod 755 "$ngit_stage/bin/ngit" "$ngit_stage/runtime/nelisp"
+chmod 755 "$ngit_stage/bin/ngit" "$ngit_stage/bin/ngit-client" "$ngit_stage/runtime/nelisp"
 
 # Read every file as bytes, including the runtime heap and native kernels.
 python3 "$ngit_root/tools/check-bundle-paths.py" "$ngit_stage" \

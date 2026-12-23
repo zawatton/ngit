@@ -527,7 +527,8 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
 
 (defun ngit--merge-fast-forward (repo head remote ours theirs action messages squash quiet stat)
   "Run unpack-trees' fast-forward without creating a merge commit."
-  (ngit--switch-twoway repo ours theirs "merge")
+  (let ((ngit-convert-filter-revision (cons nil remote)))
+    (ngit--switch-twoway repo ours theirs "merge"))
   (unless quiet
     (ngit--emit (if messages "Fast-forward (no commit created; -m option ignored)\n" "Fast-forward\n")))
   (if squash

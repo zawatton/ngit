@@ -416,66 +416,18 @@ first, then info/exclude and core.excludesFile."
 (defconst ngit--attr-macros '(("binary" . (("diff" . unset) ("merge" . unset) ("text" . unset))))
   "Built-in attribute macros.")
 
-(defun ngit--parse-attr-states (fields)
-  (let ((states nil))
-    (dolist (f fields)
-      (push (cond ((string-prefix-p "-" f) (cons (substring f 1) 'unset))
-                  ((string-prefix-p "!" f) (cons (substring f 1) 'unspecified))
-                  ((string-match "\\`\\([^=]+\\)=\\(.*\\)\\'" f)
-                   (cons (match-string 1 f) (match-string 2 f)))
-                  (t (cons f 'set)))
-            states))
-    (nreverse states)))
+(defconst ngit--conversion-attrs '("filter" "ident" "working-tree-encoding"))
 
-(defun ngit--attr-unquote (line)
-  "C-unquote LINE's initial pattern, returning (PATTERN . END) or nil."
-  (let ((position 1) (parts nil) (done nil) (valid t) quote slash end)
-    (while (and valid (not done))
-      (setq quote (string-search "\"" line position)
-            slash (string-search "\\" line position)
-            end (if (and slash (or (not quote) (< slash quote))) slash quote))
-      (if (not end) (setq valid nil)
-        (push (substring line position end) parts)
-        (setq position (1+ end))
-        (if (equal end quote) (setq done t)
-          (if (>= position (length line)) (setq valid nil)
-            (let* ((c (aref line position))
-                   (escape (assq c '((?a . 7) (?b . 8) (?f . 12) (?n . 10)
-                                     (?r . 13) (?t . 9) (?v . 11) (?\\ . 92) (?\" . 34)))))
-              (cond (escape (push (unibyte-string (cdr escape)) parts)
-                            (setq position (1+ position)))
-                    ((and (<= ?0 c) (<= c ?3) (< (+ position 2) (length line))
-                          (<= ?0 (aref line (1+ position))) (<= (aref line (1+ position)) ?7)
-                          (<= ?0 (aref line (+ position 2))) (<= (aref line (+ position 2)) ?7))
-                     (push (unibyte-string (string-to-number (substring line position (+ position 3)) 8)) parts)
-                     (setq position (+ position 3)))
-                    (t (setq valid nil))))))))
-    (and valid done (cons (apply #'concat (nreverse parts)) position))))
-
-(defun ngit--parse-attr-data (data base)
-  "Return attribute patterns from DATA in directory BASE, last line first."
-  (let ((pats nil))
-    (dolist (l (ngit--pattern-lines data))
-      (let* ((line (string-trim-left l "[ \t]+"))
-             (quoted (and (string-prefix-p "\"" line) (ngit--attr-unquote line)))
-             (fields (split-string (if quoted (substring line (cdr quoted)) line) "[ \t]+" t))
-             ;; attr.c falls back to the raw token when C-unquoting fails.
-             (pat (if quoted (car quoted) (pop fields))))
-        ;; attr.c consumes the decoded buffer as a NUL-terminated string.
-        (when quoted
-          (let ((nul (string-search (unibyte-string 0) pat)))
-            (when nul (setq pat (substring pat 0 nul)))))
-        (when (and pat (not (string-prefix-p "#" line)) (not (string-prefix-p "[attr]" pat))
-                   (not (string-prefix-p "!" pat)))
-          (let ((p (ngit-parse-pattern pat base)))
-            (aset p 3 (ngit--parse-attr-states fields))
-            (push p pats)))))
-    pats))
+(autoload 'ngit--parse-attr-data "ngit-attr-parse")
+(autoload 'ngit--attr-unquote "ngit-attr-parse")
+(autoload 'ngit--attr-name-p "ngit-attr-parse")
 
 (defun ngit-read-attr-file (path base)
-  "Return the attribute lines of PATH as patterns, last line first."
+  "Read rules and macros from PATH."
   (when (file-regular-p path)
-    (ngit--parse-attr-data (ngit--read-file path) base)))
+    (ngit--parse-attr-data (ngit--read-file path) base path)))
+
+(defvar ngit--attr-index-only nil)
 
 (defun ngit--read-worktree-attr-file (repo base)
   "Read BASE's .gitattributes, falling back to the index when absent.
@@ -483,16 +435,16 @@ An existing empty file must override the index just like any other file."
   (let* ((name (concat base ".gitattributes"))
          (top (ngit-repo-toplevel repo))
          (path (and top (expand-file-name (decode-coding-string name 'utf-8) top))))
-    (if (and path (ngit--worktree-nofollow-p path name)
+    (if (and (not ngit--attr-index-only) path (ngit--worktree-nofollow-p path name)
              (or (file-regular-p path)
                  ;; Git opens a directory as an empty attribute source.
                  (file-directory-p path)))
         (when (file-regular-p path)
           (let ((data (ngit--read-worktree-file path name)))
-            (if data (ngit--parse-attr-data data base)
+            (if data (ngit--parse-attr-data data base name)
               ;; An open-time symlink race uses the same index fallback.
               (ngit--read-index-attr-file repo name base))))
-      (when top
+      (when (or top ngit--attr-index-only)
         (ngit--read-index-attr-file repo name base)))))
 
 (defvar ngit--attr-index-entries nil
@@ -524,67 +476,106 @@ apply to them.  This also spares them reading the index.")
       (let ((object (ngit-read-object repo (aref entry 1))))
         ;; read_blob_data_from_index checks object type, not entry mode.
         (when (eq (car object) 'blob)
-          (ngit--parse-attr-data (cdr object) base)))))))
+          (ngit--parse-attr-data (cdr object) base name)))))))
+
+(defun ngit--attr-global-file (repo)
+  (let ((file (ngit-config-get repo "core.attributesfile"))
+        (xdg (getenv "XDG_CONFIG_HOME")))
+    (if (stringp file) (expand-file-name file)
+      (expand-file-name "git/attributes"
+                        (if (and xdg (not (string= xdg ""))) xdg
+                          (expand-file-name ".config" (getenv "HOME")))))))
+
+(defconst ngit--attr-builtin-names '("binary" "diff" "merge" "text"))
+(defconst ngit--attr-empty-stack
+  (vector nil ngit--attr-macros ngit--attr-builtin-names nil))
+
+(defun ngit--attr-make-stack (info root global)
+  (if (not (or info root global)) ngit--attr-empty-stack
+    (let* ((sources (list info root global))
+           (macros (append (and info (aref info 1)) (and root (aref root 1))
+                           (and global (aref global 1)) ngit--attr-macros))
+           (names (delete-dups (append ngit--attr-builtin-names
+                                        (and global (aref global 2))
+                                        (and root (aref root 2))
+                                        (and info (copy-sequence (aref info 2)))))))
+      (vector sources macros names
+              (seq-some (lambda (name) (member name names)) ngit--conversion-attrs)))))
+
+(defun ngit--attr-extend-stack (parent own)
+  (if (null own) parent
+    (let* ((sources (aref parent 0))
+           (own-names (aref own 2)))
+      (vector (cons (car sources) (cons own (cdr sources)))
+              (aref parent 1)
+              (delete-dups (append (aref parent 2) (copy-sequence own-names)))
+              (or (aref parent 3)
+                  (seq-some (lambda (name) (member name own-names)) ngit--conversion-attrs))))))
 
 (defun ngit-attr-stack (repo dir)
-  "Return the attribute pattern lists that apply inside DIR (\"\" or
-\"a/b/\"), highest precedence first.  Cached per directory."
+  "Return the attribute stack for DIR, cached per directory."
   (let ((cache (or (aref repo 7) (aset repo 7 (make-hash-table :test 'equal))))
-        ;; Stacks read without the index fallback are kept apart.
-        (key (if ngit--attr-skip-index (cons 'skip-index dir) dir)))
+        (key (cond (ngit--attr-index-only (cons 'index-only dir))
+                   (ngit--attr-skip-index (cons 'skip-index dir))
+                   (t dir))))
     (or (gethash key cache)
         (puthash
          key
-         (let ((top (ngit-repo-toplevel repo)))
-           (if (string= dir "")
-               (let* ((af (ngit-config-get repo "core.attributesfile"))
-                      (xdg (getenv "XDG_CONFIG_HOME"))
-                      (global (if (stringp af) (expand-file-name af)
-                                (expand-file-name "git/attributes"
-                                                  (if (and xdg (not (string= xdg ""))) xdg
-                                                    (expand-file-name ".config" (getenv "HOME")))))))
-                 (cons (ngit-read-attr-file
-                        (expand-file-name "info/attributes" (ngit-repo-commondir repo)) "")
-                       (delq nil (list (ngit--read-worktree-attr-file repo "")
-                                      (ngit-read-attr-file global "")))))
-             (let* ((parent-dir (let ((d (file-name-directory (substring dir 0 -1))))
-                                  (or d "")))
-                    (parent (ngit-attr-stack repo parent-dir))
-                    (own (ngit--read-worktree-attr-file repo dir)))
-               ;; info/attributes stays first; the deeper file comes next.
-               (if own
-                   (cons (car parent) (cons own (cdr parent)))
-                 parent))))
+         (if (string= dir "")
+             (let* ((global (ngit-read-attr-file (ngit--attr-global-file repo) ""))
+                    (root (ngit--read-worktree-attr-file repo ""))
+                    (info (ngit-read-attr-file
+                           (expand-file-name "info/attributes" (ngit-repo-commondir repo)) "")))
+               (ngit--attr-make-stack info root global))
+           (let* ((parent-dir (or (file-name-directory (substring dir 0 -1)) ""))
+                  (parent (ngit-attr-stack repo parent-dir)))
+             (ngit--attr-extend-stack parent (ngit--read-worktree-attr-file repo dir))))
          cache))))
 
-(defun ngit-attrs (repo path names)
-  "Return an alist (NAME . STATE) for attribute NAMES of PATH.
-STATE is `set', `unset', a string value, or `unspecified'."
-  (let* ((slash (let ((i (1- (length path)))) (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i))
-         (dir (if (< slash 0) "" (substring path 0 (1+ slash))))
-         (bstart (1+ slash))
-         ;; Resolve macro names even when only their expanded states were
-         ;; requested.  A higher-priority -binary or !binary blocks expansion.
-         (result (mapcar (lambda (n) (cons n nil))
-                         (delete-dups (append names (mapcar #'car ngit--attr-macros)))))
-         (requested (mapcar (lambda (name) (assoc name result)) names)))
+(defun ngit--attr-fill (state result macros)
+  (let ((slot (assoc (car state) result)))
+    (when (and slot (null (cdr slot)))
+      (setcdr slot (cdr state))
+      (when (eq (cdr state) 'set)
+        (dolist (expanded (cdr (assoc (car state) macros)))
+          (ngit--attr-fill expanded result macros))))))
+
+(defun ngit--attr-resolve (stack path basename names)
+  (let* ((macros (aref stack 1))
+         (all (eq names 'all))
+         (names (if all (aref stack 2) names))
+         (requested (mapcar (lambda (name) (cons name nil)) names))
+         (result requested))
+    (unless all
+      (dolist (macro macros)
+        (unless (assoc (car macro) result)
+          (push (cons (car macro) nil) result))))
     (catch 'done
-      (dolist (pats (ngit-attr-stack repo dir))
-        (dolist (pat pats)
-          (when (ngit-pattern-match-p pat path bstart nil)
-            ;; Later assignments on one line win, so walk it backwards.
-            (dolist (st (reverse (aref pat 3)))
-              (let* ((own (assoc (car st) result))
-                     (expanded (cons st (and own (null (cdr own)) (eq (cdr st) 'set)
-                                             (cdr (assoc (car st) ngit--attr-macros))))))
-                (dolist (e expanded)
-                  (let ((slot (assoc (car e) result)))
-                    (when (and slot (null (cdr slot)))
-                      (setcdr slot (cdr e)))))))
-            ;; Macro slots track blocking assignments, but only requested
-            ;; attributes determine whether the query is complete.
-            (unless (rassq nil requested) (throw 'done nil))))))
-    (mapcar (lambda (name) (cons name (or (cdr (assoc name result)) 'unspecified))) names)))
+      (dolist (source (aref stack 0))
+        (when source
+          (dolist (pat (aref source 0))
+            (when (ngit-pattern-match-p pat path basename nil)
+              (dolist (state (aref pat 3)) (ngit--attr-fill state result macros))
+              (unless (rassq nil requested) (throw 'done nil)))))))
+    (if all
+        (seq-filter (lambda (slot) (and (cdr slot) (not (eq (cdr slot) 'unspecified)))) requested)
+      (dolist (slot requested)
+        (unless (cdr slot) (setcdr slot 'unspecified)))
+      requested)))
+
+(defun ngit--attrs (stack-reader repo path names)
+  (let* ((slash (ngit--attr-basename-start path))
+         (stack (funcall stack-reader repo (if (= slash 0) "" (substring path 0 slash)))))
+    (ngit--attr-resolve stack path slash names)))
+
+(defun ngit--attr-basename-start (path)
+  (let ((start 0) slash)
+    (while (setq slash (string-search "/" path start)) (setq start (1+ slash)))
+    start))
+
+(defun ngit-attrs (repo path names)
+  "Return the states of NAMES for PATH, or all assigned attributes for `all'."
+  (ngit--attrs #'ngit-attr-stack repo path names))
 
 (provide 'ngit-match)
 

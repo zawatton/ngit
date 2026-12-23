@@ -130,6 +130,36 @@
                                           (aref entry 5))))))))
     (cons out status)))
 
+(defun ngit-update-index--cacheinfo (entries root args add)
+  "Install an explicit mode, object and path, returning entries and unused ARGS."
+  (let ((first (pop args)) mode oid name)
+    (cond
+     ((and first (string-match "\\`\\([0-7]+\\),\\([^,]*\\),\\(.*\\)\\'" first))
+      (setq mode (match-string 1 first) oid (match-string 2 first) name (match-string 3 first)))
+     (first (setq mode first oid (pop args) name (pop args))))
+    (unless (and mode (string-match-p "\\`[0-7]+\\'" mode)
+                 oid (ngit-hex-p oid 40) name)
+      (ngit--die-with 129 "error: option 'cacheinfo' expects <mode>,<sha1>,<path>"))
+    (let* ((path (encode-coding-string name 'utf-8))
+           (number (string-to-number mode 8))
+           (mode (cond ((= (logand number #o170000) #o100000)
+                        (if (= 0 (logand number #o100)) #o100644 #o100755))
+                       ((memq number '(#o120000 #o160000)) number))))
+      (unless (and mode (not (string= path "")) (not (string-prefix-p "/" path))
+                   (not (seq-some (lambda (part) (member (downcase part) '("" "." ".." ".git")))
+                                  (split-string path "/"))))
+        (ngit--die "error: Invalid path '%s'\nfatal: git update-index: --cacheinfo cannot add %s" path path))
+      (unless (and (or add (ngit-index-lookup entries path))
+                   (not (ngit-update-index--conflict-p entries path)))
+        (ngit--die "error: %s: cannot add to the index - missing --add option?\nfatal: git update-index: --cacheinfo cannot add %s"
+                   path path))
+      (when root (ngit-ct-invalidate root path))
+      (cons (ngit-index-overlay
+             entries (list (ngit-make-entry path (ngit-unhex oid) mode
+                                           (concat (make-string 24 0) (ngit--be32-bytes mode)
+                                                   (make-string 12 0)))) nil)
+            args))))
+
 (defun ngit-update-index-command (repo args)
   "Run update-index options and literal paths in command-line order."
   (if (equal args '("--force-write-index"))
@@ -151,6 +181,10 @@
                  ((and options (member arg '("--remove" "--no-remove")))
                   (setq remove (equal arg "--remove")))
                  ((and options (equal arg "-q")) (setq quiet t))
+                 ((and options (or (equal arg "--cacheinfo") (string-prefix-p "--cacheinfo=" arg)))
+                  (when (string-prefix-p "--cacheinfo=" arg) (push (substring arg 12) args))
+                  (let ((result (ngit-update-index--cacheinfo entries root args add)))
+                    (setq entries (car result) args (cdr result))))
                  ((and options (member arg '("--force-write-index" "--no-force-write-index")))
                   (setq force (equal arg "--force-write-index")))
                  ((and options (or (equal arg "--chmod") (string-prefix-p "--chmod=" arg)))

@@ -23,19 +23,6 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
 (defconst ngit--checkout-sys-write 1)
 (defconst ngit--checkout-o-wronly-creat-excl-cloexec #o2000301)
 
-(defun ngit--checkout-parse-attrs (data base)
-  "Parse gitattributes DATA defined at BASE, last rule first."
-  (let ((pats nil))
-    (dolist (line (ngit--pattern-lines data))
-      (let* ((fields (split-string line "[ \t]+" t))
-             (text (car fields)))
-        (when (and text (not (string-prefix-p "[attr]" text))
-                   (not (string-prefix-p "!" text)))
-          (let ((pat (ngit-parse-pattern text base)))
-            (aset pat 3 (ngit--parse-attr-states (cdr fields)))
-            (push pat pats)))))
-    pats))
-
 (defun ngit--checkout-index-attr-data (repo name)
   (let ((e (ngit-index-lookup (ngit-index-entries repo) name)))
     (when (and e (= (aref e 3) 0)
@@ -61,56 +48,26 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
   (or (and ngit--checkout-attr-cache (gethash dir ngit--checkout-attr-cache))
       (let ((stack
              (if (string= dir "")
-                 (let* ((af (ngit-config-get repo "core.attributesfile"))
-                        (xdg (getenv "XDG_CONFIG_HOME"))
-                        (global (if (stringp af) (expand-file-name af)
-                                  (expand-file-name
-                                   "git/attributes"
-                                   (if (and xdg (not (string= xdg ""))) xdg
-                                     (expand-file-name ".config" (getenv "HOME"))))))
-                        (data (ngit--checkout-attr-data repo ".gitattributes")))
-                   ;; Keep the info slot even when empty: nested stacks insert
-                   ;; their own rules after it, ahead of parent rules.
-                   (list (ngit-read-attr-file
-                          (expand-file-name "info/attributes"
-                                            (ngit-repo-commondir repo)) "")
-                         (and data (ngit--checkout-parse-attrs data ""))
-                         (ngit-read-attr-file global "")))
+                 (let* ((global (ngit-read-attr-file (ngit--attr-global-file repo) ""))
+                        (data (ngit--checkout-attr-data repo ".gitattributes"))
+                        (root (and data (ngit--parse-attr-data data "" ".gitattributes")))
+                        (info (ngit-read-attr-file
+                               (expand-file-name "info/attributes" (ngit-repo-commondir repo)) "")))
+                   (ngit--attr-make-stack info root global))
                (let* ((parent-dir (or (file-name-directory (substring dir 0 -1)) ""))
                       (parent (ngit--checkout-attr-stack repo parent-dir))
                       (name (concat dir ".gitattributes"))
-                      (data (ngit--checkout-attr-data repo name))
-                      (own (and data (ngit--checkout-parse-attrs data dir))))
-                 (if own (cons (car parent) (cons own (cdr parent))) parent)))))
+                      (data (ngit--checkout-attr-data repo name)))
+                 (ngit--attr-extend-stack parent (and data (ngit--parse-attr-data data dir name)))))))
         (when ngit--checkout-attr-cache (puthash dir stack ngit--checkout-attr-cache))
         stack)))
 
 (defun ngit--checkout-attrs (repo path names)
-  (let* ((slash (let ((i (1- (length path))))
-                  (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i))
-         (dir (if (< slash 0) "" (substring path 0 (1+ slash))))
-         (bstart (1+ slash))
-         (result (mapcar (lambda (name) (cons name nil)) names)))
-    (catch 'done
-      (dolist (pats (ngit--checkout-attr-stack repo dir))
-        (dolist (pat pats)
-          (when (ngit-pattern-match-p pat path bstart nil)
-            (dolist (state (reverse (aref pat 3)))
-              (let ((expanded
-                     (cons state (and (eq (cdr state) 'set)
-                                      (cdr (assoc (car state) ngit--attr-macros))))))
-                (dolist (one expanded)
-                  (let ((slot (assoc (car one) result)))
-                    (when (and slot (null (cdr slot)))
-                      (setcdr slot (cdr one)))))))
-            (unless (rassq nil result) (throw 'done nil))))))
-    (mapcar (lambda (one) (cons (car one) (or (cdr one) 'unspecified))) result)))
+  (ngit--attrs #'ngit--checkout-attr-stack repo path names))
 
 (defun ngit--checkout-smudge (repo path data)
-  "Apply Git's checkout EOL conversion using the destination attributes."
-  (if (string-match-p "\n" data)
-      (ngit-convert-to-worktree repo path data #'ngit--checkout-attrs)
-    data))
+  "Convert DATA using the destination's checkout attributes."
+  (ngit-convert-to-worktree repo path data #'ngit--checkout-attr-stack))
 
 (defvar ngit--checkout-leading-cache nil
   "Operation-local cache of leading directory checks, cleared on mutations.")

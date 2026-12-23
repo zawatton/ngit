@@ -56,6 +56,7 @@ NO_SELECTOR = {
     'blame': 'one literal filename, not a pathspec',
     'mv': 'literal source/destination names, not pathspecs',
     'check-attr': 'literal filenames, not pathspecs',
+    'checkout-index': 'literal indexed filenames, not pathspecs',
     'rev-parse': 'passes path arguments through, does not select files',
     'apply': '--include/--exclude are patch-name patterns, not pathspecs',
     'am': 'mailbox filenames, not pathspecs',

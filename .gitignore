@@ -1,4 +1,5 @@
 target/
+/bin/ngit-client
 __pycache__/
 lisp/*.elc
 lisp/.elc-stamp

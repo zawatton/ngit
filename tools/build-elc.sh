@@ -4,10 +4,16 @@
 # while the stamp is newer than every source file; without Emacs, ngit
 # keeps running from source.  Any changed source rebuilds every module,
 # since a macro change in one file affects the byte code of others.
-here=$(cd "$(dirname "$0")/.." && pwd)
+here=$(CDPATH= cd "$(dirname "$0")/.." && pwd) || exit 1
 lisp=$here/lisp
 emacs=${EMACS:-emacs}
 stamp=$lisp/.elc-stamp
+
+compiler=${NGIT_NELISP_COMPILER_ROOT:-${NGIT_NELISP_ROOT:-$here/../nelisp}}
+if [ -f "$compiler/lisp/nelisp-aot-compiler.el" ]; then
+  NGIT_NELISP_COMPILER_ROOT=$compiler sh "$here/tools/build-ngit-client.sh" ||
+    echo "build-elc: optional ngit client build failed; ngit runs without it" >&2
+fi
 
 fresh() {
   [ -f "$stamp" ] && [ -z "$(find "$lisp" -maxdepth 1 -name '*.el' \( -newer "$stamp" -o -cnewer "$stamp" \))" ]
@@ -33,13 +39,13 @@ command -v "$emacs" >/dev/null 2>&1 || {
 # Concurrent test runs share the tree; one builds while the others wait.
 lock=$lisp/.elc-lock
 until mkdir "$lock" 2>/dev/null; do sleep 1; done
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"; rmdir "$lock"' EXIT
+tmp=$(mktemp -d) || { rmdir "$lock"; exit 1; }
+trap 'rm -rf -- "${tmp:?}"; rmdir "$lock"' EXIT
 if ! ffi_fresh; then
   mkdir "$tmp/nl-ffi-cache"
   if "$emacs" --batch -Q -l "$here/tools/compile.el" --nl-ffi "$tmp/nl-ffi-cache" "$ffi" \
        >"$tmp/ffi-log" 2>&1; then
-    rm -rf "$lisp/nl-ffi-cache"
+    rm -rf -- "${lisp:?}/nl-ffi-cache"
     mv "$tmp/nl-ffi-cache" "$lisp/"
   else
     echo "build-elc: nl-ffi compilation failed; it loads from source" >&2
@@ -55,7 +61,7 @@ touch "$tmp/stamp"
 set --
 for f in "$lisp"/*.el; do
   case ${f##*/} in
-    ngit-main.el|ngit-profile.el|ngit-transport-kernel-source.el|ngit-codec-*-source.el) ;;
+    ngit-main.el|ngit-profile.el|ngit-transport-kernel-source.el|ngit-codec-*-source.el|ngit-client-source.el) ;;
     *) set -- "$@" "$f" ;;
   esac
 done

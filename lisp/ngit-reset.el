@@ -598,7 +598,8 @@ protected entry checks and before the first work-tree deletion or write."
           (ngit--die (if (equal mode "--hard")
                          "fatal: this operation must be run in a work tree"
                        "fatal: mixed reset is not allowed in a bare repository")))
-        (let ((tree (and hex (ngit-unhex (if paths hex (ngit-peel repo hex 'tree))))))
+        (let ((tree (and hex (ngit-unhex (if paths hex (ngit-peel repo hex 'tree)))))
+              (ngit-convert-filter-revision (and hex (cons rev hex))))
           (cond ((equal mode "--hard") (ngit--reset-hard repo tree rev))
                 ((member mode '("--merge" "--keep"))
                  (require 'ngit-switch)

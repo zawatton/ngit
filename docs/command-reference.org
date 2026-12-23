@@ -39,6 +39,7 @@ bin/ngit [-C DIR] switch [-q] [-f] [-c | -C NEW | --orphan NEW | --detach] [--no
                          [-t | --track] [BRANCH | START | -]
 bin/ngit [-C DIR] checkout [-q] [-f] [-b | -B NEW] [--detach] [BRANCH | REV | -]
 bin/ngit [-C DIR] checkout [REV] [--] PATH...
+bin/ngit [-C DIR] checkout-index [-f] [-q] [-n] [-u] [-a | --stdin [-z] | [--] PATH...]
 bin/ngit [-C DIR] rm [--cached] [-r] [-f] [-n] [-q] [--ignore-unmatch] [--] PATH...
 bin/ngit [-C DIR] mv [-f] [-k] [-n] [-v] SRC... DST
 bin/ngit [-C DIR] restore [-s REV] [-S | --staged] [-W | --worktree] [-q] [--] PATH...
@@ -47,15 +48,18 @@ bin/ngit [-C DIR] stash (list | show [-p | --stat] | apply [--index] | pop | dro
 bin/ngit [-C DIR] stash branch NAME [STASH]
 bin/ngit [-C DIR] ls-files [-s]
 bin/ngit [-C DIR] status [-s | --porcelain] [--] [PATH...]
+bin/ngit server (start | status | stop)
 bin/ngit [-C DIR] diff [--cached] [-U N] [--name-only | --name-status] [-M[THRESHOLD] | --no-renames] [REV [REV] | A..B] [-- PATH...]
 bin/ngit [-C DIR] config --get KEY
 bin/ngit [-C DIR] check-attr ATTR... -- PATH...
 bin/ngit [-C DIR] add [-v] [-n] [-f] [-N] [-A | -u] [--] [PATH...]
 bin/ngit [-C DIR] commit [-q] [-a] [--allow-empty] [--allow-empty-message]
                          [--amend [--no-edit]] (-m MSG... | -F FILE)
-bin/ngit [-C DIR] hash-object [-w] [-t TYPE] [--no-filters] FILE...
+bin/ngit [-C DIR] hash-object [-w] [-t TYPE] [--no-filters | --path=PATH] [--stdin] [FILE...]
+bin/ngit [-C DIR] hash-object [-w] [-t TYPE] [--no-filters] --stdin-paths
 bin/ngit [-C DIR] write-tree
 bin/ngit [-C DIR] update-index --force-write-index
+bin/ngit [-C DIR] update-index --add --cacheinfo MODE,OBJECT,PATH
 bin/ngit [-C DIR] ls-files (-s | -u)
 bin/ngit merge-file [-p] [--diff3 | --zdiff3] [--ours | --theirs | --union]
                     [--marker-size=N] [-L LABEL]... CURRENT BASE OTHER
@@ -98,6 +102,12 @@ bin/ngit [-C DIR] config [--global | --local | --file PATH] [--includes | --no-i
 bin/ngit [-C DIR] bisect start | good | bad | skip | reset | log | run CMD...
 #+end_src
 
+=server= controls the optional resident process for the current Linux
+startup image. It can run from any directory. See the
+[[file:../README.org::#performance-and-editor-integration][startup settings]].
+If the server disappears before returning a request's result, the client
+reports an error and exits with status 125.
+
 =bin/ngit= passes each argument with an "@" prefix because the NeLisp
 runtime drops =-q=, =-Q=, =--batch= and =--no-init-file= even after =--=.
 
@@ -134,6 +144,15 @@ Diff, log and show accept =-R=. Colored output follows =color.diff.<slot>=,
 =color.decorate.<slot>=, =diff.wsErrorHighlight=, =core.whitespace= and the
 =whitespace= attribute; a bad value stops the command, as in Git. Format-patch
 does not accept =-R=.
+
+Work tree conversion follows =filter=, =working-tree-encoding=, EOL and
+=ident= attributes. =filter.<name>.clean= and =filter.<name>.smudge= run from
+the work tree root with shell-quoted =%f=. =filter.<name>.process= uses
+protocol version 2 with synchronous requests. External filters require Linux.
+=working-tree-encoding= supports UTF-16 and UTF-32 variants, Shift JIS, CP932,
+EUC-JP and the shipped table-based charsets. Status sessions with filter configuration
+use full reads. Attribute macros can be defined in the root =.gitattributes=,
+=.git/info/attributes=, or the global attributes file.
 
 Every command that merges file contents (merge, pull, cherry-pick, revert,
 rebase, am -3, apply -3, stash, checkout -m and rerere) picks its merge

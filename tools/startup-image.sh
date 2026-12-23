@@ -35,6 +35,52 @@ ngit_cache_owner() {
 }" = "$ngit_uid 700" ]
 }
 
+ngit_manifest_probe() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    printf 'F%s\0' "$1"
+  else
+    printf 'A%s\0' "$1"
+  fi
+}
+
+ngit_manifest_inputs() {
+  printf 'T%s\0R%s\0I%s\0' "$ngit_here" "$ngit_runtime_file" "$ngit_image"
+  printf 'F%s\0' "$ngit_here/tools/startup-image.el" "$ngit_here/tools/startup-image.sh" "$ngit_here/bin/ngit"
+  ngit_manifest_probe "$ngit_here/runtime/nelisp"
+  ngit_manifest_probe "$ngit_here/packages/nl-ffi/src/nl-ffi.el"
+  for ngit_file in "$ngit_runtime_file".cold "$ngit_runtime_file".cold.digest "$ngit_runtime_file".native-startup.el; do
+    ngit_manifest_probe "$ngit_file"
+  done
+  # Depth-two directories are visited but their entries are not searched.
+  find "$ngit_here/lisp" "$ngit_ffi" -maxdepth 2 \
+    \( -name '*.el' -o -name '*.elc' -o -name '.elc-stamp' -o -name '.bundle-elc' \) -printf 'F%p\0' , \
+    -type d -printf '%d%p\0'
+}
+
+ngit_publish_manifest() (
+  umask 077
+  [ ! -L "$ngit_here/lisp" ] && [ ! -L "$ngit_ffi" ] || exit 1
+  ngit_inputs=$ngit_cache/manifest-inputs
+  ngit_output=$ngit_cache/pending.manifest
+  trap 'rm -f -- "$ngit_inputs" "$ngit_output"' EXIT
+  rm -f -- "$ngit_inputs" "$ngit_output" || exit 1
+  ngit_manifest_inputs >"$ngit_inputs" || exit 1
+  ngit_manifest_runtime=-
+  ngit_manifest_root=-
+  [ -z "${NGIT_NELISP+x}" ] || ngit_manifest_runtime=+$NGIT_NELISP
+  [ -z "${NGIT_NELISP_ROOT+x}" ] || ngit_manifest_root=+$NGIT_NELISP_ROOT
+  env -i PATH=/usr/bin:/bin \
+    NGIT_MANIFEST_INPUTS="$ngit_inputs" NGIT_MANIFEST_OUTPUT="$ngit_output" \
+    NGIT_MANIFEST_RUNTIME="$ngit_manifest_runtime" NGIT_MANIFEST_ROOT="$ngit_manifest_root" \
+    NGIT_MANIFEST_LOOKUP="$ngit_runtime_candidate" NGIT_MANIFEST_BINARY="$ngit_runtime_file" \
+    "$ngit_runtime_file" --cold-load-from "$ngit_image" --load "$ngit_here/tools/startup-manifest.el" || exit 1
+  [ "$(ngit_image_key)" = "$ngit_key" ] || exit 1
+  ngit_id=$(TZ=UTC0 LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$ngit_image") || exit 1
+  [ "$(cat -- "$ngit_image.key")" = "$ngit_id
+$ngit_key" ] || exit 1
+  mv -fT -- "$ngit_output" "$ngit_image.manifest"
+)
+
 ngit_build_image() (
   umask 077
   # flock releases the lock even when the builder is killed.
@@ -44,8 +90,11 @@ ngit_build_image() (
   # Another launcher may have published while this one checked the cache.
   if [ -f "$ngit_image" ] && [ -f "$ngit_image.key" ]; then
     ngit_id=$(TZ=UTC0 LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$ngit_image") || exit 1
-    [ "$(cat -- "$ngit_image.key")" != "$ngit_id
-$ngit_key" ] || exit 0
+    if [ "$(cat -- "$ngit_image.key")" = "$ngit_id
+$ngit_key" ]; then
+      ngit_publish_manifest || :
+      exit 0
+    fi
   fi
   ngit_pending=$ngit_cache/pending
   trap 'rm -f -- "$ngit_pending" "$ngit_pending.key"' EXIT
@@ -60,7 +109,8 @@ $ngit_key" ] || exit 0
   ngit_id=$(TZ=UTC0 LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$ngit_image") || exit 1
   printf '%s\n%s\n' "$ngit_id" "$ngit_key" >"$ngit_pending.key" &&
     mv -fT -- "$ngit_pending.key" "$ngit_image.key" &&
-    rm -f -- "$ngit_image.failed"
+    rm -f -- "$ngit_image.failed" || exit 1
+  ngit_publish_manifest || :
 )
 
 ngit_load_image() {
@@ -76,17 +126,21 @@ ngit_load_image() {
   ngit_id=${ngit_id%" $ngit_uid 600"}
   [ "$(cat -- "$ngit_image.key")" = "$ngit_id
 $ngit_key" ] || return 1
+  if [ "$ngit_manifest_refresh" = 1 ]; then
+    (umask 077; flock -n 8 && ngit_publish_manifest) 8>"$ngit_cache/lock" \
+      </dev/null >>"${NGIT_IMAGE_LOG:-/dev/null}" 2>&1
+  fi
   exec /proc/self/fd/8 --cold-load-from /proc/self/fd/9 \
     --eval '(ngit-main--from-image)' -- --@ "$@"
 }
 
 ngit_start_image() {
   # Preserve descriptors supplied by the caller.
-  [ -d "/proc/$$/fd" ] && [ ! -e "/proc/$$/fd/7" ] &&
+  [ -d "/proc/$$/fd" ] && [ ! -L "/proc/$$/fd/7" ] &&
     [ ! -e "/proc/$$/fd/8" ] &&
     [ ! -e "/proc/$$/fd/9" ] || return 1
-  ngit_runtime_file=$(command -v "$ngit_runtime") || return
-  ngit_runtime_file=$(readlink -f -- "$ngit_runtime_file" 2>/dev/null) || return
+  ngit_runtime_candidate=$(command -v "$ngit_runtime") || return
+  ngit_runtime_file=$(readlink -f -- "$ngit_runtime_candidate" 2>/dev/null) || return
   [ -f "$ngit_runtime_file" ] || return 1
   ngit_nelisp_root=${NGIT_NELISP_ROOT:-$ngit_here/../nelisp}
   if [ -z "${NGIT_NELISP_ROOT:-}" ] && [ -f "$ngit_here/packages/nl-ffi/src/nl-ffi.el" ]; then
@@ -132,7 +186,7 @@ ngit_start_in_cache() {
   fi
   (umask 077; ngit_build_image 8>"$ngit_cache/lock") </dev/null >"${NGIT_IMAGE_LOG:-/dev/null}" 2>&1
   case $? in
-    0) ngit_try_image "$@" ;;
+    0) ngit_manifest_refresh=; ngit_try_image "$@" ;;
     2) ;;
     *) (umask 077; printf '%s\n' "$ngit_key" >"$ngit_image.failed") 2>/dev/null ;;
   esac

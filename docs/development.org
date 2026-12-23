@@ -342,6 +342,55 @@ the launcher verifies those separately. A nonblocking =flock= serializes rebuild
 the new image with the current runtime and renames the image and its
 identity record into place. Readers with mismatched records load files.
 
+On Linux x86-64, =tools/build-ngit-client.sh= builds =bin/ngit-client= with
+the NeLisp AOT compiler. The build adds a Linux entry stub and ELF headers
+to the linked code. The binary uses Linux syscalls and has no shared
+library requirements. =tools/build-elc.sh= rebuilds it when its inputs
+change and it finds the compiler through =NGIT_NELISP_COMPILER_ROOT= or
+the NeLisp root. The Linux bundle requires a successful build of the binary.
+
+The shell publishes =ngit.cold.manifest= under the image build lock. The
+manifest records the selectors, runtime lookup, image, files in the shell
+key, and directories searched by =find=. The client checks ownership and
+modes, pins the cache directory, runtime and image, and verifies the
+inventory before it loads the image or connects to a server. An input it
+cannot verify takes the shell path. This includes a symlinked launcher,
+a relative runtime or FFI root, and ambiguous PATH lookup. The shell can
+refresh the manifest
+while keeping an image whose original key still matches. The checks use
+timestamps and cannot detect writes that leave both timestamps and file
+size unchanged.
+
+*** Resident image server
+
+=ngit server start= loads =ngit-server.el= on demand and starts a daemon
+from the checked image. =server status= and =server stop= address the daemon
+for the current image. Its private Unix socket name includes the image
+device, inode and change time. The daemon checks the socket and image
+periodically and exits when either changes. Its idle timeout defaults to
+1800 seconds and is configurable at start with =NGIT_SERVER_IDLE=.
+
+The client and daemon check the peer UID. The request carries argv,
+environment, working directory and open stdio descriptors. The daemon
+forks one worker per request. The worker restores process settings before
+acknowledging the request and passes a pidfd for the daemon to the client.
+The worker reports normal completion. The daemon reaps each worker and
+reports its wait status if the worker ended without a status. An explicit decline
+allows direct image execution. An interrupted acknowledgement or result
+returns status 125. Stop removes the socket and lets accepted requests
+finish. The daemon never opens a repository. Workers
+require matching mount, PID, and user namespaces and a compatible
+process context. The daemon's cgroup membership is inherited by workers.
+
+With a controlling terminal, eligibility is limited to a fixed set of
+read commands, with pager-capable commands requiring redirected stdout.
+Unknown commands, aliases, unparsed global options, transport commands,
+and maintenance commands use a direct invocation. =NGIT_SERVER=auto=
+starts the daemon in the background when an eligible command finds none.
+=NGIT_SERVER=0= bypasses it.
+
+*** Image contents
+
 The builder uses an empty environment apart from its paths, starts at
 =/= with stdin closed to user input. It loads definitions from the core
 and the modules listed in =ngit-main--lazy-modules=. The image contains no

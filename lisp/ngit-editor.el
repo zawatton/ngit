@@ -539,10 +539,22 @@
           (aset repo 6 index)
           (aset repo 7 saved-attrs))
         (setq partial
-              (vconcat (sort (append (seq-remove (lambda (e) (member (aref e 0) selected)) head-entries)
-                                     (mapcar (lambda (e) (or (cdr (assoc (aref e 0) replacements)) e))
-                                             updates))
-                             #'ngit--entry-less)))))
+              (vconcat
+               (sort (append
+                      (delq nil
+                            (mapcar
+                             (lambda (entry)
+                               (let ((path (aref entry 0)))
+                                 (unless (member path selected)
+                                   (let ((staged (ngit-index-lookup real path)))
+                                     (if (and staged (= (aref staged 3) 0)
+                                              (= (aref staged 2) (aref entry 2))
+                                              (equal (aref staged 1) (aref entry 1)))
+                                         staged
+                                       entry)))))
+                             head-entries))
+                      (mapcar (lambda (e) (or (cdr (assoc (aref e 0) replacements)) e)) updates))
+                     #'ngit--entry-less)))))
     (if dry-run
         (let ((saved-index (aref repo 6))
               (preview (copy-sequence index)))
@@ -559,7 +571,7 @@
         (progn
           (setq lock (ngit-repo-lock repo index-file))
           (ngit-write-file lock (ngit-index-bytes repo index real nil checked))
-          (ngit-write-file temp (ngit-index-bytes repo index partial nil))
+          (ngit-write-file temp (ngit-index-bytes repo index partial nil checked))
           (ngit-repo-adjust-shared-permissions repo temp)
           (setenv "GIT_INDEX_FILE" temp)
           (aset repo 6 nil)

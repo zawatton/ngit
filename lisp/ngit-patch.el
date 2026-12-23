@@ -530,12 +530,7 @@
                     (when (and (memq (aref line 0) (if reverse '(?\s ?+) '(?\s ?-)))
                                (string-suffix-p "\r\n" line))
                       (setq keep-crlf t))))
-		(let ((action (ngit--crlf-action repo path)))
-                  (if (or keep-crlf (eq action 'binary)
-                          (and (memq action '(auto auto-input auto-crlf))
-                               (nth 3 (ngit--text-stats data))))
-                      data
-                    (ngit--strip-crlf data))))))))))))
+                (ngit-convert-to-git repo path data (if keep-crlf 'keep-crlf 'renormalize)))))))))))
 
 (defun ngit-patch--line-data (line) (substring line 1))
 
@@ -1158,9 +1153,11 @@ APPLIED tells whether the patches were applied."
 (defun ngit-patch--create-file (repo path file mode data)
   "Create FILE exclusively; replace a surviving preimage via a sibling."
   (let* ((symlink (and (= mode #o120000) (ngit-config-bool repo "core.symlinks" t)))
+         (ngit-convert-filter-no-blob t)
          (perm (ngit-native-creation-mode (if (= mode #o100755) #o777 #o666)))
-         (contents (if symlink (decode-coding-string data 'utf-8)
-                     (ngit--checkout-smudge repo path data)))
+         (contents (cond (symlink (decode-coding-string data 'utf-8))
+                         ((= (logand mode #o170000) #o100000) (ngit--checkout-smudge repo path data))
+                         (t data)))
          (create (lambda (name)
                    (if symlink (make-symbolic-link contents name)
                      (ngit-write-file name contents t nil perm)))))

@@ -139,7 +139,8 @@
               (when checkout
                 (ngit-worktree-cmd--with-child view
                   (ngit-worktree-cmd--check-index view)
-                  (ngit--reset-hard view (and hex (ngit--switch-tree repo hex)) "HEAD")
+                  (let ((ngit-convert-filter-revision (and hex (cons "HEAD" hex))))
+                    (ngit--reset-hard view (and hex (ngit--switch-tree repo hex)) "HEAD"))
                   (when hex
                     (let ((ngit-ref-hook-env '("GIT_WORK_TREE=.")))
                       (ngit-ref-write view "ORIG_HEAD" hex)

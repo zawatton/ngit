@@ -72,20 +72,6 @@ one concatenation for each byte that needs quoting."
       (cond ((null v) 1)
             (t (ngit--emit (if (eq v t) "true" v) "\n") 0)))))
 
-(defun ngit-cmd-check-attr (repo args)
-  (let* ((sep (member "--" args))
-         (names (if sep (butlast args (length sep)) (list (car args))))
-         (paths (if sep (cdr sep) (cdr args))))
-    (dolist (p paths)
-      (let ((bp (encode-coding-string p 'utf-8)))
-        (dolist (a (ngit-attrs repo bp names))
-          (ngit--emit (ngit-quote-path bp) ": " (car a) ": "
-                      (let ((v (cdr a)))
-                        (cond ((eq v 'set) "set") ((eq v 'unset) "unset")
-                              ((eq v 'unspecified) "unspecified") (t v)))
-                      "\n"))))
-    0))
-
 ;;;; Branch and tracking information
 
 (defun ngit--upstream (repo branch &optional _first-merge)
@@ -309,7 +295,8 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                     (ngit-unhex (ngit-peel repo comparison-head 'tree))))
          (renames (ngit--status-renames-p repo))
          (staged (ngit-paths-filter-changes items (ngit-diff-tree-index repo tree)))
-         (unstaged (ngit-paths-filter-changes items (ngit-wt-changes repo renames t)))
+         (unstaged (ngit-paths-filter-changes
+                    items (let ((ngit-wt--items items)) (ngit-wt-changes repo renames t))))
          (_ (unless (equal ngit--status-untracked-mode "no")
               (ngit-pathspec-directory-warning
                repo items (not (and (equal ngit--status-untracked-mode "all")

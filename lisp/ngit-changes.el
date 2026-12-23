@@ -275,6 +275,19 @@ second keeps the first three)."
         (ngit-paths-match-p items name)
         'diff)))
 
+(declare-function ngit-pathspec-match-p "ngit-pathspec" (items path))
+(declare-function ngit-pathspec-gitlink-match-p "ngit-pathspec" (items path))
+(defvar ngit-wt--items nil
+  "Pathspec items limiting `ngit-wt-changes', or nil for every path.
+Files outside them are not read, so no filter runs on them.")
+
+(defun ngit-wt--selected-p (items entry)
+  (or (null items)
+      (ngit-pathspec-match-p items (aref entry 0))
+      ;; The caller filters the changes again by its own submodule rule.
+      (and (= (aref entry 2) ngit-mode-gitlink)
+           (ngit-pathspec-gitlink-match-p items (aref entry 0)))))
+
 (defun ngit-wt-changes (repo &optional want-data size-shortcut selected filemode-policy diff-items)
   "Return the changes from REPO's index to its work tree.
 With WANT-DATA, changed regular files and symlinks carry their content.
@@ -285,7 +298,10 @@ contents equal; diff compares contents instead.  SELECTED, when non-nil,
 is a vector of entries still requiring comparison after a refresh.
 FILEMODE-POLICY, when non-nil, is a private policy vector whose first
 element is the certified core.filemode boolean; nil reads current config."
-  (let* ((index (ngit-read-index repo))
+  (let* ((items ngit-wt--items)
+         ;; Submodules are compared whole, by a nested call.
+         (ngit-wt--items nil)
+         (index (ngit-read-index repo))
          (entries (or selected (aref index 0)))
          (filemode (if filemode-policy (aref filemode-policy 0)
                      (ngit-config-bool repo "core.filemode" t)))
@@ -313,7 +329,7 @@ element is the certified core.filemode boolean; nil reads current config."
                 (setq wmode mode))
               (push (ngit-change name ?U 0 nil wmode nil (cdr group) data) out)
               (setq k (1- (car group))))
-          (when (not (memq 'skip-worktree (aref e 5)))
+          (when (and (not (memq 'skip-worktree (aref e 5))) (ngit-wt--selected-p items e))
           (let ((st (if (and native (aref e 4))
                         (let ((pos (aref e 4)))
                           (ngit-wt-lstat-at

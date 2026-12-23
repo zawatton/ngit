@@ -174,9 +174,8 @@ git status --short
 git remote -v
 #+end_src
 
-Check [[#compatibility-limits][the compatibility limits]], particularly Git LFS and other
-clean filters, submodules, sparse checkouts, interactive staging/rebase and
-signed commits. Existing system, global and repository configuration is read;
+Check [[#compatibility-limits][the compatibility limits]] for submodules, sparse
+checkouts, interactive staging and rebase, and signed commits. Existing system, global and repository configuration is read;
 there is no separate ngit identity or remote database. Only implemented
 configuration settings affect behavior.
 
@@ -318,15 +317,26 @@ to force file loading or =NGIT_NO_ELC=1= to force source loading.
 
 If Emacs is available, rerun =sh tools/build-elc.sh= after updating ngit
 or NeLisp to reduce the cost of building the image and loading additional
-modules. On the pinned runtime, a small local fixture measured =rev-parse
-HEAD= at 27 ms with a warm image, down from 93 ms on the base tree.
-See the [[file:docs/development.org][startup measurements]] for other commands.
+modules. On Linux x86-64 this also rebuilds the native launcher when its
+inputs change and the NeLisp AOT compiler is available. If that build fails,
+ngit can still run through the shell launcher. Linux bundles include the
+native launcher. It checks the
+image inputs directly and falls back to the shell launcher when it cannot
+verify them. Set =NGIT_CLIENT=0= to force the shell launcher.
+
+Use =ngit server start= to keep a verified image ready for eligible commands.
+=ngit server status= reports whether that image's server is running, and
+=ngit server stop= stops it. The server exits after 30 minutes of inactivity
+by default. Set =NGIT_SERVER_IDLE= in seconds when starting it. Ordinary
+commands use an existing server when eligible. Set =NGIT_SERVER=auto= to
+start it in the background as needed or =NGIT_SERVER=0= to bypass it.
+If the server disappears before returning a request's result, the client
+reports an error and exits with status 125.
 
 =git config core.untrackedCache true= lets =status= reuse its last untracked
 scan while no directory or =.gitignore= changed (ngit keeps its own cache
 file; see =docs/development.org=).
 
-Ordinary one-shot ngit commands still have much higher startup costs than Git.
 The experimental =status-server= keeps one process open for repeated editor
 queries. In the 2026-10-28 local 1,201-file fixture, resident medians were
 about 2.52 ms for different-size edits, 2.68 ms for same-size edits and
@@ -399,7 +409,7 @@ config value patterns and --replace-all/--unset-all on multi-valued variables.
 Multi-pack-index, reftable, split or sparse
 indexes, SHA-256 repositories, copy detection, commit
 signing, index.version for new indexes,
-custom attribute macros, subdirectory path handling
+subdirectory path handling
 outside status/diff/add/restore/log/show/grep/blame/ls-tree/ls-files/clean/
 rm/mv/checkout/reset/stash, log -L, notes, tag signing, reset -p,
 checkout/switch -p and sparse checkouts, restore -p, rm/mv --sparse,

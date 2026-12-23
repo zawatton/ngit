@@ -239,7 +239,7 @@
     (let ((suffix
            (if (or dirty broken)
                (condition-case err
-                   (if (or (ngit-wt-changes repo)
+                   (if (or (ngit-wt-changes repo nil t)
                            (ngit-diff-tree-index repo (ngit--tree-of repo "HEAD")))
                        (or dirty "-dirty")
                      "")

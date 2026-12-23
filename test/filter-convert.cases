@@ -1,0 +1,196 @@
+# One shell line per case.  G runs git or ngit; see filter-convert.sh.
+# One-shot filters
+G status -s
+printf 'New Line\n' >>a.up; G status -s; G diff; G add a.up; G status -s; G diff --cached
+printf 'mixed Case\n' >n.up; G add n.up; G cat-file -p :n.up; G status -s
+printf 'mixed Case\n' >n.up; G add -n n.up; G status -s
+printf 'mixed Case\n' >n.up; G add -A; G commit -qm two; G show; G log --oneline
+printf 'x\n' >>a.up; G commit -qam two; G show --stat; G status -s
+printf 'x\n' >>a.up; G commit -qm two a.up; G status -s
+rm a.up d/b.up; G checkout -- .; G status -s
+rm a.up; G restore a.up; G status -s
+rm a.up; G reset -q --hard; G status -s
+rm a.up; G checkout HEAD -- a.up; G status -s
+rm a.up; G checkout-index a.up; G status -s
+rm a.up; G checkout-index -f -a; G status -s
+touch -d '2001-01-01' a.up; G status -s; G diff; G diff --stat
+touch -d '2001-01-01' a.up; G update-index --refresh; G diff --quiet; echo $?
+printf 'y\n' >>a.up; G diff --stat; G diff --name-only; G diff HEAD; G diff --quiet; echo $?
+printf 'y\n' >>a.up; G stash -q; G status -s; G stash pop; G diff
+printf 'y\n' >>a.up; G stash -q; G stash show -p; G stash apply -q; G status -s
+G rm --cached a.up; G status -s
+G rm a.up; G status -s
+printf 'y\n' >>a.up; G rm a.up; G rm -f a.up; G status -s
+G mv a.up c.up; G status -s; G commit -qm mv; G status -s
+printf 'abc Def\n' >n.up; G hash-object n.up; G hash-object --no-filters n.up; G hash-object -w n.up
+printf 'abc Def\n' | G hash-object --stdin; printf 'abc Def\n' | G hash-object --stdin --path=z.up
+printf 'n.up\nplain\n' >list; printf 'abc Def\n' >n.up; G hash-object --stdin-paths <list
+G cat-file --filters HEAD:a.up; G cat-file --filters --path=x.up HEAD:plain; G cat-file blob HEAD:a.up
+G cat-file --filters HEAD:plain; G cat-file --filters HEAD:a.id
+printf 'HEAD:a.up a.up\nHEAD:plain x.up\n' | G cat-file --batch --filters
+printf 'abc\n' >n.up; G update-index --add n.up; G ls-files -s
+G show HEAD:a.up; G show :a.up; G grep -n HELLO; G grep -n hello; G grep --cached HELLO
+G blame a.up; printf 'more\n' >>a.up; G blame -s a.up
+G check-attr filter ident -- a.up a.id plain
+: >n.up; G add n.up; G commit -qm empty; rm n.up; G checkout -- n.up; G status -s
+printf 'q' >n.up; G add n.up; rm n.up; G checkout n.up; G ls-files -s n.up
+ln -s plain l.up; G add l.up; rm l.up; G checkout l.up; G status -s
+mkdir 'sp ace'; printf 'q\n' >"sp ace/it's.up"; G add .; rm "sp ace/it's.up"; G checkout .; G status -s
+printf 'q\n' >'é.up'; G add .; rm 'é.up'; G checkout .; G status -s
+cd d; printf 'q\n' >s.up; G add s.up; rm s.up b.up; G checkout .; G status -s
+# Switching, merging and other writers
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G checkout -q main; G checkout -q side; G status -s
+G switch -q side; printf 'side\n' >s.up; G add s.up; G commit -qm side; G switch -q main; G switch side; G status -s
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G checkout -q main; printf 'p\n' >>plain; G commit -qam p; G merge -q -m m side; G status -s
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G checkout -q main; G merge side; G status -s
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G checkout -q main; printf 'main\n' >>a.up; G commit -qam m; G merge side; G status -s; G diff
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G checkout -q main; printf 'main\n' >>a.up; G commit -qam m; G merge side; printf 'done\n' >a.up; G add a.up; G commit -qm r; G status -s
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G checkout -q main; G cherry-pick side; G status -s
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G revert --no-edit HEAD; G status -s
+G checkout -q side; printf 'side\n' >>a.up; G commit -qam side; G checkout -q main; printf 'p\n' >>plain; G commit -qam p; G rebase -q side; G status -s
+printf 'z\n' >>a.up; G commit -qam z; G reset -q --hard HEAD~1; G status -s; G reset -q --hard HEAD@{1}; G status -s
+printf 'z\n' >>a.up; G commit -qam z; G reset -q HEAD~1; G status -s; G diff
+printf 'z\n' >>a.up; G checkout side; G status -s
+printf 'z\n' >>a.up; G diff >../p; G checkout -q a.up; G apply ../p; G status -s; G diff
+printf 'z\n' >>a.up; G diff >../p; G checkout -q a.up; G apply --index ../p; G status -s; G diff
+printf 'z\n' >>a.up; G diff >../p; G checkout -q a.up; G apply --cached ../p; G status -s
+printf 'z\n' >>a.up; G commit -qam z; G format-patch -q -1 -o ..; G reset -q --hard HEAD~1; G am -q ../0001-z.patch; G status -s
+G worktree add -q ../wt side; cat ../wt/a.up ../wt/a.id
+G clone -q . ../copy; cat ../copy/a.up ../copy/a.id
+G config --global filter.up.smudge 'tr A-Z a-z'; G clone -q . ../copy; cat ../copy/a.up
+G clone -q -c filter.up.smudge='tr A-Z a-z' . ../copy; cat ../copy/a.up; G -C ../copy status -s
+rm a.up; G config --unset filter.up.smudge; G checkout a.up; G status -s; cat a.up
+G config --unset filter.up.clean; printf 'z\n' >>a.up; G add a.up; G status -s; G show :a.up
+G config --unset filter.up.clean; touch -d 2001-01-01 a.up; G status -s; G diff
+G -c filter.up.clean=cat add a.up; printf 'k\n' >>a.up; G -c filter.up.clean=cat diff
+G -c filter.up.clean= status -s; rm a.up; G -c filter.up.smudge= checkout a.up; cat a.up
+G ls-files -m; touch -d 2001-01-01 a.up; G ls-files -m; printf 'k\n' >>a.up; G ls-files -m
+G clean -n; G describe --dirty --always; touch -d 2001-01-01 a.up; G describe --dirty --always
+printf 'k\n' >>a.up; G describe --dirty --always; G diff --raw HEAD; G diff --raw --cached HEAD
+printf 'more\n' >>a.up; G diff --word-diff; G diff -w; G diff --exit-code; echo $?
+printf 'more\n' >>a.up; G add -u; G add --renormalize .; G status -s
+G show --textconv HEAD:a.up; G diff HEAD~0 -- a.up; G log -p --all -- a.up
+printf 'pre\n' | G diff --no-index - a.up; G diff --no-index plain a.up
+# Failing filters
+echo '*.bad filter=bad' >>.gitattributes; echo Q >n.bad; G add .; G status -s; G show :n.bad
+echo '*.bad filter=bad' >>.gitattributes; echo Q >n.bad; G add .; rm n.bad; G checkout n.bad; G status -s; cat n.bad
+echo '*.req filter=req' >>.gitattributes; echo Q >n.req; G add n.req; G status -s; G add .; G status -s
+echo '*.req filter=req' >>.gitattributes; echo Q >n.req; echo Q >m; G add m n.req; G commit -qam x; G status -s
+echo 'plain filter=req' >>.gitattributes; rm plain; G checkout plain; G status -s
+echo 'plain filter=req' >>.gitattributes; rm plain a.up; G checkout .; echo; G status -s
+echo 'plain filter=req' >>.gitattributes; touch -d 2001-01-01 plain; G status -s; G diff
+echo 'plain filter=req' >>.gitattributes; echo z >>plain; G diff; G commit -qam x; G stash
+echo 'plain filter=req' >>.gitattributes; G hash-object plain; G cat-file --filters HEAD:plain
+echo '*.gone filter=gone' >>.gitattributes; echo Q >n.gone; G add n.gone; rm n.gone; G checkout n.gone; G status -s
+echo '*.half filter=half' >>.gitattributes; echo Qq >n.half; G add n.half; rm n.half; G checkout n.half; cat n.half
+echo '*.hr filter=halfreq' >>.gitattributes; echo Qq >n.hr; G add n.hr; G status -s
+echo '*.part filter=part' >>.gitattributes; echo Qqqqq >n.part; G add n.part; G show :n.part; seq 1 200000 >big.part; G add big.part; G show :big.part
+echo '*.none filter=undefined' >>.gitattributes; echo Qq >n.none; G add n.none; rm n.none; G checkout n.none; G status -s
+G config filter.sig.clean 'kill -9 $$'; echo '*.sig filter=sig' >>.gitattributes; echo Q >n.sig; G add n.sig; G status -s
+G config filter.err.clean 'cat; echo note >&2; exit 4'; echo '*.err filter=err' >>.gitattributes; echo Q >n.err; G add n.err; G show :n.err
+# Attribute forms
+echo '*.up -filter' >>.gitattributes; printf 'Aa\n' >n.up; G add n.up; G show :n.up
+echo '*.up !filter' >>.gitattributes; printf 'Aa\n' >n.up; G add n.up; G show :n.up
+echo '*.up filter' >>.gitattributes; printf 'Aa\n' >n.up; G add n.up; G show :n.up
+echo 'n.up -filter' >.git/info/attributes; printf 'Aa\n' >n.up; G add n.up; G show :n.up
+printf '[attr]big filter=up diff=big -text\n*.mac big\n' >>.gitattributes; printf 'Aa\n' >n.mac; G add n.mac; rm n.mac; G checkout n.mac; G show :n.mac; G check-attr -a n.mac
+printf '[attr]big filter=up\n[attr]huge big ident\n*.mac huge\n' >>.gitattributes; printf 'Aa $id$ $Id$\n' >n.mac; G add n.mac; rm n.mac; G checkout n.mac; G check-attr -a n.mac; G check-attr big huge filter -- n.mac
+printf '[attr]big filter=up\n*.mac -big\n*.mac !big\n' >>.gitattributes; printf 'Aa\n' >n.mac; G add n.mac; G check-attr -a n.mac; G show :n.mac
+printf '[attr]big filter=up\n' >d/.gitattributes; printf '*.mac big\n' >>d/.gitattributes; printf 'Aa\n' >d/n.mac; G add d; G check-attr -a d/n.mac
+printf '[attr]big filter=up\n' >.git/info/attributes; printf '*.mac big\n' >>.gitattributes; printf 'Aa\n' >n.mac; G add n.mac; G show :n.mac
+printf '[attr]a.b filter=up\n[attr]big\n[attr]-x y\n[attr]\n*.mac big\n' >>.gitattributes; printf 'Aa\n' >n.mac; G add n.mac; G check-attr -a n.mac
+printf '[attr]binary ident\n*.mac binary\n' >>.gitattributes; G check-attr -a x.mac
+echo '*.up filter=half' >d/.gitattributes; printf 'Aa\n' >d/n.up; G add d; G show :d/n.up
+mkdir ../sys; echo '*.g filter=up' >../sys/a; G config core.attributesFile "$PWD/../sys/a"; printf 'Aa\n' >n.g; G add n.g; G show :n.g
+# The attributes of the target tree decide what a checkout writes
+G checkout -q side; echo '*.w filter=up' >>.gitattributes; echo Ww >f.w; G add .; G commit -qm w; G checkout -q main; G checkout -q side; cat f.w; G status -s
+G checkout -q side; echo 'plain filter=up' >>.gitattributes; G commit -qam w; G checkout -q main; G checkout -q side; cat plain; G status -s
+# Filters and line endings together
+echo '*.up text eol=crlf' >>.gitattributes; printf 'Aa\r\nBb\r\n' >n.up; G add n.up; G show :n.up | od -c; rm n.up; G checkout n.up; G status -s
+G config core.autocrlf true; printf 'Aa\r\nBb\n' >n.up; G add n.up; rm n.up; G checkout n.up; G status -s
+# ident
+printf 'v $Id$\n' >n.id; G add n.id; rm n.id; G checkout n.id; cat n.id; G status -s
+printf 'v $Id: 0123$ $Id: a b $ $Id:$ $Id\n$ $Id: x\n' >n.id; G add n.id; G show :n.id; rm n.id; G checkout n.id; cat n.id
+printf 'v $Id: user text here $\n' >n.id; G hash-object -w --no-filters n.id >o; G update-index --add --cacheinfo "100644,$(cat o),n.id"; rm n.id; G checkout n.id; cat n.id; G status -s
+printf 'new\n' >>a.id; G diff; G add a.id; G commit -qm i; cat a.id; rm a.id; G checkout a.id; cat a.id
+printf '$Id$$Id$ $id$ $Id $Id$\n' >n.id; G add n.id; rm n.id; G checkout n.id; cat n.id; G cat-file --filters :n.id
+printf '$Id$\r\n$Id: 1$\r\n' >n.id; echo '*.id text eol=crlf' >>.gitattributes; G add n.id; rm n.id; G checkout n.id; G status -s
+printf 'a\0b $Id: 12$\n' >n.id; G add n.id; G show :n.id | od -c; rm n.id; G checkout n.id; G status -s
+echo '*.up ident' >>.gitattributes; printf '$ID$ $Id$\n' >n.up; G add n.up; rm n.up; G checkout n.up; cat n.up
+echo '*.id -ident' >>.gitattributes; rm a.id; G checkout a.id; cat a.id; G status -s
+G checkout -q side; printf 'side\n' >>a.id; G commit -qam s; G checkout -q main; printf 'top\n' >t; cat a.id >>t; cp t a.id; G commit -qam m; G merge -q -m x side; cat a.id; G status -s
+# working-tree-encoding
+printf '\202\240\202\242\n' >n.sj; G add n.sj; G show :n.sj; rm n.sj; G checkout n.sj; G status -s
+printf '\202\240\n' >n.sj; G add n.sj; G commit -qm s; printf '\202\244\n' >>n.sj; G diff; G status -s; G commit -qam t; G show
+printf '\377\376h\0i\0\n\0' >n.u16; G add n.u16; G show :n.u16; rm n.u16; G checkout n.u16; G status -s
+printf '\376\377\0h\0\n' >n.u16; G add n.u16; rm n.u16; G checkout n.u16; G status -s
+printf 'h\0\n\0' >n.u16; G add n.u16; G status -s
+echo '*.le working-tree-encoding=UTF-16LE' >>.gitattributes; printf 'h\0\n\0' >n.le; G add n.le; rm n.le; G checkout n.le; G status -s
+echo '*.le working-tree-encoding=UTF-16LE' >>.gitattributes; printf '\377\376h\0\n\0' >n.le; G add n.le; G status -s
+echo '*.bo working-tree-encoding=UTF-16LE-BOM' >>.gitattributes; printf '\377\376h\0\n\0' >n.bo; G add n.bo; rm n.bo; G checkout n.bo; G status -s
+echo '*.bo working-tree-encoding=UTF-16LE-BOM' >>.gitattributes; printf 'h\0\n\0' >n.bo; G add n.bo; G status -s
+echo '*.t working-tree-encoding=UTF-32' >>.gitattributes; printf 'h\0\0\0\n\0\0\0' >n.t; G add n.t; printf '\377\376\0\0h\0\0\0' >n.t; G add n.t; rm n.t; G checkout n.t; G status -s
+echo '*.e working-tree-encoding=EUC-JP' >>.gitattributes; printf '\244\242\n' >n.e; G add n.e; G show :n.e; rm n.e; G checkout n.e; G status -s
+echo '*.l working-tree-encoding=latin1' >>.gitattributes; printf 'caf\351\n' >n.l; G add n.l; G show :n.l; rm n.l; G checkout n.l; G status -s
+echo '*.c working-tree-encoding=cp1252' >>.gitattributes; printf '\200\n' >n.c; G add n.c; G show :n.c; rm n.c; G checkout n.c; G status -s
+echo '*.w working-tree-encoding=CP932' >>.gitattributes; printf '\207\100\n' >n.w; G add n.w; G show :n.w; rm n.w; G checkout n.w; G status -s
+echo '*.x working-tree-encoding=no-such' >>.gitattributes; echo q >n.x; G add n.x; G status -s; G show :n.x
+echo 'plain working-tree-encoding=no-such' >>.gitattributes; rm plain; G checkout plain; G status -s
+echo '*.x working-tree-encoding' >>.gitattributes; echo q >n.x; G add n.x; G status -s
+echo '*.x -working-tree-encoding' >>.gitattributes; echo q >n.x; G add n.x; G status -s
+echo '*.x working-tree-encoding=UTF-8' >>.gitattributes; printf '\377q\n' >n.x; G add n.x; G status -s
+echo '*.x working-tree-encoding=' >>.gitattributes; echo q >n.x; G add n.x; G status -s
+printf '\202\377\n' >n.sj; G add n.sj; G status -s
+printf '\202\377\n' >n.sj; G hash-object n.sj; G status -s; G diff --no-index plain n.sj
+printf 'x\n' >k; G hash-object -w k >o; printf '\342\230\203\n' >k; o=$(G hash-object -w k); G update-index --add --cacheinfo "100644,$o,n.sj"; G checkout n.sj; G status -s
+printf '\202\240\r\n' >n.sj; echo '*.sj text eol=crlf' >>.gitattributes; G add n.sj; G show :n.sj | od -c; rm n.sj; G checkout n.sj; G status -s
+printf '\202\240 $Id$\n' >n.sj; echo '*.sj ident filter=half' >>.gitattributes; G add n.sj; rm n.sj; G checkout n.sj; G status -s
+G -c core.checkRoundtripEncoding=UTF-16 add plain; printf '\202\240\n' >n.sj; G -c core.checkRoundtripEncoding=SHIFT_JIS add n.sj; G show :n.sj
+printf '\202\240\n' >n.sj; G hash-object n.sj; G hash-object --no-filters n.sj; G add n.sj; G cat-file --filters :n.sj | od -c; G grep あ; G blame -s n.sj
+# Pointer filter as used by Git LFS
+seq 1 5000 >n.ptr; G add n.ptr; G show :n.ptr; rm n.ptr; G checkout n.ptr; G status -s
+seq 1 5000 >n.ptr; G add n.ptr; G commit -qm p; G checkout -q side; G checkout -q main; G status -s; echo 5001 >>n.ptr; G diff; G commit -qam q; G log -p -1
+printf '\0\1\2' >n.ptr; G add n.ptr; G commit -qm p; printf '\3' >>n.ptr; G stash -q; G stash pop -q; G status -s
+seq 1 5000 >n.ptr; G add n.ptr; G commit -qm p; rm -r ../store; rm n.ptr; G checkout n.ptr; G status -s
+head -c 3000000 /dev/zero >n.ptr; G add n.ptr; rm n.ptr; G checkout n.ptr; G status -s
+# Long-running process filters
+printf 'Aa\n' >n.proc; G add n.proc; G show :n.proc; G status -s
+for i in 1 2 3; do printf "Aa $i\n" >n$i.proc; done; G add .; G commit -qm p; rm *.proc; G checkout .; G status -s
+for i in 1 2 3; do printf "Aa $i\n" >n$i.proc; done; G add .; G commit -qm p; G checkout -q side; G checkout -q main; G status -s
+printf 'Aa\n' >n.proc; G add n.proc; G commit -qm p; printf 'Bb\n' >>n.proc; G diff; G status -s; G commit -qam q; G reset -q --hard HEAD~1
+printf 'Aa\n' >n.proc; G add n.proc; G cat-file --filters :n.proc; G hash-object n.proc; touch -d 2001-01-01 n.proc; G status -s
+printf 'Aa\n' >error.proc; printf 'Bb\n' >n.proc; G add .; G status -s; G show :error.proc
+printf 'Aa\n' >abort.proc; printf 'Bb\n' >n.proc; G add .; G status -s; G show :n.proc
+printf 'Aa\n' >crash.proc; printf 'Bb\n' >n.proc; touch -d 2020-01-01 crash.proc n.proc; G add .; G status -s; G show :n.proc
+printf 'Aa\n' >status2.proc; printf 'Bb\n' >t.proc; G add .; G status -s; G show :status2.proc
+echo '*.pr filter=procreq' >>.gitattributes; printf 'Aa\n' >error.pr; G add error.pr; G status -s
+echo '*.pr filter=procreq' >>.gitattributes; printf 'Aa\n' >abort.pr; G add abort.pr; G status -s
+echo '*.pr filter=procreq' >>.gitattributes; printf 'Aa\n' >crash.pr; G add crash.pr; G status -s
+echo '*.pr filter=procreq' >>.gitattributes; printf 'Aa\n' >n.pr; G add n.pr; G show :n.pr; rm n.pr; G checkout n.pr; G status -s
+export PROC_CAPS=clean; printf 'Aa\n' >n.proc; G add n.proc; rm n.proc; G checkout n.proc; cat n.proc
+export PROC_CAPS=smudge; printf 'Aa\n' >n.proc; G add n.proc; rm n.proc; G checkout n.proc; cat n.proc
+export PROC_CAPS='clean nonsense'; printf 'Aa\n' >n.proc; G add n.proc; G show :n.proc
+export PROC_VERSION=3; printf 'Aa\n' >n.proc; G add n.proc; G show :n.proc
+echo '*.ns filter=nostart' >>.gitattributes; echo Q >n.ns; G add n.ns; G show :n.ns
+echo '*.ns filter=nostartreq' >>.gitattributes; echo Q >n.ns; G add n.ns; G status -s
+G config filter.proc.clean 'tr a-z A-Z'; printf 'Aa\n' >n.proc; G add n.proc; G show :n.proc
+export PROC_CAPS=smudge; G config filter.proc.clean 'tr a-z A-Z'; printf 'Aa\n' >n.proc; G add n.proc; G show :n.proc
+: >n.proc; G add n.proc; rm n.proc; G checkout n.proc; G status -s
+seq 1 60000 | sed 's/$/ Abc/' >n.proc; G add n.proc; rm n.proc; G checkout n.proc; G status -s
+printf 'Aa\n' >n.proc; G add n.proc; G commit -qm p; G clone -q -c filter.proc.process='python3 "$F/process.py"' . ../copy; cat ../copy/n.proc
+# Paths outside the pathspec are not converted.
+touch -d 2001-01-01 a.up d/b.up; G status -s plain
+touch -d 2001-01-01 a.up d/b.up; G status -s d
+touch -d 2001-01-01 a.up d/b.up; G status -s ':(exclude)a.up'
+touch -d 2001-01-01 a.up d/b.up; G diff plain
+touch -d 2001-01-01 a.up d/b.up; G diff --stat HEAD -- d
+touch -d 2001-01-01 a.up d/b.up; G diff --cached plain
+touch -d 2001-01-01 a.up d/b.up; G ls-files -m plain
+touch -d 2001-01-01 a.up d/b.up; G checkout -- plain
+touch -d 2001-01-01 a.up d/b.up; G restore plain
+touch -d 2001-01-01 a.up d/b.up; G rm --cached plain
+touch -d 2001-01-01 a.up d/b.up; echo n >new; G add new
+touch -d 2001-01-01 a.up d/b.up; echo n >>plain; G add -u d
+touch -d 2001-01-01 a.up d/b.up; echo n >>plain; G commit -qm p plain
+touch -d 2001-01-01 a.up d/b.up; echo n >>plain; G stash push -q plain
+touch -d 2001-01-01 a.up d/b.up; G reset -q plain

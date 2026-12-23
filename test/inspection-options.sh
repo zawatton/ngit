@@ -179,7 +179,7 @@ $G shortlog -s main -- nofile
 $G shortlog --date=short main -s
 $G shortlog --grep=second main -s
 $G shortlog main f --reverse -s'''
-groups['grep'] = '''$G grep -L two
+groups['grep'] = r'''$G grep -L two
 $G grep -L one
 $G grep --files-without-match two
 $G grep --files-without-match two main
@@ -234,6 +234,68 @@ $G grep -L two -- nofile
 $G grep -L two nofile
 $G grep -L
 $G grep -L --threads=2 two
+$G grep --threads=1 two
+$G grep --threads=1 -n two
+$G grep --threads=1 --color=never two
+$G grep --threads=1 -h two
+$G grep --threads=1 --full-name two
+$G grep --threads=1 -c two
+$G grep --threads=1 -l two
+$G grep --threads=1 -m 1 two
+$G grep --threads=1 --max-depth 0 two
+$G grep --threads=1 --no-index two
+$G grep --threads=1 --untracked two
+$G grep --threads=1 zzz
+$G grep --threads=1 -n zzz
+$G grep --threads=0 two
+$G grep --threads +1 two
+$G grep --threads=-2 two
+$G grep --threads=2147483648 two
+$G grep --threads=0x2 two
+$G grep --threads=2 --no-threads two
+$G grep --threads=2 --cached two
+$G grep --threads=2 two main side
+$G grep --threads=2 -C1 two
+$G grep --threads=2 --break --heading two
+$G grep --threads=2 -C1 two main side
+$G grep --threads=2 -Ocat two -- f
+$G grep --threads=2 -Ocat --cached two
+$G grep --threads=2 -Ocat two main
+$G grep --threads=2 -Ocat --cached -m0 two
+$G -c grep.threads=2 grep --cached two
+$G -c grep.threads=2 grep two main
+$G -c grep.threads=2 grep -Ocat two main
+$G -c grep.threads=2 grep --threads=1 -Ocat two main
+$G -c grep.threads=-2 grep --threads=1 two
+$G -c grep.threads=bad grep two
+$G -c color.grep=always grep --threads=1 two
+$G -c color.grep=always grep --threads=1 --color=never two
+$G -c color.grep=bad grep --color=never two
+$G -c color.grep=bad -c color.grep=never grep two
+$G -c color.ui=bad -c color.grep=never grep two
+$G -c color.grep=always grep --no-color two main
+$G -c color.ui=always -c color.grep=never grep two
+$G grep --color=bad two
+cd d; $G grep --full-name -m1 -nz two
+$G grep -m1 -cz two
+$G grep -m1 -C2 -nz two
+$G grep --heading --break -C2 two
+$G grep -I -L -z zzz
+$G grep -L --all-match zzz
+$G grep --all-match -e two -e three
+$G grep -e two --and --not -e three
+$G grep -n --not -e two --and -e three
+$G grep -L -v -e two --or -e one
+printf 'two two\r\nTWO\nctwo two!\ntwo' >f; $G grep -w -i -m2 -nz two -- f
+printf 'two two\r\nTWO\nctwo two!\ntwo' >f; $G grep -w -m2 -nz two -- f
+printf 'two two\r\nTWO\nctwo two!\ntwo' >f; $G grep --heading -C1 -n -z two -- f
+printf 'zero\nTWO\r\nlast two' >f; $G grep --full-name -i -C1 two -- f
+printf '\377two\r\n\303\251two\nlast two' >f; $G grep --heading -C1 -w two -- f
+printf '\377zero\r\n\303\251two\nlast two' >f; $G grep -v -m1 -n two -- f
+printf 'intro\n\nfunc()\n  two\n  three\n\nother()\n  four' >f; $G grep -W -m1 -n two -- f
+printf 'two\nthree\n' >f; $G grep -nE 'two[[:space:]]*three|two' -- f
+$G grep --threads=2 -Ofalse two -- f
+$G grep -Ongit-missing-test-pager two -- f
 $G grep -L -f f
 $G grep -l two
 $G grep -lz two

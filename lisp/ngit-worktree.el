@@ -190,50 +190,6 @@ Only this literal internal metadata suffix bypasses the user-path guard."
   "Return the 20-byte blob name of unibyte DATA."
   (ngit-native-object-id 'blob data))
 
-(defun ngit--count-literal (literal data)
-  "Count nonoverlapping occurrences of LITERAL in DATA."
-  (let ((count 0) (pos 0) (width (length literal)) hit)
-    (while (setq hit (string-search literal data pos))
-      (setq count (1+ count) pos (+ hit width)))
-    count))
-
-(defconst ngit--nonprintables
-  (let ((l (list (string 127))) (c 0))
-    (while (< c 32)
-      (unless (memq c '(8 9 10 13 27 12)) (push (string c) l))
-      (setq c (1+ c)))
-    l)
-  "Bytes convert.c gather_stats counts as non-printable.")
-
-(defun ngit--text-stats (s)
-  "Return CRLF, bare CR, NUL, binary and LF-normalized data for S."
-  (let* ((crlf (and (string-search "\r\n" s) t))
-         (lf-data (if crlf (ngit--strip-crlf s) s))
-         (lonecr (and (string-search "\r" lf-data) t))
-         (nul (and (string-search "\0" s) t))
-         (nonprint 0)
-         (eof (and (> (length s) 0) (= (aref s (1- (length s))) 26))))
-    (unless (or lonecr nul)
-      (dolist (c ngit--nonprintables)
-        (setq nonprint (+ nonprint (ngit--count-literal c s))))
-      (when eof (setq nonprint (1- nonprint))))
-    (list crlf lonecr nul
-          (or lonecr nul
-              (and (> nonprint 0)
-                   (let ((printable (- (length lf-data) (ngit--count-literal "\n" lf-data)
-                                       nonprint (if eof 1 0))))
-                     (< (ash printable -7) nonprint))))
-          lf-data)))
-
-(defun ngit--strip-crlf (data)
-  "Return DATA with every CR LF replaced by LF."
-  (let ((parts nil) (pos 0) (hit nil))
-    (while (setq hit (string-search "\r\n" data pos))
-      (push (substring data pos hit) parts)
-      (setq pos (1+ hit)))
-    (push (substring data pos) parts)
-    (apply #'concat (nreverse parts))))
-
 (defun ngit--crlf-attribute (value)
   (cond ((eq value 'set) 'text)
         ((eq value 'unset) 'binary)
@@ -251,66 +207,100 @@ Only this literal internal metadata suffix bypasses the user-path guard."
 
 (defun ngit--crlf-action (repo path &optional attr-reader)
   "Return the effective CRLF action for PATH."
-  (let ((action (ngit--crlf-attr-action
-                 (funcall (or attr-reader #'ngit-attrs)
-                          repo path '("text" "crlf" "eol")))))
-    (if (memq action '(binary text-input text-crlf auto-input auto-crlf))
-        action
-      (let* ((value (ngit-config-get repo "core.autocrlf"))
-             (auto (cond ((and (stringp value) (string-equal (downcase value) "input")) 'input)
-                         ((ngit--config-boolean-value value "core.autocrlf") 'crlf))))
-        (cond ((null action) (cond ((eq auto 'input) 'auto-input)
-                                  ((eq auto 'crlf) 'auto-crlf)
-                                  (t 'binary)))
-              ((or (eq auto 'crlf)
-                   (and (null auto)
-                        (let ((eol (ngit-config-get repo "core.eol")))
-                          (and (stringp eol) (string-equal (downcase eol) "crlf")))))
-               (if (eq action 'auto) 'auto-crlf 'text-crlf))
-              ((eq action 'auto) 'auto-input)
-              (t 'text-input))))))
+  (ngit--crlf-config-action
+   repo (ngit--crlf-attr-action
+         (funcall (or attr-reader #'ngit-attrs) repo path '("text" "crlf" "eol")))))
+
+(defvar ngit--crlf-default-config nil)
+(defvar ngit--crlf-default-action nil)
+
+(defun ngit--crlf-config-action (repo action)
+  (cond
+   ((memq action '(binary text-input text-crlf auto-input auto-crlf)) action)
+   ((and (null action) (eq repo (car ngit--config-cache))
+         (eq ngit--crlf-default-config ngit--config-cache))
+    ngit--crlf-default-action)
+   (t
+    (let* ((value (ngit-config-get repo "core.autocrlf"))
+           (auto (cond ((and (stringp value) (string-equal (downcase value) "input")) 'input)
+                       ((ngit--config-boolean-value value "core.autocrlf") 'crlf))))
+      (cond ((null action)
+             (setq ngit--crlf-default-config ngit--config-cache
+                   ngit--crlf-default-action
+                   (cond ((eq auto 'input) 'auto-input) ((eq auto 'crlf) 'auto-crlf) (t 'binary))))
+            ((or (eq auto 'crlf)
+                 (and (null auto)
+                      (let ((eol (ngit-config-get repo "core.eol")))
+                        (and (stringp eol) (string-equal (downcase eol) "crlf")))))
+             (if (eq action 'auto) 'auto-crlf 'text-crlf))
+            ((eq action 'auto) 'auto-input)
+            (t 'text-input))))))
 
 (defvar ngit-convert-ignore-index-crlf nil
   "Non-nil when clean conversion runs without a loaded index.")
 
-(defun ngit--index-has-crlf-p (repo path)
-  (unless ngit-convert-ignore-index-crlf
-    (let* ((entries (ngit-index-entries repo))
-           (e (ngit-index-lookup entries path)))
-      ;; read_blob_data_from_index uses our side during a conflict.
-      (when (and e (> (aref e 3) 0))
-        (setq e (aref (cdr (ngit-index-group entries (ngit-index-find entries path))) 2)))
-      (and e
-           (let ((object (ngit-read-object repo (aref e 1))))
-             (and (eq (car object) 'blob)
-                  (string-match-p "\r" (cdr object))
-                  (let ((stats (ngit--text-stats (cdr object))))
-                    (and (not (nth 3 stats)) (car stats)))))))))
-
-(autoload 'ngit--convert-to-git-with-flags "ngit-convert")
+(autoload 'ngit--convert-clean-eol "ngit-convert")
 (autoload 'ngit-convert-to-worktree "ngit-convert")
 (autoload 'ngit-convert-eol-info "ngit-convert")
 (autoload 'ngit-convert-attr-info "ngit-convert")
 
+(defvar ngit-convert-filter-metadata nil)
+(defvar ngit-convert-filter-environment nil)
+(defvar ngit-convert-filter-revision nil)
+(defvar ngit-convert-filter-no-blob nil)
+(defvar ngit-convert-filter-blob-data nil)
+(defvar ngit-convert-extra-observer nil)
+
+(defun ngit-convert-filter-context (ref treeish)
+  (append (and ref (list (concat "ref=" ref "\n")))
+          (and treeish (list (concat "treeish=" treeish "\n")))))
+
+(defun ngit-convert-process-filter-configured-p (repo)
+  (seq-some (lambda (entry)
+              (and (string-prefix-p "filter." (car entry))
+                   (string-suffix-p ".process" (car entry))
+                   (stringp (cdr entry)) (not (string= (cdr entry) ""))))
+            (ngit-config-entries repo)))
+
+(autoload 'ngit-filter-apply "ngit-filter")
+(autoload 'ngit-convert-encoding "ngit-convert-encoding")
+(autoload 'ngit-convert-ident "ngit-convert-ident")
+
+(defun ngit--conversion-path-attrs (stack-reader repo path eol)
+  (let* ((basename (ngit--attr-basename-start path))
+         (stack (funcall stack-reader repo
+                         (if (= basename 0) "" (substring path 0 basename)))))
+    (cond ((aref stack 3)
+           (ngit--attr-resolve stack path basename
+                               (if eol '("text" "crlf" "eol" "filter" "ident" "working-tree-encoding")
+                                 ngit--conversion-attrs)))
+          ((and eol (aref stack 0))
+           (ngit--attr-resolve stack path basename '("text" "crlf" "eol"))))))
+
 (defun ngit-convert-to-git (repo path data &optional flags)
-  "Apply Git's clean-side end-of-line conversion for PATH to DATA.
-FLAGS selects write, diff, or renormalize behavior."
-  (cond
-   ((string= data "") data)
-   (flags
-    (let ((action (ngit--crlf-action repo path)))
-      (if (eq action 'binary) data
-        (ngit--convert-to-git-with-flags repo path data flags action))))
-   ((not (string-search "\r\n" data)) data)
-   (t
-    (let ((action (ngit--crlf-action repo path)))
-      (cond ((eq action 'binary) data)
-            ((memq action '(auto-input auto-crlf))
-             (let ((stats (ngit--text-stats data)))
-               (if (or (nth 3 stats) (ngit--index-has-crlf-p repo path))
-                   data
-                 (nth 4 stats))))
-            (t (ngit--strip-crlf data)))))))
+  "Convert work tree DATA for PATH to its stored representation."
+  (let* ((eol (if flags (string-search "\n" data) (string-search "\r\n" data)))
+         (attrs (ngit--conversion-path-attrs #'ngit-attr-stack repo path (and eol (not (eq flags 'keep-crlf)))))
+         (filter (cdr (assoc "filter" attrs)))
+         (encoding (cdr (assoc "working-tree-encoding" attrs)))
+         (ident (eq (cdr (assoc "ident" attrs)) 'set)))
+    (when (and ngit-convert-extra-observer (or (stringp filter) (stringp encoding) ident))
+      (funcall ngit-convert-extra-observer path))
+    (when (stringp filter)
+      (setq data (ngit-filter-apply repo path data filter 'clean)))
+    (when (eq encoding 'set)
+      (ngit--die "fatal: true/false are no valid working-tree-encodings"))
+    (when (stringp encoding)
+      (setq data (ngit-convert-encoding repo path data encoding t (eq flags 'write))))
+    (when (and (not (eq flags 'keep-crlf))
+               (if (or (stringp filter) (stringp encoding))
+                   (if flags (string-search "\n" data) (string-search "\r\n" data))
+                 eol))
+      (let* ((eol-attrs (if eol attrs (ngit-attrs repo path '("text" "crlf" "eol"))))
+             (action (ngit--crlf-config-action repo (ngit--crlf-attr-action eol-attrs))))
+        (unless (eq action 'binary)
+          (setq data (ngit--convert-clean-eol repo path data flags action)))))
+    (if ident (ngit-convert-ident data t) data)))
 
 (defvar ngit-wt--content-cache nil
   "Optional (REPO . TABLE) of raw content for a worktree scan.")

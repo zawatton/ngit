@@ -1484,7 +1484,12 @@
             (let ((checkout-oid (and oid (ngit-peel repo oid 'commit))))
               (when (and (not bare) (not no-checkout) checkout-oid)
                 (let ((default-directory (ngit-repo-toplevel repo))
-                      (process-environment process-environment))
+                      (process-environment process-environment)
+                      (ngit-convert-filter-environment
+                       (list (concat "GIT_DIR=" (directory-file-name (ngit-repo-gitdir repo)))
+                             "GIT_PREFIX" "GIT_WORK_TREE"))
+                      (ngit-convert-filter-metadata
+                       (ngit-convert-filter-context head-ref checkout-oid)))
                   ;; clone enters the destination before opening its index.
                   (when index (setenv "GIT_INDEX_FILE" index))
                   (condition-case err

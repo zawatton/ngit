@@ -5,6 +5,25 @@ case $ngit_launcher in
   */*) ;;
   *) ngit_launcher=$(command -v "$ngit_launcher") || exit 1 ;;
 esac
+ngit_version=
+case ${1-} in
+  --version|-v|version) ngit_version=yes ;;
+esac
+ngit_manifest_refresh=${NGIT_CLIENT_FALLBACK-}
+unset NGIT_CLIENT_FALLBACK
+if [ "$ngit_manifest_refresh" != 1 ] && [ "${NGIT_CLIENT-}" != 0 ] &&
+   [ "${NGIT_NO_IMAGE-}" != 1 ] && [ -z "${NGIT_NO_ELC+x}${NGIT_PROFILE+x}$ngit_version" ] &&
+   [ ! -L "$ngit_launcher" ] && [ -d "/proc/$$/fd" ] &&
+   [ ! -L "/proc/$$/fd/7" ] && [ ! -L "/proc/$$/fd/8" ] &&
+   [ ! -L "/proc/$$/fd/9" ]; then
+  case $ngit_launcher in
+    */*) ngit_client=${ngit_launcher%/*}/ngit-client ;;
+    *) ngit_client=./ngit-client ;;
+  esac
+  if [ -x "$ngit_client" ]; then
+    exec "$ngit_client" "$ngit_launcher" "$@"
+  fi
+fi
 if [ -L "$ngit_launcher" ]; then
   ngit_launcher=$(readlink -f -- "$ngit_launcher") || exit 1
 fi
@@ -19,10 +38,6 @@ if [ -z "${NGIT_NELISP:-}" ] && [ -x "$ngit_here/runtime/nelisp" ]; then
 fi
 # The NeLisp runtime drops -q, -Q, --batch and --no-init-file even after
 # "--", so every argument travels with an "@" prefix behind a "--@" marker.
-ngit_version=
-case ${1-} in
-  --version|-v|version) ngit_version=yes ;;
-esac
 ngit_n=$#
 while [ "$ngit_n" -gt 0 ]; do ngit_a=$1; shift; set -- "$@" "@$ngit_a"; ngit_n=$((ngit_n - 1)); done
 if [ "${NGIT_NO_IMAGE-}" != 1 ] && [ -z "${NGIT_NO_ELC+x}${NGIT_PROFILE+x}$ngit_version" ]; then

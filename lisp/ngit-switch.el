@@ -910,6 +910,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
            (branch-existed (and ref (ngit-resolve-ref repo ref)))
            (new-tree (and hex (ngit--switch-tree repo hex)))
            (old-tree (and old-hex (ngit--switch-tree repo old-hex)))
+           (ngit-convert-filter-metadata (ngit-convert-filter-context ref hex))
            (skip-merge (and (or (not checkout) skip-default-merge)
                             (not (plist-get opts :pos)) (not orphan)))
            (candidates nil))
@@ -1097,7 +1098,8 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
         (when (and paths (or create detach (and track (not (eq track 'default)))))
           (require 'ngit-checkout-errors)
           (ngit-checkout--branch-paths repo paths detach create tree track))
-        (ngit--checkout-path-command repo args (list (and tree (ngit-unhex tree)) tree paths explicit)))))))
+        (let ((ngit-convert-filter-revision (and tree (cons name hex))))
+          (ngit--checkout-path-command repo args (list (and tree (ngit-unhex tree)) tree paths explicit))))))))
 
 (provide 'ngit-switch)
 
