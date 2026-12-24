@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(declare-function ngit-index-lookup "ngit-index" (entries name))
 (require 'ngit-store)
 
 (defun ngit-rev-parse-paths--cwd ()
@@ -144,6 +145,29 @@ The extension scan follows repo_read_index's link-entry framing."
                  (expand-file-name link (ngit-repo-gitdir repo))
                  (ngit-rev-parse-paths--cwd))))))
 
+(defun ngit-rev-parse-paths--superproject (repo)
+  "Return the work tree of the repository that records REPO as a submodule.
+As Git: only from inside the work tree, and only for a gitlink in the index."
+  (when (ngit-repo-invocation-inside-worktree-p repo)
+    (let* ((top (directory-file-name (file-truename (ngit-repo-toplevel repo))))
+           (super (condition-case err
+                      (let ((process-environment (progn (require 'ngit-setup-cold)
+                                                        (ngit--other-repo-environment))))
+                        (ngit-discover (file-name-directory top)))
+                    ;; Git prints nothing when no repository is above.
+                    (error (unless (string-prefix-p "fatal: not a git repository"
+                                                    (error-message-string err))
+                             (signal (car err) (cdr err))))))
+           (above (and super (ngit-repo-toplevel super))))
+      (when above
+        (setq above (file-name-as-directory (file-truename above)))
+        (when (string-prefix-p above top)
+          (require 'ngit-index)
+          (let* ((path (encode-coding-string (substring top (length above)) 'utf-8))
+                 (entry (ngit-index-lookup (aref (ngit-read-index super) 0) path)))
+            (when (and entry (= (aref entry 2) ngit-mode-gitlink))
+              (directory-file-name above))))))))
+
 (defun ngit-rev-parse-paths--option (repo option remaining)
   "Handle a path query OPTION with REMAINING arguments."
   (cond
@@ -179,6 +203,10 @@ The extension scan follows repo_read_index's link-entry framing."
       (if inline t :consume)))
    ((string= option "--show-prefix") (ngit-rev-parse-paths--emit-prefix repo nil) t)
    ((string= option "--show-cdup") (ngit-rev-parse-paths--emit-prefix repo t) t)
+   ((string= option "--show-superproject-working-tree")
+    (let ((super (ngit-rev-parse-paths--superproject repo)))
+      (when super (ngit--emit super "\n")))
+    t)
    ((string= option "--shared-index-path")
     (let ((path (ngit-rev-parse-paths--shared-index repo)))
       (when path (ngit--emit path "\n"))) t)

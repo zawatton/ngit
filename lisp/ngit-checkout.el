@@ -23,6 +23,92 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
 (defconst ngit--checkout-sys-write 1)
 (defconst ngit--checkout-o-wronly-creat-excl-cloexec #o2000301)
 
+(defvar ngit-submodule-recursing nil
+  "Non-nil when the running command moves submodules with the superproject.")
+(declare-function ngit-submodule-recurse-plan "ngit-submodule-recurse"
+                  (repo old removed writes all force style &optional rev))
+(declare-function ngit-submodule-recurse-remove "ngit-submodule-recurse" (plan))
+(declare-function ngit-submodule-recurse-update "ngit-submodule-recurse" (plan))
+
+(defun ngit--recurse-args (repo args)
+  "Split --recurse-submodules off ARGS: return (RECURSE . REST).
+Without the option submodule.recurse of REPO decides."
+  (let (flag rest)
+    (while args
+      (let ((a (pop args)))
+        (cond ((equal a "--") (setq rest (append (reverse (cons a args)) rest) args nil))
+              ((equal a "--recurse-submodules") (setq flag 'yes))
+              ((equal a "--no-recurse-submodules") (setq flag 'no))
+              ((string-prefix-p "--recurse-submodules=" a)
+               (let ((value (downcase (substring a 21))))
+                 (cond ((member value '("yes" "true" "on" "1")) (setq flag 'yes))
+                       ((member value '("no" "false" "off" "0" "")) (setq flag 'no))
+                       (t (ngit--die "fatal: bad recurse-submodules argument: %s"
+                                     (substring a 21))))))
+              (t (push a rest)))))
+    (cons (if flag (eq flag 'yes) (ngit-config-bool repo "submodule.recurse" nil))
+          (nreverse rest))))
+
+(defun ngit--submodule-plan (&rest args)
+  "`ngit-submodule-recurse-plan' with ARGS, when the command recurses."
+  (when ngit-submodule-recursing
+    (require 'ngit-submodule-recurse)
+    (apply #'ngit-submodule-recurse-plan args)))
+
+(defun ngit--submodule-remove (moves)
+  (when moves (ngit-submodule-recurse-remove moves)))
+
+(defvar ngit--submodule-failed nil
+  "Non-nil when a submodule could not be updated.")
+
+(defun ngit--submodule-update (moves)
+  (when (and moves (ngit-submodule-recurse-update moves))
+    (setq ngit--submodule-failed t)))
+
+(defun ngit--gitlink-obstructions (repo old paths)
+  "Return the files in submodule directories that PATHS would overwrite.
+OLD is the index entry vector.  Such files are untracked in REPO, but the
+untracked walk does not enter the directory of a gitlink."
+  (let (found)
+    (dolist (path paths)
+      (let ((start 0) (inside nil) (slash nil) (done nil))
+        (while (and (not done) (setq slash (ngit--byte-pos path ?/ start)))
+          (let* ((prefix (substring path 0 slash))
+                 (entry (and (not inside) (ngit-index-lookup old prefix))))
+            (cond
+             (entry (when (= (aref entry 2) ngit-mode-gitlink)
+                      (setq inside t)
+                      (ngit-wt-setup (ngit-repo-toplevel repo))))
+             (inside
+              (let ((st (and (ngit--checkout-leading-clear-p prefix)
+                             (ngit-wt-lstat prefix))))
+                (when (and st (/= (ngit-wt-mode st) ngit-mode-tree))
+                  (push prefix found)
+                  (setq done t)))))
+            (setq start (1+ slash))))
+        (when (and inside (not done)
+                   (ngit--checkout-leading-clear-p path)
+                   (ngit-wt-lstat path))
+          (push path found))))
+    (delete-dups found)))
+
+(defun ngit--keep-displaced (removed targets)
+  "Drop from REMOVED what a path checkout of TARGETS leaves in place.
+An index entry that gives way to a gitlink, or a gitlink that gives way to
+files, is not removed from the work tree."
+  (if (null removed)
+      removed
+    (seq-remove
+     (lambda (old)
+       (let ((path (aref old 0))
+             (link (= (aref old 2) ngit-mode-gitlink)))
+         (seq-some (lambda (new)
+                     (or (and (= (aref new 2) ngit-mode-gitlink)
+                              (string-prefix-p (concat (aref new 0) "/") path))
+                         (and link (string-prefix-p (concat path "/") (aref new 0)))))
+                   targets)))
+     removed)))
+
 (defun ngit--checkout-index-attr-data (repo name)
   (let ((e (ngit-index-lookup (ngit-index-entries repo) name)))
     (when (and e (= (aref e 3) 0)
@@ -261,7 +347,8 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                 (ngit--checkout-delete-path repo path st)
               (file-error
                (ngit-native-write-stderr
-                (format "warning: unable to unlink '%s': %s\n" path
+                (format "warning: unable to %s '%s': %s\n"
+                       (if (= (aref entry 2) ngit-mode-gitlink) "rmdir" "unlink") path
                         (or (nth 2 err) (error-message-string err)))))))))
       (let ((slash (let ((i (1- (length path))))
                      (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i)))
@@ -553,10 +640,18 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                        (ngit-win-validate-worktree-records removed)
                        (ngit-win-validate-worktree-records targets)
                        (ngit-win-validate-worktree-records entries)))
+             (_ (setq removed (ngit--keep-displaced removed targets)))
+             (moves (ngit--submodule-plan
+                     repo old (mapcar (lambda (e) (aref e 0)) removed)
+                     (if ordered
+                         (seq-filter (lambda (e) (gethash (aref e 0) ordered)) targets)
+                       targets)
+                     nil t 'path))
              (lock (ngit-repo-lock repo (ngit-index-file repo)))
              (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
         (unwind-protect
             (progn
+              (ngit--submodule-remove moves)
               ;; Topology conflicts disappear from the overlay.  Remove
               ;; their tracked work-tree paths before creating replacements.
               (dolist (e (sort (delete-dups removed) #'ngit--entry-less))
@@ -598,11 +693,13 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                         (aset entries pos old-e))
                     (aset entries pos fresh)
                     (when root (ngit-ct-invalidate root name)))))))
+              (ngit--submodule-update moves)
               (ngit--checkout-update-index-stat index updates)
               (ngit-commit-lock lock (ngit-index-bytes repo index entries root checked))
               (setq lock nil)
               (aset repo 6 nil))
           (when lock (ngit-unlock lock)))
+        (when ngit--submodule-failed (ngit--die-with 255 ""))
         (when (and (not quiet) (not explicit))
           (ngit-native-write-stderr
            (format "Updated %d %s from %s\n" count

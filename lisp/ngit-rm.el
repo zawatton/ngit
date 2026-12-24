@@ -11,6 +11,14 @@
 (require 'ngit-command-paths)
 (require 'ngit-checkout)
 
+(declare-function ngit-submodule-move-absorb "ngit-submodule-move" (repo path))
+(declare-function ngit-submodule-move-check-dirty "ngit-submodule-move" (repo path))
+(declare-function ngit-submodule-move-check-gitmodules "ngit-submodule-move" (repo entries message))
+(declare-function ngit-submodule-move-gitmodules-entry "ngit-submodule-move" (repo entries))
+(declare-function ngit-submodule-move-gitmodules "ngit-submodule-move" (repo changes))
+(declare-function ngit-submodule-move-remove-tree "ngit-submodule-move" (repo path))
+(declare-function ngit-submodule-move-renamed "ngit-submodule-move" (repo source dest))
+
 (defun ngit-rm--path-match-p (item path)
   (let ((ngit--rv-paths (list item)))
     (eq (ngit-command-path-class (list item) path nil) 'full)))
@@ -71,16 +79,21 @@
          (st (ngit-wt-lstat path))
          (failure (and (not st) (= (ngit-wt-lstat-result path) -40)
                        "Too many levels of symbolic links")))
-    (when st
+    (cond
+     ((= (aref entry 2) ngit-mode-gitlink)
+      (require 'ngit-submodule-move)
+      (when (eq (ngit-submodule-move-remove-tree repo path) 'link)
+        (setq failure (format "could not remove '%s'" (ngit-rm--decode path)))))
+     (st
       ;; remove_path uses unlink for an ordinary indexed entry, so a tracked
       ;; file replaced by a directory fails even when that directory is empty.
-      (if (and (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
-               (/= (aref entry 2) ngit-mode-gitlink))
+      (if (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
           (setq failure "Is a directory")
         (condition-case err
             (ngit--checkout-delete-path repo path st)
-          (file-error (setq failure (or (nth 2 err) (error-message-string err)))))))
-    (unless failure
+          (file-error (setq failure (or (nth 2 err) (error-message-string err))))))))
+    ;; As Git, leave the parents of a removed submodule.
+    (unless (or failure (= (aref entry 2) ngit-mode-gitlink))
       (let ((slash (let ((i (1- (length path))))
                      (while (and (>= i 0) (/= (aref path i) ?/))
                        (setq i (1- i)))
@@ -98,8 +111,9 @@
             (file-error (setq slash -1))))))
     failure))
 
-(defun ngit-rm--check-local (repo index entries cached)
-  "Return non-nil after printing any unsafe removals in ENTRIES."
+(defun ngit-rm--check-local (repo index entries cached &optional absorbed)
+  "Return non-nil after printing any unsafe removals in ENTRIES.
+The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
   (let* ((head (ngit-resolve-ref repo "HEAD"))
          (tree (and head (condition-case nil
                              (ngit-unhex (ngit-peel repo head 'tree))
@@ -121,9 +135,13 @@
                (local-change
                 (and present
                      (or (memq 'ita (aref entry 5))
+                         (and (= (aref entry 2) ngit-mode-gitlink)
+                              (progn (require 'ngit-submodule-move)
+                                     (ngit-submodule-move-check-dirty repo path)))
                          (and (/= (aref entry 2) ngit-mode-gitlink)
                               (ngit-index-size-changed-p index entry st))
-                         (not (ngit-rm--worktree-matches-p repo entry path st index)))))
+                         (not (or (member path absorbed)
+                                  (ngit-rm--worktree-matches-p repo entry path st index))))))
                (he (ngit-rm--head-entry repo tree path))
                (staged-change
                 (not (and he (= (car he) (aref entry 2))
@@ -206,7 +224,7 @@
            (recur (make-vector (length items) nil))
            (index-file (ngit-index-file repo))
            (lock (ngit-repo-lock repo index-file))
-           (index nil) (old nil) (selected nil)
+           (index nil) (old nil) (selected nil) (absorbed nil)
            (selected-names (make-hash-table :test 'equal)))
       (catch 'ngit-rm-finish
         (unwind-protect
@@ -315,8 +333,18 @@
             (when (and (> (length items) (length paths)) (not recursive)
                        (aref recur (length paths)))
               (ngit--die "fatal: not removing '.' recursively without -r"))
+            (let ((links (seq-filter (lambda (entry) (= (aref entry 2) ngit-mode-gitlink))
+                                     selected)))
+              (when links
+                (require 'ngit-submodule-move)
+                (ngit-submodule-move-check-gitmodules
+                 repo old "fatal: please stage your changes to .gitmodules or stash them to proceed")
+                (unless cached
+                  (dolist (entry links)
+                    (when (ngit-submodule-move-absorb repo (aref entry 0))
+                      (push (aref entry 0) absorbed))))))
             (when (and selected (not force)
-                       (ngit-rm--check-local repo index selected cached))
+                       (ngit-rm--check-local repo index selected cached absorbed))
               (ngit-unlock lock)
               (setq lock nil)
               (throw 'ngit-rm-finish 1))
@@ -325,24 +353,35 @@
                 (ngit--emit "rm '" (ngit-rm--decode (aref entry 0)) "'\n")))
             (unless dry
               (let ((dropped (make-hash-table :test 'equal))
-                    (root (ngit-ct-root index)))
+                    (root (ngit-ct-root index))
+                    (gitmodules nil))
                 (dolist (entry selected)
                   (puthash (aref entry 0) t dropped)
                   (when root (ngit-ct-invalidate root (aref entry 0))))
                 (unless cached
-                  (let ((removed nil))
+                  (let ((removed nil) (gone nil))
                     (dolist (entry selected)
+                      (when (= (aref entry 2) ngit-mode-gitlink)
+                        (push (cons (aref entry 0) nil) gone))
                       (let ((failure (ngit-rm--remove-worktree-path repo entry)))
                         (if (not failure)
                             (setq removed t)
                           (unless removed
                             (ngit-unlock lock)
                             (setq lock nil)
-                            (ngit--die "fatal: git rm: '%s': %s"
-                                       (ngit-rm--decode (aref entry 0)) failure)))))))
+                            (if (string-prefix-p "could not remove" failure)
+                                (ngit--die "fatal: %s" failure)
+                              (ngit--die "fatal: git rm: '%s': %s"
+                                         (ngit-rm--decode (aref entry 0)) failure))))))
+                    (when (and gone (not (gethash ".gitmodules" dropped))
+                               (ngit-submodule-move-gitmodules repo (nreverse gone)))
+                      (setq gitmodules (ngit-submodule-move-gitmodules-entry repo old))
+                      (puthash ".gitmodules" t dropped)
+                      (when root (ngit-ct-invalidate root ".gitmodules")))))
                 (ngit-commit-lock lock
                                   (ngit-index-bytes repo index
-                                                    (ngit-index-overlay old nil dropped)
+                                                    (ngit-index-overlay
+                                                     old (and gitmodules (list gitmodules)) dropped)
                                                     root))
                 (setq lock nil)
                 (aset repo 6 nil)))
@@ -488,7 +527,8 @@
                    ((and dirp (ngit-wt-lstat dest))
                     (setq bad "destination already exists")))
                   (unless bad
-                    (if dirp
+                    (if (and dirp (not (let ((e (ngit-index-lookup old source)))
+                                         (and e (= (aref e 2) ngit-mode-gitlink)))))
                         (let* ((prefix (concat source "/"))
                                (i (ngit-index-find old prefix)))
                           (while (and (< i (length old))
@@ -532,8 +572,19 @@
                                         (concat dest "/")
                                       dest))))
                     (puthash dest t destinations)
+                    ;; A submodule is one entry, not a directory of them.
+                    (let ((entry (ngit-index-lookup old source)))
+                      (when (and entry (= (aref entry 2) ngit-mode-gitlink))
+                        (setq dirp nil)))
                     (push (list source dest dirp members) plans)))))
             (setq plans (nreverse plans))
+            (when (seq-some (lambda (plan)
+                              (seq-some (lambda (entry) (= (aref entry 2) ngit-mode-gitlink))
+                                        (nth 3 plan)))
+                            plans)
+              (require 'ngit-submodule-move)
+              (ngit-submodule-move-check-gitmodules
+               repo old "fatal: Please stage your changes to .gitmodules or stash them to proceed"))
             (when dry
               (ngit-mv--emit-children plans t))
             (unless dry
@@ -567,7 +618,8 @@
               (when verbose (ngit-mv--emit-children plans nil)))
             (unless dry
               (let ((dropped (make-hash-table :test 'equal))
-                    (targets nil) (root (ngit-ct-root index)))
+                    (targets nil) (root (ngit-ct-root index))
+                    (moved nil))
                 (dolist (plan plans)
                   (let ((source (nth 0 plan)) (dest (nth 1 plan))
                         (dirp (nth 2 plan)))
@@ -576,11 +628,23 @@
                              (if dirp
                                  (concat dest (substring (aref entry 0) (length source)))
                                dest)))
+                        (when (= (aref entry 2) ngit-mode-gitlink)
+                          (when (ngit-submodule-move-gitmodules
+                                 repo (list (cons (aref entry 0) new-name)))
+                            (setq moved t))
+                          (ngit-submodule-move-renamed repo (aref entry 0) new-name))
                         (puthash (aref entry 0) t dropped)
                         (when root
                           (ngit-ct-invalidate root (aref entry 0))
                           (ngit-ct-invalidate root new-name))
                         (push (ngit-mv--renamed-entry repo index entry new-name (gethash entry clean)) targets)))))
+                (when moved
+                  (setq targets
+                        (cons (ngit-submodule-move-gitmodules-entry repo old)
+                              (seq-remove (lambda (e) (equal (aref e 0) ".gitmodules"))
+                                          targets)))
+                  (puthash ".gitmodules" t dropped)
+                  (when root (ngit-ct-invalidate root ".gitmodules")))
                 (setq targets (sort targets #'ngit--entry-less))
                 (ngit-commit-lock lock
                                   (ngit-index-bytes repo index

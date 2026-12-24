@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(defvar ngit--submodule-failed)
 (require 'ngit-checkout)
 
 (defun ngit--restore-parse (repo args)
@@ -138,10 +139,15 @@
 
 (defun ngit--restore-worktree (repo index old entries targets removed write-index root)
   "Install TARGETS and REMOVED in the work tree, optionally writing ENTRIES."
-  (let ((checked (make-hash-table :test 'eql))
+  (let* ((removed (ngit--keep-displaced removed targets))
+        (checked (make-hash-table :test 'eql))
         (updates nil)
+        (moves (ngit--submodule-plan
+                repo old (mapcar (lambda (e) (aref e 0)) removed) targets
+                nil t 'path))
         (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
     (ngit-wt-setup (ngit-repo-toplevel repo))
+    (ngit--submodule-remove moves)
     (let ((warn (lambda (path)
                   (not (seq-some (lambda (e)
                                    (let ((target (aref e 0)))
@@ -176,11 +182,14 @@
                   (aset entries pos old-e))
               (aset entries pos fresh))))))
     (when write-index (ngit--checkout-update-index-stat index updates))
+    (ngit--submodule-update moves)
     checked))
 
 (defun ngit-cmd-restore (repo args)
   (catch 'ngit-restore-done
-  (let* ((parsed (ngit--restore-parse repo args))
+  (let* ((split (ngit--recurse-args repo args))
+         (ngit-submodule-recursing (car split))
+         (parsed (ngit--restore-parse repo (cdr split)))
          (tree (nth 0 parsed)) (staged (nth 2 parsed))
          (ngit-convert-filter-revision (and tree (cons (nth 1 parsed) nil)))
          (worktree (nth 3 parsed)) (paths (nth 5 parsed))
@@ -279,7 +288,7 @@
                                     (ngit-index-bytes repo index entries root checked))
                   (setq lock nil)
                   (aset repo 6 nil))
-                0))))
+                (if ngit--submodule-failed 255 0)))))
       (when lock (ngit-unlock lock))))))
 
 (provide 'ngit-restore)

@@ -149,8 +149,8 @@ section event and the full key for an entry."
 
 (defun ngit--config-file (repo) (expand-file-name "config" (ngit-repo-commondir repo)))
 
-(defun ngit--config-write (repo text)
-  (let* ((file (ngit--config-file repo))
+(defun ngit--config-write (repo text &optional path)
+  (let* ((file (or path (ngit--config-file repo)))
          (mode (or (and (file-exists-p file) (file-modes file))
                    (ngit-native-creation-mode #o666)))
          (lock (ngit-lock file 'defer)))
@@ -296,10 +296,11 @@ NAME (\"branch.x\"), else 0."
             i)
         0))))
 
-(defun ngit-config-rename-section (repo old new &optional copy)
+(defun ngit-config-rename-section (repo old new &optional copy path)
   "Rename section OLD (\"branch.x\") to NEW, remove it when NEW is nil, or
-copy it with COPY; return the number of sections matched."
-  (let* ((file (ngit--config-file repo))
+copy it with COPY; return the number of sections matched.
+PATH names another file than the repository's configuration."
+  (let* ((file (or path (ngit--config-file repo)))
          (count 0))
     (when (file-exists-p file)
       (let* ((text (decode-coding-string (ngit--read-file file) 'utf-8))
@@ -332,7 +333,7 @@ copy it with COPY; return the number of sections matched."
                 (setq copystr (concat copystr output)))
               (push output out))))
         (when copystr (push copystr out))
-        (ngit--config-write repo (apply #'concat (nreverse out)))))
+        (ngit--config-write repo (apply #'concat (nreverse out)) path)))
     count))
 
 ;;;; Errors and messages

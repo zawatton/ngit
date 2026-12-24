@@ -895,7 +895,9 @@ when the command fails before committing; return 2."
         (dolist (name (delete-dups (mapcar (lambda (entry) (aref entry 0))
                                           (aref (ngit-read-index repo) 9))))
           (ngit--emit name ": needs merge\n"))
-        (let ((unstaged (ngit-wt-changes repo nil t))
+        ;; require_clean_work_tree does not look at submodules here.
+        (let ((unstaged (seq-remove (lambda (c) (= (aref c 2) ngit-mode-gitlink))
+                                    (ngit-wt-changes repo nil t)))
               (staged (ngit-diff-tree-index repo (ngit-seq-tree repo old))))
           (when (or unstaged staged)
             (ngit--die-with

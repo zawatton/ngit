@@ -1,0 +1,67 @@
+fixture >/dev/null 2>&1
+R=--recurse-submodules
+C1='git checkout -q --recurse-submodules c1'
+tc co-back ':' checkout -q $R c1
+tc co-forward "$C1" checkout $R c2
+tc co-remove ':' checkout $R c0
+tc co-create "$G checkout -q $R c0" checkout $R c2
+tc co-replace ':' checkout $R c3
+tc co-dirty "$C1; echo d >sm/f" checkout $R c2
+tc co-dirty-nested "$C1; echo d >sm/in/i" checkout $R c2
+tc co-dirty-index "$C1; echo d >sm/f; $G -C sm add f" checkout $R c2
+tc co-dirty-remove "echo d >sm/f" checkout $R c0
+tc co-untracked "echo u >sm/u" checkout $R c0
+tc co-force "$C1; echo d >sm/f" checkout -f $R c2
+tc co-force-same "echo d >sm/f" checkout -f $R HEAD
+tc co-head-dirty "echo d >sm/f" checkout $R HEAD
+tc co-no "$C1" checkout -q --no-recurse-submodules c2
+tc co-config "$G config submodule.recurse true" checkout -q c1
+tc co-path "echo d >sm/f" checkout $R c1 -- sm
+tc co-bogus ':' checkout --recurse-submodules=bogus c1
+tc sw-detach ':' switch $R --detach c1
+tc sw-dirty "$C1; echo d >sm/f" switch $R main
+tc sw-discard "echo d >sm/f" switch $R --discard-changes --detach c1
+tc rs-hard ':' reset $R --hard c1
+tc rs-hard-remove ':' reset $R --hard c0
+tc rs-hard-dirty "echo d >sm/f; echo d >sm/in/i" reset $R --hard
+tc rs-mixed "echo d >sm/f" reset $R c1
+tc rs-keep ':' reset $R --keep c1
+tc rs-keep-dirty "echo d >sm/f" reset $R --keep c1
+tc rs-merge ':' reset $R --merge c1
+tc rs-merge-dirty "echo d >sm/f" reset $R --merge c1
+tc rs-merge-same "$G -C sm commit -q --allow-empty -m z" reset $R --merge HEAD
+tc rs-keep-same "$G -C sm commit -q --allow-empty -m z" reset $R --keep HEAD
+tc restore-src "echo d >sm/f" restore $R --source=c1 sm
+tc restore-index "echo d >sm/f; $G -C sm commit -qam z" restore $R sm
+tc restore-staged ':' restore $R --source=c1 -S -W sm
+tc rt-mu ':' read-tree -m -u $R HEAD c1
+tc rt-dirty "echo d >sm/f" read-tree -m -u $R HEAD c1
+tc rt-dry "echo d >sm/f" read-tree -n -m -u $R HEAD c1
+tc rt-reset "echo d >sm/f" read-tree --reset -u $R c1
+# A commit "dir" with plain files where c1 and c2 have the submodule.
+D="blob=\$(echo plain | $G hash-object -w --stdin); GIT_INDEX_FILE=.git/tmpi $G read-tree c0; GIT_INDEX_FILE=.git/tmpi $G update-index --add --cacheinfo 100644,\$blob,sm/f; $G branch dir \$(GIT_INDEX_FILE=.git/tmpi $G commit-tree -p c0 -m dir \$(GIT_INDEX_FILE=.git/tmpi $G write-tree)); rm .git/tmpi"
+tc sw-dir-discard "$D" switch $R --discard-changes --detach dir
+tc co-dir-force "$D" checkout -f $R dir
+tc co-path-over-dir "$D; $G checkout -q -f $R dir" checkout $R c1 -- .
+tc restore-over-dir "$D; $G checkout -q -f $R dir" restore $R --source=c1 sm
+tc restore-dir-over-sub "$D" restore $R -S -W --source=dir .
+tc rs-merge-remove-untracked "echo u >sm/u" reset $R --merge c0
+tc rs-keep-moved-head "(cd sm; echo d >f; $G commit -qam z)" reset $R --keep c0
+tc rs-merge-same-dirty-index "echo n >sm/n; $G -C sm add n" reset $R --merge HEAD
+tc rs-keep-same-dirty-index "echo n >sm/n; $G -C sm add n" reset $R --keep HEAD
+# Files in a submodule directory are untracked: a tree with files there
+# must not overwrite them, whether or not the command recurses.
+STRAY="$D; rm -rf sm; mkdir sm; echo precious >sm/f"
+for r in $R --no-recurse-submodules; do
+  tc "dir-co$r" "$D" checkout $r dir
+  tc "dir-sw$r" "$D" switch $r --detach dir
+  tc "dir-stray-co$r" "$STRAY" checkout $r dir
+  tc "dir-stray-discard$r" "$STRAY" switch $r --discard-changes --detach dir
+done
+tc dir-merge "$D; $G branch -f dir \$($G commit-tree -p main -m ff dir^{tree})" merge -q dir
+tc dir-rebase "$D; $G branch -f dir \$($G commit-tree -p main -m ff dir^{tree})" rebase -q dir
+tc plain-reset-merge-untracked "echo u >sm/u" reset --merge c0
+tc plain-reset-keep-file "rm -rf sm; mkdir sm" reset --keep c3
+tc plain-rebase-dirty "echo d >sm/f; $G branch -f up \$($G commit-tree -p main -m up main^{tree})" rebase -q up
+# The restored .gitmodules no longer lists sm: it stays in the work tree.
+tc restore-unlisted "blob=\$($G hash-object -w --stdin </dev/null); GIT_INDEX_FILE=.git/tmpi $G read-tree HEAD; GIT_INDEX_FILE=.git/tmpi $G rm -q --cached sm; GIT_INDEX_FILE=.git/tmpi $G update-index --add --cacheinfo 100644,\$blob,.gitmodules; $G branch un \$($G commit-tree -p HEAD -m un \$(GIT_INDEX_FILE=.git/tmpi $G write-tree)); rm .git/tmpi" restore $R -S -W --source=un .

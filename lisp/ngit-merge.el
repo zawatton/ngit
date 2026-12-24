@@ -8,6 +8,8 @@
 ;;; Code:
 
 (require 'ngit-merge-tree)
+
+(declare-function ngit-merge-submodule-hint "ngit-merge-submodule" ())
 (declare-function ngit-shorten-ref "ngit-status" (repo ref))
 (autoload 'ngit-worktree-leading-symlink-p "ngit-worktree-shape")
 (autoload 'ngit-worktree-replay-merge-stash "ngit-worktree-shape")
@@ -520,7 +522,11 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                   (ngit--merge-state repo remote message (eq ff 'no) conflicts squash conflicted)
                   (if conflicted
                       (progn (ngit-rerere repo rerere)
-                             (ngit--emit "Automatic merge failed; fix conflicts and then commit the result.\n") 1)
+                             (ngit--emit "Automatic merge failed; fix conflicts and then commit the result.\n")
+                             (when (and (bound-and-true-p ngit-merge-submodule-conflicts)
+                                        (ngit-config-bool repo "advice.submodulemergeconflict" t))
+                               (ngit-native-write-stderr (ngit-merge-submodule-hint)))
+                             1)
                     (ngit-native-write-stderr "Automatic merge went well; stopped before committing as requested\n")
                     (when squash (ngit-hook-run repo "post-merge" '("1")))
                     0))

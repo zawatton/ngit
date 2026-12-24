@@ -33,7 +33,11 @@
 
 (defun ngit--switch-worktree-clean-p (repo index entry)
   "Non-nil when ENTRY is clean or absent in the work tree."
-  (or (ngit--checkout-stat-clean-p repo index entry)
+  (or (and (= (aref entry 2) ngit-mode-gitlink)
+           ;; Git does not look into a submodule that it will not update.
+           (progn (ngit-wt-setup (ngit-repo-toplevel repo))
+                  (let ((st (ngit-wt-lstat (aref entry 0))))
+                    (and st (= (ngit-wt-mode st) ngit-mode-tree))))) (ngit--checkout-stat-clean-p repo index entry)
       (ngit--checkout-content-clean-p repo index entry)
       (progn
         (ngit-wt-setup (ngit-repo-toplevel repo))
@@ -240,6 +244,11 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
       (setq collisions (seq-remove (lambda (p) (or (member p staged) (member p local)))
                                    df-blockers))
       (dolist (one planned)
+        (when (eq (car one) 'write)
+          (setq collisions
+                (append (ngit--gitlink-obstructions repo old (list (aref (cadr one) 0)))
+                        collisions))))
+      (dolist (one planned)
         (when (and all-untracked (eq (car one) 'write))
           (let* ((path (aref (cadr one) 0)) (prefix (concat path "/")))
             (dolist (u all-untracked)
@@ -296,6 +305,13 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                                                        (eq (car operation) 'write)) planned)))))
     (let ((lock (ngit-repo-lock repo (ngit-index-file repo)))
           (fresh nil)
+          (moves (ngit--submodule-plan
+                  repo old
+                  (mapcar (lambda (one) (aref (cadr one) 0))
+                          (seq-filter (lambda (one) (eq (car one) 'delete)) planned))
+                  (mapcar #'cadr (seq-filter (lambda (one) (eq (car one) 'write)) planned))
+                  nil nil (if (equal command "checkout") 'checkout
+                            (if (equal command "switch") 'checkout 'reset))))
           (checked (make-hash-table :test 'eql))
           (ngit--checkout-attr-direction 'index-first)
           (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
@@ -316,6 +332,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                 (let ((e (cadr one)))
                   (puthash (aref e 0) t dropped)
                   (push e deletes))))
+            (ngit--submodule-remove moves)
             (dolist (e deletes)
               (when root (ngit-ct-invalidate root (aref e 0)))
               (ngit--unlink-entry repo e))
@@ -325,6 +342,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                   (puthash (aref e 0) t dropped)
                   (push (ngit-checkout-entry repo e t) fresh)
                   (when root (ngit-ct-invalidate root (aref e 0))))))
+            (ngit--submodule-update moves)
             (let ((entries (ngit--switch-overlay old dropped (nreverse fresh))))
               (aset index 0 entries)
               (when (and (null new-tree) (= (length entries) 0))
@@ -852,7 +870,9 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
               (when (plist-get opts :create-log)
                 (ngit--switch-create-orphan-log repo ref))
               (ngit--switch-write-orphan-head repo ref))
-          (unless (and checkout (string= display "HEAD") (not detach) (not new))
+          ;; Git logs nothing when a detached HEAD stays at its commit.
+          (unless (or (and checkout (string= display "HEAD") (not detach) (not new))
+                      (and (null old-ref) (or detach (not ref)) (equal old-hex new-head)))
             (ngit--switch-write-head
              repo (and (not detach) ref) new-head
              (if (and force-create (equal ref old-ref)) new-head old-hex) msg))))
@@ -893,7 +913,9 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
           0 1)))))
 
 (defun ngit-cmd-switch (repo args)
-  (ngit--switch-run repo args nil))
+  (let* ((split (ngit--recurse-args repo args))
+         (ngit-submodule-recursing (car split)))
+    (ngit--switch-run repo (cdr split) nil)))
 
 (defun ngit--checkout-option-p (a)
   (or (member a '("-b" "-B" "--orphan" "-d" "--detach" "-t" "--track"
@@ -931,6 +953,11 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
 
 (defun ngit-dispatch-checkout (repo args)
   "Dispatch checkout ARGS between path checkout and branch switching."
+  (let* ((split (ngit--recurse-args repo args))
+         (ngit-submodule-recursing (car split)))
+    (ngit--dispatch-checkout repo (cdr split))))
+
+(defun ngit--dispatch-checkout (repo args)
   (let ((before nil) (after nil) (explicit nil) (scan args)
         (branch-options nil) (literal nil) (create-log nil) (plain nil) (guess (ngit-config-bool repo "checkout.guess" t)))
     (while scan

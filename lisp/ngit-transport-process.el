@@ -384,6 +384,30 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
           (ngit-native-fd-close (aref conn 3))
           (aset conn 3 -1))))))
 
+(defun ngit-transport-check-allowed (repo type)
+  "Refuse the protocol TYPE when the settings do, as transport_check_allowed."
+  (let ((allowed (getenv "GIT_ALLOW_PROTOCOL")))
+    (unless
+        (if allowed
+            (member type (split-string allowed ":"))
+          (let ((value (or (ngit-config-get repo (concat "protocol." type ".allow"))
+                           (ngit-config-get repo "protocol.allow")
+                           (if (member type '("http" "https" "git" "ssh")) "always" "user"))))
+            (pcase (and (stringp value) (downcase value))
+              ("always" t)
+              ("never" nil)
+              ("user" (let ((from (getenv "GIT_PROTOCOL_FROM_USER")))
+                        (or (null from) (ngit--config-boolean-value from "GIT_PROTOCOL_FROM_USER"))))
+              (_ (ngit-transport--fail "fatal: unknown value for config 'protocol.%s.allow': %s"
+                                       type value)))))
+      (ngit-transport--fail "fatal: transport '%s' not allowed" type))))
+
+(defun ngit-transport--protocol (url)
+  "Return the protocol name that URL is checked under."
+  (cond ((string-match "\\`\\([A-Za-z][A-Za-z0-9+.-]*\\)://" url) (match-string 1 url))
+        ((eq (car (ngit-transport--parse-url url)) 'ssh) "ssh")
+        (t "file")))
+
 (defun ngit-transport-open (repo url service)
   "Open URL for SERVICE and return a binary transport connection."
   (unless (member service '("git-upload-pack" "git-receive-pack"))

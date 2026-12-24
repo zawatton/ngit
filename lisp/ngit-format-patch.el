@@ -4,6 +4,9 @@
 
 (require 'ngit-patch-common)
 (require 'ngit-diff-stat-layout)
+
+(defvar ngit-diff--submodule-format)
+(defvar ngit-submodule-ignore-argument)
 ;; The preload row supplies ngit-log and friends at run time; the
 ;; compiler needs the definitions it used to get through ngit-patch.
 (eval-when-compile (require 'ngit-sequencer))
@@ -266,6 +269,7 @@ means that many columns of the first line are already used."
                         (?w (or (string-prefix-p "--ws-error-highlight" arg)
                                 (string-prefix-p "--word-diff" arg)))
                         (?i (or (string-prefix-p "--inter-hunk-context" arg)
+                                (string-prefix-p "--ignore-submodules" arg)
                                 (string-prefix-p "--ita-" arg)
                                 (string-prefix-p "--irreversible-delete" arg)
                                 (string-prefix-p "--ignore-" arg)
@@ -303,7 +307,10 @@ means that many columns of the first line are already used."
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
   "Run format-patch; load its diff state only when such options are present."
-  (let ((remaining nil) (diff-option nil))
+  (let ((remaining nil) (diff-option nil)
+        ;; format-patch does not read diff.submodule.
+        (ngit-diff--submodule-format "short")
+        (ngit-submodule-ignore-argument nil))
     ;; format.noprefix takes the place of diff.noprefix, whatever its value.
     (when (assoc "format.noprefix" (ngit-config-entries repo))
       (setq args (cons "--no-prefix" args)))
@@ -337,8 +344,10 @@ means that many columns of the first line are already used."
          (parents (ngit--c-parents c))
          (old (and parents (ngit-unhex (ngit--c-tree (ngit-parse-commit-object repo (car parents))))))
          (new (ngit-unhex (ngit--c-tree c)))
-         (changes (let ((raw (ngit-paths-filter-changes
-                              items (ngit-diff-trees repo old new) t)))
+         (changes (let ((raw (ngit-submodule-filter
+                              repo (ngit-paths-filter-changes
+                                    items (ngit-diff-trees repo old new) t)
+                              'config)))
                     (when (and (boundp 'ngit-patch--relative-active)
                                (memq ngit-patch--relative-active '(t config)))
                       (setq raw (ngit-patch-diff-options--relative-changes raw)))

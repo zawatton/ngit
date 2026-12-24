@@ -6,7 +6,7 @@ Shell commands and source paths on this page are relative to the ngit checkout.
 * Usage
 
 #+begin_src sh
-bin/ngit [-C DIR] rev-parse [--verify] [--short[=N]] [--abbrev-ref] [--show-toplevel] REV...
+bin/ngit [-C DIR] rev-parse [--verify] [--short[=N]] [--abbrev-ref] [--show-toplevel] [--show-superproject-working-tree] REV...
 bin/ngit [-C DIR] symbolic-ref [--short] [HEAD]
 bin/ngit [-C DIR] cat-file (-t | -s | -p | -e | TYPE) OBJECT
 bin/ngit [-C DIR] ls-tree [-r] [-t] [--name-only] [--full-name | --full-tree] TREE-ISH [-- PATH...]
@@ -116,7 +116,7 @@ bin/ngit clone [--bare | --mirror] [-b BRANCH] [--no-checkout] [--origin NAME]
 bin/ngit [-C DIR] fetch [--prune] [--tags] [REMOTE [REFSPEC...]]
 bin/ngit [-C DIR] pull [--rebase] [REMOTE [REFSPEC]]
 bin/ngit [-C DIR] push [--delete] [--force | --force-with-lease[=REF[:EXPECT]]] [--atomic] [--tags] [-u] [REMOTE [REFSPEC...]]
-bin/ngit [-C DIR] remote [-v] | add | remove | rename | set-url | get-url
+bin/ngit [-C DIR] remote [-v] | add [-f] | remove | rename | set-url | get-url
 bin/ngit ls-remote URL
 bin/ngit [-C DIR] blame [-L RANGE] [-s] [-e] [-w] [--porcelain] [REV] [--] FILE
 bin/ngit [-C DIR] grep [-n] [-i] [-w] [-v] [-l] [-c] [-e PAT [--and | --or]]
@@ -132,6 +132,20 @@ bin/ngit [-C DIR] worktree add [-b NEW | --detach] PATH [REV] | list [--porcelai
 bin/ngit [-C DIR] config [--global | --local | --file PATH] [--includes | --no-includes] [--get | --get-all | --add | --unset] KEY [VALUE] | --list
 bin/ngit [-C DIR] bisect start | good | bad | skip | reset | log | run CMD...
 #+end_src
+
+=submodule= provides =status=, =init=, =deinit=, =sync=, =set-url=,
+=set-branch=, =foreach=, =summary= and =absorbgitdirs= (see =submodule -h=).
+Unlike Git, =deinit -f= first moves the git directory of a nested submodule
+into the superproject, so its commits are kept.
+
+=rm= absorbs the git directories of a submodule and of those nested in it
+before removing the work tree, and =mv= reconnects them. As Git, ignored
+files of a removed submodule are deleted. =--submodule=log|diff=,
+=status.submoduleSummary= and =ls-files=/=grep --recurse-submodules= follow
+Git. Differences: =merge= does not search for an existing submodule merge
+that resolves a gitlink conflict (Git lists the candidates); in
+=status --porcelain=v2= an unmerged submodule may show =S...= where Git shows
+=SC..= while another submodule is deleted from the work tree.
 
 =commit-tree= writes unsigned commits. =read-tree= supports gitlink
 entries and rejects recursive updates of submodule worktrees. It rejects
@@ -239,11 +253,48 @@ Fetch, clone, pull and ls-remote speak Git protocol v2 by default
 Git's default negotiator (stateful over file/ssh, stateless over HTTP) and
 =-o=/=--server-option=; push stays on protocol v0, as in Git.
 Local clones can use linked worktrees, gitfiles, repositories with object
-alternates, and standalone SHA-1 bundles as sources. =--shared= borrows the
+alternates, and SHA-1 bundle files as sources. =--shared= borrows the
 source's objects. =--dissociate= stores the reachable objects in the clone
 and removes the alternates link. ngit's own upload-pack, which serves
 =file://= remotes, sends no progress messages, so =--progress= shows none there.
 A clone stopped by a signal removes the directories it created.
+
+=submodule add=, =submodule update= and =clone --recurse-submodules= (with
+=--shallow-submodules= and =--remote-submodules=) follow Git, including the
+=protocol.<name>.allow= rules that refuse =file= submodule clones by default.
+=--jobs=, =clone --jobs= and =submodule.fetchJobs= clone up to that many
+submodules at once (at most 32; 0 means one per processor).  Without them, two
+or more clones whose sources are all local paths or =file://= URLs use four
+children; the output is that of a sequential run.  Names that are equal or
+nested are always cloned one at a time.
+=submodule update --filter= is refused.
+
+=bundle= has =create= (=--version=2|3=), =verify=, =list-heads= and
+=unbundle=, and a bundle file works as a fetch, pull, ls-remote and clone
+URL. Existing pack deltas are kept, but loose objects are hardly compressed
+against each other: run =gc= first for a small bundle. =create= refuses =--filter=, =--glob=, =--exclude=,
+=--author=, =--grep= and the other history filters it lacks, progress output
+is a short summary, and SHA-256 bundles can be listed but not unpacked.
+
+=checkout=, =switch=, =reset=, =restore= and =read-tree= take
+=--recurse-submodules= and honour =submodule.recurse=.  =fetch=, =pull= and
+=push= do not recurse yet.
+
+One difference from git is deliberate.  When a file takes the place of a
+submodule, git deletes the submodule's directory, including an embedded
+=.git= directory with unpushed commits and untracked files.  ngit first moves
+the git directories (nested ones too) under =.git/modules=, and without =-f=
+or =reset --hard= refuses while the submodule or a nested one holds untracked
+or modified files.  A path checkout (=restore=) always refuses then.
+
+A second difference: git's =reset --keep= and =reset --merge= overwrite uncommitted edits of files
+in a submodule that are the same in the old and new submodule commit (so do
+=checkout=, =switch= and =read-tree -m -u= without =-f=).  ngit
+keeps those edits and still moves the submodule.
+
+The same holds for =checkout -m= when it has to merge the superproject: git
+forces the submodule to the new commit and loses edits of files that differ
+there, ngit refuses before writing anything.
 
 =init= and =clone= copy the same templates as Git: =--template=,
 =GIT_TEMPLATE_DIR=, =init.templateDir=, then =/usr/share/git-core/templates=.

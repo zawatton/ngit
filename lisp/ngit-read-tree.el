@@ -22,13 +22,24 @@
   (when (ngit-windows-p) (ngit-win-validate-worktree-path path)))
 
 (defun ngit-read-tree--tree (repo name prefix paths)
-  (let* ((hex (condition-case _err (ngit-rev-parse repo name)
+  (let* ((empty (equal name (ngit-hex ngit-empty-tree-bin)))
+         (hex (condition-case _err (if empty name (ngit-rev-parse repo name))
                 (ngit-rev-unknown-name (ngit--die "fatal: Not a valid object name %s" name))))
-         (tree (ngit-peel repo hex 'tree t))
+         (tree (cond
+                (empty name)
+                ;; A full object name is accepted and fails when read.
+                ((string-match-p "\\`[0-9a-f]\\{40\\}\\'" name)
+                 (condition-case err (ngit-peel repo hex 'tree t)
+                   ((error ngit-fatal)
+                    (unless (equal (cadr err) (format "fatal: Not a valid object name %s" hex))
+                      (signal (car err) (cdr err)))
+                    nil)))
+                (t (ngit-peel repo hex 'tree t))))
          (entries (make-hash-table :test 'equal)))
     (unless tree (ngit--die "fatal: failed to unpack tree object %s" name))
     (puthash "" (ngit-unhex tree) entries)
-    (ngit--flatten-tree
+    (unless empty
+      (ngit--flatten-tree
      repo (ngit-unhex tree) prefix
      (lambda (path mode bin)
        (ngit-read-tree--validate-path path)
@@ -37,7 +48,7 @@
                                              (make-string 12 0))) entries)
        (puthash path t paths)
        (ngit-read-tree--ancestors path
-         (lambda (dir) (unless (gethash dir entries) (puthash dir 'directory entries))))))
+         (lambda (dir) (unless (gethash dir entries) (puthash dir 'directory entries)))))))
     entries))
 
 (defun ngit-read-tree--cache (repo tree)
@@ -63,8 +74,13 @@
       (and (vectorp a) (vectorp b)
            (= (aref a 2) (aref b 2)) (equal (aref a 1) (aref b 1)))))
 
+(defun ngit-read-tree--shown (path)
+  "PATH as messages show it from inside a recursing superproject."
+  (concat (getenv "NGIT_SUPER_PREFIX") path))
+
 (defun ngit-read-tree--reject (path)
-  (ngit--die "error: Entry '%s' would be overwritten by merge. Cannot merge." path))
+  (ngit--die "error: Entry '%s' would be overwritten by merge. Cannot merge."
+             (ngit-read-tree--shown path)))
 
 (defun ngit-read-tree--two (path old head remote initial)
   (cond
@@ -203,7 +219,7 @@
                 (= (ngit-wt-lstat-result path) -2)
                 (and (ngit--checkout-leading-clear-p path)
                      (ngit--reset-uptodate-p repo index entry)))
-      (ngit--die "error: Entry '%s' not uptodate. Cannot merge." path))))
+      (ngit--die "error: Entry '%s' not uptodate. Cannot merge." (ngit-read-tree--shown path)))))
 
 (defun ngit-read-tree--assume-unchanged-p (index entry)
   (let ((pos (aref entry 4)))
@@ -224,7 +240,7 @@
   (dolist (old (ngit-read-tree--index-descendants index path))
     (ngit-read-tree--verify-uptodate repo index old))
   (unless (ngit-read-tree--directory-safe-p path (ngit-repo-toplevel repo) (aref index 0) ignores)
-    (ngit--die "error: Updating '%s' would lose untracked files in it" path)))
+    (ngit--die "error: Updating '%s' would lose untracked files in it" (ngit-read-tree--shown path))))
 
 (defun ngit-read-tree--consume-directory (repo index path ignores)
   (let ((st (and (ngit--checkout-leading-clear-p path) (ngit-wt-lstat path))))
@@ -262,10 +278,10 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
             (ngit-read-tree--excluded-p actual top ignores nil)) nil)
        (t
         (ngit--die "error: Untracked working tree file '%s' would be %s by merge."
-                   actual operation))))))
+                   (ngit-read-tree--shown actual) operation))))))
 
 (defun ngit-read-tree--apply (repo index entries removed writes unmerged update reset dry
-                                  absent-removals ignores ordered-paths errors)
+                                  absent-removals ignores ordered-paths errors all)
   (ngit-wt-setup (ngit-repo-toplevel repo))
   (let ((removals (make-hash-table :test 'equal))
         (pending-removals (make-hash-table :test 'equal))
@@ -273,7 +289,7 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
         (checks (make-hash-table :test 'equal))
         (updated (make-hash-table :test 'equal))
         (absent (make-hash-table :test 'equal))
-        dirs)
+        dirs moves)
     (dolist (entry removed)
       (let ((path (aref entry 0)))
         (ngit-read-tree--validate-path path)
@@ -309,8 +325,14 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
             (when dir (push dir dirs)))
           (unless (= (aref new 2) ngit-mode-gitlink)
             (ngit--checkout-entry-data repo new)))))
+    (when (or update dry)
+      (setq moves (ngit--submodule-plan
+                   repo (aref index 0) (mapcar (lambda (e) (aref e 0)) removed) writes
+                   ;; Only a one-tree reset also moves unchanged gitlinks.
+                   all reset 'read-tree)))
     (when update
       (unless dry
+        (ngit--submodule-remove moves)
         (dolist (entry (reverse removed))
           (let ((path (aref entry 0)))
             (cond
@@ -339,6 +361,7 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
               (ngit-delete-directory abs t))))
         (dolist (entry writes)
           (puthash (aref entry 0) (ngit-checkout-entry repo entry) updated))
+        (ngit--submodule-update moves)
         (dotimes (i (length entries))
           (let ((replacement (gethash (aref (aref entries i) 0) updated)))
             (when replacement (aset entries i replacement))))))))
@@ -370,10 +393,8 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
             (unless (equal value ".gitignore")
               (ngit--die "fatal: --exclude-per-directory argument must be .gitignore"))))
          ((member arg '("-v" "--verbose" "--no-verbose" "-q" "--quiet" "--no-quiet")))
-         ((member arg '("--no-debug-unpack" "--no-recurse-submodules"
-                        "--recurse-submodules=no")))
-         ((or (equal arg "--debug-unpack") (equal arg "--recurse-submodules")
-              (string-prefix-p "--recurse-submodules=" arg))
+         ((equal arg "--no-debug-unpack"))
+         ((equal arg "--debug-unpack")
           (ngit--die "fatal: ngit read-tree does not support %s" arg))
          ((equal arg "-h") (ngit--option-help "read-tree"))
          ((equal arg "--sparse-checkout") (push '(no-sparse) options))
@@ -387,7 +408,9 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
     (cons (nreverse names) options)))
 
 (defun ngit-cmd-read-tree (repo args)
-  (let* ((parsed (ngit-read-tree--options args))
+  (let* ((split (ngit--recurse-args repo args))
+         (ngit-submodule-recursing (car split))
+         (parsed (ngit-read-tree--options (cdr split)))
          (names (car parsed))
          (options (cdr parsed))
          (prefix (alist-get 'prefix options))
@@ -538,12 +561,15 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
         (ngit-read-tree--apply repo index entries removed
                                (sort writes #'ngit--entry-less) unmerged update reset
                                (or dry (and trivial conflicts))
-                               absent-removals ignores ordered errors)
+                               absent-removals ignores ordered errors
+                               (and reset (= count 1)))
       (when errors (ngit--die "%s" (cdr (car (last errors))))))
     (when (and trivial conflicts) (ngit--die "error: Merge requires file-level merging"))
     (unless dry
       (let ((root (cond
-                   ((= count 0) (vector 0 ngit-empty-tree-bin nil))
+                   ((or (= count 0)
+                        (and (= count 1) (equal (gethash "" (car trees)) ngit-empty-tree-bin)))
+                    (vector 0 ngit-empty-tree-bin nil))
                    ((and (= count 1) (not prefix))
                     (ngit-read-tree--cache repo (gethash "" (car trees)))))))
         (if destination

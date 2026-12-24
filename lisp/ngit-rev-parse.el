@@ -231,6 +231,7 @@ before it is a bad revision."
                         (when (member a '("--git-dir" "--absolute-git-dir"
                                           "--git-common-dir" "--git-path"
                                           "--show-prefix" "--show-cdup"
+                                          "--show-superproject-working-tree"
                                           "--shared-index-path"))
                           (require 'ngit-rev-parse-paths)
                           (ngit-rev-parse-paths--option repo a path-scan))))

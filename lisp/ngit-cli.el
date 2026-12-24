@@ -629,6 +629,7 @@ before it is a bad revision."
                         (when (member a '("--git-dir" "--absolute-git-dir"
                                           "--git-common-dir" "--git-path"
                                           "--show-prefix" "--show-cdup"
+                                          "--show-superproject-working-tree"
                                           "--shared-index-path"))
                           (require 'ngit-rev-parse-paths)
                           (ngit-rev-parse-paths--option repo a path-scan))))
@@ -890,6 +891,8 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-mktag "ngit-mktag")
 (autoload 'ngit-cmd-unpack-file "ngit-unpack-file")
 (autoload 'ngit-cmd-merge-tree "ngit-merge-tree-cmd")
+(autoload 'ngit-cmd-submodule "ngit-submodule")
+(autoload 'ngit-cmd-bundle "ngit-bundle")
 
 (declare-function ngit-update-index-command "ngit-update-index" (repo args))
 
@@ -955,6 +958,8 @@ Each object is also verified against its SHA-1 before it is printed."
     ("stripspace" . ngit-cmd-stripspace)
     ("interpret-trailers" . ngit-cmd-interpret-trailers)
     ("notes" . ngit-cmd-notes)
+    ("submodule" . ngit-cmd-submodule)
+    ("bundle" . ngit-cmd-bundle)
     ("archive" . ngit-cmd-archive)
     ("checkout-index" . ngit-cmd-checkout-index)
     ("status" . ngit-cli-status)
@@ -1264,6 +1269,7 @@ before status prints anything."
                       0)
                   (let* ((ngit--quote-policy-repo
                           (if (or (member (car cmd) '("init" "clone" "upload-pack" "receive-pack"))
+                                  (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)
                                                '("--sq-quote" "--local-env-vars"))))
@@ -1272,7 +1278,7 @@ before status prints anything."
                                         '("ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
-                                          "stripspace" "interpret-trailers"))
+                                          "stripspace" "interpret-trailers" "bundle"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
                                   (error

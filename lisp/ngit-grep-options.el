@@ -4,6 +4,10 @@
 (require 'ngit-cli-options)
 (require 'ngit-ls-files)
 
+(declare-function ngit-submodule-walk-file "ngit-submodule-walk" (sub entry))
+(declare-function ngit-submodule-walk-index "ngit-submodule-walk" (repo path prefix))
+(declare-function ngit-submodule-walk-tree "ngit-submodule-walk" (repo path name commit tree-files))
+
 (defvar ngit-grep--pager-paths nil)
 (defvar ngit-grep--previous-output nil)
 (defvar ngit-grep--pcre-patterns nil)
@@ -100,20 +104,76 @@
       (setq bit (ash bit 1)))
     masks))
 
-(defun ngit-grep--tree (repo bin prefix paths)
+(defun ngit-grep--link-p (paths path)
+  "Whether the tree walk enters the submodule at PATH, as tree_entry_interesting.
+A gitlink is matched as a file, not a directory; a wildcard pattern also
+enters it when its literal start agrees with PATH."
+  (if (not (eq (cdar paths) 'magic))
+      (or (ngit--ps-class path nil) (ngit--ps-class (concat path "/") nil))
+    (let ((items (caar paths)))
+      (or (ngit-pathspec-gitlink-match-p items path)
+          (and (seq-some
+                (lambda (item)
+                  (and (vectorp item) (not (aref item 4))
+                       (let ((special (string-match "[*?[\\\\]" (aref item 0))))
+                         (and special
+                              (string-prefix-p (substring (aref item 0) 0 special) path)))))
+                items)
+               (not (seq-some (lambda (item)
+                                (and (vectorp item) (aref item 4)
+                                     (ngit-pathspec-item-match-p item path)))
+                              items)))))))
+
+(defun ngit-grep--tree (repo bin prefix paths &optional recurse base)
   (let ((ngit--rv-paths paths) (files nil) (ngit-pathspec-tree-walk t))
     (dolist (e (ngit-parse-tree (ngit--tree-data repo bin)))
       (let* ((path (concat prefix (nth 1 e))) (mode (car e))
              (dirp (string= mode "40000"))
+             (link (and recurse (string= mode "160000")))
              (match (or (null paths)
                         (if (eq (cdar paths) 'magic)
-                            (ngit-pathspec-class (caar paths) path dirp)
-                          (ngit--ps-class path dirp)))))
+                            (ngit-pathspec-class (caar paths) path (or dirp link))
+                          (ngit--ps-class path (or dirp link))))))
+        (when (and link paths)
+          (setq match (ngit-grep--link-p paths path)))
         (when match
-          (cond (dirp (setq files (append files (ngit-grep--tree repo (nth 2 e) (concat path "/") paths))))
+          (cond (dirp (setq files (append files (ngit-grep--tree repo (nth 2 e) (concat path "/")
+                                                                 paths recurse base))))
+                (link
+                 (require 'ngit-submodule-walk)
+                 (setq files
+                       (append files
+                               (ngit-submodule-walk-tree
+                                repo (substring path (length base)) path (nth 2 e)
+                                (lambda (sub tree name)
+                                  ;; Read the objects from the submodule.
+                                  (mapcar (lambda (f)
+                                            (let ((id (cdr f)))
+                                              (cons (car f)
+                                                    (if (functionp id) id
+                                                      (lambda () (cdr (ngit-read-object sub id)))))))
+                                          (ngit-grep--tree sub tree name paths recurse name)))))))
                 ((member mode '("100644" "100755")) (push (cons path (nth 2 e)) files))))))
     ;; Recursion and leaves are sorted together in git tree order below.
     (sort files (lambda (a b) (string< (car a) (car b))))))
+
+(defun ngit-grep--submodule-index (repo path cached path-matches)
+  "Return the grep files of the submodule at PATH of REPO."
+  (require 'ngit-submodule-walk)
+  (let ((found (ngit-submodule-walk-index repo path path)) (files nil) (prev nil))
+    (unless (eq found 'skip)
+      (dolist (item found)
+        (let ((name (car item)) (entry (nth 1 item)) (sub (nth 2 item)))
+          (when (and (not (equal prev name)) (memq (aref entry 2) '(#o100644 #o100755))
+                     (funcall path-matches name))
+            (push (vector nil
+                          (if cached
+                              (lambda () (cdr (ngit-read-object sub (aref entry 1))))
+                            (lambda () (ngit-submodule-walk-file sub entry)))
+                          name nil entry)
+                  files))
+          (setq prev name))))
+    (nreverse files)))
 
 (defun ngit-grep--search (data search-data name patterns literals expr word invert
                              number count list-files quiet no-name null max-count binary
@@ -633,7 +693,8 @@
          (tree (aref file 3)) (entry (aref file 4))
          (prefix (aref settings 0)))
     (when (ngit-grep--depth-ok path selected (plist-get opts :depth))
-      (let* ((data (cond (bin (cdr (ngit-read-object repo bin)))
+      (let* ((data (cond ((functionp bin) (funcall bin))
+                         (bin (cdr (ngit-read-object repo bin)))
                          ((integerp entry) (ngit-wt-read path entry))
                          (t (ngit-grep--disk-data index entry))))
              (conversion (and (aref settings 5) data path

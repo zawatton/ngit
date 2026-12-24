@@ -130,8 +130,8 @@ for mode in "" =default =zebra =blocks =dimmed-zebra; do
 done
 same "color-moved=plain with colour" diff --color=always --color-moved=plain HEAD~1 HEAD
 same "color-moved=zebra then plain" diff --color=always --color-moved=zebra --color-moved=plain HEAD~1 HEAD
-reject "submodule=log" "unsupported diff option --submodule=log" diff --submodule=log HEAD~1 HEAD
-reject "submodule=diff" "unsupported diff option --submodule=diff" diff --submodule=diff HEAD~1 HEAD
+same "submodule=log" diff --submodule=log HEAD~1 HEAD
+same "submodule=diff" diff --submodule=diff HEAD~1 HEAD
 same "submodule=short" diff --submodule=short HEAD~1 HEAD
 printf 'p q\n' > "$tmp/o1"
 printf 'p r s\n' > "$tmp/o2"

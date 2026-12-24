@@ -53,7 +53,7 @@
            (directory-conflicts nil)
            (unmerged nil) (dropped (make-hash-table :test 'equal))
            (retained (make-hash-table :test 'equal)) writes
-           (lock nil) (i 0))
+           (lock nil) (i 0) (moves nil))
       (dolist (e (append image nil))
         (let* ((path (aref e 0))
                (before (ngit-index-lookup work-entries path))
@@ -101,9 +101,11 @@
       (ngit-win-validate-worktree-records old)
       (ngit-win-validate-worktree-records image)
       (ngit-win-validate-worktree-records final)
+      (setq moves (ngit--switch-merge-submodules repo old final local))
       (setq lock (ngit-repo-lock repo (ngit-index-file repo)))
       (unwind-protect
           (progn
+            (ngit--submodule-remove moves)
             (while (< i (length old))
               (let ((e (aref old i)))
                 (unless (ngit-index-lookup image (aref e 0)) (ngit--unlink-entry repo e)))
@@ -126,10 +128,33 @@
                   (when (and stat (ngit--switch-same-entry-p installed mode oid))
                     (aset installed 6 stat)))))
             (ngit-commit-lock lock (ngit-index-bytes repo index final (ngit-ct-new) nil))
-            (setq lock nil) (aset repo 6 nil) (aset repo 7 nil))
+            (setq lock nil) (aset repo 6 nil) (aset repo 7 nil)
+            (ngit--submodule-update moves))
         (when lock (ngit-unlock lock)))
       (ngit--switch-show-local repo target quiet)
       'merged)))
+
+(defun ngit--switch-merge-submodules (repo old final local)
+  "Plan the submodule moves of a merging checkout from OLD to FINAL.
+Gitlinks in LOCAL keep the commit the user has there.  Unlike git, which
+forces the move here, refuse before any write when it would lose changes."
+  (when ngit-submodule-recursing
+    (let (writes removed)
+      (dotimes (i (length old))
+        (let* ((e (aref old i))
+               (path (aref e 0))
+               (next (and (= (aref e 2) ngit-mode-gitlink) (= (aref e 3) 0)
+                          (not (seq-some (lambda (one)
+                                                (and (equal (aref one 0) path)
+                                                     (not (equal (aref one 1) (aref e 1)))))
+                                              local))
+                          (ngit-index-lookup final path))))
+          (cond
+           ((and next (not (equal (aref next 1) (aref e 1)))) (push next writes))
+           ((and (= (aref e 2) ngit-mode-gitlink) (= (aref e 3) 0)
+                 (not (seq-some (lambda (one) (equal (aref one 0) path)) final)))
+            (push path removed)))))
+      (ngit--submodule-plan repo old removed writes nil nil 'checkout))))
 
 (defun ngit--switch-protect-untracked (repo old-tree new-tree command &optional writes)
   "Refuse untracked files that discard-changes would overwrite."
@@ -169,6 +194,12 @@
               (setq collisions
                     (append (ngit--switch-untracked-conflicts untracked path)
                             collisions)))))))
+    (setq collisions
+          (append (ngit--gitlink-obstructions
+                   repo entries
+                   (delq nil (mapcar (lambda (c) (and (/= (aref c 4) 0) (aref c 0)))
+                                     changes)))
+                  collisions))
     (when (or dirs collisions removed)
       (if (equal command "rebase-start")
           (condition-case err
@@ -187,6 +218,9 @@
 (defun ngit--reset-uptodate-p (repo index entry)
   "Check unpack-trees' stat contract without refreshing the index first."
   (or (= (ngit-wt-lstat-result (aref entry 0)) -2)
+      ;; unpack-trees never finds a gitlink out of date; a recursing
+      ;; command asks the submodule itself.
+      (= (aref entry 2) ngit-mode-gitlink)
       (let* ((pos (aref entry 4)) (mode (aref entry 2))
              (filemode (ngit-config-bool repo "core.filemode" t))
              (st (and pos (ngit-entry-lstat index entry))))
@@ -228,13 +262,23 @@
       (let* ((entry (aref old i)) (path (aref entry 0))
              (st (and (or (/= (aref entry 3) 0) (gethash path removals))
                       (ngit--checkout-leading-clear-p path) (ngit-wt-lstat path))))
-        (when (and st (= (ngit-wt-mode st) ngit-mode-tree))
+        ;; A submodule that goes away keeps its directory.
+        (when (and st (= (ngit-wt-mode st) ngit-mode-tree)
+                   (/= (aref entry 2) ngit-mode-gitlink))
           (remhash path tracked))))
     (ngit--walk-untracked
      repo (file-name-as-directory (ngit-repo-toplevel repo))
      tracked "" (ngit-ignore-global-patterns repo)
      (lambda (path) (push path untracked)) nil t)
     (setq untracked (nreverse untracked))
+    (dolist (c changes)
+      (when (/= (aref c 2) 0)
+        (let ((found (ngit--gitlink-obstructions repo old (list (aref c 0)))))
+          (when found
+            (puthash (aref c 0)
+                     (format "Untracked working tree file '%s' would be overwritten by merge."
+                             (car found))
+                     errors)))))
     (dolist (c changes)
       (let* ((path (aref c 0)) (remove (= (aref c 2) 0))
              (prefix (concat path "/"))
@@ -398,16 +442,21 @@
                      (ngit-win-validate-worktree-records deletes)
                      (ngit-win-validate-worktree-records writes)
                      (ngit-win-validate-worktree-records entries)))
+           (moves (ngit--submodule-plan
+                   repo old (mapcar (lambda (e) (aref e 0)) deletes) writes
+                   (not keep) nil 'reset rev))
            (lock (ngit-repo-lock repo (ngit-index-file repo)))
            (checked (make-hash-table :test 'eql))
            (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
       (unwind-protect
           (progn
             (aset index 0 entries)
+            (ngit--submodule-remove moves)
             (dolist (e deletes) (ngit--unlink-entry repo e))
             (dolist (e writes)
               (let ((fresh (ngit-checkout-entry repo e t)))
                 (aset entries (ngit-index-find entries (aref e 0)) fresh)))
+            (ngit--submodule-update moves)
             (ngit--reset-refresh repo index entries checked t)
             (aset index 8 nil)
             (aset index 9 nil)

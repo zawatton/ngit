@@ -8,6 +8,9 @@
 
 ;;; Code:
 
+(defvar ngit-diff--submodule-format)
+(defvar ngit-submodule-ignore-argument)
+
 (defvar ngit-diff--check)
 (defvar ngit-diff--check-lines)
 (defvar ngit-diff--check-failed)
@@ -259,6 +262,7 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
       ("--rename-empty" (setq ngit-diff--rename-empty t))
       ("--no-rename-empty" (setq ngit-diff--rename-empty nil))
       ("--ignore-submodules"
+       (setq ngit-submodule-ignore-argument (or value "all"))
        (if (null value) (setq ngit-diff--ignore-submodules 'all)
          (setq value (downcase value))
          (unless (member value '("all" "dirty" "untracked" "none"))
@@ -266,12 +270,10 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
          (setq ngit-diff--ignore-submodules
                (unless (equal value "none") (intern value)))))
       ("--submodule"
-       (setq value (or value "short"))
+       (setq value (or value "log"))
        (unless (member value '("short" "log" "diff"))
          (ngit--die-with 129 "error: failed to parse --submodule option parameter: '%s'" value))
-       ;; Submodule log and diff rendering (submodule.c) is not implemented.
-       (unless (equal value "short")
-         (ngit--die "unsupported diff option %s" arg)))
+       (setq ngit-diff--submodule-format value))
       ("--check" (setq ngit-diff--check t))
       ("--ws-error-highlight"
        (unless value
@@ -456,24 +458,6 @@ BLOBS holds the contents for a no-index diff."
                                 changes)))
       (if (and all matches) changes matches))))
 
-(defun ngit-diff--ignore-submodule-changes (changes mode)
-  "Filter gitlink CHANGES according to MODE (`all', `dirty', or `untracked')."
-  (if (not mode) changes
-    (seq-filter
-     (lambda (c)
-       (let ((gitlink (or (= (aref c 2) ngit-mode-gitlink)
-                          (= (aref c 4) ngit-mode-gitlink)))
-             (flags (aref c 6)))
-         (or (not gitlink)
-             (pcase mode
-               ('all nil)
-               ('untracked (not (and (listp flags) (memq 'untracked flags))))
-               ('dirty (not (and (listp flags)
-                                 (or (memq 'modified flags) (memq 'untracked flags))
-                                 (not (memq 'new-commits flags)))))
-               (_ t)))))
-     changes)))
-
 (defun ngit-diff-format--prepare-changes (repo changes &optional history)
   "Apply optional ignore/filter/pickaxe/rotation/check operations to CHANGES."
   (when (and ngit-diff--pickaxe (= (car ngit-diff--pickaxe) ?O))
@@ -554,6 +538,7 @@ pairs, abbreviated object names, status and quoted paths."
            (old-bin (if (and old-zero-p (not old-keep)) nil (aref c 3)))
            (new-bin (and (or (not new-zero-p)
                              (and (= new-mode ngit-mode-gitlink)
+                                  (/= status ?U)
                                   (not (and (listp (aref c 6))
                                             (memq 'new-commits (aref c 6)))))
                              reverse
@@ -929,6 +914,9 @@ of the file start, and are dropped."
             (setq bae-pre (string-to-number (nth 1 f)) bae-post (string-to-number (nth 2 f))
                   rules (cons (mapcar #'intern (split-string (nth 4 f) "," t))
                               (string-to-number (nth 3 f))))))
+         ((string-prefix-p "\0S" line)
+          (setq state nil)
+          (push (substring line 2) out))
          ((string= line "\0W") (setq state 'word-hunk))
          ((string= line "\0WEND") (setq state 'hunk))
          (t

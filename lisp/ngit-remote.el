@@ -7,6 +7,7 @@
 
 ;;; Code:
 
+(declare-function ngit-cmd-fetch "ngit-transport" (repo args))
 (require 'ngit-write)
 (require 'ngit-commit)
 (require 'ngit-branch)
@@ -192,19 +193,39 @@
 
 (defun ngit-remote--add (repo args)
   (when (equal args '("-h")) (ngit--option-help "remote add"))
-  (when (and args (string-prefix-p "-" (car args)))
-    (ngit--option-error "remote add" (car args) "error: unknown option '%s'"
-                        (string-remove-prefix "--" (string-remove-prefix "-" (car args)))))
-  (when (or (/= (length args) 2) (string-prefix-p "-" (car args)))
-    (ngit--die "usage: git remote add <name> <url>"))
-  (let ((name (car args)) (url (cadr args)))
-    (when (ngit-remote--exists-p repo name)
-      (ngit--die-with 3 "error: remote %s already exists." name))
-    (unless (ngit-remote--valid-name-p name)
-      (ngit--die "fatal: '%s' is not a valid remote name" name))
-    (ngit-config-set repo (concat "remote." name ".url") url)
-    (ngit-config-set repo (concat "remote." name ".fetch")
-                     (concat "+refs/heads/*:refs/remotes/" name "/*"))))
+  (let (fetch words)
+    (while args
+      (let ((a (pop args)))
+        (cond ((member a '("-f" "--fetch")) (setq fetch t))
+              ((equal a "--no-fetch") (setq fetch nil))
+              ((equal a "--") (setq words (append (reverse args) words) args nil))
+              ((and (string-prefix-p "-" a) (not (equal a "-")))
+               (ngit--option-error "remote add" a "error: unknown option '%s'"
+                                   (string-remove-prefix "--" (string-remove-prefix "-" a))))
+              (t (push a words)))))
+    (setq words (nreverse words))
+    (unless (= (length words) 2)
+      (ngit--die "usage: git remote add <name> <url>"))
+    (let ((name (car words)) (url (cadr words)))
+      (when (ngit-remote--exists-p repo name)
+        (ngit--die-with 3 "error: remote %s already exists." name))
+      (unless (ngit-remote--valid-name-p name)
+        (ngit--die "fatal: '%s' is not a valid remote name" name))
+      (ngit-config-set repo (concat "remote." name ".url") url)
+      (ngit-config-set repo (concat "remote." name ".fetch")
+                       (concat "+refs/heads/*:refs/remotes/" name "/*"))
+      (if (not fetch) 0
+        (ngit--emit "Updating " name "\n")
+        (ngit--flush)
+        (require 'ngit-transport)
+        (let ((status (condition-case err (ngit-cmd-fetch repo (list name))
+                        (ngit-fatal
+                         (ngit--flush)
+                         (ngit-native-write-stderr (concat (cadr err) "\n"))
+                         128))))
+          (if (= status 0) 0
+            (ngit-native-write-stderr (format "error: Could not fetch %s\n" name))
+            1))))))
 
 (defun ngit-remote--remove (repo args)
   (when (equal args '("-h")) (ngit--option-help "remote remove"))
@@ -325,7 +346,7 @@
               (t (setq end t)))))
     (let ((sub (pop args)))
       (cond
-       ((string= sub "add") (ngit-remote--add repo args) 0)
+       ((string= sub "add") (ngit-remote--add repo args))
        ((member sub '("remove" "rm")) (ngit-remote--remove repo args) 0)
        ((string= sub "rename") (ngit-remote--rename repo args) 0)
        ((string= sub "get-url") (ngit-remote--get-url repo args) 0)

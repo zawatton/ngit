@@ -12,8 +12,12 @@
 (require 'ngit-cli)
 (require 'ngit-changes)
 
+(declare-function ngit-status-submodule--limit "ngit-status-submodule" (repo))
+(declare-function ngit-status-submodule-summary "ngit-status-submodule" (repo))
+
 ;;;; ls-files / config / check-attr
 
+(defvar ngit-wt--strict-links)
 (defun ngit--octal6 (mode)
   (let ((s (format "%o" mode)))
     (concat (make-string (max 0 (- 6 (length s))) ?0) s)))
@@ -241,6 +245,7 @@ Git's remote.c uses the first branch.merge value when a branch has several."
 
 ;;;; Collecting
 
+(defvar ngit-diff--ignore-submodules)
 (defvar ngit--status-rename-override 'default
   "Command-local status rename setting, or default to use configuration.")
 
@@ -283,6 +288,13 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                                 (and ignored (if (equal ngit--status-ignored-mode "matching") t 'traditional))))
           #'string<)))
 
+(defun ngit--status-submodule-mode (repo)
+  "Return the default --ignore-submodules mode of status in REPO."
+  (let ((value (ngit-config-get repo "diff.ignoreSubmodules")))
+    (cond ((equal value "none") nil)
+          (value (intern value))
+          ((equal ngit--status-untracked-mode "no") 'untracked))))
+
 (defun ngit-status-collect (repo &optional items)
   "Return branch, merge state and staged, unmerged, unstaged and untracked paths."
   (let* ((head-raw (ngit-read-ref repo "HEAD"))
@@ -293,10 +305,17 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                               ngit--status-comparison-head head))
          (tree (and comparison-head
                     (ngit-unhex (ngit-peel repo comparison-head 'tree))))
+         (_ (when (ngit-config-get repo "status.submodulesummary")
+              ;; A bad value stops the command before any output.
+              (require 'ngit-status-submodule)
+              (ngit-status-submodule--limit repo)))
          (renames (ngit--status-renames-p repo))
+         (ngit-diff--ignore-submodules
+          (ngit--status-submodule-mode repo))
          (staged (ngit-paths-filter-changes items (ngit-diff-tree-index repo tree)))
          (unstaged (ngit-paths-filter-changes
-                    items (let ((ngit-wt--items items)) (ngit-wt-changes repo renames t))))
+                    items (let ((ngit-wt--items items)) (let ((ngit-wt--strict-links t))
+                                               (ngit-wt-changes repo renames t)))))
          (_ (unless (equal ngit--status-untracked-mode "no")
               (ngit-pathspec-directory-warning
                repo items (not (and (equal ngit--status-untracked-mode "all")
@@ -309,6 +328,11 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                              (not (equal ngit--status-ignored-mode "no")))
                     (ngit--status-other-files repo items t)))
          (unmerged nil))
+    ;; Staged changes of an ignored submodule are shown unless the command
+    ;; line says otherwise; deleted ones follow the configuration.
+    (when (equal ngit-submodule-ignore-argument "all")
+      (setq staged (ngit-submodule-filter repo staged nil)))
+    (setq unstaged (ngit-submodule-filter repo unstaged ngit-diff--ignore-submodules))
     (when renames
       (require 'ngit-rename)
       (let ((limit (ngit-config-int repo "status.renameLimit" nil)))
@@ -574,11 +598,19 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                                            (aref c 0) (aref c 8)
                                            (ngit--submodule-extra f)))))
         (ngit--emit "\n")))
+    (when (ngit-config-get repo "status.submodulesummary")
+      (require 'ngit-status-submodule)
+      (ngit-status-submodule-summary repo))
     (when untracked
       (ngit--emit "Untracked files:\n"
                   "  (use \"git add <file>...\" to include in what will be committed)\n")
       (dolist (u untracked) (ngit--emit "\t" (ngit-quote-path (ngit--status-path u)) "\n"))
       (ngit--emit "\n"))
+    (when (and (equal ngit--status-untracked-mode "no") staged)
+      (ngit--emit "Untracked files not listed"
+                  (if (ngit-config-bool repo "advice.statushints" t)
+                      " (use -u option to show untracked files)" "")
+                  "\n"))
     (when (plist-get st :ignored)
       (ngit--emit "Ignored files:\n"
                   "  (use \"git add -f <file>...\" to include in what will be committed)\n")
@@ -632,7 +664,8 @@ Git's remote.c uses the first branch.merge value when a branch has several."
         (show-stash-option 'default) (verbose 0)
         (ngit--status-rename-override 'default)
         (ngit--status-untracked-mode (or (ngit-config-get repo "status.showuntrackedfiles") "normal"))
-        (ngit--status-ignored-mode "no"))
+        (ngit--status-ignored-mode "no")
+        (ngit-submodule-ignore-argument nil))
     (while args
       (setq args (ngit--short-options args "status" "sbzv" "" '((?u . "--untracked-files"))))
       (let ((a (pop args)))
@@ -647,8 +680,8 @@ Git's remote.c uses the first branch.merge value when a branch has several."
               ((string= a "--no-branch") (setq branch-option 'no))
               ((string= a "--ahead-behind") (setq ahead-option t))
               ((string= a "--no-ahead-behind") (setq ahead-option 'no))
-              ((member a '("--porcelain" "--porcelain=v1")) (setq fmt 'porcelain))
-              ((string= a "--porcelain=v2") (setq fmt 'v2))
+              ((member a '("--porcelain" "--porcelain=v1" "--porcelain=1")) (setq fmt 'porcelain))
+              ((member a '("--porcelain=v2" "--porcelain=2")) (setq fmt 'v2))
               ((member a '("-u" "--untracked-files")) (setq ngit--status-untracked-mode "all"))
               ((or (string-prefix-p "--untracked-files=" a) (string-prefix-p "-u" a))
                (setq ngit--status-untracked-mode (substring a (if (string-prefix-p "--" a) 18 2)))
@@ -659,6 +692,14 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                (unless (member ngit--status-ignored-mode '("traditional" "matching" "no"))
                  (ngit--die "fatal: Invalid ignored mode '%s'" ngit--status-ignored-mode)))
               ((string= a "--long") (setq fmt 'long))
+              ((equal a "--no-ignore-submodules") (setq ngit-submodule-ignore-argument nil))
+              ((or (equal a "--ignore-submodules") (string-prefix-p "--ignore-submodules=" a))
+               (setq ngit-submodule-ignore-argument
+                     (if (equal a "--ignore-submodules") "all" (substring a 20)))
+               (unless (member (downcase ngit-submodule-ignore-argument)
+                               '("all" "dirty" "untracked" "none"))
+                 (ngit--die "fatal: bad --ignore-submodules argument: %s"
+                            ngit-submodule-ignore-argument)))
               ((string= a "--show-stash") (setq show-stash-option t))
               ((string= a "--no-show-stash") (setq show-stash-option nil))
               ((string= a "--no-renames") (setq ngit--status-rename-override nil))

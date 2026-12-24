@@ -152,7 +152,9 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
   (let ((line (ngit--trim-eol (ngit--read-file file))))
     (unless (string-prefix-p "gitdir: " line)
       (error "ngit: invalid gitfile format: %s" file))
-    (ngit--discovery-expand (substring line 8) dir)))
+    (ngit--discovery-expand
+     ;; Decode, or the bytes would not mix with a non-ASCII DIR.
+     (decode-coding-string (substring line 8) 'utf-8) dir)))
 
 (autoload 'ngit--other-repo-environment "ngit-setup-cold")
 
@@ -826,6 +828,8 @@ affects speed, since an object's content is fixed."
         (ngit--read-loose repo hex)
         (seq-some (lambda (store) (ngit--read-loose store hex))
                   (ngit--repo-alternates repo))
+        ;; Git knows the empty tree without its being stored.
+        (and (equal hex "4b825dc642cb6eb9a060e54bf8d69288fbee4904") (cons 'tree ""))
         (error "fatal: Not a valid object name %s" hex))))
 
 (defun ngit-object-exists-p (repo bin)

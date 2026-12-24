@@ -21,6 +21,9 @@
 (defvar ngit-inspect--default-head t
   "Whether `ngit-inspect--walk' starts at HEAD when no revision is given.")
 
+(defvar ngit-inspect--boundary nil
+  "Non-nil to have `ngit-inspect--walk' return boundary commits too.")
+
 (defun ngit-inspect--walk (repo args &optional require-revision)
   "Return commits selected by revision ARGS, preserving revision.c order."
   (setq ngit--rv-repo repo ngit--rv-commits nil ngit--rv-limited nil
@@ -30,7 +33,8 @@
         ngit--rv-max-parents -1 ngit--rv-grep ngit-inspect--grep ngit--rv-max-count -1
         ngit--rv-skip 0 ngit--rv-reverse nil ngit--rv-no-walk nil
         ngit--rv-left-right nil ngit--rv-side nil ngit--rv-cherry nil
-        ngit--rv-author-date-order nil ngit--rv-boundary nil)
+        ngit--rv-author-date-order nil
+        ngit--rv-boundary ngit-inspect--boundary)
   (let ((pending nil) (seen nil) (flags 0) (commits nil) (c nil) (graph nil)
         (cherry-pick-option nil) (cherry-mark-option nil) (single-worktree nil)
         (no-walk nil) (literal nil))

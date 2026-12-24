@@ -46,7 +46,7 @@ each change so spaces inside filenames cannot be mistaken for separators."
       (push line out))
     (concat (mapconcat #'identity (nreverse out) "\n") (if newline "\n" ""))))
 
-(defun ngit--commit-dry-status (repo all paths include only amend dry-untracked dry-verbose status-args)
+(defun ngit--commit-dry-status (repo all paths include only amend dry-verbose status-args)
   "Show the prospective commit status without changing REPO.
 ALL stages tracked work-tree changes into an in-memory index.  PATHS and
 INCLUDE use the existing partial-index selector in dry-run mode."
@@ -91,13 +91,6 @@ INCLUDE use the existing partial-index selector in dry-run mode."
                                                            (t (concat comment-prefix " "))) line))
                                            (split-string (substring body 0 -1) "\n") "\n")
                                 "\n" suffix))))
-                     (when (and (equal (car status-args) "--long")
-                                (plist-get status-state :staged)
-                                (equal (or dry-untracked (ngit-config-get repo "status.showuntrackedfiles")) "no"))
-                       (setq rendered
-                             (concat rendered
-                                     (if comment-prefix (concat comment-prefix " ") "")
-                                     "Untracked files not listed (use -u option to show untracked files)\n")))
                      (when (and (equal (car status-args) "--long")
                                 (> dry-verbose 0) (plist-get status-state :staged))
                        ;; builtin/commit.c calls wt_longstatus_print_verbose

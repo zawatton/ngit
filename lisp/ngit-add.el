@@ -253,6 +253,12 @@ name.  Items that matched something are pushed onto the third element."
             (let ((st (ngit-wt-lstat (substring text 0 slash))))
               (when (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-iflnk))
                 (ngit--die "fatal: pathspec '%s' is beyond a symbolic link" path)))
+            (let ((entry (and (< (1+ slash) (length text))
+                              (ngit-index-lookup (ngit-index-entries repo)
+                                                 (substring text 0 slash)))))
+              (when (and entry (= (aref entry 2) ngit-mode-gitlink))
+                (ngit--die "fatal: Pathspec '%s' is in submodule '%s'"
+                           path (substring text 0 slash))))
             (setq start (1+ slash)))))
       (unless update (ngit-pathspec-directory-warning repo items t)))))
 
@@ -358,7 +364,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
 (defun ngit-cmd-add (repo args)
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (chmod nil) (renormalize nil) (ignore-errors nil)
-        (paths nil))
+        (warn-embedded t) (paths nil))
     (while args
       (setq args (ngit--short-options args "add" "AuvnfN" "" nil))
       (let ((a (pop args)))
@@ -372,6 +378,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
               ((member a '("-n" "--dry-run")) (setq dry-run t))
               ((member a '("-f" "--force")) (setq force t))
               ((member a '("-N" "--intent-to-add")) (setq ita t))
+              ((string= a "--no-warn-embedded-repo") (setq warn-embedded nil))
               ((ngit--option-stop-p a) (setq paths (append (reverse args) paths) args nil))
               ((and (string= a "--pathspec-from-file") (null args))
                (require 'ngit-cli-options)
@@ -450,9 +457,10 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                         (ngit-native-write-stderr
                          (format "error: '%s' does not have a commit checked out\n" p))
                         (ngit--die "fatal: adding files failed"))
-                      (ngit-native-write-stderr
-                       (format "warning: adding embedded git repository: %s\n" name))
-                      (unless hinted
+                      (when warn-embedded
+                        (ngit-native-write-stderr
+                         (format "warning: adding embedded git repository: %s\n" name)))
+                      (unless (or hinted (not warn-embedded))
                         (setq hinted t)
                         (ngit-add--embedded-hint repo name))
                       (push (if ita

@@ -41,6 +41,8 @@
 (require 'ngit-cli)
 (require 'ngit-xdiff)
 
+(declare-function ngit-submodule-filter "ngit-changes" (repo changes fallback))
+
 ;;;; Commit objects
 
 (defvar ngit-diff--zero nil
@@ -814,7 +816,7 @@ on whatever branch, so the result is kept for a second look at C."
                            parent
                            (equal (ngit--literal-entry repo old ngit--rv-follow)
                                   (ngit--literal-entry repo new ngit--rv-follow)))
-                (ngit-diff-trees repo old new)))
+                (ngit-submodule-filter repo (ngit-diff-trees repo old new) 'config)))
              (selected nil) (found nil))
         (dolist (ch (seq-filter (lambda (ch) (ngit--follow-path-p (aref ch 0))) changes))
           (when (and parent (string= (aref ch 0) ngit--rv-follow))
@@ -2892,7 +2894,8 @@ NUL path fields remain grouped in their record."
       (unless (eq base 'root) (ngit--parse base))
       (if ngit--rv-follow (ngit--follow-changes repo c base)
       (let* ((old-tree (and (not (eq base 'root)) (ngit--tree-bin base)))
-             (changes (ngit-diff-trees repo old-tree (ngit--tree-bin c))))
+             (changes (ngit-submodule-filter
+                       repo (ngit-diff-trees repo old-tree (ngit--tree-bin c)) 'config)))
         (when (and ngit--rv-paths (not ngit--ld-full-diff))
           (setq changes (seq-filter (lambda (ch) (eq (ngit--log-path-class (aref ch 0) nil
                                                                   (or (= (aref ch 2) #o160000)
@@ -3229,7 +3232,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                          "--stat=" "--stat-width=" "--stat-name-width="
                          "--stat-graph-width=" "--stat-count=" "--dirstat="
                          "--ws-error-highlight=" "--diff-filter=" "--rotate-to="
-                         "--skip-to=" "--inter-hunk-context=" "--submodule="
+                         "--skip-to=" "--inter-hunk-context=" "--submodule=" "--ignore-submodules="
                          "--pickaxe-string=" "--find-object="))
              found)
          (or (and (= short ?-) (member arg
@@ -3242,7 +3245,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                                         "--textconv" "--no-textconv" "--pickaxe-regex"
                                         "--pickaxe-all" "--ita-visible-in-index"
                                         "--ita-invisible-in-index" "--rename-empty"
-                                        "--no-rename-empty" "--submodule" "--ws-error-highlight"
+                                        "--no-rename-empty" "--submodule" "--ignore-submodules" "--ws-error-highlight"
                                         "--diff-filter" "--rotate-to" "--skip-to"
                                         "--inter-hunk-context" "--stat-width"
                                         "--stat-name-width" "--stat-graph-width" "--stat-count"

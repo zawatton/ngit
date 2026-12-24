@@ -219,6 +219,7 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
          (ngit--checkout-attr-cache (make-hash-table :test 'equal))
          (ngit--checkout-leading-cache (make-hash-table :test 'equal))
          (checked (make-hash-table :test 'eql))
+         (moves nil)
          (_ (progn (ngit-win-validate-worktree-records old)
                    (ngit-win-validate-worktree-records changes)
                    (when (ngit-windows-p)
@@ -285,6 +286,10 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
               (setq i (1+ i)))
             (when rejected
               (ngit--die "fatal: Could not reset index file to revision '%s'." rev)))
+          (setq moves (ngit--submodule-plan
+                       repo old (mapcar (lambda (e) (aref e 0)) removed) targets
+                       t t 'reset rev))
+          (ngit--submodule-remove moves)
           (setq i 0)
           (clrhash ngit--checkout-leading-cache)
           ;; Remove tracked paths first, so file/directory replacements can be
@@ -310,6 +315,7 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
                           (puthash pos t checked))
                       (aset entries i fresh))))))
             (setq i (1+ i)))
+          (ngit--submodule-update moves)
           (when stats
             (let ((raw (aref index 1)) (parts nil) (start 0))
               (dolist (patch (nreverse stats))
@@ -351,6 +357,11 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
 (autoload 'ngit--reset-preserving "ngit-worktree-unpack")
 
 (defun ngit-cmd-reset (repo args)
+  (let* ((split (ngit--recurse-args repo args))
+         (ngit-submodule-recursing (car split)))
+    (ngit--reset-command repo (cdr split))))
+
+(defun ngit--reset-command (repo args)
   (let ((mode nil) (quiet nil) (rest nil) (rev "HEAD") (paths nil) (explicit nil) (oid nil))
     (while args
       (setq args (ngit--short-options args "reset" "q" "" nil))

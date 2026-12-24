@@ -23,6 +23,9 @@
 
 (require 'ngit-diff-format)
 
+(defvar ngit-diff--submodule-format)
+(defvar ngit-submodule-ignore-argument)
+
 (declare-function ngit-history-output-write-file "ngit-history-output")
 
 (defvar ngit-diff--check)
@@ -145,7 +148,7 @@ With --reverse the commits are counted before they are selected."
                          "--ext-diff" "--no-ext-diff" "--textconv" "--no-textconv"
                          "--pickaxe-regex" "--pickaxe-all" "--ita-visible-in-index"
                          "--ita-invisible-in-index" "--rename-empty" "--no-rename-empty"
-                         "--submodule" "--ws-error-highlight" "--diff-filter"
+                         "--submodule" "--ignore-submodules" "--ws-error-highlight" "--diff-filter"
                          "--rotate-to" "--skip-to" "--inter-hunk-context"
                          "--stat" "--stat-width" "--stat-name-width"
                          "--stat-graph-width" "--stat-count" "--dirstat"
@@ -153,7 +156,7 @@ With --reverse the commits are counted before they are selected."
                          "--no-compact-summary" "-S" "-G" "--pickaxe-string"
                          "--find-object"))
              (string-match-p
-              "\\`--\\(?:output=\\|line-prefix=\\|src-prefix=\\|dst-prefix=\\|output-indicator-.*=\\|stat=\\|stat-width=\\|stat-name-width=\\|stat-graph-width=\\|stat-count=\\|dirstat=\\|ws-error-highlight=\\|diff-filter=\\|rotate-to=\\|skip-to=\\|inter-hunk-context=\\|submodule=\\|pickaxe-string=\\|find-object=\\)"
+              "\\`--\\(?:output=\\|line-prefix=\\|src-prefix=\\|dst-prefix=\\|output-indicator-.*=\\|stat=\\|stat-width=\\|stat-name-width=\\|stat-graph-width=\\|stat-count=\\|dirstat=\\|ws-error-highlight=\\|diff-filter=\\|rotate-to=\\|skip-to=\\|inter-hunk-context=\\|submodule=\\|ignore-submodules=\\|pickaxe-string=\\|find-object=\\)"
               arg)))
         ((memq (aref arg 1) '(?S ?G)) t)
         ((memq (aref arg 1) '(?W ?D ?a)) (= (length arg) 2)))))
@@ -166,12 +169,12 @@ With --reverse the commits are counted before they are selected."
                     "--textconv" "--no-textconv" "--pickaxe-regex"
                     "--pickaxe-all" "--ita-visible-in-index"
                     "--ita-invisible-in-index" "--rename-empty"
-                    "--no-rename-empty" "--submodule" "--check"
+                    "--no-rename-empty" "--submodule" "--ignore-submodules" "--check"
                     "--ws-error-highlight" "--diff-filter" "--rotate-to"
                     "--skip-to" "--inter-hunk-context" "-S" "-G"
                     "--pickaxe-string" "--find-object"))
       (seq-some (lambda (prefix) (string-prefix-p prefix arg))
-                '("-S" "-G" "--inter-hunk-context=" "--submodule="
+                '("-S" "-G" "--inter-hunk-context=" "--submodule=" "--ignore-submodules="
                   "--ws-error-highlight=" "--diff-filter=" "--rotate-to="
                   "--skip-to=" "--pickaxe-string=" "--find-object="))))
 
@@ -241,6 +244,8 @@ With --reverse the commits are counted before they are selected."
                    (ngit-diff--rename-empty t) (ngit-diff--rotate-to nil)
                    (ngit-diff--skip-to nil) (ngit-diff--ws-error-highlight nil)
                    (ngit-diff--ignore-submodules nil)
+                   (ngit-submodule-ignore-argument nil)
+                   (ngit-diff--submodule-format nil)
                    (ngit-diff-format--src-prefix nil) (ngit-diff-format--dst-prefix nil)
                    (ngit-diff-format--line-prefix "")
                    (ngit-diff-format--indicator-new nil)

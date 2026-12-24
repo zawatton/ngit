@@ -607,7 +607,9 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
 (defun ngit--commit-diffstat (repo old-tree new-tree)
   "Emit git's shortstat and summary from OLD-TREE (nil = empty) to NEW-TREE."
   (require 'ngit-rename)
-  (let ((changes (ngit-diffcore-rename repo (ngit-diff-trees repo old-tree new-tree)))
+  (let ((changes (ngit-diffcore-rename
+                    repo (ngit-submodule-filter repo (ngit-diff-trees repo old-tree new-tree)
+                                                'config)))
         (files 0) (adds 0) (dels 0) (summary nil))
     (dolist (c changes)
       (let* ((path (aref c 0)) (status (aref c 1))
@@ -935,7 +937,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
           (ngit--commit-dry-status
            repo all paths include
            (or only (and fixup (string-prefix-p "reword:" fixup)))
-           amend dry-untracked dry-verbose status-args))
+           amend dry-verbose status-args))
     (if (and (not ngit-commit-reword-partial)
              (or paths include only
                  (and fixup (string-prefix-p "reword:" fixup))))

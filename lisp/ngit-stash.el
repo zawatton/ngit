@@ -12,6 +12,10 @@
 (require 'ngit-command-paths)
 (require 'ngit-switch)
 
+(declare-function ngit-submodule-modules "ngit-submodule-common" (repo &optional entries))
+(declare-function ngit-submodule-by-path "ngit-submodule-common" (modules path))
+(declare-function ngit-submodule-config "ngit-submodule-common" (repo name variable))
+(defvar ngit-submodule--parsed)
 (defvar ngit-diff--inter-hunk-context)
 (defvar ngit-patch--index-result)
 (defvar ngit--invocation-directory)
@@ -263,52 +267,25 @@
   (and (memq (aref change 2) '(0 #o160000))
        (memq (aref change 4) '(0 #o160000))))
 
-(defun ngit--stash-modules (repo entries base)
-  "Read UTF-8 module settings from the worktree, index, then HEAD."
-  (let* ((file (expand-file-name ".gitmodules" (ngit-repo-toplevel repo)))
-         (entry (ngit-index-lookup entries ".gitmodules"))
-         (head-entry (and (not entry) (ngit--literal-entry repo base ".gitmodules")))
-         (oid (or (and entry (aref entry 1)) (cdr head-entry)))
-         (modules (ngit--config-parse
-                   (decode-coding-string
-                    (or (and (file-exists-p file) (ngit--read-file file))
-                        (and oid (cdr (ngit-read-object repo oid))) "") 'utf-8)))
-         (out nil))
-    ;; submodule-config.c warns while parsing, even if config overrides the
-    ;; invalid value or an ordinary path makes the change check succeed.
-    (dolist (setting modules)
-      (if (and (string-prefix-p "submodule." (car setting))
-               (string-suffix-p ".ignore" (car setting))
-               (stringp (cdr setting))
-               (not (member (cdr setting) '("all" "dirty" "untracked" "none"))))
-          (ngit-native-write-stderr
-           (format "warning: Invalid parameter '%s' for config option '%s'\n"
-                   (cdr setting) (car setting)))
-        (push setting out)))
-    (nreverse out)))
+(defun ngit--stash-modules (repo entries)
+  "Read .gitmodules from the work tree, the index, then HEAD."
+  (require 'ngit-submodule-common)
+  (ngit-submodule-modules repo entries))
 
 (defun ngit--stash-submodule-change-p (repo change modules)
   "Apply the per-module override to stash's initial ignore-all setting."
-  (let ((path (decode-coding-string (aref change 0) 'utf-8)) key)
-    (dolist (entry modules)
-      (when (and (string-prefix-p "submodule." (car entry))
-                 (string-suffix-p ".path" (car entry))
-                 (equal (cdr entry) path))
-        (setq key (concat (substring (car entry) 0 -5) ".ignore"))))
-    (let ((configured nil))
-      (when key
-        (dolist (entry (ngit-config-entries repo))
-          (when (equal (decode-coding-string (car entry) 'utf-8) key)
-            (setq configured (cdr entry)))))
-      (let ((ignore (or configured (cdr (assoc key (reverse modules))) "all"))
-            (flags (aref change 6)))
-        (unless (member ignore '("all" "dirty" "untracked" "none"))
-          (ngit--die "fatal: bad --ignore-submodules argument: %s" ignore))
-        (and (not (string= ignore "all"))
-             (or (not (equal (aref change 3) (aref change 5)))
-                 (and (string= ignore "none")
-                      (or (memq 'modified flags) (memq 'untracked flags)))
-                 (and (string= ignore "untracked") (memq 'modified flags))))))))
+  (let* ((module (ngit-submodule-by-path modules (aref change 0)))
+         (configured (and module (ngit-submodule-config
+                                  repo (plist-get module :name) "ignore")))
+         (ignore (or configured (plist-get module :ignore) "all"))
+         (flags (aref change 6)))
+    (unless (member ignore '("all" "dirty" "untracked" "none"))
+      (ngit--die "fatal: bad --ignore-submodules argument: %s" ignore))
+    (and (not (string= ignore "all"))
+         (or (not (equal (aref change 3) (aref change 5)))
+             (and (string= ignore "none")
+                  (or (memq 'modified flags) (memq 'untracked flags)))
+             (and (string= ignore "untracked") (memq 'modified flags))))))
 
 (defun ngit--stash-module-candidates (index paths items changes &optional staged)
   "Include clean gitlinks in diff-files order for ignore config validation."
@@ -382,6 +359,12 @@ Return nil when it fails: the stash is then kept and so are the changes."
      (ngit--die-with 1 "%s%s" (cadr err) (if quiet "" (concat "\n" message))))))
 
 (defun ngit--stash-push (repo args &optional option-command create)
+  ;; Stash judges submodule changes itself (`ngit--stash-submodule-change-p').
+  ;; Keep the general comparison from reading the ignore settings too.
+  (let ((ngit-submodule-ignore-argument "none"))
+    (ngit--stash-push-1 repo args option-command create)))
+
+(defun ngit--stash-push-1 (repo args option-command create)
   (setq option-command (or option-command "stash push"))
   (when (and (not create) (equal args '("-h"))) (ngit--option-help option-command))
   (let ((message (and create (mapconcat #'identity args " ")))
@@ -454,7 +437,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
       (let* ((modules 'unread)
              (settings (lambda ()
                          (when (eq modules 'unread)
-                           (setq modules (ngit--stash-modules repo old base)))
+                           (setq modules (ngit--stash-modules repo old)))
                          modules))
              (changed (lambda (c)
                         (or (not (ngit--stash-gitlink-change-p c))
@@ -475,7 +458,12 @@ Return nil when it fails: the stash is then kept and so are the changes."
               ;; and no pathspec, so it can emit a second parse warning.
               (when (seq-some #'ngit--stash-gitlink-change-p staged)
                 (condition-case err
-                    (let ((child-modules (ngit--stash-modules repo old base)))
+                    (let ((child-modules
+                           ;; A separate process in Git, so it warns again.
+                           (progn (require 'ngit-submodule-common)
+                                  (let ((ngit-submodule--parsed
+                                         (make-hash-table :test 'equal)))
+                                    (ngit--stash-modules repo old)))))
                       (dolist (c staged)
                         (when (ngit--stash-gitlink-change-p c)
                           (ngit--stash-submodule-change-p repo c child-modules))))
@@ -550,6 +538,10 @@ Return nil when it fails: the stash is then kept and so are the changes."
                 (push c work-changes)
                 (when (and st entry (= (ngit-wt-mode st) ngit-mode-tree))
                   (setq mode (aref entry 2) bin (aref entry 1) st nil))
+                ;; Git does not record where a submodule's HEAD has moved.
+                (when (and entry (= mode ngit-mode-gitlink)
+                           (= (aref entry 2) ngit-mode-gitlink))
+                  (setq bin (aref entry 1)))
                 (when (and entry (= mode 0) (not base-file))
                   (setq mode (aref entry 2) bin (aref entry 1)))
                 ;; The worktree diff is against HEAD, even for a staged removal.

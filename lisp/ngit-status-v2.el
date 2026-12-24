@@ -2,6 +2,25 @@
 
 (require 'ngit-status)
 
+(defun ngit-status-v2--unmerged-sub (repo path stages stat)
+  "Return the submodule field of the unmerged PATH with STAGES and lstat STAT."
+  (let ((ours (aref stages 2))
+        (directory (and stat (= (ngit-wt-mode stat) ngit-mode-tree))))
+    (if (not (or directory
+                 (seq-some (lambda (n)
+                             (and (aref stages n)
+                                  (= (aref (aref stages n) 2) ngit-mode-gitlink)))
+                           '(1 2 3))))
+        "N..."
+      ;; The work tree is compared with our side only.
+      (let ((flags (and ours directory
+                        (cdr (ngit-submodule-state repo path (aref ours 1))))))
+        (unless (and ours (= (aref ours 2) ngit-mode-gitlink))
+          (setq flags (and (memq 'new-commits flags) '(new-commits))))
+        (concat "S" (if (memq 'new-commits flags) "C" ".")
+                (if (memq 'modified flags) "M" ".")
+                (if (memq 'untracked flags) "U" "."))))))
+
 (defun ngit--status-v2 (repo st &optional zero show-branch show-ab show-stash)
   "Emit porcelain v2 records; ZERO selects NUL separators and branch flags control headers."
   (let ((staged (make-hash-table :test 'equal))
@@ -41,7 +60,7 @@
              (ib (and e (not ita) (aref e 1)))
              (old (or (and x (aref x 8)) (and y (aref y 8))))
              (flags (and y (aref y 6)))
-             (sub (if (= im ngit-mode-gitlink)
+             (sub (if (or (= im ngit-mode-gitlink) (= hm ngit-mode-gitlink))
                       (concat "S" (if (and (listp flags) (memq 'new-commits flags)) "C" ".")
                               (if (and (listp flags) (memq 'modified flags)) "M" ".")
                               (if (and (listp flags) (memq 'untracked flags)) "U" ".")) "N...")))
@@ -57,10 +76,14 @@
     (dolist (c (plist-get st :unmerged))
       (let* ((g (aref c 6)) (path (aref c 0)) (stat (ngit-wt-lstat path))
              (xy (aref [nil "DD" "AU" "UD" "UA" "DU" "AA" "UU"] (ngit-index-stage-mask g))))
-        (ngit--emit "u " xy " N...")
+        (ngit--emit "u " xy " " (ngit-status-v2--unmerged-sub repo path g stat))
         (dolist (stage '(1 2 3))
           (ngit--emit " " (ngit--octal6 (if (aref g stage) (aref (aref g stage) 2) 0))))
-        (ngit--emit " " (ngit--octal6 (if stat (ngit-wt-mode stat) 0)))
+        (ngit--emit " " (ngit--octal6
+                          (cond ((not stat) 0)
+                                ;; A directory is a gitlink to the index.
+                                ((= (ngit-wt-mode stat) ngit-mode-tree) ngit-mode-gitlink)
+                                (t (ngit-wt-mode stat)))))
         (dolist (stage '(1 2 3))
           (ngit--emit " " (if (aref g stage) (ngit-hex (aref (aref g stage) 1)) zero-oid)))
         (ngit--emit " " (if zero path (ngit-quote-path (ngit--status-path path))) eol)))

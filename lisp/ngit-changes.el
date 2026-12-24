@@ -239,11 +239,39 @@ second keeps the first three)."
   (let ((cached (aref (ngit-index-stat index entry) 4)))
     (and (/= cached 0) (/= cached (logand (aref st 2) #xffffffff)))))
 
+(defvar ngit-submodule-ignore-argument nil
+  "The value of --ignore-submodules given to this command, or nil.")
+
+(autoload 'ngit-submodule-ignore-mode "ngit-submodule-ignore")
+(autoload 'ngit-submodule-ignore-filter "ngit-submodule-ignore")
+
+(defvar ngit-diff--submodule-format nil
+  "The value of --submodule given to this command, or nil.")
+
+(autoload 'ngit-submodule-format-emit "ngit-submodule-format")
+
+(defun ngit-submodule-format (repo)
+  "Return `log' or `diff' as a string if patches of REPO show submodules so."
+  (let ((value (or ngit-diff--submodule-format (ngit-config-get repo "diff.submodule"))))
+    (and (member value '("log" "diff")) value)))
+
+(defun ngit-submodule-change-p (c)
+  "Whether change C has a gitlink on either side."
+  (or (eql (aref c 2) ngit-mode-gitlink) (eql (aref c 4) ngit-mode-gitlink)))
+
+(defun ngit-submodule-filter (repo changes fallback)
+  "Apply `ngit-submodule-ignore-filter' when CHANGES have a gitlink."
+  (if (seq-some #'ngit-submodule-change-p changes)
+      (ngit-submodule-ignore-filter repo changes fallback)
+    changes))
+
 (defun ngit-submodule-state (repo path index-bin)
   "Return (HEAD-BIN . FLAGS) for the submodule checked out at PATH."
   (let* ((top (ngit-repo-toplevel repo))
-         (dir (expand-file-name (decode-coding-string path 'utf-8) top)))
-    (if (not (file-exists-p (expand-file-name ".git" dir)))
+         (dir (expand-file-name (decode-coding-string path 'utf-8) top))
+         (mode (ngit-submodule-ignore-mode
+                repo path (bound-and-true-p ngit-diff--ignore-submodules))))
+    (if (or (eq mode 'all) (not (file-exists-p (expand-file-name ".git" dir))))
         (cons index-bin nil)
       (ngit-with-other-repo
         (let* ((sub (ngit-discover dir))
@@ -251,13 +279,14 @@ second keeps the first three)."
                (head-bin (and head (ngit-unhex head)))
                (flags nil))
           (unless (equal head-bin index-bin) (push 'new-commits flags))
-          (let ((dirty (unwind-protect
-                           (ngit-repo-dirtiness
-                            sub (or (eq (bound-and-true-p ngit-diff--ignore-submodules) 'untracked)
-                                    (equal (ngit-config-get sub "status.showUntrackedFiles") "no")))
-                         (ngit-wt-setup top))))
-            (when (memq 'untracked dirty) (push 'untracked flags))
-            (when (memq 'modified dirty) (push 'modified flags)))
+          (unless (eq mode 'dirty)
+            (let ((dirty (unwind-protect
+                             (ngit-repo-dirtiness
+                              sub (or (eq mode 'untracked)
+                                      (equal (ngit-config-get sub "status.showUntrackedFiles") "no")))
+                           (ngit-wt-setup top))))
+              (when (memq 'untracked dirty) (push 'untracked flags))
+              (when (memq 'modified dirty) (push 'modified flags))))
           (cons (or head-bin index-bin) flags))))))
 
 (declare-function ngit-paths-match-p "ngit-paths" (items path))
@@ -287,6 +316,11 @@ Files outside them are not read, so no filter runs on them.")
       ;; The caller filters the changes again by its own submodule rule.
       (and (= (aref entry 2) ngit-mode-gitlink)
            (ngit-pathspec-gitlink-match-p items (aref entry 0)))))
+
+(declare-function ngit--die "ngit-cli" (fmt &rest args))
+
+(defvar ngit-wt--strict-links nil
+  "Non-nil in status and diff, where a linked submodule path is an error.")
 
 (defun ngit-wt-changes (repo &optional want-data size-shortcut selected filemode-policy diff-items)
   "Return the changes from REPO's index to its work tree.
@@ -338,13 +372,18 @@ element is the certified core.filemode boolean; nil reads current config."
             (cond
              ((null st)
               (push (ngit-change name ?D mode (aref e 1) 0 nil) out))
-             ((= mode ngit-mode-gitlink)
-              (when (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
+             ((and (= mode ngit-mode-gitlink)
+                   (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))
                 (let ((state (ngit-submodule-state repo name (aref e 1))))
                   (when (cdr state)
                     (push (ngit-change name ?M mode (aref e 1) mode (car state) (cdr state))
-                          out)))))
+                          out))))
              (t
+              ;; As Git, a link where a submodule belongs is an error.
+              (when (and ngit-wt--strict-links (= mode ngit-mode-gitlink)
+                         (= (ngit-wt-mode st) ngit-mode-symlink))
+                (ngit--die "error: expected submodule path '%s' not to be a symbolic link"
+                           (decode-coding-string name 'utf-8)))
               (let ((wmode (ngit-wt-mode st)))
                 (when (and (not filemode) (= (logand wmode #o170000) #o100000)
                            (= (logand mode #o170000) #o100000))
@@ -604,12 +643,25 @@ repositories are still reported as \"dir/\"."
 
 (defun ngit-repo-dirtiness (repo &optional ignore-untracked)
   "Return a list with `modified' and/or `untracked' for REPO's work tree."
-  (let ((flags nil)
-        (head (ngit-resolve-ref repo "HEAD")))
-    (when (or (ngit-diff-tree-index repo (and head (ngit-unhex (ngit-peel repo head 'tree))))
-              (ngit-wt-changes repo nil t))
-      (push 'modified flags))
-    (when (and (not ignore-untracked) (ngit-untracked repo t))
+  (let* ((flags nil)
+         (head (ngit-resolve-ref repo "HEAD"))
+         (ngit-submodule-ignore-argument nil)
+         (ngit-diff--ignore-submodules
+          (let ((value (ngit-config-get repo "diff.ignoreSubmodules")))
+            (if (equal value "none") nil
+              (or (and value (intern value)) (and ignore-untracked 'untracked)))))
+         (staged (ngit-diff-tree-index repo (and head (ngit-unhex (ngit-peel repo head 'tree)))))
+         (unstaged (ngit-wt-changes repo nil t)))
+    ;; As `git status --porcelain=2' is read: a nested submodule that only
+    ;; has untracked files counts as untracked content.
+    (dolist (c unstaged)
+      (let ((own (aref c 6)))
+        (if (and (ngit-submodule-change-p c) (equal own '(untracked)))
+            (push 'untracked flags)
+          (when (and (consp own) (memq 'untracked own)) (push 'untracked flags))
+          (push 'modified flags))))
+    (when staged (push 'modified flags))
+    (when (and (not ignore-untracked) (not (memq 'untracked flags)) (ngit-untracked repo t))
       (push 'untracked flags))
     flags))
 

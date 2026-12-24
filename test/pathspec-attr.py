@@ -75,11 +75,12 @@ NO_SELECTOR = {
                      'for-each-ref', 'merge-base', 'upload-pack', 'receive-pack',
                      'commit-tree', 'mktree', 'mktag', 'read-tree', 'merge-tree', 'update-ref',
                      'unpack-file', 'check-ref-format', 'interpret-trailers', 'notes',
-                     'stripspace', 'var'), 'no file-selection pathspec in the implemented CLI'),
+                     'stripspace', 'var', 'bundle'), 'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
 SOURCE_POLICY['unimplemented_path_form'] = {
     'commit': 'Git accepts attr through builtin/commit.c; ngit implements whole-index commits only',
+    'submodule': 'paths use the shared matcher; attr magic is not compared here',
 }
 cli = (ROOT / 'lisp/ngit-cli.el').read_text().split('(defconst ngit--commands', 1)[1].split('(defun ', 1)[0]
 IMPLEMENTED_COMMANDS = re.findall(r'\("([^"\n]+)" \.', cli)

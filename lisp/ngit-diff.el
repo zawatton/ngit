@@ -24,6 +24,7 @@
                   (command arg))
 
 (defvar ngit-wt--items)
+(defvar ngit-wt--strict-links)
 (defvar ngit-rename-limit-warning)
 (defvar ngit-diff-format--src-prefix nil)
 (defvar ngit-diff-format--dst-prefix nil)
@@ -925,15 +926,29 @@ worker (`ngit-diff--parallel-off') nothing splits."
                           (concat "Subproject commit " (ngit-hex (aref c 3)) "-dirty\n"))
                          ((and (> (length c) 10) (aref c 10)) (aref c 10))))
          (new-bin (aref c 5))
-         (external (ngit-diff--external repo old-path)))
+         (external (ngit-diff--external repo old-path))
+         (submodule (and (ngit-submodule-change-p c) (ngit-submodule-format repo))))
     (cond
      (external (ngit-diff-helper-run-change repo external c))
+     ;; A work tree submodule back at the recorded commit has no patch.
+     ((and (= old-mode ngit-mode-gitlink) (= new-mode ngit-mode-gitlink)
+           (aref c 3) (equal (aref c 3) new-bin) (not dirty)
+           (not (memq (aref c 1) '(?R ?C)))))
+     ((and submodule (memq old-mode (list 0 ngit-mode-gitlink))
+           (memq new-mode (list 0 ngit-mode-gitlink)))
+      (ngit-submodule-format-emit repo submodule path
+                                  (and (/= old-mode 0) (aref c 3))
+                                  (and (/= new-mode 0) new-bin) flags reverse))
      ((and (aref c 3) (or new-bin (aref c 7))
            (/= (logand old-mode #o170000) (logand new-mode #o170000)))
-          (ngit--emit-patch-part repo old-path (if ngit-diff--blob-pair old-path path)
-                                 old-mode (aref c 3) old-data 0 nil nil nil nil ctx reverse)
-          (ngit--emit-patch-part repo (if ngit-diff--blob-pair path old-path) path
-                                 0 nil nil new-mode new-bin (aref c 7) nil nil ctx reverse))
+          (if (and submodule (= old-mode ngit-mode-gitlink))
+              (ngit-submodule-format-emit repo submodule path (aref c 3) nil nil reverse)
+            (ngit--emit-patch-part repo old-path (if ngit-diff--blob-pair old-path path)
+                                   old-mode (aref c 3) old-data 0 nil nil nil nil ctx reverse))
+          (if (and submodule (= new-mode ngit-mode-gitlink))
+              (ngit-submodule-format-emit repo submodule path nil new-bin flags reverse)
+            (ngit--emit-patch-part repo (if ngit-diff--blob-pair path old-path) path
+                                   0 nil nil new-mode new-bin (aref c 7) nil nil ctx reverse)))
      (t
       (ngit--emit-patch-part repo old-path path old-mode (aref c 3) old-data new-mode new-bin
                              (aref c 7) new-dirty
@@ -1477,6 +1492,8 @@ a path outside the work tree, two paths are compared
         (ngit-diff--ita-visible nil)
         (ngit-diff--rename-empty t)
         (ngit-diff--check nil) (ngit-diff--check-lines nil)
+        (ngit-submodule-ignore-argument nil)
+        (ngit-diff--submodule-format nil)
         (ngit-diff--ignore-submodules
          (let ((value (ngit-config-get repo "diff.ignoreSubmodules")))
            (if value
@@ -1883,13 +1900,15 @@ a path outside the work tree, two paths are compared
                                                 (head (ngit--tree-of repo "HEAD"))))))
             (revs
              (let* ((index-changes (ngit-diff-tree-index repo (ngit--tree-of repo (car revs))))
-                    (wt-changes (ngit-wt-changes repo t nil nil nil (cons t items))))
+                    (wt-changes (let ((ngit-wt--strict-links t))
+                                   (ngit-wt-changes repo t nil nil nil (cons t items)))))
                (when (memq 'raw formats)
                  (setq raw-zero-paths (make-hash-table :test 'equal))
                  (dolist (c wt-changes) (puthash (aref c 0) t raw-zero-paths)))
                (ngit--compose-tree-wt repo index-changes wt-changes)))
               (t
-               (let ((wt-changes (let ((ngit-wt--items items))
+               (let ((wt-changes (let ((ngit-wt--items items)
+                                       (ngit-wt--strict-links t))
                                    (ngit-wt-changes repo t nil nil nil (cons t items)))))
                  (when (memq 'raw formats)
                    (setq raw-zero-paths t))
@@ -1909,10 +1928,7 @@ a path outside the work tree, two paths are compared
         (setq changes (seq-filter (lambda (c)
                                     (string-prefix-p ngit-diff--relative-prefix (aref c 0)))
                                   changes)))
-      (when (memq ngit-diff--ignore-submodules '(all dirty))
-        (require 'ngit-diff-format)
-        (setq changes (ngit-diff--ignore-submodule-changes
-                       changes ngit-diff--ignore-submodules)))
+      (setq changes (ngit-submodule-filter repo changes ngit-diff--ignore-submodules))
       (when (and ngit-diff--ita-visible (null revs))
         (if cached
             (let ((empty-bin (ngit-hash-blob "")) (ita nil))
@@ -2038,6 +2054,7 @@ a path outside the work tree, two paths are compared
        (let ((texts (and (not ngit-diff--check)
                          (eq out 'patch) (= (length revs) 2) (cdr changes)
                          (not (seq-some #'ngit--unmerged-stages changes))
+                         (not (seq-some #'ngit-submodule-change-p changes))
                          (ngit-diff--parallel-texts
                           (lambda (c) (ngit--emit-patch repo c ctx reverse-diff)) changes
                           (lambda ()

@@ -14,6 +14,8 @@
 (require 'ngit-merge-driver)
 (require 'ngit-merge-rename)
 
+(declare-function ngit-merge-submodule "ngit-merge-submodule" (repo path base ours theirs depth))
+
 (defvar ngit-merge-ancestor-label "merged common ancestors")
 (defvar ngit-merge-marker-extra 0)
 (defvar ngit-merge-in-memory nil
@@ -232,6 +234,12 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                                        (if both "both of them" "one of them")
                                        " so each can be recorded somewhere.")))
               (push other records))))
+         ((and o th (= (aref o 2) #o160000) (= (aref th 2) #o160000))
+          (require 'ngit-merge-submodule)
+          (let ((merged (ngit-merge-submodule repo path b o th depth)))
+            (aset rec 4 (nth 0 merged))
+            (aset rec 5 (or (eq (aref rec 7) 'path-conflict) (not (nth 1 merged))))
+            (aset rec 6 (append (aref rec 6) (nth 2 merged)))))
          ((and o th)
           (let* ((labels (aref rec 8))
                  (ngit-merge-ancestor-label (if labels (car labels) ngit-merge-ancestor-label))
@@ -502,7 +510,13 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             (aset index 0 merged)
             ;; unpack_trees builds a new index, without resolve-undo data.
             (aset index 8 nil)
-            (dolist (e deletes) (ngit--unlink-entry repo e))
+            (dolist (e deletes)
+              ;; A submodule that stays one keeps its directory.
+              (unless (and (= (aref e 2) #o160000)
+                           (seq-some (lambda (n) (and (= (aref n 2) #o160000)
+                                                      (equal (aref n 0) (aref e 0))))
+                                     merged))
+                (ngit--unlink-entry repo e)))
             (dolist (e writes)
               (puthash (aref e 0) (ngit-checkout-entry repo e t) fresh))
             (setq i 0)

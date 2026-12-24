@@ -10,6 +10,8 @@
 (require 'ngit-lines)
 (require 'ngit-paths)
 
+(declare-function ngit-config-bool "ngit-config" (repo key default))
+
 (defvar ngit-grep--tokens nil)
 
 (defun ngit-grep--plain-p (pat)
@@ -231,7 +233,8 @@ Files without them can be searched as bytes."
 (declare-function ngit-grep--pattern-file "ngit-grep-options" (file))
 (declare-function ngit-grep--directory-files "ngit-grep-options" (repo index path-matches opts))
 (declare-function ngit-grep--or "ngit-grep-options" ())
-(declare-function ngit-grep--tree "ngit-grep-options" (repo bin prefix paths))
+(declare-function ngit-grep--tree "ngit-grep-options" (repo bin prefix paths &optional recurse))
+(declare-function ngit-grep--submodule-index "ngit-grep-options" (repo path cached path-matches))
 (declare-function ngit-grep--literal-line-p "ngit-grep-options" (line literals expr word))
 (declare-function ngit-grep--search "ngit-grep-options"
                   (data search-data name patterns literals expr word invert
@@ -251,7 +254,7 @@ Files without them can be searched as bytes."
 (defun ngit-cmd-grep (repo args)
   (catch 'ngit-grep-done
   (let ((number nil) (icase nil) (word nil) (invert nil) (list-files nil)
-        (count nil) (cached nil) (mode 'basic) (patterns nil) (tokens nil)
+        (count nil) (cached nil) (mode 'basic) (patterns nil) (tokens nil) (recurse 'config)
         (rest nil) (paths nil) (trees nil) (pattern-given nil) (done nil)
         (quiet nil) (text nil) (no-name nil) (null nil) (pattern-count 0) (literals nil)
         (prefix (if repo (ngit-paths-prefix repo) "")) (selected-paths nil) (path-matches nil)
@@ -285,6 +288,8 @@ Files without them can be searched as bytes."
             (dolist (p (split-string pat "\n"))
               (push p patterns) (push pattern-count tokens) (setq pattern-count (1+ pattern-count)))
             (setq pattern-given t)))
+         ((string= a "--recurse-submodules") (setq recurse t))
+         ((string= a "--no-recurse-submodules") (setq recurse nil))
          ((string= a "--textconv") (setq textconv t))
          ((string= a "--no-textconv") (setq textconv nil))
          ((string= a "--text") (setq text t opts (and opts (plist-put opts :ignore-binary nil))))
@@ -404,6 +409,12 @@ Files without them can be searched as bytes."
                (not (or (plist-get opts :no-index) (plist-get opts :untracked))))
       (ngit--die "fatal: --[no-]exclude-standard cannot be used for tracked contents"))
     (when (and trees cached) (ngit--die "fatal: both --cached and trees are given"))
+    ;; --no-index searches the files as they are.
+    (when (eq recurse 'config)
+      (setq recurse (and (not (and opts (plist-get opts :no-index)))
+                         (ngit-config-bool repo "submodule.recurse" nil))))
+    (when (and recurse opts (plist-get opts :untracked))
+      (ngit--die "fatal: --untracked not supported with --recurse-submodules"))
     ;; Grep defaults to the invocation subtree, including tree/index searches.
     ;; Keep the separator's path-only scope even for names such as HEAD.
     (setq selected-paths (ngit-pathspec-items repo (or paths '(".")))
@@ -473,7 +484,8 @@ Files without them can be searched as bytes."
                                     operand)
                                   (ngit-unhex hex) (car context) nil nil)
                           files)
-                  (dolist (f (ngit-grep--tree repo (ngit-unhex (ngit-peel repo hex 'tree)) "" paths))
+                  (dolist (f (ngit-grep--tree repo (ngit-unhex (ngit-peel repo hex 'tree)) "" paths
+                                              recurse))
                     (when (funcall path-matches (car f))
                       (push (vector nil (cdr f) (car f) operand nil) files)))))))
         (unless (and opts (plist-get opts :no-index)) (setq index (ngit-read-index repo)))
@@ -485,6 +497,10 @@ Files without them can be searched as bytes."
           (let ((entries (aref index 0)) (ngit--rv-paths paths) (prev nil))
             (dotimes (i (length entries))
               (let* ((e (aref entries i)) (path (aref e 0)))
+                (when (and recurse (= (aref e 2) #o160000) (not (equal prev path)))
+                  (require 'ngit-grep-options)
+                  (dolist (f (ngit-grep--submodule-index repo path cached path-matches))
+                    (push f files)))
                 (when (and (not (equal prev path)) (memq (aref e 2) '(#o100644 #o100755))
                            (funcall path-matches path))
                   (push (vector nil (and cached (aref e 1)) path nil e) files))
@@ -504,13 +520,15 @@ Files without them can be searched as bytes."
              (fold-breakers (and folded (ngit-grep--fold-breakers folded))))
         (dolist (file (nreverse files))
           (let* ((bin (aref file 1)) (path (aref file 2))
-                 (data (if bin (cdr (ngit-read-object repo bin))
-                         (ngit-grep--disk-data index (aref file 4))))
+                 (data (cond ((functionp bin) (funcall bin))
+                             (bin (cdr (ngit-read-object repo bin)))
+                             (t (ngit-grep--disk-data index (aref file 4)))))
                  (conversion (and textconv data path
                                   (let ((ngit-diff--textconv t))
                                     (ngit-diff--conversion repo path #o100644))))
                  (data (if conversion
-                           (ngit-diff-helper-convert repo conversion path #o100644 data bin (null bin))
+                           (ngit-diff-helper-convert repo conversion path #o100644 data
+                                                     (and (stringp bin) bin) (null bin))
                          data))
                  (fold (and folded data (integerp expr)
                             (not (seq-some (lambda (char) (string-search char data))

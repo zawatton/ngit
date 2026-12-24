@@ -9,6 +9,8 @@
 (require 'ngit-status)
 (require 'ngit-add)
 
+(declare-function ngit-submodule-walk-index "ngit-submodule-walk" (repo path prefix))
+
 (defun ngit-ls-files--walk (repo top entries dir stack standard ignored inherited
                                      &optional items directory noempty matching)
   "List other paths, preserving inherited exclusions and directory boundaries."
@@ -88,7 +90,10 @@
 (defun ngit-cmd-list-files (repo args)
   "Implement ls-files selection and invocation-relative display."
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
-        (eol nil) (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil))
+        (eol nil) (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil)
+        (recurse nil))
+    (when (and (member "--recurse-submodules" args) (member "--error-unmatch" args))
+      (ngit--die "fatal: ls-files --recurse-submodules does not support --error-unmatch"))
     (while args
       (setq args (ngit--short-options args "ls-files" "sumdociz" "" nil))
       (let ((arg (pop args)))
@@ -107,6 +112,8 @@
               ((string= arg "--exclude-standard") (setq standard t))
               ((string= arg "--full-name") (setq full t))
               ((string= arg "-z") (setq nul t))
+              ((string= arg "--recurse-submodules") (setq recurse t))
+              ((string= arg "--no-recurse-submodules") (setq recurse nil))
               ((string-prefix-p "-" arg)
                (require 'ngit-cli-options)
                (when (and (string= arg "-x") (null args))
@@ -116,6 +123,13 @@
                     "ls-files" arg "unsupported ls-files option %s" arg)
                    (ngit--die "unsupported ls-files option %s" arg)))
               (t (push arg paths)))))
+    (when (and recurse (or others modified deleted unmerged))
+      (ngit--die "fatal: ls-files --recurse-submodules unsupported mode"))
+    (when (and recurse ignored)
+      (ngit--die "fatal: ls-files --recurse-submodules -i is not supported"))
+    ;; Git reads the wrong index for the i/ column here; do not guess.
+    (when (and recurse eol)
+      (ngit--die "fatal: ls-files --recurse-submodules --eol is not supported"))
     (when eol (require 'ngit-convert))
     (unless (or others modified deleted unmerged) (setq cached t))
     (when (and ignored (not standard))
@@ -166,8 +180,22 @@
                              (ngit-ls-files--stage-modified-p repo entry filemode)))
                 (push (cons path entry) names))))
           (setq i (1+ i))))
+      (setq names (nreverse names))
+      (when (and recurse
+                 (seq-some (lambda (pair) (= (aref (cdr pair) 2) ngit-mode-gitlink)) names))
+        (require 'ngit-submodule-walk)
+        (let (expanded)
+          (dolist (pair names)
+            (let ((found (if (= (aref (cdr pair) 2) ngit-mode-gitlink)
+                             (ngit-submodule-walk-index repo (car pair) (car pair))
+                           'skip)))
+              (if (eq found 'skip)
+                  (push pair expanded)
+                (dolist (file found)
+                  (push (cons (car file) (nth 1 file)) expanded)))))
+          (setq names (nreverse expanded))))
       (let (selected)
-        (dolist (pair (nreverse names))
+        (dolist (pair names)
           (let ((path (car pair)))
             (when (and (or items (string= prefix "") (ngit-paths-covers-p prefix path))
                        (if (and items (cdr pair) (= (aref (cdr pair) 2) ngit-mode-gitlink))

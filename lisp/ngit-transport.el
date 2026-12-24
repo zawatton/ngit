@@ -69,6 +69,7 @@
 
 (defun ngit-tr--open-service (repo url service program native)
   "Open SERVICE for URL using PROGRAM or the native service."
+  (ngit-transport-check-allowed repo (ngit-transport--protocol url))
   (let* ((parsed (and (not (string-match-p "\\`https?://" url))
                       (ngit-transport--parse-url url)))
          (version (ngit-transport-protocol-version repo service))
@@ -112,7 +113,7 @@
 (defvar ngit-tr--shallow-oids nil)
 
 (defun ngit-tr--inline-p (conn)
-  (eq (aref conn 0) 'ngit-inline-upload))
+  (memq (aref conn 0) '(ngit-inline-upload ngit-bundle)))
 
 (defun ngit-tr--close (conn)
   (if (ngit-tr--inline-p conn) 0 (ngit-transport-close conn)))
@@ -120,7 +121,21 @@
 (defun ngit-tr--finish-write (conn)
   (unless (ngit-tr--inline-p conn) (ngit-transport-finish-write conn)))
 
+(declare-function ngit-clone-bundle-open "ngit-clone-bundle" (path url))
+(declare-function ngit-clone-bundle-advertise "ngit-clone-bundle" (conn))
+(declare-function ngit-clone-bundle-receive "ngit-clone-bundle" (repo conn wants &optional check))
+
+(defun ngit-tr--open-bundle (repo url)
+  "Return a connection when URL is a local bundle file, else nil."
+  ;; As in transport.c, a "file://" URL is never taken for a bundle.
+  (unless (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*://\\|\\`[^/]*:" url)
+    (let ((path (expand-file-name url (ngit-tr--local-directory repo))))
+      (when (file-regular-p path)
+        (require 'ngit-clone-bundle)
+        (ngit-clone-bundle-open path url)))))
+
 (defun ngit-tr--open-upload (repo url)
+  (ngit-transport-check-allowed repo (ngit-transport--protocol url))
   (let ((parsed (and (not (ngit-windows-p))
                      (not ngit-tr--upload-program)
                      (not ngit-tr--server-options)
@@ -133,7 +148,8 @@
                      (= 2 (ngit-transport-protocol-version repo "git-upload-pack"))
                      (not (string-match-p "\\`https?://" url))
                      (ngit-transport--parse-url url))))
-    (or (and (eq (car parsed) 'local)
+    (or (ngit-tr--open-bundle repo url)
+        (and (eq (car parsed) 'local)
              (let ((default-directory (ngit-tr--local-directory repo)))
                (require 'ngit-transport-inline)
                (condition-case err
@@ -352,8 +368,9 @@
     prefixes))
 
 (defun ngit-tr--advertise (conn &optional receive prefixes)
-  (if (ngit-tr--inline-p conn) (ngit-tr--inline-adv conn prefixes)
-    (ngit-tr--advertise-wire conn receive prefixes)))
+  (cond ((eq (aref conn 0) 'ngit-bundle) (ngit-clone-bundle-advertise conn))
+        ((ngit-tr--inline-p conn) (ngit-tr--inline-adv conn prefixes))
+        (t (ngit-tr--advertise-wire conn receive prefixes))))
 
 (defun ngit-tr--advertise-wire (conn &optional receive prefixes)
   "Return (REFS CAPABILITIES VERSION); refs are (NAME OID SYMREF PEELED)."
@@ -841,8 +858,9 @@
     (ngit-tr--section-header packet "packfile")))
 
 (defun ngit-tr--receive (repo conn adv wants &optional check sought)
-  (if (ngit-tr--inline-p conn) (ngit-tr--inline-receive repo conn wants)
-    (ngit-tr--receive-wire repo conn adv wants check sought)))
+  (cond ((eq (aref conn 0) 'ngit-bundle) (ngit-clone-bundle-receive repo conn wants check))
+        ((ngit-tr--inline-p conn) (ngit-tr--inline-receive repo conn wants))
+        (t (ngit-tr--receive-wire repo conn adv wants check sought))))
 
 (defun ngit-tr--known-wants-p (repo wants)
   (let ((tips (cons (ngit-resolve-ref repo "HEAD") (mapcar #'cadr (ngit-list-refs repo)))))
@@ -974,7 +992,11 @@
             (ngit-tr--finish-write conn)
             (ngit-tr--close conn)))))))
 
-(declare-function ngit-clone-bundle-read "ngit-clone-bundle" (repo path))
+(declare-function ngit-submodule-clone-parameters "ngit-submodule-update" (specs references))
+(declare-function ngit-submodule-clone-recurse "ngit-submodule-update" (repo options))
+(declare-function ngit-clone-bundle-read "ngit-clone-bundle" (repo path &optional branch))
+(declare-function ngit-clone-bundle-default-head "ngit-clone-bundle" (repo))
+(declare-function ngit-bundle-header "ngit-bundle" (path &optional quiet name))
 (declare-function ngit-clone-local-finalize-packs "ngit-clone-local" (repo))
 (declare-function ngit-remote-inspect--rewrite "ngit-remote-inspect" (repo url kind))
 (declare-function ngit-cli--option-error-usage "ngit-cli-usage" (command))
@@ -1004,8 +1026,8 @@
                 (throw 'found dir))))))
         (dolist (candidate (list path (concat (directory-file-name path) ".bundle")))
           (when (and (file-regular-p candidate)
-                     (member (ngit-native-read-file candidate 16)
-                             '("# v2 git bundle\n" "# v3 git bundle\n")))
+                     (progn (require 'ngit-bundle)
+                            (ngit-bundle-header candidate t)))
             (throw 'found (cons 'bundle candidate))))
         (when (file-regular-p path) (cons 'file path))))))
 
@@ -1084,6 +1106,7 @@
         (ngit--shared-mode-fixed 'unset)
         shared references dissociate mirror origin separate ref-format parameters reject-shallow
         unsupported literal local family
+        recurse shallow-submodules remote-submodules also-filter jobs
         (ngit-tr--fetch-progress nil)
         (ngit-tr--clone t)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
@@ -1119,7 +1142,7 @@
               ((equal a "--no-separate-git-dir") (setq separate nil))
               ((equal a "--no-ref-format") (setq ref-format nil))
               ((equal a "--no-config") (setq parameters nil))
-              ((equal a "--no-jobs"))
+              ((equal a "--no-jobs") (setq jobs nil))
               ((member a '("-4" "--ipv4" "-6" "--ipv6")) (setq family a))
               ((member option '("-c" "--config" "--separate-git-dir" "--ref-format" "-j" "--jobs"))
                (let ((value (or (and equals (substring a (1+ equals))) (pop args)
@@ -1130,16 +1153,23 @@
                        ((not (string-match-p "^[+-]?[0-9]+$" value))
                         (ngit--die-with 129 (if (equal option "-j")
                                               "error: switch `j' expects a numerical value"
-                                            "error: option `jobs' expects a numerical value"))))))
-              ((member option '("--recurse-submodules" "--recursive" "--filter" "--also-filter-submodules"
-                                "--sparse" "--bundle-uri" "--shallow-submodules" "--remote-submodules"))
+                                            "error: option `jobs' expects a numerical value")))
+                       ((member option '("-j" "--jobs")) (setq jobs value)))))
+              ((member option '("--recurse-submodules" "--recursive"))
+               (push (if equals (substring a (1+ equals)) ".") recurse))
+              ((member a '("--no-recurse-submodules" "--no-recursive")) (setq recurse nil))
+              ((equal a "--shallow-submodules") (setq shallow-submodules t))
+              ((equal a "--no-shallow-submodules") (setq shallow-submodules nil))
+              ((equal a "--remote-submodules") (setq remote-submodules t))
+              ((equal a "--no-remote-submodules") (setq remote-submodules nil))
+              ((equal a "--also-filter-submodules") (setq also-filter t))
+              ((equal a "--no-also-filter-submodules") (setq also-filter nil))
+              ((member option '("--filter" "--sparse" "--bundle-uri"))
                (when (and (member option '("--filter" "--bundle-uri")) (not equals))
                  (unless (pop args) (ngit--option-missing "clone" option)))
-               (push (if (equal option "--recursive") "--recurse-submodules" option) unsupported))
-              ((member a '("--no-recurse-submodules" "--no-recursive" "--no-filter" "--no-also-filter-submodules"
-                           "--no-sparse" "--no-bundle-uri" "--no-shallow-submodules" "--no-remote-submodules"))
-               (setq unsupported (delete (if (equal a "--no-recursive") "--recurse-submodules"
-                                           (concat "--" (substring a 5))) unsupported)))
+               (push option unsupported))
+              ((member a '("--no-filter" "--no-sparse" "--no-bundle-uri"))
+               (setq unsupported (delete (concat "--" (substring a 5)) unsupported)))
               ((equal a "--no-tags") (setq no-tags t))
               ((equal a "--tags") (setq no-tags nil))
               ((equal a "--single-branch") (setq single t))
@@ -1185,6 +1215,11 @@
               (t (ngit-clone--usage-error "fatal: Too many arguments.")))))
     (setq ngit-tr--server-options (nreverse ngit-tr--server-options)
           branch (and branch (ngit-refname-bytes branch)))
+    (when recurse
+      (require 'ngit-submodule-update)
+      (setq parameters
+            (append (ngit-submodule-clone-parameters (nreverse recurse) references)
+                    parameters)))
     (unless source (ngit-clone--usage-error "fatal: You must specify a repository to clone."))
     (setq bare (or bare mirror))
     (when (and bare separate)
@@ -1243,6 +1278,8 @@
                               (if (string-empty-p dest) "No such file or directory" "Permission denied"))))))
             (unless quiet
               (ngit-native-write-stderr (concat "Cloning into " (if bare "bare repository " "") "'" dest "'...\n")))
+            (when also-filter
+              (ngit--die "fatal: the option '--also-filter-submodules' requires '--filter'"))
             (when (and (not separate) (not (file-directory-p gitdir))
                        (file-directory-p (file-name-directory (directory-file-name gitdir)))
                        (not (file-writable-p (file-name-directory (directory-file-name gitdir)))))
@@ -1268,6 +1305,8 @@
                     (let ((path (ngit-clone--source rewritten)))
                       (setq transport-url (if (stringp path) path rewritten)
                             resolved path using-local (and (stringp path) (not no-local))))))))
+            (when bundle
+              (ngit-transport-check-allowed repo "file"))
             (when invalid-file
               (ngit-native-write-stderr
                (format "error: '%s' does not look like a v2 or v3 bundle file\n" invalid-file))
@@ -1315,7 +1354,7 @@
                    (adv (if bundle
                             (progn
                               (require 'ngit-clone-bundle)
-                              (list (ngit-clone-bundle-read repo bundle) nil 2))
+                              (list (ngit-clone-bundle-read repo bundle branch) nil 2))
                           (ngit-tr--advertise
                          conn nil (append '("HEAD" "refs/heads/")
                                           (if mirror '("refs/")
@@ -1465,7 +1504,12 @@
               (unless quiet
                 (ngit-native-write-stderr
                  (if wants "warning: remote HEAD refers to nonexistent ref, unable to checkout\n"
-                   "warning: You appear to have cloned an empty repository.\n"))))
+                   "warning: You appear to have cloned an empty repository.\n")))
+              (when (and bundle (null refs))
+                (let ((name (ngit-clone-bundle-default-head repo)))
+                  (unless bare
+                    (ngit--install-tracking repo (ngit-refname-text (substring name 11))
+                                            origin (ngit-refname-text name) t)))))
              (head-ref
               (ngit-ref-write repo "HEAD" (concat "ref: " head-ref))
               (unless bare
@@ -1505,7 +1549,14 @@
                        (list (concat "GIT_DIR="
                                      (directory-file-name
                                       (expand-file-name (ngit-repo-gitdir repo))))
-                             "GIT_PREFIX" "GIT_INDEX_FILE")))))
+                             "GIT_PREFIX" "GIT_INDEX_FILE")))
+                (when (and recurse (= hook-status 0))
+                  (ngit--config-invalidate)
+                  (setq hook-status
+                        (ngit-submodule-clone-recurse
+                         repo (list :quiet quiet :progress (eq ngit-tr--fetch-progress t)
+                                    :shallow shallow-submodules :remote remote-submodules :jobs jobs
+                                    :single-branch single))))))
             (ngit-transport-junk 'none)
             (when (and (null oid) copied (not quiet))
               (ngit-native-write-stderr "done.\n"))
@@ -1924,6 +1975,12 @@
                             (setq prefixes (append prefixes '("refs/tags/"))))
                           (ngit-tr--advertise conn nil prefixes))))
                  (refs (car adv))
+                 ;; Git follows tags in name order; a bundle lists them
+                 ;; in the reverse of its header.
+                 (tag-refs (if (eq (aref conn 0) 'ngit-bundle)
+                               (sort (copy-sequence refs)
+                                     (lambda (a b) (string< (car a) (car b))))
+                             refs))
                  (mapping (ngit-tr--fetch-map refs specs (if refmap (remove "" refmap) tracking) explicit tags))
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
@@ -1943,7 +2000,7 @@
             ;; Follow tags whose advertised targets are already wanted or
             ;; present.  Other tags are discovered after receiving the pack.
             (when ngit-tr--include-tag
-              (dolist (ref refs)
+              (dolist (ref tag-refs)
                 (when (and (string-prefix-p "refs/tags/" (car ref)) (nth 1 ref)
                            (not (assoc (car ref) mapping))
                            (not (ngit-resolve-ref repo (car ref)))
@@ -1979,7 +2036,7 @@
               (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
             ;; Auto-follow only tags whose peeled targets arrived with this fetch.
             (when ngit-tr--include-tag
-              (dolist (ref refs)
+              (dolist (ref tag-refs)
                 (when (and (string-prefix-p "refs/tags/" (car ref))
                            (not (string-suffix-p "^{}" (car ref)))
                            (not (assoc (car ref) mapping))
@@ -2313,7 +2370,10 @@
           (ngit-tr--pull-rebase-mode (and (memq rebase '(merges interactive))
                                          (not (equal ff-option "--ff-only")) rebase)))
       (let ((status (ngit-cmd-fetch repo (nreverse fetch-args))))
-        (if (/= status 0) status
+        (if (or (/= status 0) (and ngit-tr--merge-heads (not (ngit-resolve-ref repo "HEAD"))))
+            (if (/= status 0) status
+              (require 'ngit-pull-unborn)
+              (ngit-tr--pull-into-void repo ngit-tr--merge-heads))
           (unless ngit-tr--merge-heads (ngit--die "There is no tracking information for the current branch.\nPlease specify which branch you want to merge with."))
           (let ((heads (split-string
                         (ngit--read-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo))) "\n" t)))

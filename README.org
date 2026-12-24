@@ -392,8 +392,8 @@ exit status and a small reproducer. Remove credentials and private data.
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
 partial clones, =--force-if-includes= pushes,
-push.default=matching/nothing, multi-head pulls, submodules (beyond
-gitlink entries), strategy-specific
+push.default=matching/nothing, multi-head pulls, recursion into submodules
+by everyday commands, strategy-specific
 rename thresholds, octopus merges, custom merge
 drivers, rebase --exec, interactive rebase (and its hooks) and
 merge-preserving rebase (pull refuses rebase=merges on diverged histories and
