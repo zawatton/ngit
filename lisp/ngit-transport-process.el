@@ -229,6 +229,14 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
          (cv (and cwd (ngit-transport--cstring-vector (list cwd))))
          (dv (and no-stdin (ngit-transport--cstring-vector '("/dev/null"))))
          (fv (and fallback (ngit-transport--cstring-vector fallback)))
+         ;; Children spawned later must not inherit our ends of the pipes.
+         ;; The child's ends are left alone: dup2 onto itself keeps the flag.
+         (_ (dolist (fd (list (and input (cdr input)) (and output (car output))
+                              (and exec-error (car exec-error))))
+              (when fd
+                (syscall-direct ngit-transport--sys-fcntl fd
+                                ngit-transport--f-setfd
+                                ngit-transport--fd-cloexec 0 0 0))))
          (pid (syscall-direct ngit-transport--sys-fork 0 0 0 0 0 0)))
     (when exec-error
       (syscall-direct ngit-transport--sys-fcntl (cdr exec-error)

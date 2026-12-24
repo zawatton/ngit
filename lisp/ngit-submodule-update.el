@@ -25,6 +25,7 @@
 (declare-function ngit-pathspec-items "ngit-paths" (repo paths))
 (declare-function ngit-remote-inspect--rewrite "ngit-remote-inspect" (repo url kind))
 (defvar ngit--invocation-directory)
+(defvar ngit--config-startup-entries)
 
 (defconst ngit-submodule--shell-usage "\
 usage: git submodule [--quiet] [--cached]
@@ -75,6 +76,14 @@ usage: git submodule [--quiet] update [--init [--filter=<filter-spec>]] [--remot
 (declare-function ngit-submodule--jobs "ngit-submodule-parallel" (repo options items))
 (declare-function ngit-submodule--clone-parallel "ngit-submodule-parallel"
                   (repo items options jobs))
+(declare-function ngit-submodule--update-all "ngit-submodule-parallel"
+                  (repo items options))
+(declare-function ngit--cfg-events "ngit-config-edit" (text))
+(declare-function ngit--cfg-split-key "ngit-config-edit" (key))
+(declare-function ngit--cfg-section-header "ngit-config-edit" (base))
+(declare-function ngit--cfg-pair "ngit-config-edit" (name value))
+(declare-function ngit--config-file "ngit-config-edit" (repo))
+(declare-function ngit--config-write "ngit-config-edit" (repo text &optional path))
 
 (defmacro ngit-submodule--keeping-config (&rest body)
   "Run BODY, which reads or writes a submodule, and keep the parsed config.
@@ -208,11 +217,21 @@ superproject read parse its files again."
 
 ;;; The clone step
 
+(defvar ngit-submodule--alternate nil
+  "(LOCATION . STRATEGY) of the superproject while its submodules are cloned.
+Each finished clone drops the parsed configuration.")
+
+(defun ngit-submodule--alternate-settings (repo)
+  (or ngit-submodule--alternate
+      (cons (ngit-config-get repo "submodule.alternatelocation")
+            (ngit-config-get repo "submodule.alternateerrorstrategy"))))
+
 (defun ngit-submodule--alternate-references (repo name)
   "Return reference repositories for NAME from the alternates of REPO."
-  (let ((location (ngit-config-get repo "submodule.alternatelocation"))
-        (strategy (or (ngit-config-get repo "submodule.alternateerrorstrategy") "die"))
-        (file (expand-file-name "objects/info/alternates" (ngit-repo-commondir repo)))
+  (let* ((settings (ngit-submodule--alternate-settings repo))
+         (location (car settings))
+         (strategy (or (cdr settings) "die"))
+         (file (expand-file-name "objects/info/alternates" (ngit-repo-commondir repo)))
         references)
     (when (and location (not (member location '("superproject" "no"))))
       (ngit--die "fatal: Value '%s' for submodule.alternateLocation is not recognized" location))
@@ -316,8 +335,9 @@ has to be cloned, and the function that attaches the work tree."
 
 (defun ngit-submodule--finish-clone (repo full gitdir)
   "Attach the work tree FULL to GITDIR, as a submodule of REPO."
-  (let ((location (ngit-config-get repo "submodule.alternatelocation"))
-        (strategy (ngit-config-get repo "submodule.alternateerrorstrategy")))
+  (let* ((settings (ngit-submodule--alternate-settings repo))
+         (location (car settings))
+         (strategy (cdr settings)))
     (ngit-submodule--keeping-config
       (ngit-submodule--attach full gitdir)
       (require 'ngit-config-cmd)
@@ -694,6 +714,61 @@ write drops the parsed configuration, which the next submodule reads."
         (when (and update (not (ngit-submodule-config repo name "update")))
           (ngit-submodule--set-later repo pending (concat section "update") update))))))
 
+(defun ngit-submodule--config-text (repo)
+  (let ((file (ngit--config-file repo)))
+    (and (file-exists-p file) (decode-coding-string (ngit--read-file file) 'utf-8))))
+
+(defun ngit-submodule--config-end (text)
+  "Split TEXT where `ngit-config-set' adds a new section: (HEAD . TAIL)."
+  (let* ((events (ngit--cfg-events text))
+         (pos (if (> (length events) 0) (aref (aref events (1- (length events))) 2) 0)))
+    (when (and (> pos 0) (< pos (length text))
+               (/= (aref text (1- pos)) ?\n) (= (aref text pos) ?\n))
+      (setq pos (1+ pos)))
+    (cons (concat (substring text 0 pos)
+                  (if (and (> pos 0) (/= (aref text (1- pos)) ?\n)) "\n" ""))
+          (substring text pos))))
+
+(defun ngit-submodule--write-init (repo writes)
+  "Set the (KEY . VALUE) pairs WRITES in REPO's configuration, in order.
+The bytes are those of one `ngit-config-set' per pair, but the file is
+written once for pairs that only extend its new sections."
+  (when writes
+    (require 'ngit-config-edit)
+    (let ((original (let ((text (ngit-submodule--config-text repo)) names)
+                      (when text
+                        (dolist (event (append (ngit--cfg-events text) nil))
+                          (when (eq (aref event 0) 'section) (push (aref event 3) names))))
+                      names))
+          ;; HEAD (reversed parts) and TAIL of the file not yet written.
+          (head nil) (tail nil) (appended nil) (last nil) (keys nil))
+      (unwind-protect
+          (dolist (write writes)
+            (let* ((split (ngit--cfg-split-key (car write)))
+                   (base (car split))
+                   (new (not (or (member base original) (member base appended)))))
+              (if (and head (or new (equal base last))
+                       (not (member (car write) keys)))
+                  (progn
+                    (unless (equal base last)
+                      (push (ngit--cfg-section-header base) head)
+                      (push base appended)
+                      (setq last base keys nil))
+                    (push (ngit--cfg-pair (cdr split) (cdr write)) head)
+                    (push (car write) keys))
+                (when head
+                  (let ((text (apply #'concat (append (reverse head) (list tail)))))
+                    (setq head nil)
+                    (ngit--config-write repo text)))
+                (ngit-config-set repo (car write) (cdr write))
+                (when new
+                  (let ((end (ngit-submodule--config-end (ngit-submodule--config-text repo))))
+                    (setq head (list (car end)) tail (cdr end)
+                          last base keys (list (car write)))
+                    (push base appended))))))
+        (when head
+          (ngit--config-write repo (apply #'concat (append (reverse head) (list tail)))))))))
+
 (defun ngit-submodule--configured-update (repo module)
   "Return the update mode of MODULE from the configuration or .gitmodules."
   (or (ngit-submodule-config repo (plist-get module :name) "update")
@@ -725,6 +800,11 @@ write drops the parsed configuration, which the next submodule reads."
             (ngit-submodule--check-path repo path)
             (list :path path :oid (ngit-hex bin) :module module :display display
                   :url url
+                  ;; Read now: reads of submodules drop the parsed config.
+                  :configured (ngit-submodule-config repo (plist-get module :name) "update")
+                  :branch (and (plist-get options :remote)
+                               (ngit-submodule-config repo (plist-get module :name)
+                                                      "branch"))
                   :clone (not (file-exists-p
                                (concat (ngit-submodule--full repo path) "/.git"))))))))))
 
@@ -750,7 +830,8 @@ write drops the parsed configuration, which the next submodule reads."
   (let* ((queue (seq-filter (lambda (item) (plist-get item :clone)) items))
         (retry nil)
         (jobs (progn (require 'ngit-submodule-parallel)
-                     (ngit-submodule--jobs repo options queue))))
+                     (ngit-submodule--jobs repo options queue)))
+        (ngit-submodule--alternate (and queue (ngit-submodule--alternate-settings repo))))
     (when (> jobs 1)
       (ngit-submodule--clone-parallel repo queue options jobs)
       (setq queue nil))
@@ -795,8 +876,7 @@ write drops the parsed configuration, which the next submodule reads."
                                 (and module (ngit-submodule-active-p repo module path))))
                       (ngit-submodule--init repo modules path display
                                             (plist-get options :quiet) writes))))
-              (dolist (write (nreverse (car writes)))
-                (ngit-config-set repo (car write) (cdr write)))))))
+              (ngit-submodule--write-init repo (nreverse (car writes)))))))
       (let* ((modules (and list (ngit-submodule-modules repo)))
              (items (delq nil (mapcar (lambda (item)
                                         (ngit-submodule--prepare
@@ -805,10 +885,8 @@ write drops the parsed configuration, which the next submodule reads."
                                       list)))
              (status 0))
         (ngit-submodule--clone-all repo items options)
-        (dolist (item items)
-          (let ((code (ngit-submodule--update-one repo item options)))
-            (when (= code 128) (ngit-submodule--quit 128))
-            (unless (= code 0) (setq status code))))
+        (when items
+          (setq status (ngit-submodule--update-all repo items options)))
         status))))
 
 (defun ngit-submodule--reachable-p (directory sub oid)
@@ -828,9 +906,9 @@ write drops the parsed configuration, which the next submodule reads."
     (when oid (setq args (append args (list remote oid))))
     (= 0 (ngit-submodule-run directory args))))
 
-(defun ngit-submodule--remote-branch (repo module)
-  (let ((branch (or (ngit-submodule-config repo (plist-get module :name) "branch")
-                    (plist-get module :branch))))
+(defun ngit-submodule--remote-branch (repo item)
+  (let* ((module (plist-get item :module))
+         (branch (or (plist-get item :branch) (plist-get module :branch))))
     (cond ((not branch) "HEAD")
           ((equal branch ".")
            (let ((current (ngit-submodule--branch repo)))
@@ -841,9 +919,9 @@ write drops the parsed configuration, which the next submodule reads."
                                   (substring current 11) current))))
           (t (ngit-submodule-file-name branch)))))
 
-(defun ngit-submodule--update-mode (repo item options display)
+(defun ngit-submodule--update-mode (item options display)
   (let* ((module (plist-get item :module))
-         (configured (ngit-submodule-config repo (plist-get module :name) "update"))
+         (configured (plist-get item :configured))
          (mode (or (plist-get options :strategy)
                    (and configured
                         (let ((text (if (eq configured t) ""
@@ -859,28 +937,39 @@ write drops the parsed configuration, which the next submodule reads."
         "checkout"
       mode)))
 
-(defun ngit-submodule--update-one (repo item options)
-  "Bring one submodule of REPO to its commit; return the exit status."
+(defun ngit-submodule--update-check (repo item options)
+  "Check the submodule of ITEM in REPO; return (SUB MODE CURRENT)."
   (let* ((path (plist-get item :path))
          (display (plist-get item :display))
          (directory (ngit-submodule--full repo path))
-         (quiet (plist-get options :quiet))
          (sub (ngit-submodule--open directory))
-         (mode (ngit-submodule--update-mode repo item options display))
-         (oid (plist-get item :oid))
+         (mode (ngit-submodule--update-mode item options display))
          (current nil))
     (unless sub
       (ngit--die "fatal: could not get a repository handle for submodule '%s'"
                  (ngit-submodule-file-name path)))
     (ngit-submodule--keeping-config
-      (unless (ngit-with-other-repo (ngit-config-get sub "core.worktree"))
+      ;; The setting is normally in the local file, which opening has read.
+      (unless (ngit-with-other-repo
+                (ngit--config-startup sub)
+                (or (assoc "core.worktree" ngit--config-startup-entries)
+                    (ngit-config-get sub "core.worktree")))
         (ngit-submodule--attach directory (ngit-repo-gitdir sub))))
     (unless (plist-get item :clone)
       (unless (setq current (ngit-submodule--head sub))
         (ngit--die "fatal: Unable to find current revision in submodule path '%s'" display)))
+    (list sub mode current)))
+
+(defun ngit-submodule--update-one (repo item options)
+  "Bring one submodule of REPO to its commit; return the exit status."
+  (pcase-let* ((`(,sub ,mode ,current) (ngit-submodule--update-check repo item options))
+               (display (plist-get item :display))
+               (directory (ngit-submodule--full repo (plist-get item :path)))
+               (quiet (plist-get options :quiet))
+               (oid (plist-get item :oid)))
     (when (plist-get options :remote)
       (let ((ref (concat "refs/remotes/" (ngit-submodule-default-remote sub) "/"
-                         (ngit-submodule--remote-branch repo (plist-get item :module)))))
+                         (ngit-submodule--remote-branch repo item))))
         (unless (or (plist-get options :no-fetch)
                     (ngit-submodule--fetch directory options))
           (ngit--die "fatal: Unable to fetch in submodule path '%s'" display))
@@ -898,6 +987,11 @@ write drops the parsed configuration, which the next submodule reads."
 (defun ngit--discovered-again (directory)
   "Open DIRECTORY afresh, after a child changed its refs."
   (ngit-discover (file-name-as-directory directory)))
+
+(defun ngit-submodule--checkout-arguments (options oid current)
+  (append '("checkout" "-q")
+          (and (or (not current) (plist-get options :force)) '("-f"))
+          (list oid)))
 
 (defun ngit-submodule--checkout (directory sub item options mode oid current)
   (let* ((display (plist-get item :display))
@@ -925,11 +1019,16 @@ write drops the parsed configuration, which the next submodule reads."
              nil '("GIT_DIR=.git")))
            ((equal mode "checkout")
             (ngit-submodule-run
-             directory (append '("checkout" "-q")
-                               (and (or (not current) (plist-get options :force)) '("-f"))
-                               (list oid))))
+             directory (ngit-submodule--checkout-arguments options oid current)))
            (t (ngit-submodule-run
                directory (append (list mode) (and quiet '("--quiet")) (list oid))))))
+    (ngit-submodule--checkout-report item options mode oid status)))
+
+(defun ngit-submodule--checkout-report (item options mode oid status)
+  "Report the STATUS of moving ITEM to OID by MODE; return the result."
+  (let* ((display (plist-get item :display))
+         (quiet (plist-get options :quiet))
+         (command (and (string-prefix-p "!" mode) (substring mode 1))))
     (cond
      ((= status 0)
       (unless quiet
@@ -947,7 +1046,8 @@ write drops the parsed configuration, which the next submodule reads."
      ((equal mode "checkout")
       (ngit-submodule--stderr "fatal: Unable to checkout '%s' in submodule path '%s'\n"
                               oid display)
-      1)
+      ;; Git goes on after a refused checkout, not after a fatal one.
+      (if (= status 128) 128 1))
      (t (ngit-submodule--quit 128 "fatal: Unable to %s '%s' in submodule path '%s'\n"
                               mode oid display)))))
 

@@ -262,11 +262,19 @@ A clone stopped by a signal removes the directories it created.
 =submodule add=, =submodule update= and =clone --recurse-submodules= (with
 =--shallow-submodules= and =--remote-submodules=) follow Git, including the
 =protocol.<name>.allow= rules that refuse =file= submodule clones by default.
-=--jobs=, =clone --jobs= and =submodule.fetchJobs= clone up to that many
-submodules at once (at most 32; 0 means one per processor).  Without them, two
-or more clones whose sources are all local paths or =file://= URLs use four
-children; the output is that of a sequential run.  Names that are equal or
-nested are always cloned one at a time.
+=--jobs=, =clone --jobs= and =submodule.fetchJobs= clone and check out up to
+that many submodules at once (at most 32; 0 means one per processor; 1 means
+one after another).  Without them, the number of usable processors, at most 8,
+is used for checkouts and for two or more clones whose sources are all local
+paths or =file://= URLs; other clones run one at a time.  The output is that of
+a sequential run.  A checkout runs beside others only in the =checkout= mode
+without =--remote= when its commit is already there.  A fetch, a merge, rebase
+or command update, a post-checkout, post-index-change or reference-transaction
+hook, and a =--recursive= update of a submodule that has submodules wait for
+the running ones and run alone.  Names that are equal or nested are always
+handled one at a time.  Two differences remain: a filter run by a parallel
+checkout sees files, not the terminal, as its output, and a checkout that
+fails fatally in a damaged repository does not stop those already started.
 =submodule update --filter= is refused.
 
 =bundle= has =create= (=--version=2|3=), =verify=, =list-heads= and
