@@ -1,0 +1,72 @@
+;;; ngit-mktree.el --- Build trees from ls-tree input -*- lexical-binding: t; -*-
+
+(require 'ngit-write)
+(require 'ngit-attr-parse)
+(eval-when-compile (require 'subr-x))
+
+(defun ngit-mktree--entry (repo line nul missing)
+  (let ((case-fold-search nil))
+    (unless (string-match "\\`\\([0-7]+\\) \\([^ ]+\\) \\([0-9a-fA-F]\\{40\\}\\)\t\\(\\(?:.\\|\n\\)*\\)\\'" line)
+      (ngit--die "fatal: input format error: %s" (car (split-string line "\0"))))
+    (let* ((mode (string-to-number (match-string 1 line) 8))
+           (type (match-string 2 line))
+           (hex (downcase (match-string 3 line)))
+           (name (match-string 4 line))
+           (kind (pcase (logand mode #o170000)
+                   (#o040000 "tree") (#o160000 "commit") (_ "blob")))
+           (bin (ngit-unhex hex)))
+      (unless (member type '("tree" "commit" "blob" "tag"))
+        (ngit--die "fatal: invalid object type \"%s\"" type))
+      (when (and (not nul) (string-prefix-p "\"" name))
+        (let ((quoted (ngit--attr-unquote name)))
+          (unless (and quoted (= (cdr quoted) (length name)))
+            (ngit--die "fatal: invalid quoting"))
+          (setq name (car quoted))))
+      (when (string-search "/" name)
+        (ngit--die "fatal: path %s contains slash" name))
+      (unless (equal kind type)
+        (ngit--die "fatal: entry '%s' object type (%s) doesn't match mode type (%s)"
+                   name type kind))
+      (let ((actual (car (ngit-rev-read repo hex))))
+        (cond
+         ((null actual)
+          (unless (or missing (equal kind "commit"))
+            (ngit--die "fatal: entry '%s' object %s is unavailable" name hex)))
+         ((not (equal (symbol-name actual) type))
+          (ngit--die "fatal: entry '%s' object %s is a %s but specified type was (%s)"
+                     name hex actual type))))
+      (cons (if (equal kind "tree") (concat name "/") name)
+            (concat (format "%o " mode) name "\0" bin)))))
+
+(defun ngit-mktree--write (repo entries)
+  (let ((sorted (sort (nreverse entries) (lambda (a b) (string< (car a) (car b))))))
+    (ngit--emit (ngit-hex (ngit-write-object repo "tree" (mapconcat #'cdr sorted ""))) "\n")
+    (ngit--flush)))
+
+(defun ngit-cmd-mktree (repo args)
+  (let (nul missing batch entries stop)
+    (while (and args (not stop))
+      (let ((arg (pop args)))
+        (pcase arg
+          ("-z" (setq nul t))
+          ("--missing" (setq missing t))
+          ("--no-missing" (setq missing nil))
+          ("--batch" (setq batch t))
+          ("--no-batch" (setq batch nil))
+          ("-h" (ngit--option-help "mktree"))
+          ((or "--" "--end-of-options") (setq stop t))
+          ((pred (lambda (a) (and (not (equal a "-")) (string-prefix-p "-" a))))
+           (ngit--option-error "mktree" arg "error: unknown option `%s'"
+                              (string-remove-prefix "--" arg))))))
+    (ngit-native-map-stdin-records
+     (if nul "\0" "\n")
+     (lambda (line)
+       (if (equal line "")
+           (if batch
+               (progn (ngit-mktree--write repo entries) (setq entries nil))
+             (ngit--die "fatal: input format error: (blank line only valid in batch mode)"))
+         (push (ngit-mktree--entry repo line nul missing) entries))))
+    (when (or entries (not batch)) (ngit-mktree--write repo entries))
+    0))
+
+(provide 'ngit-mktree)

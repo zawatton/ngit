@@ -241,6 +241,11 @@ that text, and the rest of the pattern has to match the name in it."
                                                    (concat path "/") path)
                                                (aref item 2) (aref item 3)))))))))))
 
+(defun ngit-pathspec-directory-p (item path)
+  "Whether ITEM names the directory PATH itself, not only what is in it."
+  (or (ngit-pathspec-item-match-p item path)
+      (and (aref item 5) (ngit-pathspec-item-match-p item (concat path "/")))))
+
 (defun ngit-pathspec-match-p (items path)
   "Match the union of positive ITEMS, then subtract all exclusions."
   (let ((positive nil) (selected nil) (excluded nil))

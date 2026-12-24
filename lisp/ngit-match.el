@@ -540,7 +540,7 @@ apply to them.  This also spares them reading the index.")
         (dolist (expanded (cdr (assoc (car state) macros)))
           (ngit--attr-fill expanded result macros))))))
 
-(defun ngit--attr-resolve (stack path basename names)
+(defun ngit--attr-resolve (stack path basename names &optional directory)
   (let* ((macros (aref stack 1))
          (all (eq names 'all))
          (names (if all (aref stack 2) names))
@@ -554,7 +554,7 @@ apply to them.  This also spares them reading the index.")
       (dolist (source (aref stack 0))
         (when source
           (dolist (pat (aref source 0))
-            (when (ngit-pattern-match-p pat path basename nil)
+            (when (ngit-pattern-match-p pat path basename directory)
               (dolist (state (aref pat 3)) (ngit--attr-fill state result macros))
               (unless (rassq nil requested) (throw 'done nil)))))))
     (if all

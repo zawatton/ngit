@@ -235,6 +235,8 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
                       ngit-transport--f-setfd ngit-transport--fd-cloexec 0 0 0))
     (cond
      ((= pid 0)
+      (when ngit-native-interrupt-mask
+        (syscall-direct 14 2 ngit-native-interrupt-mask 0 8 0 0))
       (when exec-error
         (syscall-direct ngit-transport--sys-close (car exec-error) 0 0 0 0 0))
       (when cv
@@ -341,7 +343,8 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
                                       (null input) fallback t))
          (exec-error (ngit-transport--exec-error conn)))
     (unwind-protect
-        (if exec-error
+        (condition-case err
+            (if exec-error
             (progn
               (ngit-native-write-stderr
                (if (>= exec-error #x10000)
@@ -359,6 +362,7 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
               ;; A hook is allowed to exit without consuming all pre-push
               ;; input.  Linux reports that as EPIPE after SIGPIPE is ignored
               ;; by the host runtime.
+              (ngit-native-interrupt (signal (car err) (cdr err)))
               (error
                (unless (string-search "errno 32" (error-message-string err))
                  (signal (car err) (cdr err))))))
@@ -369,6 +373,10 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
               (ngit-native-write-stderr
                (format "error: %s died of signal %d\n" (car argv) (aref conn 7))))
             status)))
+          (ngit-native-interrupt
+           (let ((ngit-native-interrupt-fd nil))
+             (ngit-transport-abort conn))
+           (signal (car err) (cdr err))))
       (ngit-transport-finish-write conn)
       (if (and (fboundp 'ngit-win-process-p) (ngit-win-process-p conn))
           (unless (aref conn 4) (ngit-win-process-close conn t))
@@ -423,7 +431,10 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
         (progn
           (ptr-write-bytes addr bytes)
           (while (< done n)
-            (let ((rc (ngit-native-fd-write (aref conn 2) (+ addr done) (- n done))))
+            (ngit-native-check-interrupt (aref conn 2) 4 -1)
+            (let ((rc (ngit-native-fd-write (aref conn 2) (+ addr done)
+                                            (if ngit-native-interrupt-fd (min 4096 (- n done))
+                                              (- n done)))))
               (cond ((= rc -4))
                     ((< rc 0)
                 (ngit-transport--fail "fatal: transport write failed (errno %d)" (- rc)))
@@ -516,14 +527,16 @@ An EOF after a partial result is a truncated Git stream and signals an error."
   nil)
 
 (defun ngit-transport--wait (conn options)
-  (let* ((owner (nl-ffi-memory-allocate 4))
-         (addr (nl-ffi-memory-address owner))
-         (rc -4))
-    (while (= rc -4)
-      (setq rc (syscall-direct ngit-transport--sys-wait4
-                               (aref conn 1) addr options 0 0 0)))
-    (prog1 (and (> rc 0) (ptr-read-u32 addr 0))
-      (nl-ffi-memory-release owner))))
+  (ngit-native--with-memory (owner 4)
+    (let* ((addr (nl-ffi-memory-address owner))
+           (interruptible (and ngit-native-interrupt-fd (= options 0)))
+           (options (if interruptible 1 options))
+           (rc -4))
+      (while (or (= rc -4) (and interruptible (= rc 0)))
+        (when (= rc 0) (ngit-native-check-interrupt nil nil 25))
+        (setq rc (syscall-direct ngit-transport--sys-wait4
+                                (aref conn 1) addr options 0 0 0)))
+      (and (> rc 0) (ptr-read-u32 addr 0)))))
 
 (defun ngit-transport--status (raw)
   (if (= (logand raw #x7f) 0)

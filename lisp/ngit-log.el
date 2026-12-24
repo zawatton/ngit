@@ -1609,10 +1609,12 @@ strftime format string."
   (replace-regexp-in-string "%x\\([0-9a-fA-F][0-9a-fA-F]\\)"
                             (lambda (m) (string (string-to-number (substring m 2) 16))) s t t))
 
+(autoload 'ngit-trailer-callers-format "ngit-trailer-callers")
+
 (defun ngit--format-trailers (c options)
   "Format the final trailer paragraph, with Git's trailer options."
   (let ((keys nil) (only nil) (unfold nil) (keyonly nil) (valueonly nil)
-        (separator nil) (kv ": ") (valid t) (out nil))
+        (separator nil) (kv nil) (valid t))
     (dolist (option (and options (split-string options ",")))
       (let* ((eq (string-search "=" option)) (key (if eq (substring option 0 eq) option))
              (value (if eq (substring option (1+ eq)) "true"))
@@ -1625,35 +1627,8 @@ strftime format string."
           ("key_value_separator" (setq kv (ngit--format-unhex value)))
           (_ (setq valid nil)))))
     (when valid
-      (let* ((message (ngit--c-message c))
-             ;; A patch separator ends the log message for trailer parsing.
-             (cut (string-search "\n---\n" message))
-             (lines (ngit--message-lines (string-trim-right (if cut (substring message 0 cut) message))))
-             (block nil) (trailers nil) (count 0) (total 0))
-        (while (and lines (not (string= (car (last lines)) "")))
-          (push (car (last lines)) block) (setq lines (butlast lines)))
-        ;; The subject alone is never a trailer block.
-        (when lines
-          (dolist (line block)
-            (setq total (1+ total))
-            (cond
-             ((string-match "\\`\\([^: \t]+\\)[ \t]*:[ \t]*\\(.*\\)\\'" line)
-              (push (cons (match-string 1 line) (match-string 2 line)) trailers)
-              (setq count (1+ count)))
-             ((and trailers (car (car trailers)) (string-match-p "\\`[ \t]" line))
-              (setcdr (car trailers) (concat (cdr (car trailers)) "\n" line)))
-             (t (push (cons nil line) trailers))))
-          (when (and (> count 0) (>= (* count 4) total))
-            (dolist (trailer (nreverse trailers))
-              (let ((key (car trailer)) (value (cdr trailer)))
-                (when (and (or key (not only))
-                           (or (null keys) (and key (member (downcase key) keys))))
-                  (when unfold
-                    (setq value (replace-regexp-in-string "\n[ \t]+" " " value)))
-                  (push (cond ((null key) value) (keyonly key) (valueonly value)
-                              (t (concat key kv value))) out))))))
-        (concat (mapconcat #'identity (nreverse out) (or separator "\n"))
-                (if (and out (null separator)) "\n" ""))))))
+      (ngit-trailer-callers-format ngit--rv-repo (ngit--c-message c)
+                                   keys only unfold keyonly valueonly separator kv))))
 
 (defun ngit--format-space-p (ch)
   (and ch (memq ch '(?\s ?\t ?\n ?\r ?\f ?\v))))
@@ -3745,7 +3720,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
           (push 'patch ngit--ld-formats) (push 'raw ngit--ld-formats) (setq no-output nil))
          ((string= a "-R") (setq ngit--ld-reverse t))
          ((string= a "--full-index") (setq ngit-diff--full-index t))
-         ((member a '("-s" "--no-patch")) (setq ngit--ld-formats nil no-output t))
+         ((member a '("-s" "--no-patch"))
+          (setq ngit--ld-formats nil no-output t ngit-diff--check nil))
          ((member a '("-q" "--quiet"))
           (unless (memq 'patch ngit--ld-formats) (setq no-output t)))
          ((string= a "--stat") (push 'stat ngit--ld-formats))
@@ -3829,6 +3805,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                          args nil))))))))
     (when no-walk (setq ngit--rv-no-walk (ngit--no-walk-mode no-walk pending)))
     (when ngit--log-diff-options-active
+      (when (and ngit-diff--check
+                 (or no-output (memq 'name-only ngit--ld-formats) (memq 'name-status ngit--ld-formats)))
+        (ngit--die "fatal: options '--name-only', '--name-status', '--check', and '-s' cannot be used together"))
       (ngit-log-diff-options--finish-parse))
     (when ngit--ld-copies-harder
       (setq ngit--ld-copies (max 1 (or ngit--ld-copies 0))))

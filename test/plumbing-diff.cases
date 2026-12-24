@@ -1,0 +1,150 @@
+# One shell line per case.  G runs git or ngit; see plumbing.sh.
+G diff-tree HEAD
+G diff-tree v1 HEAD
+G diff-tree -r v1 HEAD
+G diff-tree -t v1 HEAD
+G diff-tree -r -t v1 HEAD
+G diff-tree -p v1 HEAD
+G diff-tree -p -M v1 HEAD
+G diff-tree -r -M v1 HEAD
+G diff-tree -r -C --find-copies-harder v1 HEAD
+G diff-tree -r -R v1 HEAD
+G diff-tree -r -z v1 HEAD | od -c
+G diff-tree -r --name-only v1 HEAD
+G diff-tree -r --name-status -M v1 HEAD
+G diff-tree -r --name-only -z v1 HEAD | od -c
+G diff-tree -r --numstat v1 HEAD
+G diff-tree --stat -M v1 HEAD
+G diff-tree --shortstat v1 HEAD
+G diff-tree --summary -M v1 HEAD
+G diff-tree --patch-with-stat v1 HEAD
+G diff-tree --patch-with-raw v1 HEAD
+G diff-tree -r --abbrev v1 HEAD
+G diff-tree -r --abbrev=10 v1 HEAD
+G diff-tree --full-index -p v1 HEAD -- file
+G diff-tree --binary -p v1 HEAD -- bin.dat
+G diff-tree -r v1 HEAD dir
+G diff-tree -r v1 HEAD -- dir/sub file
+G diff-tree v1 HEAD -- dir/
+G diff-tree -r v1 HEAD -- ':(glob)**/o*'
+G diff-tree --root v1
+G diff-tree --root -r v1
+G diff-tree v1
+G diff-tree -r --no-commit-id HEAD
+G diff-tree -r --no-commit-id --name-only HEAD
+G diff-tree -v HEAD
+G diff-tree -s HEAD
+G diff-tree --pretty HEAD
+G diff-tree --pretty=oneline -r HEAD
+G diff-tree --pretty=fuller -p HEAD
+G diff-tree --format='%H %s%n%b' -r HEAD~1
+G diff-tree merged
+G diff-tree -m merged
+G diff-tree -m -r merged
+G diff-tree -c merged
+G diff-tree -c -r --name-only merged
+G diff-tree --cc merged
+G diff-tree -r --quiet v1 HEAD
+G diff-tree -r --exit-code v1 HEAD
+G diff-tree --quiet HEAD HEAD
+G diff-tree -r --diff-filter=D v1 HEAD
+G diff-tree -r -S21 v1 HEAD
+G diff-tree -r --relative=dir v1 HEAD
+cd dir; G diff-tree -r v1 HEAD; G diff-tree -r --relative v1 HEAD; G diff-tree -r v1 HEAD one
+G rev-list HEAD | G diff-tree --stdin
+G rev-list HEAD | G diff-tree --stdin -r --name-only
+G rev-list --parents HEAD | G diff-tree --stdin -r
+echo "$(G rev-parse v1^{tree}) $(G rev-parse HEAD^{tree})" | G diff-tree --stdin -r
+echo "$(G rev-parse HEAD) $(G rev-parse v1)" | G diff-tree --stdin -r -m
+echo nonsense | G diff-tree --stdin
+G rev-list HEAD | G diff-tree --stdin -p --pretty=short
+G diff-tree
+G diff-tree nosuch
+G diff-tree v1 HEAD side
+G diff-tree --nosuch v1 HEAD
+G diff-tree v1:dir HEAD:dir
+G diff-tree v3 v1
+G diff-tree --merge-base side conflict
+G diff-tree --merge-base conflict main -r
+G diff-tree v1..HEAD
+G -C ../bare.git diff-tree -r v1 HEAD
+# diff-index
+G diff-index HEAD
+G diff-index --cached HEAD
+echo x >>file; G diff-index HEAD
+echo x >>file; G diff-index --cached HEAD
+echo x >>file; G diff-index -p HEAD
+echo x >>file; G add file; G diff-index HEAD; G diff-index --cached HEAD
+echo x >>file; G add file; echo y >>file; G diff-index HEAD; G diff-index --cached -p HEAD; G diff-index -p HEAD
+touch file; G diff-index HEAD
+touch file; G update-index --refresh; G diff-index HEAD
+touch file; G diff-index -p HEAD
+touch file; G diff-index --quiet HEAD; echo $?
+rm file; G diff-index HEAD
+rm file; G diff-index -m HEAD
+G rm -q --cached file; G diff-index HEAD; G diff-index --cached HEAD
+echo n >n; G add n; G diff-index HEAD; G diff-index --cached --name-status HEAD
+echo n >n; G add -N n; G diff-index HEAD; G diff-index --cached HEAD
+chmod +x file; G diff-index HEAD; G diff-index -p HEAD
+rm file; ln -s x file; G diff-index HEAD
+G mv file f2; G diff-index -M HEAD; G diff-index --cached -M --name-status HEAD
+G diff-index v1
+G diff-index --cached -r v1
+G diff-index --stat -M v1
+G diff-index --name-only v1 -- dir
+cd dir; G diff-index v1 .; G diff-index --relative v1
+G diff-index --exit-code v1
+G diff-index
+G diff-index nosuch
+G diff-index HEAD v1
+G diff-index --nosuch HEAD
+G diff-index --cached --merge-base conflict
+G merge conflict >/dev/null; G diff-index HEAD; G diff-index --cached HEAD
+G -C ../bare.git diff-index HEAD
+G diff-index HEAD^{tree}
+G diff-index -z --name-only v1 | od -c
+# diff-files
+G diff-files
+echo x >>file; G diff-files
+echo x >>file; G diff-files -p
+echo x >>file; G diff-files --name-status; G diff-files --stat; G diff-files --numstat
+touch file; G diff-files
+touch file; G diff-files -p
+touch file; G diff-files --quiet; echo $?
+touch file; G update-index -q --refresh; G diff-files --quiet; echo $?
+rm file; G diff-files; G diff-files -q; G diff-files -p
+rm file; G diff-files --quiet; echo $?
+chmod +x file; G diff-files; G diff-files -p
+G update-index --chmod=+x file; G diff-files; G diff-files -p
+echo n >n; G add -N n; G diff-files; G diff-files -p
+echo x >>file; echo y >dir/new; G diff-files dir; G diff-files -- file nosuch
+cd dir; echo x >>../file; echo y >new; G diff-files; G diff-files .; G diff-files --relative
+echo x >>file; G diff-files -z | od -c
+echo x >>file; G diff-files --exit-code; echo $?; G diff-files -R; G diff-files -R -p
+G merge conflict >/dev/null; G diff-files; G diff-files -p
+G merge conflict >/dev/null; G diff-files -0; G diff-files -1; G diff-files -2; G diff-files -3
+G merge conflict >/dev/null; G diff-files -1 -p; G diff-files --base -p; G diff-files --ours -p; G diff-files --theirs -p
+G merge conflict >/dev/null; G diff-files -c; G diff-files --cc
+rm link; echo l >link; G diff-files; G diff-files -p
+rm -r dir/sub; echo f >dir/sub; G diff-files
+G update-index --assume-unchanged file; echo x >>file; G diff-files
+G update-index --skip-worktree file; echo x >>file; G diff-files
+G diff-files HEAD
+G diff-files --nosuch
+G -C ../bare.git diff-files
+G -c core.fileMode=false diff-files; chmod +x file; G -c core.fileMode=false diff-files
+# Dirty-repository comparison regressions
+echo x >>file; G diff-files -r -t --name-only
+G diff-tree -t --name-status v1 HEAD -- '*.el'
+G diff-tree --pretty=short --color=always -v HEAD
+G diff-tree -Gnew --ignore-blank-lines v1 HEAD -- dir
+G rev-list HEAD | G diff-tree --stdin --raw --compact-summary --format='%h %s'
+G rev-list -2 HEAD | G diff-tree --stdin --quiet --format='%s'
+G diff-tree -r -b v1 HEAD
+chmod +x dir/keep; G diff-files --dirstat-by-file; G diff-files --check -s
+G diff-index --cached --raw -z --line-prefix='|' v1
+echo change >>dir/keep; echo marker >>file; G diff-files --quiet --ignore-space-at-eol -Smarker
+G diff-tree --cc --pretty=short --name-only merged
+G diff-tree --format='%h' --patch-with-raw -z --line-prefix='|' HEAD
+# Exit status with ignored white space
+for o in --summary --dirstat --dirstat=lines --stat '--dirstat --summary'; do for w in -w --ignore-blank-lines -I^x; do G diff-tree --exit-code $w $o v1 HEAD >/dev/null; echo "$w $o $?"; G diff --exit-code $w $o v1 HEAD >/dev/null; echo "$?"; done; done

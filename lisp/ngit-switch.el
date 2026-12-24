@@ -11,6 +11,7 @@
 
 (require 'ngit-checkout)
 (require 'ngit-reset)
+(autoload 'ngit-worktree-leading-blocker "ngit-worktree-shape")
 
 (defun ngit--switch-hook-oid (hex)
   (or hex (make-string 40 ?0)))
@@ -36,25 +37,30 @@
       (ngit--checkout-content-clean-p repo index entry)
       (progn
         (ngit-wt-setup (ngit-repo-toplevel repo))
-        (and (ngit--checkout-leading-clear-p (aref entry 0))
-             (null (ngit-wt-lstat (aref entry 0)))))))
+        (= (ngit-wt-lstat-result (aref entry 0)) -2))))
 
-(defun ngit--switch-error-paths (command local untracked &optional removed dirs)
-  (when local
+(defun ngit--switch-error-paths (command local untracked &optional removed dirs staged)
+  (dolist (paths (list staged local))
+    (when paths
+      (ngit-native-write-stderr
+       (concat "error: Your local changes to the following files would be overwritten by "
+               (if (string= command "merge") "merge" "checkout") ":\n"
+               (mapconcat (lambda (p) (concat "\t" p "\n"))
+                          (sort (delete-dups paths) #'string<) "")
+               (if (string= command "merge")
+                   "Please commit your changes or stash them before you merge.\n"
+                 "Please commit your changes or stash them before you switch branches.\n")))))
+  (when dirs
     (ngit-native-write-stderr
-     (concat "error: Your local changes to the following files would be overwritten by "
-             (if (string= command "merge") "merge" "checkout") ":\n"
+     (concat "error: Updating the following directories would lose untracked files in them:\n"
              (mapconcat (lambda (p) (concat "\t" p "\n"))
-                        (sort (delete-dups local) #'string<) "")
-             (if (string= command "merge")
-                 "Please commit your changes or stash them before you merge.\n"
-               "Please commit your changes or stash them before you switch branches.\n"))))
+                        (sort (delete-dups dirs) #'string<) "") "\n")))
   (when untracked
     (ngit-native-write-stderr
      (concat "error: The following untracked working tree files would be overwritten by "
              (if (string= command "merge") "merge" "checkout") ":\n"
              (mapconcat (lambda (p) (concat "\t" p "\n"))
-                        (sort (delete-dups untracked) #'string<) "")
+                        (sort untracked #'string<) "")
              (if (string= command "merge")
                  "Please move or remove them before you merge.\n"
                "Please move or remove them before you switch branches.\n"))))
@@ -67,12 +73,7 @@
              (if (string= command "merge")
                  "Please move or remove them before you merge.\n"
                "Please move or remove them before you switch branches.\n"))))
-  (when dirs
-    (ngit-native-write-stderr
-     (concat "error: Updating the following directories would lose untracked files in them:\n"
-             (mapconcat (lambda (p) (concat "\t" p "\n"))
-                        (sort (delete-dups dirs) #'string<) "") "\n")))
-  (when (or local untracked removed dirs)
+  (when (or local untracked removed dirs staged)
     (ignore command)
     (ngit--die-with 1 "Aborting")))
 
@@ -106,124 +107,7 @@
 
 (defvar ngit--switch-allow-merge nil)
 
-(defun ngit--switch-merge-local (repo base target label quiet style ancestor)
-  "Merge local work-tree edits across a branch change after two-tree refusal."
-  (require 'ngit-merge-tree)
-  (let* ((index (ngit-read-index repo)) (old (aref index 0))
-         (_ (when (ngit-windows-p)
-              (ngit-win-validate-worktree-records old)
-              (ngit-win-validate-worktree-records (ngit-merge-tree-entries repo base))
-              (ngit-win-validate-worktree-records (ngit-merge-tree-entries repo target))))
-         (staged (ngit-diff-tree-index repo base))
-         (wt (ngit-wt-changes repo nil t))
-         (drop (make-hash-table :test 'equal)) (local nil))
-    (when staged
-      (ngit--die "fatal: cannot continue with staged changes in the following files:\n%s"
-                 (mapconcat (lambda (c) (aref c 0)) staged " ")))
-    (ngit-wt-setup (ngit-repo-toplevel repo))
-    (dolist (c wt)
-      (let ((path (aref c 0)) (mode (aref c 4)))
-        (puthash path t drop)
-        (when (/= mode 0)
-          (let ((bin (if (= mode ngit-mode-gitlink) (aref c 5)
-                       (ngit-write-object repo "blob"
-                                          (ngit-wt-content repo path (ngit-wt-lstat path) 'write)))))
-            (push (ngit--switch-entry path mode bin nil) local)))))
-    (let* ((work-entries (ngit-index-overlay old local drop))
-           (work (ngit-ct-update repo (ngit-ct-new) work-entries))
-           (ngit--config-cache (cons repo (append (ngit-config-entries repo)
-                                                  (and style (list (cons "merge.conflictstyle" style))))))
-           (ngit-merge-ancestor-label ancestor)
-           (ngit-merge-unique-worktree-root (ngit-repo-toplevel repo))
-           (result
-            (condition-case nil
-                (ngit-merge-trees repo base target work label "local")
-              (ngit-merge-driver-failed
-               ;; checkout.c merge_working_tree has already reset the work
-               ;; tree to the new branch; the index lock is rolled back.
-               (let* ((file (ngit-index-file repo))
-                      (saved (and (file-exists-p file) (ngit--read-file file))))
-                 (ngit--reset-hard repo target nil)
-                 (when saved (ngit-write-file file saved))
-                 (ngit--die-with 128 "error: failed to execute internal merge")))))
-           (image (plist-get result :worktree))
-           (conflicts (plist-get result :conflicts))
-           (target-entries (ngit-merge-tree-entries repo target))
-           (final target-entries)
-           (relocations (make-hash-table :test 'equal))
-           (directory-conflicts nil)
-           (unmerged nil) (dropped (make-hash-table :test 'equal))
-           (lock nil) (i 0))
-      (ngit--switch-protect-untracked repo base (plist-get result :tree) "checkout")
-      ;; Checkout's recursive merge keeps D/F conflict stages at the original
-      ;; path.  Only the work-tree copy moves aside; reset_tree then skips
-      ;; target descendants obstructed by those unmerged stages.
-      (dolist (e local)
-        (let* ((path (aref e 0)) (stem (concat path "~local")))
-          (when (ngit-index-dir-p final (concat path "/"))
-            (dolist (c conflicts)
-              (when (and (or (equal c stem)
-                             (and (string-prefix-p (concat stem "_") c)
-                                  (string-match-p "\\`[0-9]+\\'" (substring c (1+ (length stem))))))
-                         (seq-some (lambda (entry)
-                                     (and (equal (aref entry 0) c) (= (aref entry 3) 3)
-                                          (equal (aref entry 1) (aref e 1))))
-                                   (append (plist-get result :entries) nil)))
-                (puthash c path relocations)
-                (push path directory-conflicts))))))
-      (when directory-conflicts
-        (setq final (vconcat
-                     (seq-remove (lambda (e)
-                                   (seq-some (lambda (path) (string-prefix-p (concat path "/") (aref e 0)))
-                                             directory-conflicts))
-                                 (append final nil)))))
-      (dolist (path conflicts) (puthash path t dropped))
-      (dolist (e (append (plist-get result :entries) nil))
-        (when (gethash (aref e 0) dropped)
-          (let ((original (gethash (aref e 0) relocations)))
-            (when original
-              (setq e (copy-sequence e))
-              (aset e 0 original)
-              (puthash original t dropped))
-            (push e unmerged))))
-      (setq final (ngit-index-overlay final unmerged dropped))
-      (ngit-win-validate-worktree-records old)
-      (ngit-win-validate-worktree-records image)
-      (ngit-win-validate-worktree-records final)
-      (setq lock (ngit-repo-lock repo (ngit-index-file repo)))
-      (unwind-protect
-          (progn
-            (while (< i (length old))
-              (let ((e (aref old i)))
-                (unless (ngit-index-lookup image (aref e 0)) (ngit--unlink-entry repo e)))
-              (setq i (1+ i)))
-            (aset index 0 final)
-            (let ((ngit--checkout-attr-direction 'index-first)
-                  (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
-              (dolist (e (append image nil))
-                (let* ((path (aref e 0))
-                       (before (ngit-index-lookup work-entries path))
-                       (destination (ngit-index-lookup target-entries path))
-                       (installed (ngit-index-lookup final path))
-                       (mode (aref e 2)) (oid (aref e 1))
-                       (stat nil))
-                  ;; The fallback resets the updated index to the destination
-                  ;; and then writes the merge result. A path retained by both
-                  ;; steps keeps the bytes already in the work tree.
-                  (if (and (ngit--switch-same-entry-p before mode oid)
-                           (ngit--switch-same-entry-p destination mode oid)
-                           (or (gethash path drop)
-                               (ngit--switch-worktree-clean-p repo index before)))
-                      (when (ngit-wt-lstat path)
-                        (setq stat (ngit-wt-stat-block mode)))
-                    (setq stat (aref (ngit-checkout-entry repo e) 6)))
-                  (when (and stat (ngit--switch-same-entry-p installed mode oid))
-                    (aset installed 6 stat)))))
-            (ngit-commit-lock lock (ngit-index-bytes repo index final (ngit-ct-new) nil))
-            (setq lock nil) (aset repo 6 nil) (aset repo 7 nil))
-        (when lock (ngit-unlock lock)))
-      (ngit--switch-show-local repo target quiet)
-      'merged)))
+(autoload 'ngit--switch-merge-local "ngit-worktree-unpack")
 
 (defun ngit--switch-twoway (repo old-tree new-tree command &optional known-untracked)
   "Merge OLD-TREE and NEW-TREE through the current index and work tree.
@@ -234,7 +118,8 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          (changes (ngit--switch-tree-changes repo old-tree new-tree initial))
          (dropped (make-hash-table :test 'equal))
          (planned nil) (deletes nil) (writes nil)
-         (local nil) (df-blockers nil) (need-untracked nil) (removed-check nil)
+         (local nil) (staged nil) (df-blockers nil) (need-untracked nil) (removed-check nil)
+         (dirty-dirs nil) (removed-index-dirs nil)
          (root (ngit-ct-root index)) (i 0)
          (candidates (list nil)))
     (let ((unmerged nil))
@@ -265,12 +150,26 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          ((null current)
           (if (= new-mode 0)
               (progn (setq need-untracked t)
-                     (push path removed-check))
+                     (let ((blocker (and (string-search "/" path)
+                                         (progn (ngit-wt-setup (ngit-repo-toplevel repo))
+                                                (ngit-worktree-leading-blocker path)))))
+                       (push (or (car blocker) path) removed-check))
+                     (when (ngit-index-dir-p old (concat path "/"))
+                       (push path removed-index-dirs)))
             (if (and (/= old-mode 0) (not initial))
-                (push path local)
-              (setq need-untracked t)
+                (push path staged)
+              (ngit-wt-setup (ngit-repo-toplevel repo))
+              (unless (and (= (ngit-wt-lstat-result path) -2)
+                           (ngit--checkout-leading-clear-p path))
+                (setq need-untracked t))
               (push (list 'write
                           (ngit--switch-entry path new-mode new-bin nil)) planned))))
+         ((and (= old-mode 0)
+               (seq-some (lambda (parent) (string-prefix-p (concat parent "/") path))
+                         removed-index-dirs)
+               (ngit--switch-worktree-clean-p repo index current))
+          (puthash path t dropped)
+          (push (list 'write (ngit--switch-entry path new-mode new-bin current) current) planned))
          ;; An unchanged index entry may advance with the target tree.
          (same-old
           ;; A verified tracked leaf cannot hide untracked siblings.  Gitlinks
@@ -284,20 +183,45 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                 (progn
                   (puthash path t dropped)
                   (push (list 'write
-                              (ngit--switch-entry path new-mode new-bin current)) planned)))
-            (push path local)))
+                              (ngit--switch-entry path new-mode new-bin current)
+                              current) planned)))
+            (push path local)
+            (when (= new-mode 0)
+              (let ((st (and (ngit--checkout-leading-clear-p path) (ngit-wt-lstat path))))
+                (when (and st (= (ngit-wt-mode st) ngit-mode-tree))
+                  (setq need-untracked t)
+                  (push path dirty-dirs))))))
          ;; All other index states are staged changes that would be lost.
-         (t (push path local)))))
-    ;; A target file may replace an indexed directory.  twoway_merge rejects
-    ;; staged descendants that were not independently removed above.
+         (t (push path staged)))))
+    (dolist (path removed-index-dirs)
+      (when (let ((target (ngit--literal-entry repo new-tree path)))
+              (or (not target) (= (car target) ngit-mode-tree)))
+        (let* ((prefix (concat path "/")) (j (ngit-index-find old prefix)))
+          (while (and (< j (length old)) (string-prefix-p prefix (aref (aref old j) 0)))
+            (let* ((entry (aref old j)) (child (aref entry 0))
+                   (target (ngit--literal-entry repo new-tree child)))
+              (when (and (not (gethash child dropped)) (not target))
+                (if (ngit--switch-worktree-clean-p repo index entry)
+                    (progn (puthash child t dropped) (push entry deletes))
+                  (push child local))))
+            (setq j (1+ j))))))
+    ;; A file replacing a directory verifies the work-tree descendants
+    ;; against the index, then removes the whole indexed directory.
     (dolist (one planned)
-      (when (eq (car one) 'write)
+      (when (and (eq (car one) 'write) (not (nth 2 one)))
         (let* ((target (cadr one)) (path (aref target 0))
                (prefix (concat path "/")) (j (ngit-index-find old prefix)))
           (while (and (< j (length old))
                       (string-prefix-p prefix (aref (aref old j) 0)))
-            (unless (gethash (aref (aref old j) 0) dropped)
-              (push (aref (aref old j) 0) local))
+            (let* ((entry (aref old j)) (child (aref entry 0)))
+              (unless (gethash child dropped)
+                (setq staged (delete child staged))
+                (if (ngit--switch-worktree-clean-p repo index entry)
+                    (progn
+                      (setq local (delete child local))
+                      (puthash child t dropped)
+                      (push entry deletes))
+                  (push child local))))
             (setq j (1+ j)))
           (let ((start 0) (slash nil))
             (while (setq slash (ngit--byte-pos path ?/ start))
@@ -309,11 +233,12 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
     (let ((collisions nil) (dirs nil)
           (removed nil)
           (all-untracked (and need-untracked
-                              (if known-untracked (car known-untracked)
-                                (if (string= command "merge")
-                                    (car (ngit-add-untracked repo '("") (ngit--tracked-set old)))
-                                  (ngit-untracked repo))))))
-      (setq collisions (append df-blockers collisions))
+                              (if (and known-untracked (not dirty-dirs)) (car known-untracked)
+                                (let ((tracked (ngit--tracked-set old)))
+                                  (dolist (path dirty-dirs) (remhash path tracked))
+                                  (car (ngit-add-untracked repo '("") tracked)))))))
+      (setq collisions (seq-remove (lambda (p) (or (member p staged) (member p local)))
+                                   df-blockers))
       (dolist (one planned)
         (when (and all-untracked (eq (car one) 'write))
           (let* ((path (aref (cadr one) 0)) (prefix (concat path "/")))
@@ -324,11 +249,44 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                           (concat (string-remove-suffix "/" u) "/") path))
                      (push u collisions)))))))
       (dolist (path removed-check)
-        (when (member path all-untracked) (push path removed)))
-      (when (and ngit--switch-allow-merge local (not (or removed dirs))
-                 (seq-every-p (lambda (path) (member path local)) collisions))
+        (cond ((or (member path all-untracked)
+                   (and (ngit-index-lookup old path) (not (gethash path dropped))))
+               (push path removed))
+              ((and (not (member path removed-index-dirs))
+                    (seq-some (lambda (p) (string-prefix-p (concat path "/") p)) all-untracked))
+               (push path dirs))))
+      (dolist (path dirty-dirs)
+        (when (seq-some (lambda (p) (string-prefix-p (concat path "/") p)) all-untracked)
+          (setq local (delete path local))
+          (push path dirs)))
+      (when dirs
+        (setq dirs (seq-remove (lambda (path)
+                                 (or (seq-some (lambda (parent)
+                                                 (string-prefix-p (concat parent "/") path))
+                                               dirs)
+                                     (seq-some (lambda (child)
+                                                 (string-prefix-p (concat path "/") child))
+                                               local)))
+                               dirs))
+        (setq collisions
+              (seq-remove (lambda (p)
+                            (seq-some (lambda (dir)
+                                        (or (equal p dir) (string-prefix-p (concat dir "/") p)))
+                                      dirs))
+                          collisions)))
+      (setq collisions (seq-remove (lambda (p) (or (member p staged) (member p local)))
+                                   collisions))
+      (setq removed (seq-remove (lambda (path) (or (member path dirs) (member path local)
+                                                   (member path staged)
+                                                   (member path collisions))) removed))
+      (when collisions
+        (setq local (seq-remove (lambda (path)
+                                  (seq-some (lambda (p) (string-prefix-p (concat p "/") path))
+                                            collisions))
+                                local)))
+      (when (and ngit--switch-allow-merge (or local staged collisions removed dirs))
         (throw 'ngit-switch-merge-needed 'merge))
-      (ngit--switch-error-paths command local collisions removed dirs))
+      (ngit--switch-error-paths command local collisions removed dirs staged))
     (ngit-win-validate-worktree-records old)
     (ngit-win-validate-worktree-records (mapcar #'cadr planned))
     (when (ngit-windows-p)
@@ -350,9 +308,6 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                 (when (eq (car one) 'write) (push (cadr one) targets)))
               (setq targets (nreverse targets))
               (aset index 0 (ngit--switch-overlay old dropped targets))
-              ;; Ignored-only directories may be replaced after the complete
-              ;; untracked-file preflight, while the index lock is held.
-              (ngit--switch-clear-target-directories repo (vconcat targets))
               (aset repo 7 nil))
             ;; Remove old paths before creating replacements so file/directory
             ;; transitions do not delete unrelated untracked siblings.
@@ -360,14 +315,15 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
               (when (eq (car one) 'delete)
                 (let ((e (cadr one)))
                   (puthash (aref e 0) t dropped)
-                  (push e deletes)
-                  (when root (ngit-ct-invalidate root (aref e 0))))))
-            (dolist (e deletes) (ngit--unlink-entry repo e))
+                  (push e deletes))))
+            (dolist (e deletes)
+              (when root (ngit-ct-invalidate root (aref e 0)))
+              (ngit--unlink-entry repo e))
             (dolist (one planned)
               (when (eq (car one) 'write)
                 (let ((e (cadr one)))
                   (puthash (aref e 0) t dropped)
-                  (push (ngit-checkout-entry repo e) fresh)
+                  (push (ngit-checkout-entry repo e t) fresh)
                   (when root (ngit-ct-invalidate root (aref e 0))))))
             (let ((entries (ngit--switch-overlay old dropped (nreverse fresh))))
               (aset index 0 entries)
@@ -385,71 +341,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
               candidates))
         (when lock (ngit-unlock lock))))))
 
-(defun ngit--switch-protect-untracked (repo old-tree new-tree command)
-  "Refuse untracked files that discard-changes would overwrite."
-  (let* ((entries (ngit-index-entries repo))
-         (tracked (ngit--tracked-set entries))
-         (untracked nil) (collisions nil) (removed nil) (dirs nil))
-    ;; Expand untracked directories so a target directory can be diagnosed
-    ;; precisely while ignored-only directories remain replaceable.
-    (ngit-wt-setup (ngit-repo-toplevel repo))
-    (ngit--walk-untracked
-     repo (file-name-as-directory (ngit-repo-toplevel repo)) tracked ""
-     (ngit-ignore-global-patterns repo)
-     (lambda (path) (push path untracked)) nil t)
-    (dolist (c (ngit-diff-trees repo old-tree new-tree))
-      (let ((path (aref c 0)))
-        (if (= (aref c 4) 0)
-            (when (member path untracked) (push path removed))
-          (let* ((prefix (concat path "/"))
-                 (descendant (seq-find
-                              (lambda (name) (string-prefix-p prefix name))
-                              untracked))
-                 (st (and descendant (ngit--checkout-leading-clear-p path)
-                          (ngit-wt-lstat path))))
-            (if (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))
-                (push path dirs)
-              (setq collisions
-                    (append (ngit--switch-untracked-conflicts untracked path)
-                            collisions)))))))
-    (cond
-     (dirs
-      (ngit--die "error: Updating '%s' would lose untracked files in it"
-                 (car (sort (delete-dups dirs) #'string<))))
-     (collisions
-      (ngit--die "error: Untracked working tree file '%s' would be overwritten by merge."
-                 (car (sort (delete-dups collisions) #'string<))))
-     (removed
-      (ngit--die "error: Untracked working tree file '%s' would be removed by merge."
-                 (car (sort (delete-dups removed) #'string<)))))
-    (ignore command)))
-
-(defun ngit--switch-delete-directory-tree (directory)
-  "Delete DIRECTORY recursively without following nested symbolic links."
-  (dolist (path (directory-files directory t nil t))
-    (unless (member (file-name-nondirectory path) '("." ".."))
-      (cond
-       ((file-symlink-p path) (ngit-delete-file path))
-       ((file-directory-p path) (ngit--switch-delete-directory-tree path))
-       (t (ngit-delete-file path)))))
-  (ngit-delete-directory directory))
-
-(defun ngit--switch-clear-target-directories (repo entries)
-  "Remove safe work-tree directories replaced by file ENTRIES."
-  (let ((top (ngit-repo-toplevel repo)))
-    (ngit-wt-setup top)
-    (let ((i 0))
-      (while (< i (length entries))
-        (let* ((entry (aref entries i)) (path (aref entry 0))
-               (mode (aref entry 2)) (st (ngit-wt-lstat path)))
-          (unless (or (= mode ngit-mode-gitlink)
-                      (and (aref entry 4)
-                           (memq 'skip-worktree (aref entry 5))))
-            (when (and (ngit--checkout-leading-clear-p path) st
-                       (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))
-              (ngit--switch-delete-directory-tree
-               (expand-file-name (decode-coding-string path 'utf-8) top)))))
-        (setq i (1+ i))))))
+(autoload 'ngit--switch-protect-untracked "ngit-worktree-unpack")
 
 (defun ngit--switch-show-local (repo tree quiet &optional candidates)
   (unless quiet
@@ -930,10 +822,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
               (unless (plist-get opts :force)
                 (ngit--switch-protect-untracked
                  repo old-tree new-tree (if checkout "checkout" "switch")))
-              (ngit--reset-hard
-               repo new-tree start
-               (lambda (entries)
-                 (ngit--switch-clear-target-directories repo entries))))
+              (ngit--reset-hard repo new-tree start))
           (let ((ngit--switch-allow-merge (plist-get opts :merge)))
             (setq candidates
                   (catch 'ngit-switch-merge-needed

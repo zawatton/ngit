@@ -136,30 +136,19 @@
       (puthash path t seen)
       (setcar removed (cons entry (car removed))))))
 
-(defun ngit--restore-force-target-shape (repo target)
-  "Remove a directory blocking non-directory TARGET, without following links."
-  (let ((path (aref target 0))
-        (fmt (logand (aref target 2) #o170000)))
-    ;; lstat only protects the final component.  A leading symlink must be
-    ;; replaced by checkout's leading-dir logic, never traversed recursively.
-    (when (ngit--checkout-leading-clear-p path)
-      (let ((st (ngit-wt-lstat path)))
-        (when (and st (/= fmt ngit-mode-gitlink)
-                   (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))
-          (ngit-delete-directory
-           (expand-file-name (decode-coding-string path 'utf-8)
-                             (ngit-repo-toplevel repo))
-           t)
-          (when ngit--checkout-leading-cache
-            (clrhash ngit--checkout-leading-cache)))))))
-
 (defun ngit--restore-worktree (repo index old entries targets removed write-index root)
   "Install TARGETS and REMOVED in the work tree, optionally writing ENTRIES."
   (let ((checked (make-hash-table :test 'eql))
         (updates nil)
         (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
     (ngit-wt-setup (ngit-repo-toplevel repo))
-    (dolist (e (sort removed #'ngit--entry-less)) (ngit--unlink-entry repo e))
+    (let ((warn (lambda (path)
+                  (not (seq-some (lambda (e)
+                                   (let ((target (aref e 0)))
+                                     (or (ngit--item-covers-p path target)
+                                         (ngit--item-covers-p target path))))
+                                 targets)))))
+      (dolist (e (sort removed #'ngit--entry-less)) (ngit--unlink-entry repo e warn)))
     (when write-index
       (aset index 0 entries)
       (aset repo 7 nil))
@@ -177,9 +166,7 @@
                         (ngit-make-entry name (aref target 1) (aref target 2)
                                          (ngit-wt-stat-block (aref target 2))
                                          (aref target 5))
-                      (progn
-                        (ngit--restore-force-target-shape repo target)
-                        (ngit-checkout-entry repo target)))))
+                      (ngit-checkout-entry repo target t))))
         (when write-index
           (let ((pos (ngit-index-find entries name)))
             (if (and same (aref old-e 4))

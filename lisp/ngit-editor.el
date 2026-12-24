@@ -328,9 +328,9 @@
         (when (equal (nth 2 fields) uid) (setq found fields))))
     (or found '("unknown" "" "" "" "Unknown"))))
 
-(defun ngit-editor-guess-ident (repo who name email)
+(defun ngit-editor-guess-ident (repo who name email &optional allow-default)
   "Fill missing NAME and EMAIL using config-only policy and OS account data."
-  (let ((only (ngit-config-bool repo "user.useconfigonly" nil))
+  (let ((only (and (not allow-default) (ngit-config-bool repo "user.useconfigonly" nil)))
         (pw nil))
     ;; Git checks email before name, and EMAIL does not bypass useConfigOnly.
     (unless email
@@ -347,7 +347,7 @@
           (unless (or mailname (string-search "." host))
             (setq host (concat host ".(none)")))
           (setq email (concat (car pw) "@" host))
-          (when (string-suffix-p ".(none)" host)
+          (when (and (not allow-default) (string-suffix-p ".(none)" host))
             (ngit-editor-ident-hint who)
             (ngit--die "fatal: unable to auto-detect email address (got '%s')" email)))))
     (unless name

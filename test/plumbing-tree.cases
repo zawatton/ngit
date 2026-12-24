@@ -1,0 +1,139 @@
+# One shell line per case.  G runs git or ngit; see plumbing.sh.
+# update-ref
+G update-ref refs/heads/new HEAD
+G update-ref refs/heads/new HEAD~1; G rev-parse new; G update-ref refs/heads/new HEAD; cat .git/logs/refs/heads/new
+G update-ref -m reason refs/heads/new HEAD; cat .git/logs/refs/heads/new
+G update-ref HEAD HEAD~1; G status -s; G reflog
+G update-ref -m 'move it' HEAD HEAD~1; G reflog
+G update-ref --no-deref HEAD HEAD~1; cat .git/HEAD
+G update-ref refs/heads/side HEAD v1
+G update-ref refs/heads/side HEAD side
+G update-ref refs/heads/new HEAD 0000000000000000000000000000000000000000
+G update-ref refs/heads/side HEAD 0000000000000000000000000000000000000000
+G update-ref refs/heads/side HEAD ''
+G update-ref -d refs/heads/side
+G update-ref -d refs/heads/side side
+G update-ref -d refs/heads/side HEAD
+G update-ref -d refs/heads/nosuch
+G update-ref -d HEAD; G status | head -3
+G update-ref refs/heads/new nosuch
+G update-ref refs/heads/new HEAD^{tree}
+G update-ref refs/tags/t HEAD^{tree}
+G update-ref refs/heads/a..b HEAD
+G update-ref new HEAD
+G update-ref NEW_HEAD HEAD; cat .git/NEW_HEAD
+G update-ref refs/heads/side/x HEAD
+G update-ref --create-reflog refs/x/y HEAD; cat .git/logs/refs/x/y
+G update-ref
+G update-ref refs/heads/new
+G update-ref refs/heads/new 0000000000000000000000000000000000000000
+G pack-refs --all; G update-ref -d refs/heads/side; cat .git/packed-refs
+printf 'create refs/heads/n1 %s\nupdate refs/heads/side %s\ndelete refs/heads/clean\n' $(G rev-parse v1 v1) | G update-ref --stdin
+printf 'create refs/heads/side %s\n' $(G rev-parse v1) | G update-ref --stdin
+printf 'create refs/heads/n1 %s\ncreate refs/heads/side %s\n' $(G rev-parse v1 v1) | G update-ref --stdin
+printf 'verify refs/heads/side %s\nupdate refs/heads/n HEAD\n' $(G rev-parse v1) | G update-ref --stdin
+printf 'verify refs/heads/nosuch\nupdate refs/heads/n HEAD\n' | G update-ref --stdin
+printf 'update refs/heads/n HEAD\0\0create refs/heads/m\0HEAD\0' | G update-ref -z --stdin
+printf 'start\ncreate refs/heads/n HEAD\nprepare\ncommit\n' | G update-ref --stdin
+printf 'start\ncreate refs/heads/n HEAD\nabort\n' | G update-ref --stdin
+printf 'start\ncreate refs/heads/n HEAD\n' | G update-ref --stdin
+printf 'option no-deref\nupdate HEAD v1\n' | G update-ref --stdin; cat .git/HEAD
+printf 'symref-create refs/heads/sy refs/heads/main\n' | G update-ref --stdin; cat .git/refs/heads/sy
+printf 'symref-update refs/heads/sy refs/heads/side\nsymref-verify refs/heads/no\n' | G update-ref --stdin
+printf 'bogus x\n' | G update-ref --stdin
+printf 'create refs/heads/n\n' | G update-ref --stdin
+printf 'create "refs/heads/q" HEAD extra\n' | G update-ref --stdin
+printf 'update refs/heads/n HEAD\nupdate refs/heads/n v1\n' | G update-ref --stdin
+G -C ../bare.git update-ref refs/heads/side HEAD; ls ../bare.git/logs
+# commit-tree
+G commit-tree -m msg HEAD^{tree}
+G commit-tree -m one -m two -p HEAD HEAD^{tree}
+echo 'from stdin' | G commit-tree HEAD^{tree} -p HEAD -p side
+G commit-tree -p HEAD -p HEAD -m dup HEAD^{tree}
+printf 'no newline' >../m; G commit-tree -F ../m HEAD^{tree}
+echo f | G commit-tree -F - HEAD^{tree}
+printf 'from file' >../m; G commit-tree HEAD^{tree} -F ../m -m last
+printf 'from stdin' | G commit-tree -m '' HEAD^{tree}
+G commit-tree -m x HEAD
+G commit-tree -m x nosuch
+G commit-tree -m x -p HEAD^{tree} HEAD^{tree}
+G commit-tree
+printf '' | G commit-tree HEAD^{tree}
+printf 'a\0b' | G commit-tree HEAD^{tree}
+G -c i18n.commitEncoding=ISO-8859-1 commit-tree -m x HEAD^{tree}
+GIT_AUTHOR_NAME= G commit-tree -m x HEAD^{tree}
+G -C ../bare.git commit-tree -m x HEAD^{tree}
+# read-tree
+G read-tree v1; G status -s
+G read-tree --empty; G ls-files
+printf '%s\n' '#!/bin/sh' 'echo "$*" >>../hook' >.git/hooks/post-index-change; chmod +x .git/hooks/post-index-change; G read-tree -n -m v1; G read-tree -m v1; cat ../hook
+G read-tree -m v1; G status -s
+G read-tree -m -u v1; G status -s
+G read-tree --reset -u v1; G status -s
+echo x >>file; G read-tree -m -u HEAD conflict; G status -s
+echo x >>file; G read-tree --reset -u HEAD conflict; G status -s
+git update-index --assume-unchanged file; echo precious >>file; G read-tree --reset -u conflict; tail -1 file; git ls-files -v file
+git update-index --skip-worktree file; echo precious >>file; G read-tree --reset -u conflict; tail -1 file; git ls-files -v file
+G read-tree -m -u HEAD side; G status -s
+G read-tree -n -m -u HEAD side; G status -s
+G read-tree -m side main conflict; G ls-files -s; G ls-files -u
+G read-tree -m --aggressive side main conflict; G ls-files -u
+G read-tree -m -u side main clean; G status -s
+G read-tree -i -m side main conflict; G ls-files -u
+G read-tree --trivial -m side main conflict; echo $?
+G read-tree --prefix=pre/ v1; G ls-files
+G read-tree --prefix=pre v1:dir; G ls-files
+G read-tree --prefix=dir/ v1; echo $?
+G read-tree --prefix=pre/ -u v1:dir; ls pre
+G read-tree --index-output=../idx v1; GIT_INDEX_FILE=../idx G ls-files
+GIT_INDEX_FILE=../idx G read-tree v1; GIT_INDEX_FILE=../idx G write-tree; G status -s
+G read-tree v1 side; G ls-files
+G read-tree
+G read-tree nosuch
+G read-tree -u v1
+G read-tree -m
+G read-tree -m v1 side main conflict
+echo u >dir/one; G read-tree -m -u HEAD conflict; cat dir/one
+echo personal >data.o; t=$(printf '100644 blob %s\tdata.o\n' "$(git rev-parse HEAD:file)" | git mktree); G read-tree -m -u "$t"; sed -n '1p' data.o; G read-tree -m -u --exclude-per-directory=.gitignore "$t"; sed -n '1p' data.o
+G merge conflict >/dev/null; G read-tree -m HEAD; G ls-files -u
+G merge conflict >/dev/null; G read-tree --reset HEAD; G ls-files -u
+G -C ../bare.git read-tree HEAD; G -C ../bare.git ls-files
+# write-tree, mktree, mktag, unpack-file
+G write-tree --prefix=dir/; G write-tree --prefix=nosuch/
+git update-index --add --cacheinfo 100644,1111111111111111111111111111111111111111,missing; G write-tree; G write-tree --missing-ok
+G ls-tree HEAD | G mktree
+G ls-tree -z HEAD | G mktree -z
+printf '100644 blob %s\tb\n100644 blob %s\ta\n' $(G rev-parse HEAD:file HEAD:file) | G mktree
+printf '100644 blob 1111111111111111111111111111111111111111\tb\n' | G mktree
+printf '100644 blob 1111111111111111111111111111111111111111\tb\n' | G mktree --missing
+printf '100644 tree %s\tb\n' $(G rev-parse HEAD:file) | G mktree
+(G ls-tree v1; echo; G ls-tree HEAD) | G mktree --batch
+printf 'junk\n' | G mktree
+printf '' | G mktree
+printf '100644 blob %s\ta/b\n' $(G rev-parse HEAD:file) | G mktree
+G cat-file tag v3 | sed 's/v3/v4/' | G mktag
+G cat-file tag v3 | sed 's/^tagger.*/tagger x/' | G mktag
+echo junk | G mktag
+G cat-file tag v3 | sed '/^tagger /d' | G mktag --no-strict
+G unpack-file HEAD:file >../n; sed "s/_.*//" ../n; head -2 "$(cat ../n)"; rm "$(cat ../n)" ../n
+blob=$(G rev-parse HEAD:file); (cd dir && G unpack-file "$blob") >../n; stat -c %a "$(cat ../n)"; rm "$(cat ../n)" ../n
+# merge-tree
+G merge-tree --write-tree main clean
+G merge-tree main clean
+G merge-tree main conflict
+G merge-tree --write-tree --name-only main conflict
+G merge-tree --write-tree --no-messages main conflict
+G merge-tree --write-tree --messages main clean
+G merge-tree --write-tree -z main conflict | od -c
+G merge-tree --write-tree --merge-base=v1 main conflict
+G merge-tree --write-tree --merge-base=side main^{tree} clean^{tree}
+G merge-tree --write-tree -X ours main conflict
+G merge-tree main nosuch
+G merge-tree
+printf 'main clean\nmain conflict\n' | G merge-tree --stdin | od -c
+printf 'side -- main clean\n' | G merge-tree --stdin | od -c
+G commit-tree -m r HEAD^{tree} >../r; G merge-tree main $(cat ../r)
+G commit-tree -m r HEAD^{tree} >../r; G merge-tree --allow-unrelated-histories main $(cat ../r)
+G merge-tree --trivial-merge side main clean
+G merge-tree side main conflict
+G -C ../bare.git merge-tree main conflict

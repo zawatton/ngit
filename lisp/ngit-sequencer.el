@@ -7,6 +7,8 @@
 
 ;;; Code:
 
+(autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
+
 (require 'ngit-merge)
 
 (declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
@@ -24,12 +26,14 @@
   (let ((value (ngit-seq-read repo name)))
     (and value (string-trim-right value))))
 
+(autoload 'ngit-worktree-delete-directory "ngit-worktree-shape")
+
 (defun ngit-seq-remove (repo name)
   (if (member name '("AUTO_MERGE" "CHERRY_PICK_HEAD" "REVERT_HEAD" "REBASE_HEAD"))
       (ngit-ref-delete-state repo name)
     (let ((path (ngit--merge-file repo name)))
     (when (file-exists-p path)
-      (if (file-directory-p path) (ngit--switch-delete-directory-tree path)
+      (if (file-directory-p path) (ngit-worktree-delete-directory path)
         (ngit-delete-file path))))))
 
 (defun ngit-seq-clear (repo)
@@ -165,6 +169,9 @@
   (let ((body (string-trim-left message "\\(?:[ \t\r]*\n\\)+")))
     (substring body 0 (string-search "\n" body))))
 
+(autoload 'ngit-trailer-callers-record-origin "ngit-trailer-callers")
+(autoload 'ngit-trailer-callers-signoff "ngit-trailer-callers")
+
 (defun ngit-seq-message (repo c parent action record)
   (let* ((hex (ngit--c-hex c)) (subject (ngit-seq-subject (ngit--c-message c)))
          (message (ngit--c-message c)))
@@ -177,7 +184,7 @@
                 (if (cdr (ngit--c-parents c))
                     (concat ", reversing\nchanges made to " parent) "") ".\n")
       (if (not record) message
-        (concat (string-trim-right message) "\n\n(cherry picked from commit " hex ")\n")))))
+        (ngit-trailer-callers-record-origin repo message hex)))))
 
 (defun ngit-seq-clean-message (message)
   (ngit-stripspace
@@ -338,6 +345,8 @@ when the command fails before committing; return 2."
          (label (concat (ngit-abbrev repo hex) " (" subject ")"))
          (ngit-merge-ancestor-label (if revert label (concat "parent of " label)))
          (message (ngit-seq-message repo c parent action record))
+         (message (if (plist-get opts :signoff) (ngit-trailer-callers-signoff repo message t)
+                    message))
          (result nil))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
@@ -356,7 +365,7 @@ when the command fails before committing; return 2."
     (setq result
           (condition-case err
               (ngit-merge-trees repo base ours next "HEAD"
-                                (if revert (concat "parent of " label) label))
+                                (if revert (if parent (concat "parent of " label) "(empty tree)") label))
             (ngit-merge-driver-failed
              (if rebase
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
@@ -426,6 +435,7 @@ when the command fails before committing; return 2."
   (let ((text (or (ngit-seq-read repo "sequencer/opts") "")))
     (list :no-commit (and (string-search "no-commit = true" text) t)
           :record (and (string-search "record-origin = true" text) t)
+          :signoff (and (string-search "signoff = true" text) t)
           :mainline (let ((pos (string-search "mainline = " text)))
                       (and pos (string-to-number (substring text (+ pos 11)))))
           :rerere (cond ((string-search "allow-rerere-auto = true" text) t)
@@ -477,12 +487,14 @@ when the command fails before committing; return 2."
   (let ((opts nil) (control nil) (revisions nil))
     (while args
       (setq args (ngit--short-options args (and (equal action "cherry-pick") action)
-                                      "nx" "m" nil))
+                                      "nxs" "m" nil))
       (let ((arg (pop args)))
         (cond
          ((member arg '("--continue" "--abort" "--skip" "--quit")) (setq control arg))
          ((member arg '("-n" "--no-commit")) (setq opts (plist-put opts :no-commit t)))
          ((equal arg "-x") (setq opts (plist-put opts :record t)))
+         ((member arg '("-s" "--signoff")) (setq opts (plist-put opts :signoff t)))
+         ((equal arg "--no-signoff") (setq opts (plist-put opts :signoff nil)))
          ((equal arg "--rerere-autoupdate") (setq opts (plist-put opts :rerere t)))
          ((equal arg "--no-rerere-autoupdate") (setq opts (plist-put opts :rerere 'no)))
          ;; sequencer.c's run_git_commit() adds --allow-empty-message to
@@ -516,6 +528,7 @@ when the command fails before committing; return 2."
       (let ((bad (cond ((plist-get opts :no-commit) "--no-commit")
                        ((plist-get opts :mainline) "--mainline")
                        ((plist-get opts :record) "-x")
+                       ((plist-get opts :signoff) "--signoff")
                        ((eq (plist-get opts :rerere) t) "--rerere-autoupdate")
                        ((plist-get opts :rerere) "--no-rerere-autoupdate"))))
         (when bad
@@ -549,6 +562,7 @@ when the command fails before committing; return 2."
           (let ((lines nil))
             (when (plist-get opts :no-commit) (push "\tno-commit = true\n" lines))
             (when (plist-get opts :record) (push "\trecord-origin = true\n" lines))
+            (when (plist-get opts :signoff) (push "\tsignoff = true\n" lines))
             (when (plist-get opts :mainline) (push (format "\tmainline = %d\n" (plist-get opts :mainline)) lines))
             (when (plist-get opts :rerere)
               (push (format "\tallow-rerere-auto = %s\n" (if (eq (plist-get opts :rerere) t) "true" "false")) lines))
@@ -672,6 +686,8 @@ when the command fails before committing; return 2."
       (ngit--switch-write-head repo ref head head (concat (ngit-rebase-action) " (finish): returning to " ref)))
     (let ((rewritten (ngit-seq-read repo "rebase-merge/rewritten-list")))
       (when (and rewritten (not (string= rewritten "")))
+        (when (or (getenv "GIT_NOTES_REWRITE_REF") (ngit-config-get repo "notes.rewriteRef"))
+          (ngit-notes-copy-rewritten repo "rebase" rewritten "Notes added by 'git notes copy'\n"))
         (ngit-hook-run repo "post-rewrite" '("rebase") rewritten)))
     (let ((quiet (ngit-rebase-value repo "quiet")))
       (ngit-seq-remove repo "rebase-merge")
@@ -928,7 +944,7 @@ when the command fails before committing; return 2."
                                         nil)
                          0))
             (ngit--die-with 1 "error: The pre-rebase hook refused to rebase."))
-          (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo onto) "rebase")
+          (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo onto) "rebase-start")
           (ngit-make-directory (ngit--merge-file repo "rebase-merge") t)
           (dolist (name '("interactive" "no-reschedule-failed-exec" "drop_redundant_commits"))
             (ngit-rebase-write repo name ""))

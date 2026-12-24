@@ -22,6 +22,8 @@
 ;;;; Dense combined patches
 
 (defvar ngit--attr-skip-index)
+(defvar ngit--cc-all-paths nil)
+(defvar ngit--cc-display-path-function #'identity)
 
 (defun ngit--cc-patch-path (side path)
   "Return combined-patch PATH with Git's prefix for SIDE."
@@ -250,6 +252,7 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
 (defun ngit--cc-patch (repo pairs)
   "Emit a combined patch for one path's parent change PAIRS."
   (let* ((first (car pairs)) (path (aref first 0))
+         (display (funcall ngit--cc-display-path-function path))
          (mode (aref first 4)) (bin (aref first 5))
          (new (ngit--diff-blob repo mode bin))
          (parents (length pairs)) (old nil) (mode-diff nil) (added t)
@@ -277,7 +280,8 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
           (setq p (1+ p)))
         (setq hunks (ngit--cc-hunks flags lost cnt parents)))
       (when (or binary mode-diff hunks)
-        (ngit--emit (if (eq ngit--ld-merge 'combined) "diff --combined " "diff --cc ") (ngit-quote-path path) "\nindex "
+        (ngit--emit (if (eq ngit--ld-merge 'combined) "diff --combined " "diff --cc ")
+                    (ngit-quote-path display) "\nindex "
                     (mapconcat (lambda (c) (ngit--abbrev-bin repo (aref c 3) ngit-diff--full-index)) pairs ",")
                     ".." (ngit--abbrev-bin repo bin ngit-diff--full-index) "\n")
         (when mode-diff
@@ -289,9 +293,18 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
         (if binary (ngit--emit "Binary files differ\n")
           ;; combine-diff.c:show_patch_diff applies diffopt's source and
           ;; destination prefixes to the file pair.
-          (ngit--emit "--- " (if added "/dev/null"
-                               (ngit-quote-path (ngit--cc-patch-path 'src path)))
-                      "\n+++ " (if bin (ngit-quote-path (ngit--cc-patch-path 'dst path))
+          (if ngit--cc-all-paths
+              (dolist (c pairs)
+                (ngit--emit "--- "
+                            (if (= (aref c 2) 0) "/dev/null"
+                              (ngit-quote-path
+                               (ngit--cc-patch-path 'src
+                                                   (funcall ngit--cc-display-path-function (or (aref c 8) path)))))
+                            "\n"))
+            (ngit--emit "--- " (if added "/dev/null"
+                                 (ngit-quote-path (ngit--cc-patch-path 'src display)))
+                        "\n"))
+          (ngit--emit "+++ " (if bin (ngit-quote-path (ngit--cc-patch-path 'dst display))
                                "/dev/null") "\n")
           (when hunks (ngit--cc-dump recs flags lost lnos parents)))))))
 

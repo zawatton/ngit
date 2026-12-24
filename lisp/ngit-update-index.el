@@ -160,13 +160,34 @@
                                                    (make-string 12 0)))) nil)
             args))))
 
+(defun ngit-update-index--mark (repo index entries arg mark)
+  "Change the index flag named by MARK on ARG, preserving its stat data."
+  (let* ((path (car (ngit-paths-items repo (list arg))))
+         (entry (and path (ngit-index-lookup entries path)))
+         (raw (aref index 1))
+         (pos (and entry (aref entry 4)))
+         (flag (car mark)))
+    (unless (and entry (= (aref entry 3) 0))
+      (ngit--die "fatal: Unable to mark file %s" (or path arg)))
+    (let ((flags (copy-sequence (aref entry 5))))
+      (when (and pos (>= (aref raw (+ pos 60)) 128))
+        (push 'assume-unchanged flags))
+      (if (eq (not (null (memq flag flags))) (cdr mark))
+          entries
+        (setq flags (if (cdr mark) (cons flag flags) (delq flag flags)))
+        (ngit-index-overlay
+         entries (list (ngit-make-entry path (aref entry 1) (aref entry 2)
+                                        (if pos (substring raw pos (+ pos 40)) (aref entry 6))
+                                        flags))
+         nil)))))
+
 (defun ngit-update-index-command (repo args)
   "Run update-index options and literal paths in command-line order."
   (if (equal args '("--force-write-index"))
       (ngit-cmd-update-index repo args)
     (let* ((lock (ngit-add--hold-index-lock repo))
            (status 0) (add nil) (remove nil) (quiet nil) (chmod nil)
-           (force nil) (options t) (worktree nil) (filemode nil))
+           (force nil) (mark nil) (options t) (worktree nil) (filemode nil))
       (unwind-protect
           (let* ((index (ngit-read-index repo))
                  (original (aref index 0))
@@ -181,6 +202,11 @@
                  ((and options (member arg '("--remove" "--no-remove")))
                   (setq remove (equal arg "--remove")))
                  ((and options (equal arg "-q")) (setq quiet t))
+                 ((and options (member arg '("--assume-unchanged" "--no-assume-unchanged"
+                                             "--skip-worktree" "--no-skip-worktree")))
+                  (setq mark (cons (if (string-suffix-p "skip-worktree" arg)
+                                       'skip-worktree 'assume-unchanged)
+                                   (not (string-prefix-p "--no-" arg)))))
                  ((and options (or (equal arg "--cacheinfo") (string-prefix-p "--cacheinfo=" arg)))
                   (when (string-prefix-p "--cacheinfo=" arg) (push (substring arg 12) args))
                   (let ((result (ngit-update-index--cacheinfo entries root args add)))
@@ -203,8 +229,9 @@
                   (if (and options (equal arg "--refresh"))
                       (let ((result (ngit-update-index--refresh repo index entries quiet)))
                         (setq entries (car result) status (max status (cdr result))))
-                    (setq entries (ngit-update-index--path repo index entries root arg
-                                                           add remove chmod filemode))))
+                    (setq entries (if mark (ngit-update-index--mark repo index entries arg mark)
+                                    (ngit-update-index--path repo index entries root arg
+                                                             add remove chmod filemode)))))
                  (t (ngit--die-with 129 "error: unknown option '%s'"
                                      (string-trim-left arg "-+"))))))
             (when (or force (not (eq original entries)))

@@ -16,6 +16,10 @@
 
 (defvar ngit-merge-ancestor-label "merged common ancestors")
 (defvar ngit-merge-marker-extra 0)
+(defvar ngit-merge-in-memory nil
+  "Whether to merge using trees without consulting the index.")
+(defvar ngit-merge-favor nil
+  "Side favored when content conflicts are resolved.")
 (defvar ngit-merge-unique-worktree-root nil
   "When bound by checkout, avoid existing work-tree paths in conflict names.
 Other merge callers retain their tree-only naming policy.")
@@ -82,6 +86,7 @@ prints them while it walks the entries backwards (git am).")
              (merged (ngit-ll-merge
                       repo path base-data ours-data theirs-data
                       (list ngit-merge-ancestor-label ours-label theirs-label)
+                      :favor ngit-merge-favor
                       :virtual (> depth 0)
                       :extra-marker (+ (* depth 2) ngit-merge-marker-extra))))
         (when (eq (car merged) 'binary)
@@ -134,7 +139,8 @@ repository merely to replay a few unrelated paths."
 
 (defun ngit-merge-trees (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
-  (or (and (not virtual) (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
+  (or (and (not virtual) (not ngit-merge-in-memory)
+           (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
       (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual)))
 
 (defun ngit-merge--full (repo base-tree ours-tree theirs-tree ours-label theirs-label
@@ -152,7 +158,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          (table (make-hash-table :test 'equal))
          (names (make-hash-table :test 'equal))
          (paths nil) (records nil) (depth (if (numberp virtual) virtual (if virtual 1 0)))
-         (entries nil) (worktree nil) (conflicts nil) (messages nil)
+         (entries nil) (worktree nil) (conflicts nil) (messages nil) (path-messages nil)
          (directory-metadata nil) (directory-conflict nil))
     ;; Keep a side list: enumerating hash tables is expensive in NeLisp.
     (let ((side 1))
@@ -175,10 +181,10 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
         (setq side (1+ side))))
     (setq paths (sort paths #'string<))
     (when (ngit-merge-renames-p repo)
-      (let* ((left (ngit-merge-rename-map repo base-tree ours-tree))
-             (right (ngit-merge-rename-map repo base-tree theirs-tree))
-             (ld (ngit-merge-directory-map left ours))
-             (rd (ngit-merge-directory-map right theirs)))
+      (let* ((left (ngit-merge-rename-map repo base-tree ours-tree theirs-tree))
+             (right (ngit-merge-rename-map repo base-tree theirs-tree ours-tree))
+             (ld (ngit-merge-directory-map left ours theirs right))
+             (rd (ngit-merge-directory-map right theirs ours left)))
         (ngit-merge-rename-reconcile repo table left right ours-label theirs-label depth)
         (let ((dirs (ngit-merge-directory-reconcile
                      repo table paths ld rd ours theirs ours-label theirs-label depth)))
@@ -235,7 +241,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                  (clean (nth 1 content)))
             (aset rec 4 (car content))
             (aset rec 5 (or (eq (aref rec 7) 'path-conflict) (not clean)))
-            (aset rec 6 (nth 2 content))
+            (aset rec 6 (append (aref rec 6) (nth 2 content)))
             (unless clean
               (aset rec 6 (append (aref rec 6)
                                   (list (concat "CONFLICT (" (if b "content" "add/add")
@@ -255,7 +261,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
     ;; A surviving directory wins the original pathname.  Its competing file
     ;; moves to the same unique branch-labelled path merge-ort would choose.
     (setq records (sort records (lambda (a b) (string< (aref a 0) (aref b 0)))))
-    (let ((surviving (make-hash-table :test 'equal)))
+    (let ((surviving (make-hash-table :test 'equal)) (original-messages nil))
       (dolist (rec records)
         (when (aref rec 4)
           (let ((path (aref rec 0)) (start 0) slash)
@@ -263,7 +269,18 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
               (puthash (substring path 0 slash) t surviving)
               (setq start (1+ slash))))))
       (dolist (rec records)
+        (when (and (gethash (aref rec 0) surviving) (aref rec 5)
+                   (not (or (aref rec 2) (aref rec 3) (aref rec 4))))
+          (aset rec 1 nil)
+          (aset rec 5 nil))
         (when (and (aref rec 4) (gethash (aref rec 0) surviving))
+          (let ((base (aref rec 1)) (ours (aref rec 2)) (theirs (aref rec 3))
+                (path (aref rec 0)))
+            (when (and base ours theirs (aref rec 8))
+              (cond ((and (ngit-merge--same base ours) (not (equal (aref ours 0) path)))
+                     (aset rec 1 nil) (aset rec 2 nil))
+                    ((and (ngit-merge--same base theirs) (not (equal (aref theirs 0) path)))
+                     (aset rec 1 nil) (aset rec 3 nil)))))
           (let* ((path (aref rec 0))
                  (label (if (aref rec 2) ours-label theirs-label))
                  (new (ngit-merge--unique path label names)))
@@ -273,19 +290,27 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                 (aset rec i (ngit-merge--copy (aref rec i) new))
                 (setq i (1+ i))))
             (aset rec 5 t)
-            (let ((directory-messages
-                   (and directory-metadata (cdr (gethash path directory-metadata)))))
+            (let* ((directory-messages
+                    (and directory-metadata (cdr (gethash path directory-metadata))))
+                   (earlier (nthcdr (length directory-messages) (aref rec 6)))
+                   (renamed (and (car earlier) (string-prefix-p "CONFLICT (rename/delete): "
+                                                               (car earlier)))))
+             (when renamed
+               (push (vector path nil nil nil nil nil earlier) original-messages)
+               (setq earlier nil))
              (aset rec 6
                   (append directory-messages
                           (list (concat "CONFLICT (file/directory): directory in the way of "
                                         path " from " label "; moving it to " new " instead."))
-                        (if (and (aref rec 1) (not (and (aref rec 2) (aref rec 3))))
+                        (if (and (not renamed) (aref rec 1)
+                                 (not (and (aref rec 2) (aref rec 3))))
                             (let ((modified (if (aref rec 2) ours-label theirs-label))
                                   (deleted (if (aref rec 2) theirs-label ours-label)))
                               (list (concat "CONFLICT (modify/delete): " new " deleted in "
                                             deleted " and modified in " modified ".  Version "
                                             modified " of " new " left in tree.")))
-                          (nthcdr (length directory-messages) (aref rec 6))))))))))
+                          earlier)))))))
+      (setq records (append original-messages records)))
     (setq records (sort records (lambda (a b) (string< (aref a 0) (aref b 0)))))
     (dolist (rec records)
       (let ((path (aref rec 0)) (result (aref rec 4)))
@@ -300,6 +325,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                   (setq stage (1+ stage)))))
           (when result (push (ngit-merge--copy result path) entries)))
         (when (= depth 0)
+          (when (and ngit-merge-in-memory (aref rec 6))
+            (push (cons path (aref rec 6)) path-messages))
           (setq messages (if ngit-merge-recursive-order
                              (append (aref rec 6) messages)
                            (append messages (aref rec 6)))))))
@@ -308,7 +335,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
     (let* ((root (ngit-ct-new)) (tree (ngit-ct-update repo root worktree)))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
-            :messages messages :tree tree :cache-tree root))))
+            :messages messages :path-messages (nreverse path-messages)
+            :tree tree :cache-tree root))))
 
 (defun ngit-merge--base (repo one two depth &optional labelled)
   "Compute a recursive ancestor tree for parsed commit vectors ONE and TWO.
@@ -350,17 +378,17 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
              (mapconcat (lambda (p) (concat "\t" p "\n"))
                         (sort (delete-dups local) #'string<) "")
              "Please commit your changes or stash them before you merge.\n")))
-  (when untracked
-    (ngit-native-write-stderr
-     (concat "error: The following untracked working tree files would be overwritten by merge:\n"
-             (mapconcat (lambda (p) (concat "\t" p "\n"))
-                        (sort (delete-dups untracked) #'string<) "")
-             "Please move or remove them before you merge.\n")))
   (when dirs
     (ngit-native-write-stderr
      (concat "error: Updating the following directories would lose untracked files in them:\n"
              (mapconcat (lambda (p) (concat "\t" p "\n"))
                         (sort (delete-dups dirs) #'string<) "") "\n")))
+  (when untracked
+    (ngit-native-write-stderr
+     (concat "error: The following untracked working tree files would be overwritten by merge:\n"
+             (mapconcat (lambda (p) (concat "\t" p "\n"))
+                        (sort untracked #'string<) "")
+             "Please move or remove them before you merge.\n")))
   (when (or local untracked dirs) (ngit--die-with 1 "Aborting")))
 
 (defun ngit-merge--untracked-targets (repo writes old)
@@ -389,7 +417,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
          (merged (plist-get result :entries))
          (sparse (plist-get result :sparse))
          (local nil) (collisions nil) (dirs nil) (writes nil) (deletes nil)
-         (all-untracked nil) (i 0))
+         (all-untracked nil) (blocked-dirs nil) (i 0))
     ;; merge-ort's wrappers require the index to match the supplied head tree.
     (dolist (c (ngit-diff-tree-index repo ours-tree)) (push (aref c 0) local))
     (if sparse
@@ -415,15 +443,51 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
         (unless (ngit-merge--same e prev)
           (push e writes)))
       (setq i (1+ i))))
+    (when local
+      (ngit-wt-setup (ngit-repo-toplevel repo))
+      (dolist (path local)
+        (when (and (not (ngit-index-lookup image path))
+                   (ngit--checkout-leading-clear-p path)
+                   (let ((st (ngit-wt-lstat path)))
+                     (and st (= (ngit-wt-mode st) ngit-mode-tree))))
+          (let ((tracked (ngit--tracked-set old)))
+            (remhash path tracked)
+            (when (car (ngit-add-untracked repo (list path) tracked))
+              (push path dirs)
+              (push (concat path "/") blocked-dirs)))))
+      (setq local (seq-remove (lambda (p) (member p dirs)) local)))
     (when writes
       (setq all-untracked (ngit-merge--untracked-targets repo writes old))
+      (when all-untracked
+        (dolist (path local)
+          (let ((prefix (concat path "/")))
+            (when (seq-some (lambda (u) (string-prefix-p prefix u)) all-untracked)
+              (let ((st (and (ngit--checkout-leading-clear-p path) (ngit-wt-lstat path))))
+                (when (and st (= (ngit-wt-mode st) ngit-mode-tree))
+                  (push path dirs)
+                  (push prefix blocked-dirs))))))
+        (setq local (seq-remove (lambda (p) (member p dirs)) local)))
       (dolist (e writes)
         (let* ((path (aref e 0)) (prefix (concat path "/")))
           (dolist (u all-untracked)
-            (cond ((string-prefix-p prefix u) (push path dirs))
-                  ((or (string= path u)
-                       (string-prefix-p (concat (string-remove-suffix "/" u) "/") path))
-                   (push u collisions)))))))
+            (unless (seq-some (lambda (dir) (string-prefix-p dir u)) blocked-dirs)
+              (cond ((string-prefix-p prefix u) (push path dirs))
+                    ((or (string= path u)
+                         (string-prefix-p (concat (string-remove-suffix "/" u) "/") path))
+                     (push u collisions))))))))
+    (when (and local collisions)
+      (setq collisions
+            (seq-remove (lambda (p)
+                          (and (seq-some (lambda (entry) (equal (aref entry 0) p)) writes)
+                               (seq-some (lambda (path)
+                                           (string-prefix-p (concat p "/") path))
+                                         local)))
+                        collisions)))
+    (when (and local dirs)
+      (setq dirs (seq-remove (lambda (dir)
+                               (let ((prefix (concat dir "/")))
+                                 (seq-some (lambda (path) (string-prefix-p prefix path)) local)))
+                             dirs)))
     (ngit-merge--refuse local collisions dirs)
     (let ((lock (ngit-repo-lock repo (ngit-index-file repo)))
           (fresh (make-hash-table :test 'equal))
@@ -439,9 +503,8 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             ;; unpack_trees builds a new index, without resolve-undo data.
             (aset index 8 nil)
             (dolist (e deletes) (ngit--unlink-entry repo e))
-            (ngit--switch-clear-target-directories repo (vconcat writes))
             (dolist (e writes)
-              (puthash (aref e 0) (ngit-checkout-entry repo e) fresh))
+              (puthash (aref e 0) (ngit-checkout-entry repo e t) fresh))
             (setq i 0)
             (while (< i (length merged))
               (let* ((e (aref merged i)) (path (aref e 0))

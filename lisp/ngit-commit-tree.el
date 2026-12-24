@@ -1,0 +1,87 @@
+;;; ngit-commit-tree.el --- Create a commit object -*- lexical-binding: t; -*-
+
+(require 'ngit-commit)
+(eval-when-compile (require 'subr-x))
+(declare-function ngit-cli--usage-text "ngit-cli-usage")
+
+(defun ngit-commit-tree--object (repo name type)
+  (let ((hex (or (ngit-rev-try repo name)
+                 (ngit--die "fatal: not a valid object name %s" name))))
+    (unless (eq (car (ngit-rev-read repo hex)) type)
+      (ngit--die "fatal: %s is not a valid '%s' object" hex type))
+    hex))
+
+(defun ngit-commit-tree--read-message (file)
+  (cond
+   ((equal file "-") (ngit-native-read-stdin))
+   ((file-directory-p file)
+    (ngit--die "fatal: git commit-tree: failed to read '%s': Is a directory" file))
+   (t
+    (condition-case err
+        (ngit--read-file (expand-file-name file))
+      (file-error
+       (ngit--die "fatal: could not open '%s' for reading: %s"
+                  file (or (nth 2 err) "No such file or directory")))))))
+
+(defun ngit-cmd-commit-tree (repo args)
+  (let (tree parents message options-ended sign)
+    (while args
+      (let ((arg (pop args)))
+        (cond
+         ((and (not options-ended) (ngit--option-stop-p arg))
+          (setq options-ended t))
+         ((and (not options-ended) (equal arg "-h"))
+          (ngit--option-help "commit-tree"))
+         ((and (not options-ended) (string-match "\\`-[pmF]" arg))
+          (let* ((option (substring arg 0 2))
+                 (value (if (> (length arg) 2) (substring arg 2)
+                          (or (pop args) (ngit--option-missing "commit-tree" option)))))
+            (pcase option
+              ("-p"
+               (let ((parent (ngit-commit-tree--object repo value 'commit)))
+                 (if (member parent parents)
+                     (ngit-native-write-stderr
+                      (format "error: duplicate parent %s ignored\n" parent))
+                   (push parent parents))))
+              ("-m"
+               (setq message (concat message (and (> (length message) 0) "\n")
+                                     (ngit-refname-bytes value)))
+               (unless (or (equal message "") (string-suffix-p "\n" message))
+                 (setq message (concat message "\n"))))
+              ("-F"
+               (setq message (concat message (and (> (length message) 0) "\n")
+                                     (ngit-commit-tree--read-message value)))))))
+         ((and (not options-ended)
+               (or (string-prefix-p "-S" arg) (equal arg "--gpg-sign")
+                   (string-prefix-p "--gpg-sign=" arg) (equal arg "--no-gpg-sign")))
+          (setq sign (not (equal arg "--no-gpg-sign"))))
+         ((and (not options-ended) (string-prefix-p "-" arg) (not (equal arg "-")))
+          (ngit--option-error "commit-tree" arg "error: unknown option `%s'"
+                              (string-remove-prefix "--" arg)))
+         (tree (ngit--die "fatal: must give exactly one tree"))
+         (t (setq tree (ngit-commit-tree--object repo arg 'tree))))))
+    (require 'ngit-cli-usage)
+    (unless tree
+      (ngit-native-write-stderr (ngit-cli--usage-text "commit-tree"))
+      (ngit--die-with 129 ""))
+    (when sign (ngit--die "ngit: commit-tree does not support commit signing"))
+    (when (= (length message) 0)
+      (setq message (ngit-native-read-stdin)))
+    (when (string-search "\0" message)
+      (ngit--die-with 1 "error: a NUL byte in commit log message not allowed."))
+    (let* ((encoding (ngit-config-get repo "i18n.commitencoding"))
+           (utf8 (or (null encoding)
+                     (member (downcase encoding) '("utf-8" "utf8"))))
+           (body (concat "tree " tree "\n"
+                         (mapconcat (lambda (p) (concat "parent " p "\n"))
+                                    (nreverse parents) "")
+                         "author " (ngit-ident repo "AUTHOR") "\n"
+                         "committer " (ngit-ident repo "COMMITTER") "\n"
+                         (unless utf8 (concat "encoding " (ngit-refname-bytes encoding) "\n"))
+                         "\n" message)))
+      (ngit--emit (ngit-hex (ngit-write-object
+                            repo "commit" (if utf8 (ngit-commit--verify-utf8 body) body)))
+                  "\n"))
+    0))
+
+(provide 'ngit-commit-tree)

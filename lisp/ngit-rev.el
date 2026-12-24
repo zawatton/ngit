@@ -193,6 +193,20 @@ CHECK is \='warn for object lookup or \='branch for branch creation."
 (defvar ngit-ref-hook-cwd nil
   "Working directory for the current reference operation's hooks.")
 
+(defun ngit-ref-hook-input (updates)
+  "Serialize reference hook UPDATES as (OLD NEW REF) records."
+  (let ((zero (make-string 40 ?0)))
+    (mapconcat (lambda (update)
+                 (concat (or (nth 0 update) zero) " "
+                         (or (nth 1 update) zero) " "
+                         (nth 2 update) "\n"))
+               updates "")))
+
+(defun ngit-ref-abort-unprepared (repo updates)
+  "Report an explicitly abandoned transaction to the reference hook."
+  (unless ngit-ref-inhibit-hooks
+    (ngit-ref-finish repo (ngit-ref-hook-input updates) t)))
+
 (defun ngit-ref-prepare (repo updates &optional abort-first locks abort-inputs abort-updates abort-locks)
   "Prepare a reference transaction for UPDATES, returning its hook input.
 Each update is (OLD NEW REF); nil object names mean the null object.
@@ -208,22 +222,11 @@ when no executable reference-transaction hook exists."
   (when (and (not ngit-ref-inhibit-hooks)
              (let ((ngit-hook-working-directory ngit-ref-hook-cwd))
                (ngit-hook-exists-p repo "reference-transaction")))
-    (let* ((ngit-hook-working-directory ngit-ref-hook-cwd)
-           (zero (make-string 40 ?0))
-           (input (mapconcat
-                   (lambda (update)
-                     (concat (or (nth 0 update) zero) " "
-                             (or (nth 1 update) zero) " "
-                             (nth 2 update) "\n"))
-                   updates "")))
+    (let ((ngit-hook-working-directory ngit-ref-hook-cwd)
+          (input (ngit-ref-hook-input updates)))
       (when abort-first
         (ngit-hook-run repo "reference-transaction" '("aborted")
-                       (if (null abort-updates) input
-                         (mapconcat (lambda (update)
-                                      (concat (or (nth 0 update) zero) " "
-                                              (or (nth 1 update) zero) " "
-                                              (nth 2 update) "\n"))
-                                    abort-updates ""))
+                       (if abort-updates (ngit-ref-hook-input abort-updates) input)
                        ngit-ref-hook-env))
       (unless (= 0 (ngit-hook-run repo "reference-transaction" '("prepared") input ngit-ref-hook-env))
         (dolist (lock locks) (ngit-unlock lock))

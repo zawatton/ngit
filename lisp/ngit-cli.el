@@ -65,6 +65,7 @@ already written what precedes the failure."
                   (command arg))
 (declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
 (declare-function ngit-cli--usage-stream "ngit-cli-usage" (command))
+(declare-function ngit-cli--completion-option-names "ngit-cli-usage" (command))
 
 (defun ngit--option-error (command arg fmt &rest args)
   "Report ARG as an invalid option for COMMAND using Git's usage text."
@@ -874,7 +875,21 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-merge-base "ngit-merge-base")
 
 (autoload 'ngit-cmd-check-attr "ngit-check-attr")
+(autoload 'ngit-cmd-check-ignore "ngit-check-ignore")
+(autoload 'ngit-cmd-check-ref-format "ngit-check-ref-format")
+(autoload 'ngit-cmd-var "ngit-var")
+(autoload 'ngit-cmd-stripspace "ngit-stripspace")
+(autoload 'ngit-cmd-interpret-trailers "ngit-trailers")
+(autoload 'ngit-cmd-notes "ngit-notes-command")
+(autoload 'ngit-cmd-archive "ngit-archive")
 (autoload 'ngit-cmd-checkout-index "ngit-checkout-index")
+(autoload 'ngit-cmd-update-ref "ngit-update-ref")
+(autoload 'ngit-cmd-commit-tree "ngit-commit-tree")
+(autoload 'ngit-cmd-read-tree "ngit-read-tree")
+(autoload 'ngit-cmd-mktree "ngit-mktree")
+(autoload 'ngit-cmd-mktag "ngit-mktag")
+(autoload 'ngit-cmd-unpack-file "ngit-unpack-file")
+(autoload 'ngit-cmd-merge-tree "ngit-merge-tree-cmd")
 
 (declare-function ngit-update-index-command "ngit-update-index" (repo args))
 
@@ -934,13 +949,24 @@ Each object is also verified against its SHA-1 before it is printed."
     ("ls-files" . ngit-cli-list-files)
     ("config" . ngit-cmd-config-write)
     ("check-attr" . ngit-cmd-check-attr)
+    ("check-ignore" . ngit-cmd-check-ignore)
+    ("check-ref-format" . ngit-cmd-check-ref-format)
+    ("var" . ngit-cmd-var)
+    ("stripspace" . ngit-cmd-stripspace)
+    ("interpret-trailers" . ngit-cmd-interpret-trailers)
+    ("notes" . ngit-cmd-notes)
+    ("archive" . ngit-cmd-archive)
     ("checkout-index" . ngit-cmd-checkout-index)
     ("status" . ngit-cli-status)
     ("status-server" . ngit-cmd-status-server)
+    ("diff-tree" . ngit-cmd-diff-plumbing)
+    ("diff-index" . ngit-cmd-diff-plumbing)
+    ("diff-files" . ngit-cmd-diff-plumbing)
     ("diff" . ngit-cmd-diff)
     ("merge-file" . ngit-cmd-merge-file)
     ("rerere" . ngit-cmd-rerere)
     ("merge-base" . ngit-cmd-merge-base)
+    ("merge-tree" . ngit-cmd-merge-tree)
     ("merge" . ngit-cmd-merge)
     ("cherry-pick" . ngit-cmd-cherry-pick)
     ("revert" . ngit-cmd-revert)
@@ -957,9 +983,15 @@ Each object is also verified against its SHA-1 before it is printed."
     ("fsck" . ngit-cmd-fsck)
     ("hash-object" . ngit-cmd-hash-object)
     ("write-tree" . ngit-cmd-write-tree)
+    ("read-tree" . ngit-cmd-read-tree)
+    ("mktree" . ngit-cmd-mktree)
+    ("mktag" . ngit-cmd-mktag)
+    ("unpack-file" . ngit-cmd-unpack-file)
+    ("update-ref" . ngit-cmd-update-ref)
     ("update-index" . ngit-cli-update-index)
     ("add" . ngit-cmd-add)
     ("commit" . ngit-cmd-commit)
+    ("commit-tree" . ngit-cmd-commit-tree)
     ("reset" . ngit-cmd-reset)
     ("switch" . ngit-cmd-switch)
     ("checkout" . ngit-cmd-checkout)
@@ -1171,6 +1203,8 @@ before status prints anything."
 
 (declare-function ngit-worktree-repair--discovery-error "ngit-worktree-repair" ())
 
+(autoload 'ngit-cmd-diff-plumbing "ngit-diff-plumbing")
+
 (defun ngit-cli--dispatch-command (args)
   "Dispatch command line ARGS after global configuration processing."
   (let ((default-directory default-directory)
@@ -1205,16 +1239,29 @@ before status prints anything."
                       (ngit-native-write-stderr
                        (format "ngit: unsupported command: %s\n" (car args)))
                       1))
-                (if (and (equal (cdr args) '("-h"))
+                (if (and (member (cdr args) '(("-h") ("--git-completion-helper")))
                          (member (car cmd)
-                                 '("log" "show" "rev-list" "describe" "ls-files"
+                                 (if (equal (cadr args) "--git-completion-helper")
+                                     '("archive" "check-ignore" "interpret-trailers"
+                                       "notes" "stripspace")
+                                   '("log" "show" "rev-list" "describe" "ls-files"
                                    "blame" "grep" "rev-parse" "cat-file" "ls-tree"
+                                   "diff-tree" "diff-index" "diff-files"
                                    "status" "commit" "add" "rm" "mv" "restore"
                                    "reset" "switch" "checkout" "branch" "tag" "clean"
                                    "stash" "merge" "rebase" "cherry-pick" "fetch"
                                    "push" "clone" "remote" "config" "init" "worktree"
-                                   "for-each-ref")))
-                    (ngit--option-help (car cmd))
+                                   "for-each-ref" "commit-tree" "write-tree" "mktree"
+                                   "mktag" "unpack-file" "read-tree" "update-ref"
+                                   "merge-tree" "archive" "check-ignore" "check-ref-format"
+                                   "interpret-trailers" "notes" "stripspace" "var"))))
+                    (if (equal (cadr args) "-h")
+                        (ngit--option-help (car cmd))
+                      (require 'ngit-cli-usage)
+                      (princ (concat (mapconcat #'identity
+                                               (ngit-cli--completion-option-names (car cmd)) " ")
+                                     "\n"))
+                      0)
                   (let* ((ngit--quote-policy-repo
                           (if (or (member (car cmd) '("init" "clone" "upload-pack" "receive-pack"))
                                   (and (equal (car cmd) "rev-parse")
@@ -1223,7 +1270,9 @@ before status prints anything."
                               nil
                             (if (member (car cmd)
                                         '("ls-remote" "merge-file" "grep" "shortlog"
-                                          "index-pack" "verify-pack" "config" "diff"))
+                                          "index-pack" "verify-pack" "config" "diff"
+                                          "archive" "check-ref-format" "var"
+                                          "stripspace" "interpret-trailers"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
                                   (error

@@ -9,6 +9,9 @@
 
 (require 'ngit-merge-tree)
 (declare-function ngit-shorten-ref "ngit-status" (repo ref))
+(autoload 'ngit-worktree-leading-symlink-p "ngit-worktree-shape")
+(autoload 'ngit-worktree-replay-merge-stash "ngit-worktree-shape")
+(autoload 'ngit-worktree-check-stash-path "ngit-worktree-shape")
 
 (defun ngit--merge-file (repo name)
   (expand-file-name name (ngit-repo-gitdir repo)))
@@ -30,7 +33,7 @@
             "author " (ngit-ident repo "AUTHOR") "\ncommitter " (ngit-ident repo "COMMITTER")
             "\n\n" message))))
 
-(defun ngit--merge-save-state (repo head staged)
+(defun ngit--merge-save-state (repo head tree staged)
   "Refresh the index and write merge.c's temporary stash objects."
   (let* ((index (ngit-read-index repo))
          (entries (copy-sequence (aref index 0)))
@@ -53,8 +56,19 @@
                        (aref intent 0))))
         (ngit-wt-setup (ngit-repo-toplevel repo))
         (dolist (c wt)
-          (let ((path (aref c 0)) (mode (aref c 4)))
-            (puthash path t dropped)
+          (let* ((path (aref c 0)) (mode (aref c 4))
+                 (base (and (= mode 0) (ngit--literal-entry repo tree path)))
+                 (base-file (and base (/= (car base) ngit-mode-tree))))
+            (when base-file
+              (when (ngit-worktree-leading-symlink-p path)
+                (ngit--die "error: '%s' is beyond a symbolic link\nfatal: Unable to process path %s\nCannot save the current worktree state\nfatal: stash failed"
+                           path path)))
+            (unless (and (= mode 0)
+                         (or (not base-file)
+                             (and (ngit--checkout-leading-clear-p path)
+                                  (let ((st (ngit-wt-lstat path)))
+                                    (and st (= (ngit-wt-mode st) ngit-mode-tree))))))
+              (puthash path t dropped))
             (when (/= mode 0)
               (let ((bin (if (= mode ngit-mode-gitlink) (aref c 5)
                            (condition-case err
@@ -66,16 +80,17 @@
                 (push (ngit--switch-entry path mode bin nil) targets)))))
           ;; A file removed from the index only is still in the work tree.
           (dolist (c staged)
-            (let ((st (and (= (aref c 4) 0) (ngit-wt-lstat (aref c 0)))))
+            (let ((st (and (= (aref c 4) 0) (ngit--checkout-leading-clear-p (aref c 0))
+                           (ngit-wt-lstat (aref c 0)))))
               (when (and st (/= (ngit-wt-mode st) ngit-mode-tree))
+                (ngit-worktree-check-stash-path old (aref c 0) nil t)
                 (push (ngit--switch-entry
                        (aref c 0) (ngit-wt-mode st)
                        (ngit-write-object repo "blob" (ngit-wt-content repo (aref c 0) st 'write)) nil)
                       targets))))
           (setq targets (sort targets (lambda (a b) (string< (aref a 0) (aref b 0)))))
         (let ((tree (ngit-ct-update repo (ngit-ct-new) (ngit-index-overlay old targets dropped))))
-          (ngit--merge-snapshot-commit repo tree (list head icommit) (concat "WIP on " label))
-          tree)))))
+          (ngit--merge-snapshot-commit repo tree (list head icommit) (concat "WIP on " label)))))))
 
 (defun ngit--merge-incoming (repo head remote)
   "Return REMOTE's commits unreachable from HEAD, in revision order."
@@ -467,18 +482,13 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
           (ngit-ident repo "COMMITTER")
           (unless no-commit (ngit-ident repo "AUTHOR"))
           (let ((staged (ngit-diff-tree-index repo ours)))
-            (setq snapshot (ngit--merge-save-state repo head staged))
+            (setq snapshot (ngit--merge-save-state repo head ours staged))
             (when staged
               (ngit-native-write-stderr
                (format "error: Your local changes to the following files would be overwritten by merge:\n  %s\n"
-                       (mapconcat (lambda (c) (aref c 0)) staged " ")))
-              ;; Git resets and applies its temporary stash here.  Nothing was
-              ;; written yet, so leaving every file alone is the same and safer.
-              (if (equal snapshot ours)
-                  (ngit--emit "Already up to date.\n")
-                (when snapshot (ngit--merge-write repo "AUTO_MERGE" (concat (ngit-hex snapshot) "\n"))))
-              (ngit--append-reflog repo "HEAD" head head (ngit-ident repo "COMMITTER")
-                                   (concat action ": updating HEAD"))
+                       (mapconcat (lambda (c) (aref c 0))
+                                  (ngit-detect-renames staged) " ")))
+              (ngit-worktree-replay-merge-stash repo ours snapshot)
               (ngit--die-with 2 "Merge with strategy ort failed.")))
           (let* ((message (ngit--merge-message repo title head remote messages log-count cleanup edit into-name))
                  (base (ngit-merge-base-tree repo head remote))
@@ -501,7 +511,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                (if (equal (cadr err) "Aborting")
                    (progn
                      (ngit-native-write-stderr "Aborting\n")
-                     (when snapshot (ngit--merge-write repo "AUTO_MERGE" (concat (ngit-hex snapshot) "\n")))
+                     (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
                      (ngit--die-with 2 "Merge with strategy ort failed."))
                  (signal (car err) (cdr err)))))
             (when squash (ngit--merge-squash-message repo head remote))

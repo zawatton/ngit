@@ -533,6 +533,7 @@ case $1 in
     wrun "$fx/merge-df" "" merge side
     wrun "$fx/merge-df" "mkdir collision~HEAD; printf 'keep\n' > collision~HEAD/keep; git add collision~HEAD; git commit -qm occupied-directory" merge side
     wrun "$fx/merge-df-reverse" "" merge main
+    wrun "$fx/merge-df-reverse" "git branch before-replacement; git switch -qc replacement; git rm -q collision/leaf.txt; printf 'file\n' > collision; git add collision; git commit -qm replacement; git switch -q before-replacement; printf 'parallel\n' >> keep.txt; git commit -qam parallel; printf 'dirty\n' >> collision/leaf.txt; printf 'untracked\n' > collision/extra" merge -q replacement
     wrun "$fx/merge-criss-cross" "" merge side
     wrun "$fx/merge-criss-cross" "" merge --no-commit side
     wrun "$clean" "" merge --abort
@@ -917,6 +918,7 @@ case $1 in
     WENV=
     # These modes change the work tree, so both runs start from a copied tree.
     WTREE=1
+    wrun "$fx/merge-df-reverse" "printf 'dirty\n' >> collision/leaf.txt; printf 'untracked\n' > collision/extra" reset --merge main
     for option in --merge --keep; do
       wrun "$fx/hist" "" reset "$option" HEAD~1
       wrun "$fx/hist" "printf 'local\\n' >> a.txt" reset "$option" HEAD~1
@@ -946,6 +948,7 @@ case $1 in
     wrun "$wt" "$dirty" stash
     wrun "$wt" "$dirty" stash push -m 'save this work'
     wrun "$wt" "$dirty" stash push --keep-index
+    wrun "$wt" "printf 'staged\n' > a.txt; git add a.txt; printf 'unstaged\n' > dir/one.txt" stash push --staged
     wrun "$wt" "$dirty" stash push --include-untracked
     wrun "$wt" "$dirty; mkdir -p extra/deep; printf 'new\n' > extra/deep/file; printf '*.ignored\n' > .git/info/exclude; printf 'ignored\n' > x.ignored" stash push -u -k -q
     wrun "$wt" "$dirty" stash push -- a.txt
@@ -1174,6 +1177,7 @@ case $1 in
     wrun "$wt" "$prefix_setup; mkdir -p outside/sub; printf 'precious\n' > outside/sub/keep; ln -s outside blocker" checkout -f prefix-target
     wrun "$wt" "$prefix_setup; mkdir -p blocker/sub outside; printf 'safe\n' > outside/safe; ln -s ../../outside blocker/sub/link" checkout -f prefix-target
     wrun "$wt" "$prefix_setup; printf 'blocker/\n' >> .git/info/exclude; mkdir -p blocker/sub outside; printf 'safe\n' > outside/safe; ln -s ../../outside blocker/sub/link" checkout prefix-target
+    wrun "$wt" "$prefix_setup; git checkout -q prefix-target; printf 'a.txt merge=broken\n' >> .gitattributes; printf 'target\n' > a.txt; git add .gitattributes a.txt; git commit -qm driver; git checkout -q main; git config merge.broken.driver 'exit 2'; printf 'local\n' > a.txt; mkdir -p blocker/sub; printf 'keep\n' > blocker/sub/untracked" checkout -q -m prefix-target
     wrun "$wt" "$prefix_setup; git checkout -q prefix-target; git update-index --skip-worktree blocker/sub; rm blocker/sub; mkdir blocker/sub; printf 'precious\n' > blocker/sub/keep" checkout -f prefix-target
     wrun "$wt" "printf 'dirty\n' > a.txt" checkout -- a.txt
     wrun "$wt" "printf 'dirty\n' > a.txt" checkout -f -- a.txt
@@ -1213,6 +1217,7 @@ case $1 in
     wrun "$rt" "printf 'dirty\n' > a.txt" restore -- a.txt
     wrun "$rt" "rm a.txt; mkdir a.txt; printf 'untracked\n' > a.txt/keep" restore -- a.txt
     wrun "$rt" "mkdir outside; printf 'safe\n' > outside/keep; rm a.txt; ln -s outside a.txt" restore -- a.txt
+    wrun "$rt" "mkdir outside; printf 'safe\n' > outside/keep; rm a.txt; mkdir a.txt; ln -s ../outside a.txt/link" restore -- a.txt
     wrun "$rt" "mkdir -p outside/one.txt; printf 'safe\n' > outside/one.txt/keep; rm -rf dir; ln -s outside dir" restore -- dir/one.txt
     wrun "$rt" "$dirty" restore --staged -- a.txt
     wrun "$rt" "$dirty" restore --staged --worktree -- a.txt
@@ -1226,6 +1231,7 @@ case $1 in
     wrun "$rt" "printf 'local\n' > new-head.txt" restore -s HEAD~2 -S -- new-head.txt
     wrun "$rt" "printf 'local\n' > new-head.txt" restore -s HEAD~2 -SW -- new-head.txt
     wrun "$rt" "printf 'keep\n' > swap/keep; printf 'keep\n' > back" restore -s HEAD~2 -SW -- swap back
+    wrun "$rt" "rm swap/leaf; mkdir swap/leaf; printf 'untracked\n' > swap/leaf/keep" restore -s HEAD~2 -W -- swap
     wrun "$rt" "rm a.txt dir/one.txt" restore -- '*.txt'
     wrun "$rt" "git config core.autocrlf true; rm auto.txt attr.txt" restore -- auto.txt attr.txt
     wrun "$rt" "chmod +x exec.sh; rm link; ln -s missing link" restore -- exec.sh link

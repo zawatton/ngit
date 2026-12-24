@@ -161,7 +161,7 @@ PROTECTED means the directory contains something this invocation must keep."
           (setq protected t class nil))
         (when (and st class)
           (cond
-           (tracked)
+           ((and tracked (or (not dirp) (= (aref tracked 2) ngit-mode-gitlink))))
            (tracked-under
             (let ((sub (ngit-clean--scan
                         repo entries top (concat path "/") stack cmd-stack
@@ -187,13 +187,13 @@ PROTECTED means the directory contains something this invocation must keep."
                         protected (or protected (cdr sub)))))
                ((not remove-dirs) (setq protected t))
                ((and ignored-only excluded)
-                (push (concat path "/") candidates))
+                (unless tracked (push (concat path "/") candidates)))
                ((and ignored-only (not excluded))
                 (let ((sub (ngit-clean--scan
                             repo entries top (concat path "/") stack cmd-stack
                             pathspecs remove-dirs ignored-all ignored-only force)))
                   (if (and (car sub) (not (cdr sub)))
-                      (push (concat path "/") candidates)
+                      (unless tracked (push (concat path "/") candidates))
                     (setq candidates (append (car sub) candidates)
                           ;; Empty or non-ignored content keeps this directory.
                           protected t))))
@@ -205,7 +205,7 @@ PROTECTED means the directory contains something this invocation must keep."
                   (if (cdr sub)
                       (setq candidates (append (car sub) candidates)
                             protected t)
-                    (push (concat path "/") candidates)))))))
+                    (unless tracked (push (concat path "/") candidates))))))))
            (t
             (let ((excluded (ngit-excluded-p
                              (if cmd-stack (cons cmd-stack stack) stack)

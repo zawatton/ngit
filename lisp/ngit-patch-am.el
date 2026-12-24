@@ -185,7 +185,7 @@
     (ngit-patch--am-write repo "next" (format "%d\n" (ngit-am--get :cur)))))
 
 (defun ngit-am--destroy (repo)
-  (ngit--switch-delete-directory-tree (ngit-patch--am-dir repo)))
+  (ngit-worktree-delete-directory (ngit-patch--am-dir repo)))
 
 ;;;; Input
 

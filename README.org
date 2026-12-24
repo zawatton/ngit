@@ -245,8 +245,14 @@ is needed. To stop using the installation, remove ngit's =PATH= entry and the
 | Reapply a stash | =ngit stash pop= |
 | Inspect remotes | =ngit remote -v= |
 
-=restore= overwrites the selected unstaged content; inspect =diff= first.
+=restore= overwrites the selected unstaged content, including a directory
+that occupies a selected file path. Inspect =diff= first.
 See the [[file:docs/command-reference.org][command reference]] for supported options and pathspecs.
+
+Scripts can write commit and tree objects with =commit-tree=, =write-tree=,
+and =mktree=, validate annotated tags with =mktag=, and update references
+with =update-ref=. =read-tree= can populate or merge the index. Use
+=merge-tree --write-tree= to merge without updating the index or worktree.
 
 ** Compare Word, Excel and PowerPoint files
 
@@ -407,11 +413,11 @@ GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
 config value patterns and --replace-all/--unset-all on multi-valued variables.
 
 Multi-pack-index, reftable, split or sparse
-indexes, SHA-256 repositories, copy detection, commit
-signing, index.version for new indexes,
+indexes, SHA-256 repositories, commit signing, index.version for new indexes,
 subdirectory path handling
-outside status/diff/add/restore/log/show/grep/blame/ls-tree/ls-files/clean/
-rm/mv/checkout/reset/stash, log -L, notes, tag signing, reset -p,
+outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/
+blame/ls-tree/ls-files/clean/rm/mv/checkout/reset/stash/check-ignore/archive,
+log -L, tag signing, reset -p, diff-index -c/--cc,
 checkout/switch -p and sparse checkouts, restore -p, rm/mv --sparse,
 stash -p, add -p/-i/--patch (rejected as unsupported options).
 

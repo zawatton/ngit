@@ -823,7 +823,7 @@ APPLIED tells whether the patches were applied."
                  parts))
         (ngit--die-with 128 "error: invalid path '%s'" path)))))
 
-(defun ngit-patch--safe-path (repo path &optional modes cached)
+(defun ngit-patch--safe-path (repo path &optional modes cached index-preimage)
   "Reject paths that escape the work tree or traverse a symlink."
   (when path
     (ngit-patch--validate-path path)
@@ -836,6 +836,9 @@ APPLIED tells whether the patches were applied."
                (st (and (not mode) (not cached) (ngit-wt-lstat parent))))
           (when (= (logand (or mode (and entry (aref entry 2)) (and st (aref st 0)) 0)
                            #o170000) #o120000)
+            (when (and index-preimage (ngit-patch--index-entry repo path)
+                       (= (ngit-wt-lstat-result path) -2))
+              (ngit--die-with 128 "fatal: cannot create directory at '%s': File exists" parent))
             (ngit--die-with 1 "error: affected file '%s' is beyond a symbolic link" path)))
         (setq start (1+ slash))))))
 
@@ -925,7 +928,7 @@ APPLIED tells whether the patches were applied."
           (ngit-native-write-stderr
            (format "Checking patch %s...\n"
                    (ngit-patch--say-name patch reverse))))
-        (ngit-patch--safe-path repo old-path nil cached)
+        (ngit-patch--safe-path repo old-path nil cached (and index-check (not cached) (not previous)))
         (ngit-patch--safe-path repo path modes cached)
         (when (and previous (not (plist-get previous :path)))
           (ngit--die-with 1 "error: path %s has been renamed/deleted" old-path))
@@ -934,9 +937,15 @@ APPLIED tells whether the patches were applied."
         ;; blobs stored before autocrlf was enabled.
         (when (and index-check old-path (not previous))
           (let* ((entry (ngit-patch--index-entry repo old-path))
-                 (st (and entry (not cached) (ngit-wt-lstat old-path))))
+                 (st (and entry (not cached) (ngit-wt-lstat old-path)))
+                 (absent (and (not cached) (not st) (ngit-wt-lstat-result old-path))))
+            (when (eq absent -20)
+              (ngit--die-with 1 "error: %s: Not a directory" old-path))
             (unless entry
               (ngit--die-with 1 "error: %s: does not exist in index" old-path))
+            (when (and (eq absent -2) (not (memq 'ita (aref entry 5)))
+                       (ngit--checkout-leading-clear-p old-path))
+              (ngit-checkout-entry repo entry))
             ;; verify_index_match accepts gitlinks first. ie_match_stat tests
             ;; CE_FSMONITOR_VALID before intent-to-add; FSMN stores its inverse.
             (when (and (not cached) (/= (logand (aref entry 2) #o170000) #o160000)
@@ -1217,7 +1226,7 @@ APPLIED tells whether the patches were applied."
 			(setq reason "Directory not empty")
 		      (ngit-delete-directory file)))
 		  (when reason
-		    (ngit--die-with 1 "error: unable to write file '%s' mode %s: %s"
+		    (ngit--die-with 128 "error: unable to write file '%s' mode %s: %s"
 				    path (ngit--octal6 (plist-get one :mode)) reason)))
 		(ngit-make-directory (file-name-directory file) t)
 		(ngit-wt-setup (ngit-repo-toplevel repo))
@@ -1232,13 +1241,16 @@ APPLIED tells whether the patches were applied."
                                      ((not (file-writable-p (file-name-directory file))) "Permission denied")
                                      (t (error-message-string err))))))))))))
 
+(defvar ngit-patch--index-result nil
+  "When bound to a list, return the new index entries in its car.")
+
 (defun ngit-patch--write-index (repo prepared &optional worktree intent-to-add)
   (let* ((index (ngit-read-index repo)) (entries (if intent-to-add [] (aref index 0)))
          (targets nil) (latest (make-hash-table :test 'equal))
          (conflict-targets nil)
          (directories (make-hash-table :test 'equal))
          (dropped (make-hash-table :test 'equal))
-         (root (if intent-to-add (ngit-ct-new)
+         (root (if (or intent-to-add ngit-patch--index-result) (ngit-ct-new)
                  (or (ngit-ct-root index) (ngit-ct-new)))))
     (dolist (one prepared)
       (let ((old (plist-get one :old)) (path (plist-get one :path)))
@@ -1325,7 +1337,9 @@ APPLIED tells whether the patches were applied."
     (when conflict-targets
       (setq entries (vconcat (sort (append (append entries conflict-targets) nil)
                                    #'ngit--entry-less))))
-    (ngit-write-index repo index entries root)))
+    (if ngit-patch--index-result
+        (setcar ngit-patch--index-result entries)
+      (ngit-write-index repo index entries root))))
 
 (defun ngit-patch--stat (patches reverse)
   (let ((files 0) (adds 0) (dels 0) (entries nil)

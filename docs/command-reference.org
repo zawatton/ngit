@@ -33,7 +33,7 @@ bin/ngit [-C DIR] tag [-l [PATTERN...]] [-n[N]] [--contains C] [--no-contains C]
                       [--merged C] [--no-merged C] [--points-at OBJ] [--sort=KEY]
 bin/ngit [-C DIR] tag [-f] [-a] [-m MSG... | -F FILE] NAME [OBJECT]
 bin/ngit [-C DIR] tag -d NAME...
-bin/ngit [-C DIR] reset [-q] [--soft | --mixed | --hard] [REV]
+bin/ngit [-C DIR] reset [-q] [--soft | --mixed | --hard | --merge | --keep] [REV]
 bin/ngit [-C DIR] reset [-q] [REV] [--] PATH...
 bin/ngit [-C DIR] switch [-q] [-f] [-c | -C NEW | --orphan NEW | --detach] [--no-guess]
                          [-t | --track] [BRANCH | START | -]
@@ -50,14 +50,45 @@ bin/ngit [-C DIR] ls-files [-s]
 bin/ngit [-C DIR] status [-s | --porcelain] [--] [PATH...]
 bin/ngit server (start | status | stop)
 bin/ngit [-C DIR] diff [--cached] [-U N] [--name-only | --name-status] [-M[THRESHOLD] | --no-renames] [REV [REV] | A..B] [-- PATH...]
+bin/ngit [-C DIR] diff-tree [--stdin] [-r] [-t] [--root] [-m | -c | --cc]
+                           [DIFF-OPTIONS] [TREE-ISH [TREE-ISH]] [-- PATH...]
+bin/ngit [-C DIR] diff-index [--cached] [--merge-base] [DIFF-OPTIONS] TREE-ISH [-- PATH...]
+bin/ngit [-C DIR] diff-files [-0 | -1 | -2 | -3 | -c | --cc] [DIFF-OPTIONS] [-- PATH...]
 bin/ngit [-C DIR] config --get KEY
 bin/ngit [-C DIR] check-attr ATTR... -- PATH...
+bin/ngit [-C DIR] check-ignore [-v [-n] | -q] [--no-index] [--] PATH...
+bin/ngit [-C DIR] check-ignore [--no-index] [-v [-n] | -q] --stdin [-z]
+bin/ngit check-ref-format [--normalize] [--allow-onelevel] [--refspec-pattern] REF
+bin/ngit [-C DIR] check-ref-format --branch BRANCH
+bin/ngit [-C DIR] var (-l | VARIABLE)
+bin/ngit [-C DIR] stripspace [-s | -c]
+bin/ngit [-C DIR] interpret-trailers [--parse] [--in-place] [--trailer TOKEN=VALUE]... [FILE...]
+bin/ngit [-C DIR] notes [--ref=REF] [list | add | append | edit | show | copy | remove | prune | merge | get-ref]
+bin/ngit [-C DIR] archive [--format=FORMAT] [--prefix=PREFIX] [-o FILE] TREE-ISH [PATH...]
+bin/ngit archive --remote REPO [--exec COMMAND] [--format=FORMAT] TREE-ISH [PATH...]
+bin/ngit archive [--remote REPO] --list
 bin/ngit [-C DIR] add [-v] [-n] [-f] [-N] [-A | -u] [--] [PATH...]
 bin/ngit [-C DIR] commit [-q] [-a] [--allow-empty] [--allow-empty-message]
                          [--amend [--no-edit]] (-m MSG... | -F FILE)
 bin/ngit [-C DIR] hash-object [-w] [-t TYPE] [--no-filters | --path=PATH] [--stdin] [FILE...]
 bin/ngit [-C DIR] hash-object [-w] [-t TYPE] [--no-filters] --stdin-paths
-bin/ngit [-C DIR] write-tree
+bin/ngit [-C DIR] write-tree [--missing-ok] [--prefix=DIR/]
+bin/ngit [-C DIR] commit-tree TREE [-p PARENT]... [-m MSG | -F FILE]...
+bin/ngit [-C DIR] update-ref [-m REASON] [--no-deref] [--create-reflog] REF NEW [OLD]
+bin/ngit [-C DIR] update-ref [-m REASON] [--no-deref] -d REF [OLD]
+bin/ngit [-C DIR] update-ref [-m REASON] [--create-reflog] --stdin [-z]
+bin/ngit [-C DIR] read-tree [--index-output=FILE] [--empty | TREE]
+bin/ngit [-C DIR] read-tree [--index-output=FILE] [--no-sparse-checkout] [-n]
+                          [-u [--exclude-per-directory=.gitignore] | -i]
+                          (-m [--trivial] [--aggressive] | --reset) TREE...
+bin/ngit [-C DIR] read-tree [--index-output=FILE] [-n] [-u] --prefix=DIR/ TREE
+bin/ngit [-C DIR] mktree [-z] [--missing] [--batch]
+bin/ngit [-C DIR] mktag [--no-strict]
+bin/ngit [-C DIR] unpack-file BLOB
+bin/ngit [-C DIR] merge-tree [--write-tree] [--merge-base=TREE] [--name-only] [-X OPTION]
+                         [-z] [--[no-]messages] [--allow-unrelated-histories] A B
+bin/ngit [-C DIR] merge-tree --stdin
+bin/ngit [-C DIR] merge-tree [--trivial-merge] BASE A B
 bin/ngit [-C DIR] update-index --force-write-index
 bin/ngit [-C DIR] update-index --add --cacheinfo MODE,OBJECT,PATH
 bin/ngit [-C DIR] ls-files (-s | -u)
@@ -66,7 +97,7 @@ bin/ngit merge-file [-p] [--diff3 | --zdiff3] [--ours | --theirs | --union]
 bin/ngit [-C DIR] merge [--ff | --no-ff | --ff-only] [--squash] [-m MSG]
                     [--[no-]rerere-autoupdate] COMMIT...
 bin/ngit [-C DIR] merge (--abort | --continue)
-bin/ngit [-C DIR] (cherry-pick | revert) [-n] [-x] [-m PARENT]
+bin/ngit [-C DIR] (cherry-pick | revert) [-n] [-x] [-s] [-m PARENT]
                     [--[no-]rerere-autoupdate] COMMIT... | A..B
 bin/ngit [-C DIR] (cherry-pick | revert) (--continue | --abort | --skip | --quit)
 bin/ngit [-C DIR] rebase [--onto NEWBASE] [--[no-]rerere-autoupdate] [UPSTREAM [BRANCH]]
@@ -102,6 +133,28 @@ bin/ngit [-C DIR] config [--global | --local | --file PATH] [--includes | --no-i
 bin/ngit [-C DIR] bisect start | good | bad | skip | reset | log | run CMD...
 #+end_src
 
+=commit-tree= writes unsigned commits. =read-tree= supports gitlink
+entries and rejects recursive updates of submodule worktrees. It rejects
+sparse indexes and requires =--no-sparse-checkout= to merge with a full
+index when sparse checkout is configured. Worktree updates use the standard
+Git ignore sources to decide which untracked paths may be replaced.
+=unpack-file= writes its temporary
+file at the root of the worktree, or in the current directory in a bare
+repository.
+=check-ignore -v= reports the source file, line number, and rule. Add
+=-n= for paths with no matching rule, or use =--stdin -z= for
+NUL-delimited input and output.
+
+=notes= uses =core.notesRef= or =GIT_NOTES_REF= to select the default ref.
+Configure =notes.rewriteRef= to copy notes when amending or rebasing.
+After a manual notes merge, resolve the files in =.git/NOTES_MERGE_WORKTREE=
+and run =notes merge --commit= to finish.
+
+=archive= supports tar, tar.gz, tgz, zip, and formats configured with
+=tar.<format>.command=. Use =--add-file= and =--add-virtual-file= for extra
+members, and =--worktree-attributes= to select export attributes from the
+working tree. ZIP members larger than 4 GiB are unsupported.
+
 =server= controls the optional resident process for the current Linux
 startup image. It can run from any directory. See the
 [[file:../README.org::#performance-and-editor-integration][startup settings]].
@@ -118,15 +171,23 @@ runtime drops =-q=, =-Q=, =--batch= and =--no-init-file= even after =--=.
 Status, diff, add and restore accept literal paths relative to the invocation
 directory, including repeated =-C=. Human status paths follow
 =status.relativePaths=; porcelain status and default diff paths remain
-relative to the work-tree root. Diff path arguments require =--=.
+relative to the work-tree root. Path arguments to =git diff= require =--= in ngit.
 
-Log, show, grep, blame and ls-tree also resolve literal path arguments from
+Diff-tree, diff-index, diff-files, log, show, grep, blame and ls-tree resolve paths from
 the invocation directory. Log keeps its existing glob support and remains
 repository-wide without paths; grep defaults to the invocation subtree.
 Blame's porcelain paths and history diff paths remain root-relative.
 Ls-tree's =--full-name= changes displayed names; =--full-tree= also selects
 from the tree root. Ordinary =REV:path= object names remain tree-relative,
 while =REV:./path= and =REV:../path= use the invocation directory.
+
+The three plumbing diff commands default to raw output and leave the index
+untouched. Diff-files compares the index with the working tree. Diff-index
+compares a tree against the working tree through the index, or against the
+index itself with =--cached=. Diff-tree compares two trees or a commit
+against its parents. Diff-tree's =-t= includes changed directory entries in
+raw and name output. The diff commands accept =-M= for renames and =-C= or
+=--find-copies-harder= for copies.
 
 Status, diff, add, restore, log and grep share =top=, =literal=, =glob=,
 =icase= and =exclude= pathspec magic. Ls-tree accepts =top= and =literal=
@@ -162,6 +223,10 @@ driver as Git does: the =merge= attribute, =merge.default=, the built-in
 The program runs through the shell at the top of the work tree with
 =%O %A %B %L %P %S %X %Y= expanded; a failing program stops the command
 with Git's message.  Running such a program is refused on Windows.
+
+Path checkout and restore can replace a directory occupying a selected file
+path. So can =reset --hard= when the target requires a file there. Work-tree
+updates unlink symbolic links at the path being replaced.
 
 Push supports explicit and tracking-based =--force-with-lease= expectations
 and receive-pack =--atomic= negotiation over local/file/SSH and smart HTTP(S)

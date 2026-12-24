@@ -3,9 +3,13 @@
 ;;; Commentary:
 ;; Loaded only for attr magic.  Keep Git's four attribute states distinct;
 ;; attributes come from the work tree, with index fallback for missing files,
-;; even when selecting tree paths.
+;; even when selecting tree paths.  Only archive reads them from its tree.
 
 ;;; Code:
+
+(declare-function ngit--attrs "ngit-match" (stack-reader repo path names))
+(declare-function ngit-attr-stack "ngit-match" (repo dir))
+(declare-function ngit--die "ngit-config")
 
 (defun ngit-pathspec-attr-value (value)
   "Unescape VALUE and validate Git's pathspec attribute value alphabet."
@@ -52,11 +56,15 @@
     (vector repo (nreverse requirements) (delete-dups (nreverse names))
             (make-hash-table :test 'equal))))
 
+(defvar ngit-pathspec-attr-stack-reader nil
+  "When non-nil, a function of REPO and DIR that returns the attribute stack.")
+
 (defun ngit-pathspec-attr-match-p (compiled path)
   "Whether PATH satisfies all requirements in COMPILED."
   (let* ((cache (aref compiled 3)) (cached (gethash path cache 'missing)))
     (if (not (eq cached 'missing)) cached
-      (let ((states (ngit-attrs (aref compiled 0) path (aref compiled 2))))
+      (let ((states (ngit--attrs (or ngit-pathspec-attr-stack-reader #'ngit-attr-stack)
+                                  (aref compiled 0) path (aref compiled 2))))
         (puthash path
                  (seq-every-p (lambda (requirement)
                                 (equal (cdr requirement)

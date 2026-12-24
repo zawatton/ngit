@@ -13,6 +13,7 @@
 (require 'ngit-switch)
 
 (defvar ngit-diff--inter-hunk-context)
+(defvar ngit-patch--index-result)
 (defvar ngit--invocation-directory)
 (declare-function ngit-diff-context-defaults "ngit-diff" (repo))
 (declare-function ngit--status-config "ngit-status" (repo))
@@ -186,8 +187,10 @@
           (setq targets (sort targets #'ngit--entry-less))
           (aset index 0 (ngit-index-overlay old targets dropped))
           (aset repo 7 nil)
-          (dolist (e removed) (ngit--unlink-entry repo e))
-          (dolist (e targets) (push (ngit-checkout-entry repo e) fresh))
+          (dolist (e removed)
+            (unless (= (aref e 2) ngit-mode-gitlink)
+              (ngit--unlink-entry repo e)))
+          (dolist (e targets) (push (ngit-checkout-entry repo e t) fresh))
           (let ((entries (ngit-index-overlay old (nreverse fresh) dropped)))
             (aset index 0 entries)
             (ngit--reset-refresh repo index entries checked t)
@@ -222,32 +225,39 @@
            (ngit--config-boolean-value binary key))
           (t (and (string-match-p "\0" (substring data 0 (min 8000 (length data)))) t)))))
 
-(defun ngit--stash-remove-staged (repo base changes paths keep quiet)
-  "Apply stash_staged's -U1 binary patch through the ordinary apply engine.
-The caller has already stored the stash; a failed removal must retain it."
-  (require 'ngit-patch)
+(defun ngit--stash-patch (repo changes context)
+  "Build the binary patch for CHANGES."
   (require 'ngit-binary-patch)
-  (let ((data (let ((ngit--out nil)
-                    (binary-function (symbol-function 'ngit--binary-p))
-                    (ngit-diff--binary-patch-function
-                     (lambda (old new) (ngit-binary-patch-emit old new 1))))
-                (unwind-protect
-                    (progn
-                      (fset 'ngit--binary-p #'ngit--stash-binary-p)
-                      (dolist (c changes) (ngit--emit-patch repo c 1)))
-                  (fset 'ngit--binary-p binary-function))
-                (apply #'concat (nreverse ngit--out)))))
+  (let ((ngit--out nil)
+        (binary-function (symbol-function 'ngit--binary-p))
+        (ngit-diff--binary-patch-function
+         (lambda (old new) (ngit-binary-patch-emit old new 1))))
+    (unwind-protect
+        (progn
+          (fset 'ngit--binary-p #'ngit--stash-binary-p)
+          (dolist (c changes) (ngit--emit-patch repo c context)))
+      (fset 'ngit--binary-p binary-function))
+    (apply #'concat (nreverse ngit--out))))
+
+(defun ngit--stash-reverse-patch (repo changes context indexed quiet)
+  "Reverse the saved CHANGES through apply."
+  (require 'ngit-patch)
+  (let ((data (ngit--stash-patch repo changes context)))
     (condition-case err
-        (ngit-cmd-apply repo '("-R") data)
+        (ngit-cmd-apply repo (if indexed '("--index" "-R") '("-R")) data)
       (error
        (let ((message (if (eq (car err) 'ngit-fatal) (cadr err)
                         (error-message-string err))))
          (unless (equal message "")
            (ngit-native-write-stderr (concat message "\n"))))
-       (ngit--die-with 1 (if quiet "" "Cannot remove worktree changes"))))
-    ;; builtin/stash.c skips reset entirely with --keep-index, including
-    ;; when the saved index tree is empty.
-    (unless keep (ngit--reset-index repo base paths t))))
+       (ngit--die-with 1 (if (or indexed quiet) "" "Cannot remove worktree changes"))))))
+
+(defun ngit--stash-remove-staged (repo base changes paths keep quiet)
+  "Reverse the staged patch and reset the index unless KEEP is set."
+  (ngit--stash-reverse-patch repo changes 1 nil quiet)
+  (unless keep
+    (ngit--reset-index repo base paths t)
+    (unless paths (ngit--stash-reset-refs repo))))
 
 (defun ngit--stash-gitlink-change-p (change)
   (and (memq (aref change 2) '(0 #o160000))
@@ -356,6 +366,11 @@ Return nil when it fails: the stash is then kept and so are the changes."
     (and lines (apply #'concat lines))))
 
 (autoload 'ngit-update-index--blob "ngit-update-index")
+(autoload 'ngit-worktree-leading-symlink-p "ngit-worktree-shape")
+(autoload 'ngit-worktree-expose-directories "ngit-worktree-shape")
+(autoload 'ngit-worktree-check-stash-path "ngit-worktree-shape")
+(autoload 'ngit-worktree-report-stash-collisions "ngit-worktree-shape")
+(autoload 'ngit-cmd-clean "ngit-clean")
 
 (defun ngit--stash-save-blob (repo path st quiet message &optional index entry mode)
   "Index PATH as the stash update-index child would."
@@ -425,8 +440,11 @@ Return nil when it fails: the stash is then kept and so are the changes."
                 (ngit-pathspec-directory-warning
                  repo (ngit-pathspec-items repo paths) t)))
            (unames (and untracked
-                        (seq-filter (lambda (p) (ngit--stash-covered-p items p))
-                                    (car (ngit-add-untracked repo '("") (ngit--tracked-set old)))))))
+                        (let ((tracked (ngit--tracked-set old)))
+                          (when (seq-some (lambda (c) (= (aref c 4) 0)) wt)
+                            (ngit-worktree-expose-directories repo tracked wt))
+                          (seq-filter (lambda (p) (ngit--stash-covered-p items p))
+                                      (car (ngit-add-untracked repo '("") tracked)))))))
       (when (and paths (not untracked))
         (let ((misses (ngit--stash-misses repo paths items old)))
           (when misses
@@ -482,7 +500,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
                (itree (ngit-ct-update repo iroot old))
                (icommit (ngit--stash-commit repo itree (list head) (concat "index on " label "\n")))
                (ucommit nil) (targets nil) (dropped (make-hash-table :test 'equal))
-               (names nil) (keep-names nil) (work-changes nil)
+               (names nil) (keep-names nil) (work-changes nil) (reverse-changes nil)
                (ordered (and (not staged-only)
                              (ngit-command-path-ordered
                               items (delete-dups (mapcar (lambda (e) (aref e 0)) old)))))
@@ -520,11 +538,20 @@ Return nil when it fails: the stash is then kept and so are the changes."
                      (mode (aref c 4))
                      (bin (aref c 5))
                      (entry (ngit-index-lookup old path))
-                     (st (and (/= mode ngit-mode-gitlink)
-                              (or (/= mode 0)
-                                  (and (not entry) (ngit--checkout-leading-clear-p path)))
+                     (base-entry (and (= mode 0) (ngit--literal-entry repo base path)))
+                     (base-file (and base-entry (/= (car base-entry) ngit-mode-tree)))
+                     (leading-clear (or (/= mode 0) (ngit--checkout-leading-clear-p path)))
+                     (st (and (/= mode ngit-mode-gitlink) leading-clear
                               (ngit-wt-lstat path))))
+                (when (and base-file (not leading-clear) (ngit-worktree-leading-symlink-p path))
+                  (ngit--die-with 1
+                                  "error: '%s' is beyond a symbolic link\nfatal: Unable to process path %s%s"
+                                  path path (if quiet "" "\nCannot save the current worktree state")))
                 (push c work-changes)
+                (when (and st entry (= (ngit-wt-mode st) ngit-mode-tree))
+                  (setq mode (aref entry 2) bin (aref entry 1) st nil))
+                (when (and entry (= mode 0) (not base-file))
+                  (setq mode (aref entry 2) bin (aref entry 1)))
                 ;; The worktree diff is against HEAD, even for a staged removal.
                 (when (and st (= mode 0))
                   (let ((type (logand (aref st 0) ngit-s-ifmt)))
@@ -533,6 +560,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
                                          (ngit-config-bool repo "core.filemode" t))
                                      (ngit-wt-mode st) #o100644)))))
                 (when (and st (/= mode 0))
+                  (unless entry (ngit-worktree-check-stash-path old path quiet nil))
                   (setq bin (ngit--stash-save-blob repo path st quiet "Cannot save the current worktree state"
                                                   index entry mode)))
                 (when bin
@@ -561,6 +589,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
               (let ((changed (make-hash-table :test 'equal)))
                 (dolist (c (ngit-diff-tree-index repo base))
                   (when (ngit--stash-covered-p items (aref c 0))
+                    (push c reverse-changes)
                     (puthash (aref c 0) t changed)))
                 (setq names (seq-filter (lambda (path) (gethash path changed)) names))
                 (when (= (hash-table-count changed) 0)
@@ -569,9 +598,16 @@ Return nil when it fails: the stash is then kept and so are the changes."
               (setq unames (seq-filter (lambda (p) (or (string-suffix-p "/" p)
                                                        (gethash p ordered-new)))
                                        unames)))
-            (dolist (p unames)
-              (unless (string-suffix-p "/" p)
-                (ngit--unlink-entry repo (ngit--switch-entry p #o100644 nil nil))))
+            (when untracked
+              (cond
+               ((null paths)
+                (unless (= 0 (ngit-cmd-clean repo (append '("--force" "-q" "-d" ":/")
+                                                         (and all '("-x")))))
+                  (ngit--die-with 1 (if quiet "" "Cannot remove untracked files"))))
+               (ordered
+                (dolist (p unames)
+                  (unless (string-suffix-p "/" p)
+                    (ngit--unlink-entry repo (ngit--switch-entry p #o100644 nil nil)))))))
             ;; Git adds in one pass over the index, but takes back what plain
             ;; matching selects: see `ngit-pathspec-select'.
             (when (and paths ordered)
@@ -600,14 +636,18 @@ Return nil when it fails: the stash is then kept and so are the changes."
             (if paths
                 (let ((nested (mapcar (lambda (p) (substring p 0 -1))
                                       (seq-filter (lambda (p) (string-suffix-p "/" p)) unames))))
-                  (ngit--stash-restore-paths
-                   repo base (append names nested
-                                     (seq-remove (lambda (p) (string-suffix-p "/" p)) unames)))
+                  (if ordered
+                      (ngit--stash-restore-paths
+                       repo base (append names nested
+                                         (seq-remove (lambda (p) (string-suffix-p "/" p)) unames)))
+                    (ngit--stash-reverse-patch repo (nreverse reverse-changes)
+                                               (car (ngit-diff-context-defaults repo)) t quiet))
                   ;; The add above recorded them; their directories stay.
-                  (dolist (p nested)
-                    (ngit-native-write-stderr
-                     (format "warning: unable to rmdir '%s': Directory not empty\n"
-                             (decode-coding-string p 'utf-8)))))
+                  (when ordered
+                    (dolist (p nested)
+                      (ngit-native-write-stderr
+                       (format "warning: unable to rmdir '%s': Directory not empty\n"
+                               (decode-coding-string p 'utf-8))))))
               (if (and ref (string-prefix-p "ref: " ref))
                   (ngit-cmd-reset repo '("--hard" "-q"))
                 (ngit--reset-hard repo base "HEAD")
@@ -781,136 +821,32 @@ Return nil when it fails: the stash is then kept and so are the changes."
     (when failed (ngit-native-write-stderr "error: could not restore untracked files from stash\n"))
     failed))
 
-(defun ngit--stash-index-conflict (repo base itree index)
-  "Report a stash index patch that cannot apply to INDEX."
-  (let ((entries (aref index 0)))
-    (dolist (c (ngit-diff-trees repo base itree))
-      (let ((e (ngit-index-lookup entries (aref c 0))))
-        (unless (or (ngit--switch-same-entry-p e (aref c 2) (aref c 3))
-                    (and (null e) (= (aref c 2) 0)))
-          (ngit-native-write-stderr
-           (concat "error: patch failed: " (aref c 0) ":1\n"
-                   "error: " (aref c 0) ": patch does not apply\n"))))))
-  (ngit--die-with 1 "error: conflicts in index. Try without --index."))
+(defun ngit--stash-restore-index (repo base itree)
+  "Return the entries after applying the saved index patch in memory."
+  (require 'ngit-patch)
+  (let ((changes (ngit-diff-trees repo base itree))
+        (ngit-patch--index-result (list nil)))
+    (condition-case err
+        (progn
+          (ngit-cmd-apply repo '("--cached" "--allow-empty")
+                          (ngit--stash-patch repo changes 3))
+          (car ngit-patch--index-result))
+      (ngit-fatal
+       (unless (equal (cadr err) "")
+         (ngit-native-write-stderr (concat (cadr err) "\n")))
+       (ngit-native-write-stderr "error: conflicts in index. Try without --index.\n")
+       (throw 'stash-result 1)))))
 
-(defun ngit--stash-find-hunk (text ours starts expected cursor beginning ending)
-  "Find TEXT at the nearest eligible line to EXPECTED in OURS.
-STARTS holds byte positions of line starts.  As in apply.c's find_pos,
-equally distant candidates prefer the forward match."
-  (let* ((n (1- (length starts)))
-         (wanted (max 0 (min expected n)))
-         (pos (if (= (length text) 0) (aref starts wanted)
-                (string-search text ours cursor)))
-         (best nil) (distance nil))
-    (while pos
-      (let ((lo 0) (hi n))
-        (while (< lo hi)
-          (let ((mid (ash (+ lo hi) -1)))
-            (if (< (aref starts mid) pos) (setq lo (1+ mid))
-              (setq hi mid))))
-        (when (and (= (aref starts lo) pos) (>= pos cursor)
-                   (or (not beginning) (= pos 0))
-                   (or (not ending) (= (+ pos (length text)) (length ours))))
-          (let ((d (abs (- lo wanted))))
-            (when (or (null distance) (< d distance)
-                      (and (= d distance) (> lo (cdr best))))
-              (setq best (cons pos lo) distance d)))))
-      (setq pos (and (> (length text) 0)
-                     (string-search text ours (1+ pos)))))
-    best))
-
-(defun ngit--stash-patch-data (base target ours &optional context)
-  "Apply BASE-to-TARGET text hunks to OURS, with CONTEXT lines (default three).
-Return (t . DATA) on success, or nil when a hunk cannot be found."
-  (require 'ngit-xdiff)
-  (let* ((context (or context 3))
-         (before (ngit-xdiff--split base))
-         (after (ngit-xdiff--split target))
-         (current (ngit-xdiff--split ours))
-         (starts (make-vector (1+ (length current)) 0))
-         (script (ngit-xdiff--diff-script before after t))
-         (cursor 0) (line-offset 0) (chunks nil) (failed nil) (i 0))
-    (while (< i (length current))
-      (aset starts (1+ i) (+ (aref starts i) (length (aref current i))))
-      (setq i (1+ i)))
-    (while (and script (not failed))
-      (let* ((first (pop script)) (last first)
-             (begin (max 0 (- (aref first 0) context)))
-             (end nil) (new-begin nil) (new-end nil)
-             (old-text nil) (new-text nil) (match nil) (pos nil))
-        (while (and script
-                    (<= (aref (car script) 0)
-                        (+ (aref last 0) (aref last 2) (* 2 context))))
-          (setq last (pop script)))
-        (setq end (min (length before) (+ (aref last 0) (aref last 2) context))
-              new-begin (- (aref first 1) (- (aref first 0) begin))
-              new-end (+ (aref last 1) (aref last 3)
-                         (- end (aref last 0) (aref last 2)))
-              old-text (mapconcat #'identity (substring before begin end) "")
-              new-text (mapconcat #'identity (substring after new-begin new-end) "")
-              match (ngit--stash-find-hunk
-                     old-text ours starts (+ begin line-offset) cursor
-                     (= begin 0) (= end (+ (aref last 0) (aref last 2)))))
-        (if match
-            (progn
-              (setq pos (car match) line-offset (- (cdr match) begin))
-              (push (substring ours cursor pos) chunks)
-              (push new-text chunks)
-              (setq cursor (+ pos (length old-text))))
-          (setq failed t))))
-    (unless failed
-      (push (substring ours cursor) chunks)
-      (cons t (apply #'concat (nreverse chunks))))))
-
-(defun ngit--stash-restore-index (repo base itree index)
-  "Return the index restored by the saved BASE-to-ITREE patch, or nil."
-  (or (ngit--stash-merge repo base itree index)
-      (let ((old (aref index 0)) (targets nil)
-            (dropped (make-hash-table :test 'equal)) (failed nil)
-            (changes (ngit-diff-trees repo base itree)))
-        (dolist (c changes)
-          (let* ((path (aref c 0)) (e (ngit-index-lookup old path))
-                 (bm (aref c 2)) (bb (aref c 3))
-                 (tm (aref c 4)) (tb (aref c 5)) (target nil))
-            (cond
-             ((or (ngit--switch-same-entry-p e bm bb) (and (null e) (= bm 0)))
-              (when (/= tm 0) (setq target (ngit--switch-entry path tm tb e))))
-             ((and e (= (logand bm #o170000) #o100000)
-                   (= (logand tm #o170000) #o100000) (= (aref e 2) bm))
-              (let* ((bdata (cdr (ngit-read-object repo bb)))
-                     (tdata (cdr (ngit-read-object repo tb)))
-                     (odata (cdr (ngit-read-object repo (aref e 1))))
-                     (patch (and (not (ngit--byte-pos bdata 0 0))
-                                 (not (ngit--byte-pos tdata 0 0))
-                                 (ngit--stash-patch-data bdata tdata odata))))
-                (if patch
-                    (setq target (ngit--switch-entry
-                                  path tm (ngit-write-object repo "blob" (cdr patch)) e))
-                  (setq failed t))))
-             (t (setq failed t)))
-            (puthash path t dropped)
-            (when target (push target targets))))
-        (unless failed
-          (list (ngit-index-overlay old targets dropped) changes)))))
-
-(defun ngit--stash-apply-content (repo base itree theirs ours index restore-index quiet utree)
+(defun ngit--stash-apply-content (repo base itree theirs ours index restore-index quiet utree saved)
   "Apply a stash needing a tree merge, preserving its index policy."
   (require 'ngit-merge-tree)
   (let* ((old (aref index 0))
-         (has-index (and restore-index (not (equal base itree))
-                         (not (equal ours itree))))
-         (saved (and has-index (ngit--stash-restore-index repo base itree index)))
          (result nil) (untracked nil) (failed nil))
-    (when (and has-index (null saved))
-      (ngit--stash-index-conflict repo base itree index))
     (when utree
       (ngit--flatten-tree repo utree ""
                           (lambda (path mode bin)
                             (push (ngit--switch-entry path mode bin nil) untracked)))
       (setq untracked (nreverse untracked)))
-    (when has-index
-      (ngit--stash-tree repo index (car saved) (ngit-diff-trees repo base itree))
-      (ngit--stash-reset-refs repo))
     (let ((ngit-merge-ancestor-label "Stash base"))
       (setq result
             (condition-case err
@@ -923,7 +859,15 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
                (setq failed t)
                nil))))
     (condition-case err
-        (unless failed (ngit-merge-apply repo result ours))
+        (unless failed
+          (let ((staged (and saved (ngit-diff-tree-index repo ours))))
+            (if staged
+                (progn
+                  (ngit-native-write-stderr
+                   (format "error: Your local changes to the following files would be overwritten by merge:\n  %s\n"
+                           (mapconcat (lambda (c) (aref c 0)) (ngit-detect-renames staged) " ")))
+                  (setq failed t))
+              (ngit-merge-apply repo result ours))))
       (ngit-fatal
        (ngit-native-write-stderr (concat (cadr err) "\n"))
        (aset repo 6 nil)
@@ -939,10 +883,10 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
       ;; A clean merge stages every result; stash puts existing paths back
       ;; to the pre-merge index and retains only newly introduced entries.
       (let* ((current (ngit-read-index repo)) (entries (aref current 0))
-             (final (and has-index (car saved)))
+             (final (or saved (and restore-index old)))
              (root (or (ngit-ct-root index) (ngit-ct-new)))
              (checked (make-hash-table :test 'eql)) (new nil) (i 0))
-        (unless has-index
+        (unless restore-index
           (while (< i (length entries))
             (let ((e (aref entries i)))
               (unless (ngit-index-lookup old (aref e 0))
@@ -952,15 +896,18 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
                          (if pos (substring (aref current 1) pos (+ pos 40)) (aref e 6))
                          (aref e 5)) new))))
             (setq i (1+ i)))
-          (setq final (ngit-index-overlay old (nreverse new) nil)))
+          (setq new (nreverse new))
+          (when new (ngit-worktree-report-stash-collisions old new))
+          (setq final (ngit-index-overlay old new nil)))
         (dolist (c (ngit-diff-trees repo ours (plist-get result :tree)))
           (ngit-ct-invalidate root (aref c 0)))
-        (when has-index
+        (when saved
           (dolist (c (ngit-diff-trees repo base itree))
             (ngit-ct-invalidate root (aref c 0)))
           (ngit-ct-update repo root final))
         (ngit--reset-refresh repo index final checked t)
         (ngit-write-index repo index final root checked))
+      (when (equal base theirs) (ngit--emit "Already up to date.\n"))
       (setq failed (ngit--stash-restore-untracked repo untracked))
       (unless quiet (ngit--stash-show-status repo))
       (if failed 1 0))))
@@ -982,15 +929,19 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
                                     (ngit-diff-trees repo base ours)))
                       (ngit--stash-merge repo base theirs index)))
          (changes (cadr merged)) (bad nil) (collisions nil) (new-paths nil) (loose nil)
-         (saved-index (if (and restore-index merged)
-                          (car (ngit--stash-restore-index repo base itree index)) old))
+         (saved (and restore-index (not (equal base itree)) (not (equal ours itree))
+                     (ngit--stash-restore-index repo base itree)))
          (untracked nil))
-    (unless merged
+    (when saved
+      (let ((head-tree (ngit--switch-tree repo (ngit-resolve-ref repo "HEAD"))))
+        (ngit--stash-tree repo index saved (ngit-diff-trees repo base itree))
+        (ngit--reset-index repo head-tree nil t)
+        (ngit--stash-reset-refs repo)
+        (unless (equal ours head-tree) (setq merged nil))))
+    (when (or (not merged) (seq-some (lambda (c) (= (aref c 4) 0)) changes))
       (throw 'stash-result
              (ngit--stash-apply-content repo base itree theirs ours index
-                                        restore-index quiet utree)))
-    (when (and restore-index (null saved-index))
-      (ngit--stash-index-conflict repo base itree index))
+                                        restore-index quiet utree saved)))
     ;; Preflight every tracked write before updating the index or work tree.
     (dolist (c changes)
       (let ((e (ngit-index-lookup old (aref c 0))))
@@ -1000,15 +951,19 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
     (when new-paths
       (setq loose (car (ngit-add-untracked repo '("") (ngit--tracked-set old))))
       (dolist (path new-paths)
-        (setq collisions (append (ngit--switch-untracked-conflicts loose path) collisions))))
+        (setq collisions (append (ngit--switch-untracked-conflicts loose path) collisions)))
+      (when collisions
+        (setq bad
+              (seq-remove (lambda (path)
+                            (seq-some (lambda (blocker)
+                                        (string-prefix-p (concat blocker "/") path))
+                                      collisions))
+                          bad))))
     (when utree
       (ngit--flatten-tree repo utree ""
                           (lambda (path mode bin)
                             (push (ngit--switch-entry path mode bin nil) untracked)))
       (setq untracked (nreverse untracked)))
-    (when (and restore-index (not (equal base itree)) (not (equal ours itree)))
-      (ngit--stash-tree repo index saved-index (ngit-diff-trees repo base itree))
-      (ngit--stash-reset-refs repo))
     (when (or bad collisions)
       (ngit--stash-overwrite-error bad collisions)
       (when restore-index (ngit-native-write-stderr "Index was not unstashed.\n"))
@@ -1023,31 +978,17 @@ Return (t . DATA) on success, or nil when a hunk cannot be found."
     (when (equal base theirs) (ngit--emit "Already up to date.\n"))
     ;; By default existing paths are unstaged; newly added paths stay staged.
     (let* ((current (ngit-read-index repo)) (entries (aref current 0))
-           (new nil) (final saved-index) (df-reported nil)
+           (new nil) (final (or saved old))
            (checked (make-hash-table :test 'eql)))
       (unless restore-index
         (dolist (c changes)
           (when (and (= (aref c 2) 0) (/= (aref c 4) 0))
             (let* ((e (ngit-index-lookup entries (aref c 0))) (pos (aref e 4)))
-              (let* ((start 0) (slash nil) (path (aref e 0))
-                     (prefix (concat path "/")) (j (ngit-index-find old prefix)))
-                (while (setq slash (ngit--byte-pos path ?/ start))
-                  (let ((ancestor (substring path 0 slash)))
-                    (when (and (ngit-index-lookup old ancestor) (not (member ancestor df-reported)))
-                      (push ancestor df-reported)
-                      (ngit-native-write-stderr
-                       (concat "error: '" ancestor "' appears as both a file and as a directory\n"))))
-                  (setq start (1+ slash)))
-                (while (and (< j (length old)) (string-prefix-p prefix (aref (aref old j) 0)))
-                  (let ((descendant (aref (aref old j) 0)))
-                    (unless (member descendant df-reported)
-                      (push descendant df-reported)
-                      (ngit-native-write-stderr
-                       (concat "error: '" descendant "' appears as both a file and as a directory\n"))))
-                  (setq j (1+ j))))
               (push (ngit-make-entry (aref e 0) (aref e 1) (aref e 2)
                                      (if pos (substring (aref current 1) pos (+ pos 40)) (aref e 6))
                                      (aref e 5)) new))))
+        (setq new (nreverse new))
+        (when new (ngit-worktree-report-stash-collisions old new))
         (setq final (ngit-index-overlay old new nil)))
       (let ((final-root (or (ngit-ct-root index) (ngit-ct-new))))
         (dolist (c changes) (ngit-ct-invalidate final-root (aref c 0)))

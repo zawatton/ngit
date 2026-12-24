@@ -65,21 +65,22 @@
              hint "\n"))))
 
 (defun ngit-rm--remove-worktree-path (repo entry)
-  "Remove ENTRY's work-tree path and empty parents; return nil on failure."
+  "Remove ENTRY's work-tree path and empty parents, returning any error text."
   (let* ((path (aref entry 0))
          (top (ngit-repo-toplevel repo))
          (st (ngit-wt-lstat path))
-         (ok t))
+         (failure (and (not st) (= (ngit-wt-lstat-result path) -40)
+                       "Too many levels of symbolic links")))
     (when st
       ;; remove_path uses unlink for an ordinary indexed entry, so a tracked
       ;; file replaced by a directory fails even when that directory is empty.
       (if (and (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
                (/= (aref entry 2) ngit-mode-gitlink))
-          (setq ok nil)
-        (condition-case nil
+          (setq failure "Is a directory")
+        (condition-case err
             (ngit--checkout-delete-path repo path st)
-          (file-error (setq ok nil)))))
-    (when ok
+          (file-error (setq failure (or (nth 2 err) (error-message-string err)))))))
+    (unless failure
       (let ((slash (let ((i (1- (length path))))
                      (while (and (>= i 0) (/= (aref path i) ?/))
                        (setq i (1- i)))
@@ -95,7 +96,7 @@
                           (setq i (1- i)))
                         i)))
             (file-error (setq slash -1))))))
-    ok))
+    failure))
 
 (defun ngit-rm--check-local (repo index entries cached)
   "Return non-nil after printing any unsafe removals in ENTRIES."
@@ -127,6 +128,9 @@
                (staged-change
                 (not (and he (= (car he) (aref entry 2))
                           (equal (cdr he) (aref entry 1))))))
+          (when (and (not st) (= (ngit-wt-lstat-result path) -40))
+            (ngit-native-write-stderr
+             (format "warning: failed to stat '%s': Too many levels of symbolic links\n" path)))
           (when present
             (cond
              ((and local-change staged-change)
@@ -328,13 +332,14 @@
                 (unless cached
                   (let ((removed nil))
                     (dolist (entry selected)
-                      (if (ngit-rm--remove-worktree-path repo entry)
-                          (setq removed t)
-                        (unless removed
-                          (ngit-unlock lock)
-                          (setq lock nil)
-                          (ngit--die "fatal: git rm: '%s': Is a directory"
-                                     (ngit-rm--decode (aref entry 0))))))))
+                      (let ((failure (ngit-rm--remove-worktree-path repo entry)))
+                        (if (not failure)
+                            (setq removed t)
+                          (unless removed
+                            (ngit-unlock lock)
+                            (setq lock nil)
+                            (ngit--die "fatal: git rm: '%s': %s"
+                                       (ngit-rm--decode (aref entry 0)) failure)))))))
                 (ngit-commit-lock lock
                                   (ngit-index-bytes repo index
                                                     (ngit-index-overlay old nil dropped)

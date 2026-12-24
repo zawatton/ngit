@@ -4,6 +4,8 @@
 (require 'ngit-cli-options)
 (declare-function ngit-cli--option-error-usage "ngit-cli-usage" (command))
 
+(autoload 'ngit-trailer-callers-values "ngit-trailer-callers")
+
 (defun ngit-shortlog--wrap-args (arg)
   (let* ((fields (split-string arg ","))
          (defaults '(76 6 9))
@@ -82,7 +84,7 @@
           (cond ((member (downcase value) '("author" "committer"))
                  (cl-pushnew (intern (downcase value)) kinds))
                 ((string-prefix-p "trailer:" value)
-                 (cl-pushnew 'trailer kinds) (push (substring value 8) trailers))
+                 (cl-pushnew 'trailer kinds) (push (downcase (substring value 8)) trailers))
                 ((or (string-prefix-p "format:" value) (string-search "%" value))
                  (cl-pushnew 'format kinds) (push (string-remove-prefix "format:" value) formats))
                 (t (ngit--die-with 129 "error: unknown group type: %s" value))))
@@ -163,10 +165,8 @@
                                   (ngit-format-user commit (cdr pretty) date-mode)
                                 (ngit--subject (ngit--c-message commit)))))
                    (keys (mapcar (lambda (fmt) (ngit-format-user commit fmt date-mode)) formats)))
-              (dolist (trailer trailers)
-                (dolist (value (split-string
-                                (ngit--format-trailers commit (concat "key=" trailer ",valueonly,unfold"))
-                                "\n" t))
+              (when trailers
+                (dolist (value (ngit-trailer-callers-values repo (ngit--c-message commit) trailers))
                   (push (or (ngit-shortlog--identity value email) value) keys)))
               (dolist (key (delete-dups keys))
                 (funcall insert key (if (equal subject "") "<none>" subject)))))

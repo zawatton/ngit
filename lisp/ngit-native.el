@@ -88,6 +88,7 @@ when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
 (defvar ngit-native--library-handles (make-hash-table :test 'equal))
 
 (declare-function nl-ffi--dlopen "ext:nelisp" (soname))
+(declare-function ptr-write-u32 "ext:nelisp" (address offset value))
 
 (defun ngit-native--library-symbol (soname symbol)
   "Resolve SYMBOL in the running process or open SONAME on first use."
@@ -264,12 +265,42 @@ to ask for four addresses.")
               (t (push (ptr-read-bytes addr n) parts)))))
     (apply #'concat (nreverse parts))))
 
-(defun ngit-native-map-stdin-records (separator function)
-  "Call FUNCTION with each unibyte stdin record delimited by SEPARATOR."
+(defvar ngit-native-interrupt-fd nil
+  "Signal descriptor used by a command that must unwind on interruption.")
+
+(defvar ngit-native-interrupt-mask nil
+  "Original signal mask address to restore in a forked child.")
+
+(define-error 'ngit-native-interrupt "Interrupted")
+
+(defun ngit-native-check-interrupt (&optional fd events timeout)
+  "Check for a pending signal while polling FD for EVENTS.
+When FD is nil, poll only the signal descriptor for TIMEOUT milliseconds."
+  (when ngit-native-interrupt-fd
+    (ngit-native--with-memory (memory 128)
+      (let ((address (nl-ffi-memory-address memory)) (result -4))
+        (ptr-write-u32 address 0 ngit-native-interrupt-fd)
+        (ptr-write-u32 address 4 1)
+        (when fd
+          (ptr-write-u32 address 8 fd)
+          (ptr-write-u32 address 12 events))
+        (while (= result -4)
+          (setq result (syscall-direct 7 address (if fd 2 1) (or timeout 0) 0 0 0)))
+        (when (< result 0)
+          (error "ngit: signal poll failed (errno %d)" (- result)))
+        (when (/= 0 (ash (ptr-read-u32 address 4) -16))
+          (unless (= 128 (ngit-native-fd-read ngit-native-interrupt-fd address 128))
+            (error "ngit: cannot read pending signal"))
+          (signal 'ngit-native-interrupt (list (ptr-read-u32 address 0))))))))
+
+(defun ngit-native-map-stdin-records (separator function &optional partial)
+  "Call FUNCTION with each unibyte stdin record delimited by SEPARATOR.
+Use PARTIAL instead for a final record without a separator, when supplied."
   (let ((pattern (regexp-quote separator)) parts)
     (ngit-native--with-memory (owner 65536)
       (let ((address (nl-ffi-memory-address owner)) count)
-        (while (> (setq count (ngit-native-fd-read 0 address 65536)) 0)
+        (while (> (setq count (progn (ngit-native-check-interrupt 0 1 -1)
+                                    (ngit-native-fd-read 0 address 65536))) 0)
           (let ((chunk (ptr-read-bytes address count)) (start 0) end)
             (while (setq end (string-match pattern chunk start))
               (push (substring chunk start end) parts)
@@ -281,7 +312,7 @@ to ask for four addresses.")
         (when (< count 0)
           (error "ngit: stdin read failed (errno %d)" (- count)))
         (when parts
-          (funcall function (apply #'concat (nreverse parts))))))))
+          (funcall (or partial function) (apply #'concat (nreverse parts))))))))
 
 (defun ngit-native--write-bytes (addr bytes)
   "Copy unibyte BYTES to ADDR."

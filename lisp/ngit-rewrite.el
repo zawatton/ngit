@@ -177,7 +177,11 @@ rewrite threshold.  Nil or zero values use Git's defaults."
            ((and record (= (aref change 1) ?D)))
            ((and record (= (aref change 1) ?A))
             (push (if (> (aref record 1) 0)
-                      (vconcat (aref record 0) (vector (aref record 1)))
+                      (let* ((original (aref record 0))
+                             (scored (if (> (length original) 9) (copy-sequence original)
+                                       (vconcat original (vector nil)))))
+                        (aset scored 9 (aref record 1))
+                        scored)
                     (aref record 0))
                   out))
            (t

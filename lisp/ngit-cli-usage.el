@@ -9,6 +9,96 @@
 
 (defconst ngit-cli--usage-texts
   '(
+    ("commit-tree"
+     "usage: git commit-tree <tree> [(-p <parent>)...]\n"
+     "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
+     "                       [(-F <file>)...] <tree>\n"
+     "\n"
+     "    -p <parent>           id of a parent commit object\n"
+     "    -m <message>          commit message\n"
+     "    -F <file>             read commit log message from file\n"
+     "    -S, --[no-]gpg-sign[=<key-id>]\n"
+     "                          GPG sign commit\n"
+     "\n")
+    ("write-tree"
+     "usage: git write-tree [--missing-ok] [--prefix=<prefix>/]\n"
+     "\n"
+     "    --[no-]missing-ok     allow missing objects\n"
+     "    --[no-]prefix <prefix>/\n"
+     "                          write tree object for a subdirectory <prefix>\n"
+     "\n")
+    ("mktree"
+     "usage: git mktree [-z] [--missing] [--batch]\n"
+     "\n"
+     "    -z                    input is NUL terminated\n"
+     "    --[no-]missing        allow missing objects\n"
+     "    --[no-]batch          allow creation of more than one tree\n"
+     "\n")
+    ("mktag"
+     "usage: git mktag\n"
+     "\n"
+     "    --[no-]strict         enable more strict checking\n"
+     "\n")
+    ("unpack-file"
+     "usage: git unpack-file <blob>\n")
+    ("read-tree"
+     "usage: git read-tree [(-m [--trivial] [--aggressive] | --reset | --prefix=<prefix>)\n"
+     "                     [-u | -i]] [--index-output=<file>] [--no-sparse-checkout]\n"
+     "                     (--empty | <tree-ish1> [<tree-ish2> [<tree-ish3>]])\n"
+     "\n"
+     "    --index-output <file> write resulting index to <file>\n"
+     "    --[no-]empty          only empty the index\n"
+     "    -v, --[no-]verbose    be verbose\n"
+     "\n"
+     "Merging\n"
+     "    -m                    perform a merge in addition to a read\n"
+     "    --[no-]trivial        3-way merge if no file level merging required\n"
+     "    --[no-]aggressive     3-way merge in presence of adds and removes\n"
+     "    --[no-]reset          same as -m, but discard unmerged entries\n"
+     "    --prefix <subdirectory>/\n"
+     "                          read the tree into the index under <subdirectory>/\n"
+     "    -u                    update working tree with merge result\n"
+     "    --exclude-per-directory <gitignore>\n"
+     "                          allow explicitly ignored files to be overwritten\n"
+     "    -i                    don't check the working tree after merging\n"
+     "    -n, --[no-]dry-run    don't update the index or the work tree\n"
+     "    --no-sparse-checkout  skip applying sparse checkout filter\n"
+     "    --sparse-checkout     opposite of --no-sparse-checkout\n"
+     "    --[no-]debug-unpack   debug unpack-trees\n"
+     "    --[no-]recurse-submodules[=<checkout>]\n"
+     "                          control recursive updating of submodules\n"
+     "    -q, --[no-]quiet      suppress feedback messages\n"
+     "\n")
+    ("update-ref"
+     "usage: git update-ref [<options>] -d <refname> [<old-oid>]\n"
+     "   or: git update-ref [<options>]    <refname> <new-oid> [<old-oid>]\n"
+     "   or: git update-ref [<options>] --stdin [-z]\n"
+     "\n"
+     "    -m <reason>           reason of the update\n"
+     "    -d                    delete the reference\n"
+     "    --no-deref            update <refname> not the one it points to\n"
+     "    --deref               opposite of --no-deref\n"
+     "    -z                    stdin has NUL-terminated arguments\n"
+     "    --[no-]stdin          read updates from stdin\n"
+     "    --[no-]create-reflog  create a reflog\n"
+     "\n")
+    ("merge-tree"
+     "usage: git merge-tree [--write-tree] [<options>] <branch1> <branch2>\n"
+     "   or: git merge-tree [--trivial-merge] <base-tree> <branch1> <branch2>\n"
+     "\n"
+     "    --write-tree          do a real merge instead of a trivial merge\n"
+     "    --trivial-merge       do a trivial merge only\n"
+     "    --[no-]messages       also show informational/conflict messages\n"
+     "    -z                    separate paths with the NUL character\n"
+     "    --name-only           list filenames without modes/oids/stages\n"
+     "    --allow-unrelated-histories\n"
+     "                          allow merging unrelated histories\n"
+     "    --stdin               perform multiple merges, one per line of input\n"
+     "    --[no-]merge-base <tree-ish>\n"
+     "                          specify a merge-base for the merge\n"
+     "    -X, --[no-]strategy-option <option=value>\n"
+     "                          option for selected merge strategy\n"
+     "\n")
     ("reset"
      "usage: git reset [--mixed | --soft | --hard | --merge | --keep] [-q] [<commit>]\n"
      "   or: git reset [-q] [<tree-ish>] [--] <pathspec>...\n"
@@ -1252,6 +1342,97 @@
 
 (defconst ngit-cli--captured-usage-texts
   '(
+    ("archive"
+     "usage: git archive [<options>] <tree-ish> [<path>...]\n"
+     "   or: git archive --list\n"
+     "   or: git archive --remote <repo> [--exec <cmd>] [<options>] <tree-ish> [<path>...]\n"
+     "   or: git archive --remote <repo> [--exec <cmd>] --list\n"
+     "\n"
+     "    --[no-]format <fmt>   archive format\n"
+     "    --[no-]prefix <prefix>\n"
+     "                          prepend prefix to each pathname in the archive\n"
+     "    --[no-]add-file <file>\n"
+     "                          add untracked file to archive\n"
+     "    --[no-]add-virtual-file <path:content>\n"
+     "                          add untracked file to archive\n"
+     "    -o, --[no-]output <file>\n"
+     "                          write the archive to this file\n"
+     "    --[no-]worktree-attributes\n"
+     "                          read .gitattributes in working directory\n"
+     "    -v, --[no-]verbose    report archived files on stderr\n"
+     "    --mtime <time>        set modification time of archive entries\n"
+     "    -NUM                  set compression level\n"
+     "\n"
+     "    -l, --[no-]list       list supported archive formats\n"
+     "\n"
+     "    --[no-]remote <repo>  retrieve the archive from remote repository <repo>\n"
+     "    --[no-]exec <command> path to the remote git-upload-archive command\n"
+     "\n")
+    ("check-ignore"
+     "usage: git check-ignore [<options>] <pathname>...\n"
+     "   or: git check-ignore [<options>] --stdin\n"
+     "\n"
+     "    -q, --[no-]quiet      suppress progress reporting\n"
+     "    -v, --[no-]verbose    be verbose\n"
+     "\n"
+     "    --[no-]stdin          read file names from stdin\n"
+     "    -z                    terminate input and output records by a NUL character\n"
+     "    -n, --[no-]non-matching\n"
+     "                          show non-matching input paths\n"
+     "    --no-index            ignore index when checking\n"
+     "    --index               opposite of --no-index\n"
+     "\n")
+    ("check-ref-format"
+     "usage: git check-ref-format [--normalize] [<options>] <refname>\n"
+     "   or: git check-ref-format --branch <branchname-shorthand>\n")
+    ("interpret-trailers"
+     "usage: git interpret-trailers [--in-place] [--trim-empty]\n"
+     "                              [(--trailer (<key>|<key-alias>)[(=|:)<value>])...]\n"
+     "                              [--parse] [<file>...]\n"
+     "\n"
+     "    --[no-]in-place       edit files in place\n"
+     "    --[no-]trim-empty     trim empty trailers\n"
+     "    --[no-]where <placement>\n"
+     "                          where to place the new trailer\n"
+     "    --[no-]if-exists <action>\n"
+     "                          action if trailer already exists\n"
+     "    --[no-]if-missing <action>\n"
+     "                          action if trailer is missing\n"
+     "    --[no-]only-trailers  output only the trailers\n"
+     "    --[no-]only-input     do not apply trailer.* configuration variables\n"
+     "    --[no-]unfold         reformat multiline trailer values as single-line values\n"
+     "    --parse               alias for --only-trailers --only-input --unfold\n"
+     "    --no-divider          do not treat \"---\" as the end of input\n"
+     "    --divider             opposite of --no-divider\n"
+     "    --[no-]trailer <trailer>\n"
+     "                          trailer(s) to add\n"
+     "\n")
+    ("notes"
+     "usage: git notes [--ref <notes-ref>] [list [<object>]]\n"
+     "   or: git notes [--ref <notes-ref>] add [-f] [--allow-empty] [--[no-]separator|--separator=<paragraph-break>] [--[no-]stripspace] [-m <msg> | -F <file> | (-c | -C) <object>] [<object>]\n"
+     "   or: git notes [--ref <notes-ref>] copy [-f] <from-object> <to-object>\n"
+     "   or: git notes [--ref <notes-ref>] append [--allow-empty] [--[no-]separator|--separator=<paragraph-break>] [--[no-]stripspace] [-m <msg> | -F <file> | (-c | -C) <object>] [<object>]\n"
+     "   or: git notes [--ref <notes-ref>] edit [--allow-empty] [<object>]\n"
+     "   or: git notes [--ref <notes-ref>] show [<object>]\n"
+     "   or: git notes [--ref <notes-ref>] merge [-v | -q] [-s <strategy>] <notes-ref>\n"
+     "   or: git notes merge --commit [-v | -q]\n"
+     "   or: git notes merge --abort [-v | -q]\n"
+     "   or: git notes [--ref <notes-ref>] remove [<object>...]\n"
+     "   or: git notes [--ref <notes-ref>] prune [-n] [-v]\n"
+     "   or: git notes [--ref <notes-ref>] get-ref\n"
+     "\n"
+     "    --[no-]ref <notes-ref>\n"
+     "                          use notes from <notes-ref>\n"
+     "\n")
+    ("stripspace"
+     "usage: git stripspace [-s | --strip-comments]\n"
+     "   or: git stripspace [-c | --comment-lines]\n"
+     "\n"
+     "    -s, --strip-comments  skip and remove all lines starting with comment character\n"
+     "    -c, --comment-lines   prepend comment character and space to each line\n"
+     "\n")
+    ("var"
+     "usage: git var (-l | <variable>)\n")
     ("for-each-ref"
      "usage: git for-each-ref [<options>] [<pattern>]\n"
      "   or: git for-each-ref [--points-at <object>]\n"
@@ -1657,6 +1838,105 @@
      "                          add <pattern> to ignore rules\n"
      "    -x                    remove ignored files, too\n"
      "    -X                    remove only ignored files\n"
+     "\n")
+    ("diff-tree"
+     "usage: git diff-tree [--stdin] [-m] [-s] [-v] [--no-commit-id] [--pretty]\n"
+     "              [-t] [-r] [-c | --cc] [--combined-all-paths] [--root] [--merge-base]\n"
+     "              [<common-diff-options>] <tree-ish> [<tree-ish>] [<path>...]\n"
+     "\n"
+     "  -r            diff recursively\n"
+     "  -c            show combined diff for merge commits\n"
+     "  --cc          show combined diff for merge commits removing uninteresting hunks\n"
+     "  --combined-all-paths\n"
+     "                show name of file in all parents for combined diffs\n"
+     "  --root        include the initial commit as diff against /dev/null\n"
+     "\n"
+     "common diff options:\n"
+     "  -z            output diff-raw with lines terminated with NUL.\n"
+     "  -p            output patch format.\n"
+     "  -u            synonym for -p.\n"
+     "  --patch-with-raw\n"
+     "                output both a patch and the diff-raw format.\n"
+     "  --stat        show diffstat instead of patch.\n"
+     "  --numstat     show numeric diffstat instead of patch.\n"
+     "  --patch-with-stat\n"
+     "                output a patch and prepend its diffstat.\n"
+     "  --name-only   show only names of changed files.\n"
+     "  --name-status show names and status of changed files.\n"
+     "  --full-index  show full object name on index lines.\n"
+     "  --abbrev=<n>  abbreviate object names in diff-tree header and diff-raw.\n"
+     "  -R            swap input file pairs.\n"
+     "  -B            detect complete rewrites.\n"
+     "  -M            detect renames.\n"
+     "  -C            detect copies.\n"
+     "  --find-copies-harder\n"
+     "                try unchanged files as candidate for copy detection.\n"
+     "  -l<n>         limit rename attempts up to <n> paths.\n"
+     "  -O<file>      reorder diffs according to the <file>.\n"
+     "  -S<string>    find filepair whose only one side contains the string.\n"
+     "  --pickaxe-all\n"
+     "                show all files diff when -S is used and hit is found.\n"
+     "  -a  --text    treat all files as text.\n"
+     "\n")
+    ("diff-index"
+     "usage: git diff-index [-m] [--cached] [--merge-base] [<common-diff-options>] <tree-ish> [<path>...]\n"
+     "\n"
+     "common diff options:\n"
+     "  -z            output diff-raw with lines terminated with NUL.\n"
+     "  -p            output patch format.\n"
+     "  -u            synonym for -p.\n"
+     "  --patch-with-raw\n"
+     "                output both a patch and the diff-raw format.\n"
+     "  --stat        show diffstat instead of patch.\n"
+     "  --numstat     show numeric diffstat instead of patch.\n"
+     "  --patch-with-stat\n"
+     "                output a patch and prepend its diffstat.\n"
+     "  --name-only   show only names of changed files.\n"
+     "  --name-status show names and status of changed files.\n"
+     "  --full-index  show full object name on index lines.\n"
+     "  --abbrev=<n>  abbreviate object names in diff-tree header and diff-raw.\n"
+     "  -R            swap input file pairs.\n"
+     "  -B            detect complete rewrites.\n"
+     "  -M            detect renames.\n"
+     "  -C            detect copies.\n"
+     "  --find-copies-harder\n"
+     "                try unchanged files as candidate for copy detection.\n"
+     "  -l<n>         limit rename attempts up to <n> paths.\n"
+     "  -O<file>      reorder diffs according to the <file>.\n"
+     "  -S<string>    find filepair whose only one side contains the string.\n"
+     "  --pickaxe-all\n"
+     "                show all files diff when -S is used and hit is found.\n"
+     "  -a  --text    treat all files as text.\n"
+     "\n")
+    ("diff-files"
+     "usage: git diff-files [-q] [-0 | -1 | -2 | -3 | -c | --cc] [<common-diff-options>] [<path>...]\n"
+     "\n"
+     "common diff options:\n"
+     "  -z            output diff-raw with lines terminated with NUL.\n"
+     "  -p            output patch format.\n"
+     "  -u            synonym for -p.\n"
+     "  --patch-with-raw\n"
+     "                output both a patch and the diff-raw format.\n"
+     "  --stat        show diffstat instead of patch.\n"
+     "  --numstat     show numeric diffstat instead of patch.\n"
+     "  --patch-with-stat\n"
+     "                output a patch and prepend its diffstat.\n"
+     "  --name-only   show only names of changed files.\n"
+     "  --name-status show names and status of changed files.\n"
+     "  --full-index  show full object name on index lines.\n"
+     "  --abbrev=<n>  abbreviate object names in diff-tree header and diff-raw.\n"
+     "  -R            swap input file pairs.\n"
+     "  -B            detect complete rewrites.\n"
+     "  -M            detect renames.\n"
+     "  -C            detect copies.\n"
+     "  --find-copies-harder\n"
+     "                try unchanged files as candidate for copy detection.\n"
+     "  -l<n>         limit rename attempts up to <n> paths.\n"
+     "  -O<file>      reorder diffs according to the <file>.\n"
+     "  -S<string>    find filepair whose only one side contains the string.\n"
+     "  --pickaxe-all\n"
+     "                show all files diff when -S is used and hit is found.\n"
+     "  -a  --text    treat all files as text.\n"
      "\n")
     ("diff"
      "usage: git diff [<options>] [<commit>] [--] [<path>...]\n"
@@ -2685,6 +2965,21 @@
 
 (defconst ngit-cli--captured-usage-streams
   '(
+    ("commit-tree" . stderr)
+    ("write-tree" . stdout)
+    ("mktree" . stdout)
+    ("mktag" . stdout)
+    ("unpack-file" . stderr)
+    ("read-tree" . stdout)
+    ("update-ref" . stdout)
+    ("merge-tree" . stdout)
+    ("archive" . stdout)
+    ("check-ignore" . stdout)
+    ("check-ref-format" . stderr)
+    ("interpret-trailers" . stdout)
+    ("notes" . stdout)
+    ("stripspace" . stdout)
+    ("var" . stderr)
     ("status" . stderr)
     ("commit" . stderr)
     ("add" . stdout)
@@ -2750,6 +3045,18 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("commit-tree" "--gpg-sign" "--no-gpg-sign")
+    ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
+    ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
+    ("mktag" "--strict" "--no-strict")
+    ("read-tree" "--index-output=" "--empty" "--verbose" "--trivial" "--aggressive" "--reset" "--prefix=" "--exclude-per-directory=" "--dry-run" "--no-sparse-checkout" "--debug-unpack" "--recurse-submodules" "--quiet" "--sparse-checkout" "--no-empty" "--no-verbose" "--no-trivial" "--no-aggressive" "--no-reset" "--no-dry-run" "--no-debug-unpack" "--no-recurse-submodules" "--no-quiet")
+    ("update-ref" "--no-deref" "--stdin" "--create-reflog" "--deref" "--no-stdin" "--no-create-reflog")
+    ("merge-tree" "--write-tree" "--trivial-merge" "--messages" "--name-only" "--allow-unrelated-histories" "--stdin" "--merge-base=" "--strategy-option=" "--no-messages" "--no-merge-base" "--no-strategy-option")
+    ("archive" "--output=" "--remote=" "--exec=" "--no-output" "--" "--no-remote" "--no-exec")
+    ("check-ignore" "--quiet" "--verbose" "--stdin" "--non-matching" "--no-index" "--index" "--" "--no-quiet" "--no-verbose" "--no-stdin" "--no-non-matching")
+    ("interpret-trailers" "--in-place" "--trim-empty" "--where=" "--if-exists=" "--if-missing=" "--only-trailers" "--only-input" "--unfold" "--parse" "--no-divider" "--trailer=" "--divider" "--" "--no-in-place" "--no-trim-empty" "--no-where" "--no-if-exists" "--no-if-missing" "--no-only-trailers" "--no-only-input" "--no-unfold" "--no-trailer")
+    ("notes" "--ref=" "list" "add" "copy" "append" "edit" "show" "merge" "remove" "prune" "get-ref" "--no-ref")
+    ("stripspace" "--strip-comments" "--comment-lines")
     ("rerere" "--rerere-autoupdate" "--no-rerere-autoupdate")
     ("merge-base" "--all" "--octopus" "--independent" "--is-ancestor" "--fork-point" "--no-all")
     ("status" "--verbose" "--short" "--branch" "--show-stash" "--ahead-behind" "--porcelain" "--long" "--null" "--untracked-files" "--ignored" "--ignore-submodules" "--column" "--no-renames" "--find-renames" "--renames" "--no-verbose" "--no-short" "--no-branch" "--no-show-stash" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-untracked-files" "--no-ignored" "--no-ignore-submodules" "--no-column")

@@ -140,8 +140,11 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
               (setq done (+ done n)))))
       (syscall-direct ngit-native--sys-close fd 0 0 0 0 0)))))
 
-(defun ngit-checkout-entry (repo entry)
-  "Force ENTRY into REPO's work tree and return a refreshed new entry."
+(autoload 'ngit-worktree-replace-directory "ngit-worktree-shape")
+
+(defun ngit-checkout-entry (repo entry &optional overwrite-directory)
+  "Write ENTRY and return a refreshed entry.
+OVERWRITE-DIRECTORY allows a nonempty directory at the destination."
   (when (ngit-windows-p) (ngit-win-validate-worktree-path (aref entry 0)))
   (when ngit--checkout-leading-cache (clrhash ngit--checkout-leading-cache))
   (when (and (ngit-windows-p) (= (aref entry 2) ngit-mode-symlink))
@@ -156,7 +159,11 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
     (let ((st (ngit-wt-lstat path)))
       (unless (and (= fmt ngit-mode-gitlink) st
                    (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))
-        (when st (ngit--checkout-delete-path repo path st))))
+        (when st
+          (if (and overwrite-directory
+                   (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))
+              (ngit-worktree-replace-directory repo path)
+            (ngit--checkout-delete-path repo path st)))))
     (cond
      ((= fmt ngit-mode-gitlink)
       (unless (ngit-wt-lstat path) (ngit-make-directory abs)))
@@ -237,7 +244,7 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                               (equal (ngit-hash-blob (ngit-wt-content repo path st))
                                      (aref entry 1))))))))))))
 
-(defun ngit--unlink-entry (repo entry)
+(defun ngit--unlink-entry (repo entry &optional warn)
   "Delete ENTRY's work-tree path and now-empty parent directories safely."
   (when ngit--checkout-leading-cache (clrhash ngit--checkout-leading-cache))
   (let ((path (aref entry 0)) (top (ngit-repo-toplevel repo)))
@@ -245,9 +252,17 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
     (when (ngit--checkout-leading-clear-p path)
       (let ((st (ngit-wt-lstat path)))
         (when st
-          (condition-case nil
-              (ngit--checkout-delete-path repo path st)
-            (file-error nil))))
+          (if (and (/= (aref entry 2) ngit-mode-gitlink)
+                   (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))
+              (when (if (functionp warn) (funcall warn path) warn)
+                (ngit-native-write-stderr
+                 (format "warning: unable to unlink '%s': Is a directory\n" path)))
+            (condition-case err
+                (ngit--checkout-delete-path repo path st)
+              (file-error
+               (ngit-native-write-stderr
+                (format "warning: unable to unlink '%s': %s\n" path
+                        (or (nth 2 err) (error-message-string err)))))))))
       (let ((slash (let ((i (1- (length path))))
                      (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i)))
         (while (>= slash 0)
@@ -574,7 +589,7 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                                                    (ngit-wt-stat-block (aref target 2))
                                                    (aref target 5))
                                 (setq count (1+ count))
-                                (ngit-checkout-entry repo target))))
+                                (ngit-checkout-entry repo target t))))
                   (if (and (not tree) old-e (/= (aref old-e 3) 0)) nil
                   (if (and same (aref old-e 4))
                       (progn

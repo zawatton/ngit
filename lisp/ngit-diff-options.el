@@ -443,10 +443,12 @@ Return a cons whose cdr is the remaining ARGS, or nil when unhandled."
           '((old oldmoved oldmovedalternative oldmoveddimmed oldmovedalternativedimmed)
             (new newmoved newmovedalternative newmoveddimmed newmovedalternativedimmed))))
 
-(defun ngit-diff-options--word-color-state (repo args)
-  "Return (WORD-COLOR . ENABLED) after positional color options in ARGS."
-  (let ((color (or (ngit-config-get repo "color.diff")
-                   (ngit-config-get repo "color.ui")))
+(defun ngit-diff-options--word-color-state (repo args &optional explicit-only)
+  "Return (WORD-COLOR . ENABLED) after positional color options in ARGS.
+With EXPLICIT-ONLY, use only color settings in ARGS."
+  (let ((color (unless explicit-only
+                 (or (ngit-config-get repo "color.diff")
+                     (ngit-config-get repo "color.ui"))))
         (word-color nil) (end nil))
     (dolist (arg args)
       (cond (end)

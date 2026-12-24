@@ -1,0 +1,77 @@
+# One shell line per case.  G runs git or ngit; see plumbing.sh.
+# check-ignore
+G check-ignore a.o
+G check-ignore a.o keep.o file nosuch build/x dir/x.log
+G check-ignore -v a.o keep.o dir/x.log
+G check-ignore -v -n a.o file keep.o
+G check-ignore -q a.o; echo $?; G check-ignore -q file; echo $?
+G check-ignore -q a.o b.o
+printf 'a.o\nfile\n"b\\tc.o"\n' | G check-ignore --stdin
+printf 'a.o\0file\0' | G check-ignore -z --stdin -v -n | od -c
+touch a.o; G add -f a.o; G check-ignore a.o; G check-ignore --no-index -v a.o
+cd dir; G check-ignore -v x.log ../a.o; G check-ignore ../../out
+G check-ignore; G check-ignore --stdin a </dev/null; G check-ignore -z a
+G check-ignore ''; G check-ignore .
+echo '*.zz' >>.git/info/exclude; G check-ignore -v a.zz build; mkdir build; G check-ignore -v build build/ build/x
+G -C ../bare.git check-ignore x
+# check-ref-format, var, stripspace
+G check-ref-format refs/heads/x; echo $?; G check-ref-format x; echo $?; G check-ref-format --allow-onelevel x; echo $?
+for r in a..b a.lock .a a/ /a 'a b' 'a~' 'a^' 'a:' 'a?' 'a[' 'a\' a//b @ 'a@{b' a.; do G check-ref-format "refs/$r"; echo "$r $?"; done
+G check-ref-format --normalize //refs///heads//x; G check-ref-format --normalize refs/a..b; echo $?
+G check-ref-format --branch x; G check-ref-format --branch a..b; G check-ref-format --branch -x; G checkout -q side; G checkout -q main; G check-ref-format --branch @{-1}
+G check-ref-format --refspec-pattern 'refs/*'; echo $?; G check-ref-format 'refs/*'; echo $?; G check-ref-format --refspec-pattern 'refs/*/*'; echo $?
+G check-ref-format
+G var GIT_AUTHOR_IDENT; G var GIT_COMMITTER_IDENT; GIT_EDITOR=e G var GIT_EDITOR; GIT_SEQUENCE_EDITOR=s G var GIT_SEQUENCE_EDITOR; GIT_PAGER=p G var GIT_PAGER
+G var GIT_DEFAULT_BRANCH; G var GIT_SHELL_PATH; G var NOSUCH; G var; G -c core.editor=ed var GIT_EDITOR
+G var -l | grep -v '^GIT_ATTR_SYSTEM\|^GIT_CONFIG_SYSTEM'
+G var GIT_CONFIG_GLOBAL; G var GIT_ATTR_GLOBAL
+printf '\n\na  \n\n\n\nb\t\n# c\n\n' | G stripspace; printf 'a\n#c\nb' | G stripspace -s; printf 'a\n\nb' | G stripspace -c
+printf '; x\ny\n' | G -c core.commentChar=';' stripspace -s; printf 'y\n' | G -c core.commentString='//' stripspace -c; printf '' | G stripspace; G stripspace -s -c </dev/null; G stripspace x
+# interpret-trailers
+printf 's\n\nbody\n' | G interpret-trailers --trailer 'Acked-by: X'
+printf 's\n\nbody\n\nSigned-off-by: A\n' | G interpret-trailers --trailer 'Acked-by=X' --trailer 'Signed-off-by: A'
+printf 's\n\nSigned-off-by: A\nHelped-by: B\n  more\n' | G interpret-trailers --parse
+printf 's\n\nSigned-off-by: A\nHelped-by: B\n  more\n' | G interpret-trailers --only-trailers --unfold
+printf 's\n\nA: 1\n' | G interpret-trailers --where start --trailer 'B: 2'; printf 's\n\nA: 1\n' | G interpret-trailers --if-exists replace --trailer 'A: 2'
+printf 's\n\nA: 1\n' | G interpret-trailers --if-exists doNothing --trailer 'A: 2' --if-missing doNothing --trailer 'C: 3'
+printf 's\n\nA:\nB: 1\n' | G interpret-trailers --trim-empty; printf 's\n\nA: 1\n' | G interpret-trailers --only-input --trailer 'A: 2'
+printf 's\n\nA: 1\n' >../m; G interpret-trailers --in-place --trailer 'B: 2' ../m; cat ../m; G interpret-trailers --in-place ../nosuch
+printf 's\n' | G -c trailer.ack.key='Acked-by: ' -c trailer.ack.command='echo $ARG' interpret-trailers --trailer ack=me
+printf 's\n' | G -c trailer.sign.key='Sign: ' -c trailer.sign.cmd='echo cmd' interpret-trailers --trailer sign=me; printf 's\n' | G -c trailer.separators='=' interpret-trailers --trailer 'a=b'
+printf 's\n\nb\n---\nA: 1\n' | G interpret-trailers --trailer 'B: 2'; printf 's\n\nb\n---\nA: 1\n' | G interpret-trailers --no-divider --trailer 'B: 2'
+printf 's\n\nCo-Authored-By: Alice <alice@example.org>\n(cherry picked from commit 0123456789012345678901234567890123456789)\n' >../m; G interpret-trailers --parse ../m; G interpret-trailers --only-trailers ../m; G interpret-trailers --trailer 'Reviewed-by: Bob' ../m
+printf 's\n\nSigned-off-by: Alice\n continued\nprose 1\n# comment\nprose 2\nprose 3\n' | G interpret-trailers --parse; printf 's\n\nSigned-off-by: Alice\nprose 1\nprose 2\nprose 3\nprose 4\n' | G interpret-trailers --parse; printf 's\n\nA: Alice\n# comment\n detached continuation\n' | G interpret-trailers --parse
+printf 's\n\nreview: Alice\n folded\nprose 1\n# comment\nprose 2\nprose 3\n--- patch\nOther: Bob\n' | G -c 'trailer.review.key=Reviewed-by: ' interpret-trailers --parse
+printf 's\n\nCo-Authored-By: Alice <alice@example.org>\n(cherry picked from commit 0123456789012345678901234567890123456789)\n' >../m; G commit -q --allow-empty -F ../m --trailer 'Reviewed-by: Bob' -s; G log -1 '--format=%(trailers)%n%(trailers:key=Co-Authored-By,valueonly,unfold)'; G shortlog -nse --group=trailer:Co-Authored-By HEAD~..HEAD
+G checkout -q side; printf 'cherry\n' >trailer-pick; G add trailer-pick; G commit -qm 'pick trailers' -m 'Co-Authored-By: Alice <alice@example.org>'; pick=$(G rev-parse HEAD); G checkout -q main; G cherry-pick -x -s "$pick"; G log -1 --format=%B; G log -1 '--format=%(trailers:only,unfold)'; G shortlog -nse --group=trailer:Co-Authored-By HEAD~..HEAD
+# notes
+G notes; G notes list; G notes show; G notes show v1; G notes show side; G notes list side
+G notes add -m x side; G notes show side; G log -2 --notes side; G log -1 refs/notes/commits
+G notes add -m x; G notes add -f -m x; G notes show
+G notes append -m more; G notes show; G notes append -m a -m b side; G notes show side
+printf 'file note\n' >../m; G notes add -F ../m side; G notes show side; G notes add -C $(G rev-parse HEAD:file) clean; G notes show clean | head -2
+G notes add --allow-empty -m '' side; G notes show side; G notes add -m '' clean; G notes show clean
+G notes add --separator=-- -m a -m b side; G notes show side; G notes add --no-separator -m a -m b clean; G notes show clean
+G notes copy v1 side; G notes show side; G notes copy v1 HEAD; G notes copy -f v1 HEAD; G notes show
+printf '%s %s\n' $(G rev-parse v1 side) | G notes copy --stdin; G notes show side
+G notes remove; G notes list; G notes remove side; G notes remove --ignore-missing side; G rev-parse HEAD v1 | G notes remove --stdin; G notes list
+G notes prune; G notes prune -n -v; G notes get-ref; G notes --ref=other get-ref; G notes --ref=other add -m o; G notes --ref=other show; GIT_NOTES_REF=refs/notes/e G notes add -m e; G for-each-ref
+GIT_EDITOR='sh -c "echo edited >\$1" -' G notes edit; G notes show; GIT_EDITOR='sh -c "echo edited >\$1" -' G notes add side; G notes show side; GIT_EDITOR=true G notes add clean
+G notes --ref=o add -m other v1; G notes --ref=o add -m third side; G notes merge -s union o; G notes show v1; G notes list; G log -1 --format=%B refs/notes/commits
+G notes --ref=o add -m other v1; G notes merge -s ours o; G notes show v1; G notes merge -s theirs o; G notes show v1; G notes merge -s cat_sort_uniq o; G notes show v1
+G notes --ref=o add -m other v1; G notes merge o; ls .git/NOTES_MERGE_WORKTREE; G notes merge --abort; G notes merge --commit
+G notes bogus; G notes show nosuch; G notes add -m x v1 side; G notes --ref=refs/heads/x list
+G -c notes.rewriteRef=refs/notes/commits commit -q --amend -m amended; G notes show; G log -1 --format=%N
+# archive
+G archive HEAD | sha256sum; G archive --format=tar --prefix=p/ v1 | sha256sum; G archive v3 | sha256sum
+G archive HEAD dir | tar -tvf -; G archive HEAD^{tree} -- file link | tar -tf -; G archive HEAD nosuch; G archive nosuch; G archive
+G archive --format=tar.gz HEAD | gzip -dc | sha256sum; G archive -o ../o.tgz HEAD; gzip -dc ../o.tgz | sha256sum; rm ../o.tgz; G archive -l; G archive --format=xx HEAD
+G archive --format=zip HEAD >../z.zip; python3 -c 'import zipfile,sys; z=zipfile.ZipFile("../z.zip"); print(z.comment); [print(i.filename,i.date_time,i.external_attr,i.create_system,i.file_size,i.CRC,i.compress_type) for i in z.infolist()]; print(z.testzip())'; rm ../z.zip
+printf 'dir/sub export-ignore\nfile export-subst\n' >.git/info/attributes; G archive HEAD | tar -tf -; printf 'run export-ignore\n' >.gitattributes; G archive --worktree-attributes HEAD | tar -tf -
+printf '$Format:%%H %%an$\n' >subst; printf 'subst export-subst\n' >.gitattributes; G add .; G commit -qm s; G archive HEAD | tar -xOf - subst
+G archive --add-file=file --prefix=q/ --add-virtual-file=v:hello HEAD | tar -tvf -; G archive --mtime=2001-01-01T00:00:00Z HEAD^{tree} | sha256sum; G -c tar.umask=077 archive HEAD | tar -tvf -; G archive -v HEAD run >/dev/null
+cd dir; G archive HEAD | tar -tf -; G archive HEAD ../file; G archive HEAD:dir | tar -tf -; G -C ../../bare.git archive HEAD | sha256sum; long=$(printf '%0120d' 1); mkdir $long; echo x >$long/$long; G add .; G commit -qm l; G archive HEAD | sha256sum
+G -c tar.up.command='tr a-z A-Z' archive --format=up HEAD run | sha256sum; G -c tar.up.command=cat archive -l; G archive --remote=../bare.git HEAD | sha256sum
+# notes merge verbosity
+G notes --ref=remote add -m first v1; G notes --ref=probe merge -vv remote; G notes --ref=remote append -m second v1; G notes --ref=probe merge remote; G notes --ref=probe merge -q remote; G notes --ref=probe merge -q -v remote; G notes --ref=probe merge -vv remote
+G notes --ref=remote add -m theirs v1; mkdir .git/NOTES_MERGE_WORKTREE; G notes merge -q remote; G notes merge -vv remote; G notes merge --abort; G notes merge -qq remote; G notes merge --abort; G notes merge -qvv remote; G notes merge --abort; G notes merge -vvq -s ours remote; G notes --ref=remote append -m more v1; G notes merge -vv -s theirs remote

@@ -24,6 +24,7 @@
 (defvar ngit-diff--pickaxe-all)
 (defvar ngit-diff--pickaxe-regex)
 (defvar ngit-diff--pickaxe-icase nil)
+(defvar ngit-diff-format--pickaxe-error-prefix "")
 (defvar ngit-diff--rename-empty)
 (defvar ngit-diff--rotate-to)
 (defvar ngit-diff--skip-to)
@@ -241,13 +242,16 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
        (let ((kind (cond ((member key '("-S" "--pickaxe-string")) ?S)
                          ((equal key "-G") ?G) (t ?O))))
          (when (and ngit-diff--pickaxe (/= kind (car ngit-diff--pickaxe)))
-           (ngit--die "options '-G', '-S', and '--find-object' cannot be used together"))
+           (ngit--die "%soptions '-G', '-S', and '--find-object' cannot be used together"
+                      ngit-diff-format--pickaxe-error-prefix))
          (when (and (= kind ?G) ngit-diff--pickaxe-regex)
-           (ngit--die "options '-G' and '--pickaxe-regex' cannot be used together, use '--pickaxe-regex' with '-S'"))
+           (ngit--die "%soptions '-G' and '--pickaxe-regex' cannot be used together, use '--pickaxe-regex' with '-S'"
+                    ngit-diff-format--pickaxe-error-prefix))
          (setq ngit-diff--pickaxe (cons kind value))))
       ("--pickaxe-regex"
        (when (and ngit-diff--pickaxe (= (car ngit-diff--pickaxe) ?G))
-         (ngit--die "options '-G' and '--pickaxe-regex' cannot be used together, use '--pickaxe-regex' with '-S'"))
+         (ngit--die "%soptions '-G' and '--pickaxe-regex' cannot be used together, use '--pickaxe-regex' with '-S'"
+                    ngit-diff-format--pickaxe-error-prefix))
        (setq ngit-diff--pickaxe-regex t))
       ("--pickaxe-all" (setq ngit-diff--pickaxe-all t))
       ("--ita-visible-in-index" (setq ngit-diff--ita-visible t))
@@ -542,7 +546,8 @@ pairs, abbreviated object names, status and quoted paths."
                            (and (hash-table-p new-zero)
                                 (gethash (aref c 0) new-zero))))
            (old-keep (or (and reverse hash-candidates
-                              (memq status '(?A ?D ?R ?C)))
+                              (or (memq status '(?A ?D ?R ?C))
+                                  (and (eq hash-candidates 'copies) (memq status '(?M ?T)))))
                          (and reverse (= old-mode ngit-mode-gitlink)
                               (not (and (listp (aref c 6))
                                         (memq 'new-commits (aref c 6)))))))
@@ -720,13 +725,20 @@ pairs, abbreviated object names, status and quoted paths."
 diff.c:show_dirstat then cannot skip a pair as unmodified, so a pair
 with equal content still gets a damage of at least one.")
 
+(defun ngit-diff-stat--unchanged-p (change)
+  (let ((old (aref change 3)))
+    (and old (equal old (aref change 5))
+         (not (or ngit-diff-stat--no-oid (aref change 7)
+                  (and (> (length change) 10) (aref change 10)))))))
+
 (defun ngit-diff-stat--changes-damage (repo change)
   "Compute Git's diffcore damage for CHANGE in --dirstat=changes mode."
   (let* ((path (aref change 0))
          (old-path (or (aref change 8) path))
          (old-bin (aref change 3)) (new-bin (aref change 5)))
     (cond
-     ((and old-bin new-bin (equal old-bin new-bin) (not ngit-diff-stat--no-oid)) 0)
+     ((ngit-diff-stat--unchanged-p change) 0)
+     ((or (= (aref change 2) #o040000) (= (aref change 4) #o040000)) 1)
      ((or old-bin new-bin)
       (let* ((old (if old-bin
                       (or (and (> (length change) 10) (aref change 10))
@@ -753,14 +765,12 @@ with equal content still gets a damage of at least one.")
   "Return sorted (PATH . DAMAGE) rows for CHANGES in dirstat MODE."
   (let (rows)
     (dolist (change changes)
-      (let* ((old-bin (aref change 3)) (new-bin (aref change 5))
-             (unchanged (and old-bin new-bin (equal old-bin new-bin)
-                             (not ngit-diff-stat--no-oid)))
-             (damage
-              (cond
-               (unchanged 0)
+      (let ((damage
+             (cond
+               ((ngit-diff-stat--unchanged-p change) 0)
                ((eq mode 'files) 1)
                ((eq mode 'changes) (ngit-diff-stat--changes-damage repo change))
+               ((or (= (aref change 2) #o040000) (= (aref change 4) #o040000)) 0)
                (t
                 (let* ((counts (ngit-diff--stat-counts repo change nil))
                        (amount (+ (car counts) (cadr counts))))
@@ -1176,6 +1186,9 @@ flag trims trailing XDL whitespace before comparing the remaining bytes."
                     (setq j (1+ j)))))))))
       t)))
 
+(defvar ngit-diff-format--dense-combined t
+  "Whether to omit worktree hunks that differ from just one parent.")
+
 (defun ngit--combined-make-hunks (lines cnt ctx)
   "Mark dense combined hunks in LINES and add CTX context."
   (let ((i 0) (mark 4) (all 3))
@@ -1186,7 +1199,7 @@ flag trims trailing XDL whitespace before comparing the remaining bytes."
         (aset (aref lines i) 1 (logand (aref (aref lines i) 1) (lognot mark))))
       (setq i (1+ i)))
     (setq i 0)
-    (while (<= i cnt)
+    (while (and ngit-diff-format--dense-combined (<= i cnt))
       (while (and (<= i cnt) (= 0 (logand (aref (aref lines i) 1) mark)))
         (setq i (1+ i)))
       (when (<= i cnt)

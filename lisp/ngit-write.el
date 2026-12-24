@@ -517,6 +517,7 @@ Entries read from disk whose raw position is not a key of the `eql'
 hash table CHECKED get git's racy-clean smudge test.  (Positions, not
 the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
   (let* ((raw (aref index 1))
+         (top (ngit-repo-toplevel repo))
          (n (length entries))
          (extended (seq-some (lambda (e)
                                (let ((flags (aref e 5)))
@@ -529,13 +530,13 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
          (parts (list (concat "DIRC" (ngit--be32-bytes version) (ngit--be32-bytes n))))
          (chunk-start nil) (chunk-end nil)
          (prev "") (i 0))
-    (ngit-wt-setup (ngit-repo-toplevel repo))
+    (when top (ngit-wt-setup top))
     (while (< i n)
       (let* ((e (aref entries i))
              (pos (aref e 4))
              ;; Inlined racy test (mtime >= index mtime): a function call
              ;; per entry costs a quarter of a millisecond here.
-             (smudge (and pos (/= ts 0)
+             (smudge (and top pos (/= ts 0)
                           (<= ts (logior (ash (aref raw (+ pos 8)) 24) (ash (aref raw (+ pos 9)) 16)
                                          (ash (aref raw (+ pos 10)) 8) (aref raw (+ pos 11))))
                           (not (and checked (gethash (aref e 4) checked)))
@@ -579,25 +580,7 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
 
 (autoload 'ngit-cmd-hash-object "ngit-hash-object")
 
-(defun ngit-cmd-write-tree (repo _args)
-  (let* ((index (ngit-read-index repo))
-         (entries (aref index 0))
-         (_ (when (aref index 9)
-              (let ((n 0))
-                (dolist (e (aref index 9))
-                  (when (< n 10)
-                    (ngit-native-write-stderr
-                     (concat (aref e 0) ": unmerged (" (ngit-hex (aref e 1)) ")\n")))
-                  (when (= n 10) (ngit-native-write-stderr "...\n"))
-                  (setq n (1+ n))))
-              (ngit--die "fatal: git-write-tree: error building trees")))
-         (root (or (ngit-ct-root index) (ngit-ct-new)))
-         (was-valid (ngit-ct-fully-valid-p root))
-         (bin (ngit-ct-update repo root entries)))
-    (unless was-valid
-      (ngit-write-index repo index entries root))
-    (ngit--emit (ngit-hex bin) "\n")
-    0))
+(autoload 'ngit-cmd-write-tree "ngit-write-tree")
 
 (defun ngit-cmd-update-index (repo args)
   "Only `--force-write-index': rewrite the index as git does."

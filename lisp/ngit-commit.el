@@ -15,6 +15,10 @@
 
 ;;; Code:
 
+(autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
+(declare-function ngit-editor-passwd "ngit-editor" ())
+(declare-function ngit-editor-guess-ident "ngit-editor" (repo who name email &optional allow-default))
+
 (require 'cl-lib)
 
 (defvar ngit-editor-comment-character nil)
@@ -363,8 +367,9 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
   "[<>]\\|[\000- ,:;\"\\\\']\\(?:\n\\|\\'\\)\\|\\(?:\\`\\|\n\\)[\000- ,:;\"\\\\']"
   "Matches a name and an email with a line end between that git would clean.")
 
-(defun ngit-ident (repo who)
-  "Return \"Name <email> STAMP TZ\" for WHO, \"AUTHOR\" or \"COMMITTER\"."
+(defun ngit-ident (repo who &optional allow-default)
+  "Return \"Name <email> STAMP TZ\" for WHO, \"AUTHOR\" or \"COMMITTER\".
+ALLOW-DEFAULT permits fallback identity fields when listing variables."
   (let* ((role (downcase who))
          (name (or (getenv (concat "GIT_" who "_NAME"))
                    (ngit-config-get repo (concat role ".name"))
@@ -378,12 +383,15 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
       (when (and (equal who "COMMITTER") (not email)
                  (or (not (getenv "EMAIL")) (equal (getenv "EMAIL") "")))
         (setq ngit-commit-implicit-ident t))
-      (let ((guessed (ngit-editor-guess-ident repo who name email)))
+      (let ((guessed (ngit-editor-guess-ident repo who name email allow-default)))
         (setq name (car guessed) email (cdr guessed))))
-    (when (equal name "") (ngit--die "fatal: empty ident name (for <%s>) not allowed" email))
+    (when (equal name "")
+      (unless allow-default (ngit--die "fatal: empty ident name (for <%s>) not allowed" email))
+      (require 'ngit-editor)
+      (setq name (car (ngit-editor-passwd))))
     (when (string-match-p ngit-commit-ident-crud (concat name "\n" email))
       (require 'ngit-editor)
-      (when (equal (ngit-editor-ident-clean name) "")
+      (when (and (not allow-default) (equal (ngit-editor-ident-clean name) ""))
         (ngit--die "fatal: name consists only of disallowed characters: %s" name))
       (setq name (ngit-editor-ident-clean name) email (ngit-editor-ident-clean email)))
     ;; `getenv' returns multibyte strings on runtimes that follow GNU Emacs;
@@ -402,7 +410,7 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
     (when (string-suffix-p "\n" msg) (setq lines (butlast lines)))
     (dolist (line lines)
       (let ((len (length line)))
-        (while (and (> len 0) (memq (aref line (1- len)) '(?\s ?\t ?\r ?\v ?\f)))
+        (while (and (> len 0) (memq (aref line (1- len)) '(?\s ?\t ?\r)))
           (setq len (1- len)))
         (if (= len 0)
             (setq empties (1+ empties))
@@ -473,23 +481,30 @@ ISO 8601 (\"YYYY-MM-DD[T ]HH:MM[:SS][ ][TZ]\")."
 
 (defvar ngit--force-reflog nil)
 
-(defun ngit--append-reflog (repo ref old new ident msg)
-  (let* ((dir (if (or (string= ref "HEAD") (not (string-prefix-p "refs/" ref)))
+(defun ngit--reflog-file (repo ref)
+  (let ((dir (if (or (string= ref "HEAD") (not (string-prefix-p "refs/" ref)))
                   (ngit-repo-gitdir repo)
-                (ngit-repo-commondir repo)))
-         (file (expand-file-name (concat "logs/" ref) dir))
-         (auto (let ((v (ngit-config-get repo "core.logallrefupdates")))
-                 (if (null v) (ngit-repo-toplevel repo)
-                   (or (equal v "always") (ngit-config-bool repo "core.logallrefupdates" nil))))))
-    (when (or (equal (ngit-refname-bytes ref) ngit--force-reflog)
-              (file-exists-p file)
-              (and auto (or (string= ref "HEAD") (string-prefix-p "refs/heads/" ref)
-                            (string-prefix-p "refs/remotes/" ref)
-                            (string-prefix-p "refs/notes/" ref))))
+                (ngit-repo-commondir repo))))
+    (expand-file-name (concat "logs/" ref) dir)))
+
+(defun ngit--reflog-enabled-p (repo ref file)
+  (let* ((setting (ngit-config-get repo "core.logallrefupdates"))
+         (always (equal setting "always"))
+         (auto (if (null setting) (ngit-repo-toplevel repo)
+                 (or always (ngit-config-bool repo "core.logallrefupdates" nil)))))
+    (or (equal (ngit-refname-bytes ref) ngit--force-reflog)
+        (file-exists-p file)
+        always
+        (and auto (or (string= ref "HEAD") (string-prefix-p "refs/heads/" ref)
+                      (string-prefix-p "refs/remotes/" ref) (string-prefix-p "refs/notes/" ref))))))
+
+(defun ngit--append-reflog (repo ref old new ident msg)
+  (let ((file (ngit--reflog-file repo ref)))
+    (when (ngit--reflog-enabled-p repo ref file)
       (ngit-repo-make-directory repo (file-name-directory file))
       (ngit-write-file
-       file (concat (or old (make-string 40 ?0)) " " new " " ident "\t"
-                    (ngit--reflog-message msg) "\n")
+       file (concat (or old (make-string 40 ?0)) " " new " " ident
+                    (and msg (concat "\t" (ngit--reflog-message msg))) "\n")
        nil t)
       (ngit-repo-adjust-shared-permissions repo file))))
 
@@ -691,7 +706,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
 
 (declare-function ngit--commit-merge-editor "ngit-editor" (repo message &optional cleanup))
 (autoload 'ngit-commit--pathspec-records "ngit-commit-options")
-(autoload 'ngit-commit--apply-trailers "ngit-commit-options")
+(autoload 'ngit-trailer-callers-amend "ngit-trailer-callers")
+(autoload 'ngit-trailer-callers-signoff "ngit-trailer-callers")
+(autoload 'ngit-trailer-callers-empty-message-p "ngit-trailer-callers")
 
 (defun ngit-cmd-commit (repo args)
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
@@ -703,14 +720,14 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
         (no-verify nil) (no-post-rewrite nil) (reuse nil)
         (edit nil) (reedit nil) (reuse-seen nil) (reedit-seen nil)
         (cleanup nil) (template nil) (author nil) (date nil)
-        (fixup nil) (squash nil) (trailers nil)
+        (fixup nil) (squash nil) (trailers nil) (signoff nil)
         (pathspec-file nil) (pathspec-file-nul nil)
         (paths nil) (only nil) (include nil) (forward nil))
     (while args
       (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
                  (member (substring (car args) 2) '("all" "normal" "no")))
         (setq args (cons (concat "--untracked-files=" (substring (car args) 2)) (cdr args))))
-      (setq args (ngit--short-options args "commit" "qaenoi" "mFCct" nil))
+      (setq args (ngit--short-options args "commit" "qaenois" "mFCct" nil))
       (let* ((start args) (a (pop args)) (path-option nil))
         (cond ((member a '("-m" "--message")) (push (or (pop args)
                             (progn (require 'ngit-cli-options)
@@ -775,6 +792,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
                  (if (string= a "--fixup") (setq fixup value) (setq squash value))))
               ((string-prefix-p "--fixup=" a) (setq fixup (substring a 8)))
               ((string-prefix-p "--squash=" a) (setq squash (substring a 9)))
+              ((member a '("-s" "--signoff")) (setq signoff t))
+              ((string= a "--no-signoff") (setq signoff nil))
               ((string= a "--trailer")
                (push (or (pop args)
                          (progn (require 'ngit-cli-options)
@@ -1041,7 +1060,10 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
                       (if (equal cleanup "verbatim") bytes (ngit-stripspace bytes))))
            ;; builtin/commit.c run_add_trailer() applies trailers to the
            ;; prepared message in prepare_to_commit().
-           (message (if trailers (ngit-commit--apply-trailers message trailers) message)))
+           (message (if signoff (ngit-trailer-callers-signoff repo message) message))
+           (message (if trailers
+                        (ngit-trailer-callers-amend repo message (nreverse trailers))
+                      message)))
       (when (and amend (not head))
         (ngit--die "fatal: You have nothing to amend."))
       (when (and amend merge-head)
@@ -1170,7 +1192,10 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
                            (equal message (ngit-editor-clean repo template-data cleanup editing)))
                   (when lock (ngit-unlock lock))
                   (ngit--die-with 1 "Aborting commit; you did not edit the message."))
-              (if (and (string= message "") (not allow-empty-message))
+              (if (and (not allow-empty-message)
+                       (or (string-empty-p message)
+                           (and signoff (not (equal cleanup "verbatim"))
+                                (ngit-trailer-callers-empty-message-p message))))
                   (progn
                     (when lock (ngit-unlock lock))
                     (ngit-native-write-stderr "Aborting commit due to empty commit message.\n")
@@ -1249,6 +1274,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
       (ngit-commit-run-hook repo "post-commit" index-file
                             (unless no-hook-author author)))
     (when (and amend (not no-post-rewrite))
+      (when (or (getenv "GIT_NOTES_REWRITE_REF") (ngit-config-get repo "notes.rewriteRef"))
+        (ngit-notes-copy-rewritten repo "amend" (concat head " " hex "\n")
+                                   "Notes added by 'git commit --amend'\n"))
       (ngit-hook-run repo "post-rewrite" '("amend")
                      (concat head " " hex "\n")
                      (ngit-commit-author-env author)))

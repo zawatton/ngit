@@ -43,10 +43,15 @@ SOURCE_POLICY = {
         "restore": "builtin/checkout.c: mask 0",
         "reset": "builtin/reset.c: mask 0",
         "stash": "builtin/stash.c: mask 0",
+        "diff-tree": "revision.c: mask 0; attributes are tested on files only",
+        "diff-index": "revision.c: mask 0",
+        "diff-files": "revision.c: mask 0",
+        "archive": "archive.c: mask 0",
         "rerere": "builtin/rerere.c: mask 0 (rerere forget)",
     },
     "reject": {
         "ls-tree": "builtin/ls-tree.c: ALL_MAGIC & ~(FROMTOP | LITERAL)",
+        "check-ignore": "builtin/check-ignore.c: ALL_MAGIC & ~FROMTOP",
     },
 }
 # Keep a complete inventory tied to the actual CLI dispatch table.  A new
@@ -67,7 +72,10 @@ NO_SELECTOR = {
                      'repack', 'gc', 'prune', 'pack-refs', 'count-objects', 'reflog',
                      'fsck', 'hash-object', 'write-tree', 'update-index', 'switch',
                      'branch', 'tag', 'version', 'show-ref', 'status-server',
-                     'for-each-ref', 'merge-base', 'upload-pack', 'receive-pack'), 'no file-selection pathspec in the implemented CLI'),
+                     'for-each-ref', 'merge-base', 'upload-pack', 'receive-pack',
+                     'commit-tree', 'mktree', 'mktag', 'read-tree', 'merge-tree', 'update-ref',
+                     'unpack-file', 'check-ref-format', 'interpret-trailers', 'notes',
+                     'stripspace', 'var'), 'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
 SOURCE_POLICY['unimplemented_path_form'] = {
@@ -85,8 +93,6 @@ REPORT['implemented_commands'] = {command: next(group for group, entries in SOUR
 REPORT["source_policy"] = SOURCE_POLICY
 UNSUPPORTED_COMMANDS = {
     "commit with paths": "ngit implements whole-index commits only",
-    "archive": "ngit does not implement archive",
-    "check-ignore": "ngit does not implement check-ignore",
     "update-index --again": "ngit implements --force-write-index only",
 }
 REPORT["unsupported"] = UNSUPPORTED_COMMANDS
@@ -226,6 +232,12 @@ SELECT_COMMANDS = {
     "restore": ["restore", "--"],
     "reset": ["reset", "-q", "HEAD", "--"],
     "stash": ["stash", "push", "-q", "--"],
+    "diff-tree": ["diff-tree", "--root", "HEAD", "--"],
+    "diff-tree-recursive": ["diff-tree", "--root", "-r", "HEAD", "--"],
+    "diff-index": ["diff-index", "HEAD", "--"],
+    "diff-files": ["diff-files", "--"],
+    "archive": ["archive", "HEAD", "--"],
+    "check-ignore": ["check-ignore", "-v", "--"],
 }
 MUTATING = {"add", "rm", "checkout", "restore", "reset", "stash"}
 
