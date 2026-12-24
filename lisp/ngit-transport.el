@@ -102,6 +102,15 @@
                           "and the repository exists.")))
 
 (defvar ngit-tr--merge-heads nil)
+(defvar ngit-tr--fetch-tips nil
+  "New commits of the running fetch, as (OID) or (OID REF . OLD).")
+(declare-function ngit-submodule-fetch "ngit-submodule-fetch" (repo tips options))
+(declare-function ngit-submodule-fetch-collect "ngit-submodule-fetch" (repo new befores))
+(declare-function ngit-submodule-self-command "ngit-submodule-common" (args))
+(declare-function ngit-submodule-spawn "ngit-submodule-common" (directory command &optional output environment stdin))
+(declare-function ngit-submodule-push "ngit-submodule-push"
+                  (repo mode configured remote specs oids options))
+(declare-function ngit-submodule-push-mode "ngit-submodule-push" (repo value))
 (defvar ngit-tr--include-tag nil)
 (defvar ngit-tr--clone nil)
 (defvar ngit-tr--fetch-progress nil)
@@ -1754,7 +1763,8 @@
       ;; Refresh the repository view after each remote may have published updates.
       (aset repo 3 nil)
       (aset repo 4 nil)
-      (unless (or quiet porcelain) (ngit--emit (format "Fetching %s\n" remote)))
+      (unless (or quiet porcelain) (ngit--emit (format "Fetching %s\n" remote))
+        (ngit--flush))
       (let* ((ngit-tr--action "fetch")
              (ngit-tr--merge-heads nil)
              (ngit--pack-order nil)
@@ -1796,6 +1806,33 @@
 (defun ngit-tr--open-fetch (repo url)
   (ngit-tr--open-upload repo url))
 
+(defun ngit-tr--recurse-value (value name)
+  "Parse a --recurse-submodules VALUE of the option or variable NAME."
+  (cond ((member (downcase value) '("yes" "true" "on" "1")) 'yes)
+        ((member (downcase value) '("no" "false" "off" "0")) 'no)
+        ((equal value "on-demand") 'on-demand)
+        (t (ngit--die "fatal: bad %s argument: %s" name value))))
+
+(defun ngit-tr--fetch-recurse-config (repo)
+  "Return what the configuration says about fetching submodules, or nil."
+  (let (mode)
+    (dolist (entry (ngit-config-entries repo) mode)
+      (cond
+       ((equal (car entry) "fetch.recursesubmodules")
+        (setq mode (if (stringp (cdr entry))
+                       (ngit-tr--recurse-value (cdr entry) (car entry)) 'yes)))
+       ((equal (car entry) "submodule.recurse")
+        (setq mode (if (ngit--config-boolean-value (cdr entry) (car entry)) 'yes 'no)))
+       ((and (equal (car entry) "submodule.fetchjobs") (stringp (cdr entry))
+             (string-prefix-p "-" (cdr entry)))
+        (ngit--die "fatal: negative values not allowed for submodule.fetchJobs"))))))
+
+(defun ngit-tr--recurse-arguments (mode)
+  (pcase mode
+    ('yes '("--recurse-submodules"))
+    ('no '("--no-recurse-submodules"))
+    ('on-demand '("--recurse-submodules=on-demand"))))
+
 (defun ngit-cmd-fetch (repo args)
   (when (equal args '("-h")) (ngit--option-help "fetch"))
   (let ((ngit-tr--action
@@ -1805,7 +1842,8 @@
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
         all multiple dry-run prune-tags porcelain upstream no-write refmap
-        atomic jobs keep update-head-ok progress no-submodules
+        atomic jobs keep update-head-ok progress
+        submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
         (ngit-tr--upload-program nil)
@@ -1849,9 +1887,19 @@
               ((equal a "--no-progress") (setq progress 'off))
               ((equal a "--no-force") (setq force nil))
               ((equal a "--no-append") (setq append nil))
-              ((member a '("--no-recurse-submodules" "--recurse-submodules=no"
-                           "--recurse-submodules=false"))
-               (setq no-submodules t))
+              ((equal a "--no-recurse-submodules") (setq submodules 'no))
+              ((equal a "--recurse-submodules") (setq submodules 'yes))
+              ((string-prefix-p "--recurse-submodules=" a)
+               (setq submodules (ngit-tr--recurse-value (substring a 21) "recurse-submodules")))
+              ((or (equal a "--recurse-submodules-default") (equal a "--submodule-prefix")
+                   (string-prefix-p "--recurse-submodules-default=" a)
+                   (string-prefix-p "--submodule-prefix=" a))
+               (let* ((end (string-search "=" a))
+                      (value (cond (end (substring a (1+ end))) ((pop args))
+                                   (t (ngit--option-missing "fetch" a)))))
+                 (if (string-prefix-p "--submodule-prefix" a) (setq submodule-prefix value)
+                   (setq submodules-default
+                         (ngit-tr--recurse-value value "recurse-submodules-default")))))
               ((equal a "--no-jobs") (setq jobs 0))
               ((or (member a '("--jobs" "-j" "--refmap"))
                    (string-prefix-p "--jobs=" a) (string-prefix-p "--refmap=" a))
@@ -1894,6 +1942,9 @@
                       (and (not all) (> (length remotes) 1)))))
       (when (< configured-jobs 0)
         (ngit--die "fatal: fetch.parallel cannot be negative"))
+      (when (and porcelain (memq submodules '(yes on-demand)))
+        (ngit--die "fatal: options '--porcelain' and '--recurse-submodules' cannot be used together"))
+      (setq submodules (if porcelain 'no (or submodules (ngit-tr--fetch-recurse-config repo))))
       (if batch
           (progn
             (when atomic
@@ -1907,16 +1958,45 @@
                      (when update-head-ok '("--update-head-ok"))
                      (when force '("--force"))
                      (when keep '("--keep"))
-                     (when (or no-submodules porcelain) '("--no-recurse-submodules"))
+                     (ngit-tr--recurse-arguments submodules)
+                     (when submodules-default
+                       (list "--recurse-submodules-default" (symbol-name submodules-default)))
+                     (when submodule-prefix (list "--submodule-prefix" submodule-prefix))
                      (cond (tags '("--tags")) (no-tags '("--no-tags")))
                      (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
                      (when no-write '("--no-write-fetch-head"))
                      (when porcelain '("--porcelain")))))
-        (ngit-tr--fetch-one
-         repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
-         (ngit-tr--tag-refspecs specs t)
-         prune prune-tags tags no-tags quiet force append verbose dry-run
-         porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress)))))
+        (let ((status
+               (ngit-tr--fetch-one
+                repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
+                (ngit-tr--tag-refspecs specs t)
+                prune prune-tags tags no-tags quiet force append verbose dry-run
+                porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress))
+              (top (ngit-repo-toplevel repo)))
+          ;; Nothing is loaded for a repository that shows no sign of submodules.
+          (if (and (= status 0) (not (eq submodules 'no)) top
+                   (or ngit-tr--fetch-tips (eq submodules 'yes)
+                       (file-exists-p (expand-file-name ".gitmodules" top))))
+              (progn
+                (require 'ngit-submodule-fetch)
+                (ngit-submodule-fetch
+                 repo (nreverse ngit-tr--fetch-tips)
+                 (list :mode submodules :default submodules-default
+                       :prefix (if submodule-prefix (ngit-refname-bytes submodule-prefix) "")
+                       :quiet quiet
+                       :args (append
+                              (when dry-run '("--dry-run"))
+                              (when prune (list (if (eq prune t) "--prune" "--no-prune")))
+                              (when prune-tags
+                                (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
+                              (when update-head-ok '("--update-head-ok"))
+                              (when force '("--force"))
+                              (when keep '("--keep"))
+                              (ngit-tr--recurse-arguments submodules)
+                              (cond (tags '("--tags")) (no-tags '("--no-tags")))
+                              (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
+                              (when (and no-write (not dry-run)) '("--no-write-fetch-head"))))))
+            status))))))
 
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
@@ -2109,6 +2189,8 @@
                                  ((string-prefix-p "refs/heads/" src) "branch")
                                  ((string-prefix-p "refs/remotes/" src) "remote-tracking branch")))
                      (short (ngit-tr--short src)) code summary message reason)
+                (when (and (or dest (not ignore-head)) (not (and dest (equal old oid))))
+                  (push (cons oid (and dest (cons dest old))) ngit-tr--fetch-tips))
                 (unless ignore-head
                   (push (cons mergep (concat oid "\t" (if mergep "" "not-for-merge") "\t"
                                              (cond ((equal src "HEAD") "")
@@ -2313,9 +2395,20 @@
           (ngit-tr--apply-autostash repo stash))
         status))))
 
+(defun ngit-tr--pull-submodules (repo mode quiet status)
+  "After a pull that ended with STATUS, update the submodules if MODE is set."
+  (if (or (not mode) (not (equal status 0))
+          (not (file-exists-p (expand-file-name ".gitmodules" (ngit-repo-toplevel repo)))))
+      status
+    (require 'ngit-submodule-common)
+    (ngit-submodule-spawn
+     (ngit-repo-toplevel repo)
+     (ngit-submodule-self-command
+      (append (list "submodule" "update" "--recursive" mode) (and quiet '("--quiet")))))))
+
 (defun ngit-cmd-pull (repo args)
   (let ((fetch-args nil) (merge-args nil) (rebase nil) (rebase-set nil) ff-option
-        autostash
+        autostash submodules
         (action (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) ""))))
     (while args
       (setq args (ngit--short-options args "pull" "qr" "o" nil))
@@ -2335,7 +2428,18 @@
               ((member a '("--ff-only" "--ff" "--no-ff")) (setq ff-option a))
               ((member a '("--no-edit" "--no-stat" "--stat")) (push a merge-args))
               ((member a '("-q" "--quiet")) (push a merge-args) (push a fetch-args))
+              ((or (member a '("--recurse-submodules" "--no-recurse-submodules"))
+                   (string-prefix-p "--recurse-submodules=" a))
+               (setq submodules
+                     (cond ((equal a "--recurse-submodules") 'yes)
+                           ((equal a "--no-recurse-submodules") 'no)
+                           (t (ngit-tr--recurse-value (substring a 21) "recurse-submodules"))))
+               (push a fetch-args))
               (t (push a fetch-args)))))
+    (unless submodules
+      (let ((value (ngit-config-get repo "submodule.recurse")))
+        (when value
+          (setq submodules (if (ngit--config-boolean-value value "submodule.recurse") 'yes 'no)))))
     (unless rebase-set
       (let ((key (concat "branch." (ngit-refname-text (or (ngit-tr--branch repo) "")) ".rebase")))
         (setq rebase (ngit-tr--config-rebase
@@ -2411,6 +2515,13 @@
                     (setq merge-args (cons "--ff-only" (seq-remove
                                                        (lambda (arg) (member arg '("--ff" "--no-ff" "--ff-only")))
                                                        merge-args))))
+                  (when (and rebase head (eq submodules 'yes))
+                    (require 'ngit-submodule-fetch)
+                    (when (ngit-submodule-fetch-collect repo (list head) (list incoming))
+                      (ngit--die "fatal: cannot rebase with locally recorded submodule modifications")))
+                  (ngit-tr--pull-submodules
+                   repo (and (eq submodules 'yes) (if rebase "--rebase" "--checkout"))
+                   (member "-q" merge-args)
                   (if (and rebase (not (member "--ff-only" merge-args))
                            (not (ngit-tr--ff-p repo head incoming)))
                       (if ngit-tr--pull-rebase-mode
@@ -2418,7 +2529,7 @@
                                                    (or (member "-q" merge-args) (member "--quiet" merge-args)) action)
                         (ngit-cmd-rebase repo (list "--onto" incoming incoming)))
                     (ngit-tr--pull-merge repo (append (nreverse merge-args) (list "FETCH_HEAD"))
-                                         autostash head incoming)))
+                                         autostash head incoming))))
               (setenv "GIT_REFLOG_ACTION" old-action))))))))
 
 (defun ngit-tr--push-pattern (specs name mirror reverse)
@@ -2953,8 +3064,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (ngit--die "fatal: %s can't be combined with refspecs" (if all "--all" "--mirror")))
       (when (or (eq signed t) (and (not signed) (ngit-config-bool repo "push.gpgsign" nil)))
         (ngit--die "fatal: signed push is unsupported"))
-      (when (not (member (or recurse (ngit-config-get repo "push.recursesubmodules") "no") '("no" "false")))
-        (ngit--die "fatal: recursive push is unsupported"))
+      (setq recurse (and (or recurse (ngit-config-get repo "push.recursesubmodules")
+                             (ngit-config-get repo "submodule.recurse"))
+                         (progn (require 'ngit-submodule-push)
+                                (ngit-submodule-push-mode repo recurse))))
       (when (or (eq progress t)
                 (and family (or (string-match-p "\\`https?://" url)
                                 (not (eq (car (ngit-transport--parse-url url)) 'local)))))
@@ -3039,6 +3152,15 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                           (apply #'concat (nreverse hook-lines)) nil)
                            0)
                   (ngit--die-with 1 "error: failed to push some refs to '%s'" url))))
+            (when (and recurse (ngit-repo-toplevel repo))
+              (ngit-submodule-push
+               repo recurse (and (ngit-config-get repo (concat "remote." remote ".url")) remote)
+               remote specs (mapcar (lambda (update) (aref update 2)) updates)
+               (list :dry-run dry-run :options push-options
+                     :hung (not (string-match-p "\\`https?://" url))))
+              (when (eq recurse 'only)
+                (dolist (update updates)
+                  (unless (aref update 5) (aset update 5 'skipped)))))
             (when (and atomic failed)
               (setq atomic-rejected t)
               (let* ((rejected (seq-find (lambda (u) (stringp (aref u 5))) updates))
@@ -3119,6 +3241,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                        code summary suffix)
                   (cond
                    ((eq reason 'uptodate) (when (or verbose porcelain) (setq code "=" summary "[up to date]")))
+                   ((eq reason 'skipped) nil)
                    ((consp reason)
                     (setq code "!" summary "[remote rejected]" suffix (cdr reason)))
                    (reason (setq code "!" summary "[rejected]" suffix reason)
@@ -3193,7 +3316,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (cond
              ((and porcelain (not transport-failed)) (ngit--emit "Done\n"))
              ((and (not porcelain) (not quiet) (not failed)
-                   (seq-every-p (lambda (u) (eq (aref u 5) 'uptodate)) updates))
+                   (seq-every-p (lambda (u) (memq (aref u 5) '(uptodate skipped))) updates))
               (ngit-native-write-stderr "Everything up-to-date\n")))
             (when failed
               (ngit-native-write-stderr (concat "error: failed to push some refs to '" (ngit-tr--display-url url) "'\n"))

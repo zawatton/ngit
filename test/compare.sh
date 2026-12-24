@@ -635,6 +635,7 @@ case $1 in
       check "$r" rev-parse "$(git -C "$r" rev-parse HEAD | cut -c1-9)"
       check "$r" symbolic-ref HEAD
       check "$r" symbolic-ref --short HEAD
+      check "$r" symbolic-ref -q refs/tags/v1.0
       check "$r" rev-parse nosuchref
     done ;;
   cat)

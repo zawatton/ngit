@@ -277,8 +277,16 @@ against each other: run =gc= first for a small bundle. =create= refuses =--filte
 is a short summary, and SHA-256 bundles can be listed but not unpacked.
 
 =checkout=, =switch=, =reset=, =restore= and =read-tree= take
-=--recurse-submodules= and honour =submodule.recurse=.  =fetch=, =pull= and
-=push= do not recurse yet.
+=--recurse-submodules= and honour =submodule.recurse=.  =fetch=
+(=yes=, =on-demand=, =no=), =pull= and =push= (=check=, =on-demand=, =only=,
+=no=) recurse too.  =fetch --jobs= is accepted, but the submodules are fetched
+one after another.
+
+=push= is deliberately stricter than git in one place.  A submodule that is
+not checked out, or that records a commit no remote-tracking branch holds, is
+refused when its git directory shows that the commit was not pushed (git lets
+the superproject go out).  A commit that exists in no local repository cannot
+be checked and passes, as in git.
 
 One difference from git is deliberate.  When a file takes the place of a
 submodule, git deletes the submodule's directory, including an embedded

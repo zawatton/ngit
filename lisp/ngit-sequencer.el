@@ -899,6 +899,24 @@ when the command fails before committing; return 2."
         (let ((unstaged (seq-remove (lambda (c) (= (aref c 2) ngit-mode-gitlink))
                                     (ngit-wt-changes repo nil t)))
               (staged (ngit-diff-tree-index repo (ngit-seq-tree repo old))))
+          ;; Git ignores staged gitlinks here and lets the checkout of ONTO
+          ;; refuse to overwrite them.  Say the same; other staged gitlinks
+          ;; are still refused below rather than lost.
+          (when (and staged (not unstaged)
+                     (seq-every-p
+                      (lambda (c)
+                        (and (= (aref c 4) ngit-mode-gitlink)
+                             (let ((next (ngit-tree-lookup-entry
+                                          repo (ngit-hex (ngit-seq-tree repo onto))
+                                          (aref c 0))))
+                               (not (member (car next)
+                                            (list (and (aref c 3) (ngit-hex (aref c 3)))
+                                                  (ngit-hex (aref c 5))))))))
+                      staged))
+            (ngit--die-with
+             1 "error: Your local changes to the following files would be overwritten by checkout:\n%sPlease commit your changes or stash them before you switch branches.\nAborting\nerror: could not detach HEAD"
+             (mapconcat (lambda (c) (concat "\t" (decode-coding-string (aref c 0) 'utf-8) "\n"))
+                        staged "")))
           (when (or unstaged staged)
             (ngit--die-with
              1 "%s%s%s"
@@ -911,7 +929,13 @@ when the command fails before committing; return 2."
         (unless (equal ref "detached HEAD")
           (let ((path (ngit--branch-checked-out repo ref)))
             (when (and path (not (equal (file-name-as-directory path)
-                                       (file-name-as-directory (ngit-repo-toplevel repo)))))
+                                       (file-name-as-directory (ngit-repo-toplevel repo))))
+                       ;; A submodule's git directory is not inside its work
+                       ;; tree, so the main work tree has another path here.
+                       (not (and (file-equal-p (ngit-repo-gitdir repo) (ngit-repo-commondir repo))
+                                 (equal (file-name-as-directory path)
+                                        (file-name-directory
+                                         (directory-file-name (ngit-repo-commondir repo)))))))
               (ngit--die "fatal: '%s' is already used by worktree at '%s'" branch path))))
         (setq commits (seq-remove
                        (lambda (hex) (cdr (ngit-commit-parents repo hex)))
