@@ -340,3 +340,10 @@ G init -q --shared new && G -C new -c fetch.unpackLimit=1 -c pack.writeReverseIn
 G clone -c Foo.Bar.BazQux=A -c Core.AbBrev=9 src/repo new
 G clone -q src/repo new && cd new && G push nosuch main; G push ../nosuch main; G push "file://$PWD/nosuch" main; G fetch nosuch; G ls-remote nosuch
 git clone -q src/repo new && cd new && git reset -q --hard HEAD~1 && echo z >z && git add z && git commit -qm z && git update-ref -d refs/remotes/origin/main && git -C ../src/repo commit -q --allow-empty -m more && G -c fetch.unpackLimit=1 -c pack.writeReverseIndex=false -c pull.rebase=true -c branch.main.rebase=false pull -q && G log --format=%s
+# Configuration written in one go: new and existing sections, template sections.
+G clone -c core.abbrev=9 -c a.b=1 -c a.b=2 -c a.c src/repo new
+G clone -c remote.origin.fetch=+refs/x/*:refs/y/* -c branch.main.merge=refs/heads/q src/repo new
+G clone -c a.b=1 -c bad src/repo new
+G clone --template=tpl --mirror src/repo new
+mkdir t2 && printf '[remote "origin"]\n\tpushurl = x\n[branch "main"]\n\tmerge = old\n\trebase = true\n' >t2/config && G clone --template=t2 src/repo new
+G clone -q src/repo new && cd new && git config branch.t.merge zz && G branch --track t origin/topic

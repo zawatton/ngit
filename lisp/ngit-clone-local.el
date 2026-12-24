@@ -14,39 +14,44 @@
         (syscall-direct 86 (ptr-read-u64 address 0) (ptr-read-u64 address 8) 0 0 0 0)
       (nl-ffi-memory-release (car paths)))))
 
-(defun ngit-clone-local--copy (source destination no-hardlinks)
-  (let ((info (file-attributes source 'integer)))
-    (unless (and info (null (car info)))
-      (ngit--die "fatal: invalid object file '%s'" source))
-    (if (and (not no-hardlinks) (= (ngit-clone-local--link source destination) 0))
-        (let ((linked (file-attributes destination 'integer)))
-          (unless (and linked (null (car linked))
-                       (equal (nthcdr 10 linked) (nthcdr 10 info)))
-            (ngit--die "fatal: object changed while linking '%s'" source)))
-      (let ((fd (ngit-native-fd-open
-                 destination (logior ngit-pack--o-wronly ngit-pack--o-creat
-                                     ngit-pack--o-cloexec #o200)
-                 (ngit-native-creation-mode #o666))))
-        (when (< fd 0) (ngit--die "fatal: cannot copy object file '%s' (errno %d)" source (- fd)))
-        (unwind-protect
-            (ngit-pack--copy-range source fd 0 (nth 7 info))
-          (ngit-native-fd-close fd)
-          (ngit-native-close source))))))
+(defun ngit-clone-local--copy (source destination no-hardlinks info)
+  "Link or copy the object file SOURCE, whose attributes are INFO."
+  (unless (and info (null (car info)))
+    (ngit--die "fatal: invalid object file '%s'" source))
+  (if (and (not no-hardlinks) (= (ngit-clone-local--link source destination) 0))
+      (let ((linked (file-attributes destination 'integer)))
+        (unless (and linked (null (car linked))
+                     (equal (nthcdr 10 linked) (nthcdr 10 info)))
+          (ngit--die "fatal: object changed while linking '%s'" source)))
+    (let ((fd (ngit-native-fd-open
+               destination (logior ngit-pack--o-wronly ngit-pack--o-creat
+                                   ngit-pack--o-cloexec #o200)
+               (ngit-native-creation-mode #o666))))
+      (when (< fd 0) (ngit--die "fatal: cannot copy object file '%s' (errno %d)" source (- fd)))
+      (unwind-protect
+          (ngit-pack--copy-range source fd 0 (nth 7 info))
+        (ngit-native-fd-close fd)
+        (ngit-native-close source)))))
 
 (defun ngit-clone-local--copy-directory (source destination no-hardlinks &optional prefix)
   (ngit-create-directory destination t)
-  (dolist (name (directory-files source nil nil t))
-    (unless (member name '("." ".."))
-      (let ((from (expand-file-name name source))
-            (to (expand-file-name name destination))
-            (relative (concat prefix name)))
-        (cond
-         ((file-symlink-p from)
-          (ngit--die "fatal: symlink '%s' exists, refusing to clone with --local" relative))
-         ((file-directory-p from)
-          (ngit-clone-local--copy-directory from to no-hardlinks (concat relative "/")))
-         ((not (equal relative "info/alternates"))
-          (ngit-clone-local--copy from to no-hardlinks)))))))
+  ;; The names are plain, so joining them needs no `expand-file-name', and
+  ;; one lstat per entry gives its type and identity.
+  (let ((from-dir (file-name-as-directory (expand-file-name source)))
+        (to-dir (file-name-as-directory (expand-file-name destination))))
+    (dolist (name (directory-files source nil nil t))
+      (unless (member name '("." ".."))
+        (let* ((from (concat from-dir name))
+               (info (file-attributes from 'integer))
+               (relative (concat prefix name)))
+          (cond
+           ((stringp (car info))
+            (ngit--die "fatal: symlink '%s' exists, refusing to clone with --local" relative))
+           ((eq (car info) t)
+            (ngit-clone-local--copy-directory from (concat to-dir name) no-hardlinks
+                                              (concat relative "/")))
+           ((not (equal relative "info/alternates"))
+            (ngit-clone-local--copy from (concat to-dir name) no-hardlinks info))))))))
 
 (defun ngit-clone-local--add-alternates (repo paths)
   (when paths

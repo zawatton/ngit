@@ -229,6 +229,73 @@ nothing was set (git's CONFIG_NOTHING_SET)."
             (ngit--config-write repo (apply #'concat (nreverse out)))
             t)))))))
 
+;;;; Several writes at once
+
+(defun ngit--config-current-text (repo)
+  (let ((file (ngit--config-file repo)))
+    (and (file-exists-p file) (decode-coding-string (ngit--read-file file) 'utf-8))))
+
+(defun ngit--config-split-end (text)
+  "Split TEXT where `ngit-config-set' adds a new section: (HEAD . TAIL)."
+  (if (null text)
+      (cons "" "")
+    (let* ((events (ngit--cfg-events text))
+           (pos (if (> (length events) 0) (aref (aref events (1- (length events))) 2) 0)))
+      (when (and (> pos 0) (< pos (length text))
+                 (/= (aref text (1- pos)) ?\n) (= (aref text pos) ?\n))
+        (setq pos (1+ pos)))
+      (cons (concat (substring text 0 pos)
+                    (if (and (> pos 0) (/= (aref text (1- pos)) ?\n)) "\n" ""))
+            (substring text pos)))))
+
+(defun ngit-config-set-batch (repo writes)
+  "Apply WRITES to REPO's configuration, in order.
+Each element is (KEY . VALUE), or (:add KEY . VALUE) to append another
+value; a nil VALUE unsets KEY.  The bytes are those of one
+`ngit-config-set' per element, but the file is written only once for the
+elements that only extend new sections."
+  (when writes
+    (let ((original (let ((text (ngit--config-current-text repo)) names)
+                      (when text
+                        (dolist (event (append (ngit--cfg-events text) nil))
+                          (when (eq (aref event 0) 'section) (push (aref event 3) names))))
+                      names))
+          ;; HEAD (reversed parts) and TAIL of the file not yet written;
+          ;; LAST is the section at the end of HEAD and KEYS its variables.
+          (head nil) (tail nil) (appended nil) (last nil) (keys nil))
+      (let ((flush (lambda ()
+                     (when head
+                       (let ((text (apply #'concat (append (reverse head) (list tail)))))
+                         (setq head nil last nil)
+                         (ngit--config-write repo text))))))
+        (unwind-protect
+            (dolist (write writes)
+              (let* ((add (eq (car write) :add))
+                     (pair (if add (cdr write) write))
+                     (value (cdr pair))
+                     (split (ngit--cfg-split-key (car pair)))
+                     (base (car split))
+                     (name (downcase (cdr split)))
+                     (new (not (or (member base original) (member base appended))))
+                     (ours (equal base last)))
+                (cond
+                 ;; Nothing to unset in a section that is not in the file.
+                 ((and (null value) (or new (and ours (not (member name keys))))))
+                 ((and value (or new ours) (or add new (not (member name keys))))
+                  (unless ours
+                    (unless head
+                      (let ((end (ngit--config-split-end (ngit--config-current-text repo))))
+                        (setq head (list (car end)) tail (cdr end))))
+                    (push (ngit--cfg-section-header base) head)
+                    (push base appended)
+                    (setq last base keys nil))
+                  (push (ngit--cfg-pair (cdr split) value) head)
+                  (push name keys))
+                 (t (funcall flush)
+                    (ngit-config-set repo (car pair) value add)))))
+          ;; An error leaves what the elements before it wrote.
+          (funcall flush))))))
+
 (defun ngit--cfg-maybe-remove-section (events keys-flags seen k)
   "maybe_remove_section for the entry SEEN[K]: return (K BEGIN END) to
 remove the whole section, or nil to remove the entry only."

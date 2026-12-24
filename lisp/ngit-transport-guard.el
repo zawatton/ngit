@@ -161,18 +161,28 @@ sample finds it, and SELF adopts orphans and waits until none is left."
       (setq rc (syscall-direct 61 pid status options 0 0 0)))
     rc))
 
+;; wait4 reports ECHILD when no descendant is left, which needs no /proc scan.
+(defun ngit-guard--leftovers (self known address)
+  "After the worker exited, return the live descendants of SELF."
+  (let ((pid 1))
+    (while (> pid 0)
+      (setq pid (ngit-guard--wait -1 address 1)))
+    (cond ((= pid 0) (ngit-guard--tree self known))
+          ((= pid -10) nil)
+          (t (error "fatal: transport reap failed: errno %d" (- pid))))))
+
 (defun ngit-guard--watch (parent self worker budget address control)
-  (let ((worker-fd (ngit-guard--checked 434 worker 0 0 0 0 0)) known result)
+  ;; The first memory sample waits for one sleep: reading smaps_rollup while
+  ;; the worker starts competes with it, and short commands finish before.
+  (let ((worker-fd (ngit-guard--checked 434 worker 0 0 0 0 0)) known result slept)
     (unwind-protect
         (while (not result)
-          (setq known (ngit-guard--tree self known))
           (let* ((pid (ngit-guard--wait worker address 1))
-                 (origin (ngit-guard--identity parent))
-                 (mine (ngit-guard--identity self))
                  (notice (ngit-native-fd-read control (+ address 32) 1)))
             (cond
              ((= notice 1)
               (let ((signal (ptr-read-u8 address 32)))
+                (setq known (ngit-guard--tree self known))
                 (ngit-guard--signal known signal)
                 (setq result (+ 128 signal))))
              ((or (= notice 0) (/= (syscall-direct 110 0 0 0 0 0 0) parent))
@@ -181,16 +191,22 @@ sample finds it, and SELF adopts orphans and waits until none is left."
               (error "fatal: transport signal pipe failed: errno %d" (- notice)))
              ((= pid worker)
               (setq result (ngit-transport--status (ptr-read-u32 address 0))
-                    known (ngit-guard--tree self known))
+                    known (ngit-guard--leftovers self known address))
               (when known
                 (ngit-native-write-stderr
                  "fatal: transport exited leaving descendants; terminating owned tree\n")
                 (when (= result 0) (setq result 1))))
              ((< pid 0) (error "fatal: transport wait failed: errno %d" (- pid)))
+             ((not slept)
+              (setq slept t)
+              (ngit-guard--sleep address worker-fd control))
              (t
-              (let ((used (ngit-guard--usage
-                           (append (and origin (list (cons parent (cdr origin))))
-                                   (cons (cons self (cdr mine)) known)))))
+              (setq known (ngit-guard--tree self known))
+              (let* ((origin (ngit-guard--identity parent))
+                     (mine (ngit-guard--identity self))
+                     (used (ngit-guard--usage
+                            (append (and origin (list (cons parent (cdr origin))))
+                                    (cons (cons self (cdr mine)) known)))))
                 (if (> (car used) (* budget 1048576))
                     (progn
                       (ngit-native-write-stderr
@@ -214,21 +230,30 @@ sample finds it, and SELF adopts orphans and waits until none is left."
     result))
 
 (defun ngit-guard--foreground (watcher signal-fd control address)
-  ;; Poll for a signal while waiting for the watchdog to finish reaping.
-  (ptr-write-u32 address 0 signal-fd)
-  (ptr-write-u32 address 4 1)
-  (let ((pid 0) sent)
-    (while (= pid 0)
-      (syscall-direct 7 address 1 5 0 0 0)
-      (when (and (not sent)
-                 (= 128 (ngit-native-fd-read signal-fd (+ address 32) 128)))
-        (ptr-write-u8 address 32 (ptr-read-u32 address 32))
-        (unless (= 1 (ngit-native-fd-write control (+ address 32) 1))
-          (error "fatal: cannot relay transport signal"))
-        (setq sent t))
-      (setq pid (ngit-guard--wait watcher (+ address 8) 1)))
+  ;; Sleep until a signal arrives or the watchdog has finished reaping.
+  (let ((watcher-fd (syscall-direct 434 watcher 0 0 0 0 0))
+        (pid 0) sent)
+    (unwind-protect
+        (progn
+          (ptr-write-u32 address 0 signal-fd)
+          (ptr-write-u32 address 4 1)
+          ;; Without a pidfd (-1 is ignored by poll), look every 5 ms.
+          (ptr-write-u32 address 8 (if (< watcher-fd 0) #xffffffff watcher-fd))
+          (ptr-write-u32 address 12 1)
+          (while (= pid 0)
+            (syscall-direct 7 address 2 (if (< watcher-fd 0) 5 -1) 0 0 0)
+            (when (and (not sent)
+                       (= 128 (ngit-native-fd-read signal-fd (+ address 32) 128)))
+              (ptr-write-u8 address 32 (ptr-read-u32 address 32))
+              (unless (= 1 (ngit-native-fd-write control (+ address 32) 1))
+                (error "fatal: cannot relay transport signal"))
+              ;; Later signals stay pending until the mask is restored.
+              (ptr-write-u32 address 0 #xffffffff)
+              (setq sent t))
+            (setq pid (ngit-guard--wait watcher (+ address 160) 1))))
+      (when (>= watcher-fd 0) (ngit-native-fd-close watcher-fd)))
     (unless (= watcher pid) (error "fatal: cannot wait for the transport watchdog"))
-    (ngit-transport--status (ptr-read-u32 address 8))))
+    (ngit-transport--status (ptr-read-u32 address 160))))
 
 (declare-function ngit-clone--remove "ngit-transport" (path existed))
 (declare-function ngit-clone--checkout-warning "ngit-transport" ())
@@ -254,7 +279,7 @@ sample finds it, and SELF adopts orphans and waits until none is left."
 (defun ngit-transport-guard (budget command)
   "Run COMMAND with BUDGET MiB under a watchdog that outlives this PID."
   (let ((parent (syscall-direct 39 0 0 0 0 0 0)))
-    (ngit-native--with-memory (memory 160)
+    (ngit-native--with-memory (memory 168)
       (let* ((address (nl-ffi-memory-address memory))
              (mask (+ address 16)) (old (+ address 24))
              signal-fd input output watcher junk-input junk-output)

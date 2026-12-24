@@ -1079,29 +1079,38 @@
                                   (when ref-format (list :ref-format ref-format))))))
 
 (defun ngit-clone--write-parameters (repo parameters)
-  (dolist (parameter parameters)
-    (let* ((equals (string-search "=" parameter))
-           (key (if equals (substring parameter 0 equals) parameter))
-           (first (string-search "." key))
-           (last (and first (string-match "\\.[^.]*$" key)))
-           (error-message
-            (cond
-             ((not first) "error: key does not contain a section: %s\n")
-             ((and (not equals) (equal (downcase key) "clone.defaultremotename"))
-              (setq key (downcase key))
-              "error: missing value for '%s'\n")
-             ((not (and (string-match-p "\\`[a-zA-Z0-9-]+\\'" (substring key 0 first))
-                        (string-match-p "\\`[a-zA-Z][a-zA-Z0-9-]*\\'" (substring key (1+ last)))))
-              "error: invalid key: %s\n"))))
-      (when error-message
-        (ngit-native-write-stderr (format error-message key))
-        (ngit--die "fatal: unable to write parameters to config file"))
-      ;; Git lowers the case of everything but the subsection.
-      (setq key (concat (downcase (substring key 0 first)) (substring key first last)
-                        (downcase (substring key last))))
-      (ngit-config-set repo key (if equals (substring parameter (1+ equals)) "true") t))))
+  "Append the -c PARAMETERS to REPO's configuration; die at a bad one."
+  (require 'ngit-config-edit)
+  (let (writes)
+    (dolist (parameter parameters)
+      (let* ((equals (string-search "=" parameter))
+             (key (if equals (substring parameter 0 equals) parameter))
+             (first (string-search "." key))
+             (last (and first (string-match "\\.[^.]*$" key)))
+             (error-message
+              (cond
+               ((not first) "error: key does not contain a section: %s\n")
+               ((and (not equals) (equal (downcase key) "clone.defaultremotename"))
+                (setq key (downcase key))
+                "error: missing value for '%s'\n")
+               ((not (and (string-match-p "\\`[a-zA-Z0-9-]+\\'" (substring key 0 first))
+                          (string-match-p "\\`[a-zA-Z][a-zA-Z0-9-]*\\'" (substring key (1+ last)))))
+                "error: invalid key: %s\n"))))
+        (when error-message
+          ;; The parameters before the bad one stay written.
+          (ngit-config-set-batch repo (nreverse writes))
+          (ngit-native-write-stderr (format error-message key))
+          (ngit--die "fatal: unable to write parameters to config file"))
+        ;; Git lowers the case of everything but the subsection.
+        (setq key (concat (downcase (substring key 0 first)) (substring key first last)
+                          (downcase (substring key last))))
+        (push (cons :add (cons key (if equals (substring parameter (1+ equals)) "true")))
+              writes)))
+    (ngit-config-set-batch repo (nreverse writes))))
 
 (defun ngit-cmd-clone (repo args)
+  ;; By `require', which takes the byte code; an autoload reads the source.
+  (require 'ngit-setup-cold)
   (let ((index (getenv "GIT_INDEX_FILE"))
         (worktree (getenv "GIT_WORK_TREE"))
         (common (getenv "GIT_COMMON_DIR"))
@@ -1260,7 +1269,10 @@
            (ngit-ref-hook-env (list (concat "GIT_DIR=" (directory-file-name gitdir)) "GIT_PREFIX"))
            (ngit-ref-hook-cwd default-directory)
            (created-external nil)
-           repo conn success (hook-status 0))
+           ;; As git, one committer identity and time for every reflog entry.
+           repo conn success (hook-status 0)
+           cached-ident
+           (ident (lambda () (or cached-ident (setq cached-ident (ngit--branch-ident repo))))))
       (when (string-empty-p dest)
         (ngit--die "fatal: could not create work tree dir '': No such file or directory"))
       (when (ngit-clone--nonempty-p dest)
@@ -1462,23 +1474,26 @@
             (when (and oid (null head-ref)) (setq oid (ngit-peel repo oid 'commit)))
             (when (and oid copied (not quiet))
               (ngit-native-write-stderr "done.\n"))
-            (ngit-config-set repo (concat "remote." origin ".url") url)
+            (let* ((section (concat "remote." origin "."))
+                   (writes (list (cons (concat section "url") url)))
+                   (add (lambda (value)
+                          (push (cons :add (cons (concat section "fetch") value)) writes))))
+              (when no-tags (push (cons (concat section "tagOpt") "--no-tags") writes))
+              (when mirror
+                (funcall add "+refs/*:refs/*")
+                (push (cons (concat section "mirror") "true") writes))
+              (unless bare
+                (funcall add (cond
+                              ((and single head-ref)
+                               (concat "+" (ngit-refname-text head-ref) ":refs/remotes/" origin "/"
+                                       (ngit-refname-text (substring head-ref 11))))
+                              ((and single target (string-prefix-p "refs/tags/" (car target)))
+                               (let ((tag (ngit-refname-text (car target))))
+                                 (concat "+" tag ":" tag)))
+                              (t (concat "+refs/heads/*:refs/remotes/" origin "/*")))))
+              (ngit-config-set-batch repo (nreverse writes)))
             (dolist (ref (nreverse loose-tags))
               (ngit-ref-write repo (car ref) (nth 1 ref)))
-            (when no-tags (ngit-config-set repo (concat "remote." origin ".tagOpt") "--no-tags"))
-            (when mirror
-              (ngit-config-set repo (concat "remote." origin ".fetch") "+refs/*:refs/*" t)
-              (ngit-config-set repo (concat "remote." origin ".mirror") "true"))
-            (unless bare
-              (ngit-config-set repo (concat "remote." origin ".fetch")
-                               (cond
-                                ((and single head-ref)
-                                 (concat "+" (ngit-refname-text head-ref) ":refs/remotes/" origin "/"
-                                         (ngit-refname-text (substring head-ref 11))))
-                                ((and single target (string-prefix-p "refs/tags/" (car target)))
-                                 (let ((tag (ngit-refname-text (car target))))
-                                   (concat "+" tag ":" tag)))
-                                (t (concat "+refs/heads/*:refs/remotes/" origin "/*"))) t))
             (when packed
               (setq packed (sort packed (lambda (a b) (string< (car a) (car b)))))
               (let ((lock (ngit-repo-lock repo (expand-file-name "packed-refs" (ngit-repo-commondir repo)))) input)
@@ -1502,7 +1517,7 @@
               (let ((name (concat "refs/remotes/" origin "/HEAD"))
                     (target-name (concat "refs/remotes/" origin "/" (substring remote-head 11))))
                 (ngit-ref-write repo name (concat "ref: " target-name))
-                (ngit--append-reflog repo name nil (nth 1 head) (ngit--branch-ident repo) msg)))
+                (ngit--append-reflog repo name nil (nth 1 head) (funcall ident) msg)))
             (cond
              ((null oid)
               (when (nth 2 head)
@@ -1522,13 +1537,13 @@
              (head-ref
               (ngit-ref-write repo "HEAD" (concat "ref: " head-ref))
               (unless bare
-                (ngit-update-head repo oid nil (ngit--branch-ident repo) msg)
+                (ngit-update-head repo oid nil (funcall ident) msg)
                 (ngit--install-tracking repo (ngit-refname-text (substring head-ref 11))
                                         origin (ngit-refname-text head-ref) t)))
              (t (ngit-ref-write repo "HEAD" oid)
                 (when (and (not bare) (not quiet) (ngit-config-bool repo "advice.detachedHead" t))
                   (ngit--switch-detach-advice oid))
-                (unless bare (ngit--append-reflog repo "HEAD" nil oid (ngit--branch-ident repo) msg))))
+                (unless bare (ngit--append-reflog repo "HEAD" nil oid (funcall ident) msg))))
             (when dissociate
               (require 'ngit-clone-local)
               (ngit-clone-local-dissociate repo (delq nil (list oid))))
@@ -1543,6 +1558,8 @@
                              "GIT_PREFIX" "GIT_WORK_TREE"))
                       (ngit-convert-filter-metadata
                        (ngit-convert-filter-context head-ref checkout-oid)))
+                  ;; By `require', which takes the byte code.
+                  (require 'ngit-convert)
                   ;; clone enters the destination before opening its index.
                   (when index (setenv "GIT_INDEX_FILE" index))
                   (condition-case err

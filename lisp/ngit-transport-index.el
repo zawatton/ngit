@@ -43,13 +43,17 @@
 (defvar ngit-transport-index--map-size nil)
 (defvar ngit-transport-index--inflated-id nil)
 (defvar ngit-transport-index--workers 8)
-(defvar ngit-transport-index--parallel-threshold 16384)
+(defvar ngit-transport-index--parallel-threshold 1500
+  "Minimum object count for resolving deltas in worker processes.")
+(defvar ngit-transport-index--kernel-threshold 16384
+  "Minimum object count that pays for compiling the delta kernel.")
 
 (defun ngit-transport-index--single-thread-p ()
   (= (length (directory-files
               (concat "/proc/" (number-to-string (emacs-pid)) "/task")
               nil "\\`[0-9]")) 1))
 
+(declare-function ngit-diff-parallel--cpus "ngit-diff-parallel" ())
 (declare-function nl-ffi--dlsym "ext:nelisp" (handle name))
 (declare-function ptr-call "ext:nelisp")
 
@@ -86,7 +90,10 @@
              (stringp base)
              (< (length base) ngit-transport-index--native-threshold)
              (< size ngit-transport-index--native-threshold))
-        (ngit--apply-delta base delta)
+        (condition-case nil
+            (ngit--apply-delta base delta)
+          ;; The data of this error holds the whole object.
+          (args-out-of-range (error "fatal: invalid delta in received pack")))
       (let ((temporary nil) result)
         (unwind-protect
             (progn
@@ -317,12 +324,32 @@ non-delta object, hash the native output in place and set
                (aref record 10))
       (ngit-transport-index--walk record nil (aref record 6) worker))))
 
-(defun ngit-transport-index--parallel (records path)
-  "Resolve complete OFS forests in bounded fork workers."
+(defun ngit-transport-index--memfd ()
+  "Return the descriptor of a new file in memory."
+  (ngit-native--with-memory (name 16)
+    (let ((address (nl-ffi-memory-address name)))
+      (ptr-write-bytes address "ngit-index\0")
+      (let ((fd (syscall-direct 319 address 1 0 0 0 0)))
+        (when (< fd 0) (error "fatal: memfd_create failed (errno %d)" (- fd)))
+        fd))))
+
+(defun ngit-transport-index--write-all (fd data)
+  (ngit-native--with-memory (memory (max 1 (length data)))
+    (let ((address (nl-ffi-memory-address memory)) (at 0) n)
+      (ptr-write-bytes address data)
+      (while (< at (length data))
+        (setq n (ngit-native-fd-write fd (+ address at) (- (length data) at)))
+        (unless (> n 0) (error "fatal: cannot write pack index worker result"))
+        (setq at (+ at n))))))
+
+(defun ngit-transport-index--parallel (records)
+  "Resolve complete OFS forests in bounded fork workers.
+Return nil, with no name set, when a worker failed: the serial code then
+does the work and reports the error."
   (let* ((loads (make-vector ngit-transport-index--workers 0))
          roots children (status (nl-ffi-memory-allocate 8))
          (profile (equal (getenv "NGIT_PROFILE") "1"))
-         (status-address (nl-ffi-memory-address status)) success)
+         (status-address (nl-ffi-memory-address status)) success failed)
     (unwind-protect
         (progn
           (dolist (record records)
@@ -350,10 +377,10 @@ non-delta object, hash the native output in place and set
             (error "fatal: threaded runtime cannot fork pack index workers"))
           (let ((worker 0))
             (while (< worker ngit-transport-index--workers)
-              (let* ((file (make-temp-file (concat path ".worker-")))
+              (let* ((file (ngit-transport-index--memfd))
                      (pid (syscall-direct 57 0 0 0 0 0 0)))
                 (when (< pid 0)
-                  (ngit-delete-file file)
+                  (ngit-native-fd-close file)
                   (error "fatal: cannot fork pack indexer"))
                 (when (= pid 0)
                   (let ((exit-code 1))
@@ -371,11 +398,13 @@ non-delta object, hash the native output in place and set
                                     (ngit-native-write-stderr
                                      (format "profile/transport-worker %d: %d\n"
                                              worker done)))))
-                              (ngit-write-file file (apply #'concat (nreverse ids)))
+                              (ngit-transport-index--write-all
+                               file (apply #'concat (nreverse ids)))
                               (setq exit-code 0))
-                          (error
-                           (ngit-native-write-stderr
-                            (concat (error-message-string err) "\n"))))
+                          ;; The parent repeats the work and reports.
+                          (error (when profile
+                                   (ngit-native-write-stderr
+                                    (concat (error-message-string err) "\n")))))
                       (syscall-direct 60 exit-code 0 0 0 0 0))))
                 (push (vector pid file worker nil) children)
                 (setq worker (1+ worker)))))
@@ -383,11 +412,13 @@ non-delta object, hash the native output in place and set
             (let ((waited -4))
               (while (= waited -4)
                 (setq waited (syscall-direct 61 (aref child 0) status-address 0 0 0 0)))
-              (when (= waited (aref child 0)) (aset child 3 t))
-              (unless (and (= waited (aref child 0))
-                           (= (ptr-read-u32 status-address 0) 0))
-                (error "fatal: pack index worker failed")))
-            (let ((bytes (ngit--read-file (aref child 1)))
+              (unless (= waited (aref child 0))
+                (error "fatal: cannot wait for pack index worker"))
+              (aset child 3 t)
+              (unless (= (ptr-read-u32 status-address 0) 0) (setq failed t))))
+          (dolist (child (and (not failed) children))
+            (let ((bytes (ngit--read-file
+                          (format "/proc/self/fd/%d" (aref child 1))))
                   (worker (aref child 2)) (position 0))
               (dolist (record records)
                 (when (eq (aref record 11) worker)
@@ -397,14 +428,15 @@ non-delta object, hash the native output in place and set
                   (setq position (+ position 20))))
               (unless (= position (length bytes))
                 (error "fatal: invalid pack index worker result"))))
-          (setq success t))
+          (setq success t)
+          (not failed))
       (dolist (child children)
         (unless (aref child 3)
           (unless success (syscall-direct 62 (aref child 0) 15 0 0 0 0))
           (let ((waited -4))
             (while (= waited -4)
               (setq waited (syscall-direct 61 (aref child 0) status-address 0 0 0 0)))))
-        (when (file-exists-p (aref child 1)) (ngit-delete-file (aref child 1))))
+        (ngit-native-fd-close (aref child 1)))
       (nl-ffi-memory-release status))))
 
 (defun ngit-transport-index--map-file (fd size)
@@ -447,13 +479,22 @@ non-delta object, hash the native output in place and set
       (error "fatal: pack is not a version 2 pack file"))
     (let* ((count (ngit--be32 head 8)) (position 12) records
            (prepared (when (and (not (ngit-windows-p))
-                                (>= count ngit-transport-index--parallel-threshold)
+                                (>= count ngit-transport-index--kernel-threshold)
                                 (fboundp 'ngit-transport-kernel-prepare))
                        ;; Without compiler sources the Lisp code applies deltas.
                        (ngit-transport-kernel-prepare)))
            (parallel (and (not (ngit-windows-p))
                           (>= count ngit-transport-index--parallel-threshold)
-                          (> ngit-transport-index--workers 1)
+                          ;; A few huge objects at once could exceed the
+                          ;; memory budget.
+                          (or (>= count ngit-transport-index--kernel-threshold)
+                              (< file-size (* 512 1024 1024)))
+                          (progn
+                            (require 'ngit-diff-parallel)
+                            (setq ngit-transport-index--workers
+                                  (min ngit-transport-index--workers
+                                       (ngit-diff-parallel--cpus)))
+                            (> ngit-transport-index--workers 1))
                           (ngit-transport-index--single-thread-p)))
            (ref-deltas nil)
            (profile (equal (getenv "NGIT_PROFILE") "1"))
@@ -515,7 +556,14 @@ non-delta object, hash the native output in place and set
                             (+ (aref (aref record 11) 12)
                                delta-output (* 8 size))))))
                   (puthash off record ngit-transport-index--by-offset)
-                  (when (eq stored 'ref-delta) (setq ref-deltas t))
+                  (when (and (eq stored 'ref-delta) (not ref-deltas))
+                    (setq ref-deltas t)
+                    ;; Workers cannot follow REF deltas.  Resolve in order
+                    ;; from here instead of inflating every delta twice.
+                    (when parallel
+                      (setq parallel nil)
+                      (dolist (earlier (reverse (cdr records)))
+                        (ngit-transport-index--resolve earlier))))
                   (if direct
                       (progn
                         (aset record 6 stored)
@@ -537,7 +585,7 @@ non-delta object, hash the native output in place and set
             ;; Ordered deltas were resolved during scanning.  Repeated passes
             ;; handle the uncommon forward REF_DELTA chains.
             (when (and parallel (not ref-deltas))
-              (ngit-transport-index--parallel records path))
+              (ngit-transport-index--parallel records))
             (let ((left count) (progress t))
               (while (and (> left 0) progress)
                 (setq progress nil left 0)

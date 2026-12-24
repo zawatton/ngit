@@ -197,13 +197,13 @@ CACHE is [OWNER ADDR START LENGTH FILE-SIZE]."
                      (min 64 (- got (- offset start))))
      offset)))
 
-(defun ngit-pack--ptr-be32 (addr offset)
-  "Read a big-endian unsigned 32-bit integer at ADDR+OFFSET."
-  (let ((v (ptr-read-u32 addr offset)))
-    (logior (ash (logand v #x000000ff) 24)
-            (ash (logand v #x0000ff00) 8)
-            (ash (logand v #x00ff0000) -8)
-            (logand (ash v -24) 255))))
+(defmacro ngit-pack--ptr-be32 (addr offset)
+  "Read a big-endian unsigned 32-bit integer at ADDR+OFFSET.
+A macro: an index has two such words per object, and calls cost more
+than the reads."
+  `(let ((a (+ ,addr ,offset)))
+     (+ (* (ptr-read-u8 a 0) 16777216) (* (ptr-read-u8 a 1) 65536)
+        (* (ptr-read-u8 a 2) 256) (ptr-read-u8 a 3))))
 
 (defun ngit-pack--idx-info (pack)
   "Return entries [BIN CRC OFFSET HEX] from PACK's v2 index."

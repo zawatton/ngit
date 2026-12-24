@@ -222,11 +222,13 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
         (start (float-time)) (count 0) out)
     (when profile (ngit-native-write-stderr "profile/reachable-start\n"))
     (while pending
+      ;; The car of an edge is its type, or the binary name of a tree that
+      ;; came from another tree, which then needs no hex decoding.
       (let* ((edge (pop pending)) (hex (cdr edge)))
         (unless (gethash hex seen)
           (puthash hex t seen) (push hex out)
           (unless (eq (car edge) 'blob)
-            (let* ((bin (ngit-unhex hex))
+            (let* ((bin (if (stringp (car edge)) (car edge) (ngit-unhex hex)))
                    (obj (ngit-read-object repo bin)))
               (setq count (1+ count))
               (when (and profile (= (% count 1000) 0))
@@ -246,7 +248,7 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
                        (puthash child t binary-seen)
                        (let ((name (ngit-object--hex child)))
                          (unless (gethash name seen)
-                           (if tree (push (cons 'tree name) pending)
+                           (if tree (push (cons child name) pending)
                              (puthash name t seen) (push name out))))))
                    chunks)
                 (let* ((key (concat prefix hex))

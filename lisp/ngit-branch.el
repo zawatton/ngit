@@ -1040,9 +1040,10 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
 
 (defun ngit--install-tracking (repo local remote merge quiet)
   "install_branch_config: branch.LOCAL.remote/merge, and the message."
-  (ngit-config-set repo (concat "branch." local ".remote") (or remote "."))
-  (ngit-config-set repo (concat "branch." local ".merge") nil)
-  (ngit-config-set repo (concat "branch." local ".merge") merge t)
+  (let ((key (concat "branch." local ".")))
+    (ngit-config-set-batch repo (list (cons (concat key "remote") (or remote "."))
+                                      (list (concat key "merge"))
+                                      (cons :add (cons (concat key "merge") merge)))))
   (unless quiet
     (let ((short (if (string-prefix-p "refs/heads/" merge) (substring merge 11) merge)))
       (ngit--emit "branch '" local "' set up to track '"

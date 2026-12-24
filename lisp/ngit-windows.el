@@ -399,7 +399,15 @@ mtime88/nsec96, ctime104/nsec112.  Reparse points require explicit support."
 
 (defun ngit-create-directory (path &optional parents)
   "Create PATH, recursively creating its parent directories with PARENTS."
-  (if (not (ngit-windows-p)) (make-directory path parents)
+  (if (not (ngit-windows-p))
+      (cond
+       ((not parents) (make-directory path))
+       ;; The leaf first: the parents mostly exist, and `make-directory'
+       ;; calls mkdir for each of them.
+       ((not (file-directory-p path))
+        (condition-case nil
+            (make-directory path)
+          (file-error (make-directory path t)))))
     (let* ((absolute (directory-file-name (expand-file-name path)))
            (parent (file-name-directory absolute)))
       (when (and parents parent (not (file-directory-p parent)))

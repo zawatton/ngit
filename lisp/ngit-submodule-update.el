@@ -21,6 +21,7 @@
 (declare-function ngit-cmd-check-ignore "ngit-check-ignore" (repo args))
 (declare-function ngit-config-cmd--set-file "ngit-config-cmd" (file key value &optional add))
 (declare-function ngit-config-set "ngit-config-edit" (repo key value &optional add))
+(declare-function ngit-config-set-batch "ngit-config-edit" (repo writes))
 (declare-function ngit-paths-match-p "ngit-paths" (items path))
 (declare-function ngit-pathspec-items "ngit-paths" (repo paths))
 (declare-function ngit-remote-inspect--rewrite "ngit-remote-inspect" (repo url kind))
@@ -78,12 +79,6 @@ usage: git submodule [--quiet] update [--init [--filter=<filter-spec>]] [--remot
                   (repo items options jobs))
 (declare-function ngit-submodule--update-all "ngit-submodule-parallel"
                   (repo items options))
-(declare-function ngit--cfg-events "ngit-config-edit" (text))
-(declare-function ngit--cfg-split-key "ngit-config-edit" (key))
-(declare-function ngit--cfg-section-header "ngit-config-edit" (base))
-(declare-function ngit--cfg-pair "ngit-config-edit" (name value))
-(declare-function ngit--config-file "ngit-config-edit" (repo))
-(declare-function ngit--config-write "ngit-config-edit" (repo text &optional path))
 
 (defmacro ngit-submodule--keeping-config (&rest body)
   "Run BODY, which reads or writes a submodule, and keep the parsed config.
@@ -714,61 +709,6 @@ write drops the parsed configuration, which the next submodule reads."
         (when (and update (not (ngit-submodule-config repo name "update")))
           (ngit-submodule--set-later repo pending (concat section "update") update))))))
 
-(defun ngit-submodule--config-text (repo)
-  (let ((file (ngit--config-file repo)))
-    (and (file-exists-p file) (decode-coding-string (ngit--read-file file) 'utf-8))))
-
-(defun ngit-submodule--config-end (text)
-  "Split TEXT where `ngit-config-set' adds a new section: (HEAD . TAIL)."
-  (let* ((events (ngit--cfg-events text))
-         (pos (if (> (length events) 0) (aref (aref events (1- (length events))) 2) 0)))
-    (when (and (> pos 0) (< pos (length text))
-               (/= (aref text (1- pos)) ?\n) (= (aref text pos) ?\n))
-      (setq pos (1+ pos)))
-    (cons (concat (substring text 0 pos)
-                  (if (and (> pos 0) (/= (aref text (1- pos)) ?\n)) "\n" ""))
-          (substring text pos))))
-
-(defun ngit-submodule--write-init (repo writes)
-  "Set the (KEY . VALUE) pairs WRITES in REPO's configuration, in order.
-The bytes are those of one `ngit-config-set' per pair, but the file is
-written once for pairs that only extend its new sections."
-  (when writes
-    (require 'ngit-config-edit)
-    (let ((original (let ((text (ngit-submodule--config-text repo)) names)
-                      (when text
-                        (dolist (event (append (ngit--cfg-events text) nil))
-                          (when (eq (aref event 0) 'section) (push (aref event 3) names))))
-                      names))
-          ;; HEAD (reversed parts) and TAIL of the file not yet written.
-          (head nil) (tail nil) (appended nil) (last nil) (keys nil))
-      (unwind-protect
-          (dolist (write writes)
-            (let* ((split (ngit--cfg-split-key (car write)))
-                   (base (car split))
-                   (new (not (or (member base original) (member base appended)))))
-              (if (and head (or new (equal base last))
-                       (not (member (car write) keys)))
-                  (progn
-                    (unless (equal base last)
-                      (push (ngit--cfg-section-header base) head)
-                      (push base appended)
-                      (setq last base keys nil))
-                    (push (ngit--cfg-pair (cdr split) (cdr write)) head)
-                    (push (car write) keys))
-                (when head
-                  (let ((text (apply #'concat (append (reverse head) (list tail)))))
-                    (setq head nil)
-                    (ngit--config-write repo text)))
-                (ngit-config-set repo (car write) (cdr write))
-                (when new
-                  (let ((end (ngit-submodule--config-end (ngit-submodule--config-text repo))))
-                    (setq head (list (car end)) tail (cdr end)
-                          last base keys (list (car write)))
-                    (push base appended))))))
-        (when head
-          (ngit--config-write repo (apply #'concat (append (reverse head) (list tail)))))))))
-
 (defun ngit-submodule--configured-update (repo module)
   "Return the update mode of MODULE from the configuration or .gitmodules."
   (or (ngit-submodule-config repo (plist-get module :name) "update")
@@ -876,7 +816,8 @@ written once for pairs that only extend its new sections."
                                 (and module (ngit-submodule-active-p repo module path))))
                       (ngit-submodule--init repo modules path display
                                             (plist-get options :quiet) writes))))
-              (ngit-submodule--write-init repo (nreverse (car writes)))))))
+              (progn (require 'ngit-config-edit)
+                     (ngit-config-set-batch repo (nreverse (car writes))))))))
       (let* ((modules (and list (ngit-submodule-modules repo)))
              (items (delq nil (mapcar (lambda (item)
                                         (ngit-submodule--prepare

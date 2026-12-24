@@ -160,6 +160,12 @@ networking disabled and image pulls disabled.
   =ngit-transport-delta.el= and =ngit-transport-kernel.el= (delta
   application compiled to native code once per process) and
   =ngit-transport-checkout.el= (parallel initial checkout).
+  A clone of 192 files or more is written by up to eight processes, and the
+  deltas of a received pack of 1500 objects or more are resolved by up to
+  eight, never more than the usable CPUs.  Whatever the workers cannot do
+  exactly like the serial code (filters, submodules, unusual paths, any
+  error) is done, and reported, by the serial code.
+  =NGIT_CHECKOUT_WORKERS= sets the number of checkout processes in tests.
   =ngit-transport-memory.el= plans worker/cache allowances and
   =ngit-transport-guard.el= supervises owned descendants using Linux
   subreaping and pidfd signals. The foreground process relays HUP, INT
@@ -633,6 +639,8 @@ sh test/hunk-utf8-check.sh # hunk headers with multibyte/invalid UTF-8 (needs py
 sh test/untracked-cache.sh [PAUSE] # core.untrackedCache reuse and invalidation against git
 sh test/commit-attr-summary.sh  # commit summaries with index-only .gitattributes
 sh test/switch-dwim.sh          # checkout/switch name resolution: tags and commits before remote guesses
+sh test/clone-checkout-parallel.sh # clone's checkout: git, one process and several; failures and hostile trees
+python3 test/pack-index-parallel.py # received packs indexed by several processes; bad deltas (needs strace)
 sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directories
 sh test/log-commit-graph.sh     # walks over a current, stale, removed and tampered commit-graph
 sh test/diff-attr-index.sh      # log, show and two-tree diffs ignore index-only .gitattributes

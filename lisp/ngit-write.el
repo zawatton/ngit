@@ -175,14 +175,25 @@ With DRY-RUN, only compute the name."
   (unibyte-string (logand (ash v -24) 255) (logand (ash v -16) 255)
                   (logand (ash v -8) 255) (logand v 255)))
 
+(defmacro ngit--be32-word-bytes (&rest words)
+  "Make one `unibyte-string' call for the big-endian bytes of WORDS."
+  `(unibyte-string
+    ,@(apply #'append
+             (mapcar (lambda (w)
+                       (list `(logand (ash ,w -24) 255) `(logand (ash ,w -16) 255)
+                             `(logand (ash ,w -8) 255) `(logand ,w 255)))
+                     words))))
+
 (defun ngit-wt-stat-block (mode)
   "Return the 40-byte index stat block for the last lstat and git MODE."
-  (let ((sa (nl-ffi-memory-address ngit-wt--stat)))
-    (concat (ngit--be32-bytes (ptr-read-u64 sa 104)) (ngit--be32-bytes (ptr-read-u64 sa 112))
-            (ngit--be32-bytes (ptr-read-u64 sa 88)) (ngit--be32-bytes (ptr-read-u64 sa 96))
-            (ngit--be32-bytes (ptr-read-u64 sa 0)) (ngit--be32-bytes (ptr-read-u64 sa 8))
-            (ngit--be32-bytes mode) (ngit--be32-bytes (ptr-read-u32 sa 28))
-            (ngit--be32-bytes (ptr-read-u32 sa 32)) (ngit--be32-bytes (ptr-read-u64 sa 48)))))
+  (let* ((sa (nl-ffi-memory-address ngit-wt--stat))
+         (ct (ptr-read-u64 sa 104)) (cn (ptr-read-u64 sa 112))
+         (mt (ptr-read-u64 sa 88)) (mn (ptr-read-u64 sa 96))
+         (dev (ptr-read-u64 sa 0)) (ino (ptr-read-u64 sa 8))
+         (uid (ptr-read-u32 sa 28)) (gid (ptr-read-u32 sa 32))
+         (size (ptr-read-u64 sa 48)))
+    ;; One call: an index of thousands of files is built from these.
+    (ngit--be32-word-bytes ct cn mt mn dev ino mode uid gid size)))
 
 (defun ngit-make-entry (name bin mode stat &optional flags)
   "Return a new stage-0 index entry with stat block STAT."

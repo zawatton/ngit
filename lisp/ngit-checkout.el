@@ -228,6 +228,19 @@ files, is not removed from the work tree."
 
 (autoload 'ngit-worktree-replace-directory "ngit-worktree-shape")
 
+(defvar ngit--checkout-symlinks-memo nil
+  "Cons of a parsed config cache and its core.symlinks value.")
+
+(defun ngit--checkout-symlinks (repo)
+  "Return core.symlinks, looked up once for each parsed configuration."
+  (if (and ngit--config-cache
+           (eq (car ngit--checkout-symlinks-memo) ngit--config-cache)
+           (eq (car ngit--config-cache) repo))
+      (cdr ngit--checkout-symlinks-memo)
+    (let ((value (ngit-config-bool repo "core.symlinks" t)))
+      (setq ngit--checkout-symlinks-memo (cons ngit--config-cache value))
+      value)))
+
 (defun ngit-checkout-entry (repo entry &optional overwrite-directory)
   "Write ENTRY and return a refreshed entry.
 OVERWRITE-DIRECTORY allows a nonempty directory at the destination."
@@ -238,8 +251,11 @@ OVERWRITE-DIRECTORY allows a nonempty directory at the destination."
   (let* ((path (aref entry 0)) (mode (aref entry 2))
          (fmt (logand mode #o170000))
          (top (ngit-repo-toplevel repo))
-         (abs (expand-file-name (decode-coding-string path 'utf-8) top))
-         (symlinks (ngit-config-bool repo "core.symlinks" t)))
+         ;; Only directories and links need the Lisp name; expanding it for
+         ;; every file is costly.
+         (abs (and (memq fmt (list ngit-mode-gitlink ngit-mode-symlink))
+                   (expand-file-name (decode-coding-string path 'utf-8) top)))
+         (symlinks (ngit--checkout-symlinks repo)))
     (ngit-wt-setup top)
     (ngit--checkout-leading-dirs repo path)
     (let ((st (ngit-wt-lstat path)))
