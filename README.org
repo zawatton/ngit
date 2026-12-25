@@ -424,7 +424,7 @@ checkout/switch -p, restore -p,
 stash -p, add -p/-i/--patch (rejected as unsupported options).
 
 SHA-256 repositories (=extensions.objectFormat=sha256=) work with every
-command except the internal =test-cat-all=, over local paths and smart
+command except the internal =status-server=, over local paths and smart
 HTTP, and with version 3 bundles.  A command outside that list stops with
 "ngit: COMMAND is not supported in a SHA-256 repository" before it changes
 anything.  =git add= accepts an embedded repository of another object

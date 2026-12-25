@@ -75,7 +75,7 @@ pack-write)
   if ! grep -q 'chain length = [1-9]' "$out/verify"; then
     echo 'MISMATCH: pack writer did not find deltas'; fail=1
   fi
-  awk 'length($1) == 40 {print $1}' "$out/verify" | LC_ALL=C sort >"$out/got"
+  awk 'length($1) == 40 || length($1) == 64 {print $1}' "$out/verify" | LC_ALL=C sort >"$out/got"
   same 'pack object set' "$out/oids" "$out/got"
   "$ngit" verify-pack -v "$out/new.idx" >"$out/ngit.verify"
   same 'verify-pack -v' "$out/verify" "$out/ngit.verify"
@@ -99,21 +99,21 @@ pack-write)
   "$ngit" pack-objects --revs --all "$out/named" </dev/null >"$out/named.hash"
   named="$out/named-$(cat "$out/named.hash")"
   git verify-pack -v "$named.idx" >"$out/named.verify"
-  awk 'length($1) == 40 {print $1}' "$out/named.verify" | LC_ALL=C sort >"$out/got"
+  awk 'length($1) == 40 || length($1) == 64 {print $1}' "$out/named.verify" | LC_ALL=C sort >"$out/got"
   git rev-list --all --objects | cut -d' ' -f1 | LC_ALL=C sort >"$out/expected"
   same '--all pack set' "$out/expected" "$out/got"
   printf 'HEAD\n^HEAD~2\n' >"$out/revs"
   "$ngit" pack-objects --stdout --revs --window=0 --depth=0 <"$out/revs" >"$out/range.pack"
   git index-pack --strict "$out/range.pack" >/dev/null
   git verify-pack -v "$out/range.idx" >"$out/range.verify"
-  awk 'length($1) == 40 {print $1}' "$out/range.verify" | LC_ALL=C sort >"$out/got"
+  awk 'length($1) == 40 || length($1) == 64 {print $1}' "$out/range.verify" | LC_ALL=C sort >"$out/got"
   git rev-list --objects HEAD ^HEAD~2 | cut -d' ' -f1 | LC_ALL=C sort >"$out/expected"
   same 'revision exclusion set' "$out/expected" "$out/got"
   # Repacking already packed deltas must preserve the complete object set.
   "$ngit" -C "$fx/packed" pack-objects --stdout <"$out/oids" >"$out/reuse.pack"
   git index-pack --strict "$out/reuse.pack" >/dev/null
   git verify-pack -v "$out/reuse.idx" >"$out/reuse.verify"
-  awk 'length($1) == 40 {print $1}' "$out/reuse.verify" | LC_ALL=C sort >"$out/got"
+  awk 'length($1) == 40 || length($1) == 64 {print $1}' "$out/reuse.verify" | LC_ALL=C sort >"$out/got"
   same 'source pack reuse set' "$out/oids" "$out/got"
   python3 "$root/test/make-pack-fixture.py" "$out/mixed.pack"
   git index-pack "$out/mixed.pack" >"$out/hash"
@@ -128,7 +128,7 @@ pack-write)
   "$ngit" pack-objects --all --stdout </dev/null >"$out/all.pack"
   git index-pack --strict "$out/all.pack" >/dev/null
   git verify-pack -v "$out/all.idx" >"$out/all.verify"
-  awk 'length($1) == 40 {print $1}' "$out/all.verify" | LC_ALL=C sort >"$out/got"
+  awk 'length($1) == 40 || length($1) == 64 {print $1}' "$out/all.verify" | LC_ALL=C sort >"$out/got"
   same '--all implies revisions and excludes dangling' "$out/oids" "$out/got"
   # Failed stdin indexing must preserve an already installed valid pack.
   python3 - "$out/git.pack" "$out/bad.pack" <<'PY'
@@ -253,7 +253,7 @@ PY
     <"$out/large.oids" >"$out/large.pack"
   git index-pack --strict "$out/large.pack" >/dev/null
   git verify-pack -v "$out/large.idx" >"$out/large.verify"
-  awk 'length($1) == 40 {print $1}' "$out/large.verify" | LC_ALL=C sort >"$out/large.got"
+  awk 'length($1) == 40 || length($1) == 64 {print $1}' "$out/large.verify" | LC_ALL=C sort >"$out/large.got"
   same 'large loose native/fallback pack set' "$out/large.oids" "$out/large.got"
   git init -q --bare "$out/large-roundtrip.git"
   cp "$out/large.pack" "$out/large.idx" "$out/large-roundtrip.git/objects/pack/"

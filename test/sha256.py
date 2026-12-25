@@ -713,7 +713,7 @@ def part_refuse(base):
 
     before = snapshot()
     global checks
-    for command in ("test-cat-all",):
+    for command in ("status-server",):
         checks += 1
         r = run(NGIT, command.split(" "), d)
         if r[0] == 0 or b"SHA-256" not in r[2]:
