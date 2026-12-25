@@ -58,6 +58,8 @@
 
 ")
 
+(declare-function ngit-promisor-prefetch-tree "ngit-promisor" (repo tree))
+
 (defun ngit-archive--formats (repo)
   "Read configured tar filters and return the format registry."
   (let ((formats (list (cons "tar" 'tar) (cons "tgz" 'gzip) (cons "tar.gz" 'gzip))))
@@ -248,6 +250,9 @@
   "Return a visitor that writes each selected member's metadata and bytes."
   (let* ((worktree (plist-get options :worktree))
          (verbose (plist-get options :verbose))
+         (_prefetch (when (ngit--partial-p repo)
+                      (require 'ngit-promisor)
+                      (ngit-promisor-prefetch-tree repo (ngit-hex root-oid))))
          (items (let ((items (ngit-pathspec-items repo paths)))
                   ;; Exclusions alone come with an added item for the whole
                   ;; work tree; here they apply to the current directory.

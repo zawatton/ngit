@@ -391,7 +391,9 @@ exit status and a small reproducer. Remove credentials and private data.
 
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
-partial clones, =--force-if-includes= pushes,
+=--force-if-includes= pushes,
+pruning in partial clones (=gc= and =repack -a= only combine the promisor packs, =prune= is refused),
+=sparse:oid= filters on ngit's server, =--also-filter-submodules=,
 push.default=matching/nothing, parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
 rename thresholds, custom merge

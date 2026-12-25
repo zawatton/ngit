@@ -114,7 +114,8 @@
   ;; A .keep file protects its pack from both repacking and deletion.  The
   ;; writer may still duplicate its reachable objects, which is harmless.
   (unless (file-exists-p (concat base ".keep"))
-    (dolist (ext '(".pack" ".idx" ".rev" ".bitmap" ".mtimes"))
+    ;; The mark goes last: a promisor pack must never be seen unmarked.
+    (dolist (ext '(".pack" ".idx" ".rev" ".bitmap" ".mtimes" ".promisor"))
       (let ((path (concat base ext)))
         (when (file-exists-p path) (ngit-delete-file path))))))
 
@@ -264,8 +265,45 @@ KNOWN is a membership table for a pack successfully written by this command."
             (ngit-commit-lock lock data))
         (ngit-unlock lock)))))
 
+(defun ngit-maint--promisor-pack-p (base)
+  (file-exists-p (concat base ".promisor")))
+
+(defun ngit-maint--repack-promisor (repo delete window depth)
+  "Combine REPO's promisor packs into one promisor pack.
+No object is judged: everything those packs hold is kept, and loose
+objects and other packs stay as they are.  A reachability walk would
+have to cross objects that were only promised."
+  (let ((old (seq-filter #'ngit-maint--promisor-pack-p (ngit-maint--pack-files repo)))
+        (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
+        (seen (make-hash-table :test 'equal)) oids)
+    (when (cdr old)
+      (dolist (pack (ngit-repo-packs repo))
+        (when (ngit-maint--promisor-pack-p (file-name-sans-extension (aref pack 1)))
+          (let ((names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 (aref pack 2)))))
+            (dotimes (i (aref pack 2))
+              (let ((hex (ngit-hex (substring names (* 20 i) (* 20 (1+ i))))))
+                (unless (gethash hex seen)
+                  (puthash hex t seen)
+                  (push hex oids)))))))
+      (let ((sha (ngit-pack-write repo (nreverse oids) base window depth)))
+        ;; Mark the new pack before any old one goes away.
+        (ngit-write-file (concat base "-" sha ".promisor") "")
+        (ngit-maint--invalidate-packs repo)
+        (when delete
+          (dolist (pack old)
+            (unless (string= pack (concat base "-" sha)) (ngit-maint--remove-pack pack)))
+          (ngit-maint--invalidate-packs repo))
+        sha))))
+
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
   "Perform a supported repack and return its new pack checksum, or nil."
+  (if (ngit--partial-p repo)
+      (if all (ngit-maint--repack-promisor repo delete window depth)
+        (ngit--die "ngit: repack without -a in a partial clone is not supported"))
+    (ngit-maint--repack-full repo all delete quiet objects window depth)))
+
+(defun ngit-maint--repack-full (repo all delete quiet objects window depth)
+  "Repack a repository that holds every object it refers to."
   (let* ((reachable (or objects (ngit-maint--reachable repo t)))
          (oids (if all
                    reachable
@@ -680,6 +718,9 @@ KNOWN is a membership table for a pack successfully written by this command."
 ;;;; Prune
 
 (defun ngit-maint--prune (repo cutoff dry verbose &optional extra-roots reachable)
+  ;; What is unreachable cannot be told without the promised objects.
+  (when (ngit--partial-p repo)
+    (ngit--die "ngit: prune in a partial clone is not supported"))
   (unless dry (ngit-maint--invalidate-commit-graphs repo))
   (let ((loose (ngit-pack-loose-oids repo)))
     ;; A recent unreachable object protects the objects reachable from it.
@@ -846,7 +887,8 @@ KNOWN is a membership table for a pack successfully written by this command."
             ((string= a "--prune") (setq prune "2.weeks.ago"))
             ((string-prefix-p "--prune=" a) (setq prune (substring a 8)))
             (t (ngit--die-with 129 "error: unsupported gc option %s" a))))
-    (let ((need (and auto (ngit-maint--auto-needed repo))))
+    (let ((need (and auto (not (ngit--partial-p repo)) (ngit-maint--auto-needed repo))))
+      ;; Automatic collection is optional; a partial clone skips it.
       (unless (and auto (or (null need)
                             (/= 0 (ngit-hook-run repo "pre-auto-gc"))))
         (when (and auto (not quiet))
@@ -862,6 +904,9 @@ KNOWN is a membership table for a pack successfully written by this command."
                            (t (ngit-config-bool repo "gc.packrefs" t))))
             (ngit-maint--pack-refs repo t))
           (ngit-maint--reflog-expire repo '("--all"))
+          (if (ngit--partial-p repo)
+              ;; Nothing is pruned: see `ngit-maint--repack-promisor'.
+              (ngit-maint--repack repo t t quiet)
           (let* ((cutoff (ngit-maint--expiry prune now))
                  (incremental (and auto (eq need 'loose)))
                  (protected (if incremental (ngit-maint--reachable repo t)
@@ -873,7 +918,7 @@ KNOWN is a membership table for a pack successfully written by this command."
                  (ngit-maint--record-mtimes (and (not incremental) (< cutoff now) now))
                  (all (or (not auto) (eq need 'packs))))
             (ngit-maint--repack repo all t quiet ngit-maint--gc-reachable)
-            (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable))
+            (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable)))
           (when (ngit-rerere-enabled-p repo)
             (require 'ngit-rerere)
             (ngit-rerere-gc repo))

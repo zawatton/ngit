@@ -109,6 +109,7 @@
               (sort changes
                     (lambda (left right)
                       (string< (aref left 0) (aref right 0)))))))
+    (ngit--prefetch-changes repo changes 4)
     changes))
 
 (defvar ngit--switch-allow-merge nil)

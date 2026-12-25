@@ -708,6 +708,10 @@ TRUSTED skips textual OID validation for a caller-provided graph closure.
 DESTINATION defaults to REPO and supplies the shared permission policy.
 Use `temporary' for a pack that will be streamed and discarded, `stream'
 for one whose index is not needed either."
+  ;; A partial clone that has to send promised blobs fetches them at once.
+  (when (ngit--partial-p repo)
+    (require 'ngit-promisor)
+    (ngit-promisor-prefetch repo hex-list))
   (let* ((wanted-pair (ngit-pack--wanted hex-list trusted))
          (wanted (car wanted-pair)) (ordered (cdr wanted-pair))
          (small-set (and (<= (length ordered) 32) (mapcar #'ngit-unhex ordered)))

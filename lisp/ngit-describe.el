@@ -212,15 +212,26 @@ list-objects instead requires a matching tree name or a literal prefix."
             (setq selected t)))))
     (and selected (not excluded))))
 
+(defvar ngit-inspect--decide nil
+  "When set, a function of (HEX PATH TYPE) choosing what rev-list prints.
+It returns t to print, `skip' to stay silent, or `missing' for an object
+that must not be read.  See ngit-rev-list-filter.el.")
+
+(autoload 'ngit-rev-list-filter-run "ngit-rev-list-filter")
+
 (defun ngit-inspect--objects (repo hex path seen emit)
   "Visit a tree and its blobs in list-objects.c order, once per object."
   (unless (gethash hex seen)
     (puthash hex t seen)
-    (cond ((functionp emit) (funcall emit hex path))
-          (emit
-           (let ((nl (string-search "\n" path)))
-             (ngit--emit hex " " (if nl (substring path 0 nl) path) "\n"))))
-    (let ((obj (ngit-read-object repo (ngit-unhex hex))))
+    (let ((choice (or (not ngit-inspect--decide)
+                      (funcall ngit-inspect--decide hex path nil))))
+      (cond ((not (eq choice t)))
+            ((functionp emit) (funcall emit hex path))
+            (emit
+             (let ((nl (string-search "\n" path)))
+               (ngit--emit hex " " (if nl (substring path 0 nl) path) "\n"))))
+    (let ((obj (if (eq choice 'missing) '(blob . "")
+                 (ngit-read-object repo (ngit-unhex hex)))))
       (when (eq (car obj) 'tree)
         (dolist (e (ngit-parse-tree (cdr obj)))
           (let ((name (concat path (if (string= path "") "" "/") (nth 1 e))))
@@ -229,7 +240,7 @@ list-objects instead requires a matching tree name or a literal prefix."
                            (if (string= (car e) "40000")
                                (ngit-inspect--directory-selected name)
                              (ngit--log-path-class name nil nil))))
-              (ngit-inspect--objects repo (ngit-hex (nth 2 e)) name seen emit))))))))
+              (ngit-inspect--objects repo (ngit-hex (nth 2 e)) name seen emit)))))))))
 
 (defun ngit--rev-list-count-columns (commits)
   "Count COMMIT classes as builtin/rev-list.c does for --count."
@@ -281,6 +292,16 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
             (_ (ngit--die "fatal: invalid --pretty format: %s" spec)))))))))
 
 (defun ngit-cmd-rev-list (repo args)
+  (if (and (not ngit-inspect--decide)
+           (seq-some (lambda (a) (and (> (length a) 8)
+                                      (or (string-prefix-p "--filter" a)
+                                          (string-prefix-p "--missing=" a)
+                                          (equal a "--exclude-promisor-objects"))))
+                     args))
+      (ngit-rev-list-filter-run repo args)
+    (ngit-inspect--rev-list repo args)))
+
+(defun ngit-inspect--rev-list (repo args)
   (let* ((option-args (ngit-inspect--option-args args))
          (count (member "--count" option-args)) (objects (member "--objects" option-args))
          (abbrev-commit (or (member "--abbrev-commit" option-args) (member "--oneline" option-args)))
@@ -381,7 +402,8 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
                         (when (string-suffix-p "\n" body) (ngit-graph-show-padding)))
                     (ngit--emit body))
                   (ngit--emit "\n"))))))
-          (progn
+          (when (or (not ngit-inspect--decide)
+                    (eq (funcall ngit-inspect--decide (ngit--c-hex c) nil 'commit) t))
             (ngit--emit (if abbrev-commit
                             (ngit-abbrev repo (ngit--c-hex c) (ngit-default-abbrev repo))
                           (ngit--c-hex c)))
@@ -416,7 +438,10 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
               (setq obj (ngit-read-object repo (ngit-unhex hex)))
               (while (eq (car obj) 'tag)
                 (unless (gethash hex seen)
-                  (puthash hex t seen) (ngit--emit hex " " name "\n"))
+                  (puthash hex t seen)
+                  (when (or (not ngit-inspect--decide)
+                            (eq (funcall ngit-inspect--decide hex nil 'tag) t))
+                    (ngit--emit hex " " name "\n")))
                 (setq hex (ngit-header (ngit-parse-commit (cdr obj)) "object")
                       obj (ngit-read-object repo (ngit-unhex hex))))
               (when (memq (car obj) '(tree blob))

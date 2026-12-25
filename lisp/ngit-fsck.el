@@ -429,7 +429,9 @@ the reporting pass can describe them as missing."
             (dolist (edge (gethash hex links))
               (push (cdr edge) pending))))))))
 
-(defun ngit-fsck--broken-links (links good reachable index-roots types)
+(declare-function ngit-promisor-promised "ngit-promisor" (repo))
+
+(defun ngit-fsck--broken-links (repo links good reachable index-roots types)
   "Report missing edges from reachable objects.
 INDEX-ROOTS suppress an edge report because git marks index blobs reachable
 before traversing trees."
@@ -458,6 +460,10 @@ before traversing trees."
                 (lambda (a b)
                   (< (ngit-fsck--hash-word (car a))
                      (ngit-fsck--hash-word (car b))))))
+    (when (and broken (ngit--partial-p repo))
+      (require 'ngit-promisor)
+      (let ((promised (ngit-promisor-promised repo)))
+        (setq broken (seq-remove (lambda (item) (gethash (nth 1 item) promised)) broken))))
     (dolist (item broken)
       (let ((from (nth 0 item)) (to (nth 1 item)) (to-type (nth 2 item)))
         (ngit--emit (format "broken link from %7s %s\n              to %7s %s\n"
@@ -582,8 +588,12 @@ before traversing trees."
       (setq status
             (logior status
                     (or (ngit-fsck--broken-links
-                         links good reachable index-roots types)
+                         repo links good reachable index-roots types)
                         0))))
+    (when (ngit--partial-p repo)
+      (require 'ngit-promisor)
+      (maphash (lambda (hex _) (unless (gethash hex good) (remhash hex reachable)))
+               (ngit-promisor-promised repo)))
     (dolist (hex (ngit-fsck--ordered
                   repo universe links connectivity-only reachable))
       (let ((type (or (gethash hex types) 'unknown)))
