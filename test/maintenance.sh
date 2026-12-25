@@ -150,10 +150,10 @@ PY
   # Ordinary index-pack accepts duplicate entries; equal OIDs retain their
   # physical order in the index's offset table.
   python3 - "$out/duplicate.pack" <<'PY'
-import hashlib, pathlib, struct, sys, zlib
+import hashlib, os, pathlib, struct, sys, zlib
 entry = b'\x33' + zlib.compress(b'dup')
 body = b'PACK' + struct.pack('>II', 2, 2) + entry + entry
-pathlib.Path(sys.argv[1]).write_bytes(body + hashlib.sha1(body).digest())
+pathlib.Path(sys.argv[1]).write_bytes(body + hashlib.new(os.environ.get('GIT_DEFAULT_HASH') or 'sha1', body).digest())
 PY
   git index-pack "$out/duplicate.pack" >"$out/hash"
   cp "$out/duplicate.idx" "$out/duplicate.expected"; rm "$out/duplicate.idx"
@@ -178,9 +178,9 @@ PY
   # whose physical base is the duplicate's later full entry.  Repacking must
   # materialize this source rather than turn the valid chain into a cycle.
   python3 - "$out/duplicate-cycle.pack" <<'PY'
-import hashlib, pathlib, struct, sys, zlib
+import hashlib, os, pathlib, struct, sys, zlib
 def oid(data):
-    return hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).digest()
+    return hashlib.new(os.environ.get('GIT_DEFAULT_HASH') or 'sha1', b'blob ' + str(len(data)).encode() + b'\0' + data).digest()
 def varint(n):
     out = bytearray()
     while n >= 128:
@@ -206,7 +206,7 @@ aoff = len(body)
 body += header(3, len(a)) + zlib.compress(a)
 d = delta(a, b)
 body += header(6, len(d)) + ofs(len(body) - aoff) + zlib.compress(d)
-pathlib.Path(sys.argv[1]).write_bytes(body + hashlib.sha1(body).digest())
+pathlib.Path(sys.argv[1]).write_bytes(body + hashlib.new(os.environ.get('GIT_DEFAULT_HASH') or 'sha1', body).digest())
 PY
   git index-pack "$out/duplicate-cycle.pack" >"$out/cycle.hash"
   mkdir "$out/duplicate-cycle-source"
@@ -231,7 +231,7 @@ PY
   mkdir "$out/large-loose"
   git -C "$out/large-loose" init -q -b main
   python3 - "$out/random.payload" "$out/compressible.payload" <<'PY'
-import hashlib, pathlib, sys
+import hashlib, os, pathlib, sys
 parts = []
 seed = b'ngit native loose regression'
 while sum(map(len, parts)) < 256 * 1024:
@@ -341,13 +341,13 @@ PY
   # permissive hex decoding could alias a separately reachable valid tree.
   cp -a "$fx/loose" "$out/bad-edge"
   python3 - "$out/bad-edge" <<'PY'
-import hashlib, pathlib, subprocess, sys, zlib
+import hashlib, os, pathlib, subprocess, sys, zlib
 repo = pathlib.Path(sys.argv[1])
 def git(*args):
     return subprocess.check_output(['git', '-C', str(repo), *args]).strip()
 def store(kind, data):
     raw = kind + b' ' + str(len(data)).encode() + b'\0' + data
-    oid = hashlib.sha1(raw).hexdigest()
+    oid = hashlib.new(os.environ.get('GIT_DEFAULT_HASH') or 'sha1', raw).hexdigest()
     path = repo / '.git/objects' / oid[:2] / oid[2:]
     path.parent.mkdir(exist_ok=True)
     path.write_bytes(zlib.compress(raw))

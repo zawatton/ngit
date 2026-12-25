@@ -99,17 +99,19 @@ wstate() { # wstate DIR TAG
     # Ignore stat data, index encoding and extensions; retain every entry's
     # object, mode, stage, assume-valid and extended flags.
     python3 - "$out/$t.index" <<'PY'
-import pathlib, struct, sys
+import os, pathlib, struct, sys
 p = pathlib.Path(sys.argv[1])
 b = p.read_bytes()
+# The fixtures follow GIT_DEFAULT_HASH: the width of an object name.
+w = 32 if os.environ.get('GIT_DEFAULT_HASH') == 'sha256' else 20
 records = []
 if b:
     version, count = struct.unpack_from('>II', b, 4)
     off, prev = 12, b''
     for _ in range(count):
         start = off
-        flags = struct.unpack_from('>H', b, off + 60)[0]
-        off += 62
+        flags = struct.unpack_from('>H', b, off + 40 + w)[0]
+        off += 42 + w
         ext = b[off:off + 2] if flags & 0x4000 else b'\0\0'
         off += 2 if flags & 0x4000 else 0
         if version == 4:
@@ -125,7 +127,7 @@ if b:
             end = b.index(0, off)
             name = b[off:end]
             off = start + ((end + 1 - start + 7) & ~7)
-        records.append(b[start + 24:start + 28] + b[start + 40:start + 60]
+        records.append(b[start + 24:start + 28] + b[start + 40:start + 40 + w]
                        + struct.pack('>H', flags & 0xb000) + ext + name + b'\0')
         prev = name
 p.write_bytes(b''.join(records))

@@ -182,7 +182,7 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
     "ls-remote" "remote" "upload-pack" "receive-pack" "bundle" "archive" "bisect"
     "rerere" "check-attr" "check-ignore" "checkout-index" "check-ref-format" "var"
     "stripspace" "interpret-trailers" "merge-file" "merge-tree" "unpack-file"
-    "version" "sparse-checkout")
+    "version" "sparse-checkout" "test-cat-all")
   "Commands that handle every file format of a SHA-256 repository.")
 
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
