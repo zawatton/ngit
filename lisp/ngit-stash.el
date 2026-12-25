@@ -90,7 +90,7 @@
          (logs (and n (reverse (ngit--stash-log repo))))
          (line (and n (< n (length logs)) (nth n logs)))
          (hex (if n
-                  (if line (substring line 41 81)
+                  (if line (substring line (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))
                     (if (null logs) (ngit--die-with 1 "No stash entries found.")
                       (ngit--die "fatal: log for '%s' only has %d entries"
                                  (if (string-prefix-p "stash@{" arg) "stash" "refs/stash")
@@ -313,7 +313,7 @@
       (when (and (not (gethash path known)) (ngit--stash-covered-p items path))
         (let* ((e (ngit-index-lookup entries path)) (pos (aref e 4)))
           (unless (or (memq 'skip-worktree (aref e 5))
-                      (and pos (/= 0 (logand (aref raw (+ pos 60)) #x80))))
+                      (and pos (/= 0 (logand (aref raw (+ pos 40 ngit-hash-raw)) #x80))))
             (push (ngit-change path ?M ngit-mode-gitlink (aref e 1)
                                ngit-mode-gitlink (aref e 1)) out)
             (setq added t)))))
@@ -655,7 +655,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
                   (ngit-cmd-reset repo '("--hard" "-q"))
                 (ngit--reset-hard repo base "HEAD")
                 (ngit--write-ref repo "ORIG_HEAD" head (ngit-resolve-ref repo "ORIG_HEAD") nil))))
-            (when (and keep (not staged-only) (not (equal itree ngit-empty-tree-bin)))
+            (when (and keep (not staged-only) (not (equal itree (ngit-unhex ngit-hash-empty-tree))))
               (if paths
                   ;; Git checks the saved index out, which lacks untracked paths.
                   (let ((misses (and untracked (ngit--stash-misses repo paths items old))))
@@ -700,14 +700,16 @@ Return nil when it fails: the stash is then kept and so are the changes."
     (let ((ref-lock (ngit--stash-ref-lock repo (nth 2 selected))))
       (unwind-protect
           (let* ((lines (ngit--stash-log repo)) (i 0) (out nil)
-                 (remove (- (length lines) 1 n)) (prev (make-string 40 ?0))
+                 (remove (- (length lines) 1 n)) (prev ngit-hash-null)
                  (selected-line (nth remove lines)))
-            (unless (and (>= remove 0) selected-line (string= (substring selected-line 41 81) hex))
+            (unless (and (>= remove 0) selected-line (string= (substring selected-line (1+ ngit-hash-hex)
+                                        (+ 1 (* 2 ngit-hash-hex)))
+                             hex))
               (ngit--die-with 1 "error: stash reflog changed while dropping entry"))
             (dolist (line lines)
               (unless (= i remove)
                 (push (concat prev (substring line 40) "\n") out)
-                (setq prev (substring line 41 81)))
+                (setq prev (substring line (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))))
               (setq i (1+ i)))
             (let ((lock (ngit-repo-lock repo (ngit--stash-log-file repo))))
               (ngit-commit-lock lock (apply #'concat (nreverse out))))

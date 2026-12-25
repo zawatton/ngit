@@ -464,6 +464,10 @@ drawings are left out."
                       (t (ngit-office--fail "unknown kind of ZIP archive")))))
     (append lines (ngit-office--media entries))))
 
+(defun ngit-office--hash-label ()
+  "Name the hash of the repository in a message."
+  (if (equal ngit-hash-name "sha256") "SHA-256" "SHA-1"))
+
 (defun ngit-office-text (data)
   "Text of the Office document DATA, or one line that identifies DATA.
 The line keeps a difference visible between files that cannot be read."
@@ -473,8 +477,9 @@ The line keeps a difference visible between files that cannot be read."
           (ngit-native-indexable
            (mapconcat (lambda (line) (concat line "\n")) lines "")))
       (error
-       (format "[not a readable Office document: %s; %d bytes, SHA-1 %s]\n"
-               (error-message-string err) (length data) (ngit-hex (ngit-native-sha1 data)))))))
+       (format "[not a readable Office document: %s; %d bytes, %s %s]\n"
+               (error-message-string err) (length data) (ngit-office--hash-label)
+               (ngit-hex (ngit-native-hash data)))))))
 
 (provide 'ngit-office)
 

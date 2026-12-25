@@ -17,7 +17,7 @@
           (push line commands))))))
 
 (defun ngit-status-rebase--emit-command (repo line)
-  (when (string-match "\\`[^ \t]+[ \t]+\\([[:xdigit:]]\\{40\\}\\)\\(?:[ \t]\\|\\'\\)" line)
+  (when (string-match "\\`[^ \t]+[ \t]+\\([[:xdigit:]]\\{40,64\\}\\)\\(?:[ \t]\\|\\'\\)" line)
     (let ((start (match-beginning 1)) (end (match-end 1)))
       (setq line (concat (substring line 0 start)
                          (ngit-abbrev repo (substring line start end))

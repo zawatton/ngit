@@ -94,7 +94,7 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
     (let ((pos (aref entry 4)))
       (when (and (eq tags 'valid)
                  (or (memq 'assume-unchanged (aref entry 5))
-                     (and pos (>= (aref (aref index 1) (+ pos 60)) 128))))
+                     (and pos (>= (aref (aref index 1) (+ pos 40 ngit-hash-raw)) 128))))
         (setq tag (downcase tag))))
     (vector (aref entry 0) (aref entry 1) (aref entry 2) (aref entry 3)
             (aref entry 4) (aref entry 5) (and (> (length entry) 6) (aref entry 6))
@@ -336,7 +336,7 @@ The -z name-only path follows show_tree_name_only; paths stay raw bytes."
            (type (ngit-mode-type mode))
            (path (concat prefix (nth 1 entry)))
            (ehex (ngit-hex (nth 2 entry)))
-           (display-hex (if (< abbrev 40) (ngit-abbrev repo ehex abbrev) ehex))
+           (display-hex (if (< abbrev ngit-hash-hex) (ngit-abbrev repo ehex abbrev) ehex))
            (selected (ngit-paths-match-p items (if (string= mode "160000") (concat path "/") path)))
            (ancestor (seq-some (lambda (item) (string-prefix-p (concat path "/") item)) items))
            (tree (string= type "tree"))
@@ -413,7 +413,7 @@ that caused each mode so diagnostics match the user's option order."
   (unless (string-match-p "\\`[ \t\n\r\f\v]*[+-]?[0-9]+\\'" value)
     (ngit--die-with 129 "error: option `abbrev' expects a numerical value"))
   (let ((number (string-to-number value)))
-    (cond ((= number 0) 40) ((> number 40) 40) ((< number 4) 4) (t number))))
+    (cond ((= number 0) ngit-hash-hex) ((> number ngit-hash-hex) ngit-hash-hex) ((< number 4) 4) (t number))))
 
 (defun ngit--ls-tree-object-candidate (repo oid)
   "Format Git's ambiguous-name hint for OID in REPO, as show_ambiguous_object."
@@ -496,7 +496,7 @@ that caused each mode so diagnostics match the user's option order."
       (ngit--die-with 129 "fatal: --format can't be combined with other format-altering options\n\n%s"
                       ngit--ls-tree-format-usage))
     (unless rev (ngit--die "usage: git ls-tree [<options>] <tree-ish>"))
-    (unless abbrev (setq abbrev 40))
+    (unless abbrev (setq abbrev ngit-hash-hex))
     (when (and directories recursive) (setq show-trees t))
     (let* ((invocation-prefix (ngit-paths-prefix repo))
            ;; `cmd_ls_tree' resolves the argument before pathspecs, then

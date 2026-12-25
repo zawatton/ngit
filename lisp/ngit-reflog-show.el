@@ -46,7 +46,7 @@
     (when (and file (file-regular-p file))
       (let ((case-fold-search nil) entries (index 0))
         (dolist (line (nreverse (split-string (ngit--read-file file) "\n" t)))
-          (when (string-match "\\`[0-9a-f]\\{40\\} \\([0-9a-f]\\{40\\}\\) \\(.*>\\) \\([0-9]+\\) \\([+-][0-9][0-9][0-9][0-9]\\)\\(?:\t\\(.*\\)\\)?\\'" line)
+          (when (string-match "\\`[0-9a-f]\\{40,64\\} \\([0-9a-f]\\{40,64\\}\\) \\(.*>\\) \\([0-9]+\\) \\([+-][0-9][0-9][0-9][0-9]\\)\\(?:\t\\(.*\\)\\)?\\'" line)
             (push (vector (match-string 1 line) (match-string 2 line)
                           (string-to-number (match-string 3 line)) (match-string 4 line)
                           (or (match-string 5 line) "") index)

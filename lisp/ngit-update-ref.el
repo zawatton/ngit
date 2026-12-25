@@ -10,7 +10,6 @@
 (declare-function ptr-write-u64 "ext:nelisp" (address offset value))
 (declare-function syscall-direct "ext:nelisp" (number a b c d e f))
 
-(defconst ngit-update-ref--zero (make-string 40 ?0))
 (defvar ngit-update-ref--message nil)
 (defvar ngit-update-ref--create-log nil)
 
@@ -109,7 +108,7 @@
               (ngit-update-ref--edit-kind edit) 'log
               (ngit-update-ref--edit-reflog-new edit)
               (when (or (eq kind 'symref) (and (eq kind 'delete) (equal ref "HEAD")))
-                ngit-update-ref--zero)
+                ngit-hash-null)
               (ngit-update-ref--edit-old edit) nil)
         (push child extra)))
      ((not (eq kind 'log))
@@ -126,7 +125,7 @@
              ((not (equal target expected))
               (ngit-update-ref--fatal "verifying symref target: '%s': is at %s but expected %s"
                                       ref target expected)))))
-         ((equal old ngit-update-ref--zero)
+         ((equal old ngit-hash-null)
           (when (or current (and target (ngit-update-ref--edit-direct edit)))
             (ngit-update-ref--fatal "cannot lock ref '%s': reference already exists" ref)))
          ((null current)
@@ -149,7 +148,7 @@
                                 (ngit-update-ref--tx-edits tx))))
         (push (make-ngit-update-ref--edit
                :ref "HEAD" :kind 'log :new (unless (eq kind 'symref) new) :old old
-               :reflog-new (when (eq kind 'symref) ngit-update-ref--zero))
+               :reflog-new (when (eq kind 'symref) ngit-hash-null))
               extra))))
     extra))
 
@@ -337,7 +336,7 @@
       (ngit-ref-finish repo input))))
 
 (defun ngit-update-ref--oid (repo value format &rest args)
-  (if (equal value "") ngit-update-ref--zero
+  (if (equal value "") ngit-hash-null
     (or (and value
              (ngit-rev-try repo value))
         (apply #'ngit-update-ref--fatal format args))))
@@ -383,17 +382,17 @@
        (when (member command '("update" "create"))
          (setq new (ngit-update-ref--oid-field repo fields command ref "new-oid" t))
          (pop fields))
-       (setq old (if (equal command "create") ngit-update-ref--zero
+       (setq old (if (equal command "create") ngit-hash-null
                    (prog1 (ngit-update-ref--oid-field repo fields command ref "old-oid")
                      (pop fields))))
-       (when (and (equal command "create") (equal new ngit-update-ref--zero))
+       (when (and (equal command "create") (equal new ngit-hash-null))
          (ngit-update-ref--fatal "create %s: zero <new-oid>" ref))
-       (when (and (equal command "delete") (equal old ngit-update-ref--zero))
+       (when (and (equal command "delete") (equal old ngit-hash-null))
          (ngit-update-ref--fatal "delete %s: zero <old-oid>" ref))
        (setq kind (cond ((equal command "verify") 'verify)
-                        ((or (equal command "delete") (equal new ngit-update-ref--zero)) 'delete)
+                        ((or (equal command "delete") (equal new ngit-hash-null)) 'delete)
                         (t 'update)))
-       (when (and (eq kind 'verify) (null old)) (setq old ngit-update-ref--zero))
+       (when (and (eq kind 'verify) (null old)) (setq old ngit-hash-null))
        (when (eq kind 'delete) (setq new nil)))
       ((or "symref-create" "symref-update" "symref-delete" "symref-verify")
        (when (and (member command '("symref-delete" "symref-verify")) (not direct))
@@ -402,7 +401,7 @@
          ((or "symref-create" "symref-update")
           (setq kind 'symref
                 new (ngit-update-ref--target command ref (pop fields) "new-target" t))
-          (if (equal command "symref-create") (setq old ngit-update-ref--zero)
+          (if (equal command "symref-create") (setq old ngit-hash-null)
             (when fields
               (let ((type (pop fields)))
                 (pcase type
@@ -414,7 +413,7 @@
          ((or "symref-delete" "symref-verify")
           (setq kind (if (equal command "symref-delete") 'delete 'verify)
                 old (ngit-update-ref--target command ref (pop fields) "old-target" nil))
-          (when (and (eq kind 'verify) (null old)) (setq old ngit-update-ref--zero))))))
+          (when (and (eq kind 'verify) (null old)) (setq old ngit-hash-null))))))
     (when fields
       (ngit-update-ref--fatal "%s %s: extra input:  %s\n" command ref (string-join fields " ")))
     (when (and (eq kind 'verify) (null new))
@@ -529,9 +528,9 @@
   (let* ((new (unless delete
                 (ngit-update-ref--oid repo value "%s: not a valid SHA1" value)))
          (old (when old (ngit-update-ref--oid repo old "%s: not a valid old SHA1" old)))
-         (kind (if (or delete (equal new ngit-update-ref--zero)) 'delete 'update))
+         (kind (if (or delete (equal new ngit-hash-null)) 'delete 'update))
          (tx (make-ngit-update-ref--tx)))
-    (when (and delete (equal old ngit-update-ref--zero)) (setq old nil))
+    (when (and delete (equal old ngit-hash-null)) (setq old nil))
     (let ((failure
            (catch 'ngit-update-ref-error
              (unwind-protect

@@ -101,7 +101,7 @@ commit_patch_id is diff.c's stable patch id."
         (unless (gethash hex series)
           (let ((id (ngit-seq-patch-id repo hex)))
             ;; The id of a commit without changes is all zeros.
-            (unless id (setq id (make-string 20 0)))
+            (unless id (setq id (make-string ngit-hash-raw 0)))
             (push (ngit-hex id) ids)))))
     (cons base ids)))
 

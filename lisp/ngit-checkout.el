@@ -303,7 +303,7 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                        (ngit--stat-match-p raw pos st)
                        (or (= mode ngit-mode-gitlink)
                            (/= 0 (logand (aref st 2) #xffffffff))
-                           (equal (aref entry 1) ngit-index--empty-blob))
+                           (equal (aref entry 1) (ngit-unhex ngit-hash-empty-blob)))
                        (not (ngit--racily-modified-p repo index entry filemode)))))))))
 
 (defun ngit--checkout-stat-identical-p (index entry)
@@ -488,12 +488,12 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
           (let* ((stage (1+ i)) (mode (aref modes stage)))
             (unless (= mode 0)
               (when selected
-                (let ((entry (ngit-make-entry name (substring undo pos (+ pos 20)) mode
+                (let ((entry (ngit-make-entry name (substring undo pos (+ pos ngit-hash-raw)) mode
                                                (concat (make-string 24 0) (ngit--be32-bytes mode)
                                                        (make-string 12 0)))))
                   (aset entry 3 stage)
                   (push entry targets)))
-              (setq pos (+ pos 20)))))
+              (setq pos (+ pos ngit-hash-raw)))))
         (if selected (progn (puthash name t drop) (when root (ngit-ct-invalidate root name)))
           (push (substring undo start pos) kept))))
     (when targets
@@ -724,8 +724,8 @@ Return nil after reporting a failed merge driver (checkout_merged)."
         (let ((status
                (let ((head (ngit-resolve-ref repo "HEAD")))
                  (unless ngit--checkout-as-restore (ngit-hook-run repo "post-checkout"
-                                (list (or head (make-string 40 ?0))
-                                      (or head (make-string 40 ?0)) "0"))))))
+                                (list (or head ngit-hash-null)
+                                      (or head ngit-hash-null) "0"))))))
           ;; checkout_paths ors in checkout_merged's -1.
           (if ngit--checkout-merge-failed 255 status))))))
 

@@ -1011,7 +1011,7 @@ in NeLisp, and commands look up the same few keys many times.")
                          (if (and where (string-prefix-p "file:" where)) (substring where 5) where)
                          (or line "?"))))
            ((and (stringp value) (string-equal-ignore-case value "auto")) 'auto)
-           ((and (stringp value) (member (downcase value) '("false" "no" "off" ""))) 40)
+           ((and (stringp value) (member (downcase value) '("false" "no" "off" ""))) ngit-hash-hex)
            (t (ngit--config-entry-int entry origin)))))
     (when (and (integerp number) (< number 4))
       (if (equal where "command line:")
@@ -1020,7 +1020,7 @@ in NeLisp, and commands look up the same few keys many times.")
                    number
                    (if (and where (string-prefix-p "file:" where)) (substring where 5) where)
                    (or line "?"))))
-    (if (and (integerp number) (> number 40)) 40 number)))
+    (if (and (integerp number) (> number ngit-hash-hex)) ngit-hash-hex number)))
 
 (defun ngit-config-abbrev (repo)
   "Return REPO's configured core.abbrev value, or nil when unset.

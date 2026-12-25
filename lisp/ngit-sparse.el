@@ -166,7 +166,7 @@ git's report after a checkout does not look at those files.")
 (defun ngit-sparse-flags (index entry)
   "Return ENTRY's flags, including assume-unchanged from the raw INDEX."
   (let ((pos (aref entry 4)) (flags (copy-sequence (aref entry 5))))
-    (when (and pos (>= (aref (aref index 1) (+ pos 60)) 128))
+    (when (and pos (>= (aref (aref index 1) (+ pos 40 ngit-hash-raw)) 128))
       (push 'assume-unchanged flags))
     flags))
 

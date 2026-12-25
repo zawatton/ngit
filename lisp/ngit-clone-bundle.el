@@ -78,8 +78,8 @@ unborn HEAD on the default branch which git assumes."
       (setq refs (append refs (list (list "HEAD" nil (ngit-clone-bundle-default-head repo) nil)))))
     (when (seq-some (lambda (ref) (or (and (equal (car ref) "HEAD") (cadr ref)) (string-prefix-p "refs/" (car ref))))
                     refs)
-      (unless (equal (ngit-bundle-algorithm header) "sha1")
-        (ngit--die "fatal: ngit cannot clone a %s bundle" (ngit-bundle-algorithm header)))
+      ;; The clone takes the format of the bundle, as from a server.
+      (ngit-hash-use (ngit-bundle-algorithm header))
       (unless (and (ngit-bundle-check-prerequisites repo header)
                    (ngit-bundle-install repo path header))
         (ngit--die "fatal: remote transport reported error"))

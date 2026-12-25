@@ -67,15 +67,16 @@
             (push line headers))
            ((and current (string-prefix-p "^" line))
             (aset current 2 line))
-           ((> (length line) 41)
-            (let* ((ref (substring line 41))
+           ((> (length line) (1+ ngit-hash-hex))
+            (let* ((ref (substring line (1+ ngit-hash-hex)))
                    (renamed (and (string-prefix-p old ref)
                                  new (concat new (substring ref (length old))))))
               (setq current nil)
               (unless (and (string-prefix-p old ref) (null new))
                 (setq current
                       (vector (or renamed ref)
-                              (concat (substring line 0 41) (or renamed ref)) nil))
+                              (concat (substring line 0 (1+ ngit-hash-hex))
+                                      (or renamed ref)) nil))
                 (push current records))))))
         ;; A file advertising `sorted' must remain sorted after a namespace
         ;; moves across the other packed refs.  Keep each peeled line attached.

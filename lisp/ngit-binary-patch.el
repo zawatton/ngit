@@ -8,6 +8,9 @@
 
 ;;; Code:
 
+(defvar ngit-hash-hex)
+(defvar ngit-hash-null)
+(declare-function ngit-hex-p "ngit-store" (s &optional len))
 (defconst ngit-binary-patch--alphabet
   "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~")
 
@@ -173,14 +176,13 @@
            (new (plist-get patch (if reverse :old-oid :new-oid)))
            (old-path (plist-get patch (if reverse :new :old)))
            result)
-      (unless (and old new (string-match-p "\\`[0-9a-fA-F]\\{40\\}\\'" old)
-                   (string-match-p "\\`[0-9a-fA-F]\\{40\\}\\'" new))
+      (unless (and old new (ngit-hex-p old ngit-hash-hex) (ngit-hex-p new ngit-hash-hex))
         (ngit-binary-patch--fail "cannot apply binary patch to '%s' without full index line" name))
       (when (and old-path (not (equal old (ngit-hex (ngit-hash-blob source)))))
         (ngit-binary-patch--fail
          "the patch applies to '%s' (%s), which does not match the current contents."
          name (ngit-hex (ngit-hash-blob source))))
-      (if (equal new (make-string 40 ?0)) (setq result "")
+      (if (equal new ngit-hash-null) (setq result "")
         (if (ngit-object-exists-p repo (ngit-unhex new))
             ;; Git prefers an available postimage, after validating the body
             ;; framing and old OID, without executing its binary delta.

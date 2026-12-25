@@ -33,7 +33,6 @@
 
 (declare-function ngit-sparse-clone "ngit-sparse-cmd")
 
-(defconst ngit-tr--zero "0000000000000000000000000000000000000000")
 (defvar ngit-tr--action "fetch")
 (defvar ngit-tr--upload-program nil)
 (defvar ngit-tr--pulling nil)
@@ -309,16 +308,49 @@
         (ngit-tr--display-remote-output (apply #'concat (nreverse remote))))
       (ngit-tr--packet-lines-string (apply #'concat (nreverse primary))))))
 
+(defvar ngit-tr--any-format nil
+  "Non-nil when the command may use a remote of another object format.")
+(defvar ngit-tr--receiving nil
+  "Non-nil while reading the advertisement of a receiving end.")
+
+(defun ngit-tr--adopt-format (name version)
+  "Check the object format NAME that a server of protocol VERSION offers.
+NAME nil means SHA-1.  Clone and ls-remote take the server's format;
+otherwise it must be ours, with the message Git gives."
+  (setq name (or name "sha1"))
+  (unless (member name '("sha1" "sha256"))
+    (ngit--die "fatal: unknown object format '%s' specified by server" name))
+  (unless (equal name ngit-hash-name)
+    (cond
+     ((or ngit-tr--clone ngit-tr--any-format) (ngit-hash-use name))
+     (ngit-tr--receiving
+      (ngit--die "fatal: the receiving end does not support this repository's hash algorithm\nfatal: the remote end hung up unexpectedly"))
+     ((= version 2)
+      (ngit--die "fatal: mismatched algorithms: client %s; server %s" ngit-hash-name name))
+     (t (ngit--die "fatal: Server does not support this repository's object format\nfatal: the remote end hung up unexpectedly")))))
+
+(defun ngit-tr--unused-offer-p (line)
+  "Non-nil when the first advertised LINE leaves its object format unused.
+An upload-pack with no references sends nothing that depends on it, and Git
+then lets a repository of another format go on."
+  (and (not (or ngit-tr--clone ngit-tr--receiving))
+       (string-match-p "\\`0+ capabilities\\^{}\0" line)))
+
 (defun ngit-tr--v0-refs (lines)
   (let (refs caps)
     (dolist (line lines)
       (let ((nul (string-search "\0" line)))
         (when nul (setq caps (split-string (substring line (1+ nul)) " " t)
-                        line (substring line 0 nul)))
-        (when (and (> (length line) 41) (ngit-hex-p (substring line 0 40) 40)
-                   (not (string= (substring line 0 40) ngit-tr--zero)))
-          (push (list (substring line 41)
-                      (substring line 0 40)) refs))))
+                        line (substring line 0 nul))
+          (let ((format (seq-find (lambda (cap) (string-prefix-p "object-format=" cap))
+                                  caps)))
+            (unless (ngit-tr--unused-offer-p (concat line "\0"))
+              (ngit-tr--adopt-format (and format (substring format 14)) 0))))
+        (when (and (> (length line) (1+ ngit-hash-hex))
+                   (ngit-hex-p (substring line 0 ngit-hash-hex) ngit-hash-hex)
+                   (not (string= (substring line 0 ngit-hash-hex) ngit-hash-null)))
+          (push (list (substring line (1+ ngit-hash-hex))
+                      (substring line 0 ngit-hash-hex)) refs))))
     (setq refs (nreverse refs))
     (dolist (ref refs)
       (when (string-suffix-p "^{}" (car ref))
@@ -368,8 +400,6 @@
             (when (cdr format)
               (unless (member (cdr format) '("sha1" "sha256"))
                 (ngit--die "fatal: unknown object format '%s' specified by server" (cdr format)))
-              (when (and fetch (not (equal (cdr format) "sha1")))
-                (ngit--die "fatal: mismatched algorithms: client sha1; server %s" (cdr format)))
               (ngit-tr--pkt (concat "object-format=" (cdr format))))
             (unless fetch (ngit-tr--v2-server-options conn)))))
 
@@ -381,7 +411,7 @@
         (let* ((src (car (ngit-tr--refspec spec)))
                (src (if (equal src "") "HEAD" src))
                (star (string-search "*" src)))
-          (unless (ngit-hex-p src 40)
+          (unless (ngit-hex-p src ngit-hash-hex)
             (setq prefixes
                   (append prefixes
                           (if star (list (substring src 0 star))
@@ -395,7 +425,8 @@
 
 (defun ngit-tr--advertise-wire (conn &optional receive prefixes)
   "Return (REFS CAPABILITIES VERSION); refs are (NAME OID SYMREF PEELED)."
-  (let ((lines
+  (let* ((ngit-tr--receiving receive)
+         (lines
          (if (and (not receive) ngit-tr--server-options
                   (not (and (fboundp 'ngit-http-p) (ngit-http-p conn))))
              (let ((first (ngit-tr--read conn)))
@@ -412,8 +443,13 @@
                (cons first (ngit-tr--lines conn)))
            (ngit-tr--lines conn))))
     (if (and (not receive) (equal (car lines) "version 2"))
-        (let ((caps (ngit-tr--capabilities (cdr lines))) refs)
+        (let* ((caps (ngit-tr--capabilities (cdr lines))) refs
+               (offer (cdr (assoc "object-format" caps)))
+               ;; Git compares the formats when it asks for objects, which
+               ;; it never does of a server without references.
+               (adopt (or ngit-tr--clone ngit-tr--any-format)))
           (aset conn 8 caps)
+          (when adopt (ngit-tr--adopt-format offer 2))
           (unless (assoc "ls-refs" caps)
             (ngit--die "fatal: server doesn't support 'ls-refs'"))
           ;; ls-refs writes its command capabilities before rejecting an
@@ -431,7 +467,7 @@
                             (ngit-tr--pkt "unborn\n") "")
                         (mapconcat (lambda (prefix) (ngit-tr--pkt (concat "ref-prefix " prefix "\n")))
                                    prefixes "") "0000"))
-          (let ((hexsz (if (equal (cdr (assoc "object-format" caps)) "sha256") 64 40)) packet)
+          (let ((hexsz (if (equal offer "sha256") 64 40)) packet)
             (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
               (let* ((fields (split-string packet " " nil))
                      (oid (pop fields)) (name (pop fields)) sym peeled)
@@ -450,6 +486,8 @@
               (ngit--die "fatal: expected flush after ref listing"))
             (when (and (fboundp 'ngit-http-p) (ngit-http-p conn))
               (ngit-http-response-end conn 'ls-refs)))
+          (when (and (not adopt) (seq-some #'cadr refs))
+            (ngit-tr--adopt-format offer 2))
           (list (nreverse refs) caps 2))
       (when (equal (car lines) "version 1") (setq lines (cdr lines)))
       (append (ngit-tr--v0-refs lines)
@@ -546,7 +584,7 @@
          (dst-wild (and dst (string-search "*" dst) t)))
     (unless
         (cond
-         (negative (and (null dst) (not (ngit-hex-p src 40))
+         (negative (and (null dst) (not (ngit-hex-p src ngit-hash-hex))
                         (ngit-tr--refname-p src src-wild)))
          ((and (not fetch) (member spec '(":" "+:"))) t)
          ((and dst (not (eq src-wild dst-wild))) nil)
@@ -587,11 +625,11 @@
         (progn
           (ngit-pack--write-bytes fd (concat (substring head 0 8)
                                            (ngit-pack--u32 (1+ (ngit--be32 head 8)))))
-          (ngit-pack--copy-range path fd 12 (- size 32))
+          (ngit-pack--copy-range path fd 12 (- size 12 ngit-hash-raw))
           (let* ((entry (ngit-pack--compress-entry
                          fd (cdr object) -1
                          (ngit-pack--entry-header (car object) (length (cdr object)))))
-                 (end (+ (- size 20) (cdr entry))))
+                 (end (+ (- size ngit-hash-raw) (cdr entry))))
             (ngit-pack--write-bytes fd (ngit-pack--sha1-file tmp end)))
           (ngit-native-fd-close fd) (setq fd nil)
           (ngit-native-close path)
@@ -611,7 +649,7 @@
           (setq indexed (ngit-transport-index-pack path idx))
         (error
          (let* ((message (error-message-string err))
-                (oid (and (string-match "\\`fatal: unresolved ref-delta base \\([0-9a-f]\\{40\\}\\)\\'" message)
+                (oid (and (string-match "\\`fatal: unresolved ref-delta base \\([0-9a-f]\\{40,64\\}\\)\\'" message)
                           (match-string 1 message))))
            (unless (and oid (not (member oid added))
                         (ngit-object-exists-p repo (ngit-unhex oid)))
@@ -691,6 +729,7 @@
                           (when (assoc "deepen-not" caps) " deepen-not")
                           (when (and ngit-tr--depth-relative (assoc "deepen-relative" caps))
                             " deepen-relative")
+                          (when (= ngit-hash-raw 32) " object-format=sha256")
                           (when (assoc "agent" caps) (concat " agent=" ngit-tr--agent)))))
                      "\n")) parts)
       (setq first nil))
@@ -741,8 +780,10 @@
                ((equal line "NAK") nil)
                ((string-prefix-p "ACK " line)
                 ;; get_oid_hex accepts an OID prefix and ignores bad ACKs.
-                (when (and (>= (length line) 44) (ngit-hex-p (substring line 4 44) 40))
-                  (setq oid (downcase (substring line 4 44)))
+                (when (and (>= (length line) (+ 4 ngit-hash-hex))
+                           (ngit-hex-p (substring line 4 (+ 4 ngit-hash-hex))
+                                       ngit-hash-hex))
+                  (setq oid (downcase (substring line 4 (+ 4 ngit-hash-hex))))
                   (ngit-neg-ack state oid)
                   (ngit-neg-common-add common oid)
                   (setq seen-ack t in-vain 0)))
@@ -765,12 +806,12 @@
          (line (and (stringp packet) (ngit-tr--chomp packet))))
     (cond
      ((equal line "NAK") '(nak))
-     ((and line (string-prefix-p "ACK " line) (>= (length line) 44)
-           (ngit-hex-p (substring line 4 44) 40))
+     ((and line (string-prefix-p "ACK " line) (>= (length line) (+ 4 ngit-hash-hex))
+           (ngit-hex-p (substring line 4 (+ 4 ngit-hash-hex)) ngit-hash-hex))
       (cons (cond ((string-suffix-p " common" line) 'common)
                   ((string-suffix-p " ready" line) 'ready)
                   ((string-suffix-p " continue" line) 'continue)
-                  (t 'ack)) (substring line 4 44)))
+                  (t 'ack)) (substring line 4 (+ 4 ngit-hash-hex))))
      (t (ngit--die "fatal: git fetch-pack: expected ACK/NAK, got '%s'" (or line ""))))))
 
 (defun ngit-tr--negotiate-v0 (conn state adv header stateless)
@@ -843,8 +884,9 @@
   (let* ((remove (string-prefix-p "unshallow " line))
          (start (cond (remove 10) ((string-prefix-p "shallow " line) 8)
                       (t (ngit--die "fatal: expected shallow/unshallow, got %s" line))))
-         (oid (and (>= (length line) (+ start 40)) (substring line start (+ start 40)))))
-    (unless (and oid (ngit-hex-p oid 40))
+         (oid (and (>= (length line) (+ start ngit-hash-hex))
+                   (substring line start (+ start ngit-hash-hex)))))
+    (unless (and oid (ngit-hex-p oid ngit-hash-hex))
       (ngit--die "fatal: invalid %s line: %s" (if remove "unshallow" "shallow") line))
     (setq oid (downcase oid))
     (if remove
@@ -882,12 +924,13 @@
         (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
           (if (equal section "shallow-info")
               (ngit-tr--receive-shallow-line packet)
-            (unless (and (> (length packet) 40) (ngit-hex-p (substring packet 0 40) 40)
-                         (= (aref packet 40) ?\s))
+            (unless (and (> (length packet) ngit-hash-hex)
+                         (ngit-hex-p (substring packet 0 ngit-hash-hex) ngit-hash-hex)
+                         (= (aref packet ngit-hash-hex) ?\s))
               (ngit--die "fatal: expected wanted-ref, got '%s'" packet))
-            (let ((ref (assoc (substring packet 41) refs)))
+            (let ((ref (assoc (substring packet (1+ ngit-hash-hex)) refs)))
               (unless ref (ngit--die "fatal: unexpected wanted-ref: '%s'" packet))
-              (setcar (cdr ref) (downcase (substring packet 0 40))))))
+              (setcar (cdr ref) (downcase (substring packet 0 ngit-hash-hex))))))
         (unless (if (equal section "shallow-info") (memq packet '(flush delim)) (eq packet 'delim))
           (ngit--die "fatal: error processing %s: %d"
                      (if (equal section "shallow-info") "shallow info" "wanted refs")
@@ -963,7 +1006,8 @@
               (ngit-tr--install-pack repo tmp check)
               (dolist (line (nth 3 adv))
                 (let ((oid (substring line 8)))
-                  (unless (ngit-hex-p oid 40) (ngit--die "fatal: invalid shallow advertisement"))
+                  (unless (ngit-hex-p oid ngit-hash-hex)
+                    (ngit--die "fatal: invalid shallow advertisement"))
                   (when (ngit-object-exists-p repo (ngit-unhex oid))
                     (ngit-tr--receive-shallow-line line))))
               (ngit-tr--write-shallow repo before ngit-tr--shallow-oids))
@@ -976,6 +1020,7 @@
 (defun ngit-cmd-ls-remote (repo args)
   (let (heads tags symrefs refs-only quiet exit-code names remote sort-key literal
         (ngit-tr--upload-program nil)
+        (ngit-tr--any-format t)
         (ngit-tr--server-options nil))
     (while args
       (unless literal (setq args (ngit--short-options args "ls-remote" "qth" "" nil)))
@@ -1105,7 +1150,7 @@
 (defun ngit-clone--init (dest bare template gitdir separate ref-format)
   (let ((ngit-ref-inhibit-hooks t))
     (ngit-init-repository dest bare nil template gitdir
-                          (append '(:quiet t)
+                          (append '(:quiet t :object-format "sha1")
                                   (when separate '(:separate t))
                                   (when ref-format (list :ref-format ref-format))))))
 
@@ -1435,6 +1480,12 @@
                                           (unless no-tags '("refs/tags/"))
                                           (ngit-tr--ref-prefixes specs)))))
                  (refs (car adv))
+                 ;; The repository was made before the server told its
+                 ;; object format; record it now, as Git orders the config.
+                 (_format (when (= ngit-hash-raw 32)
+                            (ngit-config-set-batch
+                             repo '(("core.repositoryformatversion" . "1")
+                                    ("extensions.objectformat" . "sha256")))))
                  (head (assoc "HEAD" refs))
                  (remote-head (or (nth 2 head)
                                   (and (nth 1 head)
@@ -1559,7 +1610,12 @@
                 (ngit-config-set repo "core.repositoryformatversion" "1")
                 (dolist (setting (ngit-promisor-config origin filter))
                   (push setting writes)))
-              (ngit-config-set-batch repo (nreverse writes)))
+              ;; Git's order has [extensions] after the remote: move it.
+              (when (= ngit-hash-raw 32)
+                (ngit-config-set repo "extensions.objectformat" nil))
+              (ngit-config-set-batch repo (nreverse writes))
+              (when (= ngit-hash-raw 32)
+                (ngit-config-set repo "extensions.objectformat" "sha256")))
             (dolist (ref (nreverse loose-tags))
               (ngit-ref-write repo (car ref) (nth 1 ref)))
             (when packed
@@ -1570,7 +1626,7 @@
                       (setq input
                             (ngit-ref-prepare
                              repo (mapcar (lambda (ref)
-                                            (list nil (substring (cdr ref) 0 40) (car ref)))
+                                            (list nil (substring (cdr ref) 0 ngit-hash-hex) (car ref)))
                                           packed)
                              nil (list lock)))
                       (ngit-commit-lock lock
@@ -1642,7 +1698,7 @@
                 (ngit-transport-junk 'none)
                 (setq hook-status
                       (ngit-hook-run
-                       repo "post-checkout" (list ngit-tr--zero checkout-oid "1") nil
+                       repo "post-checkout" (list ngit-hash-null checkout-oid "1") nil
                        (list (concat "GIT_DIR="
                                      (directory-file-name
                                       (expand-file-name (ngit-repo-gitdir repo))))
@@ -1681,7 +1737,7 @@
              (src (if (equal (car parsed) "") "HEAD" (car parsed)))
              (dst (ngit-tr--fetch-dst (nth 1 parsed)))
              (force (nth 2 parsed)) (wild (string-search "*" src)) (found nil))
-        (dolist (ref (cond ((ngit-hex-p src 40) (list (list src (downcase src))))
+        (dolist (ref (cond ((ngit-hex-p src ngit-hash-hex) (list (list src (downcase src))))
                            (wild refs)
                            (t (let ((match (ngit-tr--find refs src)))
                                 (when match (list match))))))
@@ -2352,8 +2408,8 @@
               (if porcelain
                   (dolist (row rows)
                     (ngit--emit (format "%s %s %s %s\n" (car row)
-                                        (or (nth 5 row) ngit-tr--zero)
-                                        (or (nth 6 row) ngit-tr--zero)
+                                        (or (nth 5 row) ngit-hash-null)
+                                        (or (nth 6 row) ngit-hash-null)
                                         (nth 7 row))))
                 (ngit-tr--display-fetch url rows source-width)))
             (setq fetch-head (nreverse fetch-head))
@@ -2629,7 +2685,7 @@
   (let ((match (ngit-tr--push-ref-match src refs)))
     (cond ((eq match 'ambiguous) match)
           (match (cons (car match) (nth 1 match)))
-          ((equal src "") (cons "" ngit-tr--zero))
+          ((equal src "") (cons "" ngit-hash-null))
           (t (let ((oid (ngit-rev-try repo src)))
                (and oid (cons src oid)))))))
 
@@ -2680,7 +2736,7 @@
             (cond
              (remote (setq dst (car remote)))
              ((string-prefix-p "refs/" dst))
-             ((equal oid ngit-tr--zero)
+             ((equal oid ngit-hash-null)
               (push (format "error: unable to delete '%s': remote ref does not exist" dst) errors)
               (setq dst nil))
              ((and resolved (string-prefix-p "refs/tags/" resolved))
@@ -2694,8 +2750,8 @@
               (ngit-tr--safe-ref dst)
               (if (gethash dst seen)
                   (push (format "error: dst ref %s receives from more than one src" dst) errors)
-                (let ((update (vector name dst oid (or (nth 1 remote) ngit-tr--zero) (nth 2 spec) nil)))
-                  (unless (or remote (null refs)) (push (list dst ngit-tr--zero) added))
+                (let ((update (vector name dst oid (or (nth 1 remote) ngit-hash-null) (nth 2 spec) nil)))
+                  (unless (or remote (null refs)) (push (list dst ngit-hash-null) added))
                   (puthash dst update seen)
                   (push update out)))))))))
     (ngit-tr--push-errors errors url)
@@ -2707,7 +2763,7 @@
         (when (and dst (not (gethash dst seen))
                    (or remote all mirror (not (nth 2 match))))
           (ngit-tr--safe-ref dst)
-          (let ((update (vector name dst (nth 1 ref) (or (nth 1 remote) ngit-tr--zero)
+          (let ((update (vector name dst (nth 1 ref) (or (nth 1 remote) ngit-hash-null)
                                 (nth 1 match) nil)))
             (puthash dst update seen)
             (push update out)))))
@@ -2715,7 +2771,7 @@
       (let ((tips (delete-dups
                    (append (mapcar (lambda (ref)
                                      (let ((update (gethash (car ref) seen)))
-                                       (if (and update (not (equal (aref update 2) ngit-tr--zero)))
+                                       (if (and update (not (equal (aref update 2) ngit-hash-null)))
                                            (aref update 2)
                                          (nth 1 ref)))) refs)
                            (mapcar (lambda (u) (aref u 2)) out)))))
@@ -2725,7 +2781,7 @@
                        (not (or (assoc name refs) (gethash name seen)))
                        (eq (car (ngit-read-object repo (ngit-unhex oid))) 'tag)
                        (seq-some (lambda (tip) (ngit-tr--ff-p repo oid tip)) tips))
-              (let ((update (vector name name oid ngit-tr--zero nil nil)))
+              (let ((update (vector name name oid ngit-hash-null nil nil)))
                 (puthash name update seen)
                 (push update out)))))))
     (when (or prune mirror)
@@ -2735,7 +2791,7 @@
           (when (and (string-prefix-p "refs/" dst) (not (gethash dst seen))
                      (or mirror (and src (not (assoc src local-refs)))))
             (ngit-tr--safe-ref dst)
-            (puthash dst (vector "" dst ngit-tr--zero (nth 1 ref) nil nil) seen)))))
+            (puthash dst (vector "" dst ngit-hash-null (nth 1 ref) nil nil) seen)))))
     ;; Advertised refs precede newly created destinations.
     (seq-remove
      (lambda (u) (seq-some (lambda (pattern) (ngit-tr--match pattern (aref u 1))) negative))
@@ -2807,7 +2863,7 @@
     (nreverse out)))
 
 (defun ngit-tr--push-object-oid (oid)
-  (unless (ngit-hex-p oid 40) (ngit--die "fatal: bad object %s" oid))
+  (unless (ngit-hex-p oid ngit-hash-hex) (ngit--die "fatal: bad object %s" oid))
   (downcase oid))
 
 (defun ngit-tr--push-commit (repo oid)
@@ -2976,11 +3032,11 @@ is cut: then only HAVES themselves are taken to be there."
            (expect (if lease (cdr lease) 'tracking))
            reason)
       (cond
-       ((and (equal old new) (not (equal new ngit-tr--zero))) (aset update 5 'uptodate))
+       ((and (equal old new) (not (equal new ngit-hash-null))) (aset update 5 'uptodate))
        (t
         (when (or lease lease-all)
           (let ((tracking (and (eq expect 'tracking) (ngit-tr--lease-tracking repo remote dst))))
-            (when (eq expect 'tracking) (setq expect (or (cdr tracking) ngit-tr--zero)))
+            (when (eq expect 'tracking) (setq expect (or (cdr tracking) ngit-hash-null)))
             (cond
              ((not (equal old expect)) (setq reason "stale info"))
              ((and includes tracking
@@ -2988,7 +3044,7 @@ is cut: then only HAVES themselves are taken to be there."
                           (not (ngit-tr--push-includes-p repo dst (car tracking) old))))
               (setq reason "remote ref updated since checkout"))
              (t (setq forced t)))))
-        (unless (or reason (equal old ngit-tr--zero) (equal new ngit-tr--zero))
+        (unless (or reason (equal old ngit-hash-null) (equal new ngit-hash-null))
           (setq reason
                 (cond ((string-prefix-p "refs/tags/" dst) "already exists")
                       ((not (ngit-object-exists-p repo (ngit-unhex old))) "fetch first")
@@ -3036,8 +3092,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                      ((and (equal key "refname") val)
                        (aset current 0 val))
                      ((and (member key '("old-oid" "new-oid")) val
-                           (>= (length val) 40) (ngit-hex-p (substring val 0 40) 40))
-                      (aset current (if (equal key "old-oid") 1 2) (downcase (substring val 0 40))))
+                           (>= (length val) ngit-hash-hex)
+                           (ngit-hex-p (substring val 0 ngit-hash-hex) ngit-hash-hex))
+                      (aset current (if (equal key "old-oid") 1 2) (downcase (substring val 0 ngit-hash-hex))))
                      ((equal key "forced-update") (aset current 3 t)))))
               (setq current nil new-report nil)
               (unless (member head '("ok" "ng"))
@@ -3118,7 +3175,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                       (name (ngit-refname-bytes (if colon (substring value 0 colon) value)))
                       (expect (if colon (substring value (1+ colon)) 'tracking)))
                  (when (stringp expect)
-                   (setq expect (if (equal expect "") ngit-tr--zero
+                   (setq expect (if (equal expect "") ngit-hash-null
                                   (condition-case nil (ngit-rev-parse repo (ngit-refname-bytes expect))
                                     (error (ngit--die-with 129 "error: cannot parse expected object name '%s'" expect))))))
                  (push (cons name expect) leases)))
@@ -3292,7 +3349,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                 (dolist (update updates)
                   (unless (or (eq (aref update 5) 'uptodate)
                               (member (aref update 5) '("non-fast-forward" "stale info" "remote ref updated since checkout")))
-                    (push (concat (if (equal (aref update 2) ngit-tr--zero)
+                    (push (concat (if (equal (aref update 2) ngit-hash-null)
                                       "(delete)" (aref update 0))
                                   " " (aref update 2) " " (aref update 1)
                                   " " (aref update 3) "\n")
@@ -3334,12 +3391,13 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                                     (or quiet (not (ngit-transport-tty-p)))) " quiet" "")
                                            (if atomic " atomic" "")
                                            (if push-options " push-options" "")
-                                           (if (member "object-format=sha1" caps) " object-format=sha1" "")
+                                           (if (member (concat "object-format=" ngit-hash-name) caps)
+                                               (concat " object-format=" ngit-hash-name) "")
                                            (if (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
                                                (concat " agent=" ngit-tr--agent) ""))
                                  ""))) parts)
                 (setq first nil)
-                (unless (equal (aref update 2) ngit-tr--zero) (push (aref update 2) wants))))
+                (unless (equal (aref update 2) ngit-hash-null) (push (aref update 2) wants))))
             (push "0000" parts)
             (when (and sent push-options)
               (dolist (option push-options)
@@ -3396,9 +3454,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                    ((consp reason)
                     (setq code "!" summary "[remote rejected]" suffix (cdr reason)))
                    (reason (setq code "!" summary "[rejected]" suffix reason)
-                           (when (equal new ngit-tr--zero) (setq src "(delete)")))
-                   ((equal (aref u 2) ngit-tr--zero) (setq code "-" summary "[deleted]" src ""))
-                   ((equal old ngit-tr--zero)
+                           (when (equal new ngit-hash-null) (setq src "(delete)")))
+                   ((equal (aref u 2) ngit-hash-null) (setq code "-" summary "[deleted]" src ""))
+                   ((equal old ngit-hash-null)
                     (setq code "*" summary (cond ((string-prefix-p "refs/tags/" ref) "[new tag]")
                                                  ((string-prefix-p "refs/heads/" ref) "[new branch]")
                                                  (t "[new reference]"))))
@@ -3413,11 +3471,11 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                         (when (and capture (nth 1 p) (not (nth 3 p)))
                           (let ((tracking (ngit-tr--expand (nth 1 p) capture)))
                             (when verbose (push tracking tracking-messages))
-                            (if (equal new ngit-tr--zero) (ngit--delete-ref repo tracking)
+                            (if (equal new ngit-hash-null) (ngit--delete-ref repo tracking)
                               (unless (equal (ngit-resolve-ref repo tracking) new)
                                 (ngit--write-ref repo tracking new (ngit-resolve-ref repo tracking) "update by push" t))))))))))
               (when (and upstream (or (null (aref u 5)) (eq (aref u 5) 'uptodate))
-                         (not (equal (aref u 2) ngit-tr--zero))
+                         (not (equal (aref u 2) ngit-hash-null))
                          (string-prefix-p "refs/heads/" (aref u 1)))
                 (let ((source (if (and branch (equal (aref u 0) "HEAD"))
                                   (concat "refs/heads/" branch)

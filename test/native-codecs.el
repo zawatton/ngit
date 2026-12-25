@@ -25,7 +25,7 @@
       (princ (format "%s: %d cases\n" name index)))))
 
 (defun ngit-test-codecs--hash (source n expected crc adler)
-  (unless (and (equal expected (ngit-native-sha1-pointer source n))
+  (unless (and (equal expected (ngit-native-hash-pointer source n))
                (equal expected (ngit-codec-checksum-sha1 source n))
                (= crc (ngit-codec-checksum-crc32 source n))
                (= adler (ngit-codec-checksum-adler32 source n)))

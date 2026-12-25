@@ -14,7 +14,7 @@
 
 (defun ngit-patch-ancestor--oid (repo prefix)
   "Resolve PREFIX to the unique blob object name in REPO, or return nil."
-  (when (and (stringp prefix) (ngit-hex-p prefix) (<= 4 (length prefix) 40))
+  (when (and (stringp prefix) (ngit-hex-p prefix) (<= 4 (length prefix) ngit-hash-hex))
     (let ((matches nil))
       (dolist (hex (ngit-find-prefix repo prefix))
         (condition-case nil
@@ -37,10 +37,10 @@
                                 (1- (length line))
                               (length line)))))))
     (cond
-     ((and line-oid (ngit-hex-p line-oid 40)
+     ((and line-oid (ngit-hex-p line-oid ngit-hash-hex)
            (or (null prefix) (string-prefix-p prefix line-oid)))
       (ngit-unhex line-oid))
-     ((and prefix (ngit-hex-p prefix 40)) (ngit-unhex prefix))
+     ((and prefix (ngit-hex-p prefix ngit-hash-hex)) (ngit-unhex prefix))
      (t nil))))
 
 (defun ngit-patch-ancestor--line-changes (patch)
@@ -84,8 +84,8 @@ The worktree and REPO's normal index are left untouched."
                           (ngit-patch-ancestor--gitlink-oid patch new-side)
                         (ngit-patch-ancestor--oid repo oid-prefix)))
                  (mode-only (= (+ (car changes) (cdr changes)) 0)))
-            (when (and oid-prefix (= (length oid-prefix) 40)
-                       (string= oid-prefix (make-string 40 ?0)))
+            (when (and oid-prefix (= (length oid-prefix) ngit-hash-hex)
+                       (string= oid-prefix ngit-hash-null))
               (ngit--die-with 128
                               "error: cache entry has null sha1: %s\nerror: could not write temporary index to %s"
                               path file))

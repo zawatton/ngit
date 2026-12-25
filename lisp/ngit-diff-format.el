@@ -8,6 +8,8 @@
 
 ;;; Code:
 
+(defvar ngit-hash-hex)
+(defvar ngit-hash-null)
 (defvar ngit-diff--submodule-format)
 (defvar ngit-submodule-ignore-argument)
 
@@ -408,7 +410,7 @@ BLOBS holds the contents for a no-index diff."
     (cond
      ((= kind ?O)
       (if blobs
-          (and (equal pattern (make-string 40 ?0))
+          (and (equal pattern ngit-hash-null)
                (or (null (aref change 3)) (null (aref change 5))))
         (let ((old-bin (aref change 3)) (new-bin (aref change 5)))
           (or (and old-bin (equal (ngit-hex old-bin) pattern))
@@ -462,7 +464,7 @@ BLOBS holds the contents for a no-index diff."
   "Apply optional ignore/filter/pickaxe/rotation/check operations to CHANGES."
   (when (and ngit-diff--pickaxe (= (car ngit-diff--pickaxe) ?O))
     (let ((object-name (cdr ngit-diff--pickaxe)))
-      (unless (and (= (length object-name) 40)
+      (unless (and (= (length object-name) ngit-hash-hex)
                    (string-match-p "\\`[0-9a-fA-F]+\\'" object-name))
         (setq object-name
               (condition-case nil

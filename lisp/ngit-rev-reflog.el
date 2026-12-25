@@ -56,11 +56,11 @@ under `ngit-rev-quietly')."
              (lines (and (file-exists-p file)
                          (split-string (ngit--read-file file) "\n" t)))
              (count (length lines))
-             (null-old (lambda (line) (string-prefix-p (make-string 40 ?0) line))))
+             (null-old (lambda (line) (string-prefix-p ngit-hash-null line))))
         ;; An empty log still gives the ref itself for @{0}.
         (when (= count 0)
           (if (eql n 0)
-              (setq lines (list (concat (make-string 41 ?0) (ngit-resolve-ref repo log)))
+              (setq lines (list (concat ngit-hash-null "0" (ngit-resolve-ref repo log)))
                     count 1)
             (if ngit-rev-quietly (ngit--die-with 128 "")
               (ngit--die "fatal: log for %s is empty" log))))
@@ -74,7 +74,7 @@ under `ngit-rev-quietly')."
                               (concat "warning: " (format fmt (ngit-show-date (car tm) (cdr tm) '(rfc)))
                                       "\n")))))
               (while (and rev (not found))
-                (let* ((line (car rev)) (new (substring line 41 81)))
+                (let* ((line (car rev)) (new (substring line (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))))
                   (if (> (car (ngit-rev--entry-time line)) at)
                       (setq prev line rev (cdr rev))
                     (setq found
@@ -96,16 +96,18 @@ under `ngit-rev-quietly')."
                   (let ((oldest (car lines)))
                     (unless ngit-rev-quietly
                       (funcall warn (concat "log for '" label "' only goes back to %s") oldest))
-                    (if (funcall null-old oldest) (substring oldest 41 81) (substring oldest 0 40)))))
+                    (if (funcall null-old oldest) (substring oldest (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))
+                      (substring oldest 0 ngit-hash-hex)))))
         ;; One past the newest entries is the oldest entry's old value,
         ;; unless that is the null object (the ref was created there).
         (if (and (= n count) (> count 0)
-                 (not (string-prefix-p "0000000000000000000000000000000000000000" (car lines))))
-            (substring (car lines) 0 40)
+                 (not (string-prefix-p ngit-hash-null (car lines))))
+            (substring (car lines) 0 ngit-hash-hex)
           (when (>= n count)
             (if ngit-rev-quietly (ngit--die-with 128 "")
               (ngit--die "fatal: log for '%s' only has %d entries" label count)))
-          (substring (nth (- count 1 n) lines) 41 81)))))))
+          (substring (nth (- count 1 n) lines)
+                     (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))))))))
 
 (provide 'ngit-rev-reflog)
 ;;; ngit-rev-reflog.el ends here

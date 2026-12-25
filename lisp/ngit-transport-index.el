@@ -165,10 +165,10 @@
 Return (DATA . CONSUMED-COMPRESSED-BYTES).  When DIRECT-TYPE names a
 non-delta object, hash the native output in place and set
 `ngit-transport-index--inflated-id'.  Large direct objects return nil DATA."
-  (when (or (< data-at 12) (> data-at (- ngit-transport-index--map-size 20))
+  (when (or (< data-at 12) (> data-at (- ngit-transport-index--map-size ngit-hash-raw))
             (< size 0) (> size #x7fffffff))
     (error "fatal: malformed pack entry bounds"))
-  (let* ((available (- ngit-transport-index--map-size 20 data-at))
+  (let* ((available (- ngit-transport-index--map-size ngit-hash-raw data-at))
          (dst (ngit-native--buffer-address 1 (max 1 size)))
          (result (ngit-native-inflate-pointer
                   (+ ngit-transport-index--map-address data-at) available dst size))
@@ -188,11 +188,11 @@ non-delta object, hash the native output in place and set
             (nth 1 result))))
 
 (defun ngit-transport-index--header (offset)
-  (when (or (< offset 12) (>= offset (- ngit-transport-index--map-size 20)))
+  (when (or (< offset 12) (>= offset (- ngit-transport-index--map-size ngit-hash-raw)))
     (error "fatal: truncated pack entry"))
   (ngit-pack--parse-header-bytes
    (ptr-read-bytes (+ ngit-transport-index--map-address offset)
-                   (min 64 (- ngit-transport-index--map-size 20 offset)))
+                   (min 64 (- ngit-transport-index--map-size ngit-hash-raw offset)))
    offset))
 
 (defun ngit-transport-index--delta-varint-pointer (address offset size)
@@ -424,10 +424,10 @@ does the work and reports the error."
                   (worker (aref child 2)) (position 0))
               (dolist (record records)
                 (when (eq (aref record 11) worker)
-                  (when (> (+ position 20) (length bytes))
+                  (when (> (+ position ngit-hash-raw) (length bytes))
                     (error "fatal: truncated pack index worker result"))
-                  (aset record 7 (substring bytes position (+ position 20)))
-                  (setq position (+ position 20))))
+                  (aset record 7 (substring bytes position (+ position ngit-hash-raw)))
+                  (setq position (+ position ngit-hash-raw))))
               (unless (= position (length bytes))
                 (error "fatal: invalid pack index worker result"))))
           (setq success t)
@@ -475,7 +475,7 @@ does the work and reports the error."
           (min ngit-transport-index--cache-object-limit
                ngit-transport-index--cache-bytes))
          (head (ngit-native-read-bytes path 0 12)))
-    (unless (and (>= file-size 32) (= (length head) 12)
+    (unless (and (>= file-size (+ 12 ngit-hash-raw)) (= (length head) 12)
                  (string= (substring head 0 4) "PACK")
                  (= (ngit--be32 head 4) 2))
       (error "fatal: pack is not a version 2 pack file"))
@@ -530,7 +530,7 @@ does the work and reports the error."
                                         (ngit-transport-index--delta-output-size size)))
                      (direct-id ngit-transport-index--inflated-id)
                      (end (+ data-at (cdr inflated))))
-                (when (> end (- file-size 20)) (error "fatal: truncated pack entry"))
+                (when (> end (- file-size ngit-hash-raw)) (error "fatal: truncated pack entry"))
                 (let ((record
                        (vector off end stored size data-at (aref h 3) nil nil
                                (ngit-pack--crc-pointer
@@ -577,10 +577,11 @@ does the work and reports the error."
                       (ngit-transport-index--resolve record (car inflated)))))
                 (setq position end)))
             (setq records (nreverse records))
-            (unless (= position (- file-size 20))
+            (unless (= position (- file-size ngit-hash-raw))
               (error "fatal: pack has junk at the end"))
             (let ((expected (ptr-read-bytes
-                             (+ ngit-transport-index--map-address position) 20))
+                             (+ ngit-transport-index--map-address position)
+                             ngit-hash-raw))
                   (actual (ngit-pack--sha1-file path position)))
               (unless (string= expected actual)
                 (error "fatal: pack checksum mismatch")))
@@ -622,7 +623,7 @@ does the work and reports the error."
   "Index received pack PATH at IDX-PATH and return (HEX-SHA . nil)."
   (let* ((records (ngit-transport-index--scan path))
          (file-size (ngit-native-file-size path))
-         (sum (ngit-native-read-bytes path (- file-size 20) 20))
+         (sum (ngit-native-read-bytes path (- file-size ngit-hash-raw) ngit-hash-raw))
          index)
     (dolist (record records)
       (push (vector (aref record 7) (aref record 8) (aref record 0)) index))

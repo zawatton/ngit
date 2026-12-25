@@ -141,7 +141,7 @@
 (defun ngit-pack--sha1-file (path len)
   "Return binary SHA-1 of the first LEN bytes of PATH."
   (if (ngit-windows-p)
-      (ngit-native-sha1 (ngit-native-read-bytes path 0 len))
+      (ngit-native-hash (ngit-native-read-bytes path 0 len))
     (let* ((address (ngit-native--buffer-address 0 (max 1 (min len ngit-pack--copy-chunk))))
            (stream (ngit-native-sha1-stream-open))
            (at 0))
@@ -171,7 +171,7 @@
               base (+ (ash (1+ base) 7) (logand c 127))))
       (setq base (- offset base)))
      ((eq type 'ref-delta)
-      (let ((width (or hash-width 20)))
+      (let ((width (or hash-width ngit-hash-raw)))
         (setq base (substring h p (+ p width)) p (+ p width)))))
     (vector type size (+ offset p) base)))
 
@@ -208,10 +208,11 @@ than the reads."
 (defun ngit-pack--idx-info (pack)
   "Return entries [BIN CRC OFFSET HEX] from PACK's v2 index."
   (let* ((n (aref pack 2))
-         (bytes (* n 28))
+         (width ngit-hash-raw)
+         (bytes (* n (+ width 8)))
          (owner (nl-ffi-memory-allocate (max 1 bytes)))
          (addr (nl-ffi-memory-address owner))
-         (crc-at (* n 20)) (off-at (* n 24)) out)
+         (crc-at (* n width)) (off-at (* n (+ width 4))) out)
     (unwind-protect
         (progn
           (unless (= (ngit-native--pread (aref pack 1) owner 1032 bytes) bytes)
@@ -221,9 +222,9 @@ than the reads."
                    (off (if (zerop (logand off #x80000000)) off
                           (let* ((j (logand off #x7fffffff))
                                  (b (ngit-native-read-bytes
-                                     (aref pack 1) (+ 1032 (* n 28) (* j 8)) 8)))
+                                     (aref pack 1) (+ 1032 (* n (+ width 8)) (* j 8)) 8)))
                             (logior (ash (ngit--be32 b 0) 32) (ngit--be32 b 4))))))
-              (let ((bin (ptr-read-bytes (+ addr (* i 20)) 20)))
+              (let ((bin (ptr-read-bytes (+ addr (* i width)) width)))
                 (push (vector bin (ngit-pack--ptr-be32 addr (+ crc-at (* i 4)))
                               off (ngit-object--hex bin))
                       out))))
@@ -263,11 +264,12 @@ needed: unmapped index, a wanted name stored twice, or an END not found."
         (let ((pos (ngit--pack-find pack (cdr name))))
           (when pos
             (when (and (< (1+ pos) n)
-                       (string= (ptr-read-bytes (+ map 1032 (* 20 (1+ pos))) 20)
+                       (string= (ptr-read-bytes
+                                 (+ map 1032 (* ngit-hash-raw (1+ pos))) ngit-hash-raw)
                                 (cdr name)))
               (throw 'full 'full))
             (push (vector (cdr name)
-                          (ngit-pack--ptr-be32 map (+ 1032 (* 20 n) (* 4 pos)))
+                          (ngit-pack--ptr-be32 map (+ 1032 (* ngit-hash-raw n) (* 4 pos)))
                           (ngit--pack-offset pack pos) (car name) nil)
                   found))))
       (when (> (* ngit-pack--pick-ratio (length found)) n)
@@ -290,7 +292,7 @@ needed: unmapped index, a wanted name stored twice, or an END not found."
                                     (setq head (ngit-pack--parse-header-windowed
                                                 path at cache))
                                     (ngit-pack--entry-end head cache)))))
-                    (unless (and end (<= end (- size 20))) (throw 'full 'full))
+                    (unless (and end (<= end (- size ngit-hash-raw))) (throw 'full 'full))
                     (aset info 4 end))))
             (nl-ffi-memory-release owner))))
       found)))
@@ -301,31 +303,32 @@ needed: unmapped index, a wanted name stored twice, or an END not found."
   "Validate PACK's pack and index checksums before copying trusted bytes."
   (let ((pack-path (aref pack 0)) (idx-path (aref pack 1)))
     (unless (gethash pack-path ngit-pack--validated-sources)
-      (let* ((pack-size (ngit-native-file-size pack-path))
-             (pack-sum (ngit-native-read-bytes pack-path (- pack-size 20) 20)))
-        (unless (string= pack-sum (ngit-pack--sha1-file pack-path (- pack-size 20)))
+      (let* ((width ngit-hash-raw)
+             (pack-size (ngit-native-file-size pack-path))
+             (pack-sum (ngit-native-read-bytes pack-path (- pack-size width) width)))
+        (unless (string= pack-sum (ngit-pack--sha1-file pack-path (- pack-size width)))
           (error "fatal: pack checksum mismatch in %s" pack-path))
         (let* ((idx (ngit--read-file idx-path))
                (n (length idx)))
-          (unless (and (>= n 40)
-                       (string= (substring idx (- n 40) (- n 20)) pack-sum)
-                       (string= (substring idx (- n 20))
-                                (ngit-native-sha1 (substring idx 0 (- n 20)))))
+          (unless (and (>= n (* 2 width))
+                       (string= (substring idx (- n (* 2 width)) (- n width)) pack-sum)
+                       (string= (substring idx (- n width))
+                                (ngit-native-hash (substring idx 0 (- n width)))))
             (error "fatal: pack index checksum mismatch in %s" idx-path)))
         (puthash pack-path t ngit-pack--validated-sources)))))
 
 (defun ngit-pack--hash-bytes (algorithm bytes)
   "Return BINARY hash of BYTES using Git hash ALGORITHM."
-  (if (equal algorithm "sha1")
-      (ngit-native-sha1 bytes)
-    (secure-hash 'sha256 bytes nil nil t)))
+  (if (equal algorithm ngit-hash-name)
+      (ngit-native-hash bytes)
+    (secure-hash (intern algorithm) bytes nil nil t)))
 
 (defun ngit-pack--hash-width (algorithm)
   (if (equal algorithm "sha256") 32 20))
 
 (defun ngit-pack--idx-bytes (records pack-sum &optional object-format)
   "Return an exact v2 index for RECORDS [BIN CRC OFFSET] and PACK-SUM."
-  (let* ((algorithm (or object-format "sha1"))
+  (let* ((algorithm (or object-format ngit-hash-name))
          (radix (if (>= (length records) 16384) 65536 256))
          (buckets (make-vector radix nil)) (fan (make-vector 256 0))
          names crcs offs large (large-i 0))
@@ -667,11 +670,11 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
               (cdr packed))))))
 
 (defun ngit-pack--normalize-oid (hex)
-  "Validate HEX as a 40-digit object name and return lowercase HEX."
-  (unless (and (stringp hex) (= (length hex) 40))
+  "Validate HEX as a full object name and return lowercase HEX."
+  (unless (and (stringp hex) (= (length hex) ngit-hash-hex))
     (error "ngit: invalid object name %s" hex))
   (let ((i 0) (upper nil) (valid t))
-    (while (and valid (< i 40))
+    (while (and valid (< i ngit-hash-hex))
       (let ((c (aref hex i)))
         (cond ((or (and (>= c ?0) (<= c ?9))
                    (and (>= c ?a) (<= c ?f))))
@@ -791,7 +794,7 @@ for one whose index is not needed either."
                ;; remain identical after a constant offset translation.
                ((and (> chosen-count 0) (= chosen-count (aref pack 2)))
                 (let* ((path (aref pack 0))
-                       (body (- (ngit-native-file-size path) 32))
+                       (body (- (ngit-native-file-size path) (+ 12 ngit-hash-raw)))
                        (shift (- position 12)))
                   (ngit-pack--copy-range path fd 12 body)
                   (dolist (info infos)
@@ -809,7 +812,7 @@ for one whose index is not needed either."
                        chosen
                        (path (aref pack 0))
                        (pack-size (ngit-native-file-size path))
-                       (pack-end (- pack-size 20))
+                       (pack-end (- pack-size ngit-hash-raw))
                        (header-owner (nl-ffi-memory-allocate ngit-pack--header-window))
                        (header-cache (vector header-owner
                                              (nl-ffi-memory-address header-owner)
@@ -949,8 +952,8 @@ for one whose index is not needed either."
 ;;;; Pack scanning and commands
 
 (defun ngit-pack--object-id (type data &optional object-format)
-  (if (equal object-format "sha256")
-      (secure-hash 'sha256
+  (if (and object-format (not (equal object-format ngit-hash-name)))
+      (secure-hash (intern object-format)
                    (concat (encode-coding-string
                             (format "%s %d\0" type (length data)) 'binary)
                            (string-as-unibyte data))
@@ -961,7 +964,7 @@ for one whose index is not needed either."
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
 DEPTH BASE-OID CRC]."
-  (let* ((algorithm (or object-format "sha1"))
+  (let* ((algorithm (or object-format ngit-hash-name))
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
          (head (ngit-native-read-bytes path 0 12)))
@@ -983,7 +986,7 @@ DEPTH BASE-OID CRC]."
       (unless (= position (- size hash-width))
         (error "fatal: pack has junk at the end"))
       (let ((expected (ngit-native-read-bytes path position hash-width))
-            (actual (if (equal algorithm "sha1")
+            (actual (if (equal algorithm ngit-hash-name)
                         (ngit-pack--sha1-file path position)
                       (ngit-pack--hash-bytes algorithm
                                              (ngit-native-read-bytes path 0 position)))))
@@ -1023,7 +1026,8 @@ DEPTH BASE-OID CRC]."
   "Index PATH at IDX-PATH; return its hexadecimal checksum and records."
   (let* ((records (ngit-pack--scan path))
          (size (ngit-native-file-size path))
-         (sum (ngit-native-read-bytes path (- size 20) 20)) index)
+         (sum (ngit-native-read-bytes path (- size ngit-hash-raw) ngit-hash-raw))
+         index)
     (dolist (r records)
       (push (vector (aref r 8) (aref r 11) (aref r 0)) index))
     (let ((tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid))))
@@ -1136,10 +1140,10 @@ DEPTH BASE-OID CRC]."
 (defun ngit-pack--plural (n)
   (if (= n 1) "object" "objects"))
 
-(defun ngit-cmd-verify-pack (repo args)
+(defun ngit-cmd-verify-pack (_repo args)
   ;; Match parse_options() and verify_pack_file() in builtin/verify-pack.c.
   (let ((verbose nil) (stat-only nil)
-        (repo-format (or (and repo (ngit-config-get repo "extensions.objectformat")) "sha1"))
+        (repo-format ngit-hash-name)
         (object-format nil) (end-options nil) files)
     (while args
       (let ((a (car args)))

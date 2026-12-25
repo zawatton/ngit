@@ -20,6 +20,41 @@
 
 (require 'ngit-windows (expand-file-name "ngit-windows.el" ngit-native--dir))
 
+;; The object format of the repository in use.  Discovery sets these with
+;; `ngit-hash-use' for every repository it opens; the defaults are SHA-1.
+;; Loops over index or pack entries read a width into a local variable once.
+(defvar ngit-hash-raw 20 "Bytes in a binary object name.")
+(defvar ngit-hash-hex 40 "Digits in a hexadecimal object name.")
+(defvar ngit-hash-name "sha1" "Object format name, as in extensions.objectFormat.")
+(defvar ngit-hash-null "0000000000000000000000000000000000000000"
+  "The all-zero object name in hex.")
+(defvar ngit-hash-empty-tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+(defvar ngit-hash-empty-blob "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+
+(defmacro ngit-hash-preserve (&rest body)
+  "Evaluate BODY, which may open another repository, keeping the format."
+  (declare (indent 0) (debug t))
+  `(let ((ngit-hash-name ngit-hash-name) (ngit-hash-raw ngit-hash-raw)
+         (ngit-hash-hex ngit-hash-hex) (ngit-hash-null ngit-hash-null)
+         (ngit-hash-empty-tree ngit-hash-empty-tree)
+         (ngit-hash-empty-blob ngit-hash-empty-blob))
+     ,@body))
+
+(defun ngit-hash-use (name)
+  "Select the object format NAME, \"sha1\" or \"sha256\"."
+  (unless (equal name ngit-hash-name)
+    (let ((long (equal name "sha256")))
+      (setq ngit-hash-name (if long "sha256" "sha1")
+            ngit-hash-raw (if long 32 20)
+            ngit-hash-hex (if long 64 40)
+            ngit-hash-null (make-string (if long 64 40) ?0)
+            ngit-hash-empty-tree
+            (if long "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+              "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+            ngit-hash-empty-blob
+            (if long "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+              "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")))))
+
 (defun ngit-native--defer-elf-loader (src)
   "Make nl-ffi load its ELF loader from SRC only when it is first used.
 nl-ffi.el loads nl-ffi-loader.el (2400 lines, about a tenth of ngit's
@@ -318,26 +353,31 @@ Use PARTIAL instead for a final record without a separator, when supplied."
   "Copy unibyte BYTES to ADDR."
   (ptr-write-bytes addr bytes))
 
-(defun ngit-native-sha1-pointer (source length)
-  "Return the SHA-1 of LENGTH bytes at SOURCE."
+(defun ngit-native-hash-pointer (source length)
+  "Return the repository's hash of LENGTH bytes at SOURCE."
   (let* ((windows (ngit-windows-p))
+         (long (= ngit-hash-raw 32))
+         (width ngit-hash-raw)
          (fn (ngit-native--codec-address (if windows "SHA1" "gnutls_hash_fast")))
-         (out (ngit-native--buffer-address 2 20)))
+         (out (ngit-native--buffer-address 2 32)))
     (cond
      (windows
+      (when long (error "ngit: SHA-256 repositories are not supported on Windows"))
       (unless (and (> fn 0) (= out (ptr-call fn source length out 0 0 0)))
         (error "ngit: SHA-1 crypto failure"))
-      (ptr-read-bytes out 20))
-     ((and (> fn 0) (= 0 (ptr-call fn 3 source length out 0 0)))
-      (ptr-read-bytes out 20))
+      (ptr-read-bytes out width))
+     ;; GnuTLS numbers SHA-1 3 and SHA-256 6.
+     ((and (> fn 0) (= 0 (ptr-call fn (if long 6 3) source length out 0 0)))
+      (ptr-read-bytes out width))
+     (long (concat (secure-hash 'sha256 (ptr-read-bytes source length) nil nil t)))
      (t (ngit-codec-checksum-sha1 source length)))))
 
-(defun ngit-native-sha1 (bytes)
-  "Return the twenty-byte SHA-1 of BYTES."
+(defun ngit-native-hash (bytes)
+  "Return the repository's binary hash of BYTES."
   (let* ((length (length bytes))
          (source (ngit-native--buffer-address 0 length)))
     (ptr-write-bytes source bytes)
-    (ngit-native-sha1-pointer source length)))
+    (ngit-native-hash-pointer source length)))
 
 (defun ngit-native-try-open (path)
   "Open PATH read-only and cache the descriptor; return nil when that fails."

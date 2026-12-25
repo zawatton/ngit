@@ -2,38 +2,43 @@
 
 (require 'ngit-pack-server)
 
+(declare-function ngit-tr--adopt-format "ngit-transport" (name version))
 (defun ngit-tr--inline-open (path)
-  (let* ((process-environment (ngit-transport--env 2))
-         (source (ngit-pack-server-repo path)))
+  (ngit-hash-preserve
+   (let* ((process-environment (ngit-transport--env 2))
+          (source (ngit-pack-server-repo path)))
     ;; A partial source must refuse to fetch, as upload-pack does.
     (unless (or (ngit--partial-p source) (ngit-shallow-oids source)
                 (ngit-config-get source "uploadpack.packobjectshook"))
       (vector 'ngit-inline-upload source process-environment
               (ngit-upload--refs source)
-              (equal (or (ngit-config-get source "lsrefs.unborn") "advertise") "advertise")))))
+              (equal (or (ngit-config-get source "lsrefs.unborn") "advertise") "advertise")
+              ngit-hash-name)))))
 
 (defun ngit-tr--inline-adv (conn prefixes)
   (let ((source (aref conn 1)) (process-environment (aref conn 2)) refs)
+    (ngit-tr--adopt-format (aref conn 5) 2)
     (dolist (ref (aref conn 3))
       (let ((name (car ref)) (oid (nth 1 ref)))
         (when (and (or oid (and (aref conn 4) (equal name "HEAD") (nth 2 ref)))
                    (or (null prefixes)
                        (seq-some (lambda (prefix) (string-prefix-p prefix name)) prefixes)))
           (push (list name oid (nth 2 ref) (ngit-upload--peeled source ref)) refs))))
-    (list (nreverse refs) '(("fetch" . "shallow") ("object-format" . "sha1")) 2)))
+    (list (nreverse refs) '(("fetch" . "shallow") (cons "object-format" ngit-hash-name)) 2)))
 
 (defun ngit-tr--inline-pack-matches-p (pack closure)
   (let ((count (aref pack 2)))
     (when (= count (hash-table-count closure))
-      (let ((names (ngit-native-read-bytes (aref pack 1) 1032 (* 20 count)))
+      (let* ((width ngit-hash-raw)
+            (names (ngit-native-read-bytes (aref pack 1) 1032 (* width count)))
             (offset 0) previous)
-        (and (= (length names) (* 20 count))
+        (and (= (length names) (* width count))
              (catch 'different
                (while (< offset (length names))
-                 (let ((oid (substring names offset (+ offset 20))))
+                 (let ((oid (substring names offset (+ offset width))))
                    (unless (and (gethash oid closure) (or (null previous) (string< previous oid)))
                      (throw 'different nil))
-                   (setq previous oid offset (+ offset 20))))
+                   (setq previous oid offset (+ offset width))))
                t))))))
 
 (defun ngit-tr--inline-copy-file (source destination)
@@ -48,7 +53,9 @@
     (when pack
       (ngit-pack--validate-source pack)
       (let* ((path (aref pack 0))
-             (sha (ngit-hex (ngit-native-read-bytes path (- (ngit-native-file-size path) 20) 20)))
+             (sha (ngit-hex (ngit-native-read-bytes
+                              path (- (ngit-native-file-size path) ngit-hash-raw)
+                              ngit-hash-raw)))
              (final (concat base "-" sha))
              (shared (ngit-repo-shared-mode repo))
              pack-temp idx-temp)

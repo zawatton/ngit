@@ -242,7 +242,7 @@ before it is a bad revision."
                 ;; backend, so these report git's defaults.
                 ((member a '("--show-object-format" "--show-object-format=storage"
                              "--show-object-format=input" "--show-object-format=output"))
-                 (ngit--emit "sha1\n"))
+                 (ngit--emit (concat ngit-hash-name "\n")))
                 ((string= a "--show-ref-format") (ngit--emit "files\n"))
                 ;; rev-parse.c:show_datestring prints the parsed limit, not
                 ;; the original date option spelling.

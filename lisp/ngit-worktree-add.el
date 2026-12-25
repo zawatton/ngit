@@ -9,7 +9,7 @@
 (defun ngit-worktree-add--initial-head-log (repo hex ident)
   (let ((file (expand-file-name "logs/HEAD" (ngit-repo-gitdir repo))))
     (ngit-repo-make-directory repo (file-name-directory file))
-    (ngit-write-file file (concat (make-string 40 ?0) " " hex " " ident "\n"))
+    (ngit-write-file file (concat ngit-hash-null " " hex " " ident "\n"))
     (ngit-repo-adjust-shared-permissions repo file)))
 
 (defun ngit-worktree-add--write-initial-head (hook-repo view value)
@@ -171,7 +171,7 @@
             (unless reason (ngit-delete-file locked))
             (setq ready t)
             (if (and checkout hex)
-                (ngit-hook-run view "post-checkout" (list (make-string 40 ?0) hex "1")
+                (ngit-hook-run view "post-checkout" (list ngit-hash-null hex "1")
                                nil '("GIT_DIR" "GIT_WORK_TREE"))
               0)))
       (unless ready

@@ -148,7 +148,7 @@ class NativeTest:
               (ngit-native-fd-close fd) (nl-ffi-memory-release memory))
             (unless (equal bytes (car (ngit-native-inflate-file target 0 7)))
               (error "binary zlib round trip failed"))
-            (list "NGIT-NATIVE-OK" (length (ngit-native-sha1 bytes)))))'''
+            (list "NGIT-NATIVE-OK" (length (ngit-native-hash bytes)))))'''
                                % (json.dumps(self.winpath(source)), json.dumps(self.winpath(packed))))
         assert b'("NGIT-NATIVE-OK" 20)' in output, output[-500:]
         output = self.evaluate('''(progn (require 'ngit-native)
@@ -161,7 +161,7 @@ class NativeTest:
             (setq rejected nil)
             (condition-case nil (nl-ffi-memory-release owner) (error (setq rejected t)))
             (unless rejected (error "double memory release accepted"))
-            (unless (equal (ngit-native-sha1 "abc")
+            (unless (equal (ngit-native-hash "abc")
                (unibyte-string 169 153 62 54 71 6 129 106 186 62 37 113 120 80 194 108 156 208 216 157))
               (error "known SHA1 mismatch"))
             (list "NGIT-OWNER-OK" (= 0 (% address 4096)))))''')

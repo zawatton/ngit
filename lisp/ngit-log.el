@@ -381,7 +381,8 @@ A split graph (commit-graphs/) or one with base graphs is not used."
              (chunks nil)
              (i 0))
         (when (and (= n size) (string= (substring s 0 4) "CGPH")
-                   (= (aref s 4) 1) (= (aref s 5) 1) (= (aref s 7) 0)
+                   (= (aref s 4) 1)
+                   (= (aref s 5) (if (= ngit-hash-raw 32) 2 1)) (= (aref s 7) 0)
                    (<= (+ 8 (* 12 (1+ nchunks))) n))
           (while (< i nchunks)
             (let ((p (+ 8 (* 12 i))))
@@ -395,7 +396,8 @@ A split graph (commit-graphs/) or one with base graphs is not used."
                 (edge (cdr (assoc "EDGE" chunks))))
             (when (and fan oidl cdat (<= (+ fan 1024) n))
               (let ((count (ngit--be32 s (+ fan 1020))))
-                (when (and (<= (+ oidl (* 20 count)) n) (<= (+ cdat (* 36 count)) n))
+                (when (and (<= (+ oidl (* ngit-hash-raw count)) n)
+                           (<= (+ cdat (* (+ ngit-hash-raw 16) count)) n))
                   (vector s fan oidl cdat edge count))))))))))
 
 (defun ngit--cg-graph (repo)
@@ -415,8 +417,9 @@ A split graph (commit-graphs/) or one with base graphs is not used."
          (found nil))
     (while (< lo hi)
       (let* ((mid (/ (+ lo hi) 2))
-             (at (+ oidl (* 20 mid)))
-             (r (compare-strings s at (+ at 20) bin 0 20)))
+             (width ngit-hash-raw)
+             (at (+ oidl (* width mid)))
+             (r (compare-strings s at (+ at width) bin 0 width)))
         (cond ((eq r t) (setq found mid lo hi))
               ((< r 0) (setq lo (1+ mid)))
               (t (setq hi mid)))))
@@ -424,17 +427,19 @@ A split graph (commit-graphs/) or one with base graphs is not used."
 
 (defun ngit--cg-commit (g pos)
   "The commit at position POS of graph G, remembering (G . POS) in it."
-  (let* ((at (+ (aref g 2) (* 20 pos)))
-         (c (ngit-commit (ngit-hex (substring (aref g 0) at (+ at 20))))))
+  (let* ((width ngit-hash-raw)
+         (at (+ (aref g 2) (* width pos)))
+         (c (ngit-commit (ngit-hex (substring (aref g 0) at (+ at width))))))
     (unless (aref c 12) (aset c 12 (cons g pos)))
     c))
 
 (defun ngit--cg-fill (g c pos)
   "Set the parents, date and tree of commit C from position POS of G."
   (let* ((s (aref g 0))
-         (at (+ (aref g 3) (* 36 pos)))
-         (p1 (ngit--be32 s (+ at 20)))
-         (p2 (ngit--be32 s (+ at 24)))
+         (width ngit-hash-raw)
+         (at (+ (aref g 3) (* (+ width 16) pos)))
+         (p1 (ngit--be32 s (+ at width)))
+         (p2 (ngit--be32 s (+ at width 4)))
          (parents nil))
     (unless (= p1 ngit--cg-no-parent)
       (push (ngit--cg-commit g p1) parents)
@@ -449,8 +454,9 @@ A split graph (commit-graphs/) or one with base graphs is not used."
     (aset c 2 parents)
     (aset c 11 parents)
     ;; The low 34 bits of the last two words: the committer date.
-    (aset c 3 (+ (* 4294967296 (% (ngit--be32 s (+ at 28)) 4)) (ngit--be32 s (+ at 32))))
-    (aset c 4 (ngit-hex (substring s at (+ at 20))))
+    (aset c 3 (+ (* 4294967296 (% (ngit--be32 s (+ at width 8)) 4))
+                 (ngit--be32 s (+ at width 12))))
+    (aset c 4 (ngit-hex (substring s at (+ at width))))
     (aset c 10 'graph)
     c))
 
@@ -624,17 +630,17 @@ parsed entry by entry."
             (if m
                 (let ((oid-at (+ hit (length key))))
                   (setq found (cons (string-to-number (substring data m hit) 8)
-                                    (substring data oid-at (+ oid-at 20)))))
+                                    (substring data oid-at (+ oid-at ngit-hash-raw)))))
               (setq pos (1+ hit)))))))
     found))
 
 (defun ngit--tree-entry-start-p (data m)
   "Non-nil when an entry of tree DATA starts at M."
   (or (= m 0)
-      (and (>= m 22)
+      (and (>= m (+ ngit-hash-raw 2))
            ;; The previous entry ends with NUL and a 20-byte name; check the
            ;; NUL that precedes the previous name's object id.
-           (= (aref data (- m 21)) 0))))
+           (= (aref data (- m ngit-hash-raw 1)) 0))))
 
 (defun ngit--ps-literal-only-p ()
   (not (seq-find (lambda (item) (cdr item)) ngit--rv-paths)))
@@ -2213,7 +2219,7 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
 
 (defun ngit--rev-commit (repo rev &optional accept-other resolved)
   "The commit REV names, nil for an unknown name, or `other' if allowed."
-  (let ((hex (if (or resolved (and ngit--log-source-label (ngit-hex-p rev 40)))
+  (let ((hex (if (or resolved (and ngit--log-source-label (ngit-hex-p rev ngit-hash-hex)))
                  rev (ngit-rev-try repo rev))))
     (when hex
       (if (and accept-other ngit--rev-reflog-walk
@@ -3580,7 +3586,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                 ngit-diff--raw-no-abbrev nil no-abbrev-requested nil))
          ((string= a "--no-abbrev")
           (when reflog (setq abbrev-commit nil))
-          (setq ngit--merge-abbrev 'full ngit--pp-abbrev 40 ngit-diff--abbrev-length nil
+          (setq ngit--merge-abbrev 'full ngit--pp-abbrev ngit-hash-hex ngit-diff--abbrev-length nil
                 ngit-diff--raw-no-abbrev t no-abbrev-requested t))
          ((ngit-xdiff--whitespace-option a)
           (push (ngit-xdiff--whitespace-option a) ngit-xdiff--whitespace-options))
@@ -3816,7 +3822,7 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
       (setq ngit--ld-copies (max 1 (or ngit--ld-copies 0))))
     (when raw-requested
       (when no-abbrev-requested
-        (setq abbrev-commit nil ngit--pp-abbrev 40))
+        (setq abbrev-commit nil ngit--pp-abbrev ngit-hash-hex))
       (unless no-abbrev-requested
         (when ngit-diff--abbrev-length
           (setq ngit--pp-abbrev ngit-diff--abbrev-length

@@ -664,6 +664,7 @@ sh test/hunk-utf8-check.sh # hunk headers with multibyte/invalid UTF-8 (needs py
 sh test/untracked-cache.sh [PAUSE] # core.untrackedCache reuse and invalidation against git
 sh test/commit-attr-summary.sh  # commit summaries with index-only .gitattributes
 python3 test/sparse-checkout.py  # sparse checkouts: a table against git, then git and ngit alternating at random
+python3 test/sha256.py           # SHA-256 repositories against git; parts: init local work gc nested transport packed random widths bundle commands history thin http refuse negative
 sh test/switch-dwim.sh          # checkout/switch name resolution: tags and commits before remote guesses
 sh test/clone-checkout-parallel.sh # clone's checkout: git, one process and several; failures and hostile trees
 python3 test/pack-index-parallel.py # received packs indexed by several processes; bad deltas (needs strace)

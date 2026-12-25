@@ -416,7 +416,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
   (let* ((st (ngit-wt-lstat destination))
          (pos (aref entry 4))
          (flags (aref entry 5))
-         (flags (if (and pos (/= 0 (logand (aref (aref index 1) (+ pos 60)) #x80))
+         (flags (if (and pos (/= 0 (logand (aref (aref index 1) (+ pos 40 ngit-hash-raw)) #x80))
                          (not (memq 'assume-unchanged flags)))
                     (cons 'assume-unchanged flags)
                   flags)))

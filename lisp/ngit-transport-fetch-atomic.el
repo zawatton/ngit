@@ -22,7 +22,7 @@
             (ngit--die "fatal: atomic fetch of symbolic ref '%s' is not supported" ref))
           (unless (equal current old)
             (ngit--die "fatal: cannot lock ref '%s': is at %s but expected %s"
-                       ref (or current (make-string 40 ?0)) (or old (make-string 40 ?0))))
+                       ref (or current ngit-hash-null) (or old ngit-hash-null)))
           (when new (ngit-write-file lock (concat new "\n")))
           (setq prepared t)
           lock)
@@ -107,7 +107,7 @@ RECEIVE is the ordered receive command list, when supplied by receive-pack."
               (ngit--append-reflog repo "HEAD" (nth 2 head-update) (nth 1 head-update)
                                    (ngit--branch-ident repo) (nth 3 head-update)))
             (when head-delete
-              (ngit--append-reflog repo "HEAD" (nth 1 head-delete) (make-string 40 ?0)
+              (ngit--append-reflog repo "HEAD" (nth 1 head-delete) ngit-hash-null
                                    (ngit--branch-ident repo) (or (getenv "GIT_REFLOG_ACTION") "push")))
             (when packed-lock
               (dolist (ref drop)

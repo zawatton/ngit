@@ -200,7 +200,7 @@
                  (unless (string-match-p "\\`[+-]?[0-9]+\\'" value)
                    (ngit--die-with 129 "error: option `abbrev' expects a numerical value"))
                  (let ((width (string-to-number value)))
-                   (setq abbrev (if (zerop width) 0 (min 40 (max 4 width)))))))
+                   (setq abbrev (if (zerop width) 0 (min ngit-hash-hex (max 4 width)))))))
               ((and (not (equal a "-")) (string-prefix-p "-" a))
                (require 'ngit-cli-options)
                (or (ngit-cli-options--option-error

@@ -480,7 +480,7 @@ QUIET drops what it has to say."
     (while (and value (string-prefix-p "ref: " value) (< depth 6))
       (setq name (substring value 5) value (ngit-read-ref repo name)
             depth (1+ depth)))
-    (if (and value (ngit-hex-p value 40)) (downcase value)
+    (if (and value (ngit-hex-p value ngit-hash-hex)) (downcase value)
       (unless (ngit-am--get :quiet)
         (ngit-native-write-stderr "applying to an empty history\n"))
       ;; An absent symref target is unborn. A present, invalid ref cannot

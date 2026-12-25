@@ -246,13 +246,13 @@ color.diff, else color.ui.  Output is never a terminal here, so only
   (ngit-forget-loose-names))
 
 (defun ngit--common-hex-digits (a b &optional start)
-  "Number of leading hex digits shared by the 20-byte names A and B.
+  "Number of leading hex digits shared by the binary names A and B.
 B's name starts at byte START (default 0), so a pack's name table needs
 no substring."
-  (let ((i 0) (s (or start 0)))
-    (while (and (< i 20) (= (aref a i) (aref b (+ s i)))) (setq i (1+ i)))
-    (if (= i 20)
-        40
+  (let ((i 0) (s (or start 0)) (width ngit-hash-raw))
+    (while (and (< i width) (= (aref a i) (aref b (+ s i)))) (setq i (1+ i)))
+    (if (= i width)
+        (* 2 width)
       (+ (* 2 i) (if (= (/ (aref a i) 16) (/ (aref b (+ s i)) 16)) 1 0)))))
 
 (defun ngit--abbrev-len (repo bin len)
@@ -262,7 +262,10 @@ This runs once per pack for every name `log --format=%h' prints, so
 the loop is open-coded: a neighbour whose second byte differs from
 BIN's shares at most three digits and is skipped without counting."
   (let ((cur len) (b0 (aref bin 0)) (b1 (aref bin 1))
-        (packs (ngit-repo-packs repo)))
+        (packs (ngit-repo-packs repo))
+        (width ngit-hash-raw)
+        ;; A neighbour sharing this many digits or more is not counted.
+        (top (- ngit-hash-hex 8)))
     (while packs
       (let ((map (ngit--pack-map (car packs))))
         (if map
@@ -270,38 +273,38 @@ BIN's shares at most three digits and is skipped without counting."
                    (names (+ map 1032))
                    ;; A corrupt fanout must not lead past the mapping.
                    (hi (min (cdr r) (aref (car packs) 2))) (lo (min (car r) hi))
-                   (pos (ngit--map-lower-bound names lo hi bin 20))
+                   (pos (ngit--map-lower-bound names lo hi bin width))
                    (next (if (and (< pos hi)
-                                  (= 0 (ngit--map-compare (+ names (* 20 pos)) bin 20)))
+                                  (= 0 (ngit--map-compare (+ names (* width pos)) bin width)))
                              (1+ pos)
                            pos))
                    (prev (1- pos)))
               (when (and (< next hi)
-                         (or (< cur 4) (= (ptr-read-u8 (+ names (* 20 next)) 1) b1)))
-                (let ((c (ngit--map-common-hex-digits bin (+ names (* 20 next)))))
-                  (when (and (< c 32) (>= c cur)) (setq cur (1+ c)))))
+                         (or (< cur 4) (= (ptr-read-u8 (+ names (* width next)) 1) b1)))
+                (let ((c (ngit--map-common-hex-digits bin (+ names (* width next)))))
+                  (when (and (< c top) (>= c cur)) (setq cur (1+ c)))))
               (when (and (>= prev lo)
-                         (or (< cur 4) (= (ptr-read-u8 (+ names (* 20 prev)) 1) b1)))
-                (let ((c (ngit--map-common-hex-digits bin (+ names (* 20 prev)))))
-                  (when (and (< c 32) (>= c cur)) (setq cur (1+ c))))))
+                         (or (< cur 4) (= (ptr-read-u8 (+ names (* width prev)) 1) b1)))
+                (let ((c (ngit--map-common-hex-digits bin (+ names (* width prev)))))
+                  (when (and (< c top) (>= c cur)) (setq cur (1+ c))))))
       (let* ((slice (ngit--pack-slice (car packs) b0))
-             (count (/ (length slice) 20)))
+             (count (/ (length slice) width)))
         (when (> count 0)
           (let* ((pos (ngit--slice-lower-bound slice bin))
                  (next (if (and (< pos count)
-                                (eq t (compare-strings slice (* 20 pos) (+ 20 (* 20 pos))
-                                                       bin 0 20)))
+                                (eq t (compare-strings slice (* width pos) (+ width (* width pos))
+                                                       bin 0 width)))
                            (1+ pos)
                          pos))
                  (prev (1- pos)))
             (when (and (< next count)
-                       (or (< cur 4) (= (aref slice (+ (* 20 next) 1)) b1)))
-              (let ((c (ngit--common-hex-digits bin slice (* 20 next))))
-                (when (and (< c 32) (>= c cur)) (setq cur (1+ c)))))
+                       (or (< cur 4) (= (aref slice (+ (* width next) 1)) b1)))
+              (let ((c (ngit--common-hex-digits bin slice (* width next))))
+                (when (and (< c top) (>= c cur)) (setq cur (1+ c)))))
             (when (and (>= prev 0)
-                       (or (< cur 4) (= (aref slice (+ (* 20 prev) 1)) b1)))
-              (let ((c (ngit--common-hex-digits bin slice (* 20 prev))))
-                (when (and (< c 32) (>= c cur)) (setq cur (1+ c))))))))))
+                       (or (< cur 4) (= (aref slice (+ (* width prev) 1)) b1)))
+              (let ((c (ngit--common-hex-digits bin slice (* width prev))))
+                (when (and (< c top) (>= c cur)) (setq cur (1+ c))))))))))
       (setq packs (cdr packs)))
     (let* ((hex (ngit-hex bin))
            (rest (substring hex 2))
@@ -309,9 +312,9 @@ BIN's shares at most three digits and is skipped without counting."
       (dolist (f (gethash prefix (ngit-loose-names repo (substring hex 0 2))))
         (unless (string= f rest)
           (let ((i 2))
-            (while (and (< i 38) (= (aref f i) (aref rest i))) (setq i (1+ i)))
+            (while (and (< i (- ngit-hash-hex 2)) (= (aref f i) (aref rest i))) (setq i (1+ i)))
             (let ((c (+ 2 i)))
-              (when (and (< c 32) (>= c cur)) (setq cur (1+ c))))))))
+              (when (and (< c top) (>= c cur)) (setq cur (1+ c))))))))
     cur))
 
 (defun ngit-abbrev (repo hex &optional len)
@@ -327,9 +330,9 @@ BIN's shares at most three digits and is skipped without counting."
       (clrhash ngit--abbrev-cache)
       (setq ngit--abbrev-cache-context (cons repo len)))
     (or (and default (gethash hex ngit--abbrev-cache))
-        (let* ((abbrev (if (or (>= len 40) (null repo))
-                           (substring hex 0 (min 40 len))
-                         (substring hex 0 (min 40 (ngit--abbrev-len repo (ngit-unhex hex) len))))))
+        (let* ((abbrev (if (or (>= len ngit-hash-hex) (null repo))
+                           (substring hex 0 (min ngit-hash-hex len))
+                         (substring hex 0 (min ngit-hash-hex (ngit--abbrev-len repo (ngit-unhex hex) len))))))
           (when default (puthash hex abbrev ngit--abbrev-cache))
           abbrev))))
 
@@ -640,7 +643,7 @@ before it is a bad revision."
                 ;; backend, so these report git's defaults.
                 ((member a '("--show-object-format" "--show-object-format=storage"
                              "--show-object-format=input" "--show-object-format=output"))
-                 (ngit--emit "sha1\n"))
+                 (ngit--emit (concat ngit-hash-name "\n")))
                 ((string= a "--show-ref-format") (ngit--emit "files\n"))
                 ;; rev-parse.c:show_datestring prints the parsed limit, not
                 ;; the original date option spelling.
@@ -1271,7 +1274,8 @@ before status prints anything."
                                                (ngit-cli--completion-option-names (car cmd)) " ")
                                      "\n"))
                       0)
-                  (let* ((ngit--quote-policy-repo
+                  (let* ((ngit-command-name (car cmd))
+                         (ngit--quote-policy-repo
                           (if (or (member (car cmd) '("init" "clone" "upload-pack" "receive-pack"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")

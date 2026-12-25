@@ -129,7 +129,7 @@ probing a transport URL, only reports bad capabilities."
 (defun ngit-bundle-check-prerequisites (repo header &optional quiet)
   "Return non-nil when REPO has every prerequisite of HEADER."
   (let ((missing (seq-remove (lambda (oid)
-                               (and (= (length oid) 40)
+                               (and (= (length oid) ngit-hash-hex)
                                     (ngit-object-exists-p repo (ngit-unhex oid))))
                              (ngit-bundle-prerequisites header))))
     (when (and missing (not quiet))
@@ -148,9 +148,10 @@ A thin pack is completed from REPO.  CHECK is as for
          (dir (expand-file-name "objects/pack" (ngit-repo-commondir repo)))
          temp fd failure)
     (cond
-     ((not (equal (ngit-bundle-algorithm header) "sha1"))
-      (setq failure "fatal: pack is corrupted (SHA1 mismatch)"))
-     ((< (- size start) 32) (setq failure "fatal: early EOF"))
+     ((not (equal (ngit-bundle-algorithm header) ngit-hash-name))
+      (setq failure (if (= ngit-hash-raw 20) "fatal: pack is corrupted (SHA1 mismatch)"
+                      "fatal: early EOF")))
+     ((< (- size start) (+ 12 ngit-hash-raw)) (setq failure "fatal: early EOF"))
      (t
       (ngit-create-directory dir t)
       (setq temp (make-temp-file (expand-file-name "incoming-" dir))
@@ -382,7 +383,7 @@ A thin pack is completed from REPO.  CHECK is as for
   "The object NAME denotes, or nil."
   (let* ((ngit-rev-quietly t)
          (raw (ngit-rev-try repo name)))
-    (and raw (ngit-hex-p raw 40) raw)))
+    (and raw (ngit-hex-p raw ngit-hash-hex) raw)))
 
 (defun ngit-bundle--commit (repo name)
   (let ((oid (ngit-bundle--object repo name)))
@@ -581,9 +582,12 @@ uninteresting because their tag is outside the date limits."
                        (require 'ngit-transport-process)
                        (ngit-transport-tty-p)))))
     (unless repo (ngit--die "fatal: Need a repository to create a bundle."))
-    (when (= version -1) (setq version 2))
+    ;; Only version 3 can name a format other than SHA-1.
+    (when (= version -1) (setq version (if (= ngit-hash-raw 20) 2 3)))
     (unless (memq version '(2 3))
       (ngit--die "fatal: unsupported bundle version %d" version))
+    (when (and (= version 2) (= ngit-hash-raw 32))
+      (ngit--die "fatal: cannot write bundle version 2 with algorithm sha256"))
     (let* ((top (ngit-repo-toplevel repo))
            (name (ngit-bundle--relative repo file))
            (path (and (not (equal file "-"))
@@ -621,7 +625,7 @@ uninteresting because their tag is outside the date limits."
                    (header
                     (concat
                      (format "# v%d git bundle\n" version)
-                     (if (= version 3) "@object-format=sha1\n" "")
+                     (if (= version 3) (concat "@object-format=" ngit-hash-name "\n") "")
                      (mapconcat (lambda (c)
                                   (ngit-parse-commit-object repo c)
                                   (concat "-" (ngit--c-hex c) " "

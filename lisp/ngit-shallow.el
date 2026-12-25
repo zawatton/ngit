@@ -13,7 +13,7 @@
     (when (file-exists-p path)
       (let ((oids (split-string (ngit--read-file path) "\n" t)))
         (dolist (oid oids)
-          (unless (ngit-hex-p oid 40)
+          (unless (ngit-hex-p oid ngit-hash-hex)
             (error "fatal: invalid shallow line: %s" oid)))
         (mapcar #'downcase oids)))))
 

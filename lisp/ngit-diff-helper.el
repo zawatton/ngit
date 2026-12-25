@@ -230,12 +230,12 @@ handed to the program as it is; a string names the file."
   (cond
    ((not (or bin data)) (list nil "/dev/null" "." "."))
    ((and worktree (= (logand mode #o170000) #o100000))
-    (list nil (if (stringp worktree) worktree path) (make-string 40 ?0) (format "%06o" mode)))
+    (list nil (if (stringp worktree) worktree path) ngit-hash-null (format "%06o" mode)))
    ((and (not worktree) repo (ngit-diff-helper--worktree-current-p repo path bin))
     (list nil path (ngit-hex bin) (format "%06o" mode)))
    (t (let ((file (ngit-diff-helper--temp
                    repo path mode (or data (ngit--diff-blob repo mode bin)))))
-        (list t file (if worktree (make-string 40 ?0) (ngit-hex bin)) (format "%06o" mode))))))
+        (list t file (if worktree ngit-hash-null (ngit-hex bin)) (format "%06o" mode))))))
 
 (defun ngit-diff-helper-run-external (repo external name other sides metainfo &optional quiet)
   "Run EXTERNAL, (COMMAND . TRUST), for NAME; return whether it found changes.

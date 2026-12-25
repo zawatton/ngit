@@ -138,7 +138,7 @@
       (setq mode (match-string 1 first) oid (match-string 2 first) name (match-string 3 first)))
      (first (setq mode first oid (pop args) name (pop args))))
     (unless (and mode (string-match-p "\\`[0-7]+\\'" mode)
-                 oid (ngit-hex-p oid 40) name)
+                 oid (ngit-hex-p oid ngit-hash-hex) name)
       (ngit--die-with 129 "error: option 'cacheinfo' expects <mode>,<sha1>,<path>"))
     (let* ((path (encode-coding-string name 'utf-8))
            (number (string-to-number mode 8))
@@ -170,7 +170,7 @@
     (unless (and entry (= (aref entry 3) 0))
       (ngit--die "fatal: Unable to mark file %s" (or path arg)))
     (let ((flags (copy-sequence (aref entry 5))))
-      (when (and pos (>= (aref raw (+ pos 60)) 128))
+      (when (and pos (>= (aref raw (+ pos 40 ngit-hash-raw)) 128))
         (push 'assume-unchanged flags))
       (if (eq (not (null (memq flag flags))) (cdr mark))
           entries

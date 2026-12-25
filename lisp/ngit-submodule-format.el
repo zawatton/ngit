@@ -124,7 +124,7 @@ work tree and are not used when REVERSE is set."
   "Show the diff of the submodule at PATH from LEFT to RIGHT.
 A nil LEFT is the empty tree; a nil RIGHT the work tree, and `empty' the
 empty tree."
-  (let* ((empty "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+  (let* ((empty ngit-hash-empty-tree)
          (src (concat (or ngit-diff-format--src-prefix "a/") path "/"))
          (dst (concat (or ngit-diff-format--dst-prefix "b/") path "/"))
          (args (append

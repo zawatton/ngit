@@ -283,7 +283,7 @@ Return nil for zero, or its clamped diff abbreviation width."
     (when negative (setq number (- number)))
     (let* ((low (logand number #xffffffff))
            (width (if (>= low #x80000000) (- low #x100000000) low)))
-      (and (/= width 0) (max 4 (min 40 width))))))
+      (and (/= width 0) (max 4 (min ngit-hash-hex width))))))
 
 (defun ngit-diff-no-index--run (repo args kind)
   "Run diff --no-index ARGS, colored as `ngit-cmd-diff--repo' colors.

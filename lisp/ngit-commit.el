@@ -504,7 +504,7 @@ ALLOW-DEFAULT permits fallback identity fields when listing variables."
     (when (ngit--reflog-enabled-p repo ref file)
       (ngit-repo-make-directory repo (file-name-directory file))
       (ngit-write-file
-       file (concat (or old (make-string 40 ?0)) " " new " " ident
+       file (concat (or old ngit-hash-null) " " new " " ident
                     (and msg (concat "\t" (ngit--reflog-message msg))) "\n")
        nil t)
       (ngit-repo-adjust-shared-permissions repo file))))
@@ -530,8 +530,8 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
             (let ((current (ngit-resolve-ref repo ref)))
               (unless (equal current old)
                 (ngit--die "fatal: cannot lock ref '%s': is at %s but expected %s"
-                           ref (or current (make-string 40 ?0))
-                           (or old (make-string 40 ?0))))))
+                           ref (or current ngit-hash-null)
+                           (or old ngit-hash-null)))))
           (setq input
                 (ngit-ref-prepare
                  repo (if (string= ref "HEAD") (list (list old new "HEAD"))

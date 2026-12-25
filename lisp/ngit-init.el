@@ -80,11 +80,12 @@
           (if (cdr extensions) "s" "")
           (mapconcat #'identity (nreverse extensions) "\n\t")))
 
-(defun ngit-init--repository-format (dir)
-  "Check the repository format declared in DIR/config."
+(defun ngit-init--repository-format (dir &optional repo)
+  "Check the repository format declared in DIR/config.
+REPO, when given, makes messages name the file as Git does."
   (let ((file (concat (file-name-as-directory dir) "config")))
     (when (file-exists-p file)
-      (let* (version object storage unknown version-one
+      (let* (version storage unknown version-one
             (ngit--config-entry-callback
              (lambda (entry)
                (let ((key (car entry)) (value (cdr entry)))
@@ -96,7 +97,6 @@
                      (pcase name
                        ("objectformat"
                         (ngit-init--extension-value key value '("sha1" "sha256"))
-                        (setq object value)
                         (push name version-one))
                        ("refstorage"
                         (ngit-init--extension-value key value '("files" "reftable"))
@@ -108,7 +108,8 @@
                         (ngit--config-boolean-value value key))
                        ("noop" nil)
                        (_ (push name unknown))))))))))
-        (ngit--config-read file nil nil nil file)
+        (ngit--config-read file repo nil nil
+                           (if repo (ngit--config-display-file file repo) file))
         (cond
          ((and version (> version 1))
           (format "Expected git repo version <= 1, found %d" version))
@@ -116,8 +117,6 @@
           (ngit-init--extension-problem "repo version is 0, but v1-only" version-one))
          ((and (eq version 1) unknown)
           (ngit-init--extension-problem "unknown repository" unknown))
-         ((and (eq version 1) (equal object "sha256"))
-          (format "hash algorithm '%s' is not supported by ngit" object))
          ((and (eq version 1) (equal storage "reftable"))
           (format "ref storage format '%s' is not supported by ngit" storage)))))))
 
@@ -232,6 +231,13 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
     (ngit-init--mkdir common nil)
     (ngit-init--template template common shared)
     (setq reinit (or (file-exists-p head) (file-symlink-p head)))
+    (if reinit
+        (let ((existing (or (ngit-config-get repo "extensions.objectformat") "sha1"))
+              (asked (plist-get options :object-format)))
+          (when (and asked (not (equal asked existing)))
+            (ngit--die "fatal: attempt to reinitialize repository with different hash"))
+          (ngit-hash-use existing))
+      (ngit-hash-use (ngit-init--object-format options)))
     (unless shared-value
       (setq shared-spec (ngit-init--shared (ngit-config-get repo "core.sharedrepository")
                                            "core.sharedrepository")
@@ -243,7 +249,9 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
       (ngit-init--mkdir (expand-file-name "tags" refs) shared))
     ;; One write of a new file instead of one per key.
     (let (writes)
-      (push (cons "core.repositoryformatversion" "0") writes)
+      (push (cons "core.repositoryformatversion"
+                  (if (equal ngit-hash-name "sha256") "1" "0"))
+            writes)
       (push (cons "core.filemode" (if (ngit-windows-p) "false" "true")) writes)
       (when (ngit-windows-p) (push (cons "core.symlinks" "false") writes))
       (push (cons "core.bare" (if bare "true" "false")) writes)
@@ -254,6 +262,8 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
         (when (and (not (plist-get options :separate))
                    (not (equal gitdir (file-name-as-directory dotgit))))
           (push (cons "core.worktree" (directory-file-name root)) writes)))
+      (when (equal ngit-hash-name "sha256")
+        (push (cons "extensions.objectformat" "sha256") writes))
       (ngit-config-set-batch repo (nreverse writes)))
     (let ((new-head (ngit-init--head repo branch (or (not (plist-member options :quiet))
                                                     (plist-get options :quiet)))))
@@ -336,19 +346,30 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
         (nl-ffi-memory-release from)
         (nl-ffi-memory-release to)))))
 
+(defun ngit-init--object-format (options)
+  "Return the object format that OPTIONS, the environment or config ask for."
+  (let ((selected (or (plist-get options :object-format) (getenv "GIT_DEFAULT_HASH"))))
+    (when (and selected (not (member selected '("sha1" "sha256"))))
+      (ngit--die "fatal: unknown hash algorithm '%s'" selected))
+    (unless selected
+      (let ((configured (ngit-init--global "init.defaultobjectformat")))
+        (when (stringp configured)
+          (if (member configured '("sha1" "sha256"))
+              (setq selected configured)
+            (ngit-native-write-stderr
+             (format "warning: unknown hash algorithm '%s'\n" configured))))))
+    (or selected "sha1")))
+
 (defun ngit-init--resolve-formats (options check-unsupported)
-  (dolist (spec '((:object-format "GIT_DEFAULT_HASH" "init.defaultobjectformat"
-                                  "sha1" "sha256" "hash algorithm")
-                  (:ref-format "GIT_DEFAULT_REF_FORMAT" "init.defaultrefformat"
-                               "files" "reftable" "ref storage format")))
-    (let ((option (plist-get options (car spec))))
-      (if check-unsupported
-          (let ((selected (or option (getenv (nth 1 spec))
-                              (ngit-init--global (nth 2 spec)))))
-            (when (equal selected (nth 4 spec))
-              (ngit--die "fatal: %s '%s' is not supported by ngit"
-                         (nth 5 spec) selected)))
-        (apply #'ngit-init--format option (cdr spec))))))
+  (ngit-init--object-format options)
+  (let ((option (plist-get options :ref-format)))
+    (if check-unsupported
+        (when (equal (or option (getenv "GIT_DEFAULT_REF_FORMAT")
+                         (ngit-init--global "init.defaultrefformat"))
+                     "reftable")
+          (ngit--die "fatal: ref storage format 'reftable' is not supported by ngit"))
+      (ngit-init--format option "GIT_DEFAULT_REF_FORMAT" "init.defaultrefformat"
+                         "files" "reftable" "ref storage format"))))
 
 (defun ngit-cmd-init (_repo args)
   "Implement Git's init command for ARGS."

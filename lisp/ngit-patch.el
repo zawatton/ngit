@@ -952,15 +952,15 @@ APPLIED tells whether the patches were applied."
                        (memq 'ita (aref entry 5)))
               (let* ((index (ngit-read-index repo)) (raw (aref index 1))
                      (entries (aref index 0)) (last (aref entries (1- (length entries))))
-                     (pos (aref last 4)) (flags (ngit--be16 raw (+ pos 60)))
-                     (hdr (if (= 0 (logand flags #x4000)) 62 64))
+                     (pos (aref last 4)) (flags (ngit--be16 raw (+ pos 40 ngit-hash-raw)))
+                     (hdr (+ (if (= 0 (logand flags #x4000)) 42 44) ngit-hash-raw))
                      (ext (if (= (aref index 2) 4)
                               (1+ (ngit--byte-pos raw 0
                                                 (cdr (ngit--index-varint raw (+ pos hdr)))))
                             (+ pos (logand (+ hdr (length (aref last 0)) 8) -8))))
                      (bit (seq-position entries entry #'eq))
                      (monitor (ngit-config-get repo "core.fsmonitor")) valid)
-                (while (< (+ ext 8) (- (length raw) 20))
+                (while (< (+ ext 8) (- (length raw) ngit-hash-raw))
                   (let ((len (ngit--be32 raw (+ ext 4))))
                     (when (and (equal (substring raw ext (+ ext 4)) "FSMN")
                                (and monitor (not (member (downcase monitor)
@@ -1302,7 +1302,7 @@ APPLIED tells whether the patches were applied."
                           (ngit-write-object repo "blob" "")
                         (if gitlink
                           (progn
-                            (unless (string-match "\\`Subproject commit \\([0-9a-fA-F]\\{40\\}\\)" data)
+                            (unless (string-match "\\`Subproject commit \\([0-9a-fA-F]\\{40,64\\}\\)" data)
                               (ngit--die-with 1 "error: corrupt patch for submodule %s" path))
                             (ngit-unhex (match-string 1 data)))
                         (ngit-write-object repo "blob" data))))

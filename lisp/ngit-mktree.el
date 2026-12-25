@@ -6,7 +6,10 @@
 
 (defun ngit-mktree--entry (repo line nul missing)
   (let ((case-fold-search nil))
-    (unless (string-match "\\`\\([0-7]+\\) \\([^ ]+\\) \\([0-9a-fA-F]\\{40\\}\\)\t\\(\\(?:.\\|\n\\)*\\)\\'" line)
+    (unless (string-match (if (= ngit-hash-hex 40)
+                              "\\`\\([0-7]+\\) \\([^ ]+\\) \\([0-9a-fA-F]\\{40\\}\\)\t\\(\\(?:.\\|\n\\)*\\)\\'"
+                            "\\`\\([0-7]+\\) \\([^ ]+\\) \\([0-9a-fA-F]\\{64\\}\\)\t\\(\\(?:.\\|\n\\)*\\)\\'")
+                          line)
       (ngit--die "fatal: input format error: %s" (car (split-string line "\0"))))
     (let* ((mode (string-to-number (match-string 1 line) 8))
            (type (match-string 2 line))

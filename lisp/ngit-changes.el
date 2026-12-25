@@ -90,8 +90,8 @@ base costs microseconds per call on NeLisp.")
     (cons (list (or (gethash text ngit--tree-mode-values)
                     (puthash text (string-to-number text 8) ngit--tree-mode-values))
                 (substring data (1+ sp) nul)
-                (substring data (1+ nul) (+ nul 21)))
-          (+ nul 21))))
+                (substring data (1+ nul) (+ nul 1 ngit-hash-raw)))
+          (+ nul 1 ngit-hash-raw))))
 
 (defun ngit--tree-same-run (a pa b pb)
   "Length of the whole entries that raw trees A at PA and B at PB share.
@@ -101,11 +101,12 @@ parsed.  Commits usually change a few entries of a large tree."
   (let ((cmp (compare-strings a pa nil b pb nil)))
     (if (eq cmp t)
         (- (length a) pa)
-      (let ((limit (+ pa (1- (abs cmp)))) (p pa) (next nil))
+      (let ((limit (+ pa (1- (abs cmp)))) (p pa) (next nil)
+            (tail (1+ ngit-hash-raw)))
         (while (and (< p limit)
                     (setq next (ngit--byte-pos a 0 p))
-                    (<= (+ next 21) limit))
-          (setq p (+ next 21)))
+                    (<= (+ next tail) limit))
+          (setq p (+ next tail)))
         (- p pa)))))
 
 (defun ngit--diff-trees (repo a b prefix emit)
@@ -208,8 +209,6 @@ parsed.  Commits usually change a few entries of a large tree."
 
 ;;;; Index versus work tree
 
-(defconst ngit-index--empty-blob (ngit-unhex "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"))
-
 (defun ngit--stat-clean-p (index e st)
   "Non-nil when the cached stat data of E matches lstat ST and is not racy.
 Compares mtime, ctime, size and inode (a file replaced within the same
@@ -224,7 +223,7 @@ second keeps the first three)."
          (= (+ (* (aref raw (+ pos 36)) 16777216) (* (aref raw (+ pos 37)) 65536)
                (* (aref raw (+ pos 38)) 256) (aref raw (+ pos 39)))
             (% (aref st 2) 4294967296))
-         (or (/= 0 (aref st 2)) (equal (aref e 1) ngit-index--empty-blob))
+         (or (/= 0 (aref st 2)) (equal (aref e 1) (ngit-unhex ngit-hash-empty-blob)))
          (= (+ (* (aref raw pos) 16777216) (* (aref raw (+ pos 1)) 65536)
                (* (aref raw (+ pos 2)) 256) (aref raw (+ pos 3)))
             (aref st 5))
@@ -367,7 +366,9 @@ element is the certified core.filemode boolean; nil reads current config."
           (let ((st (if (and native (aref e 4))
                         (let ((pos (aref e 4)))
                           (ngit-wt-lstat-at
-                           (+ native pos (if (< (% (aref raw (+ pos 60)) 128) 64) 62 64))))
+                           (+ native pos ngit-hash-raw
+                              (if (< (% (aref raw (+ pos 40 ngit-hash-raw)) 128) 64)
+                                  42 44))))
                       (ngit-wt-lstat name))))
             (cond
              ((null st)
@@ -527,19 +528,21 @@ With STOP-AT-FIRST, return as soon as one is found."
   "(INDEX-CHECKSUM . DIGEST), in hex, of the index paths in ENTRIES.
 The digest is reused from DATA while the index file is byte-identical."
   (let* ((raw (aref (ngit-read-index repo) 1))
-         (sum (if (>= (length raw) 20) (ngit-hex (substring raw -20)) "")))
+         (sum (if (>= (length raw) ngit-hash-raw)
+                  (ngit-hex (substring raw (- ngit-hash-raw)))
+                "")))
     (if (and data (equal (car (nth 4 data)) sum))
         (nth 4 data)
       (let ((names nil) (i (1- (length entries))))
         (while (>= i 0)
           (push (aref (aref entries i) 0) names)
           (setq i (1- i)))
-        (cons sum (ngit-hex (ngit-native-sha1 (mapconcat #'identity names "\0"))))))))
+        (cons sum (ngit-hex (ngit-native-hash (mapconcat #'identity names "\0"))))))))
 
 (defun ngit--untracked-cache-key (repo top names-digest global)
   "Digest of everything besides lstat data the scan result depends on."
   (ngit-hex
-   (ngit-native-sha1
+   (ngit-native-hash
     (encode-coding-string
      (concat ngit--untracked-cache-version "\0" top "\0" names-digest "\0"
              (prin1-to-string (ngit-config-entries repo)) "\0"

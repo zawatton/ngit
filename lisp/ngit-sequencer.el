@@ -586,7 +586,7 @@ when the command fails before committing; return 2."
   "Return diff.c's stable, whitespace-insensitive patch id for HEX."
   (let* ((c (ngit-seq-commit-object repo hex))
          (parent (car (ngit--c-parents c)))
-         (sum (make-vector 20 0))
+         (sum (make-vector ngit-hash-raw 0))
          (changes (unless (cdr (ngit--c-parents c))
                     (ngit-diff-trees repo (and parent (ngit-seq-tree repo (ngit--c-hex parent)))
                                      (ngit-seq-tree repo hex)))))
@@ -603,8 +603,8 @@ when the command fails before committing; return 2."
                 ((/= om nm) (push (format "oldmode%06onewmode%06o" om nm) parts)))
           (if (or (ngit--binary-p repo (aref change 0) old)
                   (ngit--binary-p repo (aref change 0) new))
-              (push (concat (if (aref change 3) (ngit-hex (aref change 3)) (make-string 40 ?0))
-                            (if (aref change 5) (ngit-hex (aref change 5)) (make-string 40 ?0))) parts)
+              (push (concat (if (aref change 3) (ngit-hex (aref change 3)) ngit-hash-null)
+                            (if (aref change 5) (ngit-hex (aref change 5)) ngit-hash-null)) parts)
             (push (concat (if (= om 0) "---/dev/null" (concat "---a/" path))
                           (if (= nm 0) "+++/dev/null" (concat "+++b/" path))) parts)
             (let* ((lines nil) (a (ngit-xdiff--split old)) (b (ngit-xdiff--split new))
@@ -613,9 +613,9 @@ when the command fails before committing; return 2."
                 (unless (or (string-prefix-p "@@" line) (string-prefix-p "\\ " line))
                   (push line lines)))
               (push (ngit-seq-without-space (apply #'concat (nreverse lines))) parts)))
-          (let ((digest (ngit-native-sha1 (apply #'concat (nreverse parts)))))
-            ;; Git sums the twenty hash octets with little-endian carry.
-            (while (< i 20)
+          (let ((digest (ngit-native-hash (apply #'concat (nreverse parts)))))
+            ;; Git sums the hash octets with little-endian carry.
+            (while (< i ngit-hash-raw)
               (setq carry (+ carry (aref sum i) (aref digest i)))
               (aset sum i (logand carry 255))
               (setq carry (ash carry -8) i (1+ i))))))

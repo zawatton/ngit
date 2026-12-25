@@ -121,7 +121,7 @@ rule or several rules match."
                     (when (and c (not (memq c revs))) (push c revs)))))))
     (when (file-readable-p file)
       (dolist (line (split-string (ngit--read-file file) "\n" t))
-        (when (string-match "\\`\\([0-9a-f]\\{40\\}\\) \\([0-9a-f]\\{40\\}\\) " line)
+        (when (string-match "\\`\\([0-9a-f]\\{40,64\\}\\) \\([0-9a-f]\\{40,64\\}\\) " line)
           (let ((old (match-string 1 line)) (new (match-string 2 line)))
             (when initial (setq initial nil) (funcall add old))
             (funcall add new)))))

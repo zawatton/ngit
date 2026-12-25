@@ -20,8 +20,6 @@
 (declare-function ngit-pathspec-match-p "ngit-pathspec" (items path))
 (declare-function ngit-pathspec-gitlink-match-p "ngit-pathspec" (items path))
 
-(defconst ngit-submodule-summary--null (make-string 40 ?0))
-
 (defun ngit-submodule-summary--gitlink-p (mode) (= mode #o160000))
 
 (defun ngit-submodule-summary--tree (repo name)
@@ -49,7 +47,7 @@ differs from it."
                (head (and sub (ngit-resolve-ref sub "HEAD"))))
           (if (or (not head) (equal head (cdr indexed)))
               indexed
-            (cons #o160000 ngit-submodule-summary--null)))))
+            (cons #o160000 ngit-hash-null)))))
      ((file-exists-p full)
       (ngit-submodule-summary--blob
        (if (= 0 (logand (file-modes full) #o100)) #o100644 #o100755)
@@ -59,7 +57,7 @@ differs from it."
   (let ((id (ngit-native-object-id 'blob data)))
     (if (and (= mode (car indexed)) (equal (ngit-hex id) (cdr indexed)))
         indexed
-      (cons mode ngit-submodule-summary--null))))
+      (cons mode ngit-hash-null))))
 
 (defun ngit-submodule-summary--hash (repo path mode)
   "Return the blob name of the work tree file PATH of MODE."
@@ -106,9 +104,9 @@ Each is [PATH STATUS OLD-MODE OLD-HEX NEW-MODE NEW-HEX]."
                                                    ?T)
                                                   (t ?M)))
                                         old-mode
-                                        (if old (cdr old) ngit-submodule-summary--null)
+                                        (if old (cdr old) ngit-hash-null)
                                         new-mode
-                                        (if new (cdr new) ngit-submodule-summary--null))
+                                        (if new (cdr new) ngit-hash-null))
                                 changes))))))
           (cond
            (files
@@ -118,7 +116,7 @@ Each is [PATH STATUS OLD-MODE OLD-HEX NEW-MODE NEW-HEX]."
                      (new (ngit-submodule-summary--worktree
                            repo path (or ours (cdar all)))))
                 (when new
-                  (funcall add nil (cons (car new) ngit-submodule-summary--null) ?U))
+                  (funcall add nil (cons (car new) ngit-hash-null) ?U))
                 (when (and ours new (not (equal new ours)))
                   (funcall add ours new))))
              (t (let ((new (ngit-submodule-summary--worktree repo path indexed)))
@@ -130,7 +128,7 @@ Each is [PATH STATUS OLD-MODE OLD-HEX NEW-MODE NEW-HEX]."
                (unmerged
                 (let ((new (ngit-submodule-summary--worktree
                             repo path (or (cdr (assq 2 all)) (cdar all)))))
-                  (funcall add old (and new (cons (car new) ngit-submodule-summary--null)))))
+                  (funcall add old (and new (cons (car new) ngit-hash-null)))))
                (t
                 (let ((new (if (or cached (not indexed)) indexed
                              (ngit-submodule-summary--worktree repo path indexed))))
@@ -163,7 +161,7 @@ Each is [PATH STATUS OLD-MODE OLD-HEX NEW-MODE NEW-HEX]."
          (old-link (ngit-submodule-summary--gitlink-p old-mode))
          (new-link (ngit-submodule-summary--gitlink-p new-mode)))
     (when (or (memq status '(?D ?T)) (ngit-submodule-gitdir directory))
-      (when (and (equal new ngit-submodule-summary--null) (/= new-mode 0))
+      (when (and (equal new ngit-hash-null) (/= new-mode 0))
         (if new-link
             (let ((sub (ngit-submodule-open directory)))
               (setq new (or (and sub (ngit-resolve-ref sub "HEAD")) new)))

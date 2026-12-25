@@ -124,8 +124,8 @@ UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
               (let ((current (ngit-resolve-ref repo ref)))
                 (unless (equal current old)
                   (ngit--die "fatal: cannot lock ref '%s': is at %s but expected %s"
-                             ref (or current (make-string 40 ?0))
-                             (or old (make-string 40 ?0))))))
+                             ref (or current ngit-hash-null)
+                             (or old ngit-hash-null)))))
             (setq input (ngit-ref-prepare repo (list (list (unless unchecked old) new ref)) nil (list lock)))
             ;; A ref that already has the value is not rewritten, so a
             ;; packed ref stays packed.
@@ -151,7 +151,8 @@ UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
         (dolist (line lines)
           (cond
            ((and skip-peel (string-prefix-p "^" line)) (setq changed t))
-           ((and (> (length line) 41) (member (substring line 41) drop))
+           ((and (> (length line) (1+ ngit-hash-hex))
+                 (member (substring line (1+ ngit-hash-hex)) drop))
             (setq skip-peel t changed t))
            (t (setq skip-peel nil) (push line out))))
         (when changed
@@ -1244,7 +1245,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                 (when hex
                   (let ((log (expand-file-name "logs/HEAD" gitdir))
                         (ident (ngit--branch-ident repo))
-                        (zero (make-string 40 ?0)))
+                        (zero ngit-hash-null))
                     (ngit-repo-make-directory repo (file-name-directory log))
                     (ngit-write-file
                      log (concat (if (string= (file-name-as-directory gitdir)

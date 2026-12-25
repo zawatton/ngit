@@ -161,9 +161,45 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
 (defmacro ngit-with-other-repo (&rest body)
   "Evaluate BODY without the invocation repository's environment."
   (declare (indent 0) (debug t))
-  `(let ((process-environment (ngit--other-repo-environment t))
-         (ngit--bare-option nil))
-     ,@body))
+  `(ngit-hash-preserve
+     (let ((process-environment (ngit--other-repo-environment t))
+           (ngit--bare-option nil))
+       ,@body)))
+
+(defvar ngit-command-name nil
+  "The command being run, to refuse those not ready for SHA-256.")
+
+(defconst ngit-sha256-commands
+  '("init" "hash-object" "cat-file" "rev-parse" "add" "commit" "status" "log"
+    "show" "diff" "ls-files" "ls-tree" "write-tree" "commit-tree" "update-ref"
+    "symbolic-ref" "show-ref" "for-each-ref" "rev-list" "branch" "tag" "config"
+    "checkout" "switch" "restore" "reset" "rm" "mv" "clean" "merge" "merge-base"
+    "cherry-pick" "revert" "rebase" "stash" "notes" "describe" "blame" "grep"
+    "mktag" "mktree" "update-index" "read-tree" "apply" "diff-tree" "diff-index"
+    "diff-files" "reflog" "name-rev" "shortlog" "format-patch" "am"
+    "gc" "repack" "pack-refs" "pack-objects" "index-pack" "verify-pack" "fsck"
+    "count-objects" "prune" "worktree" "submodule" "clone" "fetch" "push" "pull"
+    "ls-remote" "remote" "upload-pack" "receive-pack" "bundle" "archive" "bisect"
+    "rerere" "check-attr" "check-ignore" "checkout-index" "check-ref-format" "var"
+    "stripspace" "interpret-trailers" "merge-file" "merge-tree" "unpack-file"
+    "version" "sparse-checkout")
+  "Commands that handle every file format of a SHA-256 repository.")
+
+(declare-function ngit--die "ngit-cli" (fmt &rest args))
+(declare-function ngit-init--repository-format "ngit-init" (dir &optional repo))
+
+(defun ngit--discovery-format (repo format)
+  "Select the object format of REPO, whose config names FORMAT or nil."
+  (if (null format)
+      (ngit-hash-use "sha1")
+    (require 'ngit-init)
+    (let ((problem (ngit-init--repository-format (ngit-repo-commondir repo) repo)))
+      (when problem (ngit--die "fatal: %s" problem)))
+    (ngit-hash-use format)
+    (when (and (= ngit-hash-raw 32)
+               (not (member ngit-command-name ngit-sha256-commands)))
+      (ngit--die "ngit: %s is not supported in a SHA-256 repository"
+                 (or ngit-command-name "this operation")))))
 
 (autoload 'ngit--setup-path "ngit-setup-cold")
 
@@ -185,16 +221,18 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
   "Read core.bare and core.worktree from REPO's repository format."
   (require 'ngit-config)
   (ngit--config-startup repo)
-  (let (version worktree-config bare worktree)
+  (let (version worktree-config bare worktree format)
     (dolist (entry ngit--config-startup-entries)
       (let ((key (car entry)))
         (cond
          ((string= key "core.bare") (setq bare (cdr entry)))
          ((string= key "core.worktree") (setq worktree (cdr entry)))
          ((string= key "core.repositoryformatversion") (setq version (cdr entry)))
+         ((string= key "extensions.objectformat") (setq format (cdr entry)))
          ((string= key "extensions.worktreeconfig")
           (setq worktree-config (ngit--config-boolean-value
                                  (cdr entry) "extensions.worktreeconfig"))))))
+    (ngit--discovery-format repo format)
     (cond
      ((or (null version) (< (string-to-number version) 0))
       (setq bare nil worktree nil))
@@ -401,7 +439,7 @@ each, while a command naming a few objects reads only those slices."
     (or (gethash byte cache)
         (puthash byte
                  (let* ((r (ngit--pack-range pack byte))
-                        (lo (* 20 (car r))) (hi (* 20 (cdr r))))
+                        (lo (* ngit-hash-raw (car r))) (hi (* ngit-hash-raw (cdr r))))
                    (cond
                     ((= lo hi) "")
                     ((and (<= (aref pack 2) ngit--pack-small-table)
@@ -410,7 +448,7 @@ each, while a command naming a few objects reads only those slices."
                      (substring (or (gethash 'table cache)
                                     (puthash 'table
                                              (ngit-native-read-bytes
-                                              (aref pack 1) 1032 (* 20 (aref pack 2)))
+                                              (aref pack 1) 1032 (* ngit-hash-raw (aref pack 2)))
                                              cache))
                                 lo hi))
                     (t (ngit-native-read-bytes (aref pack 1) (+ 1032 lo) (- hi lo)))))
@@ -426,17 +464,17 @@ each, while a command naming a few objects reads only those slices."
   "First position in SLICE whose name prefix is not less than KEY.
 Names in a slice share their first byte, so the second byte usually
 decides a probe without building a substring."
-  (let ((lo 0) (hi (/ (length slice) 20)) (k (length key)))
+  (let* ((width ngit-hash-raw) (lo 0) (hi (/ (length slice) width)) (k (length key)))
     (if (< k 2)
         (while (< lo hi)
           (let ((mid (/ (+ lo hi) 2)))
-            (if (ngit--slice-less-p slice (* 20 mid) key k)
+            (if (ngit--slice-less-p slice (* width mid) key k)
                 (setq lo (1+ mid))
               (setq hi mid))))
       (let ((k1 (aref key 1)))
         (while (< lo hi)
           (let* ((mid (/ (+ lo hi) 2))
-                 (at (* 20 mid))
+                 (at (* width mid))
                  (b (aref slice (1+ at))))
             (if (or (< b k1)
                     (and (= b k1) (ngit--slice-less-p slice at key k)))
@@ -467,7 +505,8 @@ until the process exits."
                    (path (aref pack 1))
                    (size (file-attribute-size (file-attributes path)))
                    (key (and size (cons path size))))
-              (and size (>= size (+ 1032 (* 28 n) 40))
+              (and size (>= size (+ 1032 (* (+ ngit-hash-raw 8) n)
+                                    (* 2 ngit-hash-raw)))
                    (or (gethash key ngit--pack-maps)
                        (let ((addr (ngit-native-map-file path size)))
                          (when addr (puthash key addr ngit--pack-maps))
@@ -484,11 +523,11 @@ until the process exits."
 (defun ngit--map-lower-bound (names lo hi bin k)
   "First index in [LO, HI) of the mapped name table NAMES whose K-byte
 prefix is not less than BIN's; all names there share BIN's first byte."
-  (let ((b1 (aref bin 1)))
+  (let ((b1 (aref bin 1)) (width ngit-hash-raw))
     ;; The second byte decides most probes without a call.
     (while (< lo hi)
       (let* ((mid (/ (+ lo hi) 2))
-             (at (+ names (* 20 mid)))
+             (at (+ names (* width mid)))
              (b (ptr-read-u8 at 1)))
         (if (or (< b b1) (and (= b b1) (< (ngit--map-compare at bin k) 0)))
             (setq lo (1+ mid))
@@ -497,10 +536,10 @@ prefix is not less than BIN's; all names there share BIN's first byte."
 
 (defun ngit--map-common-hex-digits (bin addr)
   "Number of leading hex digits shared by BIN and the name at ADDR."
-  (let ((i 0))
-    (while (and (< i 20) (= (aref bin i) (ptr-read-u8 addr i))) (setq i (1+ i)))
-    (if (= i 20)
-        40
+  (let ((i 0) (width ngit-hash-raw))
+    (while (and (< i width) (= (aref bin i) (ptr-read-u8 addr i))) (setq i (1+ i)))
+    (if (= i width)
+        (* 2 width)
       (+ (* 2 i) (if (= (/ (aref bin i) 16) (/ (ptr-read-u8 addr i) 16)) 1 0)))))
 
 (defun ngit--pack-find (pack bin)
@@ -510,38 +549,43 @@ prefix is not less than BIN's; all names there share BIN's first byte."
         (let* ((r (ngit--pack-range pack (aref bin 0)))
                (names (+ map 1032))
                (hi (min (cdr r) (aref pack 2)))
-               (pos (ngit--map-lower-bound names (min (car r) hi) hi bin 20)))
+               (width ngit-hash-raw)
+               (pos (ngit--map-lower-bound names (min (car r) hi) hi bin width)))
           (and (< pos hi)
-               (= 0 (ngit--map-compare (+ names (* 20 pos)) bin 20))
+               (= 0 (ngit--map-compare (+ names (* width pos)) bin width))
                pos))
       (ngit--pack-find-slice pack bin))))
 
 (defun ngit--pack-find-slice (pack bin)
   "`ngit--pack-find' through the name table slice of BIN's first byte."
-  (let* ((slice (ngit--pack-slice pack (aref bin 0)))
+  (let* ((width ngit-hash-raw)
+         (slice (ngit--pack-slice pack (aref bin 0)))
          (pos (ngit--slice-lower-bound slice bin))
-         (at (* 20 pos)))
+         (at (* width pos)))
     (and (< at (length slice))
-         (eq t (compare-strings slice at (+ 20 at) bin 0 20))
+         (eq t (compare-strings slice at (+ width at) bin 0 width))
          (+ pos (car (ngit--pack-range pack (aref bin 0)))))))
 
 (defun ngit--pack-offset (pack index)
   "Offset of the INDEXth entry of PACK; the 4-byte table is read once
 unless the index is mapped."
   (let* ((n (aref pack 2))
+         (width ngit-hash-raw)
          (map (ngit--pack-map pack))
          (off (if map
-                  (let ((at (+ map 1032 (* 24 n) (* 4 index))))
+                  (let ((at (+ map 1032 (* (+ width 4) n) (* 4 index))))
                     (+ (* (ptr-read-u8 at 0) 16777216) (* (ptr-read-u8 at 1) 65536)
                        (* (ptr-read-u8 at 2) 256) (ptr-read-u8 at 3)))
                 (ngit--be32 (or (aref pack 6)
                                 (aset pack 6 (ngit-native-read-bytes
-                                              (aref pack 1) (+ 1032 (* 24 n)) (* 4 n))))
+                                              (aref pack 1) (+ 1032 (* (+ width 4) n)) (* 4 n))))
                             (* 4 index)))))
     (if (zerop (logand off #x80000000))
         off
       (let ((s (ngit-native-read-bytes
-                (aref pack 1) (+ 1032 (* 28 n) (* 8 (logand off #x7fffffff))) 8)))
+                (aref pack 1) (+ 1032 (* (+ width 8) n)
+                                   (* 8 (logand off #x7fffffff)))
+                8)))
         (logior (ash (ngit--be32 s 0) 32) (ngit--be32 s 4))))))
 
 ;;;; Pack entries
@@ -639,7 +683,7 @@ Object graph walks bind a larger limit to retain shared delta bases.")
     (or (gethash offset cache)
         (let* ((path (aref pack 0))
                (got (ngit-native-read-head path offset ngit--pack-head-size))
-               (h (ngit-native-head-bytes (min got 32)))
+               (h (ngit-native-head-bytes (min got 48)))
                (c (aref h 0))
                (type (aref ngit--type-names (logand (ash c -4) 7)))
                (size (logand c 15))
@@ -665,8 +709,10 @@ Object graph walks bind a larger limit to retain shared delta bases.")
                             (base (ngit--pack-entry repo pack (- offset rel))))
                        (cons (car base) (ngit--apply-delta (cdr base) delta)))))
                   ('ref-delta
-                   (let* ((delta (ngit--pack-inflate path offset (+ p 20) size got))
-                          (base (ngit-read-object repo (substring h p (+ p 20)))))
+                   (let* ((width ngit-hash-raw)
+                          (delta (ngit--pack-inflate path offset (+ p width)
+                                                     size got))
+                          (base (ngit-read-object repo (substring h p (+ p width)))))
                      (cons (car base) (ngit--apply-delta (cdr base) delta))))
                   ((or 'commit 'tree 'blob 'tag)
                    (cons type (ngit--pack-inflate path offset p size got)))
@@ -757,8 +803,9 @@ Object graph walks bind a larger limit to retain shared delta bases.")
   "Per objects/XX directory: its loose object names, keyed by name.")
 
 (defun ngit-loose-names (repo sub)
-  "Loose object names (38 digits) in objects/SUB: a hash table of the
-names, plus under each two-digit prefix string the list of names that
+  "Loose object names (the digits after the first two) in objects/SUB.
+The value is a hash table of the names, plus under each two-digit prefix
+string the list of names that
 start with it (`maphash' costs tens of milliseconds even on a small
 table in NeLisp, so callers look lists up instead of iterating)."
   (let ((key (concat (ngit--objects-dir repo) sub)))
@@ -767,7 +814,7 @@ table in NeLisp, so callers look lists up instead of iterating)."
                (let ((dir key) (table (make-hash-table :test 'equal)))
                  (when (file-directory-p dir)
                    (dolist (f (directory-files dir nil nil t))
-                     (when (= (length f) 38)
+                     (when (= (length f) (- ngit-hash-hex 2))
                        (puthash f t table)
                        (let ((k (substring f 0 2)))
                          (puthash k (cons f (gethash k table)) table)))))
@@ -913,21 +960,23 @@ Files outside a sparse checkout are not written, so not fetched."
     (dolist (pack (ngit-repo-packs repo))
       (let* ((slice (ngit--pack-slice pack (aref key 0)))
              (pos (ngit--slice-lower-bound slice key))
-             (n (/ (length slice) 20))
+             (width ngit-hash-raw)
+             (n (/ (length slice) width))
              (more t))
         (while (and more (< pos n))
-          (let ((at (* 20 pos)))
+          (let ((at (* width pos)))
             (if (not (string= (substring slice at (+ at nbytes)) key))
                 (setq more nil)
               (when (or (null nibble) (= (ash (aref slice (+ at nbytes)) -4) nibble))
-                (let ((h (ngit-hex (substring slice at (+ at 20)))))
+                (let ((h (ngit-hex (substring slice at (+ at width)))))
                   (unless (member h found) (push h found))))))
           (setq pos (1+ pos)))))
     (let ((dir (expand-file-name (substring hex 0 2) (ngit--objects-dir repo)))
           (rest (substring hex 2)))
       (when (file-directory-p dir)
         (dolist (f (directory-files dir nil nil t))
-          (when (and (= (length f) 38) (string-prefix-p rest f))
+          (when (and (= (length f) (- ngit-hash-hex 2))
+                     (string-prefix-p rest f))
             (let ((h (concat (substring hex 0 2) f)))
               (unless (member h found) (push h found)))))))
     found))
@@ -976,15 +1025,19 @@ Files outside a sparse checkout are not written, so not fetched."
 Tree and parent lines have fixed lengths and the committer ident often
 repeats the author's, so only the ident lines are scanned.  POS is where
 any further headers start.  Return nil for other layouts."
-  (let ((n (length data)))
-    (when (and (> n 52) (eq (aref data 0) ?t) (eq (aref data 45) ?\n)
-               (eq (aref data 4) ?\s))
-      (let ((headers (list (cons "tree" (substring data 5 45))))
-            (pos 46))
-        (while (and (< (+ pos 48) n) (eq (aref data pos) ?p) (eq (aref data (+ pos 47)) ?\n)
+  (let* ((n (length data))
+         (tree-end (+ 5 ngit-hash-hex))
+         (parent-end (+ 7 ngit-hash-hex)))
+    (when (and (> n (+ tree-end 7)) (eq (aref data 0) ?t)
+               (eq (aref data tree-end) ?\n) (eq (aref data 4) ?\s))
+      (let ((headers (list (cons "tree" (substring data 5 tree-end))))
+            (pos (1+ tree-end)))
+        (while (and (< (+ pos parent-end 1) n) (eq (aref data pos) ?p)
+                    (eq (aref data (+ pos parent-end)) ?\n)
                     (eq (aref data (+ pos 6)) ?\s))
-          (push (cons "parent" (substring data (+ pos 7) (+ pos 47))) headers)
-          (setq pos (+ pos 48)))
+          (push (cons "parent" (substring data (+ pos 7) (+ pos parent-end)))
+                headers)
+          (setq pos (+ pos parent-end 1)))
         (when (and (< (+ pos 7) n) (eq (aref data pos) ?a) (eq (aref data (+ pos 6)) ?\s)
                    (string= (substring data pos (+ pos 7)) "author "))
           (let* ((aeol (ngit--scan-eol data (+ pos 7)))
@@ -1034,9 +1087,9 @@ Keys: :headers (list of (NAME . VALUE) in order) and :message."
              (nul (ngit--byte-pos data 0 sp)))
         (push (list (substring data pos sp)
                     (substring data (1+ sp) nul)
-                    (substring data (1+ nul) (+ nul 21)))
+                    (substring data (1+ nul) (+ nul 1 ngit-hash-raw)))
               entries)
-        (setq pos (+ nul 21))))
+        (setq pos (+ nul 1 ngit-hash-raw))))
     (nreverse entries)))
 
 (defun ngit-mode-type (mode)

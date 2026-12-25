@@ -58,7 +58,7 @@
            (type (ngit-mktag--required repo strict (cdr lines) "type" "missingType"))
            (tag (ngit-mktag--required repo strict (cddr lines) "tag" "missingTag"))
            (ident (nth 3 lines)))
-      (unless (string-match-p "\\`[0-9a-fA-F]\\{40\\}\\'" hex)
+      (unless (ngit-hex-p hex ngit-hash-hex)
         (ngit-mktag--report repo strict "badObjectSha1" "invalid 'object' line format - bad sha1")
         (ngit--die "fatal: tag on stdin did not pass our strict fsck check"))
       (unless (member type '("blob" "tree" "commit" "tag"))

@@ -176,8 +176,9 @@ REMOTE is a commit or a list of commits."
   "Return the (HEX . DESCRIPTION) items FETCH_HEAD has for merging."
   (let ((file (ngit--merge-file repo "FETCH_HEAD")) found)
     (dolist (line (and (file-exists-p file) (split-string (ngit--read-file file) "\n" t)))
-      (when (string-match "\\`[0-9a-f]\\{40\\}\t\t" line)
-        (push (cons (substring line 0 40) (substring line (match-end 0))) found)))
+      (when (string-match "\\`[0-9a-f]\\{40,64\\}\t\t" line)
+        (push (cons (substring line 0 ngit-hash-hex) (substring line (match-end 0)))
+              found)))
     (nreverse found)))
 
 (defun ngit--merge-fetched-title (repo)

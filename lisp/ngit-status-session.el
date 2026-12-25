@@ -282,7 +282,7 @@
           (when (or (/= (aref entry 3) 0)
                     (/= (logand (aref entry 2) #o170000) #o100000)
                     (aref entry 5)
-                    (/= 0 (logand (ngit--be16 raw (+ pos 60)) #xf000)))
+                    (/= 0 (logand (ngit--be16 raw (+ pos 40 ngit-hash-raw)) #xf000)))
             (fail "unsupported index entries or flags"))
           (puthash path entry entries)
           (cover path)

@@ -116,7 +116,6 @@ With MODE, set final permissions after writing, before the rename."
 
 ;;;; Objects
 
-(defconst ngit-empty-tree-bin (ngit-unhex "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))
 (defvar ngit--dry-object-data nil
   "Dry-run-only table of computed blob bytes, keyed by binary object name.")
 
@@ -133,8 +132,8 @@ With DRY-RUN, only compute the name."
          (bin (if source
                   (progn
                     (ngit-native--write-bytes source obj)
-                    (ngit-native-sha1-pointer source size))
-                (ngit-native-sha1 obj)))
+                    (ngit-native-hash-pointer source size))
+                (ngit-native-hash obj)))
          (hex (ngit-hex bin))
          (level (unless dry-run (ngit--loose-level repo))))
     (when (and dry-run (boundp 'ngit--dry-object-data) ngit--dry-object-data
@@ -264,8 +263,11 @@ pass their NUL-padded name in the native copy of the index to fstatat,
 which avoids copying the path (~1.6 ms per call in NeLisp)."
   (let ((pos (aref e 4)) (native (aref index 6)))
     (if (and pos native (/= (aref index 2) 4))
-        (ngit-wt-lstat-at (+ native pos (if (= 0 (logand (aref (aref index 1) (+ pos 60)) #x40))
-                                             62 64)))
+        (ngit-wt-lstat-at (+ native pos ngit-hash-raw
+                             (if (= 0 (logand (aref (aref index 1)
+                                                    (+ pos 40 ngit-hash-raw))
+                                              #x40))
+                                 42 44)))
       (ngit-wt-lstat (aref e 0)))))
 
 (defun ngit--stat-match-p (raw pos st)
@@ -322,7 +324,7 @@ mtime is not older than the index file, and its content differs."
          (p (1+ (cdr subn)))
          (bin nil) (subs nil))
     (when (>= (car cnt) 0)
-      (setq bin (substring s p (+ p 20)) p (+ p 20)))
+      (setq bin (substring s p (+ p ngit-hash-raw)) p (+ p ngit-hash-raw)))
     (dotimes (_ (car subn))
       (let ((r (ngit--ct-parse s p)))
         (push (cons (car r) (cadr r)) subs)
@@ -417,7 +419,7 @@ entries it covers."
                      (sub (ngit--ct-sub node sname nil)))
                 (setq i (+ i (cdr (assoc sname counts))))
                 (when (< (aref sub 0) 0) (setq invalid t))
-                (unless (and (< (aref sub 0) 0) (equal (aref sub 1) ngit-empty-tree-bin))
+                (unless (and (< (aref sub 0) 0) (equal (aref sub 1) (ngit-unhex ngit-hash-empty-tree)))
                   (push (concat "40000 " sname "\0" (aref sub 1)) parts)))
             (setq i (1+ i))
             (if (memq 'ita (aref e 5))
@@ -450,7 +452,8 @@ entries it covers."
          (extended-flags (or (memq 'ita eflags) (memq 'skip-worktree eflags)))
          (stat (if pos (substring raw pos (+ pos 40)) (aref e 6)))
          (flags (logior (if (or (memq 'assume-unchanged eflags)
-                                 (and pos (/= 0 (logand (aref raw (+ pos 60)) #x80))))
+                                 (and pos (/= 0 (logand (aref raw (+ pos 40 ngit-hash-raw))
+                                                       #x80))))
                              #x8000 0)
                         (if extended-flags #x4000 0)
                         (ash (aref e 3) 12) (min nlen #xfff)))
@@ -511,8 +514,9 @@ entries it covers."
                 (unless (= mode 0)
                   ;; record_resolve_undo only overwrites present stages.
                   (when (and update (null (aref update stage)))
-                    (aset update stage (vector nil (substring undo pos (+ pos 20)) mode)))
-                  (setq pos (+ pos 20)))))
+                    (aset update stage
+                          (vector nil (substring undo pos (+ pos ngit-hash-raw)) mode)))
+                  (setq pos (+ pos ngit-hash-raw)))))
             (unless update
               (push (cons name (substring undo start pos)) records))))
         (mapconcat (lambda (record)
@@ -556,7 +560,9 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
             ;; Unchanged v2/v3 entries are copied from the old index in
             ;; runs: one `substring' per run instead of ~30 primitives
             ;; per entry.
-            (let ((end (+ pos (logand (+ (if (= 0 (logand (aref raw (+ pos 60)) #x40)) 62 64)
+            (let ((end (+ pos (logand (+ (if (= 0 (logand (aref raw (+ pos 40 ngit-hash-raw)) #x40))
+                                        (+ 42 ngit-hash-raw)
+                                      (+ 44 ngit-hash-raw))
                                          (length (aref e 0)) 8)
                                       -8))))
               (if (eql chunk-end pos)
@@ -576,7 +582,7 @@ the entry vectors: `puthash' of a vector key costs ~1 ms in NeLisp.)"
       (when undo
         (push (concat "REUC" (ngit--be32-bytes (length undo)) undo) parts)))
     (let ((body (apply #'concat (nreverse parts))))
-      (concat body (ngit-native-sha1 body)))))
+      (concat body (ngit-native-hash body)))))
 
 (defun ngit-write-index (repo index entries root &optional checked held-lock)
   "Write ENTRIES and ROOT as REPO's index through index.lock."

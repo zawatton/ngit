@@ -28,13 +28,13 @@
   (when (ngit-windows-p) (ngit-win-validate-worktree-path path)))
 
 (defun ngit-read-tree--tree (repo name prefix paths)
-  (let* ((empty (equal name (ngit-hex ngit-empty-tree-bin)))
+  (let* ((empty (equal name (ngit-hex (ngit-unhex ngit-hash-empty-tree))))
          (hex (condition-case _err (if empty name (ngit-rev-parse repo name))
                 (ngit-rev-unknown-name (ngit--die "fatal: Not a valid object name %s" name))))
          (tree (cond
                 (empty name)
                 ;; A full object name is accepted and fails when read.
-                ((string-match-p "\\`[0-9a-f]\\{40\\}\\'" name)
+                ((ngit-hex-p name ngit-hash-hex)
                  (condition-case err (ngit-peel repo hex 'tree t)
                    ((error ngit-fatal)
                     (unless (equal (cadr err) (format "fatal: Not a valid object name %s" hex))
@@ -229,7 +229,7 @@
 
 (defun ngit-read-tree--assume-unchanged-p (index entry)
   (let ((pos (aref entry 4)))
-    (and pos (/= 0 (logand #x80 (aref (aref index 1) (+ pos 60)))))))
+    (and pos (/= 0 (logand #x80 (aref (aref index 1) (+ pos 40 ngit-hash-raw)))))))
 
 (defun ngit-read-tree--index-descendants (index path)
   (let* ((entries (aref index 0))
@@ -581,8 +581,8 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
     (unless dry
       (let ((root (cond
                    ((or (= count 0)
-                        (and (= count 1) (equal (gethash "" (car trees)) ngit-empty-tree-bin)))
-                    (vector 0 ngit-empty-tree-bin nil))
+                        (and (= count 1) (equal (gethash "" (car trees)) (ngit-unhex ngit-hash-empty-tree))))
+                    (vector 0 (ngit-unhex ngit-hash-empty-tree) nil))
                    ((and (= count 1) (not prefix))
                     (ngit-read-tree--cache repo (gethash "" (car trees)))))))
         (if destination

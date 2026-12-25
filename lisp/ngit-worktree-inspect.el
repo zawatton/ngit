@@ -65,7 +65,7 @@
     (pcase-let ((`[,path ,raw ,head ,lock ,reason ,bare] item))
       (ngit--emit "worktree " path separator)
       (if bare (ngit--emit "bare" separator)
-        (ngit--emit "HEAD " (or head (make-string 40 ?0)) separator)
+        (ngit--emit "HEAD " (or head ngit-hash-null) separator)
         (cond ((and raw (string-prefix-p "ref: " raw))
                (ngit--emit "branch " (ngit-refname-text (substring raw 5)) separator))
               (t (ngit--emit "detached" separator))))

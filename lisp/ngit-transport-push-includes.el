@@ -11,9 +11,9 @@
       (let (entries)
         (dolist (line (split-string (ngit--read-file file) "\n" t))
           (when (string-match-p
-                 "\\`[[:xdigit:]]\\{40\\} [[:xdigit:]]\\{40\\} .* [0-9]+ [+-][0-9]\\{4\\}\\(?:\t\\|\\'\\)"
+                 "\\`[[:xdigit:]]\\{40,64\\} [[:xdigit:]]\\{40,64\\} .* [0-9]+ [+-][0-9]\\{4\\}\\(?:\t\\|\\'\\)"
                  line)
-            (push (cons (downcase (substring line 41 81))
+            (push (cons (downcase (substring line (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex))))
                         (car (ngit-rev--entry-time line)))
                   entries)))
         entries))))

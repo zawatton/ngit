@@ -201,7 +201,8 @@ Files without them can be searched as bytes."
   (let* ((native (and (/= (aref index 2) 4) (aref index 6)))
          (pos (aref entry 4))
          (cpath (and native (+ native pos
-                              (if (= 0 (logand (aref (aref index 1) (+ pos 60)) #x40)) 62 64))))
+                              (if (= 0 (logand (aref (aref index 1) (+ pos 40 ngit-hash-raw)) #x40))
+                                  (+ 42 ngit-hash-raw) (+ 44 ngit-hash-raw)))))
          (path (aref entry 0)))
     (if (or (not cpath) (ngit-windows-p))
         (let ((st (ngit-wt-lstat path)))

@@ -20,7 +20,8 @@
 (defvar ngit-native--gnutls-stream nil)
 
 (defun ngit-native-sha1-stream-open ()
-  "Open a SHA-1 stream, using the raw kernel if GnuTLS refuses."
+  "Open a stream of the repository's hash.
+SHA-1 falls back to the raw kernel if GnuTLS refuses."
   (let ((functions
          (or ngit-native--gnutls-stream
              (setq ngit-native--gnutls-stream
@@ -31,10 +32,13 @@
                    (> (aref functions 2) 0) (> (aref functions 3) 0))
           (let ((slot (ngit-native--buffer-address 3 8)))
             (ptr-write-u64 slot 0 0)
-            (when (= 0 (ptr-call (aref functions 0) slot 3 0 0 0 0))
+            (when (= 0 (ptr-call (aref functions 0) slot
+                                 (if (= ngit-hash-raw 32) 6 3) 0 0 0 0))
               (let ((handle (ptr-read-u64 slot 0)))
                 (when (> handle 0) handle)))))
-        (ngit-codec-checksum-sha1-create))))
+        (if (= ngit-hash-raw 32)
+            (error "ngit: SHA-256 packs need GnuTLS")
+          (ngit-codec-checksum-sha1-create)))))
 
 (defun ngit-native-sha1-stream-update (stream source length)
   (if (integerp stream)
@@ -45,9 +49,9 @@
 
 (defun ngit-native-sha1-stream-final (stream)
   (if (integerp stream)
-      (let ((out (ngit-native--buffer-address 3 20)))
+      (let ((out (ngit-native--buffer-address 3 32)))
         (ptr-call (aref ngit-native--gnutls-stream 2) stream out 0 0 0 0)
-        (ptr-read-bytes out 20))
+        (ptr-read-bytes out ngit-hash-raw))
     (ngit-codec-checksum-sha1-final stream)))
 
 (defun ngit-native-sha1-stream-close (stream)
@@ -65,7 +69,10 @@
 (defun ngit-native-object-id-pointer (type address length)
   "Hash a Git object already held at ADDRESS without copying its payload."
   (if (ngit-windows-p)
-      (ngit-native--library-object-id-pointer type address length)
+      (progn
+        (when (= ngit-hash-raw 32)
+          (error "ngit: SHA-256 repositories are not supported on Windows"))
+        (ngit-native--library-object-id-pointer type address length))
     (let ((context (ngit-native-sha1-stream-open))
           (header (concat (if (symbolp type) (symbol-name type) type) " "
                           (number-to-string length) "\0")))

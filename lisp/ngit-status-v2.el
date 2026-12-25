@@ -25,7 +25,7 @@
   "Emit porcelain v2 records; ZERO selects NUL separators and branch flags control headers."
   (let ((staged (make-hash-table :test 'equal))
         (unstaged (make-hash-table :test 'equal)) (paths nil)
-        (entries (ngit-index-entries repo)) (zero-oid (make-string 40 ?0))
+        (entries (ngit-index-entries repo)) (zero-oid ngit-hash-null)
         (eol (if zero "\0" "\n")))
     (when show-branch
       (let* ((branch (plist-get st :branch)) (head (plist-get st :head))

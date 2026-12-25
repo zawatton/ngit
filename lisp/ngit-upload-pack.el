@@ -47,7 +47,7 @@
     (ngit-transport-write conn "0000")))
 
 (defun ngit-upload--oid (oid)
-  (unless (ngit-hex-p oid 40) (error "%s" (format "fatal: invalid object name '%s'" oid)))
+  (unless (ngit-hex-p oid ngit-hash-hex) (error "%s" (format "fatal: invalid object name '%s'" oid)))
   (downcase oid))
 
 (defun ngit-upload--pack (conn repo wants haves band ofs &optional tags filter shallow)
@@ -179,7 +179,7 @@
                        (if (equal unborn "advertise") "ls-refs=unborn" "ls-refs")
                        (concat "fetch=shallow wait-for-done" (when ref-in-want " ref-in-want")
                                (when sideband-all " sideband-all") (when allow-filter " filter"))
-                       "server-option" "object-format=sha1")
+                       "server-option" (concat "object-format=" ngit-hash-name))
                          (and object-info '("object-info"))))
       (ngit-upload--send conn (concat cap "\n")))
     (ngit-transport-write conn "0000")
@@ -188,7 +188,7 @@
         (error "fatal: expected protocol v2 command"))
       (let ((command (substring line 8)) args)
         (while (stringp (setq line (ngit-upload--read conn)))
-          (unless (or (equal line "object-format=sha1")
+          (unless (or (equal line (concat "object-format=" ngit-hash-name))
                       (string-prefix-p "agent=" line)
                       (string-prefix-p "server-option=" line))
             (error "%s" (format "fatal: unsupported protocol capability '%s'" line))))
@@ -220,7 +220,7 @@
                        (when (or allow-any (ngit-config-bool repo "uploadpack.allowreachablesha1inwant" nil))
                          " allow-reachable-sha1-in-want")
                        " include-tag shallow deepen-since deepen-not deepen-relative"
-                       " object-format=sha1 agent=ngit/2.47.3\n"))
+                       " object-format=" ngit-hash-name " agent=ngit/2.47.3\n"))
          (first t) wants haves band ofs tags filter shallow plan line)
     (when (= version 1) (ngit-upload--send conn "version 1\n"))
     (dolist (ref refs)

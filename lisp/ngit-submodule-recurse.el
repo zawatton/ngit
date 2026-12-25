@@ -22,8 +22,6 @@
 (declare-function ngit-submodule-directory "ngit-submodule" (repo path))
 (declare-function ngit-submodule--connect "ngit-submodule" (directory gitdir))
 
-(defconst ngit-submodule-recurse--empty-tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
-
 (defun ngit-submodule-recurse--dir (repo path)
   (expand-file-name (ngit-submodule-file-name path) (ngit-repo-toplevel repo)))
 
@@ -100,7 +98,7 @@ Return t, nil or `dirty'."
       'dirty)
      ;; As unpack-trees does: first HEAD to the recorded commit, then from
      ;; that commit to the new one.
-     ((let ((target (or new ngit-submodule-recurse--empty-tree)))
+     ((let ((target (or new ngit-hash-empty-tree)))
         (cond
          (force (/= 0 (ngit-submodule-recurse--read-tree repo path (list target) "-n" "--reset")))
          ((equal from new)
@@ -230,7 +228,7 @@ discards their local changes.  STYLE (`checkout', `reset', `read-tree' or
           (if (nth 3 move)
               (ngit-delete-directory directory t)
             (when (/= 0 (ngit-submodule-recurse--read-tree
-                         repo path (list ngit-submodule-recurse--empty-tree) "-u" "--reset"))
+                         repo path (list ngit-hash-empty-tree) "-u" "--reset"))
               (ngit--die "fatal: Submodule '%s' could not be updated."
                          (ngit-submodule-file-name path)))
             (ngit-delete-file (expand-file-name ".git" directory))
@@ -269,13 +267,13 @@ discards their local changes.  STYLE (`checkout', `reset', `read-tree' or
               ;; files that are in the way are not overwritten.
               (unless (nth 1 move)
                 (ngit-submodule-recurse--read-tree
-                 repo path (list ngit-submodule-recurse--empty-tree) "-u" "--reset"))
+                 repo path (list ngit-hash-empty-tree) "-u" "--reset"))
               (if (/= 0 (cond
                          ((not (nth 1 move))
                           (if (and force (not (aref plan 4)))
                               (ngit-submodule-recurse--read-tree repo path (list new) "-u" "--reset")
                             (ngit-submodule-recurse--read-tree
-                             repo path (list ngit-submodule-recurse--empty-tree new) "-u" "-m")))
+                             repo path (list ngit-hash-empty-tree new) "-u" "-m")))
                          ((or force (not present))
                           (ngit-submodule-recurse--read-tree repo path (list new) "-u" "--reset"))
                          (t (ngit-submodule-recurse--read-tree repo path (list (nth 4 move) new)

@@ -114,7 +114,7 @@ bin/ngit [-C DIR] gc | prune | pack-refs --all | count-objects [-v] | reflog exp
 bin/ngit [-C DIR] fsck [--dangling | --no-dangling] [--unreachable]
 bin/ngit init [-q | --quiet] [--bare] [-b BRANCH | --initial-branch=BRANCH]
                    [--template=DIR] [--separate-git-dir=DIR] [--shared[=MODE]]
-                   [--object-format=sha1] [--ref-format=files] [DIR]
+                   [--object-format=sha1|sha256] [--ref-format=files] [DIR]
 bin/ngit clone [--bare | --mirror] [-b BRANCH] [--no-checkout] [--origin NAME]
                [--separate-git-dir DIR] [-c KEY=VALUE] [--depth N]
                [--local | --no-local | --shared] [--filter=SPEC] URL [DIR]
@@ -278,7 +278,7 @@ Fetch, clone, pull and ls-remote speak Git protocol v2 by default
 Git's default negotiator (stateful over file/ssh, stateless over HTTP) and
 =-o=/=--server-option=; push stays on protocol v0, as in Git.
 Local clones can use linked worktrees, gitfiles, repositories with object
-alternates, and SHA-1 bundle files as sources. =--shared= borrows the
+alternates, and bundle files as sources. =--shared= borrows the
 source's objects. =--dissociate= stores the reachable objects in the clone
 and removes the alternates link. ngit's own upload-pack, which serves
 =file://= remotes, sends no progress messages, so =--progress= shows none there.
@@ -307,7 +307,9 @@ fails fatally in a damaged repository does not stop those already started.
 URL. Existing pack deltas are kept, but loose objects are hardly compressed
 against each other: run =gc= first for a small bundle. =create= refuses =--filter=, =--glob=, =--exclude=,
 =--author=, =--grep= and the other history filters it lacks, progress output
-is a short summary, and SHA-256 bundles can be listed but not unpacked.
+is a short summary.  A SHA-256 repository writes version 3 with
+=@object-format=sha256= and refuses =--version=2=; a clone of a bundle takes
+the bundle's object format.
 
 =checkout=, =switch=, =reset=, =restore= and =read-tree= take
 =--recurse-submodules= and honour =submodule.recurse=.  =fetch=
@@ -336,6 +338,11 @@ keeps those edits and still moves the submodule.
 The same holds for =checkout -m= when it has to merge the superproject: git
 forces the submodule to the new commit and loses edits of files that differ
 there, ngit refuses before writing anything.
+
+=init= accepts =--object-format=, =GIT_DEFAULT_HASH= and
+=init.defaultObjectFormat= and writes =extensions.objectFormat= as Git
+does.  Which commands work in a SHA-256 repository is listed in the
+README's compatibility limits.
 
 =init= and =clone= copy the same templates as Git: =--template=,
 =GIT_TEMPLATE_DIR=, =init.templateDir=, then =/usr/share/git-core/templates=.

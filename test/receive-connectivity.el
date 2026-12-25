@@ -26,7 +26,7 @@
        (tree-entry (mode oid)
          (cons 'tree (concat mode " file\0" (ngit-unhex oid))))
        (command (oid &optional ref)
-         (list ngit-receive--zero oid (or ref "refs/heads/main")))
+         (list ngit-hash-null oid (or ref "refs/heads/main")))
        (verify (commands &optional rules extra)
          ;; The three-argument path also exercises the original verifier.
          (if (getenv "NGIT_TEST_RECEIVE_BASELINE")

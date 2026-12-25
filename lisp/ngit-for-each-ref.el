@@ -433,7 +433,7 @@ LF terminates a line, and CR is removed only immediately before LF."
          ((string-match "\\`--\\(hash\\|abbrev\\)=\\([0-9]+\\)\\'" a)
           (when (equal (match-string 1 a) "hash") (setq hash t))
           (let ((width (string-to-number (match-string 2 a))))
-            (setq abbrev (and (> width 0) (min 40 (max 4 width))))))
+            (setq abbrev (and (> width 0) (min ngit-hash-hex (max 4 width))))))
          ((string-prefix-p "-" a)
           (require 'ngit-cli-options)
           (ngit-cli-options--option-error "show-ref" a "error: unknown option %s" a))

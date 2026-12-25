@@ -4,7 +4,7 @@
 ngit is a Git implementation written in Emacs Lisp for the standalone
 [[https://github.com/zawatton/nelisp][NeLisp runtime]].
 It reads and writes Git's repository format: objects, refs, index and worktree.
-Use it alongside Git in an existing SHA-1 repository without converting
+Use it alongside Git in an existing SHA-1 or SHA-256 repository without converting
 or importing your history.
 
 ngit is under active development. Supported cases are compared with Git for
@@ -164,7 +164,7 @@ git fsck --no-dangling
 
 ** 1. Check your repository and workflow
 
-Start with an ordinary SHA-1 repository and finish any merge, rebase or
+Start with an ordinary repository and finish any merge, rebase or
 cherry-pick already in progress.
 
 #+begin_src sh
@@ -415,13 +415,21 @@ GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
 config value patterns and --replace-all/--unset-all on multi-valued variables.
 
 Multi-pack-index, reftable, split
-indexes (refused), writing sparse indexes, SHA-256 repositories, commit signing, index.version for new indexes,
+indexes (refused), writing sparse indexes, commit signing, index.version for new indexes,
 subdirectory path handling
 outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/
 blame/ls-tree/ls-files/clean/rm/mv/checkout/reset/stash/check-ignore/archive,
 log -L, tag signing, reset -p, diff-index -c/--cc,
 checkout/switch -p, restore -p,
 stash -p, add -p/-i/--patch (rejected as unsupported options).
+
+SHA-256 repositories (=extensions.objectFormat=sha256=) work with every
+command except the internal =test-cat-all=, over local paths and smart
+HTTP, and with version 3 bundles.  A command outside that list stops with
+"ngit: COMMAND is not supported in a SHA-256 repository" before it changes
+anything.  =git add= accepts an embedded repository of another object
+format; ngit refuses it.  SHA-256 needs GnuTLS for packs and is not
+available on Windows.
 
 Sparse checkouts differ from Git in these ways. With a sparse index, =status=
 reports a percentage where Git says only "You are in a sparse checkout.", and

@@ -16,7 +16,7 @@
 
 (defvar ngit-merge--restoring-local) ; ngit-index.el
 (defun ngit--switch-hook-oid (hex)
-  (or hex (make-string 40 ?0)))
+  (or hex ngit-hash-null))
 (require 'ngit-branch)
 (require 'ngit-commit)
 
@@ -358,7 +358,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
               (when (and (null new-tree) (= (length entries) 0))
                 (unless root (setq root (ngit-ct-new)))
                 (aset root 0 0)
-                (aset root 1 ngit-empty-tree-bin))
+                (aset root 1 (ngit-unhex ngit-hash-empty-tree)))
               ;; unpack_trees refreshes carried entries too.  This updates
               ;; clean entries whose work-tree stat changed while retaining
               ;; the old stat data for genuinely dirty entries.
@@ -814,7 +814,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
         (throw 'ngit-switch-done
                (if (= (ngit-hook-run repo "post-checkout"
                                      (list (ngit--switch-hook-oid old-hex)
-                                           (make-string 40 ?0) "1"))
+                                           ngit-hash-null "1"))
                       0)
                    0 1))))
     (when (and (not checkout) (null (plist-get opts :pos))

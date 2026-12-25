@@ -264,7 +264,7 @@ Report every path that matches nothing and then exit with status 1."
                (hex (ngit-hex (aref entry 1)))
                state)
           (cond
-           ((> (aref entry 3) 0) (setq state "U" hex (make-string 40 ?0)))
+           ((> (aref entry 3) 0) (setq state "U" hex ngit-hash-null))
            ((not sub) (setq state "-"))
            ((or (not head) (equal head hex)) (setq state " "))
            (t (setq state "+") (unless cached (setq hex head))))

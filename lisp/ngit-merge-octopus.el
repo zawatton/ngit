@@ -361,7 +361,7 @@ says that the script fails without writing the file."
       (if base
           (ngit--emit "Auto-merging " path "\n")
         (ngit--emit "Added " path " in both, but differently.\n"))
-      (let* ((empty "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+      (let* ((empty ngit-hash-empty-blob)
              (content (lambda (e) (cdr (ngit-read-object repo (aref e 1)))))
              (ret 1) text (message nil))
         (if (and (not base) (not (ngit-object-exists-p repo (ngit-unhex empty))))

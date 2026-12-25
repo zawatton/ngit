@@ -30,7 +30,7 @@ an entry was replaced."
                 (when (= wmode mode)
                   (let ((match (and (ngit--stat-match-p raw pos st)
                                     (or (/= 0 (aref st 2))
-                                        (equal (aref e 1) ngit-index--empty-blob)))))
+                                        (equal (aref e 1) (ngit-unhex ngit-hash-empty-blob))))))
                     (cond
                      ((and match (not (<= ts (ngit--be32 raw (+ pos 8)))))
                       (puthash (aref e 4) t checked))

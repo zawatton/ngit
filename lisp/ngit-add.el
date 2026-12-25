@@ -70,9 +70,13 @@ item costs ~3 us an entry in NeLisp."
   (let ((dir (concat (file-name-as-directory (ngit-repo-toplevel repo))
                      (decode-coding-string path 'utf-8))))
     (and (file-exists-p (concat dir "/.git"))
-         (ngit-with-other-repo
-           (let ((head (ngit-resolve-ref (ngit-discover dir) "HEAD")))
-             (and head (ngit-unhex head)))))))
+         (let* ((ours ngit-hash-name)
+                (found (ngit-with-other-repo
+                         (cons (ngit-resolve-ref (ngit-discover dir) "HEAD")
+                               ngit-hash-name))))
+           (unless (equal (cdr found) ours)
+             (ngit--die "error: cannot add a submodule of a different hash algorithm"))
+           (and (car found) (ngit-unhex (car found)))))))
 
 (defun ngit--new-entry (repo path st filemode old-mode dry-run &optional flags)
   "Hash work tree PATH (lstat ST) and return a new entry for it."
@@ -338,7 +342,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                              (stat (if pos (substring raw pos (+ pos 40))
                                      (aref e 6)))
                              (flags (copy-sequence (aref e 5))))
-                        (when (and pos (/= 0 (logand (aref raw (+ pos 60)) #x80))
+                        (when (and pos (/= 0 (logand (aref raw (+ pos 40 ngit-hash-raw)) #x80))
                                    (not (memq 'assume-unchanged flags)))
                           (push 'assume-unchanged flags))
                         (aset entries i

@@ -165,8 +165,8 @@ defaults are 3 and 0; -U and --inter-hunk-context override them."
       (push (format "\0mode\0%d\0%d\0" old-mode new-mode) parts))
     (if binary
         (push (concat "\0binary\0"
-                      (if old-bin (ngit-hex old-bin) (make-string 40 ?0)) "\0"
-                      (if new-bin (ngit-hex new-bin) (make-string 40 ?0))) parts)
+                      (if old-bin (ngit-hex old-bin) ngit-hash-null) "\0"
+                      (if new-bin (ngit-hex new-bin) ngit-hash-null)) parts)
       (dolist (line (split-string
                      (let ((ngit-xdiff--whitespace-options nil))
                        (ngit-xdiff-unified old new 3 t)) "\n"))
@@ -311,7 +311,7 @@ STATUS is nil for name-only; OLD-PATH adds a rename or copy source."
         (when (and reverse
                    (or (= old-mode new-mode)
                        (seq-some (lambda (f) (memq f '(patch stat shortstat numstat dirstat))) formats)))
-          (ngit--die "fatal: unable to read %s" (make-string 40 ?0)))
+          (ngit--die "fatal: unable to read %s" ngit-hash-null))
         (setq new-data (ngit-wt-content repo new-path st 'diff)
               new-bin (ngit-hash-blob new-data))))
     (let ((change (ngit--pair new-path old-mode old-bin new-mode new-bin)))
@@ -535,7 +535,7 @@ A nil BIN is Git's all-zero object ID.  Without FULL-INDEX, use the
 command's configured abbreviation width."
   ;; diff.c's OPT__ABBREV feeds fill_metainfo, whose explicit widths use
   ;; find_unique_abbrev_r with MINIMUM_ABBREV (4).
-  (let ((hex (if bin (ngit-hex bin) (make-string 40 ?0))))
+  (let ((hex (if bin (ngit-hex bin) ngit-hash-null)))
     (if full-index hex
       (ngit-abbrev repo hex ngit-diff--abbrev-length))))
 
@@ -556,7 +556,7 @@ command's configured abbreviation width."
       (unless overflow
         (when negative (setq value (logand (- value) ulong-max))))
       (let ((width (logand value #xffffffff)))
-        (max 4 (min 40 width))))))
+        (max 4 (min ngit-hash-hex width))))))
 
 (defun ngit-diff--parse-c-magnitude (digits limit)
   "Parse decimal DIGITS, saturating at LIMIT.
@@ -660,7 +660,7 @@ diff_flush bases these results on content after whitespace matching."
                       (ngit-resolve-ref (ngit-discover dir) "HEAD"))))
          (bin (and head (ngit-unhex head))))
     (concat "Subproject commit "
-            (if bin (ngit-hex bin) (make-string 40 ?0)) "\n")))
+            (if bin (ngit-hex bin) ngit-hash-null) "\n")))
 
 (defun ngit--emit-combined (repo c stage2 stage3 ctx)
   "Emit a two-parent combined work-tree diff for unmerged change C."
