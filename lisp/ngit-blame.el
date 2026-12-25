@@ -9,10 +9,14 @@
 (require 'ngit-log)
 (require 'ngit-lines)
 (require 'ngit-paths)
+(require 'ngit-blame-diff)
 
 (defvar ngit-blame--origins nil)
 (defvar ngit-blame--blobs nil)
-(defvar ngit-blame--ignore-space nil)
+(defvar ngit-blame--recent nil
+  "Alist BIN -> DATA of the latest blobs read, newest first.")
+(defconst ngit-blame--recent-max 6)
+(defvar ngit-blame--diff-state nil)
 
 (defvar ngit-diff--textconv)
 (defvar ngit--attr-skip-index)
@@ -32,25 +36,29 @@
     (require 'ngit-diff)
     (let ((ngit-diff--textconv t)) (ngit-diff--conversion repo path #o100644))))
 
-(defun ngit-blame--records (repo bin path)
-  (or (gethash bin ngit-blame--blobs)
-      (let* ((data (cdr (ngit-read-object repo bin)))
-             (conversion (ngit-blame--conversion repo path))
+(defun ngit-blame--blob (repo bin path)
+  "Return the bytes of blob BIN read as PATH.
+`ngit-blame--blobs' pins what cannot be read again cheaply or at all: the
+uncommitted file and converted text.  Other blobs stay for a short while
+and are marked `plain', so that reading one again as another path does not
+convert what was compared unconverted."
+  (let ((known (gethash bin ngit-blame--blobs)))
+    (or
+     (and (stringp known) known)
+     (cdr (assoc bin ngit-blame--recent))
+     (let* ((data (cdr (ngit-read-object repo bin)))
+             (conversion (and (not known) (ngit-blame--conversion repo path)))
              (data (if conversion
                        (ngit-diff-helper-convert repo conversion path #o100644 data bin)
                      data))
-             (lines (ngit-blame--lines data))
-             (diff-lines (if ngit-blame--ignore-space
-                             (ngit-blame--whitespace-records data)
-                           lines)))
-        (puthash bin (cons lines diff-lines) ngit-blame--blobs))))
-
-(defun ngit-blame--whitespace-records (data)
-  "Normalize whitespace while retaining even an unterminated blank record."
-  (let ((clean (replace-regexp-in-string "[ \t\r\f\v]+" "" data)))
-    (when (and (> (length data) 0) (/= (aref data (1- (length data))) ?\n))
-      (setq clean (concat clean "\n")))
-    (ngit-blame--lines clean)))
+             (blob data))
+        (if conversion
+            (puthash bin blob ngit-blame--blobs)
+          (puthash bin 'plain ngit-blame--blobs)
+          (push (cons bin blob) ngit-blame--recent)
+          (let ((last (nthcdr (1- ngit-blame--recent-max) ngit-blame--recent)))
+            (when last (setcdr last nil))))
+        blob))))
 
 (defun ngit-blame--origin (repo c path &optional bin)
   "An origin is [COMMIT PATH BIN RECORDS PREVIOUS BOUNDARY]."
@@ -81,28 +89,22 @@
             (setq found (ngit-blame--origin repo parent (aref ch 8) (aref ch 3)))))
         found)))
 
-(defun ngit-blame--mapping (repo old new)
-  "Map unchanged NEW line indexes to OLD indexes, and changes to -1."
-  (let* ((a (cdr (ngit-blame--records repo (aref old 2) (aref old 1))))
-         (b (cdr (ngit-blame--records repo (aref new 2) (aref new 1))))
-         (map (make-vector (length b) -1))
-         (script (ngit-xdiff--diff-script a b t)) (x 0) (y 0))
-    (dolist (edit script)
-      (while (< y (aref edit 1))
-        (aset map y x) (setq x (1+ x) y (1+ y)))
-      (setq x (+ (aref edit 0) (aref edit 2)) y (+ (aref edit 1) (aref edit 3))))
-    (while (< y (length b)) (aset map y x) (setq y (1+ y) x (1+ x)))
-    map))
+(defun ngit-blame--script (repo old new)
+  "Return the edit script from origin OLD to origin NEW."
+  (let ((a (ngit-blame--blob repo (aref old 2) (aref old 1)))
+        (b (ngit-blame--blob repo (aref new 2) (aref new 1))))
+    (ngit-blame-diff ngit-blame--diff-state (aref old 2) a (aref new 2) b)))
 
 (defun ngit-blame--assign (repo start selected owners)
   "Assign SELECTED (FINAL . SOURCE) lines starting at origin START."
   (let ((pending (make-hash-table :test 'equal)) (queue nil))
-    (puthash (concat (ngit--c-hex (aref start 0)) ":" (aref start 1)) selected pending)
+    (puthash (concat (ngit--c-hex (aref start 0)) ":" (aref start 1))
+             (ngit-blame-diff-ranges selected) pending)
     (push start queue)
     (while queue
       (let* ((origin (pop queue)) (c (aref origin 0))
              (key (concat (ngit--c-hex c) ":" (aref origin 1)))
-             (lines (gethash key pending)) (parents nil) (whole nil))
+             (lines (ngit-blame-diff-normalize (gethash key pending))) (parents nil) (whole nil))
         (puthash key nil pending)
         ;; Git tests all same-path parents before looking for renames.
         (dolist (p (ngit--c-orig-parents c))
@@ -128,15 +130,12 @@
               (let ((passed nil) (remain nil))
                 (if whole
                     ;; The same blob keeps every source index: hand the
-                    ;; list over instead of copying one cons per line for
-                    ;; each of the many commits that leave the file alone.
+                    ;; ranges over unchanged.
                     (setq passed lines)
-                  (let ((mapping (ngit-blame--mapping repo po origin)))
-                    (dolist (line lines)
-                      (let ((src (aref mapping (cdr line))))
-                        (if (< src 0) (push line remain) (push (cons (car line) src) passed))))
-                    (setq passed (nreverse passed))))
-                (setq lines (nreverse remain))
+                  (let ((split (ngit-blame-diff-pass
+                                lines (ngit-blame--script repo po origin))))
+                    (setq passed (car split) remain (cdr split))))
+                (setq lines remain)
                 (when passed
                   (let* ((pk (concat (ngit--c-hex (aref po 0)) ":" (aref po 1)))
                          (old (gethash pk pending)))
@@ -147,7 +146,12 @@
                         (while (and tail (>= (ngit--c-date (aref (car tail) 0)) date))
                           (push (pop tail) before))
                         (setq queue (append (nreverse before) (cons po tail)))))))))))
-        (dolist (line lines) (aset owners (car line) (cons origin (cdr line))))))))
+        (dolist (range lines)
+          (let ((i (car range)) (src (nth 1 range)) (n (nth 2 range)))
+            (while (> n 0)
+              (aset owners i (cons origin src))
+              (setq i (1+ i) src (1+ src) n (1- n)))))))))
+
 
 (defun ngit-blame--ident (ident)
   (let* ((p (ngit--split-ident ident)) (s (car p)) (lt (string-search "<" s)))
@@ -265,7 +269,8 @@
            (c (ngit-commit hex))
            (ngit-blame--origins (make-hash-table :test 'equal))
            (ngit-blame--blobs (make-hash-table :test 'equal))
-           (ngit-blame--ignore-space space)
+           (ngit-blame--recent nil)
+           (ngit-blame--diff-state (ngit-blame-diff-state space))
            (ngit-blame--convert textconv)
            ;; With a revision Git never reads the index.
            (ngit--attr-skip-index (and (cdr positional) t))
@@ -292,12 +297,12 @@
                   (when conversion
                     (setq data (ngit-diff-helper-convert repo conversion path #o100644
                                                          data nil t))))
-                (puthash bin (cons (ngit-blame--lines data)
-                                   (if space (ngit-blame--whitespace-records data) (ngit-blame--lines data)))
+                (puthash bin data
                          ngit-blame--blobs)
                 (setq start (vector fake path bin nil nil nil)))))))
       (unless start (ngit--die "fatal: no such path %s" path))
-      (let* ((lines (car (ngit-blame--records repo (aref start 2) (aref start 1))))
+      (let* ((lines (ngit-blame--lines
+                     (ngit-blame--blob repo (aref start 2) (aref start 1))))
              (owners (make-vector (length lines) nil)) (selected nil)
              (chosen (make-vector (length lines) nil)) (author-width 0) (file-width 0)
              (line-width 1) (hash-width (if abbrev (if (= abbrev 0) ngit-hash-hex (1+ abbrev))

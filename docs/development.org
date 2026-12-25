@@ -182,6 +182,14 @@ networking disabled and image pulls disabled.
   =tools/transport-memory.py= remains a standalone measurement harness.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
+- =lisp/ngit-blame-diff.el= (blame only): the diffs between successive
+  versions of one file.  It cuts the common tail as git does for diffs
+  without context (=ngit-xdiff--trim-common-tail=), compares bytes to skip the common head and
+  tail, splits only what differs, keeps one line count table for
+  =xdl_cleanup_records= and runs change compaction on a window that grows
+  until no group comes near its edge.  Its scripts must equal those of
+  =ngit-xdiff--diff-script= on the whole files; =test/blame-random.py=
+  checks that.
 - =lisp/ngit-patch.el= (format-patch, apply, am), =lisp/ngit-clean.el=,
   =lisp/ngit-worktree-cmd.el=, =lisp/ngit-config-cmd.el= (config writes)
   and =lisp/ngit-bisect.el=.
@@ -656,6 +664,9 @@ sh test/compare.sh SUITE   # basic rev cat all-objects deltas worktree ls-tree l
 sh test/real-write.sh /path/to/repo MODE LIMIT  # on a clone; MODE: tree add commit
     # branch reset tag switch rm-mv restore stash merge gc transport hooks
 sh test/real-log.sh /path/to/repo (walk|diff|graph|branch|show|inspect) LIMIT  # read-only
+python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
+python3 test/blame-random.py --negative          # the same must fail on broken copies
+python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tail git drops first
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
 sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
