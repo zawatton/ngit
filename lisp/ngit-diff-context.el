@@ -22,6 +22,9 @@
 When FUNCTION-CONTEXT is non-nil, include the preceding function header.
 This is the xdl_get_hunk/xdl_emit_diff path in xemit.c.  The regular
 `ngit-xdiff-unified' path stays specialized for the common default case."
+  (when (and (eql context 0) (not function-context))
+    (let ((cut (ngit-xdiff--trim-common-tail old new)))
+      (setq old (car cut) new (cdr cut))))
   (let* ((recs1 (ngit-xdiff--split-shared old))
          (recs2 (ngit-xdiff--split-shared new))
          (script (ngit-xdiff--diff-script recs1 recs2 ngit-xdiff-indent-heuristic)))

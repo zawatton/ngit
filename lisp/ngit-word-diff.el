@@ -78,13 +78,15 @@
 (defun ngit-word-diff--ranges (old new regex)
   "Return changed byte ranges for OLD and NEW using xdiff on REGEX words.
 This follows Git diff.c:diff_words: token records are compared with xdiff
-at zero context and with the indent heuristic disabled."
+at zero context, so without their common tail, and with the indent heuristic
+disabled."
   (let* ((ot (vconcat (mapcar #'vconcat (ngit-word-diff--tokens old regex))))
          (nt (vconcat (mapcar #'vconcat (ngit-word-diff--tokens new regex))))
-         (r1 (vconcat (mapcar (lambda (tok) (concat (aref tok 2) "\n"))
-                              (append ot nil))))
-         (r2 (vconcat (mapcar (lambda (tok) (concat (aref tok 2) "\n"))
-                              (append nt nil))))
+         (texts (ngit-xdiff--trim-common-tail
+                 (mapconcat (lambda (tok) (concat (aref tok 2) "\n")) ot "")
+                 (mapconcat (lambda (tok) (concat (aref tok 2) "\n")) nt "")))
+         (r1 (ngit-xdiff--split (car texts)))
+         (r2 (ngit-xdiff--split (cdr texts)))
          (ngit-xdiff-algorithm nil) (ngit-xdiff-anchors nil)
          (ngit-xdiff-indent-heuristic nil)
          (ngit-xdiff--whitespace-options nil) (ngit-xdiff-ignore-regexes nil)

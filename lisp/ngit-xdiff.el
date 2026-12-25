@@ -247,11 +247,12 @@ is its entry count less one, without a lookup per new record."
         (setq rpdis1 (+ rpdis1 rpdis0))
         (< (* rpdis1 ngit-xdiff--kpdis-run) (+ rpdis1 rdis1))))))
 
-(defun ngit-xdiff--cleanup (ha nrec dstart dend other-cnt rchg)
+(defun ngit-xdiff--cleanup (ha nrec dstart dend other-cnt rchg &optional total)
   "Port of one half of xdl_cleanup_records.
 HA is the full class vector, OTHER-CNT the class counts of the other file.
-Mark discarded records in RCHG and return (RINDEX . RHA) vectors."
-  (let ((mlim (ngit-xdiff--bogosqrt nrec))
+Mark discarded records in RCHG and return (RINDEX . RHA) vectors.
+TOTAL is the record count of the whole file when HA holds only a part."
+  (let ((mlim (ngit-xdiff--bogosqrt (or total nrec)))
         (dis (make-vector (+ nrec 1) 0))
         (i dstart) (nreff 0) nm d keep
         (rindex (make-vector (max 0 (1+ (- dend dstart))) 0))
@@ -590,6 +591,11 @@ Mark discarded records in RCHG and return (RINDEX . RHA) vectors."
           nil)
       t)))
 
+(defvar ngit-xdiff--compact-reach nil
+  "When a cons (LOW . HIGH), compaction widens it to the records groups reach.
+ngit-blame-diff.el diffs a window of a file and uses this to learn whether
+a group came close enough to a window edge to behave differently there.")
+
 (defun ngit-xdiff--change-compact (xdf xdfo &optional indent-heuristic)
   "Port of xdl_change_compact.
 When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
@@ -606,12 +612,18 @@ When INDENT-HEURISTIC is non-nil, apply XDF_INDENT_HEURISTIC."
           (while (not (ngit-xdiff--slide-up xdf g))
             (ngit-xdiff--group-prev xdfo go))
           (setq earliest-end (aref g 1))
+          (when (and ngit-xdiff--compact-reach
+                     (< (aref g 0) (car ngit-xdiff--compact-reach)))
+            (setcar ngit-xdiff--compact-reach (aref g 0)))
           (when (> (aref go 1) (aref go 0))
             (setq end-matching-other (aref g 1)))
           (while (not (ngit-xdiff--slide-down xdf g))
             (ngit-xdiff--group-next xdfo go)
             (when (> (aref go 1) (aref go 0))
-              (setq end-matching-other (aref g 1)))))
+              (setq end-matching-other (aref g 1))))
+          (when (and ngit-xdiff--compact-reach
+                     (> (aref g 1) (cdr ngit-xdiff--compact-reach)))
+            (setcdr ngit-xdiff--compact-reach (aref g 1))))
         (cond
          ((= (aref g 1) earliest-end))
          ((/= end-matching-other -1)
@@ -870,6 +882,20 @@ classifying every line."
            recs1 recs2 script ngit-xdiff-ignore-regexes))
       script)))
 
+(defun ngit-xdiff--do-diff (r1 r2 rchg1 rchg2)
+  "Run xdl_do_diff on cleanup results R1 and R2, marking RCHG1 and RCHG2."
+  (let* ((nreff1 (length (car r1))) (nreff2 (length (car r2)))
+         (ndiags (+ nreff1 nreff2 3)))
+    (setq ngit-xdiff--kvdf (make-vector (+ ndiags 1) 0))
+    (setq ngit-xdiff--kvdb (make-vector (+ ndiags 1) 0))
+    (setq ngit-xdiff--koff (1+ nreff2))
+    (setq ngit-xdiff--mxcost (max (ngit-xdiff--bogosqrt ndiags)
+                                  ngit-xdiff--max-cost-min))
+    (ngit-xdiff--recs-cmp (cdr r1) (car r1) rchg1 0 nreff1
+                          (cdr r2) (car r2) rchg2 0 nreff2
+                          (eq ngit-xdiff-algorithm 'minimal))
+    (setq ngit-xdiff--kvdf nil ngit-xdiff--kvdb nil)))
+
 (defun ngit-xdiff--mark-changes (recs1 recs2)
   "Classify RECS1 and RECS2 and mark their changed records, as xdiff does
 before compaction.  Return [HA1 HA2 RCHG1 RCHG2]: class indices and
@@ -901,18 +927,7 @@ change marks (index K+1 for record K)."
       ;; xdl_cleanup_records
       (setq r1 (ngit-xdiff--cleanup ha1 n1 dstart dend1 (aref counts 1) rchg1))
       (setq r2 (ngit-xdiff--cleanup ha2 n2 dstart dend2 (aref counts 0) rchg2))
-      ;; xdl_do_diff
-      (let* ((nreff1 (length (car r1))) (nreff2 (length (car r2)))
-             (ndiags (+ nreff1 nreff2 3)))
-        (setq ngit-xdiff--kvdf (make-vector (+ ndiags 1) 0))
-        (setq ngit-xdiff--kvdb (make-vector (+ ndiags 1) 0))
-        (setq ngit-xdiff--koff (1+ nreff2))
-        (setq ngit-xdiff--mxcost (max (ngit-xdiff--bogosqrt ndiags)
-                                      ngit-xdiff--max-cost-min))
-        (ngit-xdiff--recs-cmp (cdr r1) (car r1) rchg1 0 nreff1
-                              (cdr r2) (car r2) rchg2 0 nreff2
-                              (eq ngit-xdiff-algorithm 'minimal)))
-      (setq ngit-xdiff--kvdf nil ngit-xdiff--kvdb nil))
+      (ngit-xdiff--do-diff r1 r2 rchg1 rchg2))
     (vector ha1 ha2 rchg1 rchg2)))
 
 (defun ngit-xdiff--diff-script-1 (recs1 recs2 indent-heuristic)
@@ -987,6 +1002,32 @@ INTER-HUNK-CONTEXT widens the merge distance as interhunkctxlen does."
           (when next (setq prev next next (cdr next)))))
       (cons start last))))
 
+(defun ngit-xdiff--tail-cut (a common)
+  "Return how many bytes of A's tail git drops before a diff without context.
+COMMON is the length of the equal tail of the two files, or that of its
+whole 1024-byte blocks.  git drops those blocks and gives back the bytes up
+to and including the first newline in them."
+  (let ((dropped (- common (% common 1024))))
+    (if (= dropped 0)
+        0
+      (let* ((from (- (length a) dropped))
+             (nl (string-search "\n" a from)))
+        (if nl (- dropped (- (1+ nl) from)) 0)))))
+
+(defun ngit-xdiff--trim-common-tail (old new)
+  "Return (OLD . NEW) as git's diffs with no context lines see them.
+The diff, its record counts and compaction see only the shortened files.
+Not for merges, nor when function context is asked for."
+  (let* ((la (length old)) (lb (length new)) (small (min la lb)) (done 0))
+    (while (and (<= (+ done 1024) small)
+                (string= (substring old (- la done 1024) (- la done))
+                         (substring new (- lb done 1024) (- lb done))))
+      (setq done (+ done 1024)))
+    (let ((cut (ngit-xdiff--tail-cut old done)))
+      (if (= cut 0)
+          (cons old new)
+        (cons (substring old 0 (- la cut)) (substring new 0 (- lb cut)))))))
+
 (defun ngit-xdiff-unified (old new context &optional no-indent-heuristic)
   "Return git-style unified diff hunks between unibyte strings OLD and NEW.
 CONTEXT is the number of context lines.  NO-INDENT-HEURISTIC disables
@@ -994,6 +1035,9 @@ xdiff's indent heuristic; existing callers keep it enabled.
 Return \"\" when equal."
   (if (string= old new)
       ""
+    (when (eql context 0)
+      (let ((cut (ngit-xdiff--trim-common-tail old new)))
+        (setq old (car cut) new (cdr cut))))
     (let* ((recs1 (ngit-xdiff--split-shared old))
            (recs2 (ngit-xdiff--split-shared new))
            (script (ngit-xdiff--diff-script recs1 recs2
@@ -1015,6 +1059,9 @@ come from `ngit-xdiff--split-shared', so log --stat splits most blobs
 once although it diffs them twice."
   (if (string= old new)
       (cons 0 0)
+    (when (eql context 0)
+      (let ((cut (ngit-xdiff--trim-common-tail old new)))
+        (setq old (car cut) new (cdr cut))))
     (if (or ngit-xdiff-ignore-regexes
             (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))
         (let* ((recs1 (ngit-xdiff--split-shared old))
