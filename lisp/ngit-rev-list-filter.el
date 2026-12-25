@@ -38,6 +38,7 @@
             ((equal arg "--exclude-promisor-objects") (setq exclude t))
             (t (push arg rest))))
     (setq rest (nreverse rest))
+    (when spec (setq spec (ngit-filter-spec-parse spec)))
     (unless (member missing '("error" "allow-any" "allow-promisor" "print"))
       (ngit--die "fatal: invalid value for '--missing'"))
     (when (and spec (not (member "--objects" rest)))

@@ -879,17 +879,23 @@ lazy fetching code."
                                   (string-suffix-p ".promisor" key))))))
                  (ngit-config-entries repo))))
 
+(declare-function ngit-sparse-if-enabled "ngit-index")
+(declare-function ngit-sparse-in-p "ngit-sparse")
+
 (defun ngit--prefetch-changes (repo changes mode-slot)
   "Fetch at once the blobs that writing CHANGES would miss.
-MODE-SLOT selects the side to write: 2 for the old one, 4 for the new."
+MODE-SLOT selects the side to write: 2 for the old one, 4 for the new.
+Files outside a sparse checkout are not written, so not fetched."
   (when (and changes (ngit--partial-p repo))
     (require 'ngit-promisor)
-    (ngit-promisor-prefetch
-     repo (mapcar (lambda (change)
-                    (let ((mode (aref change mode-slot)))
-                      (and (/= mode 0) (/= mode #o160000)
-                           (ngit-hex (aref change (1+ mode-slot))))))
-                  changes))))
+    (let ((sparse (ngit-sparse-if-enabled repo)))
+      (ngit-promisor-prefetch
+       repo (mapcar (lambda (change)
+                      (let ((mode (aref change mode-slot)))
+                        (and (/= mode 0) (/= mode #o160000)
+                             (or (not sparse) (ngit-sparse-in-p sparse (aref change 0)))
+                             (ngit-hex (aref change (1+ mode-slot))))))
+                    changes)))))
 
 (defun ngit-object-exists-p (repo bin)
   (or (ngit--find-packed repo bin)

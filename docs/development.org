@@ -774,6 +774,7 @@ sh test/audit-reaudit.sh (core|special|boundaries|e2e|pull|attrs|binary|objects|
 sh test/round6.sh (headers|pull|mail_starts)
 sh test/protocol-v2.sh (select|lsrefs|e2e-ssh|http-discovery|http-fetch|e2e-https|negotiate|negotiate-http|negotiate-v0|e2e-negotiate|errors|server-option|fallback|review|followups-launcher|file|followups|config-case)
 python3 test/partial-clone.py [SEED]   # PARTIAL_CONTROL=1: negative control, must fail
+python3 test/partial-sparse.py    # everyday work in a --filter --sparse clone; fetches only what git fetches
 sh test/audit-fixes.sh (core|e2e|prefix|prefix-boundary|prefix-untracked|prefix-rm|prefix-e2e)
 python3 tools/include-pathspec-verify.py (controls|differences [GROUP]|regression|e2e)
 python3 tools/usability-verify.py (controls|regression|e2e)

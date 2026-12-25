@@ -267,6 +267,21 @@ OLD is removed.  Return nil when NEW is to be written as usual."
       (setq start (1+ slash)))
     (or found path)))
 
+;; In a partial clone the files that enter the checkout may be missing.
+(declare-function ngit-promisor-prefetch "ngit-promisor" (repo oids))
+(defun ngit-sparse--prefetch (repo entries m)
+  "Fetch at once the blobs of ENTRIES that matcher M brings into the work tree."
+  (when (ngit--partial-p repo)
+    (require 'ngit-promisor)
+    (let (oids)
+      (dotimes (i (length entries))
+        (let ((e (aref entries i)))
+          (when (and (= (aref e 3) 0) (memq 'skip-worktree (aref e 5))
+                     (/= (aref e 2) ngit-mode-gitlink)
+                     (ngit-sparse-in-p m (aref e 0)))
+            (push (ngit-hex (aref e 1)) oids))))
+      (ngit-promisor-prefetch repo (nreverse oids)))))
+
 (defun ngit-sparse-settle (repo index m &optional stat-only)
   "Make INDEX's entries and the work tree follow matcher M.
 Modified files stay, with a warning.  With STAT-ONLY a file whose stat
@@ -275,6 +290,7 @@ does not refresh the index.  Return the new entry vector, or nil when
 nothing changed."
   (let ((entries (aref index 0)) (copy nil)
         (dirty nil) (unmerged nil) (blocked nil))
+    (ngit-sparse--prefetch repo entries m)
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (dotimes (i (length entries))
       (let* ((e (aref entries i))
