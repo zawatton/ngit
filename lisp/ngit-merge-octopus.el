@@ -49,13 +49,15 @@ Return (KEPT . SUBSUMED); SUBSUMED says that HEAD itself is contained."
 
 (defun ngit-octopus--describe (repo name)
   "The FETCH_HEAD-like description of the merge argument NAME."
-  (let ((shown (ngit-refname-text name)))
-    (cond ((or (ngit-resolve-ref repo (concat "refs/heads/" name))
-               (string-prefix-p "refs/heads/" name))
-           (concat "branch '" shown "' of ."))
-          ((ngit-resolve-ref repo (concat "refs/tags/" name)) (concat "tag '" shown "' of ."))
-          ((ngit-resolve-ref repo (concat "refs/remotes/" name))
+  (let ((shown (ngit-refname-text name)) (ref (or (car (ngit-dwim-ref repo name)) ""))
+        (early (ngit--merge-early-part repo name)))
+    (cond ((string-prefix-p "refs/heads/" ref) (concat "branch '" shown "' of ."))
+          ((string-prefix-p "refs/tags/" ref) (concat "tag '" shown "' of ."))
+          ((string-prefix-p "refs/remotes/" ref)
            (concat "remote-tracking branch '" shown "' of ."))
+          (early (concat "branch '" (ngit-refname-text (car early)) "'" (cdr early) " of ."))
+          ((eq (ngit--object-type repo (ngit--merge-name-hex repo name)) 'tag)
+           (concat "tag '" shown "'"))
           (t (concat "commit '" shown "'")))))
 
 (defun ngit-octopus--parse (description)
@@ -120,13 +122,44 @@ Return (KEPT . SUBSUMED); SUBSUMED says that HEAD itself is contained."
       (concat "Merge " (mapconcat #'identity (nreverse parts) "; ")
               (if into (concat " into " into) "") "\n"))))
 
-(defun ngit-octopus-message (repo descriptions head remotes messages log-count cleanup edit into-name)
-  "Like `ngit--merge-message' for the REMOTES named by DESCRIPTIONS."
+(defun ngit-octopus--tag-bodies (repo names parsed)
+  "The messages of the tag objects among NAMES, for the message of the merge.
+PARSED are their descriptions.  From the second tag on, each message has
+the name of its tag above it in a comment."
+  (let ((comment (or (ngit-config-get repo "core.commentString")
+                     (ngit-config-get repo "core.commentChar")))
+        (bodies nil))
+    (when (member comment '(nil "auto")) (setq comment "#"))
+    (cl-loop
+     for name in names for p in parsed do
+     (let* ((hex (ngit--merge-name-hex repo name))
+            (object (and hex (ngit-read-object repo (ngit-unhex hex)))))
+       (when (eq (car object) 'tag)
+         (let* ((data (cdr object)) (start (string-search "\n\n" data))
+                (body (if start (substring data (+ start 2)) ""))
+                (signed (string-match "^-----BEGIN \\(PGP\\|SSH\\|SIGNED\\) " body)))
+           (when signed (setq body (substring body 0 signed)))
+           (unless (or (equal body "") (string-suffix-p "\n" body)) (setq body (concat body "\n")))
+           (push (cons (concat comment " " (ngit-refname-bytes (aref p 3)) "\n") body) bodies)))))
+    (setq bodies (nreverse bodies))
+    (cond ((null bodies) "")
+          ((null (cdr bodies)) (if (equal (cdar bodies) "") "" (concat "\n" (cdar bodies))))
+          (t (concat "\n" (mapconcat (lambda (b) (concat "\n" (car b) (cdr b))) bodies ""))))))
+
+(defun ngit-octopus-message (repo descriptions head remotes messages log-count cleanup edit into-name names)
+  "Like `ngit--merge-message' for the REMOTES named by DESCRIPTIONS.
+NAMES are what they were called, for the messages of tags."
   (let* ((parsed (mapcar #'ngit-octopus--parse descriptions))
          (msg (if messages
                   (let ((raw (mapconcat #'identity messages "\n\n")))
                     (if (or edit (equal cleanup "verbatim")) raw (ngit-stripspace raw)))
                 (ngit-octopus--title repo parsed into-name))))
+    (when (or (not messages) (> log-count 0))
+      (let ((bodies (ngit-octopus--tag-bodies repo names parsed)))
+        (unless (equal bodies "")
+          ;; A message given with -m has no line end of its own yet.
+          (when messages (setq msg (string-remove-suffix "\n" msg)))
+          (setq msg (concat (ngit-refname-text msg) (ngit-refname-text bodies))))))
     (when (> log-count 0)
       (cl-loop
        for p in parsed for remote in remotes do
@@ -241,7 +274,8 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                       (mapcar (lambda (h) (aref h 1)) (nth 2 reduced))
                       (plist-get options :messages) (plist-get options :log-count)
                       (plist-get options :cleanup) (plist-get options :edit)
-                      (plist-get options :into-name)))
+                      (plist-get options :into-name)
+                      (mapcar (lambda (h) (aref h 0)) (nth 2 reduced))))
             tree conflicts failed
             ;; git saves the local changes before any strategy and puts
             ;; them back through reset and stash apply when it gives up.

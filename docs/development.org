@@ -678,6 +678,7 @@ python3 test/blame-random.py --negative          # the same must fail on broken 
 python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories
 python3 test/refs-random.py --negative           # the same must fail on broken copies
 python3 test/ahead-behind-random.py [SEED] [--count N]  # branch -v counts against git where clocks disagree
+python3 test/fetch-merge-tags.py [WORD]       # git vs ngit fetch, pull and merge: followed tags, tag messages, default remotes, what pull says
 python3 test/blame-worktree.py                 # git vs ngit blame without a revision: missing, untracked, links, unfinished merge, -L past the end
 python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tail git drops first
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh

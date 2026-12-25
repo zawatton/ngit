@@ -219,10 +219,10 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
               (setq patterns '("main" "master")))
             (seq-some (lambda (pattern) (ngit-wildmatch pattern branch t))
                       patterns)))
-         (kind (cond ((ngit-resolve-ref repo (concat "refs/heads/" name)) "branch")
-                     ((string-prefix-p "refs/heads/" name) "branch")
-                     ((ngit-resolve-ref repo (concat "refs/tags/" name)) "tag")
-                     ((ngit-resolve-ref repo (concat "refs/remotes/" name)) "remote-tracking branch")
+         (ref (or (car (ngit-dwim-ref repo name)) ""))
+         (kind (cond ((string-prefix-p "refs/heads/" ref) "branch")
+                     ((string-prefix-p "refs/tags/" ref) "tag")
+                     ((string-prefix-p "refs/remotes/" ref) "remote-tracking branch")
                      (t "commit"))))
     (concat "Merge " (or (and (equal name "FETCH_HEAD") (car (ngit--merge-fetched-title repo)))
                          (concat kind " '" (ngit-refname-text name) "'"))
@@ -432,6 +432,48 @@ REMOTE is a commit or a list of commits."
     (or (and hex (ngit-rev--peel-onion repo hex 'commit name))
         (ngit--die-with 1 "merge: %s - not something we can merge" name))))
 
+(defun ngit--merge-upstream (repo)
+  "The remote-tracking branch that `merge' without a name merges."
+  (let* ((raw (ngit-read-ref repo "HEAD"))
+         (branch (and raw (string-prefix-p "ref: refs/heads/" raw) (substring raw 16)))
+         (key (concat "branch." (ngit-refname-text (or branch "")) "."))
+         (merge (ngit-config-get repo (concat key "merge"))))
+    (unless (ngit-config-bool repo "merge.defaultToUpstream" t)
+      (ngit--die "fatal: No commit specified and merge.defaultToUpstream not set."))
+    (unless branch (ngit--die "fatal: No current branch."))
+    (unless (ngit-config-get repo (concat key "remote"))
+      (ngit--die "fatal: No remote for the current branch."))
+    (unless merge (ngit--die "fatal: No default upstream defined for the current branch."))
+    (or (car (ngit-rev-interpret-branch repo "@{upstream}"))
+        (ngit--die "fatal: No remote-tracking branch for %s from %s" merge
+                   (ngit-config-get repo (concat key "remote"))))))
+
+(defun ngit--merge-early-part (repo name)
+  "Return (BRANCH . SUFFIX) when NAME is BRANCH^... or BRANCH~N, or nil.
+SUFFIX says for the message that the branch is not merged whole."
+  (when (string-match "\\(?:\\^+\\|~[0-9]*\\)\\'" name)
+    (let ((branch (substring name 0 (match-beginning 0)))
+          (steps (match-string 0 name)))
+      (when (ngit-resolve-ref repo (concat "refs/heads/" branch))
+        (cons branch (if (string-match-p "\\`~0+\\'" steps) "" " (early part)"))))))
+
+(defun ngit--merge-name-hex (repo name)
+  "The object NAME stands for, without the warnings of a first lookup."
+  (or (cdr (ngit-dwim-ref repo name)) (ngit-rev-try repo name)))
+
+(defun ngit--merge-tag (repo name)
+  "Return (HEX . PLACE) when NAME is a tag or a ref below refs/tags/, or nil.
+PLACE is `foreign' for a tag object that the ref of its own name is not."
+  (let* ((hex (ngit-rev-try repo name))
+         (object (and hex (eq (ngit--object-type repo hex) 'tag)
+                      (ngit-read-object repo (ngit-unhex hex)))))
+    (cond (object
+           (let ((own (ngit-header (ngit-parse-commit (cdr object)) "tag")))
+             (cons hex (if (and own (equal hex (ngit-resolve-ref repo (concat "refs/tags/" own))))
+                           'own 'foreign))))
+          ((and hex (string-prefix-p "refs/tags/" (or (car (ngit-dwim-ref repo name)) "")))
+           (cons hex nil)))))
+
 ;;;###autoload
 (defun ngit-cmd-merge (repo args)
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
@@ -548,7 +590,7 @@ REMOTE is a commit or a list of commits."
                                "\nPlease, commit your changes before you merge." ""))))
       (when (and squash (eq ff 'no)) (ngit--die "fatal: options '--squash' and '--no-ff.' cannot be used together"))
       (when (and squash explicit-commit) (ngit--die "fatal: options '--squash' and '--commit.' cannot be used together"))
-      (unless names (ngit--die "fatal: No remote for the current branch."))
+      (unless names (setq names (list (ngit--merge-upstream repo))))
       (when (equal names '("-")) (setq names '("@{-1}")))
       (let* ((action (or (getenv "GIT_REFLOG_ACTION")
                          (concat "merge " (mapconcat #'identity names " "))))
@@ -565,9 +607,21 @@ REMOTE is a commit or a list of commits."
                   ;; One head remains, so this is an ordinary merge.
                   (let ((only (car (car heads))))
                     (setq name (aref only 0) titled (nth 2 heads) heads nil))))
-             (_ (when (and (not heads) (not titled) (equal name "FETCH_HEAD"))
-                  (ngit--merge-fetched-title repo)))
+             (fetched (and (not heads) (equal name "FETCH_HEAD")
+                           (car (ngit--merge-fetch-heads repo))))
+             (_ (when (and fetched (not (getenv "GIT_REFLOG_ACTION")))
+                  (setq action (concat "merge " (car fetched)))))
              (remote (unless heads (ngit-merge--resolve-parent repo name)))
+             (tag (and (not heads) (ngit--merge-tag repo (or (car fetched) name))))
+             (_ (when tag
+                  ;; Git records a tag that is not in its own place under
+                  ;; refs/tags/ by a merge commit.
+                  (when (and head (eq ff 'yes) (eq (cdr tag) 'foreign)) (setq ff 'no))))
+             (_ (when (and (not heads) (not titled)
+                           (or tag (ngit--merge-early-part repo name)))
+                  (require 'ngit-merge-octopus)
+                  (setq titled (list (vector (or (car fetched) name) remote
+                                             (or (cdr fetched) (ngit-octopus--describe repo name)))))))
              ;; merge_name: @{-N} and X@{u} are titled by the branch they name.
              (title (let ((it (and (string-search "@{" name)
                                    (ngit-rev-interpret-branch repo name))))
@@ -594,6 +648,12 @@ REMOTE is a commit or a list of commits."
                  :messages messages :log-count log-count :cleanup cleanup :edit edit
                  :into-name into-name :stat stat :quiet quiet :no-verify no-verify
                  :rerere rerere :action action :name name)))
+         ((null head)
+          (when squash (ngit--die "fatal: Squash commit into empty head not supported yet"))
+          (when (eq ff 'no)
+            (ngit--die "fatal: Non-fast-forward commit does not make sense into an empty head"))
+          (require 'ngit-pull-unborn)
+          (ngit-tr--pull-into-void repo (list remote)))
          ((and head (or (equal head remote)
                         (and (= (length bases) 1) (equal remote (ngit--c-hex (car bases))))))
           (unless quiet (ngit--emit (if squash "Already up to date. (nothing to squash)\n" "Already up to date.\n")))
@@ -630,7 +690,8 @@ REMOTE is a commit or a list of commits."
                               (ngit-octopus-message
                                repo (mapcar (lambda (h) (aref h 2)) titled) head
                                (mapcar (lambda (h) (aref h 1)) titled)
-                                                    messages log-count cleanup edit into-name)
+                                                    messages log-count cleanup edit into-name
+                                                    (mapcar (lambda (h) (aref h 0)) titled))
                             (ngit--merge-message repo title head remote messages log-count cleanup edit into-name)))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
