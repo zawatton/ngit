@@ -9,6 +9,8 @@
 (declare-function ngit--option-help "ngit-cli" (command))
 (declare-function ngit--option-missing "ngit-cli" (command arg))
 
+(defvar ngit-sparse--per-path) ; ngit-sparse
+
 (defvar ngit-read-tree--sparse nil
   "Matcher of the sparse checkout that the current read-tree applies.")
 
@@ -593,7 +595,7 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
           (ngit-write-index repo index entries root nil lock)))
       (when (and sparse (not destination))
         (if (and merge (not index-only))
-            (ngit-sparse-after repo)
+            (let ((ngit-sparse--per-path t)) (ngit-sparse-after repo))
           (ngit-sparse-mark-index repo sparse)))
       (ngit-hook-run repo "post-index-change" '("1" "0")))
     0))

@@ -26,6 +26,26 @@
 (defvar ngit-sparse--withheld nil
   "Paths that the running command kept out of the work tree.")
 
+(defvar ngit-sparse--replaying nil
+  "Non-nil while a refused merge puts the saved changes back.
+Nothing the stash holds is kept against the patterns then, and a modified
+file left there is not reported.")
+
+(defvar ngit-sparse--per-path nil
+  "Non-nil when modified files are reported one by one, as git does.
+That is for reset --merge and --keep, read-tree and the abort of a merge.")
+
+(defvar ngit-sparse--unmerged nil
+  "Paths that were unmerged in an index this command read.
+git does not take these out of the work tree when it resolves them.")
+
+(defun ngit-sparse--was-unmerged-p (path)
+  (and ngit-sparse--unmerged (gethash path ngit-sparse--unmerged)))
+
+(defvar ngit-sparse--kept-out nil
+  "What `ngit-sparse--withheld' held when the patterns were last applied.
+git's report after a checkout does not look at those files.")
+
 (defun ngit-sparse-file (repo)
   (expand-file-name "info/sparse-checkout" (ngit-repo-gitdir repo)))
 
@@ -163,6 +183,10 @@
 (defun ngit-sparse-clear-present (repo index)
   "Drop skip-worktree from INDEX entries whose file exists, as git does."
   (let ((entries (aref index 0)) (copy nil) (cache nil))
+    (dolist (e (aref index 9))
+      (unless ngit-sparse--unmerged
+        (setq ngit-sparse--unmerged (make-hash-table :test 'equal)))
+      (puthash (aref e 0) t ngit-sparse--unmerged))
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (dotimes (i (length entries))
       (let ((e (aref entries i)))
@@ -231,7 +255,8 @@ describe the sparse form, is dropped."
   "Return NEW marked skip-worktree when it must not reach the work tree.
 M is the matcher, OLD the entry NEW replaces in INDEX.  A clean file of
 OLD is removed.  Return nil when NEW is to be written as usual."
-  (when (and m (= (aref new 3) 0) (not (ngit-sparse-in-p m (aref new 0))))
+  (when (and m (= (aref new 3) 0) (not (ngit-sparse-in-p m (aref new 0)))
+             (not (ngit-sparse--was-unmerged-p (aref new 0))))
     (unless ngit-sparse--withheld
       (setq ngit-sparse--withheld (make-hash-table :test 'equal)))
     (puthash (aref new 0) t ngit-sparse--withheld)
@@ -267,11 +292,13 @@ OLD is removed.  Return nil when NEW is to be written as usual."
       (setq start (1+ slash)))
     (or found path)))
 
-(defun ngit-sparse-settle (repo index m &optional stat-only)
+(defun ngit-sparse-settle (repo index m &optional stat-only merged)
   "Make INDEX's entries and the work tree follow matcher M.
 Modified files stay, with a warning.  With STAT-ONLY a file whose stat
 data changed counts as modified, as in git's sparse-checkout command, which
-does not refresh the index.  Return the new entry vector, or nil when
+does not refresh the index.  MERGED says that a merge made the unmerged
+entries, which git does not warn about then.
+Return the new entry vector, or nil when
 nothing changed."
   (let ((entries (aref index 0)) (copy nil)
         (dirty nil) (unmerged nil) (blocked nil))
@@ -284,7 +311,7 @@ nothing changed."
              (new nil))
         (cond
          ((/= (aref e 3) 0)
-          (unless (or in (equal path (car unmerged))) (push path unmerged)))
+          (unless (or merged in (equal path (car unmerged))) (push path unmerged)))
          ((and in skip)
           (setq new (ngit-sparse-mark-entry index e nil))
           ;; An untracked file or symlink in the way of a leading directory
@@ -298,6 +325,7 @@ nothing changed."
                                 (aref fresh 6))))))
          ;; An untracked file that the command left alone stays unreported.
          ((and (not in) (not skip)
+               (not (ngit-sparse--was-unmerged-p path))
                (not (and ngit-sparse--withheld (gethash path ngit-sparse--withheld))))
           (cond
            ((= (aref e 2) ngit-mode-gitlink)
@@ -314,6 +342,12 @@ nothing changed."
         (when new
           (unless copy (setq copy (copy-sequence entries)))
           (aset copy i new))))
+    (when ngit-sparse--per-path
+      (dolist (path (nreverse dirty))
+        (ngit-native-write-stderr
+         (format "error: Path '%s' not uptodate; will not remove from working tree.\n" path)))
+      (setq dirty nil))
+    (when ngit-sparse--replaying (setq dirty nil))
     (ngit-sparse-warn
      (list (cons "are not up to date and were left despite sparse patterns" (nreverse dirty))
            (cons "are unmerged and were left despite sparse patterns" (nreverse unmerged))
@@ -321,7 +355,7 @@ nothing changed."
                  (nreverse blocked))))
     copy))
 
-(defun ngit-sparse-reapply (repo &optional matcher stat-only)
+(defun ngit-sparse-reapply (repo &optional matcher stat-only merged)
   "Apply MATCHER (default: REPO's own) to the index and work tree under a lock."
   (let ((m (or matcher (ngit-sparse-load repo))))
     (when m
@@ -329,7 +363,7 @@ nothing changed."
         (unwind-protect
             (let* ((index (progn (aset repo 6 nil) (ngit-read-index repo)))
                    (root (ngit-ct-root index))
-                   (entries (ngit-sparse-settle repo index m stat-only)))
+                   (entries (ngit-sparse-settle repo index m stat-only merged)))
               (when entries
                 (ngit-commit-lock
                  lock (ngit-index-bytes repo index entries root))
@@ -353,11 +387,34 @@ nothing changed."
     (when changed
       (ngit-write-index repo index entries (ngit-ct-root index)))))
 
+(defun ngit-sparse-leave (paths)
+  "Let PATHS stay in the work tree against the patterns."
+  (unless ngit-sparse--unmerged
+    (setq ngit-sparse--unmerged (make-hash-table :test 'equal)))
+  (dolist (path paths)
+    (puthash path t ngit-sparse--unmerged)))
+
 ;;;###autoload
-(defun ngit-sparse-after (repo)
-  "Apply REPO's sparse patterns after a command has updated the work tree."
-  (ngit-sparse-reapply repo)
-  (setq ngit-sparse--withheld nil))
+(defun ngit-sparse-restored (repo base &rest trees)
+  "Apply REPO's patterns after a stash was applied.
+git's checkout of the merge result takes clean files outside the patterns
+away and reports modified ones; what the stash itself changed, from BASE
+to TREES, stays where it was restored."
+  ;; git applies a stash in its own process, so nothing this command saw
+  ;; unmerged before counts.
+  (setq ngit-sparse--unmerged (make-hash-table :test 'equal))
+  (dolist (tree (and (not ngit-sparse--replaying) trees))
+    (dolist (c (ngit-diff-trees repo base tree))
+      (puthash (aref c 0) t ngit-sparse--unmerged)))
+  (ngit-sparse-after repo t))
+
+;;;###autoload
+(defun ngit-sparse-after (repo &optional merged)
+  "Apply REPO's sparse patterns after a command has updated the work tree.
+MERGED is as in `ngit-sparse-settle'."
+  (ngit-sparse-reapply repo nil nil merged)
+  (setq ngit-sparse--kept-out ngit-sparse--withheld
+        ngit-sparse--withheld nil))
 
 (provide 'ngit-sparse)
 ;;; ngit-sparse.el ends here

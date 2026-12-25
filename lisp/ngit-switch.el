@@ -383,7 +383,9 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                                        (mapcar (lambda (path)
                                                  (ngit-index-lookup entries path))
                                                (sort (car candidates) #'string<)))))))))
-      (ngit--emit (string (aref c 1)) "\t" (ngit-quote-path (aref c 0)) "\n"))))
+      (unless (and (bound-and-true-p ngit-sparse--kept-out)
+                   (gethash (aref c 0) ngit-sparse--kept-out))
+        (ngit--emit (string (aref c 1)) "\t" (ngit-quote-path (aref c 0)) "\n")))))
 
 (defun ngit--switch-ahead-behind (repo ours theirs)
   "Return exact (AHEAD . BEHIND) counts without assuming date topology."

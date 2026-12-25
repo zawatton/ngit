@@ -15,6 +15,8 @@
 ;;; Code:
 
 (require 'ngit-config)
+(declare-function ngit-index-lookup "ngit-index" (entries path))
+(declare-function ngit-read-object "ngit-objects" (repo bin))
 
 ;;;; wildmatch
 
@@ -299,19 +301,42 @@ attribute or ignore reads to the target of a symlink."
               (apply #'concat (nreverse parts)))
           (syscall-direct ngit-native--sys-close descriptor 0 0 0 0 0)))))))
 
+(defvar ngit-ignore-sparse nil
+  "(REPO . ENTRIES) of the sparse checkout whose index was read, or nil.
+It is where the .gitignore files the checkout leaves out are read from.")
+
+(defun ngit-ignore--parse (data base)
+  "Return the patterns of the ignore file text DATA, last line first."
+  (let ((pats nil))
+    (dolist (l (ngit--pattern-lines data))
+      (let ((l (ngit--trim-trailing-spaces l)))
+        (unless (string= l "")
+          (push (ngit-parse-pattern l base) pats))))
+    pats))
+
+(defun ngit-ignore--from-index (path base)
+  "Return the patterns of BASE's .gitignore when it is skip-worktree.
+PATH is where the file would be; nil for another repository's."
+  (let* ((repo (car ngit-ignore-sparse))
+         (name (concat base ".gitignore"))
+         (entry (and (equal path (concat (file-name-as-directory (ngit-repo-toplevel repo))
+                                         (decode-coding-string name 'utf-8)))
+                     (ngit-index-lookup (cdr ngit-ignore-sparse) name))))
+    (when (and entry (memq 'skip-worktree (aref entry 5)))
+      (ngit-ignore--parse (cdr (ngit-read-object repo (aref entry 1))) base))))
+
 (defun ngit-read-ignore-file (path base &optional nofollow)
   "Return the patterns of ignore file PATH, last line first."
-  (when (and (or (not nofollow)
-                 (ngit--worktree-nofollow-p path (concat base ".gitignore")))
-             (file-regular-p path))
-    (let ((pats nil))
-      (dolist (l (ngit--pattern-lines
-                 (if nofollow (or (ngit--read-worktree-file path (concat base ".gitignore")) "")
-                   (ngit--read-file path))))
-        (let ((l (ngit--trim-trailing-spaces l)))
-          (unless (string= l "")
-            (push (ngit-parse-pattern l base) pats))))
-      pats)))
+  (if (and (or (not nofollow)
+               (ngit--worktree-nofollow-p path (concat base ".gitignore")))
+           (file-regular-p path))
+      (ngit-ignore--parse
+       (if nofollow (or (ngit--read-worktree-file path (concat base ".gitignore")) "")
+         (ngit--read-file path))
+       base)
+    ;; NOFOLLOW marks the per-directory files, the only ones git looks up.
+    (and ngit-ignore-sparse nofollow (not (file-exists-p path))
+         (ngit-ignore--from-index path base))))
 
 (defun ngit-ignore-global-patterns (repo)
   "Return the info/exclude and core.excludesFile pattern lists, in check order."

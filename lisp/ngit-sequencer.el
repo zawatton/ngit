@@ -8,6 +8,7 @@
 ;;; Code:
 
 (declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
+(declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
 
 (require 'ngit-merge)
@@ -936,6 +937,9 @@ when the command fails before committing; return 2."
             (setq autostash (ngit-config-bool repo "rebase.autostash" nil)))
           (setq set-aside (and autostash (or unstaged staged)
                                (null (aref (ngit-read-index repo) 9))))
+          (when (and autostash (aref (ngit-read-index repo) 9))
+            (require 'ngit-stash)
+            (ngit--stash-refresh repo nil (list 128 "\nfatal: Cannot autostash" t)))
           (when (and (or unstaged staged) (not set-aside))
             (ngit--die-with
              1 "%s%s%s"
@@ -971,6 +975,7 @@ when the command fails before committing; return 2."
                  (not (seq-some (lambda (hex) (cdr (ngit-commit-parents repo hex)))
                                 (mapcar (lambda (c) (ngit--c-hex c)) (ngit--merge-incoming repo upstream original)))))
             (progn
+              (ngit-ref-delete-state repo "AUTO_MERGE")
               (when branch-name
                 (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo original) "rebase")
                 (ngit--reset-hard repo (ngit-seq-tree repo original) original)

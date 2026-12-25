@@ -14,6 +14,12 @@
 (require 'ngit-read-tree)
 (require 'seq)
 
+(declare-function ngit-sparse-leave "ngit-sparse" (paths))
+
+(defvar ngit-octopus--written nil
+  "Paths whose content the script merged and wrote to the work tree.
+In a sparse checkout git leaves them there whatever the patterns say.")
+
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
 
@@ -202,6 +208,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
      ((not heads)
       (unless quiet
         (ngit--emit (if squash "Already up to date. (nothing to squash)\n" "Already up to date.\n")))
+      (ngit--merge-nothing-to-do repo)
       0)
      ((not (ngit-merge-base--octopus repo (mapcar #'ngit-commit (cons head remotes))))
       (ngit--die "fatal: refusing to merge unrelated histories"))
@@ -249,6 +256,8 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                                             (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads))))
             (when (= (car result) 2)
               (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
+              ;; Putting saved changes back takes them out again.
+              (unless snapshot (ngit-octopus--leave-written repo ours))
               (ngit--die-with 2 "Merge with strategy octopus failed."))
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
@@ -313,8 +322,9 @@ Return (MERGED . UNMERGED): the stage-zero table and (PATH . STAGES) items."
 
 (defun ngit-octopus--one-file (repo path stages)
   "Resolve the unmerged PATH like git-merge-one-file.
-Return (OK ENTRY): ENTRY is the stage-zero result if OK, else what the
-work tree gets, or nil to leave it without the path."
+Return (OK ENTRY UNTOUCHED): ENTRY is the stage-zero result if OK, else
+what the work tree has, or nil to leave it without the path.  UNTOUCHED
+says that the script fails without writing the file."
   (let* ((side (lambda (n) (seq-find (lambda (e) (= (aref e 3) n)) stages)))
          (base (funcall side 1)) (ours (funcall side 2)) (theirs (funcall side 3))
          (hex (lambda (e) (if e (ngit-hex (aref e 1)) "")))
@@ -324,17 +334,17 @@ work tree gets, or nil to leave it without the path."
                     (and theirs (not ours) (equal (aref theirs 1) (aref base 1)))))
       (ngit-octopus--error "File %s deleted on one branch but had its" path)
       (ngit-octopus--error "permissions changed on the other.")
-      (list nil keep))
+      (list nil keep t))
      ((and ours theirs (not base) (equal (aref ours 1) (aref theirs 1)))
       (ngit-octopus--error "File %s added identically in both branches," path)
       (ngit-octopus--error "but permissions conflict %o->%o." (aref ours 2) (aref theirs 2))
-      (list nil keep))
+      (list nil keep t))
      ((and ours theirs)
       (ngit-octopus--content repo path base ours theirs))
      (t
       (ngit-octopus--error "%s: Not handling case %s -> %s -> %s" path
                            (funcall hex base) (funcall hex ours) (funcall hex theirs))
-      (list nil keep)))))
+      (list nil keep t)))))
 
 (defun ngit-octopus--content (repo path base ours theirs)
   "The modified-on-both-sides case of `ngit-octopus--one-file'."
@@ -343,10 +353,10 @@ work tree gets, or nil to leave it without the path."
     (cond
      ((or (= om #o120000) (= tm #o120000))
       (ngit-octopus--error "%s: Not merging symbolic link changes." path)
-      (list nil keep))
+      (list nil keep t))
      ((or (= om #o160000) (= tm #o160000))
       (ngit-octopus--error "%s: Not merging conflicting submodule changes." path)
-      (list nil keep))
+      (list nil keep t))
      (t
       (if base
           (ngit--emit "Auto-merging " path "\n")
@@ -433,7 +443,8 @@ in the last head or 2 when the strategy gives up."
                                 (ngit-merge-tree-entries repo (ngit--switch-tree repo hex)))))
          (original (funcall tables head))
          (table original) (tips (list head)) (ff t)
-         (failed nil) (unmerged nil) (image nil) (conflicts nil))
+         (failed nil) (unmerged nil) (image nil) (conflicts nil)
+         (sparse (ngit-sparse-if-enabled repo)))
     (cl-loop
      for remote in remotes for name in names do
      (when failed
@@ -462,18 +473,33 @@ in the last head or 2 when the strategy gives up."
              (let (left)
                (setq image nil)
                (dolist (u unmerged)
-                 (pcase-let ((`(,ok ,entry) (ngit-octopus--one-file repo (car u) (cdr u))))
+                 (pcase-let ((`(,ok ,entry ,untouched)
+                              (ngit-octopus--one-file repo (car u) (cdr u))))
+                   (unless untouched (push (car u) ngit-octopus--written))
                    (if ok
                        (puthash (car u) entry table)
                      (push u left)
                      (push (car u) conflicts)
-                     (when entry (push entry image)))))
+                     ;; A file the script leaves alone stays out of a
+                     ;; sparse checkout.
+                     (when (and entry (not (and untouched sparse
+                                                (not (ngit-sparse-in-p sparse (car u))))))
+                       (push entry image)))))
                (setq unmerged (nreverse left))
                (when unmerged
                  (ngit-native-write-stderr "fatal: merge program failed\n")
                  (setq failed t)))))
          (setq tips (append tips (list remote)))))))
     (list (if failed 1 0) table unmerged image (nreverse conflicts))))
+
+(defun ngit-octopus--leave-written (repo tree)
+  "After giving up, restore from TREE the sparse files the script had written."
+  (when (and ngit-octopus--written (ngit-sparse-if-enabled repo))
+    (ngit-wt-setup (ngit-repo-toplevel repo))
+    (dolist (path ngit-octopus--written)
+      (let ((old (ngit--literal-entry repo tree path)))
+        (unless (or (not old) (ngit-wt-lstat path))
+          (ngit-checkout-entry repo (ngit--switch-entry path (car old) (cdr old) nil) t))))))
 
 (defun ngit-octopus-merge (repo head remotes names)
   "Run the octopus strategy and install its result.
@@ -495,10 +521,13 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
                      (merged (ngit-octopus--index table nil))
                      (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
                      (tree (ngit-ct-update repo (ngit-ct-new) worktree)))
+          ;; git's octopus script leaves AUTO_MERGE alone.
+          (when (and ngit-octopus--written (ngit-sparse-if-enabled repo))
+            (ngit-sparse-leave ngit-octopus--written))
           (ngit-merge-apply repo (list :entries entries :worktree worktree :tree tree
+                                       :keep-auto-merge t
                                        :conflicts (mapcar #'car unmerged))
                             head-tree)
-          (ngit-ref-delete-state repo "AUTO_MERGE")
           (cons status (list :tree tree :conflicts (mapcar #'car unmerged)
                              :failed conflicts))))))))
 

@@ -455,6 +455,30 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
         (unless (ngit-merge--same e prev)
           (push e writes)))
       (setq i (1+ i))))
+    ;; A conflicted path is written out even when it was outside the
+    ;; checkout and the result keeps our version of it.  One that was
+    ;; checked out there against the patterns goes away instead, as in git.
+    (when skipping
+      (let ((seen (make-hash-table :test 'equal)))
+        (mapc (lambda (x)
+                (let* ((path (aref x 0))
+                       (prev (and (/= (aref x 3) 0) (not (gethash path seen))
+                                  (ngit-index-lookup old path))))
+                  (when prev
+                    (puthash path t seen)
+                    (ngit-wt-setup (ngit-repo-toplevel repo))
+                    (cond
+                     ((memq 'skip-worktree (aref prev 5))
+                      (let ((next (ngit-index-lookup image path)))
+                        (unless (or (not next) (memq next writes) (ngit-wt-lstat path))
+                          (push next writes))))
+                     ;; Never a modified one: its content may be nowhere else.
+                     ((and (not (ngit-sparse-in-p skipping path))
+                           (ngit--switch-worktree-clean-p repo index prev))
+                      (setq writes (seq-remove (lambda (e) (equal (aref e 0) path)) writes))
+                      (unless (or (memq prev deletes) (member path local))
+                        (push prev deletes)))))))
+              merged)))
     (when local
       (ngit-wt-setup (ngit-repo-toplevel repo))
       (dolist (path local)
@@ -555,8 +579,9 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             (setq lock nil)
             (aset repo 6 nil) (aset repo 7 nil))
         (when lock (ngit-unlock lock))))
-    (when skipping (ngit-sparse-after repo))
-    (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree)))
+    (when skipping (ngit-sparse-after repo t))
+    (unless (plist-get result :keep-auto-merge)
+      (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))
       (dolist (msg (plist-get result :messages)) (ngit--emit msg "\n")))

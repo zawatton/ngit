@@ -696,13 +696,15 @@ AUTO is t for --rerere-autoupdate and `no' for --no-rerere-autoupdate."
   "Drop the conflicts that rerere waits for."
   (when (ngit-rerere-enabled-p repo) (ngit-rerere-drop-session repo)))
 
-(defun ngit-commit-clear-merge-state (repo &optional keep-rerere)
+(defun ngit-commit-clear-merge-state (repo &optional keep-rerere keep-squash)
   "Remove state files consumed by a completed or aborted merge.
-A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
+A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
+`git merge' itself leaves SQUASH_MSG, which KEEP-SQUASH asks for."
   (dolist (name '("CHERRY_PICK_HEAD" "REVERT_HEAD"))
     (when (ngit-read-ref repo name) (ngit-ref-delete-state repo name)))
   (ngit-ref-delete-state repo "AUTO_MERGE")
-  (dolist (name (append '("MERGE_HEAD" "MERGE_MSG" "MERGE_MODE" "SQUASH_MSG")
+  (dolist (name (append '("MERGE_HEAD" "MERGE_MSG" "MERGE_MODE")
+                        (unless keep-squash '("SQUASH_MSG"))
                         (unless keep-rerere '("MERGE_RR"))))
     (let ((path (expand-file-name name (ngit-repo-gitdir repo))))
       (when (file-exists-p path) (ngit-delete-file path)))))

@@ -14,6 +14,8 @@
 (require 'ngit-commit)
 (require 'ngit-checkout)
 
+(defvar ngit-sparse--per-path) ; ngit-sparse
+
 (defun ngit--reset-covered-p (items path)
   (eq (ngit-command-path-class items path nil) 'full))
 
@@ -170,7 +172,10 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           (unless (= (aref c 2) 0)
             (let* ((pos (ngit-index-find old path))
                    (e (and (< pos (length old)) (aref old pos)))
-                   (flags (and (if sparse (not (ngit-sparse-in-p sparse path))
+                   ;; One whose file is there does not get the bit.
+                   (flags (and (if sparse (not (or (ngit-sparse-in-p sparse path)
+                                                   (progn (ngit-wt-setup (ngit-repo-toplevel repo))
+                                                          (ngit-wt-lstat path))))
                                  (and e (string= (aref e 0) path)
                                       (memq 'skip-worktree (aref e 5))))
                                '(skip-worktree))))
@@ -248,7 +253,8 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
                           path bin mode
                           (concat (make-string 24 0) (ngit--be32-bytes mode)
                                   (make-string 12 0))
-                          (and (if sparse (not (ngit-sparse-in-p sparse path))
+                          (and (if sparse (not (or (ngit-sparse-in-p sparse path)
+                                                   (and prev (/= (aref prev 3) 0))))
                                  (and prev (memq 'skip-worktree (aref prev 5))))
                                '(skip-worktree)))))
                   (when (and prev (memq 'skip-worktree (aref e 5))
@@ -444,7 +450,8 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           (cond ((equal mode "--hard") (ngit--reset-hard repo tree rev))
                 ((member mode '("--merge" "--keep"))
                  (require 'ngit-switch)
-                 (ngit--reset-preserving repo tree (and head (ngit-unhex (ngit-peel repo head 'tree))) rev (equal mode "--keep")))
+                 (let ((ngit-sparse--per-path t))
+                   (ngit--reset-preserving repo tree (and head (ngit-unhex (ngit-peel repo head 'tree))) rev (equal mode "--keep"))))
                 (t (ngit--reset-index repo tree paths quiet)))))
       (unless (or paths unborn)
         (let* ((action (getenv "GIT_REFLOG_ACTION"))

@@ -154,13 +154,21 @@
                              (or message "Created via \"git stash store\".") t)))
         0))))
 
-(defun ngit--stash-refresh (repo &optional module-paths)
+(defun ngit--stash-refresh (repo &optional module-paths saving)
   (let* ((index (ngit-read-index repo)) (entries (aref index 0))
          (checked (make-hash-table :test 'eql)))
     (when (aref index 9)
       (dolist (path (delete-dups (mapcar (lambda (entry) (aref entry 0)) (aref index 9))))
-        (ngit--emit path ": needs merge\n"))
-      (ngit--die-with 1 "error: could not write index"))
+        (unless (nth 2 saving) (ngit--emit path ": needs merge\n")))
+      (unless saving (ngit--die-with 1 "error: could not write index"))
+      ;; `stash create' fails in write-tree instead, naming each stage.
+      ;; SAVING is (STATUS SUFFIX REPORTED) for the failure; rebase has
+      ;; already REPORTED the paths that need a merge.
+      (ngit--flush)
+      (dolist (entry (aref index 9))
+        (ngit-native-write-stderr
+         (concat (aref entry 0) ": unmerged (" (ngit-hex (aref entry 1)) ")\n")))
+      (ngit--die-with (car saving) "Cannot save the current index state%s" (cadr saving)))
     (let ((i 0))
       (while (< i (length entries))
         (when (and module-paths (= (aref (aref entries i) 2) ngit-mode-gitlink))
@@ -412,7 +420,8 @@ Return nil when it fails: the stash is then kept and so are the changes."
            (selectors (mapcar #'car items))
            (ngit--untracked-pathspecs (and (ngit-pathspec-attr-p selectors) selectors))
            (module-paths (list nil))
-           (index (ngit--stash-refresh repo module-paths)) (old (aref index 0))
+           (index (ngit--stash-refresh repo module-paths (and create (list 1 ""))))
+           (old (aref index 0))
            (visible nil)
            (staged (ngit-diff-tree-index repo base))
            (wt (unless staged-only (seq-filter (lambda (c) (ngit--stash-covered-p items (aref c 0)))
@@ -834,6 +843,13 @@ Return nil when it fails: the stash is then kept and so are the changes."
        (ngit-native-write-stderr "error: conflicts in index. Try without --index.\n")
        (throw 'stash-result 1)))))
 
+(defun ngit--stash-sparse (repo base &rest trees)
+  "Do what git's checkout of a restored stash does to a sparse checkout.
+What the stash changed from BASE to TREES stays where it was restored."
+  (when (ngit-config-bool repo "core.sparseCheckout" nil)
+    (aset repo 6 nil)
+    (apply #'ngit-sparse-restored repo base trees)))
+
 (defun ngit--stash-apply-content (repo base itree theirs ours index restore-index quiet utree saved)
   "Apply a stash needing a tree merge, preserving its index policy."
   (require 'ngit-merge-tree)
@@ -875,6 +891,8 @@ Return nil when it fails: the stash is then kept and so are the changes."
         (progn
           (ngit-rerere repo)
           (when restore-index (ngit-native-write-stderr "Index was not unstashed.\n"))
+          ;; git's merge stops before writing what it could not finish.
+          (ngit--stash-sparse repo base)
           (ngit--stash-restore-untracked repo untracked)
           (unless quiet (ngit--stash-show-status repo))
           1)
@@ -905,6 +923,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
           (ngit-ct-update repo root final))
         (ngit--reset-refresh repo index final checked t)
         (ngit-write-index repo index final root checked))
+      (ngit--stash-sparse repo base theirs itree)
       (when (equal base theirs) (ngit--emit "Already up to date.\n"))
       (setq failed (ngit--stash-restore-untracked repo untracked))
       (unless quiet (ngit--stash-show-status repo))
@@ -971,6 +990,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
     (let ((tree (ngit--stash-tree repo index (car merged) changes)))
       (let ((ngit-merge--restoring-local t))
         (ngit--switch-twoway repo ours tree "merge" (and new-paths (list loose))))
+
       (unless (equal base theirs)
         (ngit--write-ref repo "AUTO_MERGE" (ngit-hex tree)
                          (ngit-resolve-ref repo "AUTO_MERGE") nil t)))
@@ -997,6 +1017,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
           (ngit-ct-update repo final-root final))
         (ngit--reset-refresh repo index final checked t)
         (ngit-write-index repo index final final-root checked)))
+    (ngit--stash-sparse repo base theirs itree)
     (let ((failed (ngit--stash-restore-untracked repo untracked)))
       (unless quiet (ngit--stash-show-status repo))
       (if failed 1 0)))))
