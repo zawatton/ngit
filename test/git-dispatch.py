@@ -4,15 +4,18 @@
 Run with routing, boundaries, e2e, or all (default). No persistent fixtures.
 """
 import base64
+import concurrent.futures
 import json
 import os
 from pathlib import Path
 import runpy
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -202,6 +205,256 @@ class Routing(Fixture):
         self.assertIsNotNone(scope["grammar"](["status", "-z"]))
         with self.assertRaises(AssertionError):
             self.assertIsNone(scope["grammar"](["status", "-z"]))
+
+# Records what the chosen backend received. It forwards certificate probes to
+# the real git when it stands in for git.
+RECORDER = """#!PYTHON -IS
+import base64,json,os,sys
+a=sys.argv[1:]; tail=a[:]
+while tail and tail[0].startswith('-'):
+    tail=tail[2:] if tail[0] in ('-C','-c') else tail[1:]
+probes=[['config','--null','--list'],['ls-files','--stage','-v','-z'],['ls-files','--debug','-z'],
+        ['ls-files','--eol','--cached','--others','--exclude-standard','-z'],
+        ['for-each-ref','--count=1','--format=%(refname)','refs/replace'],
+        ['var','GIT_ATTR_SYSTEM'],['var','GIT_ATTR_GLOBAL']]
+name=os.path.basename(sys.argv[0])
+if name!='ngit-fake' and (tail in probes or tail[:2]==['rev-parse','--path-format=absolute']):
+    os.execv('REALGIT',['REALGIT',*a])
+with open('/proc/self/environ','rb') as f: environ=f.read().split(b'\\0')
+b64=lambda x: base64.b64encode(x).decode()
+record=dict(backend='ngit' if name=='ngit-fake' else 'git', args=[b64(os.fsencode(x)) for x in a],
+            stdin=b64(sys.stdin.buffer.read()), env=sorted(b64(x) for x in environ if x))
+with open(os.environ['TEST_RECORD'],'a') as f: f.write(json.dumps(record)+'\\n')
+sys.exit(int(os.environ.get('TEST_EXIT','0')))
+"""
+
+
+def differential_cases():
+    """(arguments, environment changes); None removes a variable."""
+    commands = [
+        ["status"], ["status", "--short"], ["status", "-z"], ["status", "--", "file"],
+        ["status", "--unknown"], ["diff"], ["diff", "--cached"], ["diff", "file"],
+        ["diff", "--", "file"], ["diff", "--", "*.txt"], ["add", "file"], ["add", "-p"],
+        ["add", "-u"], ["add", "--", "space file"], ["add", "--", "new\nline"], ["add", ""],
+        ["add", os.fsdecode(b"\xff\xfe")], ["commit", "-m", "two words"], ["commit", "-m", ""],
+        ["commit", "-m"], ["commit"], ["commit", "-F", "-"], ["commit", "-S", "-m", "x"],
+        ["switch", "-c", "topic"], ["switch", "-c"], ["switch", "-c", "a..b"],
+        ["switch", "-c", "a~1"], ["switch", "main"], ["switch", "-c", ""], ["switch"],
+        ["log"], ["log", "--oneline"], ["log", "-5"], ["log", "-n", "2"], ["log", "-n"],
+        ["log", "--max-count=3"], ["log", "--max-count=x"], ["log", "--format=%H"],
+        ["log", "main"], ["log", "--"], ["log", "-n", "--all"],
+        ["config", "--get", "user.name"], ["config", "--get", "a b"], ["config", "--get"],
+        ["config", "--get-all", "user.name"], ["config", "user.name", "x"], ["config"],
+        ["rev-parse", "--show-toplevel"], ["rev-parse", "--is-inside-work-tree"],
+        ["rev-parse", "HEAD"], ["rev-parse", "--git-dir"], ["rev-parse"],
+        ["rev-parse", "--show-toplevel", "x"], ["symbolic-ref", "HEAD"],
+        ["symbolic-ref", "--short", "HEAD"], ["symbolic-ref", "HEAD", "refs/heads/x"],
+        ["symbolic-ref", "--short"], ["cat-file", "-t", "HEAD"], ["cat-file", "-p", "HEAD..x"],
+        ["cat-file", "--batch"], ["cat-file", "-t"], ["cat-file", "-x", "HEAD"],
+        ["cat-file", "-tp", "HEAD"], ["branch"], ["branch", "-a"], ["push", "origin"],
+        ["for-each-ref"], ["st"], ["status "], [""], ["--"], ["-"], ["--version"], [],
+        [os.fsdecode(b"st\xffatus")], ["STATUS"],
+    ]
+    cases = [(args, {}) for args in commands]
+    for leading in (["-P"], ["--no-pager"], ["--literal-pathspecs"], ["-C", "."], ["-C", ""],
+                    ["-C", "~x"], ["-C", "-P"], ["-c", "user.name=a b"], ["-c", "core.fsmonitor=true"],
+                    ["-c", "color.ui"], ["--bare"], ["--git-dir=.git"], [""], MAGIT):
+        for command in (["status"], ["branch"], ["rev-parse", "--show-toplevel"]):
+            cases.append(([*leading, *command], {}))
+    cases += [(args, {}) for args in (["-C"], ["-c"], ["-P"], ["-C", "status"], ["-c", "status"])]
+    for marker in ("30.2,magit", "30.2,comint", "magit", "30.2,magit\n", ",magit",
+                   os.fsdecode(b"\xff,magit"), ""):
+        for command in (["rev-parse", "--show-toplevel"], ["config", "--get", "user.name"],
+                        ["symbolic-ref", "HEAD"], ["cat-file", "-t", "HEAD"], ["status"]):
+            cases.append((command, {"INSIDE_EMACS": marker}))
+    for backend in ("auto", "git", "", "ngit", "GIT"):
+        for command in (["status"], ["branch"], []):
+            cases.append((command, {"NGIT_GIT_BACKEND": backend}))
+    for real in ("{base}/missing", "{base}/plain", "{base}/script-without-shebang",
+                 "{base}/bad-interpreter", "git-fake", "{base}", ""):
+        for command in (["status"], ["branch"]):
+            cases.append((command, {"NGIT_REAL_GIT": real}))
+    for path in ("{base}/path:/usr/bin:/bin", "/nonexistent:{base}/path/:/usr/bin:/bin",
+                 ":{base}/path:/usr/bin:/bin", "{base}/path::/usr/bin:/bin", "path:/usr/bin:/bin",
+                 "/usr/bin:/bin:"):
+        for command in (["status"], ["branch"]):
+            cases.append((command, {"NGIT_REAL_GIT": None, "PATH": path}))
+    cases.append((["-c", 'echo "$0"'], {"NGIT_REAL_GIT": "/bin/bash"}))
+    cases.append((["status"], {"NGIT_GIT_TRACE": ""}))
+    cases.append((["branch"], {"NGIT_GIT_TRACE": "{base}/trace"}))
+    return cases
+
+
+class Recording(Fixture):
+    def recorders(self):
+        script = RECORDER.replace("PYTHON", sys.executable).replace("REALGIT", GIT)
+        (self.base / "path").mkdir()
+        for name in ("git-fake", "ngit-fake", "path/git"):
+            path = self.base / name
+            path.write_text(script)
+            path.chmod(0o755)
+        for name, text, mode in (("plain", script, 0o644), ("script-without-shebang", "exit 0\n", 0o755),
+                                 ("bad-interpreter", "#!/nonexistent\n", 0o755)):
+            path = self.base / name
+            path.write_text(text)
+            path.chmod(mode)
+        del self.env["NGIT_GIT_TRACE"]
+        self.env.pop("INSIDE_EMACS", None)
+        self.env.update(NGIT_REAL_GIT=str(self.base / "git-fake"),
+                        NGIT_COMMAND=str(self.base / "ngit-fake"))
+        self.serial = iter(range(1000000))
+
+    def received(self, command, env, stdin="pipe"):
+        """Run command; return status, output and what the backend received."""
+        record = self.base / f"record-{next(self.serial)}"
+        env = {**env, "TEST_RECORD": str(record)}
+        data = b"binary\x00\xff input\n"
+        if stdin == "socket":
+            ours, theirs = socket.socketpair()
+            with ours, theirs:
+                ours.sendall(data)
+                ours.shutdown(socket.SHUT_WR)
+                result = subprocess.run(command, cwd=self.repo, env=env, stdin=theirs,
+                                        capture_output=True, timeout=40)
+        elif stdin == "null":
+            result = subprocess.run(command, cwd=self.repo, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=40)
+        else:
+            result = subprocess.run(command, cwd=self.repo, env=env, input=data,
+                                    capture_output=True, timeout=40)
+        items = [json.loads(x) for x in record.read_text().splitlines()] if record.exists() else []
+        for item in items:
+            item["env"] = [x for x in item["env"]
+                           if not base64.b64decode(x).startswith(b"TEST_RECORD=")]
+        return result.returncode, result.stdout, result.stderr, items
+
+    def differences(self, script, cases):
+        def one(case):
+            args, changes = case
+            found = []
+            for locale in ("C", "C.UTF-8"):
+                env = {**self.env, "LC_ALL": locale}
+                for key, value in changes.items():
+                    if value is None:
+                        env.pop(key, None)
+                    else:
+                        env[key] = value.replace("{base}", str(self.base))
+                direct = self.received([str(script), *args], env)
+                python = self.received([sys.executable, str(script), *args], env)
+                if direct != python:
+                    found.append((args, changes, locale, direct, python))
+            return found
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            return [item for found in pool.map(one, cases) for item in found]
+
+
+@unittest.skipUnless(MODE in ("all", "routing"), "mode")
+@unittest.skipUnless(os.path.exists("/proc/self/environ"), "the bash part needs /proc")
+class BashPart(Recording):
+    def test_same_as_python(self):
+        self.recorders()
+        cases = differential_cases()
+        self.assertGreaterEqual(len(cases), 150)
+        self.assertEqual(self.differences(DISPATCH, cases)[:3], [])
+
+    def test_differential_negative_control(self):
+        self.recorders()
+        text = DISPATCH.read_text()
+        old = "status|diff|add|commit) return 1 ;;"
+        self.assertEqual(text.count(old), 1)
+        mutant = self.base / "mutant"
+        mutant.write_text(text.replace(old, "status|diff|add|commit) return 0 ;;"))
+        mutant.chmod(0o755)
+        found = self.differences(mutant, [(["status"], {})])
+        self.assertEqual(len(found), 2)
+        for *_, direct, python in found:
+            self.assertEqual((direct[3][0]["backend"], python[3][0]["backend"]), ("git", "ngit"))
+
+    def test_environment_unchanged(self):
+        self.recorders()
+        odd = {"BASH_FUNC_x%%": "() { echo bad; }", "a.b": "1", "x-y": "2", "-n": "3",
+               "BASH_ENV": "/nonexistent", "SHELLOPTS": "xtrace", "BASHOPTS": "x", "IFS": "x",
+               "PS1": "$ ", "PS2": "> ", "OPTIND": "7", "PPID": "7", "RANDOM": "7", "BASH": "x",
+               "LINES": "1", "COLUMNS": "1", "POSIXLY_CORRECT": "1", "MULTI": "a\nPWD=b\n",
+               "BYTES": os.fsdecode(b"\xff")}
+        variants = [{}, odd, {"SHLVL": "1"}, {"SHLVL": "5", "_": "/usr/bin/x", "OLDPWD": "/"},
+                    {"SHLVL": "0", "_": "", "OLDPWD": "/nonexistent", "PWD": "/nonexistent"},
+                    {"SHLVL": "abc", "OLDPWD": "/etc/passwd", "PWD": ""}, {"SHLVL": "999"},
+                    {"PWD": str(self.repo)}]
+        for changes in variants:
+            env = {k: v for k, v in self.env.items() if k not in ("SHLVL", "_", "OLDPWD", "PWD")}
+            env.update(changes, LC_ALL="C.UTF-8", TEST_RECORD="")
+            # One command decided by bash, one that goes through Python.
+            for args in (["branch"], ["add", "-p"]):
+                for stdin in ("socket", "null", "pipe"):
+                    with self.subTest(changes=changes.keys(), args=args, stdin=stdin):
+                        status, _, _, items = self.received([str(DISPATCH), *args], env, stdin)
+                        self.assertEqual(status, 0)
+                        expected = sorted(base64.b64encode(os.fsencode(k) + b"=" + os.fsencode(v)).decode()
+                                          for k, v in env.items() if k != "TEST_RECORD")
+                        self.assertEqual(items[0]["env"], expected)
+                        data = b"" if stdin == "null" else b"binary\x00\xff input\n"
+                        self.assertEqual(base64.b64decode(items[0]["stdin"]), data)
+
+    def test_environment_not_in_arguments(self):
+        """Other users can read arguments, so values must not appear there."""
+        self.recorders()
+        log = self.base / "arguments"
+        env_program = self.base / "env"
+        env_program.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >{log}\n')
+        env_program.chmod(0o755)
+        script = self.base / "with-log"
+        script.write_text(DISPATCH.read_text().replace("/usr/bin/env", str(env_program)))
+        script.chmod(0o755)
+        for args in (["branch"], ["status"]):
+            run([str(script), *args], self.repo, {**self.env, "API_TOKEN": "s3cret", "PS1": "shown"})
+            lines = log.read_text().splitlines()
+            log.unlink()
+            self.assertEqual(lines[-1], args[0])
+            self.assertIn("PS1=shown", lines)  # The log does see values.
+            self.assertFalse([line for line in lines if "s3cret" in line or "API_TOKEN" in line])
+
+    def startup_traces(self, script):
+        """Run script where bash startup files and imports would leave traces."""
+        marker = self.base / "marker"
+        marker.unlink(missing_ok=True)
+        startup = self.base / ".bashrc"
+        startup.write_text(f": > {marker}\n")
+        env = {**self.env, "BASH_ENV": str(startup), "SHELLOPTS": "xtrace",
+               **{f"BASH_FUNC_{name}%%": f"() {{ : > {marker}; }}" for name in ("mapfile", "read", "exec")}}
+        env.pop("SHLVL", None)
+        stderr = self.received([str(script), "branch"], env, "socket")[2]
+        return marker.exists() or bool(stderr)
+
+    def test_startup_files_and_functions_ignored(self):
+        self.recorders()
+        self.assertFalse(self.startup_traces(DISPATCH))
+        mutant = self.base / "mutant"
+        mutant.write_text(DISPATCH.read_text().replace("#!/bin/bash -p", "#!/bin/bash", 1))
+        mutant.chmod(0o755)
+        self.assertTrue(self.startup_traces(mutant))
+
+    def test_signals_as_python(self):
+        self.recorders()
+        self.env["NGIT_REAL_GIT"] = "/bin/cat"
+        ignored = [[line for line in self.received([*prefix, str(DISPATCH), "/proc/self/status"],
+                                                  self.env)[1].splitlines() if line.startswith(b"SigIgn")]
+                   for prefix in ([], [sys.executable])]
+        self.assertEqual(len(ignored[0]), 1)
+        self.assertEqual(ignored[0], ignored[1])
+
+    def test_git_commands_do_not_start_python(self):
+        self.recorders()
+        trap = self.base / "trap"
+        trap.mkdir()
+        (trap / "python3").write_text("#!/bin/sh\nexit 99\n")
+        (trap / "python3").chmod(0o755)
+        self.env["PATH"] = f"{trap}:{self.env['PATH']}"
+        for args in (["branch"], ["rev-parse", "HEAD"], ["--version"], ["log", "--all"]):
+            with self.subTest(args=args):
+                status, _, _, items = self.received([str(DISPATCH), *args], self.env)
+                self.assertEqual((status, items[0]["backend"]), (0, "git"))
+        self.assertEqual(self.received([str(DISPATCH), "status"], self.env)[0], 99)
 
 
 @unittest.skipUnless(MODE in ("all", "boundaries"), "mode")
@@ -434,10 +687,44 @@ class Boundaries(Fixture):
         self.fallback()
 
     def test_certificate_probe_error_and_timeout(self):
-        with mock.patch.object(subprocess, "run", side_effect=OSError("unavailable")):
-            self.assertFalse(API["certificate"](GIT, []))
-        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 5)):
-            self.assertFalse(API["certificate"](GIT, []))
+        globals_ = ["-C", str(self.repo)]
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertTrue(API["certificate"](GIT, globals_))
+            with mock.patch.object(subprocess, "Popen", side_effect=OSError("unavailable")) as popen:
+                self.assertFalse(API["certificate"](GIT, globals_))
+                popen.assert_called()
+            child = mock.Mock()
+            child.wait.side_effect = [subprocess.TimeoutExpired("git", 5), 0]
+            with mock.patch.object(subprocess, "Popen", return_value=child):
+                self.assertFalse(API["certificate"](GIT, globals_))
+            child.kill.assert_called_once()
+            self.assertEqual(child.wait.call_count, 2)  # Reaped after the kill.
+
+    def test_certificate_output_limit_and_deadline_cleanup(self):
+        def stand_in(word, action):
+            path = self.base / "git-slow"
+            path.write_text(f'''#!/bin/sh
+for a; do [ "$a" = {word} ] && {action}; done
+exec {GIT} "$@"
+''')
+            path.chmod(0o755)
+            return str(path)
+
+        globals_ = ["-C", str(self.repo)]
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            # NUL bytes are empty config items: only the size can reject them.
+            for size, expected in ((8 * 1024 * 1024 - 4096, True), (9 * 1024 * 1024, False)):
+                git = stand_in("--list", f"head -c {size} /dev/zero")
+                self.assertEqual(API["certificate"](git, globals_), expected)
+            git = stand_in("ls-files", "exec sleep 30")
+            started = []
+            original = subprocess.Popen
+            with mock.patch.object(subprocess, "Popen",
+                                   lambda *a, **k: started.append(original(*a, **k)) or started[-1]):
+                begin = time.monotonic()
+                self.assertFalse(API["certificate"](git, globals_))
+            self.assertLess(time.monotonic() - begin, 9)
+            self.assertTrue(all(process.returncode is not None for process in started))
 
     def test_sha256_bare_invalid_and_indirection(self):
         original = self.repo

@@ -8,7 +8,26 @@ features. Other invocations use the original Git with their original arguments.
 Selection happens before execution. An ngit failure is returned to the caller;
 the dispatcher never retries that operation through Git.
 
-The dispatcher requires Python 3 even for invocations routed to Git.
+The dispatcher is one file that both bash and Python read. It needs bash at
+=/bin/bash= and Python 3. On Windows, =ngit-git.cmd= runs the Python part only.
+
+On Linux (it needs bash 4.4, =/proc= and =/usr/bin/env=), bash starts Git without
+Python when the answer is certain from the command line alone:
+
+- =NGIT_GIT_BACKEND=git=;
+- no command, an unsupported command (for example =branch=) or an unsupported
+  leading option;
+- obviously rejected forms of =rev-parse=, =symbolic-ref=, =config=,
+  =cat-file=, =switch= and =log= (for example =rev-parse HEAD=);
+- the Magit metadata commands.
+
+Everything else goes to Python. So does every command when =NGIT_GIT_TRACE= is
+set, or when the real Git is not found in a simple way (an empty or relative
+=PATH= entry before it, an unusual file). =status=, =diff=, =add= and =commit=
+always go to Python.
+
+The bash part passes on the environment it was given. Bash itself may print a
+warning first, for example when =LC_ALL= names a locale that is not installed.
 
 The certificate requires an ordinary local SHA-1 repository. Unsupported
 formats, filters, attributes, submodules, signing, special index flags and
