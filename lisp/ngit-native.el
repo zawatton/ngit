@@ -615,6 +615,10 @@ Return the number of bytes read; see `ngit-native-head-bytes' and
 `ngit-native-inflate-head'."
   (ngit-native--pread-at path (ngit-native--buffer-address 0 len) offset len))
 
+(defun ngit-native-head-byte (i)
+  "Return byte I of the read buffer without copying it."
+  (ptr-read-u8 (aref ngit-native--addresses 0) i))
+
 (defun ngit-native-head-bytes (n)
   "Return the first N bytes of the read buffer as a unibyte string."
   (ngit-native-lisp-copy (aref ngit-native--addresses 0) n))

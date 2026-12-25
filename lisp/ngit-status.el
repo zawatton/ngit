@@ -139,16 +139,29 @@ Git's remote.c uses the first branch.merge value when a branch has several."
 (defun ngit--commit-time (repo bin)
   (ngit--commit-date (ngit-parse-commit (cdr (ngit-read-object repo bin)))))
 
+(defvar ngit--ahead-behind-cache nil
+  "Nil, or a table from commit name to (TIME . PARENTS) shared by the walks
+of one listing, so common history is read once rather than once per ref.
+Bind it only around code that does not change the object store.")
+
+(defun ngit--ahead-behind-commit (repo bin)
+  "Return (TIME . PARENT-NAMES) for commit BIN."
+  (or (and ngit--ahead-behind-cache (gethash bin ngit--ahead-behind-cache))
+      (let ((info (cons (ngit--commit-time repo bin)
+                        (mapcar #'ngit-unhex (ngit-commit-parents repo (ngit-hex bin))))))
+        (when ngit--ahead-behind-cache (puthash bin info ngit--ahead-behind-cache))
+        info)))
+
 (defun ngit-ahead-behind (repo ours theirs)
   "Return (AHEAD . BEHIND) between commits OURS and THEIRS (20-byte names)."
   (if (equal ours theirs)
       (cons 0 0)
     (let ((flags (make-hash-table :test 'equal))
-          (keys nil)
+          (keys nil) (slop 5) (oldest most-positive-fixnum)
           (queue nil))
       (let ((push-q
              (lambda (bin)
-               (let ((item (cons (ngit--commit-time repo bin) bin)))
+               (let ((item (cons (car (ngit--ahead-behind-commit repo bin)) bin)))
                  (if (or (null queue) (> (car item) (caar queue)))
                      (push item queue)
                    (let ((cell queue))
@@ -158,16 +171,35 @@ Git's remote.c uses the first branch.merge value when a branch has several."
         (puthash ours 1 flags) (push ours keys) (funcall push-q ours)
         (unless (gethash theirs flags) (push theirs keys))
         (puthash theirs (logior 2 (gethash theirs flags 0)) flags) (funcall push-q theirs)
-        (while (let ((live nil))
-                 (dolist (q queue) (unless (= (gethash (cdr q) flags) 3) (setq live t)))
-                 live)
+        ;; When only common commits are left, go on for a few more: with
+        ;; clocks that disagree one of them may lead to a commit already
+        ;; counted.  Git's limited revision walk has the same margin.
+        (while (and queue
+                    (let ((live nil))
+                      (dolist (q queue) (unless (= (gethash (cdr q) flags) 3) (setq live t)))
+                      (cond ((or live (>= (caar queue) oldest)) (setq slop 5))
+                            (t (setq slop (1- slop))))
+                      (>= slop 0)))
           (let* ((item (pop queue)) (f (gethash (cdr item) flags)))
-            (dolist (p (ngit-commit-parents repo (ngit-hex (cdr item))))
-              (let* ((pb (ngit-unhex p)) (old (gethash pb flags 0)) (new (logior old f)))
-                (unless (= old new)
-                  (when (= old 0) (push pb keys))
+            (unless (= f 3) (setq oldest (car item)))
+            (dolist (pb (cdr (ngit--ahead-behind-commit repo (cdr item))))
+              (let* ((old (gethash pb flags 0)) (new (logior old f)))
+                (cond
+                 ((= old new))
+                 ((= old 0)
+                  (push pb keys)
                   (puthash pb new flags)
-                  (funcall push-q pb))))))
+                  (funcall push-q pb))
+                 (t
+                  ;; A counted commit turned out to be common: so are those
+                  ;; already reached from it.
+                  (let ((todo (list pb)))
+                    (while todo
+                      (let ((c (pop todo)))
+                        (unless (= (gethash c flags 3) 3)
+                          (puthash c 3 flags)
+                          (dolist (p (cdr (ngit--ahead-behind-commit repo c)))
+                            (push p todo))))))))))))
         (let ((ahead 0) (behind 0))
           ;; `maphash' is slow in NeLisp; walk the recorded keys.
           (dolist (k keys)

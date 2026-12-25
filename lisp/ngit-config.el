@@ -138,24 +138,30 @@ Return (NUMBER . nil) or (nil . invalid/range).  Git uses symmetric bounds."
 
 (defun ngit--config-logical-lines (text)
   "Return logical config lines paired with their first physical line number.
-Retain escaped newlines so value parsing diagnoses the exact physical line."
+Retain escaped newlines so value parsing diagnoses the exact physical line.
+Only a line with a backslash can continue, so others are taken whole."
   (let ((physical (split-string text "\n")) (number 0) (first 1) (pending "") (lines nil))
     (while physical
-      (setq number (1+ number)
-            pending (concat pending (string-remove-suffix "\r" (pop physical))))
-      (let ((position 0) (quoted nil) (comment nil) (continued nil))
-        (while (and (< position (length pending)) (not comment))
-          (let ((char (aref pending position)))
-            (cond ((= char ?\\)
-                   (setq position (1+ position))
-                   (when (= position (length pending)) (setq continued t)))
-                  ((= char ?\") (setq quoted (not quoted)))
-                  ((and (not quoted) (memq char '(?# ?\;))) (setq comment t))))
-          (setq position (1+ position)))
-        (if (and continued physical)
-            (setq pending (concat pending "\n"))
-          (push (cons first pending) lines)
-          (setq pending "" first (1+ number)))))
+      (setq number (1+ number))
+      (let* ((line (pop physical)) (n (length line)))
+        (when (and (> n 0) (eq (aref line (1- n)) ?\r))
+          (setq line (substring line 0 -1)))
+        (if (and (string= pending "") (not (string-search "\\" line)))
+            (progn (push (cons number line) lines) (setq first (1+ number)))
+          (setq pending (concat pending line))
+          (let ((position 0) (quoted nil) (comment nil) (continued nil))
+            (while (and (< position (length pending)) (not comment))
+              (let ((char (aref pending position)))
+                (cond ((= char ?\\)
+                       (setq position (1+ position))
+                       (when (= position (length pending)) (setq continued t)))
+                      ((= char ?\") (setq quoted (not quoted)))
+                      ((and (not quoted) (memq char '(?# ?\;))) (setq comment t))))
+              (setq position (1+ position)))
+            (if (and continued physical)
+                (setq pending (concat pending "\n"))
+              (push (cons first pending) lines)
+              (setq pending "" first (1+ number)))))))
     (nreverse lines)))
 
 (defun ngit--config-name-char-p (c dot)
@@ -166,7 +172,7 @@ Retain escaped newlines so value parsing diagnoses the exact physical line."
 (defun ngit--config-key-match (line pos)
   "Match \\=`[A-Za-z][-A-Za-z0-9]*[ \t]*=? in LINE at POS by hand.
 Return (NAME . VALUE-START), VALUE-START nil without `=', or nil when
-LINE has no key there.  A regexp costs far more per line in NeLisp."
+LINE has no key there or something other than `=' follows the name.  A regexp costs far more per line in NeLisp."
   (let ((n (length line)))
     (when (and (< pos n)
                (let ((c (aref line pos))) (or (and (>= c ?a) (<= c ?z)) (and (>= c ?A) (<= c ?Z)))))
@@ -174,7 +180,8 @@ LINE has no key there.  A regexp costs far more per line in NeLisp."
         (while (and (< e n) (ngit--config-name-char-p (aref line e) nil)) (setq e (1+ e)))
         (let ((v e))
           (while (and (< v n) (memq (aref line v) '(?\s ?\t))) (setq v (1+ v)))
-          (cons (substring line pos e) (and (< v n) (= (aref line v) ?=) (1+ v))))))))
+          (cond ((= v n) (cons (substring line pos e) nil))
+                ((= (aref line v) ?=) (cons (substring line pos e) (1+ v)))))))))
 
 (defun ngit--config-header-match (line)
   "Match a section header line by hand: return (NAME SUB REST) or nil.
@@ -201,9 +208,66 @@ Same language as \\=`\\[\\([-A-Za-z0-9.]+\\)\\(?:[ \t]+\"\\(\\(?:[^\"\\\\]\\|\\\
           (while (and (< i n) (memq (aref line i) '(?\s ?\t))) (setq i (1+ i)))
           (list name sub (substring line i)))))))
 
+(defvar ngit--config-section-names (make-hash-table :test 'equal)
+  "Section names (before any quoted subsection) already validated.")
+
+(defvar ngit--config-variable-names (make-hash-table :test 'equal)
+  "Text before `=' in a variable line, mapped to the lowercased name.")
+
+(defun ngit--config-header (line)
+  "Return `ngit--config-header-match' of LINE, cheaply for plain headers.
+A plain header is `[name]' or `[name \"sub\"]' with a known name and a
+subsection without quotes or backslashes."
+  (let ((n (length line)) (q nil) (name nil) (sub nil))
+    (when (and (> n 2) (eq (aref line (1- n)) ?\]))
+      (if (and (eq (aref line (- n 2)) ?\")
+               (setq q (string-search " \"" line))
+               (< q (- n 3)))
+          (progn
+            (setq name (substring line 1 q) sub (substring line (+ q 2) (- n 2)))
+            (when (or (string-search "\"" sub) (string-search "\\" sub))
+              (setq name nil)))
+        (setq name (substring line 1 (1- n)))))
+    (if (and name (gethash name ngit--config-section-names))
+        (list name sub "")
+      (let ((header (ngit--config-header-match line)))
+        (when header (puthash (car header) t ngit--config-section-names))
+        header))))
+
+(defun ngit--config-variable (line)
+  "Return (NAME . VALUE) for the variable in LINE, or nil when it has none.
+NAME is lowercased and VALUE is t without `='.  Values without quotes,
+escapes or comments are only trimmed."
+  (let* ((at (string-search "=" line))
+         (name (and at (gethash (substring line 0 at) ngit--config-variable-names))))
+    (unless name
+      (let ((key (ngit--config-key-match line 0)))
+        (when key
+          (setq name (downcase (car key)) at (and (cdr key) (1- (cdr key))))
+          (when at (puthash (substring line 0 at) name ngit--config-variable-names)))))
+    (when name
+      (cons name
+            (if (not at) t
+              (let ((value (substring line (1+ at))))
+                (if (or (string-search "\"" value) (string-search "\\" value)
+                        (string-search "#" value) (string-search ";" value))
+                    (ngit--config-value line (1+ at))
+                  (let ((start 0) (end (length value)))
+                    (while (and (< start end) (memq (aref value start) '(?\s ?\t)))
+                      (setq start (1+ start)))
+                    (while (and (< start end) (memq (aref value (1- end)) '(?\s ?\t)))
+                      (setq end (1- end)))
+                    (unless (and (= start 0) (= end (length value)))
+                      (setq value (substring value start end)))
+                    ;; As `ngit--config-value' builds it: ASCII is unibyte,
+                    ;; so joining it to ref name bytes leaves them alone.
+                    (if (= (string-bytes value) (length value))
+                        (string-to-unibyte value)
+                      value)))))))))
+
 (defun ngit--config-parse (text &optional callback)
   "Parse config TEXT into a list of (KEY . VALUE), in file order."
-  (let ((section nil) (entries nil)
+  (let ((section nil) (prefix "") (entries nil)
         (lines (if (stringp text) (ngit--config-logical-lines text) text)))
     (while lines
      (let ((raw (pop lines)))
@@ -213,10 +277,10 @@ Same language as \\=`\\[\\([-A-Za-z0-9.]+\\)\\(?:[ \t]+\"\\(\\(?:[^\"\\\\]\\|\\\
         ;; string-trim-left's default [ \t\n\r]+, without a regexp.
         (while (and (< start len) (memq (aref full start) '(?\s ?\t ?\n ?\r)))
           (setq start (1+ start)))
-       (let ((line (if (= start 0) full (substring full start))) (before entries) (header nil) (key nil))
+       (let ((line (if (= start 0) full (substring full start))) (before entries) (header nil) (var nil))
         (cond
          ((or (string= line "") (memq (aref line 0) '(?# ?\;))))
-         ((and (= (aref line 0) ?\[) (setq header (ngit--config-header-match line)))
+         ((and (= (aref line 0) ?\[) (setq header (ngit--config-header line)))
           (let ((name (downcase (nth 0 header)))
                 (sub (nth 1 header)))
             (setq section
@@ -224,16 +288,16 @@ Same language as \\=`\\[\\([-A-Za-z0-9.]+\\)\\(?:[ \t]+\"\\(\\(?:[^\"\\\\]\\|\\\
                                      (if (string-search "\\" sub)
                                          (replace-regexp-in-string "\\\\\\(.\\)" "\\1" sub)
                                        sub)))
-                        (t name)))
+                        (t name))
+                  prefix (concat section "."))
             (setq line (nth 2 header)))
-          (when (setq key (ngit--config-key-match line 0))
-            (push (cons (concat section "." (downcase (car key)))
-                        (if (cdr key) (ngit--config-value line (cdr key)) t))
-                  entries)))
-         ((setq key (ngit--config-key-match line 0))
-          (push (cons (concat (if section (concat section ".") "") (downcase (car key)))
-                      (if (cdr key) (ngit--config-value line (cdr key)) t))
-                entries))
+          (cond
+           ((or (string= line "") (memq (aref line 0) '(?# ?\;))))
+           ((setq var (ngit--config-variable line))
+            (push (cons (concat prefix (car var)) (cdr var)) entries))
+           (ngit--config-source (ngit--config-bad-line))))
+         ((setq var (ngit--config-variable line))
+          (push (cons (concat prefix (car var)) (cdr var)) entries))
          (ngit--config-source (ngit--config-bad-line)))
         (unless (eq before entries)
           (push (cons (car entries) ngit--config-line) ngit--config-locations)

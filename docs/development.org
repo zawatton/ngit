@@ -194,6 +194,11 @@ networking disabled and image pulls disabled.
   comes near its edge.  Its scripts must equal those of
   =ngit-xdiff--diff-script= on the whole files; =test/blame-random.py=
   checks that.
+- Refs and config listing: a single name is searched in the packed-refs text
+  before the file is parsed; listing reads files only for loose and
+  per-worktree names; packed object types come from entry headers; sort keys
+  are read once; plain config lines skip the character parser, and ASCII
+  values stay unibyte so they join ref name bytes safely.
 - =lisp/ngit-patch.el= (format-patch, apply, am), =lisp/ngit-clean.el=,
   =lisp/ngit-worktree-cmd.el=, =lisp/ngit-config-cmd.el= (config writes)
   and =lisp/ngit-bisect.el=.
@@ -670,6 +675,9 @@ sh test/real-write.sh /path/to/repo MODE LIMIT  # on a clone; MODE: tree add com
 sh test/real-log.sh /path/to/repo (walk|diff|graph|branch|show|inspect) LIMIT  # read-only
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-random.py --negative          # the same must fail on broken copies
+python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories
+python3 test/refs-random.py --negative           # the same must fail on broken copies
+python3 test/ahead-behind-random.py [SEED] [--count N]  # branch -v counts against git where clocks disagree
 python3 test/blame-worktree.py                 # git vs ngit blame without a revision: missing, untracked, links, unfinished merge, -L past the end
 python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tail git drops first
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh

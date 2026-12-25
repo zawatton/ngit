@@ -35,31 +35,64 @@ The packed-refs scan accepts both, as its former case-folding regexp did.")
       (while (and (< i len) (< (aref name i) 128)) (setq i (1+ i)))
       (if (= i len) name (decode-coding-string name 'utf-8)))))
 
+;; Repo slot 4 holds nil, (TEXT . LOOKUPS) with the bytes of packed-refs
+;; while only a few names have been looked up, or the parsed alist.  Writers
+;; drop both by storing nil.
+
+(defun ngit--packed-text (repo)
+  "Return the bytes of REPO's packed-refs file, or \"\" without one."
+  (let ((path (expand-file-name "packed-refs" (ngit-repo-commondir repo))))
+    (if (file-exists-p path) (ngit--read-file path) "")))
+
 (defun ngit--packed-refs (repo)
   "Return an alist (REFNAME . HEX) from REPO's packed-refs (cached)."
-  (or (aref repo 4)
+  (let ((cached (aref repo 4)))
+    (if (and cached (not (stringp (car cached))))
+        cached
       (aset repo 4
-            (let ((path (expand-file-name "packed-refs" (ngit-repo-commondir repo)))
+            (let ((data (if cached (car cached) (ngit--packed-text repo)))
                   (refs nil))
-              (when (file-exists-p path)
-                ;; Lines of the form "<40 hex digits> <name>"; peeled
-                ;; ("^") and comment lines are skipped.  Scanned by hand: a
-                ;; split and a regexp match per line cost milliseconds on
-                ;; repositories with hundreds of refs.
-                (let* ((data (ngit--read-file path)) (n (length data)) (start 0)
-                       (hex ngit--hex-digit-p))
-                  (while (< start n)
-                    (let* ((eol (or (string-search "\n" data start) n))
-                           (i start))
-                      (when (> (- eol start) (1+ ngit-hash-hex))
-                        (while (and (< i (+ start ngit-hash-hex)) (let ((c (aref data i))) (and (< c 256) (aref hex c))))
-                          (setq i (1+ i)))
-                        (when (and (= i (+ start ngit-hash-hex)) (= (aref data i) ?\s))
-                          (push (cons (substring data (+ start 1 ngit-hash-hex) eol)
-                                      (substring data start i))
-                                refs)))
-                      (setq start (1+ eol))))))
-              (or (nreverse refs) (list nil))))))
+              ;; Lines of the form "<40 hex digits> <name>"; peeled
+              ;; ("^") and comment lines are skipped.  Scanned by hand: a
+              ;; split and a regexp match per line cost milliseconds on
+              ;; repositories with hundreds of refs.
+              (let ((n (length data)) (start 0) (hex ngit--hex-digit-p))
+                (while (< start n)
+                  (let* ((eol (or (string-search "\n" data start) n))
+                         (i start))
+                    (when (> (- eol start) (1+ ngit-hash-hex))
+                      (while (and (< i (+ start ngit-hash-hex)) (let ((c (aref data i))) (and (< c 256) (aref hex c))))
+                        (setq i (1+ i)))
+                      (when (and (= i (+ start ngit-hash-hex)) (= (aref data i) ?\s))
+                        (push (cons (substring data (+ start 1 ngit-hash-hex) eol)
+                                    (substring data start i))
+                              refs)))
+                    (setq start (1+ eol)))))
+              (or (nreverse refs) (list nil)))))))
+
+(defun ngit--packed-search (data name)
+  "Return the value of the first packed-refs line of DATA naming NAME.
+This agrees with the parsed alist without parsing the other lines."
+  (let ((width ngit-hash-hex) (n (length data)) (needle (concat " " name "\n"))
+        (from 0) (found nil) (at nil))
+    (unless (or (string= name "") (string-search "\n" name))
+      (while (and (not found) from)
+        (setq at (string-search needle data from))
+        ;; The last line may lack its newline.
+        (unless at
+          (let ((tail (- n (length needle) -1)))
+            (when (and (>= tail from)
+                       (string= (substring data tail) (substring needle 0 -1)))
+              (setq at tail))))
+        (setq from (and at (1+ at)))
+        (when (and at (>= at width)
+                   (or (= at width) (eq (aref data (- at width 1)) ?\n)))
+          (let ((i (- at width)))
+            (while (and (< i at) (let ((c (aref data i))) (and (< c 256) (aref ngit--hex-digit-p c))))
+              (setq i (1+ i)))
+            (when (= i at)
+              (setq found (substring data (- at width) at)))))))
+    found))
 
 (defun ngit--ref-file (repo name)
   "Return the loose file that would hold ref NAME."
@@ -78,24 +111,31 @@ listing hundreds of refs no longer scans the alist for each one.  A new
 alist (the cache is replaced, never edited) starts a fresh entry.")
 
 (defun ngit--packed-ref (repo name)
-  "The packed value of ref NAME in REPO, or nil."
+  "The packed value of ref NAME in REPO, or nil.
+The first lookups search the file's text; many of them parse it once."
   (let ((name (ngit-refname-bytes name))
-        (alist (ngit--packed-refs repo)) (index ngit--packed-refs-index))
-    (unless (eq (car index) alist)
-      (setq index (list alist 0) ngit--packed-refs-index index))
-    (let ((cell (cdr index)))
-      (cond
-       ((cdr cell) (gethash name (cdr cell)))
-       ((< (car cell) 16)
-        (setcar cell (1+ (car cell)))
-        (cdr (assoc name alist)))
-       (t
-        (let ((table (make-hash-table :test 'equal :size (* 2 (length alist)))))
-          (dolist (r alist)
-            (when (and r (not (gethash (car r) table)))
-              (puthash (car r) (cdr r) table)))
-          (setcdr cell table)
-          (gethash name table)))))))
+        (cached (aref repo 4)))
+    (unless cached
+      (setq cached (aset repo 4 (cons (ngit--packed-text repo) 0))))
+    (if (and (stringp (car cached)) (< (cdr cached) 8))
+        (progn (setcdr cached (1+ (cdr cached)))
+               (ngit--packed-search (car cached) name))
+      (let ((alist (ngit--packed-refs repo)) (index ngit--packed-refs-index))
+        (unless (eq (car index) alist)
+          (setq index (list alist 0) ngit--packed-refs-index index))
+        (let ((cell (cdr index)))
+          (cond
+           ((cdr cell) (gethash name (cdr cell)))
+           ((< (car cell) 16)
+            (setcar cell (1+ (car cell)))
+            (cdr (assoc name alist)))
+           (t
+            (let ((table (make-hash-table :test 'equal :size (* 2 (length alist)))))
+              (dolist (r alist)
+                (when (and r (not (gethash (car r) table)))
+                  (puthash (car r) (cdr r) table)))
+              (setcdr cell table)
+              (gethash name table)))))))))
 
 (defun ngit-read-ref (repo name)
   "Return the raw value of ref NAME: \"ref: X\" or a hex name, or nil."
@@ -126,10 +166,10 @@ alist (the cache is replaced, never edited) starts a fresh entry.")
 
 (defun ngit-rev--alternative-p (repo rules name)
   (let ((dir (file-name-as-directory (ngit-repo-commondir repo)))
-        (packed (ngit--packed-refs repo)) (found nil))
+        (found nil))
     (while (and rules (not found))
       (let ((ref (format (pop rules) name)))
-        (setq found (or (assoc (ngit-refname-bytes ref) packed)
+        (setq found (or (ngit--packed-ref repo ref)
                         (and (file-regular-p (concat dir ref))
                              (ngit-resolve-ref repo ref))))))
     found))
@@ -289,38 +329,118 @@ when no executable reference-transaction hook exists."
             (push (concat prefix f) acc))))))
   acc)
 
+(defun ngit--packed-below (repo prefix)
+  "Return the packed (NAME . HEX) of REPO below PREFIX, sorted, one per name.
+The file is normally sorted already; only then is the sort skipped."
+  (let ((rows nil) (last nil) (sorted t))
+    (dolist (r (ngit--packed-refs repo))
+      (when (and r (string-prefix-p prefix (car r)))
+        (when (and last (not (string< last (car r))))
+          (setq sorted nil))
+        (setq last (car r))
+        (push r rows)))
+    (setq rows (nreverse rows))
+    (if sorted rows
+      ;; The sort is stable: the first line of a repeated name stays first.
+      (let ((out nil))
+        (dolist (r (sort rows (lambda (a b) (string< (car a) (car b)))))
+          (unless (and out (string= (car r) (car (car out))))
+            (push r out)))
+        (nreverse out)))))
+
+(defun ngit--per-worktree-p (name)
+  (or (string-prefix-p "refs/bisect/" name)
+      (string-prefix-p "refs/worktree/" name)))
+
+(defun ngit--loose-refs (repo dir prefix)
+  "Sorted names of the loose refs of REPO below PREFIX (directory DIR).
+A linked worktree has its own refs/bisect/ and refs/worktree/."
+  (let ((names (and (file-directory-p dir)
+                    (ngit--loose-ref-names dir prefix nil)))
+        (gitdir (ngit-repo-gitdir repo)))
+    (unless (file-equal-p gitdir (ngit-repo-commondir repo))
+      (setq names (seq-remove #'ngit--per-worktree-p names))
+      (dolist (own '("refs/bisect/" "refs/worktree/"))
+        ;; The narrower of the two directories: PREFIX or the private one.
+        (let* ((below (cond ((string-prefix-p own prefix) prefix)
+                            ((string-prefix-p prefix own) own)))
+               (path (and below (directory-file-name (expand-file-name below gitdir)))))
+          (when (and path (file-directory-p path))
+            (setq names (ngit--loose-ref-names path below names))))))
+    (sort names #'string<)))
+
 (defun ngit-list-refs (repo &optional prefix)
   "Return the refs of REPO below PREFIX (default \"refs/\"), sorted by name.
 Each element is (REFNAME HEX SYMREF-TARGET); loose refs override packed
-ones and refs that do not resolve are left out."
+ones and refs that do not resolve are left out.  Files are read only for
+names the directory walk found and for per-worktree names."
   (let* ((prefix (ngit-refname-bytes (or prefix "refs/")))
          (common (ngit-repo-commondir repo))
          (dir (directory-file-name (expand-file-name prefix common)))
-         (names (make-hash-table :test 'equal))
-         (all nil)
+         (packed (ngit--packed-below repo prefix))
+         (loose (ngit--loose-refs repo dir prefix))
+         ;; Without these the walk's names are not the files a lookup finds.
+         (read-all (not (and (string-prefix-p "refs/" prefix)
+                             (string-suffix-p "/" prefix)
+                             (not (eq system-type 'windows-nt)))))
          (out nil))
-    ;; `maphash' is slow in NeLisp; collect the distinct names as we go.
-    (dolist (r (ngit--packed-refs repo))
-      (when (and r (string-prefix-p prefix (car r)) (not (gethash (car r) names)))
-        (puthash (car r) t names)
-        (push (car r) all)))
-    (when (file-directory-p dir)
-      (dolist (n (ngit--loose-ref-names dir prefix nil))
-        (unless (gethash n names)
-          (puthash n t names)
-          (push n all))))
-    (progn
-      (dolist (name (sort all #'string<))
-        (let* ((raw (ngit-read-ref repo name))
-               (target (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
-               (hex (and raw (ngit-resolve-ref repo name))))
-          (when hex (push (list name hex target) out)))))
+    (while (or packed loose)
+      (let* ((pname (car (car packed)))
+             (from-loose (and loose (or (not packed) (not (string< pname (car loose))))))
+             (name (if from-loose (car loose) pname))
+             (value (cdr (car packed))))
+        (when (and packed (or (not from-loose) (string= pname name)))
+          (setq packed (cdr packed)))
+        (when from-loose (setq loose (cdr loose)))
+        (if (or from-loose read-all (ngit--per-worktree-p name))
+            (let* ((raw (ngit-read-ref repo name))
+                   (target (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
+                   (hex (cond (target (ngit-resolve-ref repo target 1))
+                              ((and raw (ngit-hex-p raw ngit-hash-hex)) (downcase raw)))))
+              (when hex (push (list name hex target) out)))
+          (push (list name (downcase value) nil) out))))
     (nreverse out)))
 
 ;;;; Peeling
 
+(defun ngit--packed-object-type (repo bin depth)
+  "Type of the packed object BIN from entry headers alone, following deltas.
+Nil when it is not packed or an entry is unusual; read the object then,
+which also reports what is wrong with it.  A loose copy of a packed
+object has the same type, so loose objects are not looked for first."
+  (unless (> depth 500)
+    (let ((hit (ngit--find-packed repo bin)) (offset nil) (type nil))
+      (when hit (setq offset (ngit--pack-offset (car hit) (cdr hit))))
+      (while offset
+        (let ((n (ngit-native-read-head (aref (car hit) 0) offset 48))
+              (at offset))
+          (setq offset nil)
+          (when (> n 0)
+            (let* ((c (ngit-native-head-byte 0))
+                   (kind (aref ngit--type-names (% (/ c 16) 8)))
+                   (p 1))
+              (while (and (>= c 128) (< p n))
+                (setq c (ngit-native-head-byte p) p (1+ p)))
+              (cond
+               ((memq kind '(commit tree blob tag)) (setq type kind))
+               ((and (eq kind 'ofs-delta) (< p n))
+                (setq c (ngit-native-head-byte p) p (1+ p))
+                (let ((rel (% c 128)))
+                  (while (and (>= c 128) (< p n))
+                    (setq c (ngit-native-head-byte p) p (1+ p)
+                          rel (+ (* (1+ rel) 128) (% c 128))))
+                  (when (and (> rel 0) (< rel at))
+                    (setq offset (- at rel)))))
+               ((and (eq kind 'ref-delta) (<= (+ p ngit-hash-raw) n))
+                (let ((base (substring (ngit-native-head-bytes n) p (+ p ngit-hash-raw))))
+                  (setq type (ngit--packed-object-type repo base (1+ depth))))))))))
+      type)))
+
 (defun ngit--object-type (repo hex)
-  (car (ngit-read-object repo (ngit-unhex hex))))
+  "The type of object HEX, reading only pack headers when it is packed."
+  (let ((bin (ngit-unhex hex)))
+    (or (ngit--packed-object-type repo bin 0)
+        (car (ngit-read-object repo bin)))))
 
 (defun ngit-peel (repo hex want &optional soft)
   "Peel HEX to type WANT, or to a non-tag when WANT is nil.

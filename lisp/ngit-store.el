@@ -546,11 +546,13 @@ prefix is not less than BIN's; all names there share BIN's first byte."
   "Return the index position of BIN in PACK, or nil."
   (let ((map (ngit--pack-map pack)))
     (if map
-        (let* ((r (ngit--pack-range pack (aref bin 0)))
+        ;; The bounds of `ngit--pack-range' without consing them.
+        (let* ((byte (aref bin 0))
                (names (+ map 1032))
-               (hi (min (cdr r) (aref pack 2)))
+               (hi (min (ngit--pack-fanout pack byte) (aref pack 2)))
+               (lo (if (= byte 0) 0 (ngit--pack-fanout pack (1- byte))))
                (width ngit-hash-raw)
-               (pos (ngit--map-lower-bound names (min (car r) hi) hi bin width)))
+               (pos (ngit--map-lower-bound names (min lo hi) hi bin width)))
           (and (< pos hi)
                (= 0 (ngit--map-compare (+ names (* width pos)) bin width))
                pos))

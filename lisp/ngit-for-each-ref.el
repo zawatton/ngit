@@ -2,6 +2,7 @@
 
 ;;; Code:
 (require 'ngit-branch)
+(defvar ngit--ahead-behind-cache)
 
 (defconst ngit-for-each-ref--default-format
   "%(objectname) %(objecttype)\t%(refname)"
@@ -13,57 +14,82 @@
     (plist-put selectors name (append (plist-get selectors name) (list hex)))))
 
 
+(defun ngit-for-each-ref--sort-spec (spec)
+  "Parse sort SPEC into [REVERSE VERSION KEY]."
+  (let* ((reverse (string-prefix-p "-" spec))
+         (raw-key (if reverse (substring spec 1) spec))
+         (version (or (string-prefix-p "version:" raw-key)
+                      (string-prefix-p "v:" raw-key))))
+    (vector reverse version
+            (if version
+                (substring raw-key (if (string-prefix-p "version:" raw-key) 8 2))
+              raw-key))))
+
+(defun ngit-for-each-ref--sort-value (repo row spec ignore-case)
+  "The comparison value of ROW for parsed sort SPEC."
+  (let* ((version (aref spec 1)) (key (aref spec 2))
+         (value (cond
+                 (version (ngit--ref-atom repo (car row) (cadr row) key))
+                 ((ngit--ref-date-value repo (cadr row) key))
+                 ((string-suffix-p "date" key)
+                  (string-to-number
+                   (ngit--ref-atom repo (car row) (cadr row) (concat key ":unix"))))
+                 ((equal key "objectsize")
+                  (string-to-number (ngit--ref-atom repo (car row) (cadr row) key)))
+                 (t (ngit--ref-atom repo (car row) (cadr row) key)))))
+    (cond ((numberp value) value)
+          (version (require 'ngit-tag)
+                   (cons value (ngit--tag-version-key value)))
+          (ignore-case (cons value (ngit--wm-ascii-fold value)))
+          (t value))))
+
 (defun ngit-for-each-ref--sort (repo rows keys &optional ignore-case)
   "Sort ROWS by Git's `ref_sorting_compare' key order.
-When IGNORE-CASE is non-nil, compare string values without case."
-  (sort rows
-        (lambda (a b)
-          (let ((decided nil) (result nil))
-            (dolist (spec (reverse keys))
-              (unless decided
-                (let* ((reverse (string-prefix-p "-" spec))
-                       (raw-key (if reverse (substring spec 1) spec))
-                       (version (or (string-prefix-p "version:" raw-key)
-                                    (string-prefix-p "v:" raw-key)))
-                       (key (if version
-                                (substring raw-key (if (string-prefix-p "version:" raw-key) 8 2))
-                              raw-key))
-                       (av (cond
-                            (version (ngit--ref-atom repo (car a) (cadr a) key))
-                            ((string-suffix-p "date" key)
-                             (string-to-number
-                              (ngit--ref-atom repo (car a) (cadr a) (concat key ":unix"))))
-                            ((equal key "objectsize")
-                             (string-to-number (ngit--ref-atom repo (car a) (cadr a) key)))
-                            (t (ngit--ref-atom repo (car a) (cadr a) key))))
-                       (bv (cond
-                            (version (ngit--ref-atom repo (car b) (cadr b) key))
-                            ((string-suffix-p "date" key)
-                             (string-to-number
-                              (ngit--ref-atom repo (car b) (cadr b) (concat key ":unix"))))
-                            ((equal key "objectsize")
-                             (string-to-number (ngit--ref-atom repo (car b) (cadr b) key)))
-                            (t (ngit--ref-atom repo (car b) (cadr b) key)))))
-                  (let ((cmp
-                         (cond
-                          ((equal av bv) 0)
-                          ((numberp av) (if (< av bv) -1 1))
-                          (version
-                           (require 'ngit-tag)
-                           (ngit--tag-version-cmp-repo repo
-                            (ngit--tag-version-key av)
-                            (ngit--tag-version-key bv)))
-                          (ignore-case
-                           (let ((x (ngit--wm-ascii-fold av))
-                                 (y (ngit--wm-ascii-fold bv)))
-                             (cond ((string< x y) -1) ((string> x y) 1) (t 0))))
-                          (t (cond ((string< av bv) -1) ((string> av bv) 1) (t 0))))))
-                    (unless (= cmp 0)
-                      (setq decided t result (if reverse (> cmp 0) (< cmp 0))))))))
-            (if decided result
-              (if ignore-case (string< (ngit--wm-ascii-fold (car a))
-                                       (ngit--wm-ascii-fold (car b)))
-                (string< (car a) (car b))))))))
+When IGNORE-CASE is non-nil, compare string values without case.
+Each row's value for a key is computed once, when first compared."
+  (let* ((specs (mapcar #'ngit-for-each-ref--sort-spec (reverse keys)))
+         (count (length specs))
+         ;; [ROW FOLDED-NAME VALUE...]
+         (decorated
+          (mapcar (lambda (row)
+                    (let ((v (make-vector (+ 2 count) nil)))
+                      (aset v 0 row)
+                      (when ignore-case (aset v 1 (ngit--wm-ascii-fold (car row))))
+                      v))
+                  rows)))
+    (setq decorated
+          (sort decorated
+                (lambda (a b)
+                  (let ((rest specs) (slot 2) (decided nil) (result nil))
+                    (while (and rest (not decided))
+                      (let* ((spec (car rest))
+                             (av (or (aref a slot)
+                                     (aset a slot (ngit-for-each-ref--sort-value
+                                                   repo (aref a 0) spec ignore-case))))
+                             (bv (or (aref b slot)
+                                     (aset b slot (ngit-for-each-ref--sort-value
+                                                   repo (aref b 0) spec ignore-case))))
+                             (cmp
+                              (cond
+                               ((numberp av) (cond ((= av bv) 0) ((< av bv) -1) (t 1)))
+                               ((aref spec 1)
+                                (if (equal (car av) (car bv)) 0
+                                  (ngit--tag-version-cmp-repo repo (cdr av) (cdr bv))))
+                               (ignore-case
+                                (if (equal (car av) (car bv)) 0
+                                  (cond ((string< (cdr av) (cdr bv)) -1)
+                                        ((string> (cdr av) (cdr bv)) 1)
+                                        (t 0))))
+                               (t (cond ((equal av bv) 0) ((string< av bv) -1)
+                                        ((string> av bv) 1) (t 0))))))
+                        (unless (= cmp 0)
+                          (setq decided t
+                                result (if (aref spec 0) (> cmp 0) (< cmp 0)))))
+                      (setq rest (cdr rest) slot (1+ slot)))
+                    (if decided result
+                      (if ignore-case (string< (aref a 1) (aref b 1))
+                        (string< (car (aref a 0)) (car (aref b 0)))))))))
+    (mapcar (lambda (v) (aref v 0)) decorated)))
 
 (defun ngit-for-each-ref--match-p (ref patterns &optional ignore-case)
   "Return non-nil if REF matches a `wildmatch' pattern in PATTERNS.
@@ -391,13 +417,18 @@ LF terminates a line, and CR is removed only immediately before LF."
                                 (equal format ngit-for-each-ref--default-format)))
             (ngit--ref-color ref-color)
             (ngit--ref-quote-color-reset t)
-            (ngit--ref-quote-style (car quote-styles)))
+            (ngit--ref-quote-style (car quote-styles))
+            (types (make-hash-table :test 'equal))
+            (ngit--ahead-behind-cache (make-hash-table :test 'equal)))
         (dolist (row rows)
           (let ((ref (car row)) (hex (cadr row)))
             (if plain-default
                 ;; Emit the default fields without parsing atoms for each ref.
-                (ngit--emit (concat hex " " (symbol-name (ngit--object-type repo hex))
-                                   "\t" (ngit-refname-text ref) "\n"))
+                ;; Refs often share objects, so each type is looked up once.
+                (ngit--emit (concat hex " "
+                                    (or (gethash hex types)
+                                        (puthash hex (symbol-name (ngit--object-type repo hex)) types))
+                                    "\t" (ngit-refname-text ref) "\n"))
               (let ((value (ngit--ref-format repo ref hex format)))
                 (unless (and omit-empty (string-empty-p value))
                   (ngit--emit value "\n")))))))

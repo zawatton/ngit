@@ -88,6 +88,8 @@
 
 ;;;; Refs
 
+(defvar ngit--ahead-behind-cache)
+
 (defun ngit--branch-ident (repo)
   (let ((ngit-native-write-stderr-orig nil))
     (ignore ngit-native-write-stderr-orig)
@@ -142,7 +144,8 @@ UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
 
 (defun ngit--rewrite-packed-refs (repo drop &optional held-lock)
   "Remove the refs in DROP from packed-refs (with their peeled lines)."
-  (let ((file (expand-file-name "packed-refs" (ngit-repo-commondir repo))))
+  (let ((file (expand-file-name "packed-refs" (ngit-repo-commondir repo)))
+        (drop (mapcar #'ngit-refname-bytes drop)))
     (when (file-exists-p file)
       (let* ((text (ngit--read-file file))
              (lines (split-string text "\n"))
@@ -181,7 +184,7 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
                           (and head-old-value
                                (list (list head-old-value nil "HEAD")))))
          (packed-updates (list (list nil nil ref)))
-         (packed (cdr (assoc ref (ngit--packed-refs repo))))
+         (packed (ngit--packed-ref repo ref))
          lock head-lock packed-lock packed-input input)
     (ngit-repo-make-directory repo (file-name-directory file))
     (setq lock (or held-lock (ngit-repo-lock repo file)))
@@ -335,7 +338,17 @@ subjects in the others into characters."
               (let ((c (ngit--commit-of repo (aref item 2))))
                 (if c (ngit--ident-date (ngit--c-author (ngit-parse-commit-object repo c))) 0)))
              (_ (ngit--die "fatal: unsupported sort key: %s" key))))))
-    (let ((cmp
+    ;; Items are [KIND REFNAME HEX SYMREF]; a table keeps each one's values,
+    ;; so a key is read once, when first compared.
+    (let* ((known (make-hash-table :test 'eq))
+           (value-of
+            (lambda (item key)
+              (let ((cell (assoc key (gethash item known))))
+                (unless cell
+                  (setq cell (cons key (funcall key-value item key)))
+                  (puthash item (cons cell (gethash item known)) known))
+                (cdr cell))))
+           (cmp
            (lambda (a b)
              (cond
               ((and (eq (aref a 0) 'detached) (not (eq (aref b 0) 'detached))) t)
@@ -346,8 +359,8 @@ subjects in the others into characters."
                    (unless decided
                      (let* ((rev (string-prefix-p "-" k))
                             (name (if rev (substring k 1) k))
-                            (va (funcall key-value a name))
-                            (vb (funcall key-value b name))
+                            (va (funcall value-of a name))
+                            (vb (funcall value-of b name))
                             (version (member name '("version:refname" "v:refname")))
                             (c (cond ((equal va vb) 0)
                                      (version
@@ -412,7 +425,14 @@ subjects in the others into characters."
       (throw 'ngit-branch-listed (ngit--branch-formatted-list repo opts items head-ref)))
     (let* ((head-hex (ngit-resolve-ref repo "HEAD"))
            (worktrees (ngit--worktrees repo))
-           (wt-path (lambda (ref) (let ((f nil)) (dolist (w worktrees) (when (and (not f) (equal (nth 1 w) ref)) (setq f (nth 0 w)))) f)))
+           ;; One table of checked out refs instead of a scan per branch.
+           (checked-out
+            (let ((table (make-hash-table :test 'equal)))
+              (dolist (w worktrees)
+                (when (and (nth 1 w) (not (gethash (nth 1 w) table)))
+                  (puthash (nth 1 w) (nth 0 w) table)))
+              table))
+           (ngit--ahead-behind-cache (make-hash-table :test 'equal))
            (maxwidth 0))
       (when verbose
         (dolist (it items)
@@ -442,7 +462,7 @@ subjects in the others into characters."
                             (ngit--branch-bytes remote-prefix short
                                     (if symref (ngit--branch-bytes " -> " (ngit-shorten-ref repo symref)) "")))
                           "\n")
-            (let ((path (and (eq kind 'local) (funcall wt-path refname))))
+            (let ((path (and (eq kind 'local) (gethash refname checked-out))))
               (ngit--emit
                (cond (is-head "* ") (path "+ ") (t "  "))
                (if verbose
@@ -568,6 +588,19 @@ subjects in the others into characters."
       (funcall ngit--ref-color-parser mod)
     (ngit--format-color mod)))
 
+(defun ngit--ref-date-value (repo hex key)
+  "The number sorted on for date KEY of object HEX, or nil for other keys.
+Equal to the KEY:unix atom as a number, without the general atom parser."
+  (let ((who (cdr (assoc key '(("committerdate" . "committer") ("authordate" . "author")
+                               ("taggerdate" . "tagger") ("creatordate" . "committer"))))))
+    (when who
+      (let* ((obj (ngit-read-object repo (ngit-unhex hex)))
+             (type (car obj))
+             (who (if (and (eq type 'tag) (equal key "creatordate")) "tagger" who))
+             (ident (and (memq type '(commit tag))
+                         (ngit-header (ngit-parse-commit (cdr obj)) who))))
+        (if ident (ngit--ident-date ident) 0)))))
+
 (defun ngit--ref-atom (repo ref hex atom)
   "Expand one ref-filter ATOM, reading object data only when needed."
   (let* ((colon (string-search ":" atom))
@@ -656,16 +689,20 @@ subjects in the others into characters."
             ((and mod (string-match-p "\\`short=[0-9]+\\'" mod)) (ngit-abbrev repo hex (max 4 (string-to-number (substring mod 6)))))
             (t (ngit--die "fatal: unrecognized %%(objectname) argument: %s" mod))))
      ((string-prefix-p "*" name)
-      (let ((obj (ngit-read-object repo (ngit-unhex hex))))
-        (if (eq (car obj) 'tag)
-            (ngit--ref-atom repo ref (ngit-header (ngit-parse-commit (cdr obj)) "object") (substring atom 1)) "")))
+      ;; Git peels a tag of a tag all the way down.
+      (let ((obj (ngit-read-object repo (ngit-unhex hex)))
+            (peeled nil))
+        (while (eq (car obj) 'tag)
+          (setq peeled (ngit-header (ngit-parse-commit (cdr obj)) "object")
+                obj (ngit-read-object repo (ngit-unhex peeled))))
+        (if peeled (ngit--ref-atom repo ref peeled (substring atom 1)) "")))
+     ((string= name "objecttype") (symbol-name (ngit--object-type repo hex)))
      (t
       (let* ((obj (ngit-read-object repo (ngit-unhex hex)))
              (type (car obj)) (data (cdr obj))
              (parsed (and (memq type '(commit tag)) (ngit-parse-commit data)))
              (msg (or (plist-get parsed :message) "")))
         (cond
-         ((string= name "objecttype") (symbol-name type))
          ((string= name "objectsize") (number-to-string (length data)))
          ((string= name "subject") (ngit--subject msg))
          ((string= name "body") (let ((end (string-search "\n\n" msg))) (if end (substring msg (+ end 2)) "")))
@@ -1208,6 +1245,11 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
           (let ((path (ngit--branch-checked-out repo newref)))
             (when path
               (ngit--die "fatal: cannot force update the branch '%s' used by worktree at '%s'" new path)))))
+      (when (string-prefix-p "ref: " (or (ngit-read-ref repo oldref) ""))
+        (ngit--die (if copy
+                       "error: refname %s is a symbolic ref, copying it is not supported\nfatal: branch copy failed"
+                     "error: refname %s is a symbolic ref, renaming it is not supported\nfatal: branch rename failed")
+                   oldref))
       (let ((msg (concat (if copy "Branch: copied " "Branch: renamed ") oldref " to " newref))
             (common (ngit-repo-commondir repo)))
         (unless (and (not copy) orphan)
