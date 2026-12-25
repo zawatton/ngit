@@ -204,7 +204,7 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
          (repo (ngit--make-repo gitdir (and (not bare) root)))
          (common (ngit--common-directory gitdir default-directory))
          (head (expand-file-name "HEAD" gitdir))
-         reinit
+         reinit object-format
          (shared-value (plist-get options :shared))
          (shared-spec (or (and shared-value (ngit-init--shared shared-value "arg"))
                           (and (not shared-value)
@@ -219,7 +219,7 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
     (let ((problem (ngit-init--repository-format common)))
       (when problem (ngit--die "fatal: %s" problem)))
     (unless (plist-get options :formats-checked)
-      (ngit-init--resolve-formats options nil))
+      (setq object-format (ngit-init--resolve-formats options nil)))
     (condition-case err
         (ngit-make-directory gitdir t)
       (file-error
@@ -237,7 +237,8 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
           (when (and asked (not (equal asked existing)))
             (ngit--die "fatal: attempt to reinitialize repository with different hash"))
           (ngit-hash-use existing))
-      (ngit-hash-use (ngit-init--object-format options)))
+      (ngit-hash-use (or object-format (plist-get options :resolved-format)
+                         (ngit-init--object-format options))))
     (unless shared-value
       (setq shared-spec (ngit-init--shared (ngit-config-get repo "core.sharedrepository")
                                            "core.sharedrepository")
@@ -351,25 +352,28 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
   (let ((selected (or (plist-get options :object-format) (getenv "GIT_DEFAULT_HASH"))))
     (when (and selected (not (member selected '("sha1" "sha256"))))
       (ngit--die "fatal: unknown hash algorithm '%s'" selected))
-    (unless selected
-      (let ((configured (ngit-init--global "init.defaultobjectformat")))
-        (when (stringp configured)
-          (if (member configured '("sha1" "sha256"))
-              (setq selected configured)
-            (ngit-native-write-stderr
-             (format "warning: unknown hash algorithm '%s'\n" configured))))))
+    (let ((configured (ngit-init--global "init.defaultobjectformat")))
+      (when (stringp configured)
+        (if (member configured '("sha1" "sha256"))
+            (unless selected (setq selected configured))
+          (ngit-native-write-stderr
+           (format "warning: unknown hash algorithm '%s'\n" configured)))))
     (or selected "sha1")))
 
 (defun ngit-init--resolve-formats (options check-unsupported)
-  (ngit-init--object-format options)
-  (let ((option (plist-get options :ref-format)))
+  "Check the formats that OPTIONS ask for and return the object format.
+With CHECK-UNSUPPORTED only refuse what ngit lacks; Git finds a wrong name
+after it has made the directory."
+  (let ((option (plist-get options :ref-format))
+        (object (unless check-unsupported (ngit-init--object-format options))))
     (if check-unsupported
         (when (equal (or option (getenv "GIT_DEFAULT_REF_FORMAT")
                          (ngit-init--global "init.defaultrefformat"))
                      "reftable")
           (ngit--die "fatal: ref storage format 'reftable' is not supported by ngit"))
       (ngit-init--format option "GIT_DEFAULT_REF_FORMAT" "init.defaultrefformat"
-                         "files" "reftable" "ref storage format"))))
+                         "files" "reftable" "ref storage format"))
+    object))
 
 (defun ngit-cmd-init (_repo args)
   "Implement Git's init command for ARGS."
@@ -439,7 +443,8 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
                                  (not (equal (file-name-nondirectory location) ".git")))))
         (when (and bare separate)
           (ngit--die "fatal: --separate-git-dir incompatible with bare repository"))
-        (ngit-init--resolve-formats options nil)
+        (setq options (plist-put options :resolved-format
+                                 (ngit-init--resolve-formats options nil)))
         (when separate-dir
           (let ((problem (ngit-init--repository-format
                           (ngit--common-directory original target))))

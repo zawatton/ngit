@@ -141,7 +141,7 @@ reuc2=$(git rev-parse ':2:nested/reuc.txt')
 reuc3=$(git rev-parse ':3:nested/reuc.txt')
 git add nested/reuc.txt
 {
-  printf '0 %040d\tnested/reuc.txt\n' 0
+  printf '0 %s\tnested/reuc.txt\n' "$(printf %s "$reuc2" | tr 1-9a-f 0)"
   printf '100644 %s 2\tnested/reuc.txt\n' "$reuc2"
   printf '100644 %s 3\tnested/reuc.txt\n' "$reuc3"
 } | git update-index --index-info
