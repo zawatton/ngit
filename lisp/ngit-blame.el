@@ -12,6 +12,8 @@
 (require 'ngit-blame-diff)
 
 (defvar ngit-blame--origins nil)
+(defvar ngit-blame--entries nil
+  "Table TREE + rest of the path -> (ENTRY) already looked up.")
 (defvar ngit-blame--blobs nil)
 (defvar ngit-blame--recent nil
   "Alist BIN -> DATA of the latest blobs read, newest first.")
@@ -60,34 +62,59 @@ convert what was compared unconverted."
             (when last (setcdr last nil))))
         blob))))
 
-(defun ngit-blame--origin (repo c path &optional bin)
-  "An origin is [COMMIT PATH BIN RECORDS PREVIOUS BOUNDARY]."
+(defun ngit-blame--entry (repo tree path)
+  "As `ngit--literal-entry', but read each directory on PATH once per run.
+Most commits leave the directory of the file alone."
+  (let ((slash (string-search "/" path)))
+    (if (not slash)
+        (ngit--tree-entry repo tree path)
+      (let ((dir (ngit--tree-entry repo tree (substring path 0 slash))))
+        (when (and dir (= (car dir) ngit-mode-tree))
+          (let* ((rest (substring path (1+ slash))) (key (concat (cdr dir) rest))
+                 (known (gethash key ngit-blame--entries)))
+            (unless known
+              (setq known (list (ngit-blame--entry repo (cdr dir) rest)))
+              (puthash key known ngit-blame--entries))
+            (car known)))))))
+
+(defun ngit-blame--origin (repo c path &optional mode bin)
+  "An origin is [COMMIT PATH BIN RECORDS PREVIOUS BOUNDARY MODE].
+MODE and BIN are those of PATH in C when they are known."
   (let ((key (concat (ngit--c-hex c) ":" path)))
     (or (gethash key ngit-blame--origins)
         (progn
           (ngit-parse-commit-object repo c)
-          (let ((entry (or (and bin (cons #o100644 bin))
-                           (ngit--literal-entry repo (ngit--tree-bin c) path))))
+          (let ((entry (or (and bin (cons mode bin))
+                           (ngit-blame--entry repo (ngit--tree-bin c) path))))
             (when (and entry (not (= (car entry) ngit-mode-tree)))
-              (puthash key (vector c path (cdr entry) nil nil (null (ngit--c-orig-parents c)))
+              (puthash key (vector c path (cdr entry) nil nil (null (ngit--c-orig-parents c))
+                               (car entry))
                        ngit-blame--origins)))))))
 
+(defun ngit-blame--same-path (repo origin parent)
+  "Return PARENT's file at the path of ORIGIN, or nil.
+As in Git, a file does not come from a symbolic link or the reverse."
+  (let ((found (ngit-blame--origin repo parent (aref origin 1))))
+    (and found
+         (= (logand (aref found 6) #o170000) (logand (aref origin 6) #o170000))
+         found)))
+
 (defun ngit-blame--parent (repo origin parent)
-  (or (ngit-blame--origin repo parent (aref origin 1))
-      (let* ((raw (ngit-diff-trees repo (ngit--tree-bin parent)
-                                  (ngit--tree-bin (aref origin 0))))
-             ;; blame.c sets single_follow: only this destination participates
-             ;; in rename detection, even in a repository-wide import.
-             (changes (ngit-diffcore-rename
-                       repo (seq-filter (lambda (ch)
-                                          (or (= (aref ch 1) ?D)
-                                              (and (= (aref ch 1) ?A)
-                                                   (string= (aref ch 0) (aref origin 1))))) raw)))
-             (found nil))
-        (dolist (ch changes)
-          (when (and (= (aref ch 1) ?R) (string= (aref ch 0) (aref origin 1)))
-            (setq found (ngit-blame--origin repo parent (aref ch 8) (aref ch 3)))))
-        found)))
+  "Return the file of PARENT that was renamed to ORIGIN, or nil."
+  (let* ((raw (ngit-diff-trees repo (ngit--tree-bin parent)
+                              (ngit--tree-bin (aref origin 0))))
+         ;; blame.c sets single_follow: only this destination participates
+         ;; in rename detection, even in a repository-wide import.
+         (changes (ngit-diffcore-rename
+                   repo (seq-filter (lambda (ch)
+                                      (or (= (aref ch 1) ?D)
+                                          (and (= (aref ch 1) ?A)
+                                               (string= (aref ch 0) (aref origin 1))))) raw)))
+         (found nil))
+    (dolist (ch changes)
+      (when (and (= (aref ch 1) ?R) (string= (aref ch 0) (aref origin 1)))
+        (setq found (ngit-blame--origin repo parent (aref ch 8) (aref ch 2) (aref ch 3)))))
+    found))
 
 (defun ngit-blame--script (repo old new)
   "Return the edit script from origin OLD to origin NEW."
@@ -108,7 +135,7 @@ convert what was compared unconverted."
         (puthash key nil pending)
         ;; Git tests all same-path parents before looking for renames.
         (dolist (p (ngit--c-orig-parents c))
-          (let ((po (ngit-blame--origin repo p (aref origin 1))))
+          (let ((po (ngit-blame--same-path repo origin p)))
             (push (cons p po) parents)))
         (setq parents (nreverse parents))
         (dolist (pair parents)
@@ -191,15 +218,17 @@ convert what was compared unconverted."
              (left (if comma (substring spec 0 comma) spec))
              (right (and comma (substring spec (1+ comma))))
              (a (or (ngit-blame--range-pos left lines anchor) 1))
-             (b (cond ((or (null right) (string= right "")) n)
+             (open (or (null right) (string= right "")))
+             (b (cond (open n)
                       ((string-prefix-p "+" right) (+ a (string-to-number right) -1))
                       ((string-prefix-p "-" right) (prog1 a (setq a (+ a (string-to-number right) 1))))
                       (t (ngit-blame--range-pos right lines (1- a))))))
-        (when (> a b) (let ((tmp a)) (setq a b b tmp)))
+        (when (and (> a b) (not open)) (let ((tmp a)) (setq a b b tmp)))
         (when (< a 1) (ngit--die "fatal: -L invalid line number: %d" a))
-        (when (< b 1) (ngit--die "fatal: -L invalid line number: %d" b))
+        (when (and (< b 1) (not open)) (ngit--die "fatal: -L invalid line number: %d" b))
         (when (> a n)
-          (ngit--die "fatal: file %s has only %d lines" (or path "") n))
+          (ngit--die "fatal: file %s has only %d %s" (or path "") n
+                     (if (= n 1) "line" "lines")))
         (push (cons (1- a) (min n b)) ranges) (setq anchor (min n b))))
     (or ranges (list (cons 0 n)))))
 
@@ -209,16 +238,48 @@ convert what was compared unconverted."
   (require 'ngit-cli-options)
   (ngit-cli-options--usage-error "blame" ""))
 
+(defun ngit-blame--merge-heads (repo)
+  "Return the commits of an unfinished merge."
+  (let ((file (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
+    (when (file-exists-p file)
+      (mapcar #'ngit-commit (split-string (ngit--read-file file) "\n" t)))))
+
+(defun ngit-blame--check-path (repo parents path)
+  "Fail unless one of the commits PARENTS or the index has the file PATH."
+  (unless (or (seq-some (lambda (c)
+                          (ngit-parse-commit-object repo c)
+                          (let ((entry (ngit-blame--entry repo (ngit--tree-bin c) path)))
+                            (and entry (not (= (car entry) ngit-mode-tree)))))
+                        parents)
+              (let ((index (ngit-read-index repo)) (name (encode-coding-string path 'utf-8)))
+                (or (ngit-index-lookup (aref index 0) name)
+                    (seq-some (lambda (e) (string= (aref e 0) name)) (aref index 9)))))
+    (ngit--die "fatal: no such path '%s' in HEAD" path)))
+
+(defun ngit-blame--worktree-data (repo path)
+  "Return the contents of PATH in the work tree as Git would store them."
+  (let* ((file (expand-file-name path (ngit-repo-toplevel repo)))
+         (type (file-attributes file)))
+    (cond
+     ((null type)
+      (let ((dir (directory-file-name (file-name-directory file))))
+        (while (not (file-attributes dir))
+          (setq dir (directory-file-name (file-name-directory dir))))
+        (ngit--die "fatal: Cannot lstat '%s': %s" path
+                   (if (file-directory-p dir) "No such file or directory" "Not a directory"))))
+     ((stringp (car type)) (encode-coding-string (car type) 'utf-8-unix))
+     ((car type) (ngit--die "fatal: unsupported file type %s" path))
+     (t (ngit-convert-to-git repo (encode-coding-string path 'utf-8) (ngit--read-file file))))))
+
 (defun ngit-cmd-blame (repo args)
   (let ((short nil) (email nil) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
-        (abbrev nil) (positional nil) (explicit nil) (textconv t) marker)
+        (abbrev nil) (positional nil) (explicit nil) (textconv t))
     (while args
       (setq args (ngit--short-options args "blame" "sew" "L" nil))
       (let ((a (pop args)))
         (cond ((ngit--end-of-options-p a)
                ;; Blame records parse-options' stopping position even when
                ;; the marker was removed from argv.
-               (setq marker t)
                (pcase (length args)
                  (2 (let ((rev (car args)))
                       (unless (or (string-prefix-p "-" rev) (ngit-rev-try repo rev))
@@ -268,6 +329,7 @@ convert what was compared unconverted."
                     (ngit--die "fatal: Non commit %s?" rev)))
            (c (ngit-commit hex))
            (ngit-blame--origins (make-hash-table :test 'equal))
+           (ngit-blame--entries (make-hash-table :test 'equal))
            (ngit-blame--blobs (make-hash-table :test 'equal))
            (ngit-blame--recent nil)
            (ngit-blame--diff-state (ngit-blame-diff-state space))
@@ -279,17 +341,17 @@ convert what was compared unconverted."
       (unless (or start (not explicit)) (ngit--die "fatal: no such path %s in %s" path rev))
       ;; The default final image is the work tree, including uncommitted lines.
       (unless explicit
-        (let ((file (expand-file-name path (ngit-repo-toplevel repo))))
-          (unless (file-exists-p file)
-            (if marker (ngit--die "fatal: no such path '%s' in HEAD" path)
-              (ngit--die "fatal: Cannot lstat '%s'" path)))
-          (let* ((data (ngit-convert-to-git repo (encode-coding-string path 'utf-8)
-                                            (ngit--read-file file)))
-                 (bin (ngit-native-hash data)))
-            (unless (and start (string= data (cdr (ngit-read-object repo (aref start 2)))))
+        (let ((parents (cons c (ngit-blame--merge-heads repo))))
+          (ngit-blame--check-path repo parents path)
+          (let* ((data (ngit-blame--worktree-data repo path))
+                 (bin (ngit-native-hash data))
+                 (mode (if (file-symlink-p (expand-file-name path (ngit-repo-toplevel repo)))
+                           #o120000 #o100644)))
+            (unless (and start (= (logand (aref start 6) #o170000) (logand mode #o170000))
+                         (string= data (cdr (ngit-read-object repo (aref start 2)))))
               (let* ((zero ngit-hash-null) (fake (ngit-commit zero))
                      (now (floor (float-time))) (tz (ngit--tz-string (ngit-local-offset now))))
-                (aset fake 2 (list c)) (aset fake 11 (list c)) (aset fake 3 now)
+                (aset fake 2 parents) (aset fake 11 parents) (aset fake 3 now)
                 (aset fake 4 (ngit--c-tree c)) (aset fake 10 t)
                 (aset fake 6 (concat "Not Committed Yet <not.committed.yet> " (number-to-string now) " " tz))
                 (aset fake 7 (aref fake 6)) (aset fake 8 (concat "Version of " path " from " path "\n"))
@@ -299,7 +361,7 @@ convert what was compared unconverted."
                                                          data nil t))))
                 (puthash bin data
                          ngit-blame--blobs)
-                (setq start (vector fake path bin nil nil nil)))))))
+                (setq start (vector fake path bin nil nil nil mode)))))))
       (unless start (ngit--die "fatal: no such path %s" path))
       (let* ((lines (ngit-blame--lines
                      (ngit-blame--blob repo (aref start 2) (aref start 1))))

@@ -28,7 +28,8 @@
 (require 'ngit-xdiff)
 
 (defconst ngit-blame-diff--block 32768)
-(defconst ngit-blame-diff--chunk 256 "Lines per chunk.")
+(defconst ngit-blame-diff--chunk 64
+  "Lines per chunk.  Larger chunks make files below a thousand lines slower.")
 (defconst ngit-blame-diff--window 100 "Context records of the first window.")
 (defconst ngit-blame-diff--margin 30
   "Distance a group must keep from a window edge.
@@ -48,7 +49,7 @@ side of a split.")
 
 (defconst ngit-blame-diff--search 65536
   "Bytes beyond its own length in which a neighbor's chunk is looked for.")
-(defconst ngit-blame-diff--tiny 64 "Chunks below this many lines are joined.")
+(defconst ngit-blame-diff--tiny 16 "Chunks below this many lines are joined.")
 
 (defun ngit-blame-diff-state (&optional ignore-space)
   "Return an empty state for one blame run, IGNORE-SPACE for -w."
@@ -108,7 +109,7 @@ side of a split.")
         (aset raws n (or (gethash rec records) (ngit-blame-diff--intern state rec)))
         (setq i next n (1+ n))
         (when (or (= n ngit-blame-diff--chunk) (= i end))
-          (push (ngit-blame-diff--chunk-of state (- i from) n (substring raws 0 n))
+          (push (ngit-blame-diff--chunk-of state (- i from) n (ngit-xdiff--subvec raws 0 n))
                 chunks)
           (setq from i n 0))))
     (nreverse chunks)))
@@ -188,16 +189,16 @@ The files are equal before P, and OLD from QA equals NEW from QB."
 
 (defun ngit-blame-diff--slice (chunks from to field)
   "Return the FIELD numbers of the records FROM below TO of CHUNKS."
-  (let ((at 0) (parts nil))
+  (let ((out (make-vector (- to from) 0)) (at 0) (k 0))
     (while (and chunks (< at to))
-      (let* ((c (car chunks)) (n (aref c 1)) (end (+ at n)))
-        (when (> end from)
-          (push (if (and (<= from at) (<= end to))
-                    (aref c field)
-                  (substring (aref c field) (max 0 (- from at)) (min n (- to at))))
-                parts))
-        (setq at end chunks (cdr chunks))))
-    (apply #'vconcat (nreverse parts))))
+      (let* ((c (car chunks)) (n (aref c 1)))
+        (when (> (+ at n) from)
+          (let ((v (aref c field)) (i (max 0 (- from at))) (end (min n (- to at))))
+            (while (< i end)
+              (aset out k (aref v i))
+              (setq i (1+ i) k (1+ k)))))
+        (setq at (+ at n) chunks (cdr chunks))))
+    out))
 
 ;;;; Common head and tail
 

@@ -283,8 +283,17 @@ and else 1."
             (setq nreff (1+ nreff)))
         (aset rchg (1+ i) 1))
       (setq i (1+ i)))
-    (cons (if (= nreff (length rindex)) rindex (substring rindex 0 nreff))
-          (if (= nreff (length rha)) rha (substring rha 0 nreff)))))
+    (cons (if (= nreff (length rindex)) rindex (ngit-xdiff--subvec rindex 0 nreff))
+          (if (= nreff (length rha)) rha (ngit-xdiff--subvec rha 0 nreff)))))
+
+(defun ngit-xdiff--subvec (v from to)
+  "Return a fresh vector of the elements of V from FROM below TO.
+NeLisp's `substring' is much slower than this for vectors."
+  (let* ((n (- to from)) (r (make-vector n 0)) (i 0))
+    (while (< i n)
+      (aset r i (aref v (+ from i)))
+      (setq i (1+ i)))
+    r))
 
 ;;;; Myers diff (xdiffi.c)
 

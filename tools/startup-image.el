@@ -40,7 +40,7 @@
     (0 "log") (0 "log" "--oneline" "-1") (0 "log" "-p" "-1") (0 "show")
     (0 "rev-parse" "HEAD") (0 "branch" "side") (0 "branch") (0 "switch" "-q" "side")
     (0 "config" "user.name") (0 "ls-files") (0 "cat-file" "-p" "HEAD")
-    (0 "rev-list" "HEAD") (0 "tag" "t") (0 "tag"))
+    (0 "rev-list" "HEAD") (0 "blame" "a") (0 "blame" "HEAD" "--" "a") (0 "tag" "t") (0 "tag"))
   "Warm-up commands with their exit status, run in order in a new repository.")
 
 (defun ngit-image--state-symbol-p (symbol)

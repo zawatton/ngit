@@ -186,7 +186,7 @@ networking disabled and image pulls disabled.
   versions of one file.  It cuts the common tail as git does for diffs
   without context and compares bytes to find the common head and tail.
   Each record is numbered once per run; a version is a list of chunks of
-  about 256 such numbers.  A parent's chunks are its child's wherever the
+  about 64 such numbers.  A parent's chunks are its child's wherever the
   same bytes are found again, so only the lines between shared chunks are
   split and hashed.  Two count vectors by number serve
   =xdl_cleanup_records=, moved from version to version by the unshared
@@ -670,6 +670,7 @@ sh test/real-write.sh /path/to/repo MODE LIMIT  # on a clone; MODE: tree add com
 sh test/real-log.sh /path/to/repo (walk|diff|graph|branch|show|inspect) LIMIT  # read-only
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-random.py --negative          # the same must fail on broken copies
+python3 test/blame-worktree.py                 # git vs ngit blame without a revision: missing, untracked, links, unfinished merge, -L past the end
 python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tail git drops first
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
