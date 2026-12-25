@@ -252,40 +252,39 @@ is its entry count less one, without a lookup per new record."
 HA is the full class vector, OTHER-CNT the class counts of the other file.
 Mark discarded records in RCHG and return (RINDEX . RHA) vectors.
 TOTAL is the record count of the whole file when HA holds only a part."
-  (let ((mlim (ngit-xdiff--bogosqrt (or total nrec)))
+  (let ((mlim (ngit-xdiff--mlim (or total nrec)))
         (dis (make-vector (+ nrec 1) 0))
-        (i dstart) (nreff 0) nm d keep
-        (rindex (make-vector (max 0 (1+ (- dend dstart))) 0))
-        (rha (make-vector (max 0 (1+ (- dend dstart))) 0)))
-    (when (> mlim ngit-xdiff--max-eqlimit)
-      (setq mlim ngit-xdiff--max-eqlimit))
+        (i dstart) nm)
     (while (<= i dend)
       (setq nm (aref other-cnt (aref ha i)))
       (aset dis i (cond ((= nm 0) 0) ((>= nm mlim) 2) (t 1)))
       (setq i (1+ i)))
-    (setq i dstart)
+    (ngit-xdiff--discard ha dis dstart dend rchg)))
+
+(defun ngit-xdiff--mlim (total)
+  "Return the count from which a record of TOTAL records matches too often."
+  (min (ngit-xdiff--bogosqrt total) ngit-xdiff--max-eqlimit))
+
+(defun ngit-xdiff--discard (ha dis dstart dend rchg)
+  "Finish `ngit-xdiff--cleanup' for HA from DSTART to DEND.
+DIS holds 0 for a record the other file lacks, 2 for one it has too often
+and else 1."
+  (let ((i dstart) (nreff 0) d
+        (rindex (make-vector (max 0 (1+ (- dend dstart))) 0))
+        (rha (make-vector (max 0 (1+ (- dend dstart))) 0)))
     (while (<= i dend)
       (setq d (aref dis i))
-      (setq keep (or (eq d 1)
-                     (and (eq d 2)
-                          (not (ngit-xdiff--clean-mmatch dis i dstart dend)))))
-      (if keep
+      (if (or (eq d 1)
+              (and (eq d 2)
+                   (not (ngit-xdiff--clean-mmatch dis i dstart dend))))
           (progn
             (aset rindex nreff i)
             (aset rha nreff (aref ha i))
             (setq nreff (1+ nreff)))
         (aset rchg (1+ i) 1))
       (setq i (1+ i)))
-    (cons (if (= nreff (length rindex)) rindex (ngit-xdiff--subvec rindex nreff))
-          (if (= nreff (length rha)) rha (ngit-xdiff--subvec rha nreff)))))
-
-(defun ngit-xdiff--subvec (v n)
-  "Return a fresh vector holding the first N elements of V."
-  (let ((r (make-vector n 0)) (i 0))
-    (while (< i n)
-      (aset r i (aref v i))
-      (setq i (1+ i)))
-    r))
+    (cons (if (= nreff (length rindex)) rindex (substring rindex 0 nreff))
+          (if (= nreff (length rha)) rha (substring rha 0 nreff)))))
 
 ;;;; Myers diff (xdiffi.c)
 
@@ -456,13 +455,17 @@ TOTAL is the record count of the whole file when HA holds only a part."
 
 ;; A file object is a vector [NREC HA RCHG RECS INDENT-CACHE].
 
+(defvar ngit-xdiff--record-strings nil
+  "The records by number, for a file object whose RECS holds numbers.")
+
 (defun ngit-xdiff--get-indent (xdf i)
   "Port of get_indent for record I of XDF, cached."
   (let* ((cache (aref xdf 4)) (c (aref cache i)))
     (if (not (eq c -2))
         c
-      (let* ((rec (aref (aref xdf 3) i)) (n (length rec)) (j 0)
-             (ret 0) (res nil) ch)
+      (let* ((raw (aref (aref xdf 3) i))
+             (rec (if (integerp raw) (aref ngit-xdiff--record-strings raw) raw))
+             (n (length rec)) (j 0) (ret 0) (res nil) ch)
         (while (and (not res) (< j n))
           (setq ch (aref rec j))
           (cond ((eq ch 32) (setq ret (1+ ret)))

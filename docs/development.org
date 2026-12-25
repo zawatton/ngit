@@ -184,10 +184,14 @@ networking disabled and image pulls disabled.
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
 - =lisp/ngit-blame-diff.el= (blame only): the diffs between successive
   versions of one file.  It cuts the common tail as git does for diffs
-  without context (=ngit-xdiff--trim-common-tail=), compares bytes to skip the common head and
-  tail, splits only what differs, keeps one line count table for
-  =xdl_cleanup_records= and runs change compaction on a window that grows
-  until no group comes near its edge.  Its scripts must equal those of
+  without context and compares bytes to find the common head and tail.
+  Each record is numbered once per run; a version is a list of chunks of
+  about 256 such numbers.  A parent's chunks are its child's wherever the
+  same bytes are found again, so only the lines between shared chunks are
+  split and hashed.  Two count vectors by number serve
+  =xdl_cleanup_records=, moved from version to version by the unshared
+  chunks, and change compaction runs on a window that grows until no group
+  comes near its edge.  Its scripts must equal those of
   =ngit-xdiff--diff-script= on the whole files; =test/blame-random.py=
   checks that.
 - =lisp/ngit-patch.el= (format-patch, apply, am), =lisp/ngit-clean.el=,

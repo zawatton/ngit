@@ -5,7 +5,9 @@ usage: blame-random.py [SEED] [--count N] [--negative]
 
 The histories are full of repeated lines, moved and duplicated blocks, edits
 at both ends, missing final newlines, CRLF, rewrites, merges and renames,
-which is where an incremental diff can go wrong.  Any difference in stdout,
+which is where an incremental diff can go wrong.  Every fourth history is a
+long file with several distant edits per commit, so that stretches between
+edits are shared, moved, duplicated and deleted.  Any difference in stdout,
 stderr or status is a failure.  Blame's -C and -M are not part of ngit.
 --negative breaks copies of the diff code and requires failures.
 """
@@ -74,18 +76,53 @@ def edit(r, lines):
     return lines or ["x"]
 
 
+def distinct(r, n):
+    """A stretch of mostly different lines, as real files have."""
+    return [line(r) if r.random() < 0.4 else "item%d(%d);" % (r.randrange(10 ** 6), i % 7)
+            for i in range(n)]
+
+
+def distant(r, lines):
+    """Change several places far apart."""
+    lines = list(lines)
+    for _ in range(r.randrange(2, 7)):
+        n = len(lines)
+        at = r.choice([0, n, r.randrange(n + 1), r.randrange(n + 1), r.randrange(n + 1)])
+        kind = r.choice(["edit", "edit", "edit", "move", "dup", "del", "space"])
+        k = r.randrange(200, 800)
+        if kind == "edit":
+            lines[at:at + r.choice([0, 1, 3, 30])] = block(r, r.choice([0, 1, 2, 20]))
+        elif kind == "move":
+            part = lines[at:at + k]
+            del lines[at:at + k]
+            to = r.randrange(len(lines) + 1)
+            lines[to:to] = part
+        elif kind == "dup" and n < 7000:
+            part = lines[at:at + k]
+            to = r.choice([at, at + len(part), r.randrange(n + 1)])
+            lines[to:to] = part
+        elif kind == "del" and n > 2000:
+            del lines[at:at + k]
+        elif kind == "space":
+            lines[at:at + 5] = [("  " + s if r.random() < 0.5 else s.strip()) for s in lines[at:at + 5]]
+    return lines or ["x"]
+
+
 def write(repo, name, lines, eol, final):
     with open(os.path.join(repo, name), "wb") as f:
         f.write((eol.join(lines) + (eol if final else "")).encode())
 
 
-def history(r, repo):
+def history(r, repo, big=False):
     """Build a repository; return (file name, a middle revision)."""
     git = lambda *a: run("git", repo, list(a), date=clock[0])
     clock = [1000000000]
     git("init", "-q", "-b", "main")
     size = r.choice([3, 8, 30, 60, 150, 400, 400, 1200, 3000])
     name, lines, eol = "f.c", block(r, size), r.choice(["\n", "\n", "\n", "\r\n"])
+    change = edit
+    if big:
+        lines, change = distinct(r, r.randrange(2000, 6001)), distant
 
     def commit(msg):
         clock[0] += 100
@@ -101,11 +138,11 @@ def history(r, repo):
         roll = r.random()
         if roll < 0.12:
             git("checkout", "-q", "-b", "side%d" % i)
-            side = edit(r, lines)
+            side = change(r, lines)
             save(side)
             commit("side")
             git("checkout", "-q", "main")
-            lines = edit(r, lines)
+            lines = change(r, lines)
             save(lines)
             commit("main")
             clock[0] += 100
@@ -124,12 +161,12 @@ def history(r, repo):
                 save(lines)
             commit("rename")
         else:
-            lines = edit(r, lines)
+            lines = change(r, lines)
             save(lines)
             commit("edit %d" % i)
     mid = "HEAD~%d" % r.randrange(0, 3)
     if r.random() < 0.5:
-        save(edit(r, lines))
+        save(change(r, lines))
     return name, mid
 
 
@@ -137,7 +174,7 @@ def case(seed, ngit):
     """Return (failures, comparisons) of one history."""
     r = random.Random(seed)
     with tempfile.TemporaryDirectory(prefix="blame-random-") as repo:
-        name, mid = history(r, repo)
+        name, mid = history(r, repo, seed % 4 == 3)
         with open(os.path.join(repo, name), "rb") as f:
             count = max(1, f.read().count(b"\n"))
         a = r.randrange(1, count + 1)
@@ -203,8 +240,10 @@ def main():
         ("retry", [small], False),
         ("no-edge-check", [small, (module, "(and head (< (car reach)", "(and nil (< (car reach)"),
                            (module, "(and tail (> (cdr reach)", "(and nil (> (cdr reach)")], True),
-        ("middle-counts", [(module, "other1 mark1 n1", "in2 mark1 n1"),
-                           (module, "old mark2 n2", "in1 mark2 n2")], True),
+        ("middle-counts", [(module, "(aref state 8) keys2", "(aref state 10) keys2"),
+                           (module, "(aref state 10) keys1", "(aref state 8) keys1")], True),
+        ("unmatched-chunk", [(module, "(string= needle (substring old i (+ i len))))))",
+                              "t)))")], True),
         ("no-tail-trim", [("ngit-xdiff.el", "(if (= dropped 0)", "(if t")], True),
     ]
     status = 0
