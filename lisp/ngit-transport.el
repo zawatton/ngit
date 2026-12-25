@@ -2314,13 +2314,7 @@
                       "HEAD is up to date.\n"))))
     0))
 
-(defun ngit-tr--pull-changes (repo)
-  "Return unstaged and staged changes, ignoring submodules as pull.c does."
-  (let ((ordinary (lambda (c) (and (/= (aref c 2) ngit-mode-gitlink)
-                                   (/= (aref c 4) ngit-mode-gitlink)))))
-    (list (seq-filter ordinary (ngit-wt-changes repo nil t))
-          (seq-filter ordinary (ngit-diff-tree-index
-                                repo (ngit--switch-tree repo (ngit-resolve-ref repo "HEAD")))))))
+(autoload 'ngit-autostash-changes "ngit-autostash")
 
 (defun ngit-tr--check-pull-worktree (repo autostash)
   "Check the requested rebase before fetch or ff-only mode selection."
@@ -2328,7 +2322,7 @@
              (> (length (ngit-index-entries repo)) 0))
     (ngit--die "fatal: Updating an unborn branch with changes added to the index."))
   (unless autostash
-    (let* ((changes (ngit-tr--pull-changes repo))
+    (let* ((changes (ngit-autostash-changes repo))
            (unstaged (car changes)) (staged (cadr changes)))
       (when (or unstaged staged)
         (ngit--die-with
@@ -2338,57 +2332,8 @@
                       "error: cannot pull with rebase: Your index contains uncommitted changes.\n") "")
          "error: Please commit or stash them.")))))
 
-(defun ngit-tr--create-autostash (repo head)
-  "Create merge's temporary stash without changing refs/stash or HEAD."
-  (let* ((changes (ngit-tr--pull-changes repo)) (wt (car changes)))
-    (when (or wt (cadr changes))
-      (require 'ngit-stash)
-      (let* ((index (ngit--stash-refresh repo)) (old (aref index 0))
-             (branch (or (ngit-tr--branch repo) "(no branch)"))
-             (label (concat branch ": " (ngit-abbrev repo head) " " (ngit--subject-of repo head)))
-             (root (or (ngit-ct-root index) (ngit-ct-new)))
-             (itree (ngit-ct-update repo root old))
-             (icommit (ngit--stash-commit repo itree (list head) (concat "index on " label "\n")))
-             (dropped (make-hash-table :test 'equal)) targets)
-        (ngit-write-index repo index old root)
-        (setq index (ngit-read-index repo) old (aref index 0))
-        (dolist (c wt)
-          (let ((path (aref c 0)))
-            (puthash path t dropped)
-            (when (/= (aref c 4) 0)
-              (push (ngit--switch-entry
-                     path (aref c 4)
-                     (ngit-write-object repo "blob" (ngit-wt-content repo path (ngit-wt-lstat path)))
-                     nil) targets))))
-        (let* ((tree (ngit--stash-tree repo index (ngit-index-overlay old targets dropped) wt))
-               (hex (ngit--stash-commit repo tree (list head icommit) (concat "On " branch ": autostash"))))
-          (ngit--write-ref repo "MERGE_AUTOSTASH" hex nil nil)
-          (ngit--reset-hard repo (ngit--switch-tree repo head) "HEAD")
-          hex)))))
-
-(defun ngit-tr--apply-autostash (repo hex)
-  "Restore HEX quietly, storing it in refs/stash on conflicts."
-  (let ((ngit--out nil) (stderr (symbol-function 'ngit-native-write-stderr)) status)
-    (unwind-protect
-        (progn
-          (fset 'ngit-native-write-stderr (lambda (&rest ignored) nil))
-          (setq status (condition-case nil (ngit--stash-apply repo (list hex nil hex) nil t)
-                         (ngit-fatal 1))))
-      (fset 'ngit-native-write-stderr stderr))
-    (if (= status 0)
-        (ngit-native-write-stderr "Applied autostash.\n")
-      (let ((log (ngit--stash-log-file repo)))
-        (ngit-repo-make-directory repo (file-name-directory log))
-        (unless (file-exists-p log)
-          (ngit-write-file log "")
-          (ngit-repo-adjust-shared-permissions repo log))
-        (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") "autostash" t))
-      (ngit-native-write-stderr
-       "Applying autostash resulted in conflicts.\nYour changes are safe in the stash.\nYou can run \"git stash pop\" or \"git stash drop\" at any time.\n"))
-    (ngit--delete-ref repo "MERGE_AUTOSTASH")))
-
-(defun ngit-tr--pull-merge (repo args autostash head incoming)
-  "Run merge, applying the selected autostash for a dirty fast-forward."
+(defun ngit-tr--pull-merge (repo args autostash)
+  "Run merge with ARGS and the autostash choice AUTOSTASH."
   ;; merge.c refuses a resolved cherry-pick before creating its autostash.
   ;; Unlike pull.c's index/MERGE_HEAD checks, this check follows fetch.
   (when (ngit-resolve-ref repo "CHERRY_PICK_HEAD")
@@ -2396,23 +2341,7 @@
      (concat "fatal: You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists)."
              (if (ngit-config-bool repo "advice.resolveConflict" t)
                  "\nPlease, commit your changes before you merge." ""))))
-  (let ((stash (and autostash head (not (equal head incoming))
-                    (ngit-tr--ff-p repo head incoming) (ngit-tr--create-autostash repo head))))
-    (if (not stash) (ngit-cmd-merge repo args)
-      (let (output status)
-        (unwind-protect
-            (let ((ngit--out nil))
-              (setq status (condition-case err (ngit-cmd-merge repo args)
-                             (ngit-fatal (ngit-native-write-stderr (concat (cadr err) "\n"))
-                                         (or (nth 2 err) 128))))
-              (setq output (apply #'concat (nreverse ngit--out))))
-          ;; merge prints its Updating line before creating the autostash.
-          (let ((end (and output (string-prefix-p "Updating " output) (string-search "\n" output))))
-            (when end (ngit--emit (substring output 0 (1+ end))))
-            (ngit--emit "Created autostash: " (ngit-abbrev repo stash) "\n"
-                        (if end (substring output (1+ end)) (or output ""))))
-          (ngit-tr--apply-autostash repo stash))
-        status))))
+  (ngit-cmd-merge repo (cons (if autostash "--autostash" "--no-autostash") args)))
 
 (defun ngit-tr--pull-submodules (repo mode quiet status)
   "After a pull that ended with STATUS, update the submodules if MODE is set."
@@ -2495,6 +2424,8 @@
       (let ((status (ngit-cmd-fetch repo (nreverse fetch-args))))
         (if (or (/= status 0) (and ngit-tr--merge-heads (not (ngit-resolve-ref repo "HEAD"))))
             (if (/= status 0) status
+              (when (cdr ngit-tr--merge-heads)
+                (ngit--die "fatal: Cannot merge multiple branches into empty head."))
               (require 'ngit-pull-unborn)
               (ngit-tr--pull-into-void repo ngit-tr--merge-heads))
           (unless ngit-tr--merge-heads (ngit--die "There is no tracking information for the current branch.\nPlease specify which branch you want to merge with."))
@@ -2503,14 +2434,23 @@
             (when (and rebase (> (length (seq-filter
                                         (lambda (line) (string-search "\t\t" line)) heads)) 1))
               (ngit--die "fatal: Cannot rebase onto multiple branches.")))
-          (when (cdr ngit-tr--merge-heads) (ngit--die "fatal: Cannot merge multiple branches with ngit pull."))
-          (let ((old-action (getenv "GIT_REFLOG_ACTION"))
-                (head (ngit-resolve-ref repo "HEAD")) (incoming (car ngit-tr--merge-heads)))
+          (let* ((old-action (getenv "GIT_REFLOG_ACTION"))
+                 (head (ngit-resolve-ref repo "HEAD")) (incoming (car ngit-tr--merge-heads))
+                 (several (cdr ngit-tr--merge-heads))
+                 ;; Several heads can never fast-forward; only containing
+                 ;; them all means there is nothing to reconcile.
+                 (diverged
+                  (and head
+                       (if several
+                           (not (seq-every-p (lambda (h) (ngit-tr--ff-p repo h head))
+                                             ngit-tr--merge-heads))
+                         (and (not (equal head incoming))
+                              (not (ngit-tr--ff-p repo head incoming))
+                              (not (ngit-tr--ff-p repo incoming head)))))))
             ;; pull.c refuses a divergent --ff-only before invoking merge,
             ;; so this failure must not publish merge's ORIG_HEAD either.
-            (when (and head (equal ff-option "--ff-only")
-                       (not (ngit-tr--ff-p repo head incoming))
-                       (not (ngit-tr--ff-p repo incoming head)))
+            (when (and diverged (equal ff-option "--ff-only"))
+              (when several (ngit--die "fatal: Cannot fast-forward to multiple branches."))
               (ngit--die
                (concat
                 (if (ngit-config-bool repo "advice.diverging" t)
@@ -2521,9 +2461,7 @@
                        (not (ngit-config-get repo (concat "branch." (ngit-refname-text (or (ngit-tr--branch repo) "")) ".rebase")))
                        (not (ngit-config-get repo "pull.ff"))
                        (not (seq-some (lambda (arg) (member arg '("--ff" "--no-ff" "--ff-only"))) merge-args))
-                       (not (equal head incoming))
-                       (not (ngit-tr--ff-p repo head incoming))
-                       (not (ngit-tr--ff-p repo incoming head)))
+                       diverged)
               (ngit--die
                "hint: You have divergent branches and need to specify how to reconcile them.\nhint: You can do so by running one of the following commands sometime before\nhint: your next pull:\nhint:\nhint:   git config pull.rebase false  # merge\nhint:   git config pull.rebase true   # rebase\nhint:   git config pull.ff only       # fast-forward only\nhint:\nhint: You can replace \"git config\" with \"git config --global\" to set a default\nhint: preference for all repositories. You can also pass --rebase, --no-rebase,\nhint: or --ff-only on the command line to override the configured default per\nhint: invocation.\nfatal: Need to specify how to reconcile divergent branches."))
             (unwind-protect
@@ -2546,9 +2484,11 @@
                       (if ngit-tr--pull-rebase-mode
                           (ngit-tr--pull-up-to-date repo head incoming rebase
                                                    (or (member "-q" merge-args) (member "--quiet" merge-args)) action)
-                        (ngit-cmd-rebase repo (list "--onto" incoming incoming)))
+                        (ngit-cmd-rebase repo (list "--onto" incoming
+                                                    (if autostash "--autostash" "--no-autostash")
+                                                    incoming)))
                     (ngit-tr--pull-merge repo (append (nreverse merge-args) (list "FETCH_HEAD"))
-                                         autostash head incoming))))
+                                         autostash))))
               (setenv "GIT_REFLOG_ACTION" old-action))))))))
 
 (defun ngit-tr--push-pattern (specs name mirror reverse)

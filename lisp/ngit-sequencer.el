@@ -7,6 +7,7 @@
 
 ;;; Code:
 
+(declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
 
 (require 'ngit-merge)
@@ -662,6 +663,13 @@ when the command fails before committing; return 2."
             "GIT_AUTHOR_EMAIL=" (ngit-seq-sq-quote (substring author (+ open 2) close)) "\n"
             "GIT_AUTHOR_DATE=" (ngit-seq-sq-quote (concat "@" (substring author (+ close 2)))) "\n")))
 
+(defun ngit-rebase-finish-autostash (repo &optional save)
+  "Apply the stash `rebase --autostash' left, or with SAVE only store it."
+  (let ((file (ngit--merge-file repo "rebase-merge/autostash")))
+    (when (file-exists-p file)
+      (require 'ngit-autostash)
+      (ngit-autostash-finish-file repo file save))))
+
 (defun ngit-rebase-finish (repo)
   (let* ((ref (ngit-rebase-value repo "head-name"))
          (onto (ngit-rebase-value repo "onto"))
@@ -689,6 +697,7 @@ when the command fails before committing; return 2."
         (when (or (getenv "GIT_NOTES_REWRITE_REF") (ngit-config-get repo "notes.rewriteRef"))
           (ngit-notes-copy-rewritten repo "rebase" rewritten "Notes added by 'git notes copy'\n"))
         (ngit-hook-run repo "post-rewrite" '("rebase") rewritten)))
+    (ngit-rebase-finish-autostash repo)
     (let ((quiet (ngit-rebase-value repo "quiet")))
       (ngit-seq-remove repo "rebase-merge")
       (unless quiet
@@ -791,6 +800,9 @@ when the command fails before committing; return 2."
         (original (ngit-rebase-value repo "orig-head"))
         (ref (ngit-rebase-value repo "head-name")))
     (cond
+     ((equal control "--quit")
+      (ngit-rebase-finish-autostash repo t)
+      (ngit-seq-remove repo "rebase-merge") 0)
      ((equal control "--abort")
       (ngit-rerere-clear repo)
       (ngit--switch-protect-untracked repo nil (ngit-seq-tree repo original) "rebase")
@@ -800,6 +812,7 @@ when the command fails before committing; return 2."
       (ngit--switch-write-head repo (unless (equal ref "detached HEAD") ref) original head
                                (concat "rebase (abort): returning to " ref))
       (ngit-seq-clear repo) (ngit-seq-remove repo "REBASE_HEAD")
+      (ngit-rebase-finish-autostash repo)
       (ngit-seq-remove repo "rebase-merge") 0)
      (t
       (if (equal control "--skip")
@@ -836,13 +849,15 @@ when the command fails before committing; return 2."
 (defun ngit-cmd-rebase (repo args)
   (when (equal args '("-h")) (ngit--option-help "rebase"))
   (let ((onto-name nil) (control nil) (names nil) (no-verify nil) (rerere nil)
-        (quiet nil) (alone (null (cdr args))))
+        (quiet nil) (alone (null (cdr args))) (autostash 'config))
     (while args
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "rebase"))
               ((equal arg "--onto") (setq onto-name (or (pop args) (ngit--option-missing "rebase" "--onto"))))
               ((string-prefix-p "--onto=" arg) (setq onto-name (substring arg 7)))
-              ((member arg '("--continue" "--skip" "--abort")) (setq control arg))
+              ((member arg '("--continue" "--skip" "--abort" "--quit")) (setq control arg))
+              ((equal arg "--autostash") (setq autostash t))
+              ((equal arg "--no-autostash") (setq autostash nil))
               ((member arg '("-q" "--quiet" "--no-quiet")) (setq quiet (not (equal arg "--no-quiet"))))
               ((string= arg "--no-verify") (setq no-verify t))
               ((member arg '("--rerere-autoupdate" "--no-rerere-autoupdate")) (setq rerere arg))
@@ -890,7 +905,7 @@ when the command fails before committing; return 2."
              (ref (if (string-prefix-p "ref: " raw) (substring raw 5) "detached HEAD"))
              (branch (if (string-prefix-p "refs/heads/" ref) (substring ref 11) "HEAD"))
              (commits nil) (upstream-commits nil) (ids (make-hash-table :test 'equal))
-             (skipped nil))
+             (skipped nil) (set-aside nil) (stashed nil) (started nil))
         (ngit-seq-refresh repo)
         (dolist (name (delete-dups (mapcar (lambda (entry) (aref entry 0))
                                           (aref (ngit-read-index repo) 9))))
@@ -917,7 +932,11 @@ when the command fails before committing; return 2."
              1 "error: Your local changes to the following files would be overwritten by checkout:\n%sPlease commit your changes or stash them before you switch branches.\nAborting\nerror: could not detach HEAD"
              (mapconcat (lambda (c) (concat "\t" (decode-coding-string (aref c 0) 'utf-8) "\n"))
                         staged "")))
-          (when (or unstaged staged)
+          (when (eq autostash 'config)
+            (setq autostash (ngit-config-bool repo "rebase.autostash" nil)))
+          (setq set-aside (and autostash (or unstaged staged)
+                               (null (aref (ngit-read-index repo) 9))))
+          (when (and (or unstaged staged) (not set-aside))
             (ngit--die-with
              1 "%s%s%s"
              (if unstaged "error: cannot rebase: You have unstaged changes.\n" "")
@@ -937,6 +956,13 @@ when the command fails before committing; return 2."
                                         (file-name-directory
                                          (directory-file-name (ngit-repo-commondir repo)))))))
               (ngit--die "fatal: '%s' is already used by worktree at '%s'" branch path))))
+        (when set-aside
+          (require 'ngit-autostash)
+          (setq stashed (ngit-autostash-create repo (ngit--merge-file repo "rebase-merge/autostash"))))
+        ;; Leaving before the rebase has moved HEAD brings the changes back.
+        (unwind-protect
+            (condition-case err
+            (progn
         (setq commits (seq-remove
                        (lambda (hex) (cdr (ngit-commit-parents repo hex)))
                        (ngit-seq-commits repo (list (concat upstream ".." original)) nil)))
@@ -990,8 +1016,26 @@ when the command fails before committing; return 2."
             (ngit--reset-hard repo (ngit-seq-tree repo onto) onto))
           (ngit--write-ref repo "ORIG_HEAD" original (ngit-resolve-ref repo "ORIG_HEAD") nil)
           (ngit--switch-write-head repo nil onto old (concat (ngit-rebase-action) " (start): checkout " onto-name) old)
+          (setq started t)
           (ngit-hook-run repo "post-checkout" (list old onto "1"))
-          (ngit-rebase-run repo commits))))))
+          (ngit-rebase-run repo commits)))
+              (ngit-fatal
+               (unless (and stashed (not started)) (signal (car err) (cdr err)))
+               ;; git reports what stopped it before the changes come back.
+               (let* ((text (cadr err))
+                      (last (and (string-suffix-p "error: could not detach HEAD" text)
+                                 "error: could not detach HEAD")))
+                 (when last
+                   (setq text (substring text 0 (- (length last))))
+                   (when (string-suffix-p "\n" text) (setq text (substring text 0 -1))))
+                 (unless (equal text "")
+                   (ngit-native-write-stderr (concat text "\n")))
+                 (ngit-rebase-finish-autostash repo)
+                 (ngit-seq-remove repo "rebase-merge")
+                 (ngit--die-with (or (nth 2 err) 128) (or last "")))))
+          (when (and stashed (not started))
+            (ngit-rebase-finish-autostash repo)
+            (ngit-seq-remove repo "rebase-merge")))))))
 
 (provide 'ngit-sequencer)
 ;;; ngit-sequencer.el ends here

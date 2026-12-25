@@ -163,6 +163,11 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
     (dolist (ref (ngit-list-refs repo)) (push (nth 1 ref) roots))
     (dolist (view (ngit-object-worktrees repo))
       (let ((head (ngit-resolve-ref view "HEAD"))) (when head (push head roots)))
+      ;; A waiting autostash holds the user's only copy of those changes.
+      (dolist (name '("MERGE_AUTOSTASH" "rebase-merge/autostash"))
+        (let ((file (expand-file-name name (ngit-repo-gitdir view))))
+          (when (file-exists-p file)
+            (push (string-trim (ngit--read-file file)) roots))))
       ;; Worktree-private bisect refs and detached HEADs are roots too.
       (let ((dir (expand-file-name "refs" (ngit-repo-gitdir view))))
         (when (file-directory-p dir)
