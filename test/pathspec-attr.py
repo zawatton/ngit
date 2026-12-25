@@ -59,6 +59,7 @@ SOURCE_POLICY = {
 # from the acceptance ledger.
 NO_SELECTOR = {
     'blame': 'one literal filename, not a pathspec',
+    'sparse-checkout': 'directories or sparse patterns, not pathspecs',
     'mv': 'literal source/destination names, not pathspecs',
     'check-attr': 'literal filenames, not pathspecs',
     'checkout-index': 'literal indexed filenames, not pathspecs',

@@ -15,6 +15,7 @@
 (declare-function ngit-submodule-modules "ngit-submodule-common" (repo &optional entries))
 (declare-function ngit-submodule-by-path "ngit-submodule-common" (modules path))
 (declare-function ngit-submodule-config "ngit-submodule-common" (repo name variable))
+(defvar ngit-merge--restoring-local) ; ngit-index.el
 (defvar ngit-submodule--parsed)
 (defvar ngit-diff--inter-hunk-context)
 (defvar ngit-patch--index-result)
@@ -859,7 +860,8 @@ Return nil when it fails: the stash is then kept and so are the changes."
                    (format "error: Your local changes to the following files would be overwritten by merge:\n  %s\n"
                            (mapconcat (lambda (c) (aref c 0)) (ngit-detect-renames staged) " ")))
                   (setq failed t))
-              (ngit-merge-apply repo result ours))))
+              (let ((ngit-merge--restoring-local t))
+                (ngit-merge-apply repo result ours)))))
       (ngit-fatal
        (ngit-native-write-stderr (concat (cadr err) "\n"))
        (aset repo 6 nil)
@@ -963,7 +965,8 @@ Return nil when it fails: the stash is then kept and so are the changes."
       (unless quiet (ngit--stash-show-status repo))
       (throw 'stash-result 1))
     (let ((tree (ngit--stash-tree repo index (car merged) changes)))
-      (ngit--switch-twoway repo ours tree "merge" (and new-paths (list loose)))
+      (let ((ngit-merge--restoring-local t))
+        (ngit--switch-twoway repo ours tree "merge" (and new-paths (list loose))))
       (unless (equal base theirs)
         (ngit--write-ref repo "AUTO_MERGE" (ngit-hex tree)
                          (ngit-resolve-ref repo "AUTO_MERGE") nil t)))

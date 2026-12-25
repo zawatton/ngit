@@ -56,6 +56,9 @@ bin/ngit [-C DIR] diff-index [--cached] [--merge-base] [DIFF-OPTIONS] TREE-ISH [
 bin/ngit [-C DIR] diff-files [-0 | -1 | -2 | -3 | -c | --cc] [DIFF-OPTIONS] [-- PATH...]
 bin/ngit [-C DIR] config --get KEY
 bin/ngit [-C DIR] check-attr ATTR... -- PATH...
+bin/ngit [-C DIR] sparse-checkout (init | set | add | reapply) [--[no-]cone] [--[no-]sparse-index] [--skip-checks] [--stdin | PATTERN...]
+bin/ngit [-C DIR] sparse-checkout (list | disable)
+bin/ngit [-C DIR] sparse-checkout check-rules [-z] [--[no-]cone] [--rules-file FILE]
 bin/ngit [-C DIR] check-ignore [-v [-n] | -q] [--no-index] [--] PATH...
 bin/ngit [-C DIR] check-ignore [--no-index] [-v [-n] | -q] --stdin [-z]
 bin/ngit check-ref-format [--normalize] [--allow-onelevel] [--refspec-pattern] REF
@@ -148,13 +151,20 @@ that resolves a gitlink conflict (Git lists the candidates); in
 =SC..= while another submodule is deleted from the work tree.
 
 =commit-tree= writes unsigned commits. =read-tree= supports gitlink
-entries and rejects recursive updates of submodule worktrees. It rejects
-sparse indexes and requires =--no-sparse-checkout= to merge with a full
-index when sparse checkout is configured. Worktree updates use the standard
+entries and rejects recursive updates of submodule worktrees. With
+=core.sparseCheckout= it applies the sparse patterns unless
+=--no-sparse-checkout= is given. Worktree updates use the standard
 Git ignore sources to decide which untracked paths may be replaced.
 =unpack-file= writes its temporary
 file at the root of the worktree, or in the current directory in a bare
 repository.
+Sparse checkouts follow Git in cone and non-cone mode: =sparse-checkout=,
+the commands that update the work tree, =add=, =rm= and =mv= (with
+=--sparse=), =status=, =ls-files -t/-v=, =checkout-index=, =worktree add= and
+=clone --sparse=. A sparse index is read by expanding it in memory, and ngit
+always writes a full index: =--sparse-index= only records =index.sparse=, which
+Git may act on. See the compatibility limits in the README for what differs.
+
 =check-ignore -v= reports the source file, line number, and rule. Add
 =-n= for paths with no matching rule, or use =--stdin -z= for
 NUL-delimited input and output.

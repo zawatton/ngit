@@ -415,6 +415,8 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
         (unless (gethash target seen) (puthash target t seen) (push target items))))
     (car (ngit-add-untracked repo items (ngit--tracked-set old)))))
 
+(defvar ngit-merge--restoring-local) ; ngit-index.el
+
 (defun ngit-merge-apply (repo result ours-tree &optional quiet)
   "Safely install RESULT relative to OURS-TREE and return RESULT.
 Refuse dirty and untracked paths before changing any work-tree path or the
@@ -424,6 +426,8 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
          (image (plist-get result :worktree))
          (merged (plist-get result :entries))
          (sparse (plist-get result :sparse))
+         (skipping (and (not ngit-merge--restoring-local)
+                        (ngit-sparse-if-enabled repo)))
          (local nil) (collisions nil) (dirs nil) (writes nil) (deletes nil)
          (all-untracked nil) (blocked-dirs nil) (i 0))
     ;; merge-ort's wrappers require the index to match the supplied head tree.
@@ -465,7 +469,16 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
               (push (concat path "/") blocked-dirs)))))
       (setq local (seq-remove (lambda (p) (member p dirs)) local)))
     (when writes
-      (setq all-untracked (ngit-merge--untracked-targets repo writes old))
+      ;; Paths that stay out of the checkout cannot overwrite anything.
+      (setq all-untracked
+            (ngit-merge--untracked-targets
+             repo (if (not skipping) writes
+                    (seq-filter (lambda (e)
+                                  (let ((x (ngit-index-lookup merged (aref e 0))))
+                                    (or (not x) (/= (aref x 3) 0)
+                                        (ngit-sparse-in-p skipping (aref e 0)))))
+                                writes))
+             old))
       (when all-untracked
         (dolist (path local)
           (let ((prefix (concat path "/")))
@@ -518,7 +531,14 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
                                      merged))
                 (ngit--unlink-entry repo e)))
             (dolist (e writes)
-              (puthash (aref e 0) (ngit-checkout-entry repo e t) fresh))
+              ;; Conflicted paths are written out wherever they are.
+              (puthash (aref e 0)
+                       (or (and skipping
+                                (let ((x (ngit-index-lookup merged (aref e 0))))
+                                  (and x (= (aref x 3) 0)
+                                       (ngit-sparse-withhold repo index skipping nil e))))
+                           (ngit-checkout-entry repo e t))
+                       fresh))
             (setq i 0)
             (while (< i (length merged))
               (let* ((e (aref merged i)) (path (aref e 0))
@@ -535,6 +555,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             (setq lock nil)
             (aset repo 6 nil) (aset repo 7 nil))
         (when lock (ngit-unlock lock))))
+    (when skipping (ngit-sparse-after repo))
     (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree)))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))

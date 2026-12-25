@@ -401,6 +401,19 @@ Git's remote.c uses the first branch.merge value when a branch has several."
         (concat "\"" path "\"")
       q)))
 
+;;;; Sparse checkout
+
+(defun ngit--status-sparse (repo)
+  "Say how much of the index of REPO's sparse checkout is present."
+  (let* ((entries (ngit-index-entries repo))
+         (total (length entries)) (skipped 0))
+    (when (> total 0)
+      (dotimes (i total)
+        (when (memq 'skip-worktree (aref (aref entries i) 5))
+          (setq skipped (1+ skipped))))
+      (ngit--emit (format "You are in a sparse checkout with %d%% of tracked files present.\n\n"
+                          (- 100 (/ (* 100 skipped) total)))))))
+
 ;;;; Short and porcelain formats
 
 (defun ngit--status-short (st porcelain &optional zero)
@@ -545,6 +558,8 @@ Git's remote.c uses the first branch.merge value when a branch has several."
                     "  (run \"git revert --continue\" to continue)\n")
                   "  (use \"git revert --skip\" to skip this patch)\n"
                   "  (use \"git revert --abort\" to cancel the revert operation)\n\n"))
+    (when (ngit-config-bool repo "core.sparseCheckout" nil)
+      (ngit--status-sparse repo))
     (when staged
       (ngit--emit "Changes to be committed:\n"
                   (cond ((or merging picking) "")

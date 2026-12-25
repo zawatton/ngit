@@ -13,6 +13,7 @@
 (require 'ngit-reset)
 (autoload 'ngit-worktree-leading-blocker "ngit-worktree-shape")
 
+(defvar ngit-merge--restoring-local) ; ngit-index.el
 (defun ngit--switch-hook-oid (hex)
   (or hex (make-string 40 ?0)))
 (require 'ngit-branch)
@@ -125,6 +126,8 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          (local nil) (staged nil) (df-blockers nil) (need-untracked nil) (removed-check nil)
          (dirty-dirs nil) (removed-index-dirs nil)
          (root (ngit-ct-root index)) (i 0)
+         (sparse (and (not ngit-merge--restoring-local)
+                      (ngit-sparse-if-enabled repo)))
          (candidates (list nil)))
     (let ((unmerged nil))
       (while (< i (length old))
@@ -249,7 +252,9 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                 (append (ngit--gitlink-obstructions repo old (list (aref (cadr one) 0)))
                         collisions))))
       (dolist (one planned)
-        (when (and all-untracked (eq (car one) 'write))
+        (when (and all-untracked (eq (car one) 'write)
+                   ;; Git does not look at paths that stay out of the checkout.
+                   (or (not sparse) (ngit-sparse-in-p sparse (aref (cadr one) 0))))
           (let* ((path (aref (cadr one) 0)) (prefix (concat path "/")))
             (dolist (u all-untracked)
               (cond ((string-prefix-p prefix u) (push path dirs))
@@ -340,7 +345,10 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
               (when (eq (car one) 'write)
                 (let ((e (cadr one)))
                   (puthash (aref e 0) t dropped)
-                  (push (ngit-checkout-entry repo e t) fresh)
+                  (push (or (and sparse (ngit-sparse-withhold
+                                         repo index sparse (nth 2 one) e))
+                            (ngit-checkout-entry repo e t))
+                        fresh)
                   (when root (ngit-ct-invalidate root (aref e 0))))))
             (ngit--submodule-update moves)
             (let ((entries (ngit--switch-overlay old dropped (nreverse fresh))))
@@ -356,6 +364,7 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
               (ngit-commit-lock lock (ngit-index-bytes repo index entries root checked))
               (setq lock nil)
               (aset repo 6 nil)
+              (when sparse (ngit-sparse-after repo))
               candidates))
         (when lock (ngit-unlock lock))))))
 

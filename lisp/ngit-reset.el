@@ -160,7 +160,8 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
          (changes (ngit-diff-tree-index repo tree))
          (replaced (make-hash-table :test 'equal))
          (checked (make-hash-table :test 'eql))
-         (entries nil) (i 0))
+         (entries nil) (i 0)
+         (sparse (ngit-sparse-if-enabled repo)))
     (dolist (c changes)
       (let ((path (aref c 0)))
         (when (or (not paths) (ngit--reset-covered-p items path))
@@ -168,8 +169,10 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           (unless (= (aref c 2) 0)
             (let* ((pos (ngit-index-find old path))
                    (e (and (< pos (length old)) (aref old pos)))
-                   (flags (and e (string= (aref e 0) path)
-                               (memq 'skip-worktree (aref e 5)) '(skip-worktree))))
+                   (flags (and (if sparse (not (ngit-sparse-in-p sparse path))
+                                 (and e (string= (aref e 0) path)
+                                      (memq 'skip-worktree (aref e 5))))
+                               '(skip-worktree))))
               ;; add_index_entry removes conflicting ancestors and descendants,
               ;; including entries outside the selected pathspec.
               (let ((start 0) (slash nil)
@@ -220,6 +223,8 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
          (ngit--checkout-leading-cache (make-hash-table :test 'equal))
          (checked (make-hash-table :test 'eql))
          (moves nil)
+         (sparse (ngit-sparse-if-enabled repo))
+         (withheld nil)
          (_ (progn (ngit-win-validate-worktree-records old)
                    (ngit-win-validate-worktree-records changes)
                    (when (ngit-windows-p)
@@ -242,8 +247,12 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
                           path bin mode
                           (concat (make-string 24 0) (ngit--be32-bytes mode)
                                   (make-string 12 0))
-                          (and prev (memq 'skip-worktree (aref prev 5))
+                          (and (if sparse (not (ngit-sparse-in-p sparse path))
+                                 (and prev (memq 'skip-worktree (aref prev 5))))
                                '(skip-worktree)))))
+                  (when (and prev (memq 'skip-worktree (aref e 5))
+                             (not (memq 'skip-worktree (aref prev 5))))
+                    (push prev withheld))
                   (puthash path e targets-by-path)
                   (push e targets)))))
           ;; Tree/index diff deliberately ignores unmerged and intent-to-add
@@ -295,12 +304,13 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           ;; Remove tracked paths first, so file/directory replacements can be
           ;; materialized without removing unrelated untracked siblings.
           (dolist (e removed) (ngit--unlink-entry repo e t))
+          (dolist (e withheld) (ngit--unlink-entry repo e t))
           (aset index 0 entries)
           (aset repo 7 nil)
           (setq i 0)
           (while (< i (length entries))
             (let* ((e (aref entries i)) (pos (aref e 4)))
-              (unless (and pos (memq 'skip-worktree (aref e 5)))
+              (unless (memq 'skip-worktree (aref e 5))
                 (if (and pos (ngit--checkout-stat-clean-p repo index e stat-options))
                     (progn
                       (puthash pos t checked)
@@ -336,7 +346,9 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           (aset index 8 nil)
           (aset index 9 nil)
           (ngit-commit-lock lock (ngit-index-bytes repo index entries root checked))
-          (aset repo 6 nil))
+          (setq lock nil)
+          (aset repo 6 nil)
+          (when sparse (ngit-sparse-after repo)))
       (when lock (ngit-unlock lock)))))
 
 

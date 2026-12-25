@@ -377,6 +377,7 @@ enough, simple enough and the runtime is safe to fork."
                     (ngit-transport-checkout--workers repo count))))
     (unless
         (and (> workers 1)
+             (not (ngit-sparse-if-enabled repo))
              (ngit-transport-checkout--single-thread-p)
              (ngit-transport-checkout--empty-worktree-p repo)
              (not (seq-some (lambda (change) (= (aref change 2) 0)) changes))

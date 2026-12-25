@@ -340,6 +340,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
       (ngit--append-reflog repo "HEAD" head head (ngit-ident repo "COMMITTER")
                            (concat "reset: moving to " (or target "HEAD"))))
     (ngit-commit-clear-merge-state repo)
+    (when (ngit-sparse-if-enabled repo) (ngit-sparse-after repo))
     0))
 
 (defun ngit--merge-log-config (repo)

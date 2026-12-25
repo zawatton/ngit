@@ -1,5 +1,6 @@
 ;;; ngit-read-tree.el --- Merge trees into the index -*- lexical-binding: t; -*-
 
+(autoload 'ngit-sparse-mark-index "ngit-sparse")
 (require 'ngit-reset)
 (require 'ngit-worktree-unpack)
 (require 'ngit-add)
@@ -7,6 +8,9 @@
 
 (declare-function ngit--option-help "ngit-cli" (command))
 (declare-function ngit--option-missing "ngit-cli" (command arg))
+
+(defvar ngit-read-tree--sparse nil
+  "Matcher of the sparse checkout that the current read-tree applies.")
 
 (defun ngit-read-tree--ancestors (path visit)
   (let ((start 0) slash)
@@ -360,7 +364,13 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
             (when (and st (= (ngit-wt-mode st) ngit-mode-tree))
               (ngit-delete-directory abs t))))
         (dolist (entry writes)
-          (puthash (aref entry 0) (ngit-checkout-entry repo entry) updated))
+          (puthash (aref entry 0)
+                   (or (and ngit-read-tree--sparse
+                            (ngit-sparse-withhold
+                             repo index ngit-read-tree--sparse
+                             (ngit-index-lookup (aref index 0) (aref entry 0)) entry))
+                       (ngit-checkout-entry repo entry))
+                   updated))
         (ngit--submodule-update moves)
         (dotimes (i (length entries))
           (let ((replacement (gethash (aref (aref entries i) 0) updated)))
@@ -435,17 +445,17 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
       (ngit--die "fatal: %s is meaningless without -m, --reset, or --prefix" (if update "-u" "-i")))
     (when (and (or update (and merge (not index-only))) (not (ngit-repo-toplevel repo)))
       (ngit--die "fatal: this operation must be run in a work tree"))
-    (when (and merge (not (alist-get 'no-sparse options))
-               (ngit-config-bool repo "core.sparseCheckout" nil))
-      (ngit--die "fatal: sparse checkout is unsupported by ngit read-tree"))
     (when (and (null names) (not empty))
       (ngit-native-write-stderr
        "warning: read-tree: emptying the index with no arguments is deprecated; use --empty\n"))
     (let* ((file (ngit-index-file repo))
            (lock (ngit-add--hold-index-lock repo)))
       (unwind-protect
-          (ngit-read-tree--locked repo names prefix merge reset update index-only
-                                  dry trivial aggressive output lock (not (file-exists-p file)))
+          (let ((ngit-read-tree--sparse
+                 (and merge (not (alist-get 'no-sparse options))
+                      (ngit-sparse-if-enabled repo))))
+            (ngit-read-tree--locked repo names prefix merge reset update index-only
+                                    dry trivial aggressive output lock (not (file-exists-p file))))
         (ngit-unlock lock)))))
 
 (defun ngit-read-tree--locked (repo names prefix merge reset update index-only
@@ -461,7 +471,8 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
          (binding (and prefix (= count 1)))
          (destination (and output (ngit--setup-path output
                                                     (or (ngit-repo-toplevel repo) default-directory))))
-         entries removed writes unmerged conflicts absent-removals errors ordered ignores)
+         entries removed writes unmerged conflicts absent-removals errors ordered ignores
+         (sparse ngit-read-tree--sparse))
     (when (seq-some (lambda (entry) (= (aref entry 2) ngit-mode-tree)) old)
       (ngit--die "fatal: sparse index is unsupported by ngit read-tree"))
     (when (and merge (not reset) (aref index 9))
@@ -580,6 +591,10 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
                   (aset repo 6 nil))
               (file-error (ngit--die "fatal: unable to write new index file")))
           (ngit-write-index repo index entries root nil lock)))
+      (when (and sparse (not destination))
+        (if (and merge (not index-only))
+            (ngit-sparse-after repo)
+          (ngit-sparse-mark-index repo sparse)))
       (ngit-hook-run repo "post-index-change" '("1" "0")))
     0))
 
