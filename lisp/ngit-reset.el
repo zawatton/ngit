@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(declare-function ngit-autostash-finish-merge "ngit-autostash" (repo &optional save))
 (require 'ngit-command-paths)
 (require 'ngit-branch)
 (require 'ngit-commit)
@@ -458,6 +459,10 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           (ngit--emit "HEAD is now at " (ngit-abbrev repo hex)
                       (if (string= subject "") "" (concat " " (decode-coding-string subject 'utf-8)))
                       "\n")))
+      (when (and (not paths)
+                 (file-exists-p (expand-file-name "MERGE_AUTOSTASH" (ngit-repo-gitdir repo))))
+        (require 'ngit-autostash)
+        (ngit-autostash-finish-merge repo t))
       0)))
 
 (provide 'ngit-reset)

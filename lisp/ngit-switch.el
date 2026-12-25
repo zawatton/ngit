@@ -9,6 +9,7 @@
 
 ;;; Code:
 
+(declare-function ngit-autostash-finish-merge "ngit-autostash" (repo &optional save))
 (require 'ngit-checkout)
 (require 'ngit-reset)
 (autoload 'ngit-worktree-leading-blocker "ngit-worktree-shape")
@@ -906,6 +907,9 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
         (when picking (ngit-native-write-stderr "warning: cancelling a cherry picking in progress\n"))
         (when reverting (ngit-native-write-stderr "warning: cancelling a revert in progress\n")))
       (ngit-ref-delete-state repo "AUTO_MERGE")
+      (when (file-exists-p (expand-file-name "MERGE_AUTOSTASH" (ngit-repo-gitdir repo)))
+        (require 'ngit-autostash)
+        (ngit-autostash-finish-merge repo t))
       (if (= (ngit-hook-run repo "post-checkout"
                             (list (ngit--switch-hook-oid old-hex)
                                   (ngit--switch-hook-oid hex) "1"))

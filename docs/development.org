@@ -133,6 +133,8 @@ networking disabled and image pulls disabled.
   merge-file command.  =lisp/ngit-merge-tree.el= merges three trees with
   file rename reconciliation from =lisp/ngit-merge-rename.el=;
   =lisp/ngit-merge.el= runs merge and its state files;
+  =lisp/ngit-merge-octopus.el= merges several heads and
+  =lisp/ngit-autostash.el= sets local changes aside for merge and rebase;
   =lisp/ngit-sequencer.el= replays commits for cherry-pick, revert and the
   merge backend of rebase.
 - =lisp/ngit-merge-base.el= — the merge-base command (builtin/merge-base.c).
@@ -694,6 +696,8 @@ sh test/ambiguous-refs.sh  # names that are both a branch and a tag; non-ASCII n
 sh test/push-ambiguous-refs.sh  # the same names in push and fetch
 sh test/index-revisions.sh  # index revisions: :PATH, :N:PATH and error cases
 sh test/log-path-arguments.sh  # log/rev-list/shortlog/show arguments before "--": revision or pathspec, magic, wildcards, messages
+python3 test/merge-octopus.py # several heads: merge, pull and FETCH_HEAD against git, random histories
+python3 test/autostash.py     # --autostash of merge, rebase and pull; injected failures lose no change
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)

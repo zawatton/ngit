@@ -94,13 +94,15 @@ bin/ngit [-C DIR] update-index --add --cacheinfo MODE,OBJECT,PATH
 bin/ngit [-C DIR] ls-files (-s | -u)
 bin/ngit merge-file [-p] [--diff3 | --zdiff3] [--ours | --theirs | --union]
                     [--marker-size=N] [-L LABEL]... CURRENT BASE OTHER
-bin/ngit [-C DIR] merge [--ff | --no-ff | --ff-only] [--squash] [-m MSG]
+bin/ngit [-C DIR] merge [--ff | --no-ff | --ff-only] [--squash] [-m MSG | -F FILE]
+                    [-s STRATEGY] [--signoff] [--[no-]autostash]
                     [--[no-]rerere-autoupdate] COMMIT...
-bin/ngit [-C DIR] merge (--abort | --continue)
+bin/ngit [-C DIR] merge (--abort | --continue | --quit)
 bin/ngit [-C DIR] (cherry-pick | revert) [-n] [-x] [-s] [-m PARENT]
                     [--[no-]rerere-autoupdate] COMMIT... | A..B
 bin/ngit [-C DIR] (cherry-pick | revert) (--continue | --abort | --skip | --quit)
-bin/ngit [-C DIR] rebase [--onto NEWBASE] [--[no-]rerere-autoupdate] [UPSTREAM [BRANCH]]
+bin/ngit [-C DIR] rebase [--onto NEWBASE] [--[no-]rerere-autoupdate]
+                    [--[no-]autostash] [UPSTREAM [BRANCH]]
 bin/ngit [-C DIR] rebase (--continue | --abort | --skip | --quit)
 bin/ngit [-C DIR] rerere [clear | forget PATH... | diff | status | remaining | gc]
 bin/ngit [-C DIR] merge-base [-a | --all] [--octopus | --independent | --is-ancestor | --fork-point] COMMIT...
@@ -114,7 +116,7 @@ bin/ngit clone [--bare | --mirror] [-b BRANCH] [--no-checkout] [--origin NAME]
                [--separate-git-dir DIR] [-c KEY=VALUE] [--depth N]
                [--local | --no-local | --shared] URL [DIR]
 bin/ngit [-C DIR] fetch [--prune] [--tags] [REMOTE [REFSPEC...]]
-bin/ngit [-C DIR] pull [--rebase] [REMOTE [REFSPEC]]
+bin/ngit [-C DIR] pull [--rebase] [--[no-]autostash] [REMOTE [REFSPEC...]]
 bin/ngit [-C DIR] push [--delete] [--force | --force-with-lease[=REF[:EXPECT]]] [--atomic] [--tags] [-u] [REMOTE [REFSPEC...]]
 bin/ngit [-C DIR] remote [-v] | add [-f] | remove | rename | set-url | get-url
 bin/ngit ls-remote URL
@@ -132,6 +134,16 @@ bin/ngit [-C DIR] worktree add [-b NEW | --detach] PATH [REV] | list [--porcelai
 bin/ngit [-C DIR] config [--global | --local | --file PATH] [--includes | --no-includes] [--get | --get-all | --add | --unset] KEY [VALUE] | --list
 bin/ngit [-C DIR] bisect start | good | bad | skip | reset | log | run CMD...
 #+end_src
+
+=merge= of several commits uses the =octopus= strategy; =-s ours= also
+accepts several. =-s ort= and =-s recursive= take one other commit, and
+=-s octopus=, =-s resolve= and =-s subtree= with one commit are refused, as
+are two =-s= options and file/directory conflicts in an octopus merge.
+
+=merge=, =rebase= and =pull= take =--autostash= (also =merge.autoStash= and
+=rebase.autoStash=). The stash commit is recorded in =MERGE_AUTOSTASH= or
+=rebase-merge/autostash= before the work tree is cleaned. Unlike Git,
+=gc= and =prune= keep what these two name.
 
 =submodule= provides =status=, =init=, =deinit=, =sync=, =set-url=,
 =set-branch=, =foreach=, =summary= and =absorbgitdirs= (see =submodule -h=).

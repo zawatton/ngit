@@ -14,6 +14,48 @@
 (autoload 'ngit-worktree-leading-symlink-p "ngit-worktree-shape")
 (autoload 'ngit-worktree-replay-merge-stash "ngit-worktree-shape")
 (autoload 'ngit-worktree-check-stash-path "ngit-worktree-shape")
+(autoload 'ngit-octopus-heads "ngit-merge-octopus")
+(autoload 'ngit-octopus-command "ngit-merge-octopus")
+(autoload 'ngit-octopus-message "ngit-merge-octopus")
+(autoload 'ngit-autostash-create "ngit-autostash")
+(autoload 'ngit-autostash-finish-merge "ngit-autostash")
+(autoload 'ngit-octopus-action "ngit-merge-octopus")
+
+(defvar ngit-merge--strategy "ort" "Strategy named by the reflog and the messages.")
+(defvar ngit-merge--drop-head nil "Non-nil when HEAD is left out of a merge's parents.")
+(defvar ngit-merge--signoff nil "Non-nil to sign off the automatic merge commit.")
+(defvar ngit-merge--autostash nil "Non-nil when this merge is to set local changes aside.")
+(defvar ngit-merge--stashed nil "t once this merge stashed, `forwarded' after a fast-forward.")
+
+(defun ngit--merge-autostash (repo)
+  "Stash local changes now, at the point where git's merge does."
+  (when (and ngit-merge--autostash (ngit-autostash-create repo))
+    (setq ngit-merge--stashed t)))
+
+(defun ngit--merge-autostash-waiting-p (repo)
+  (file-exists-p (ngit--merge-file repo "MERGE_AUTOSTASH")))
+
+(defun ngit--merge-run (repo run)
+  "Call RUN, then bring back the autostash unless the merge stays open."
+  (if (not ngit-merge--autostash)
+      (funcall run)
+    (let* ((ngit-merge--stashed nil)
+           (status (condition-case err (funcall run)
+                     (ngit-fatal
+                      ;; A failed stash stays where it is, as git leaves it.
+                      (unless ngit-merge--stashed (signal (car err) (cdr err)))
+                      (unless (equal (cadr err) "")
+                        (ngit-native-write-stderr (concat (cadr err) "\n")))
+                      (or (nth 2 err) 128)))))
+      (when ngit-merge--stashed
+        (if (or (file-exists-p (ngit--merge-file repo "MERGE_HEAD"))
+                (and (not (eq ngit-merge--stashed 'forwarded))
+                     (file-exists-p (ngit--merge-file repo "SQUASH_MSG"))))
+            (ngit--emit "When finished, apply stashed changes with `git stash pop`\n")
+          (ngit-autostash-finish-merge repo)
+          ;; A finished merge drops its state after the apply.
+          (when (equal status 0) (ngit-ref-delete-state repo "AUTO_MERGE"))))
+      status)))
 
 (defun ngit--merge-file (repo name)
   (expand-file-name name (ngit-repo-gitdir repo)))
@@ -95,7 +137,8 @@
           (ngit--merge-snapshot-commit repo tree (list head icommit) (concat "WIP on " label)))))))
 
 (defun ngit--merge-incoming (repo head remote)
-  "Return REMOTE's commits unreachable from HEAD, in revision order."
+  "Return REMOTE's commits unreachable from HEAD, in revision order.
+REMOTE is a commit or a list of commits."
   (let ((excluded (make-hash-table :test 'equal))
         (seen (make-hash-table :test 'equal)) (stack (list head))
         (queue nil) (out nil))
@@ -104,7 +147,9 @@
         (unless (gethash hex excluded)
           (puthash hex t excluded)
           (setq stack (append (ngit-commit-parents repo hex) stack)))))
-    (setq queue (list (ngit-parse-commit-object repo (ngit-commit remote))))
+    (dolist (r (ensure-list remote))
+      (setq queue (ngit--insert-by-date
+                   (ngit-parse-commit-object repo (ngit-commit r)) queue)))
     (while queue
       (let* ((c (pop queue)) (hex (ngit--c-hex c)))
         (unless (or (gethash hex seen) (gethash hex excluded))
@@ -115,14 +160,18 @@
             (setq queue (ngit--insert-by-date p queue))))))
     (nreverse out)))
 
+(defun ngit--merge-fetch-heads (repo)
+  "Return the (HEX . DESCRIPTION) items FETCH_HEAD has for merging."
+  (let ((file (ngit--merge-file repo "FETCH_HEAD")) found)
+    (dolist (line (and (file-exists-p file) (split-string (ngit--read-file file) "\n" t)))
+      (when (string-match "\\`[0-9a-f]\\{40\\}\t\t" line)
+        (push (cons (substring line 0 40) (substring line (match-end 0))) found)))
+    (nreverse found)))
+
 (defun ngit--merge-fetched-title (repo)
   "Return (TITLE . ORIGIN) of what FETCH_HEAD has for merging, or nil.
 TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
-  (let ((file (ngit--merge-file repo "FETCH_HEAD")) (found nil))
-    (dolist (line (and (file-exists-p file) (split-string (ngit--read-file file) "\n" t)))
-      (when (string-match "\\`[0-9a-f]\\{40\\}\t\t" line)
-        (when found (ngit--die "ngit: octopus merges are not supported"))
-        (setq found (substring line (match-end 0)))))
+  (let ((found (cdr (car (ngit--merge-fetch-heads repo)))))
     (when found
       (let* ((of (string-search " of " found)) (what (substring found 0 of))
              (from (if of (substring found (+ of 4)) found))
@@ -222,7 +271,8 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (ngit--emit-summary changes)))
 
 (defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup)
-  "Write an automatic two-parent merge commit and update HEAD."
+  "Write an automatic merge commit and update HEAD.
+REMOTE is a commit or a list of commits."
   (let* ((message (if (or edit (equal cleanup "verbatim")) message (ngit-stripspace message)))
          (original-message (if edit (concat message "\n") message))
          (ngit-commit-editing edit)
@@ -233,9 +283,14 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
          (action (or (getenv "GIT_REFLOG_ACTION") (concat "merge " name)))
          (pre-ran (and (not no-verify)
                        (ngit-hook-exists-p repo "pre-merge-commit")))
-         (failed nil))
+         (failed nil)
+         (remotes (ensure-list remote))
+         (heads (mapconcat #'identity remotes "\n")))
+    (when ngit-merge--signoff
+      (require 'ngit-trailer-callers)
+      (setq message (ngit-trailer-callers-signoff repo message committer)))
     ;; Merge hooks see the in-progress state and may update the real index.
-    (ngit--merge-state repo remote message no-ff nil nil)
+    (ngit--merge-state repo heads message no-ff nil nil)
     (when edit
       (ngit-write-file message-file (ngit-editor-merge-template repo message cleanup)))
     (when (and pre-ran
@@ -267,11 +322,13 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (if failed
         (progn (ngit-write-file message-file original-message) nil)
       (let* (
-         (data (concat "tree " (ngit-hex tree) "\nparent " head "\nparent " remote
+         (data (concat "tree " (ngit-hex tree)
+                       (mapconcat (lambda (p) (concat "\nparent " p))
+                                  (if ngit-merge--drop-head remotes (cons head remotes)) "")
                        "\nauthor " author "\ncommitter " committer "\n\n" message))
              (hex (ngit-hex (ngit-write-object repo "commit" data))))
         (ngit-update-head repo hex head committer
-                          (concat action ": Merge made by the 'ort' strategy."))
+                          (concat action ": Merge made by the '" ngit-merge--strategy "' strategy."))
         (ngit-commit-clear-merge-state repo)
         hex))))
 
@@ -340,6 +397,9 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
       (ngit--append-reflog repo "HEAD" head head (ngit-ident repo "COMMITTER")
                            (concat "reset: moving to " (or target "HEAD"))))
     (ngit-commit-clear-merge-state repo)
+    (when (ngit--merge-autostash-waiting-p repo)
+      ;; `reset --merge REV' abandons the merge; `merge --abort' undoes it.
+      (ngit-autostash-finish-merge repo (and target t)))
     0))
 
 (defun ngit--merge-log-config (repo)
@@ -360,13 +420,14 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
         (abort nil) (continue nil) (explicit-commit nil) (snapshot nil) (names nil)
-        (no-verify nil) (edit 'default) (cleanup nil) (into-name nil) (rerere nil))
+        (no-verify nil) (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
+        (strategy nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config))
     (when (equal args '("-h")) (ngit--option-help "merge"))
     (let ((config (ngit-config-get repo "merge.ff")))
       (cond ((equal config "false") (setq ff 'no))
             ((equal config "only") (setq ff 'only))))
     (while args
-      (setq args (ngit--short-options args "merge" "qne" "m" nil))
+      (setq args (ngit--short-options args "merge" "qne" "msF" nil))
       (let ((a (pop args)))
         (cond
          ((member a '("-q" "--quiet")) (setq quiet t stat nil))
@@ -375,6 +436,25 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
          ((member a '("-m" "--message"))
           (push (or (pop args) (ngit--option-missing "merge" a)) messages))
          ((string-prefix-p "--message=" a) (push (substring a 10) messages))
+         ((or (member a '("-s" "--strategy" "-F" "--file"))
+              (string-prefix-p "--strategy=" a) (string-prefix-p "--file=" a)
+              (and (> (length a) 2) (or (string-prefix-p "-s" a) (string-prefix-p "-F" a))))
+          (let* ((long (string-prefix-p "--" a))
+                 (equals (and long (string-search "=" a)))
+                 (flag (cond (equals (substring a 0 equals)) (long a) (t (substring a 0 2))))
+                 (value (cond (equals (substring a (1+ equals)))
+                              ((and (not long) (> (length a) 2)) (substring a 2))
+                              (t (or (pop args) (ngit--option-missing "merge" a))))))
+            (cond ((member flag '("-F" "--file"))
+                   (push (ngit--read-file (expand-file-name value)) messages))
+                  ((and strategy (not (equal strategy value)))
+                   (ngit--die "ngit: merge with several strategies is not supported"))
+                  (t (setq strategy value)))))
+         ((string= a "--signoff") (setq signoff t))
+         ((string= a "--no-signoff") (setq signoff nil))
+         ((string= a "--quit") (setq quit t))
+         ((string= a "--autostash") (setq autostash t))
+         ((string= a "--no-autostash") (setq autostash nil))
          ((and (string-prefix-p "-m" a) (> (length a) 2)) (push (substring a 2) messages))
          ((or (string= a "--into-name") (string-prefix-p "--into-name=" a))
           (setq into-name (if (string= a "--into-name")
@@ -419,6 +499,10 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (setq cleanup (if (or edit cleanup (ngit-config-get repo "commit.cleanup"))
                       (progn (require 'ngit-editor)
                              (ngit-editor-cleanup-mode repo cleanup edit)) "whitespace"))
+    (when (and strategy (not (member strategy '("octopus" "ours" "recursive" "resolve" "subtree" "ort"))))
+      (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy))
+    (when (and quit (not alone))
+      (ngit--die "ngit: merge --quit with other arguments is not supported"))
     (when (and (or abort continue) (not alone))
       (require 'ngit-cli-usage)
       (ngit-native-write-stderr
@@ -426,6 +510,9 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                (ngit-cli--usage-text "merge")))
       (ngit--die-with 129 ""))
     (cond
+     (quit (ngit-commit-clear-merge-state repo)
+           (when (ngit--merge-autostash-waiting-p repo) (ngit-autostash-finish-merge repo t))
+           0)
      (abort (ngit--merge-abort repo))
      (continue
       (unless (file-exists-p (ngit--merge-file repo "MERGE_HEAD"))
@@ -446,23 +533,50 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
       (when (and squash explicit-commit) (ngit--die "fatal: options '--squash' and '--commit.' cannot be used together"))
       (unless names (ngit--die "fatal: No remote for the current branch."))
       (when (equal names '("-")) (setq names '("@{-1}")))
-      (let* ((name (car names)) (head (ngit-resolve-ref repo "HEAD"))
-             (_ (when (equal name "FETCH_HEAD") (ngit--merge-fetched-title repo)))
-             (remotes (mapcar (lambda (rev) (ngit-merge--resolve-parent repo rev)) names))
-             (_ (when (cdr remotes) (ngit--die "ngit: octopus merges are not supported")))
-             (remote (car remotes))
+      (let* ((action (or (getenv "GIT_REFLOG_ACTION")
+                         (concat "merge " (mapconcat #'identity names " "))))
+             (name (car names)) (head (ngit-resolve-ref repo "HEAD"))
+             (several (or (cdr names)
+                          (and (equal name "FETCH_HEAD")
+                               (cdr (ngit--merge-fetch-heads repo)))))
+             (_ (when (or several strategy)
+                  (setq heads (ngit-octopus-heads repo head names strategy))))
+             (_ (when (and heads (car heads) (not (getenv "GIT_REFLOG_ACTION")))
+                  (setq action (ngit-octopus-action heads))))
+             (_ (when (and heads (= (length (car heads)) 1)
+                           (member strategy '(nil "ort" "recursive")))
+                  ;; One head remains, so this is an ordinary merge.
+                  (let ((only (car (car heads))))
+                    (setq name (aref only 0) titled (nth 2 heads) heads nil))))
+             (_ (when (and (not heads) (not titled) (equal name "FETCH_HEAD"))
+                  (ngit--merge-fetched-title repo)))
+             (remote (unless heads (ngit-merge--resolve-parent repo name)))
              ;; merge_name: @{-N} and X@{u} are titled by the branch they name.
              (title (let ((it (and (string-search "@{" name)
                                    (ngit-rev-interpret-branch repo name))))
                       (cond ((cdr it) (require 'ngit-status) (ngit-shorten-ref repo (car it)))
                             (it (car it))
                             (t name))))
-             (bases (and head (ngit-merge-bases repo (ngit-commit head) (list (ngit-commit remote)))))
-             (ours (ngit--switch-tree repo head)) (theirs (ngit--switch-tree repo remote))
-             (action (or (getenv "GIT_REFLOG_ACTION") (concat "merge " name))))
+             (bases (and head remote
+                         (ngit-merge-bases repo (ngit-commit head) (list (ngit-commit remote)))))
+             (ours (ngit--switch-tree repo head)) (theirs (and remote (ngit--switch-tree repo remote))))
         (ngit-hook-setenv "GIT_REFLOG_ACTION" action)
         (when head (ngit--merge-orig-head repo head))
+        (setq ngit-merge--signoff signoff
+              ngit-merge--autostash (and head (if (eq autostash 'config)
+                                                  (ngit-config-bool repo "merge.autostash" nil)
+                                                autostash)))
+        (ngit--merge-run
+         repo
+         (lambda ()
         (cond
+         (heads
+          (ngit-octopus-command
+           repo head heads
+           (list :strategy strategy :ff ff :squash squash :no-commit no-commit
+                 :messages messages :log-count log-count :cleanup cleanup :edit edit
+                 :into-name into-name :stat stat :quiet quiet :no-verify no-verify
+                 :rerere rerere :action action :name name)))
          ((and head (or (equal head remote)
                         (and (= (length bases) 1) (equal remote (ngit--c-hex (car bases))))))
           (unless quiet (ngit--emit (if squash "Already up to date. (nothing to squash)\n" "Already up to date.\n")))
@@ -473,6 +587,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
           (ngit-ident repo "COMMITTER")
           (when (and head (not quiet))
             (ngit--emit "Updating " (ngit-abbrev repo head) ".." (ngit-abbrev repo remote) "\n"))
+          (ngit--merge-autostash repo)
           (ngit--merge-fast-forward repo head remote ours theirs action messages squash quiet stat)
           0)
          ((eq ff 'only)
@@ -483,6 +598,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
          (t
           (ngit-ident repo "COMMITTER")
           (unless no-commit (ngit-ident repo "AUTHOR"))
+          (ngit--merge-autostash repo)
           (let ((staged (ngit-diff-tree-index repo ours)))
             (setq snapshot (ngit--merge-save-state repo head ours staged))
             (when staged
@@ -492,7 +608,12 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                                   (ngit-detect-renames staged) " ")))
               (ngit-worktree-replay-merge-stash repo ours snapshot)
               (ngit--die-with 2 "Merge with strategy ort failed.")))
-          (let* ((message (ngit--merge-message repo title head remote messages log-count cleanup edit into-name))
+          (let* ((message (if titled
+                              (ngit-octopus-message
+                               repo (mapcar (lambda (h) (aref h 2)) titled) head
+                               (mapcar (lambda (h) (aref h 1)) titled)
+                                                    messages log-count cleanup edit into-name)
+                            (ngit--merge-message repo title head remote messages log-count cleanup edit into-name)))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
                   (if (= (length bases) 1) (ngit-abbrev repo (ngit--c-hex (car bases)))
@@ -516,33 +637,49 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                      (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
                      (ngit--die-with 2 "Merge with strategy ort failed."))
                  (signal (car err) (cdr err)))))
-            (when squash (ngit--merge-squash-message repo head remote))
-            (if (or conflicted no-commit)
-                (progn
-                  (ngit--merge-state repo remote message (eq ff 'no) conflicts squash conflicted)
-                  (if conflicted
-                      (progn (ngit-rerere repo rerere)
-                             (ngit--emit "Automatic merge failed; fix conflicts and then commit the result.\n")
-                             (when (and (bound-and-true-p ngit-merge-submodule-conflicts)
-                                        (ngit-config-bool repo "advice.submodulemergeconflict" t))
-                               (ngit-native-write-stderr (ngit-merge-submodule-hint)))
-                             1)
-                    (ngit-native-write-stderr "Automatic merge went well; stopped before committing as requested\n")
-                    (when squash (ngit-hook-run repo "post-merge" '("1")))
-                    0))
-              (let ((tree (plist-get result :tree)))
-                (if (not (ngit--merge-commit repo head remote tree message name
-                                             (eq ff 'no) no-verify edit cleanup))
-                    (progn
-                      (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
-                      1)
-                  (unless quiet (ngit--emit "Merge made by the 'ort' strategy.\n"))
-                  (when stat (ngit--merge-stat repo ours tree))
-                  (ngit-hook-run repo "post-merge" '("0"))
-                  0)))))))))))
+            (ngit--merge-conclude
+             repo head remote (plist-get result :tree) conflicts conflicted message ours
+             (list :strategy "ort" :no-ff (eq ff 'no) :squash squash :no-commit no-commit
+                   :quiet quiet :stat stat :no-verify no-verify :edit edit :cleanup cleanup
+                   :rerere rerere :name name))))))))))))
+
+(defun ngit--merge-conclude (repo head remotes tree conflicts conflicted message ours options)
+  "Finish a merge whose result is in the index: commit it or save its state.
+REMOTES is a commit or a list of commits, OURS the tree before the merge."
+  (let* ((squash (plist-get options :squash))
+         (no-ff (plist-get options :no-ff))
+         (name (plist-get options :name))
+         (ngit-merge--strategy (plist-get options :strategy))
+         (heads (mapconcat #'identity (ensure-list remotes) "\n")))
+    (when squash (ngit--merge-squash-message repo head remotes))
+    (if (or conflicted (plist-get options :no-commit))
+        (progn
+          (ngit--merge-state repo heads message no-ff conflicts squash conflicted)
+          (if conflicted
+              (progn (ngit-rerere repo (plist-get options :rerere))
+                     (ngit--emit "Automatic merge failed; fix conflicts and then commit the result.\n")
+                     (when (and (bound-and-true-p ngit-merge-submodule-conflicts)
+                                (ngit-config-bool repo "advice.submodulemergeconflict" t))
+                       (ngit-native-write-stderr (ngit-merge-submodule-hint)))
+                     1)
+            (ngit-native-write-stderr "Automatic merge went well; stopped before committing as requested\n")
+            (when squash (ngit-hook-run repo "post-merge" '("1")))
+            0))
+      (if (not (ngit--merge-commit repo head remotes tree message name no-ff
+                                   (plist-get options :no-verify) (plist-get options :edit)
+                                   (plist-get options :cleanup)))
+          (progn
+            (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
+            1)
+        (unless (plist-get options :quiet)
+          (ngit--emit "Merge made by the '" ngit-merge--strategy "' strategy.\n"))
+        (when (plist-get options :stat) (ngit--merge-stat repo ours tree))
+        (ngit-hook-run repo "post-merge" '("0"))
+        0))))
 
 (defun ngit--merge-fast-forward (repo head remote ours theirs action messages squash quiet stat)
   "Run unpack-trees' fast-forward without creating a merge commit."
+  (when (bound-and-true-p ngit-merge--stashed) (setq ngit-merge--stashed 'forwarded))
   (let ((ngit-convert-filter-revision (cons nil remote)))
     (ngit--switch-twoway repo ours theirs "merge"))
   (unless quiet

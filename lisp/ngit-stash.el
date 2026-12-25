@@ -9,6 +9,7 @@
 
 ;;; Code:
 
+(declare-function ngit-autostash-finish-merge "ngit-autostash" (repo &optional save))
 (require 'ngit-command-paths)
 (require 'ngit-switch)
 
@@ -733,7 +734,10 @@ Return nil when it fails: the stash is then kept and so are the changes."
                           (if action (concat action ": updating HEAD")
                             "reset: moving to HEAD"))
         (ngit-commit-clear-merge-state repo)
-        (ngit-ref-delete-state repo "AUTO_MERGE"))
+        (ngit-ref-delete-state repo "AUTO_MERGE")
+        (when (file-exists-p (expand-file-name "MERGE_AUTOSTASH" (ngit-repo-gitdir repo)))
+          (require 'ngit-autostash)
+          (ngit-autostash-finish-merge repo t)))
     (ngit-fatal
      ;; git-stash ignores the child reset's status and continues applying.
      (if (equal (cadr err) "fatal: ref updates aborted by hook")

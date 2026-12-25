@@ -15,6 +15,7 @@
 
 ;;; Code:
 
+(declare-function ngit-autostash-finish-merge "ngit-autostash" (repo &optional save))
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
 (declare-function ngit-editor-passwd "ngit-editor" ())
 (declare-function ngit-editor-guess-ident "ngit-editor" (repo who name email &optional allow-default))
@@ -708,6 +709,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
 
 (declare-function ngit--commit-merge-editor "ngit-editor" (repo message &optional cleanup))
 (autoload 'ngit-commit--pathspec-records "ngit-commit-options")
+(autoload 'ngit-octopus-commit-parents "ngit-merge-octopus")
 (autoload 'ngit-trailer-callers-amend "ngit-trailer-callers")
 (autoload 'ngit-trailer-callers-signoff "ngit-trailer-callers")
 (autoload 'ngit-trailer-callers-empty-message-p "ngit-trailer-callers")
@@ -986,6 +988,13 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
            (parents (cond ((not head) nil)
                           (amend (ngit-header-all parsed "parent"))
                           (t (cons head (and merge-head (split-string merge-head "\n" t))))))
+           ;; commit.c drops contained parents unless the merge was --no-ff.
+           ;; Only a merge of several heads can leave such a parent behind.
+           (parents (if (or (not (cddr parents))
+                            (let ((mode (expand-file-name "MERGE_MODE" (ngit-repo-gitdir repo))))
+                              (and (file-exists-p mode) (equal (ngit--read-file mode) "no-ff"))))
+                        parents
+                      (ngit-octopus-commit-parents repo parents)))
            (editing (and (not no-edit)
                          (or edit reedit (and (not fixup) (not (or messages file reuse)))
                              (member fixup-mode '("amend" "reword")))))
@@ -1206,8 +1215,11 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for."
                     (let ((ngit--attr-index-entries
                            (and (not ngit-commit-index-publish) entries)))
                       (aset repo 7 nil)
-                      (ngit--finish-commit repo head parents tree message amend quiet lock
-                                           index-file committer author no-post-rewrite))
+                      (prog1 (ngit--finish-commit repo head parents tree message amend quiet lock
+                                                  index-file committer author no-post-rewrite)
+                        (when (file-exists-p (expand-file-name "MERGE_AUTOSTASH" (ngit-repo-gitdir repo)))
+                          (require 'ngit-autostash)
+                          (ngit-autostash-finish-merge repo))))
                   (error (when lock (ngit-unlock lock))
                          (signal (car err) (cdr err))))))))))))))))
 

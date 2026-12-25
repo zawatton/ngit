@@ -1,0 +1,507 @@
+;;; ngit-merge-octopus.el --- Merges with several heads -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; What `git merge' does with more than one head: head reduction, the merge
+;; message for several names and the `octopus' strategy.  git's strategy
+;; works on the index one head at a time and merge.c puts everything back
+;; when it gives up, so this computes the whole result in memory and touches
+;; the index and the work tree once, after every check has passed.
+
+;;; Code:
+
+(require 'ngit-merge)
+(require 'ngit-read-tree)
+(require 'seq)
+
+(declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
+(declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
+
+(defun ngit-octopus-reduce (repo head heads)
+  "Drop duplicate and contained members of HEADS, a list of [NAME HEX].
+Return (KEPT . SUBSUMED); SUBSUMED says that HEAD itself is contained."
+  (require 'ngit-branch)
+  (let ((seen (make-hash-table :test 'equal)) unique kept)
+    (dolist (h heads)
+      (unless (gethash (aref h 1) seen)
+        (puthash (aref h 1) t seen)
+        (push h unique)))
+    (setq unique (nreverse unique))
+    (let* ((contains (lambda (tip hex)
+                       (and (not (equal tip hex))
+                            (ngit--in-merge-bases repo (ngit-commit hex) (ngit-commit tip)))))
+           (all (append (and head (list head)) (mapcar (lambda (h) (aref h 1)) unique))))
+      (dolist (h unique)
+        (let ((hex (aref h 1)))
+          (unless (or (equal hex head)
+                      (seq-some (lambda (tip) (funcall contains tip hex)) all))
+            (push h kept))))
+      (cons (nreverse kept)
+            (and head (seq-some (lambda (h) (funcall contains (aref h 1) head)) unique) t)))))
+
+;;;; The message (fmt-merge-msg.c)
+
+(defun ngit-octopus--describe (repo name)
+  "The FETCH_HEAD-like description of the merge argument NAME."
+  (let ((shown (ngit-refname-text name)))
+    (cond ((or (ngit-resolve-ref repo (concat "refs/heads/" name))
+               (string-prefix-p "refs/heads/" name))
+           (concat "branch '" shown "' of ."))
+          ((ngit-resolve-ref repo (concat "refs/tags/" name)) (concat "tag '" shown "' of ."))
+          ((ngit-resolve-ref repo (concat "refs/remotes/" name))
+           (concat "remote-tracking branch '" shown "' of ."))
+          (t (concat "commit '" shown "'")))))
+
+(defun ngit-octopus--parse (description)
+  "Return [SOURCE KIND WHAT ORIGIN] for a FETCH_HEAD DESCRIPTION."
+  (let* ((of (string-search " of " description))
+         (what (substring description 0 of))
+         (source (if of (substring description (+ of 4)) description))
+         (kind (and of (cond ((string-prefix-p "branch " what) 'branch)
+                             ((string-prefix-p "remote-tracking branch " what) 'remote)
+                             ((string-prefix-p "tag " what) 'tag)
+                             (t 'commit))))
+         (quoted (pcase kind
+                   ('branch (substring what 7))
+                   ('remote (substring what 23))
+                   (_ what)))
+         (origin (cond ((not of) description)
+                       ((and (not (equal source ".")) (not (equal source quoted)))
+                        (concat quoted " of " source))
+                       (t quoted))))
+    (when (string-match "\\`'\\(.*\\)'\\'" origin) (setq origin (match-string 1 origin)))
+    (vector source kind
+            (pcase kind
+              ('branch (substring what 7))
+              ('remote (substring what 23))
+              ('tag (substring what 4))
+              (_ what))
+            origin)))
+
+(defun ngit-octopus--list (singular plural names)
+  "Format NAMES the way fmt-merge-msg joins them."
+  (if (cdr names)
+      (concat plural " " (mapconcat #'identity (butlast names) ", ") " and " (car (last names)))
+    (concat singular " " (car names))))
+
+(defun ngit-octopus--title (repo parsed into-name)
+  "The subject line for PARSED descriptions, merged into the current branch."
+  (let (sources parts)
+    (dolist (p parsed)
+      (unless (member (aref p 0) sources) (push (aref p 0) sources)))
+    (dolist (source (nreverse sources))
+      (let ((here (seq-filter (lambda (p) (equal (aref p 0) source)) parsed))
+            items)
+        (if (seq-some (lambda (p) (null (aref p 1))) here)
+            (push source items)
+          (dolist (kind '((branch "branch" "branches")
+                          (remote "remote-tracking branch" "remote-tracking branches")
+                          (tag "tag" "tags")
+                          (commit nil nil)))
+            (let ((names (mapcar (lambda (p) (aref p 2))
+                                 (seq-filter (lambda (p) (eq (aref p 1) (car kind))) here))))
+              (when names
+                (push (if (cadr kind)
+                          (ngit-octopus--list (cadr kind) (nth 2 kind) names)
+                        (mapconcat #'identity names ", "))
+                      items))))
+          (setq items (list (concat (mapconcat #'identity (nreverse items) ", ")
+                                    (if (equal source ".") "" (concat " of " source))))))
+        (push (car items) parts)))
+    ;; ngit--merge-title already knows which branch names are not mentioned.
+    (let* ((probe (ngit--merge-title repo "HEAD" into-name))
+           (into (and (string-match " into \\([^ \n]+\\)\n\\'" probe) (match-string 1 probe))))
+      (concat "Merge " (mapconcat #'identity (nreverse parts) "; ")
+              (if into (concat " into " into) "") "\n"))))
+
+(defun ngit-octopus-message (repo descriptions head remotes messages log-count cleanup edit into-name)
+  "Like `ngit--merge-message' for the REMOTES named by DESCRIPTIONS."
+  (let* ((parsed (mapcar #'ngit-octopus--parse descriptions))
+         (msg (if messages
+                  (let ((raw (mapconcat #'identity messages "\n\n")))
+                    (if (or edit (equal cleanup "verbatim")) raw (ngit-stripspace raw)))
+                (ngit-octopus--title repo parsed into-name))))
+    (when (> log-count 0)
+      (cl-loop
+       for p in parsed for remote in remotes do
+       (let ((commits (seq-remove (lambda (c) (cdr (ngit--c-parents c)))
+                                  (ngit--merge-incoming repo head remote)))
+             (i 0))
+         (setq msg (concat msg "\n* " (ngit-refname-text (aref p 3)) ":"
+                           (if (> (length commits) log-count)
+                               (format " (%d commits)" (length commits)) "") "\n"))
+         (dolist (c commits)
+           (when (< i log-count)
+             (setq msg (concat msg "  " (ngit-refname-text (ngit--subject (ngit--c-message c))) "\n")))
+           (setq i (1+ i)))
+         (when (> i log-count) (setq msg (concat msg "  ...\n"))))))
+    (when (and (or edit (equal cleanup "verbatim"))
+               (or (not messages) (> log-count 0)) (string-suffix-p "\n" msg))
+      (setq msg (substring msg 0 -1)))
+    (if (multibyte-string-p msg) (encode-coding-string msg 'utf-8) msg)))
+
+;;;; The command
+
+(defun ngit-octopus-heads (repo head names strategy)
+  "Resolve and reduce NAMES into (HEADS SUBSUMED TITLED).
+HEADS are [NAME HEX DESC] to merge and TITLED those the message names.
+STRATEGY is the one asked for, or nil."
+  (let (heads)
+    (if (and (equal names '("FETCH_HEAD")) (ngit--merge-fetch-heads repo))
+        (dolist (item (ngit--merge-fetch-heads repo))
+          (push (vector (car item) (ngit-merge--resolve-parent repo (car item)) (cdr item)) heads))
+      (dolist (name names)
+        (push (vector name (ngit-merge--resolve-parent repo name)
+                      (ngit-octopus--describe repo name))
+              heads)))
+    (setq heads (nreverse heads))
+    (unless head
+      (if (cdr heads)
+          (ngit--die "fatal: Can merge only exactly one commit into empty head")
+        (ngit--die "ngit: merge -s into an unborn branch is not supported")))
+    (let ((reduced (ngit-octopus-reduce repo head heads)))
+      (when (and (= (length (car reduced)) 1) (member strategy '("octopus" "resolve" "subtree")))
+        (ngit--die "ngit: merge -s %s with one head is not supported" strategy))
+      (list (car reduced) (cdr reduced)
+            (if (equal names '("FETCH_HEAD"))
+                (ngit-octopus--mentioned repo head heads)
+              (car reduced))))))
+
+(defun ngit-octopus--mentioned (repo head heads)
+  "The FETCH_HEAD entries of HEADS that the message of the merge names.
+fmt-merge-msg leaves out those another one or HEAD contains, but not HEAD."
+  (let ((parents (ngit-octopus-commit-parents
+                  repo (cons head (mapcar (lambda (h) (aref h 1)) heads)))))
+    (seq-filter (lambda (h) (member (aref h 1) parents)) heads)))
+
+(defun ngit-octopus-action (reduced)
+  "The reflog action for the heads of REDUCED: git names only those kept."
+  (concat "merge " (mapconcat (lambda (h) (aref h 0)) (car reduced) " ")))
+
+(defun ngit-octopus-commit-parents (repo parents)
+  "Drop from PARENTS those another one contains, as `commit' does for a merge."
+  (mapcar (lambda (h) (aref h 1))
+          (car (ngit-octopus-reduce
+                repo nil (mapcar (lambda (p) (vector nil p)) parents)))))
+
+(defun ngit-octopus-command (repo head reduced options)
+  "Merge the heads of REDUCED, from `ngit-octopus-heads', into HEAD.
+OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
+  (require 'ngit-merge-base)
+  (let* ((heads (car reduced))
+         (remotes (mapcar (lambda (h) (aref h 1)) heads))
+         (ff (plist-get options :ff))
+         (quiet (plist-get options :quiet))
+         (squash (plist-get options :squash))
+         (strategy (or (plist-get options :strategy) "octopus"))
+         (action (plist-get options :action))
+         (ours (ngit--switch-tree repo head)))
+    (ngit-hook-setenv "GIT_REFLOG_ACTION" action)
+    (ngit--merge-orig-head repo head)
+    (cond
+     ((not heads)
+      (unless quiet
+        (ngit--emit (if squash "Already up to date. (nothing to squash)\n" "Already up to date.\n")))
+      0)
+     ((not (ngit-merge-base--octopus repo (mapcar #'ngit-commit (cons head remotes))))
+      (ngit--die "fatal: refusing to merge unrelated histories"))
+     ((and (not (cdr heads)) (not (eq ff 'no)) (nth 1 reduced)
+           ;; ours never fast-forwards on its own.
+           (not (equal strategy "ours")))
+      (unless quiet
+        (ngit--emit "Updating " (ngit-abbrev repo head) ".." (ngit-abbrev repo (car remotes)) "\n"))
+      (ngit--merge-autostash repo)
+      (ngit--merge-fast-forward repo head (car remotes) ours (ngit--switch-tree repo (car remotes))
+                                action (plist-get options :messages) squash quiet
+                                (plist-get options :stat))
+      0)
+     ((eq ff 'only)
+      (ngit--die (concat
+                  (if (ngit-config-bool repo "advice.diverging" t)
+                      "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\nhint: \tgit rebase\nhint:\nhint: Disable this message with \"git config advice.diverging false\"\n" "")
+                  "fatal: Not possible to fast-forward, aborting.")))
+     (t
+      (ngit-ident repo "COMMITTER")
+      (unless (plist-get options :no-commit) (ngit-ident repo "AUTHOR"))
+      (when (and (not (member strategy '("octopus" "ours")))
+                 (or (cdr heads) (member strategy '("resolve" "subtree"))))
+        (unless (equal strategy "resolve")
+          (ngit-native-write-stderr "error: Not handling anything other than two heads merge.\n"))
+        (ngit--die-with 2 "Merge with strategy %s failed." strategy))
+      (ngit--merge-autostash repo)
+      (let ((message (ngit-octopus-message
+                      repo (mapcar (lambda (h) (aref h 2)) (nth 2 reduced)) head
+                      (mapcar (lambda (h) (aref h 1)) (nth 2 reduced))
+                      (plist-get options :messages) (plist-get options :log-count)
+                      (plist-get options :cleanup) (plist-get options :edit)
+                      (plist-get options :into-name)))
+            tree conflicts failed
+            ;; git saves the local changes before any strategy and puts
+            ;; them back through reset and stash apply when it gives up.
+            (snapshot (ngit--merge-save-state repo head ours (ngit-diff-tree-index repo ours))))
+        (if (equal strategy "ours")
+            (progn
+              (when (ngit-diff-tree-index repo ours)
+                (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
+                (ngit--die-with 2 "Merge with strategy ours failed."))
+              (setq tree (ngit-unhex (ngit-hex ours))))
+          (let ((result (ngit-octopus-merge repo head remotes
+                                            (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads))))
+            (when (= (car result) 2)
+              (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
+              (ngit--die-with 2 "Merge with strategy octopus failed."))
+            (setq tree (plist-get (cdr result) :tree)
+                  conflicts (plist-get (cdr result) :conflicts)
+                  failed (= (car result) 1))))
+        (let ((ngit-merge--drop-head (and (nth 1 reduced) (not (eq ff 'no)))))
+          (ngit--merge-conclude
+           repo head remotes tree conflicts failed message ours
+           (append (list :strategy strategy :no-ff (eq ff 'no)) options))))))))
+
+;;;; The strategy (git-merge-octopus and git-merge-one-file)
+
+(defun ngit-octopus--table (entries)
+  "Index ENTRIES by path, marking their leading directories."
+  (let ((table (make-hash-table :test 'equal)))
+    (mapc (lambda (e)
+            (puthash (aref e 0) e table)
+            (ngit-read-tree--ancestors
+             (aref e 0) (lambda (dir) (unless (gethash dir table) (puthash dir 'directory table)))))
+          entries)
+    table))
+
+(defun ngit-octopus--paths (tables)
+  "All file paths of TABLES in index order."
+  (let ((seen (make-hash-table :test 'equal)) paths)
+    (dolist (table tables)
+      (maphash (lambda (path e)
+                 (when (and (vectorp e) (not (gethash path seen)))
+                   (puthash path t seen)
+                   (push path paths)))
+               table))
+    (sort paths #'string<)))
+
+(defun ngit-octopus--aggressive (current bases theirs)
+  "Run `read-tree -m --aggressive BASES CURRENT THEIRS' on tables.
+Return (MERGED . UNMERGED): the stage-zero table and (PATH . STAGES) items."
+  (let ((merged (make-hash-table :test 'equal)) unmerged kept)
+    (dolist (path (ngit-octopus--paths (append (list current theirs) bases)))
+      (let* ((h (ngit-read-tree--side current path))
+             (r (ngit-read-tree--side theirs path))
+             (result (ngit-read-tree--three
+                      path nil (mapcar (lambda (base) (ngit-read-tree--side base path)) bases)
+                      h r t)))
+        (cond ((vectorp result) (push result kept))
+              (result
+               (when (or (eq h 'directory) (eq r 'directory))
+                 (ngit--die "ngit: octopus merge with a file/directory conflict at '%s' is not supported" path))
+               (push (cons path result) unmerged)))))
+    (dolist (e kept) (puthash (aref e 0) e merged))
+    (cons merged (nreverse unmerged))))
+
+(defun ngit-octopus--temp-name ()
+  "A name like the one `git unpack-file' gives conflict labels."
+  (let ((chars "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"))
+    (concat ".merge_file_"
+            (apply #'string (mapcar (lambda (_) (aref chars (random 62))) '(1 2 3 4 5 6))))))
+
+(defun ngit-octopus--error (format &rest args)
+  (ngit-native-write-stderr (concat "ERROR: " (apply #'format format args) "\n")))
+
+(defun ngit-octopus--blob-entry (path mode bin)
+  (ngit--switch-entry path mode bin nil))
+
+(defun ngit-octopus--one-file (repo path stages)
+  "Resolve the unmerged PATH like git-merge-one-file.
+Return (OK ENTRY): ENTRY is the stage-zero result if OK, else what the
+work tree gets, or nil to leave it without the path."
+  (let* ((side (lambda (n) (seq-find (lambda (e) (= (aref e 3) n)) stages)))
+         (base (funcall side 1)) (ours (funcall side 2)) (theirs (funcall side 3))
+         (hex (lambda (e) (if e (ngit-hex (aref e 1)) "")))
+         (keep (and ours (ngit-octopus--blob-entry path (aref ours 2) (aref ours 1)))))
+    (cond
+     ((and base (or (and ours (not theirs) (equal (aref ours 1) (aref base 1)))
+                    (and theirs (not ours) (equal (aref theirs 1) (aref base 1)))))
+      (ngit-octopus--error "File %s deleted on one branch but had its" path)
+      (ngit-octopus--error "permissions changed on the other.")
+      (list nil keep))
+     ((and ours theirs (not base) (equal (aref ours 1) (aref theirs 1)))
+      (ngit-octopus--error "File %s added identically in both branches," path)
+      (ngit-octopus--error "but permissions conflict %o->%o." (aref ours 2) (aref theirs 2))
+      (list nil keep))
+     ((and ours theirs)
+      (ngit-octopus--content repo path base ours theirs))
+     (t
+      (ngit-octopus--error "%s: Not handling case %s -> %s -> %s" path
+                           (funcall hex base) (funcall hex ours) (funcall hex theirs))
+      (list nil keep)))))
+
+(defun ngit-octopus--content (repo path base ours theirs)
+  "The modified-on-both-sides case of `ngit-octopus--one-file'."
+  (let* ((om (aref ours 2)) (tm (aref theirs 2))
+         (keep (ngit-octopus--blob-entry path om (aref ours 1))))
+    (cond
+     ((or (= om #o120000) (= tm #o120000))
+      (ngit-octopus--error "%s: Not merging symbolic link changes." path)
+      (list nil keep))
+     ((or (= om #o160000) (= tm #o160000))
+      (ngit-octopus--error "%s: Not merging conflicting submodule changes." path)
+      (list nil keep))
+     (t
+      (if base
+          (ngit--emit "Auto-merging " path "\n")
+        (ngit--emit "Added " path " in both, but differently.\n"))
+      (let* ((empty "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+             (content (lambda (e) (cdr (ngit-read-object repo (aref e 1)))))
+             (ret 1) text (message nil))
+        (if (and (not base) (not (ngit-object-exists-p repo (ngit-unhex empty))))
+            ;; git asks for the empty blob without writing it first.
+            (ngit-native-write-stderr
+             (concat "fatal: unable to read blob object " empty
+                     "\nerror: Could not stat : No such file or directory\n"))
+          (require 'ngit-merge-file)
+          (let ((ours-data (funcall content ours))
+                (theirs-data (funcall content theirs))
+                (base-data (if base (funcall content base) ""))
+                (our-name (ngit-octopus--temp-name))
+                (their-name (ngit-octopus--temp-name)))
+            (if (seq-some #'ngit-merge--binary (list ours-data base-data theirs-data))
+                (ngit-native-write-stderr
+                 (format "error: Cannot merge binary files: %s\n" our-name))
+              (let ((merged (ngit-merge-file
+                             base-data ours-data theirs-data
+                             :labels (list (ngit-octopus--temp-name) our-name their-name)
+                             ;; merge-file takes the labels as base, ours, theirs.
+                             :style (ngit-config-get repo "merge.conflictstyle"))))
+                (setq text (car merged) ret (cdr merged))))))
+        (when (or (/= ret 0) (not base)) (setq message "content conflict" ret 1))
+        (let ((entry (if text
+                         (ngit-octopus--blob-entry path om (ngit-write-object repo "blob" text))
+                       keep)))
+          (unless (= om tm)
+            (setq message (concat (if message (concat message ", ") "")
+                                  (format "permissions conflict: %o->%o,%o"
+                                          (if base (aref base 2) 0) om tm))
+                  ret 1))
+          (if (= ret 0)
+              (list t entry)
+            (ngit-octopus--error "%s in %s" message path)
+            (list nil entry))))))))
+
+(defun ngit-octopus--check (repo index original table unmerged)
+  "Refuse like `read-tree -u' when TABLE or UNMERGED would lose a local file."
+  (let (changed added)
+    (maphash (lambda (path e)
+               (when (vectorp e)
+                 (let ((now (gethash path table)))
+                   (unless (ngit-read-tree--same e (and (vectorp now) now))
+                     (push e changed)))))
+             original)
+    (dolist (path (ngit-octopus--paths (list table)))
+      (unless (vectorp (gethash path original))
+        (push (gethash path table) added)))
+    (dolist (u unmerged)
+      (unless (vectorp (gethash (car u) original)) (push (car (cdr u)) added)))
+    (ngit-wt-setup (ngit-repo-toplevel repo))
+    (dolist (e (sort changed (lambda (a b) (string< (aref a 0) (aref b 0)))))
+      (let ((old (ngit-index-lookup (aref index 0) (aref e 0))))
+        (when (and old (not (ngit--switch-worktree-clean-p repo index old)))
+          (ngit-native-write-stderr
+           (format "error: Entry '%s' not uptodate. Cannot merge.\n" (aref e 0)))
+          (throw 'ngit-octopus 2))))
+    (when added
+      (let ((loose (ngit-merge--untracked-targets repo added (aref index 0))))
+        (when loose
+          (ngit-native-write-stderr
+           (format "error: Untracked working tree file '%s' would be overwritten by merge.\n"
+                   (car (sort loose #'string<))))
+          (throw 'ngit-octopus 2))))))
+
+(defun ngit-octopus--index (table unmerged)
+  "Return (ENTRIES . CLEAN): sorted index entries for TABLE and UNMERGED."
+  (let (entries)
+    (maphash (lambda (_ e) (when (vectorp e) (push e entries))) table)
+    (dolist (u unmerged) (setq entries (append (cdr u) entries)))
+    (vconcat (sort entries #'ngit--entry-less))))
+
+(defun ngit-octopus--run (repo head remotes names)
+  "Merge REMOTES, called NAMES, into HEAD.
+Return (STATUS TABLE UNMERGED IMAGE CONFLICTS); STATUS is 0, 1 for conflicts
+in the last head or 2 when the strategy gives up."
+  (let* ((index (ngit-read-index repo))
+         (tables (lambda (hex) (ngit-octopus--table
+                                (ngit-merge-tree-entries repo (ngit--switch-tree repo hex)))))
+         (original (funcall tables head))
+         (table original) (tips (list head)) (ff t)
+         (failed nil) (unmerged nil) (image nil) (conflicts nil))
+    (cl-loop
+     for remote in remotes for name in names do
+     (when failed
+       (ngit--emit "Automated merge did not work.\nShould not be doing an octopus.\n")
+       (throw 'ngit-octopus 2))
+     (let ((common (mapcar (lambda (c) (ngit--c-hex c))
+                           (ngit-merge-bases repo (ngit-commit remote) (mapcar #'ngit-commit tips)))))
+       (cond
+        ((not common)
+         (ngit-native-write-stderr (format "Unable to find common commit with %s\n" name))
+         (throw 'ngit-octopus 2))
+        ((member remote common) (ngit--emit "Already up to date with " name "\n"))
+        ((and ff (equal common tips))
+         (ngit--emit "Fast-forwarding to: " name "\n")
+         (setq table (funcall tables remote) tips (list remote))
+         (ngit-octopus--check repo index original table nil))
+        (t
+         (setq ff nil)
+         (ngit--emit "Trying simple merge with " name "\n")
+         (let* ((step (ngit-octopus--aggressive
+                       table (mapcar tables common) (funcall tables remote))))
+           (setq table (car step) unmerged (cdr step))
+           (ngit-octopus--check repo index original table unmerged)
+           (when unmerged
+             (ngit--emit "Simple merge did not work, trying automatic merge.\n")
+             (let (left)
+               (setq image nil)
+               (dolist (u unmerged)
+                 (pcase-let ((`(,ok ,entry) (ngit-octopus--one-file repo (car u) (cdr u))))
+                   (if ok
+                       (puthash (car u) entry table)
+                     (push u left)
+                     (push (car u) conflicts)
+                     (when entry (push entry image)))))
+               (setq unmerged (nreverse left))
+               (when unmerged
+                 (ngit-native-write-stderr "fatal: merge program failed\n")
+                 (setq failed t)))))
+         (setq tips (append tips (list remote)))))))
+    (list (if failed 1 0) table unmerged image (nreverse conflicts))))
+
+(defun ngit-octopus-merge (repo head remotes names)
+  "Run the octopus strategy and install its result.
+Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
+  (let* ((head-tree (ngit--switch-tree repo head))
+         (staged (ngit-diff-tree-index repo head-tree))
+         result)
+    (cond
+     (staged
+      (ngit--emit "Error: Your local changes to the following files would be overwritten by merge\n"
+                  (mapconcat (lambda (c) (concat "    " (aref c 0) "\n")) staged ""))
+      (cons 2 nil))
+     (t
+      (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names)))
+      (if (eq result 2)
+          (cons 2 nil)
+        (pcase-let* ((`(,status ,table ,unmerged ,image ,conflicts) result)
+                     (entries (ngit-octopus--index table unmerged))
+                     (merged (ngit-octopus--index table nil))
+                     (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
+                     (tree (ngit-ct-update repo (ngit-ct-new) worktree)))
+          (ngit-merge-apply repo (list :entries entries :worktree worktree :tree tree
+                                       :conflicts (mapcar #'car unmerged))
+                            head-tree)
+          (ngit-ref-delete-state repo "AUTO_MERGE")
+          (cons status (list :tree tree :conflicts (mapcar #'car unmerged)
+                             :failed conflicts))))))))
+
+(provide 'ngit-merge-octopus)
+
+;;; ngit-merge-octopus.el ends here
