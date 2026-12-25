@@ -116,11 +116,26 @@
 (defun ngit--write-ref (repo ref new old msg &optional unchecked)
   "Point REF at NEW (hex), logging MSG with OLD as the previous value.
 UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
+  ;; As git, write through symrefs, logging each of them too.
+  (let ((chain (if (string-prefix-p "refs/" ref) (reverse (ngit-ref-chain repo ref)) (list ref))))
+    (ngit--write-direct-ref repo (car chain) new old msg unchecked)
+    (when msg
+      (dolist (via (cdr chain))
+        (ngit--append-reflog repo via old new (ngit--branch-ident repo) msg)))
+    nil))
+
+(defun ngit--write-direct-ref (repo ref new old msg unchecked)
+  "Write the ref REF itself for `ngit--write-ref'."
   (let* ((file (ngit--ref-file repo ref)))
+    (let ((other (and (string-prefix-p "refs/" ref) (ngit-ref-blocking-name repo ref))))
+      (when other
+        (ngit--die "fatal: cannot lock ref '%s': '%s' exists; cannot create '%s'" ref other ref)))
     (ngit-repo-make-directory repo (file-name-directory file))
     (let ((lock (ngit-repo-lock repo file)) input)
       (unwind-protect
           (progn
+            (unless ngit-ref-inhibit-hooks ; a rename or copy replaces it
+              (ngit-check-ref-lock ref (ngit-read-ref repo ref)))
             (unless unchecked
               (aset repo 4 nil)
               (let ((current (ngit-resolve-ref repo ref)))
@@ -139,8 +154,7 @@ UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
               (ngit--append-reflog repo ref old new (ngit--branch-ident repo) msg))
             (aset repo 4 nil)
             (ngit-ref-finish repo input))
-        (when lock (ngit-unlock lock))))
-    nil))
+        (when lock (ngit-unlock lock))))))
 
 (defun ngit--rewrite-packed-refs (repo drop &optional held-lock)
   "Remove the refs in DROP from packed-refs (with their peeled lines)."
@@ -207,9 +221,13 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
           (ngit--rewrite-packed-refs repo (list ref) packed-lock)
           (ngit-ref-finish repo packed-input)
           (when (file-exists-p file) (ngit-delete-file file))
-          (when (file-exists-p log)
+          (cond
+           ((file-directory-p log)
+            (ngit-native-write-stderr
+             (format "warning: unable to unlink '%s': Is a directory\n" (file-relative-name log))))
+           ((file-exists-p log)
             (ngit-delete-file log)
-            (ngit--remove-empty-dirs (file-name-directory log) (expand-file-name "logs/refs" common)))
+            (ngit--remove-empty-dirs (file-name-directory log) (expand-file-name "logs/refs" common))))
           (ngit-unlock lock)
           (when head-lock (ngit-unlock head-lock))
           (ngit-unlock packed-lock)
@@ -270,15 +288,18 @@ HEAD-OLD-VALUE adds the dereferenced current HEAD deletion to that transaction."
 
 (defun ngit--branch-items (repo kinds detached)
   "Items [KIND REFNAME HEX SYMREF] to list; KIND local, remote or detached."
-  (let ((items nil))
+  (let ((items nil)
+        (broken (lambda (name reason)
+                  (unless (eq reason 'dangling) (ngit-ref-warn-ignored name reason))
+                  nil)))
     (when (and (memq 'local kinds) detached)
       (let ((h (ngit-resolve-ref repo "HEAD")))
         (when h (push (vector 'detached "HEAD" h nil) items))))
     (when (memq 'local kinds)
-      (dolist (r (ngit-list-refs repo "refs/heads/"))
+      (dolist (r (ngit-list-refs repo "refs/heads/" broken))
         (push (vector 'local (nth 0 r) (nth 1 r) (nth 2 r)) items)))
     (when (memq 'remote kinds)
-      (dolist (r (ngit-list-refs repo "refs/remotes/"))
+      (dolist (r (ngit-list-refs repo "refs/remotes/" broken))
         (push (vector 'remote (nth 0 r) (nth 1 r) (nth 2 r)) items)))
     (nreverse items)))
 
@@ -377,6 +398,21 @@ subjects in the others into characters."
                    (string< (aref a 1) (aref b 1)))))))))
       (sort items cmp))))
 
+(defun ngit--branch-subjects (repo items)
+  "Map each object named by ITEMS to its subject, or to `gone' if absent."
+  (let ((table (make-hash-table :test 'equal)))
+    (dolist (it items)
+      (let ((hex (aref it 2)))
+        (unless (gethash hex table)
+          (let ((subject (ngit--subject-of repo hex)))
+            ;; Only an empty subject can mean that nothing was read.
+            (puthash hex (if (and (string= subject "")
+                                  (not (ngit-object-exists-p repo (ngit-unhex hex))))
+                             'gone
+                           subject)
+                     table)))))
+    table))
+
 (defun ngit--branch-list (repo opts head-ref)
   (catch 'ngit-branch-listed
   (let* ((kinds (plist-get opts :kinds))
@@ -384,6 +420,8 @@ subjects in the others into characters."
          (patterns (mapcar #'ngit-refname-bytes (plist-get opts :patterns)))
          (icase (plist-get opts :icase))
          (detached (not head-ref))
+         (_ (when (and head-ref (ngit-ref-broken-value-p (ngit-read-ref repo head-ref)))
+              (ngit--die "fatal: failed to resolve HEAD as a valid ref")))
          (items (ngit--branch-items repo kinds detached))
          (remote-prefix (if (equal kinds '(remote)) "" "remotes/"))
          (abbrev (plist-get opts :abbrev)))
@@ -433,8 +471,11 @@ subjects in the others into characters."
                   (puthash (nth 1 w) (nth 0 w) table)))
               table))
            (ngit--ahead-behind-cache (make-hash-table :test 'equal))
+           (subjects (and verbose (ngit--branch-subjects repo items)))
            (maxwidth 0))
       (when verbose
+        ;; A verbose line needs the object; git leaves out a ref without one.
+        (setq items (seq-remove (lambda (it) (eq (gethash (aref it 2) subjects) 'gone)) items))
         (dolist (it items)
           (let ((w (+ (ngit--display-width (if (eq (aref it 0) 'detached)
                                                (ngit--head-description repo head-hex)
@@ -458,7 +499,7 @@ subjects in the others into characters."
                               (ngit--branch-bytes (ngit--pad-to (ngit--branch-bytes remote-prefix short) maxwidth)
                                       (if symref
                                           (ngit--branch-bytes " -> " (ngit-shorten-ref repo symref))
-                                        (ngit--branch-bytes " " obj " " (ngit--subject-of repo hex))))
+                                        (ngit--branch-bytes " " obj " " (gethash hex subjects))))
                             (ngit--branch-bytes remote-prefix short
                                     (if symref (ngit--branch-bytes " -> " (ngit-shorten-ref repo symref)) "")))
                           "\n")
@@ -479,7 +520,7 @@ subjects in the others into characters."
                              "")))
                       (let ((tr (if (eq kind 'local) (ngit--track-string repo (ngit-refname-text short) t) "")))
                         (if (string= tr "") "" (ngit--branch-bytes tr " "))))
-                    (ngit--subject-of repo hex))
+                    (gethash hex subjects))
                  (ngit--branch-bytes short (if symref (ngit--branch-bytes " -> " (ngit-shorten-ref repo symref)) "")))
                "\n"))))))
     0)))
@@ -1186,7 +1227,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
         (cond
          (path (ngit--branch-error "cannot delete branch '%s' used by worktree at '%s'" short path)
                (setq ret 1))
-         ((null raw)
+         ((or (null raw) (ngit-ref-broken-value-p raw))
           (if remote
               (ngit--branch-error "remote-tracking branch '%s' not found" short)
             (if (ngit-read-ref repo (concat "refs/remotes/" short))
@@ -1198,17 +1239,20 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                  (hex (and (not symref) raw))
                  (ok t))
             (when (and hex (not force) (not remote))
-              (let* ((c (ngit--commit-of repo hex))
+              (let* ((c (or (ngit--commit-of repo hex)
+                            (progn (ngit--branch-error "couldn't look up commit object for '%s'" name)
+                                   (setq ok nil ret 1)
+                                   nil)))
                      (up (ngit--upstream repo short))
                      (up-hex (and up (ngit-resolve-ref repo up)))
                      (ref-commit (or (and up-hex (ngit--commit-of repo up-hex)) head-commit))
-                     (merged (and ref-commit (ngit--in-merge-bases repo c ref-commit))))
-                (unless (eq ref-commit head-commit)
+                     (merged (and c ref-commit (ngit--in-merge-bases repo c ref-commit))))
+                (unless (or (null c) (eq ref-commit head-commit))
                   (let ((expect (and head-commit (ngit--in-merge-bases repo c head-commit))))
                     (cond ((eq (and expect t) (and merged t)) nil)
                           (merged (ngit--branch-warning "deleting branch '%s' that has been merged to\n         '%s', but not yet merged to HEAD" short up))
                           (t (ngit--branch-warning "not deleting branch '%s' that is not yet merged to\n         '%s', even though it is merged to HEAD" short up)))))
-                (unless merged
+                (unless (or merged (null c))
                   (ngit--branch-error "the branch '%s' is not fully merged" short)
                   (ngit-native-write-stderr
                    (format "hint: If you are sure you want to delete it, run 'git branch -D %s'\nhint: Disable this message with \"git config advice.forceDeleteBranch false\"\n" short))
@@ -1251,7 +1295,18 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                      "error: refname %s is a symbolic ref, renaming it is not supported\nfatal: branch rename failed")
                    oldref))
       (let ((msg (concat (if copy "Branch: copied " "Branch: renamed ") oldref " to " newref))
-            (common (ngit-repo-commondir repo)))
+            (common (ngit-repo-commondir repo))
+            (hex (ngit-resolve-ref repo oldref))
+            (failed (if copy "branch copy failed" "branch rename failed")))
+        ;; Refuse before anything changes.
+        (when (and hex (not (ngit-object-exists-p repo (ngit-unhex hex))))
+          (ngit--die "%sfatal: %s"
+                     (mapconcat
+                      (lambda (ref)
+                        (format "error: unable to write current sha1 into %s: trying to write ref '%s' with nonexistent object %s\n"
+                                ref ref hex))
+                      (if (and (not copy) (string= hex ngit-hash-null)) nil (list newref oldref)) "")
+                     failed))
         (unless (and (not copy) orphan)
           (let* ((hex (ngit-resolve-ref repo oldref))
                  (oldlog (expand-file-name (concat "logs/" oldref) common))
@@ -1270,7 +1325,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
               (ngit-write-file newlog log-data nil nil log-mode))
             ;; The files backend copies the new ref without a transaction.
             (let ((ngit-ref-inhibit-hooks t))
-              (ngit--write-ref repo newref hex hex msg t))))
+              (ngit--write-direct-ref repo newref hex hex msg t))))
         (when (and (not copy) is-head)
           ;; replace_each_worktree_head_symref
           (dolist (wt (ngit--worktrees repo))

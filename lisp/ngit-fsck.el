@@ -195,7 +195,7 @@ of such a node are deliberately not retained as roots."
 (defun ngit-fsck--ref-roots (repo good)
   "Check REPO's refs and HEAD and return (STATUS COUNT ROOTS)."
   (let ((status 0) (count 0) roots)
-    (dolist (ref (ngit-list-refs repo))
+    (dolist (ref (ngit-list-refs repo nil (lambda (name _) (list name ngit-hash-null nil))))
       (let ((name (nth 0 ref)) (hex (nth 1 ref)))
         (if (gethash hex good)
             (progn (setq count (1+ count)) (push hex roots))

@@ -377,7 +377,11 @@ A thin pack is completed from REPO.  CHECK is as for
                             (ngit--ref-glob-match (concat prefix pattern) (car ref)))
                     (list (if short (substring (car ref) (length prefix)) (car ref))
                           (nth 1 ref) uninteresting)))
-                (ngit-list-refs repo prefix))))
+                (ngit-list-refs
+                 repo prefix
+                 (lambda (name reason)
+                   (unless (eq reason 'dangling)
+                     (ngit--die "fatal: bad object %s" name)))))))
 
 (defun ngit-bundle--object (repo name)
   "The object NAME denotes, or nil."

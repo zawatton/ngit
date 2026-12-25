@@ -590,10 +590,10 @@ Git's repository setup reads the local primary config without following includes
 
 (defconst ngit--config-default-commands
   '("add" "am" "apply" "blame" "branch" "cat-file" "check-attr" "checkout" "cherry-pick"
-    "clean" "clone" "commit" "count-objects" "describe" "diff" "diff-files" "diff-index" "fetch" "format-patch" "fsck"
+    "clean" "clone" "commit" "count-objects" "describe" "diff" "diff-files" "diff-index" "fetch" "for-each-ref" "format-patch" "fsck"
     "gc" "grep" "hash-object" "index-pack" "init" "log" "ls-files" "ls-tree" "merge"
     "merge-file" "mv" "name-rev" "pack-objects" "pack-refs" "pull" "push" "rebase" "reflog" "repack"
-    "reset" "restore" "rev-list" "rev-parse" "revert" "rm" "shortlog" "show" "stash" "status"
+    "reset" "restore" "rev-list" "rev-parse" "revert" "rm" "shortlog" "show" "show-ref" "stash" "status"
     "switch" "symbolic-ref" "tag" "update-index" "verify-pack" "worktree" "write-tree")
   "Commands proven to consume Git's default configuration callback.")
 
@@ -934,6 +934,14 @@ Git's repository setup reads the local primary config without following includes
                                      ;; file read to select Git's first diagnostic.
                                      (ngit-config-entries repo)
                                      (signal (car parameter-error) (cdr parameter-error)))))
+                                ;; git dies of a broken included file in every one
+                                ;; of these commands: read a config that has one.
+                                (ngit--config-startup repo)
+                                (when (seq-some (lambda (entry)
+                                                  (or (equal (car entry) "include.path")
+                                                      (string-prefix-p "includeif." (car entry))))
+                                                ngit--config-startup-entries)
+                                  (ngit-config-entries repo))
                                 ;; Revision parsing otherwise uses the setup config only.
                                 (when (and (equal command "rev-parse")
                                            (not (member (car arguments) '("--sq-quote" "--parseopt")))

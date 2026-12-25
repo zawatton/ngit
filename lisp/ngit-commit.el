@@ -513,13 +513,17 @@ ALLOW-DEFAULT permits fallback identity fields when listing variables."
   "Point HEAD (or the branch it names) at NEW, logging MSG.
 Check a non-nil OLD under lock.  CHECK-UNBORN also checks that a nil OLD
 still denotes an absent ref; otherwise a nil OLD is an unchecked update."
-  (let* ((head (ngit-read-ref repo "HEAD"))
-         (ref (if (and head (string-prefix-p "ref: " head)) (substring head 5) "HEAD"))
+  (let* ((chain (ngit-ref-chain repo "HEAD"))
+         (ref (car (last chain)))
          (file (ngit--ref-file repo ref))
          (lock (progn (ngit-repo-make-directory repo (file-name-directory file)) (ngit-repo-lock repo file)))
          input head-lock)
     (unwind-protect
         (progn
+          (let ((raw (ngit-read-ref repo ref)))
+            (when (and (string-prefix-p "refs/" ref) (ngit-ref-broken-value-p raw))
+              (ngit--die "fatal: cannot lock ref 'HEAD': unable to resolve reference '%s': reference broken"
+                         ref)))
           (unless (string= ref "HEAD")
             (setq head-lock (ngit-repo-lock repo (ngit--ref-file repo "HEAD"))))
           ;; Check the expected value while both files are locked, before
@@ -545,8 +549,8 @@ still denotes an absent ref; otherwise a nil OLD is an unchecked update."
           (setq lock nil)
           (unless (equal old new)
             (ngit--append-reflog repo ref old new ident msg))
-          (unless (string= ref "HEAD")
-            (ngit--append-reflog repo "HEAD" old new ident msg))
+          (dolist (via (cdr (reverse chain)))
+            (ngit--append-reflog repo via old new ident msg))
           (when head-lock (ngit-unlock head-lock) (setq head-lock nil))
           (ngit-ref-finish repo input))
       (when lock (ngit-unlock lock))

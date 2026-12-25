@@ -184,7 +184,11 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
     (let ((with (plist-get filters :contains)) (without (plist-get filters :no-contains))
           (merged (plist-get filters :merged)) (unmerged (plist-get filters :no-merged))
           (points (plist-get filters :points-at)))
-      (dolist (ref (ngit-list-refs repo "refs/tags/"))
+      (dolist (ref (ngit-list-refs repo "refs/tags/"
+                                   (lambda (name reason)
+                                     (unless (eq reason 'dangling)
+                                       (ngit-ref-warn-ignored name reason))
+                                     nil)))
         (let* ((name (substring (car ref) 10)) (hex (nth 1 ref))
                (folded (if icase (downcase name) name)))
           (when (and (or (null patterns)

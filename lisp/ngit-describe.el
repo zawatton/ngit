@@ -495,7 +495,8 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
 (defun ngit-inspect--name-refs (repo)
   "Sort refs by tag preference and age before propagating their names."
   (let ((refs nil))
-    (dolist (r (ngit-list-refs repo))
+    (dolist (r (seq-filter (lambda (r) (ngit-object-exists-p repo (ngit-unhex (nth 1 r))))
+                           (ngit-list-refs repo)))
       (let* ((hex (nth 1 r)) (obj (ngit-read-object repo (ngit-unhex hex)))
              (date (if (eq (car obj) 'tag)
                        (nth 1 (ngit--split-ident

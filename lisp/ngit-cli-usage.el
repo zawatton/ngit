@@ -1424,6 +1424,17 @@
      "    --[no-]ref <notes-ref>\n"
      "                          use notes from <notes-ref>\n"
      "\n")
+    ("symbolic-ref"
+     "usage: git symbolic-ref [-m <reason>] <name> <ref>\n"
+     "   or: git symbolic-ref [-q] [--short] [--no-recurse] <name>\n"
+     "   or: git symbolic-ref --delete [-q] <name>\n"
+     "\n"
+     "    -q, --[no-]quiet      suppress error message for non-symbolic (detached) refs\n"
+     "    -d, --[no-]delete     delete symbolic ref\n"
+     "    --[no-]short          shorten ref output\n"
+     "    --[no-]recurse        recursively dereference (default)\n"
+     "    -m <reason>           reason of the update\n"
+     "\n")
     ("stripspace"
      "usage: git stripspace [-s | --strip-comments]\n"
      "   or: git stripspace [-c | --comment-lines]\n"
@@ -2979,6 +2990,7 @@
     ("interpret-trailers" . stdout)
     ("notes" . stdout)
     ("stripspace" . stdout)
+    ("symbolic-ref" . stdout)
     ("var" . stderr)
     ("status" . stderr)
     ("commit" . stderr)
@@ -3057,6 +3069,7 @@
     ("interpret-trailers" "--in-place" "--trim-empty" "--where=" "--if-exists=" "--if-missing=" "--only-trailers" "--only-input" "--unfold" "--parse" "--no-divider" "--trailer=" "--divider" "--" "--no-in-place" "--no-trim-empty" "--no-where" "--no-if-exists" "--no-if-missing" "--no-only-trailers" "--no-only-input" "--no-unfold" "--no-trailer")
     ("notes" "--ref=" "list" "add" "copy" "append" "edit" "show" "merge" "remove" "prune" "get-ref" "--no-ref")
     ("stripspace" "--strip-comments" "--comment-lines")
+    ("symbolic-ref" "--quiet" "--delete" "--short" "--recurse" "--no-quiet" "--" "--no-delete" "--no-short" "--no-recurse")
     ("rerere" "--rerere-autoupdate" "--no-rerere-autoupdate")
     ("merge-base" "--all" "--octopus" "--independent" "--is-ancestor" "--fork-point" "--no-all")
     ("status" "--verbose" "--short" "--branch" "--show-stash" "--ahead-behind" "--porcelain" "--long" "--null" "--untracked-files" "--ignored" "--ignore-submodules" "--column" "--no-renames" "--find-renames" "--renames" "--no-verbose" "--no-short" "--no-branch" "--no-show-stash" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-untracked-files" "--no-ignored" "--no-ignore-submodules" "--no-column")

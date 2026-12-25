@@ -204,7 +204,12 @@ before it is a bad revision."
                                               (unless (or (string-match-p "[*?]" pattern)
                                                           (string-match-p "\\[" pattern))
                                                 "/*"))))
-                        (rows (ngit-list-refs repo prefix)))
+                        ;; git shows a broken ref with the null name.
+                        (rows (ngit-list-refs
+                               repo prefix
+                               (lambda (name reason)
+                                 (unless (eq reason 'dangling)
+                                   (list name ngit-hash-null nil))))))
                    (dolist (row rows)
                      (when (or (null pattern)
                        (progn

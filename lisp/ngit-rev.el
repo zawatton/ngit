@@ -144,14 +144,28 @@ The first lookups search the file's text; many of them parse it once."
         (let ((value (ngit--trim-eol (ngit--read-file file))))
           (if (and (equal name "FETCH_HEAD") (>= (length value) ngit-hash-hex))
               (substring value 0 ngit-hash-hex) value))
-      (ngit--packed-ref repo name))))
+      ;; As git, find no packed ref where a loose file is in the way.
+      (let ((value (ngit--packed-ref repo name)))
+        (and value (not (ngit-ref-blocking-name repo name)) value)))))
+
+(defun ngit-ref-blocking-name (repo name)
+  "Return the leading part of ref NAME that is a loose ref file, or nil."
+  ;; The usual case takes one test: the directory of NAME is there.
+  (unless (file-directory-p (file-name-directory (ngit--ref-file repo name)))
+    (let ((at (string-search "/" name 5)) (found nil))
+      (while (and at (not found))
+        (let ((part (substring name 0 at)))
+          (when (file-regular-p (ngit--ref-file repo part))
+            (setq found part)))
+        (setq at (string-search "/" name (1+ at))))
+      found)))
 
 (defun ngit-resolve-ref (repo name &optional depth)
   "Return the hex object name ref NAME points to, following symrefs."
   (let ((val (ngit-read-ref repo name))
         (depth (or depth 0)))
     (cond ((null val) nil)
-          ((> depth 5) (error "ngit: symref loop at %s" name))
+          ((> depth 5) nil) ; a loop, or as good as one: git resolves no more
           ((string-prefix-p "ref: " val)
            (ngit-resolve-ref repo (substring val 5) (1+ depth)))
           ((ngit-hex-p val ngit-hash-hex) (downcase val)))))
@@ -162,7 +176,23 @@ The first lookups search the file's text; many of them parse it once."
               (let ((case-fold-search nil))
                 (string-match-p "\\`[A-Z_]+\\'" full)))
       (let ((hex (ngit-resolve-ref repo full)))
-        (and hex (cons full hex))))))
+        (if hex (cons full hex)
+          (when (and (not ngit-rev-no-broken-warning)
+                     (file-regular-p (ngit--ref-file repo full)))
+            (ngit-rev--warn-unresolved repo full))
+          nil)))))
+
+(defvar ngit-rev-no-broken-warning nil
+  "Non-nil during a preliminary lookup that a second one reports on.")
+
+(defun ngit-rev--warn-unresolved (repo ref)
+  "Warn, as git's expand_ref does, about REF whose file does not resolve."
+  (let ((raw (ngit-read-ref repo ref)))
+    (cond ((and raw (string-prefix-p "ref: " raw))
+           (unless (equal ref "HEAD")
+             (ngit-native-write-stderr (format "warning: ignoring dangling symref %s\n" ref))))
+          ((string-search "/" ref)
+           (ngit-native-write-stderr (format "warning: ignoring broken ref %s\n" ref))))))
 
 (defun ngit-rev--alternative-p (repo rules name)
   (let ((dir (file-name-as-directory (ngit-repo-commondir repo)))
@@ -318,10 +348,58 @@ when no executable reference-transaction hook exists."
 
 ;;;; Ref listing
 
+(defun ngit-ref-broken-value-p (raw)
+  "Non-nil if RAW, the contents of a ref, is neither a symref nor a name."
+  (and raw
+       (not (string-prefix-p "ref: " raw))
+       (not (ngit-hex-p raw ngit-hash-hex))))
+
+(defun ngit-ref-chain (repo name)
+  "Return the refs of REPO to write for NAME: NAME, then what each points to.
+The last one is not a symbolic ref.  Die as git does if they form a loop."
+  (let ((chain (list name)) raw)
+    (while (and (setq raw (ngit-read-ref repo (car chain)))
+                (string-prefix-p "ref: " raw))
+      (let ((next (substring raw 5)))
+        (when (member next chain)
+          (ngit--die "fatal: multiple updates for '%s' (including one via symref '%s') are not allowed"
+                     next (car chain)))
+        (push next chain)))
+    (nreverse chain)))
+
+(defun ngit-check-ref-lock (name raw)
+  "Die as git does when ref NAME, holding RAW, cannot be locked."
+  (when (and (string-prefix-p "refs/" name) (ngit-ref-broken-value-p raw))
+    (ngit--die "fatal: cannot lock ref '%s': unable to resolve reference '%s': reference broken"
+               name name)))
+
+(defconst ngit--bad-ref-parts
+  '(".." "@{" " " "~" "^" ":" "?" "*" "[" "\\" "\t" ".lock/")
+  "Strings no ref name may contain (git's check-ref-format).")
+
+(defun ngit--ref-name-bad-p (name)
+  "Non-nil if ref NAME breaks git's check-ref-format rules."
+  (or (string-suffix-p "." name)
+      (string-search "\n" name)
+      (seq-some (lambda (part) (string-search part name)) ngit--bad-ref-parts)))
+
+(defun ngit--bad-ref-names (names)
+  "Return the badly formed ones of NAMES.
+One plain search over all of them answers the usual case of none."
+  ;; One `concat' of all of them; `mapconcat' costs several times as much.
+  (let ((all (let (parts)
+               (dolist (name names)
+                 (setq parts (cons "\n" (cons name parts))))
+               (apply #'concat (nreverse parts)))))
+    (when (or (string-search ".\n" all)
+              (seq-some (lambda (part) (string-search part all)) ngit--bad-ref-parts))
+      (seq-filter #'ngit--ref-name-bad-p names))))
+
 (defun ngit--loose-ref-names (dir prefix acc)
   "Push the names of loose refs below DIR (named PREFIX...) onto ACC."
   (dolist (f (directory-files dir nil nil t))
-    (unless (member f '("." ".."))
+    ;; As git, pass over dot files, "." and "..".
+    (unless (eq (aref f 0) ?.)
       (let ((path (concat dir "/" f)) (f (ngit-refname-bytes f)))
         (if (file-directory-p path)
             (setq acc (ngit--loose-ref-names path (concat prefix f "/") acc))
@@ -369,16 +447,20 @@ A linked worktree has its own refs/bisect/ and refs/worktree/."
             (setq names (ngit--loose-ref-names path below names))))))
     (sort names #'string<)))
 
-(defun ngit-list-refs (repo &optional prefix)
+(defun ngit-list-refs (repo &optional prefix broken)
   "Return the refs of REPO below PREFIX (default \"refs/\"), sorted by name.
 Each element is (REFNAME HEX SYMREF-TARGET); loose refs override packed
-ones and refs that do not resolve are left out.  Files are read only for
-names the directory walk found and for per-worktree names."
+ones.  Refs that are broken are left out, unless the function BROKEN,
+called with their name and a reason (`name' for a badly formed name,
+`broken' for a value that names nothing, `dangling' for a symref to no
+ref), returns an element for them.  Files are read only for names the
+directory walk found and for per-worktree names."
   (let* ((prefix (ngit-refname-bytes (or prefix "refs/")))
          (common (ngit-repo-commondir repo))
          (dir (directory-file-name (expand-file-name prefix common)))
          (packed (ngit--packed-below repo prefix))
          (loose (ngit--loose-refs repo dir prefix))
+         (bad (and loose (ngit--bad-ref-names loose)))
          ;; Without these the walk's names are not the files a lookup finds.
          (read-all (not (and (string-prefix-p "refs/" prefix)
                              (string-suffix-p "/" prefix)
@@ -388,7 +470,8 @@ names the directory walk found and for per-worktree names."
       (let* ((pname (car (car packed)))
              (from-loose (and loose (or (not packed) (not (string< pname (car loose))))))
              (name (if from-loose (car loose) pname))
-             (value (cdr (car packed))))
+             (value (cdr (car packed)))
+             (row nil) (reason nil))
         (when (and packed (or (not from-loose) (string= pname name)))
           (setq packed (cdr packed)))
         (when from-loose (setq loose (cdr loose)))
@@ -397,9 +480,47 @@ names the directory walk found and for per-worktree names."
                    (target (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
                    (hex (cond (target (ngit-resolve-ref repo target 1))
                               ((and raw (ngit-hex-p raw ngit-hash-hex)) (downcase raw)))))
-              (when hex (push (list name hex target) out)))
-          (push (list name (downcase value) nil) out))))
+              (cond ((and bad (member name bad)) (setq reason 'name))
+                    ((and hex (not (string= hex ngit-hash-null)))
+                     (setq row (list name hex target)))
+                    ;; git says nothing about a symref to a broken ref.
+                    (target (setq reason 'dangling))
+                    (raw (setq reason 'broken))))
+          (if (string= value ngit-hash-null)
+              (setq reason 'broken)
+            (setq row (list name (downcase value) nil))))
+        (when (and reason broken)
+          (setq row (funcall broken name reason)))
+        (when row (push row out))))
     (nreverse out)))
+
+(defun ngit-ref-warn-ignored (name reason)
+  "Say, as git does, why the ref NAME is left out."
+  (ngit-native-write-stderr
+   (format "warning: ignoring %s %s\n"
+           (if (eq reason 'name) "ref with broken name" "broken ref")
+           (ngit-refname-text name))))
+
+(defun ngit-ref-read-object (repo hex)
+  "Read the object HEX that a ref names, or nil if REPO does not have it."
+  (let ((bin (ngit-unhex hex)))
+    (condition-case err
+        (ngit-read-object repo bin)
+      (error (when (ngit-object-exists-p repo bin)
+               (signal (car err) (cdr err)))
+             nil))))
+
+(defun ngit-ref-check-all (repo format &optional status)
+  "Die with FORMAT, given the name, at the first ref of REPO naming no object.
+STATUS is the exit status, 128 by default.
+Commands that drop unreachable objects call this first: with a broken ref
+they cannot know what is reachable."
+  (let ((fail (lambda (name reason)
+                (unless (eq reason 'dangling)
+                  (ngit--die-with (or status 128) format name)))))
+    (dolist (ref (ngit-list-refs repo "refs/" fail))
+      (unless (ngit-object-exists-p repo (ngit-unhex (nth 1 ref)))
+        (ngit--die-with (or status 128) format (car ref))))))
 
 ;;;; Peeling
 

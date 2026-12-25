@@ -95,7 +95,13 @@
          (new (ngit-update-ref--edit-new edit))
          (old (ngit-update-ref--edit-old edit))
          (current (if target (ngit-resolve-ref repo ref) raw))
+         (name (or (ngit-update-ref--edit-via edit) ref))
+         (zero (equal current ngit-hash-null))
          extra)
+    (when (ngit-ref-broken-value-p raw)
+      (ngit-update-ref--fatal "cannot lock ref '%s': unable to resolve reference '%s': reference broken"
+                              name ref))
+    (when zero (setq current nil))
     (setf (ngit-update-ref--edit-lock edit) lock
           (ngit-update-ref--edit-raw edit) raw
           (ngit-update-ref--edit-current edit) current)
@@ -107,7 +113,7 @@
               (ngit-update-ref--edit-via child) ref
               (ngit-update-ref--edit-kind edit) 'log
               (ngit-update-ref--edit-reflog-new edit)
-              (when (or (eq kind 'symref) (and (eq kind 'delete) (equal ref "HEAD")))
+              (when (memq kind '(symref delete))
                 ngit-hash-null)
               (ngit-update-ref--edit-old edit) nil)
         (push child extra)))
@@ -118,7 +124,7 @@
           (let ((expected (ngit-update-ref--sym old)))
             (cond
              ((not raw)
-              (ngit-update-ref--fatal "cannot lock ref '%s': unable to resolve reference '%s'" ref ref))
+              (ngit-update-ref--fatal "cannot lock ref '%s': unable to resolve reference '%s'" name ref))
              ((not target)
               (ngit-update-ref--fatal "cannot lock ref '%s': expected symref with target '%s': but is a regular ref"
                                       ref expected))
@@ -127,11 +133,13 @@
                                       ref target expected)))))
          ((equal old ngit-hash-null)
           (when (or current (and target (ngit-update-ref--edit-direct edit)))
-            (ngit-update-ref--fatal "cannot lock ref '%s': reference already exists" ref)))
+            (ngit-update-ref--fatal "cannot lock ref '%s': reference already exists" name)))
+         ((and zero (not target))
+          (ngit-update-ref--fatal "cannot lock ref '%s': reference is missing but expected %s" name old))
          ((null current)
-          (ngit-update-ref--fatal "cannot lock ref '%s': unable to resolve reference '%s'" ref ref))
+          (ngit-update-ref--fatal "cannot lock ref '%s': unable to resolve reference '%s'" name ref))
          ((not (equal current old))
-          (ngit-update-ref--fatal "cannot lock ref '%s': is at %s but expected %s" ref current old))))
+          (ngit-update-ref--fatal "cannot lock ref '%s': is at %s but expected %s" name current old))))
       (when (eq kind 'update)
         (unless (ngit-object-exists-p repo (ngit-unhex new))
           (ngit-update-ref--fatal "cannot update ref '%s': trying to write ref '%s' with nonexistent object %s"

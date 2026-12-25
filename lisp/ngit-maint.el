@@ -370,6 +370,7 @@ have to cross objects that were only promised."
          ((string-prefix-p "-" a)
           (ngit--die-with 129 "error: unsupported repack option %s" a))
          (t (ngit--die-with 129 "usage: git repack [<options>]")))))
+    (ngit-ref-check-all repo "fatal: bad object %s")
     (let ((ngit-maint--gc-reachable nil))
       (ngit-maint--repack repo all delete quiet nil window depth))
     0))
@@ -383,7 +384,7 @@ have to cross objects that were only promised."
 
 (defun ngit-maint--packed-ref-line (repo ref)
   (let* ((name (nth 0 ref)) (hex (nth 1 ref))
-         (obj (ngit-read-object repo (ngit-unhex hex))))
+         (obj (ngit-ref-read-object repo hex)))
     (concat hex " " name "\n"
             (if (eq (car obj) 'tag)
                 (concat "^" (ngit-peel repo hex nil) "\n")
@@ -396,9 +397,21 @@ have to cross objects that were only promised."
     (dolist (ref (ngit-list-refs repo))
       (when (and (ngit-maint--packable-ref-p (car ref))
                  (null (nth 2 ref)))
-        (push ref refs)
         (let ((file (ngit--ref-file repo (car ref))))
-          (when (file-regular-p file) (push (cons (car ref) file) loose)))))
+          (cond ((not (file-regular-p file)) (push ref refs))
+                ((ngit-object-exists-p repo (ngit-unhex (nth 1 ref)))
+                 (push ref refs)
+                 (push (cons (car ref) file) loose))
+                (t (ngit-native-write-stderr
+                    (format "error: %s does not point to a valid object!\n" (car ref))))))))
+    ;; A packed entry outlives a loose file that cannot be packed: it may be
+    ;; the only good value left.
+    (let ((taken (make-hash-table :test 'equal)))
+      (dolist (ref refs) (puthash (car ref) t taken))
+      (dolist (packed (ngit--packed-refs repo))
+        (when (and packed (not (gethash (car packed) taken)))
+          (puthash (car packed) t taken)
+          (push (list (car packed) (downcase (cdr packed)) nil) refs))))
     (setq refs (sort refs (lambda (a b) (string< (car a) (car b)))))
     (let ((lock (ngit-repo-lock repo path)) input)
       (unwind-protect
@@ -779,6 +792,7 @@ have to cross objects that were only promised."
               ((string-prefix-p "-" a)
                (ngit--die-with 129 "error: unsupported prune option %s" a))
               (t (push (ngit-rev-parse repo a) roots)))))
+    (ngit-ref-check-all repo "fatal: unable to parse object: %s")
     (let ((ngit-maint--gc-reachable nil))
       (ngit-maint--prune repo cutoff dry verbose (nreverse roots)))
     0))
@@ -913,6 +927,7 @@ have to cross objects that were only promised."
                            (t (ngit-config-bool repo "gc.packrefs" t))))
             (ngit-maint--pack-refs repo t))
           (ngit-maint--reflog-expire repo '("--all"))
+          (ngit-ref-check-all repo "fatal: bad object %s\nfatal: failed to run repack")
           (if (ngit--partial-p repo)
               ;; Nothing is pruned: see `ngit-maint--repack-promisor'.
               (ngit-maint--repack repo t t quiet)

@@ -2327,6 +2327,14 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-tr--finish-write conn)
                 (unless (= 0 (ngit-tr--close conn))
                   (ngit--die-with 1 "error: remote transport failed"))))
+            ;; git walks every ref to check what it received, and stops at
+            ;; one that names nothing, before any ref is updated.
+            (when (and mapping (not dry-run))
+              (ngit-ref-check-all
+               repo (concat "fatal: bad object %s\nerror: "
+                            (string-replace "%" "%%" (ngit-tr--display-url url))
+                            " did not send all necessary objects")
+               1))
             (when (and ngit-tr--pull-rebase-mode (not (or append no-write)))
               (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
             ;; Auto-follow only tags whose peeled targets arrived with this fetch.

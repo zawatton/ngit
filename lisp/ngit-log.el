@@ -1525,9 +1525,10 @@ strftime format string."
                          ((string= name "refs/stash") 'stash))))
         (when (and type (or (not (or ngit--decorate-include ngit--decorate-exclude))
                             (ngit-log-ref-visible-p name ngit--decorate-include ngit--decorate-exclude)))
-          (let ((hex (nth 1 r)))
-            (funcall add table hex (cons type name))
-            (let ((obj (ngit-read-object repo (ngit-unhex hex))))
+          (let* ((hex (nth 1 r))
+                 (obj (ngit-ref-read-object repo hex)))
+            (when obj
+              (funcall add table hex (cons type name))
               (while (eq (car obj) 'tag)
                 (setq hex (ngit-header (ngit-parse-commit (cdr obj)) "object"))
                 (funcall add table hex (cons 'tag name))
@@ -2240,6 +2241,8 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
 
 (defun ngit--bad-revision (rev &optional repo)
   "Die because REV is no revision; with REPO, explain a misspelt TREE:PATH."
+  ;; git looks the name up again here, and warns about it again.
+  (when repo (ngit-dwim-ref repo rev))
   (let ((failure (and repo (ngit--misspelt-revision repo rev))))
     (when failure (ngit--die "%s" failure)))
   (ngit--die "fatal: ambiguous argument '%s': unknown revision or path not in the working tree.
@@ -2357,12 +2360,20 @@ the new PENDING, or the symbol `not-a-rev'."
 
 (defun ngit--add-refs (repo prefix pattern flags pending &optional sources)
   "Add the refs below PREFIX (matching PATTERN when given) to PENDING."
-  (dolist (r (ngit-list-refs repo prefix))
-    (when (or (null pattern)
-              (ngit--ref-glob-match
-               (if (string-prefix-p "refs/" pattern) pattern (concat prefix pattern))
-               (nth 0 r)))
-      (let ((obj (ngit-read-object repo (ngit-unhex (nth 1 r)))))
+  (let* ((match (lambda (name)
+                  (or (null pattern)
+                      (ngit--ref-glob-match
+                       (if (string-prefix-p "refs/" pattern) pattern (concat prefix pattern))
+                       name))))
+         (bad (lambda (name)
+                (ngit--die "fatal: bad object %s"
+                           (if (equal prefix "refs/") name (substring name (length prefix))))))
+         (broken (lambda (name reason)
+                   (when (and (not (eq reason 'dangling)) (funcall match name))
+                     (funcall bad name)))))
+  (dolist (r (ngit-list-refs repo prefix broken))
+    (when (funcall match (nth 0 r))
+      (let ((obj (or (ngit-ref-read-object repo (nth 1 r)) (funcall bad (nth 0 r)))))
         (let ((hex (nth 1 r)))
           (while (eq (car obj) 'tag)
             (setq hex (ngit-header (ngit-parse-commit (cdr obj)) "object")
@@ -2373,7 +2384,7 @@ the new PENDING, or the symbol `not-a-rev'."
                 (push (cons c (if (equal prefix "refs/") (car r)
                                 (substring (car r) (length prefix))))
                       ngit--log-source-names))
-              (push (cons c flags) pending)))))))
+              (push (cons c flags) pending))))))))
   pending)
 
 ;;;; History graph (graph.c)

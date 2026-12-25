@@ -397,9 +397,18 @@ LF terminates a line, and CR is removed only immediately before LF."
       (setq patterns
             (ngit-for-each-ref--stdin-patterns
              (decode-coding-string (ngit-native-read-stdin) 'utf-8-unix))))
-    (let* ((rows (if include-root-refs
-                     (append (ngit-list-refs repo) (ngit-for-each-ref--root-refs repo))
-                   (ngit-list-refs repo)))
+    (let* ((broken (lambda (name reason)
+                     (unless (or (eq reason 'dangling)
+                                 (and patterns
+                                      (not (ngit-for-each-ref--match-p name patterns ignore-case)))
+                                 (and excludes
+                                      (ngit-for-each-ref--match-p name excludes ignore-case)))
+                       (ngit-ref-warn-ignored name reason))
+                     nil))
+           (rows (ngit-list-refs repo nil broken))
+           (rows (if include-root-refs
+                     (append rows (ngit-for-each-ref--root-refs repo))
+                   rows))
            (rows (if (or patterns excludes)
                      (seq-filter (lambda (row)
                                    (and (ngit-for-each-ref--match-p (car row) patterns ignore-case)
@@ -422,7 +431,8 @@ LF terminates a line, and CR is removed only immediately before LF."
             (ngit--ahead-behind-cache (make-hash-table :test 'equal)))
         (dolist (row rows)
           (let ((ref (car row)) (hex (cadr row)))
-            (if plain-default
+            (condition-case err
+              (if plain-default
                 ;; Emit the default fields without parsing atoms for each ref.
                 ;; Refs often share objects, so each type is looked up once.
                 (ngit--emit (concat hex " "
@@ -431,7 +441,11 @@ LF terminates a line, and CR is removed only immediately before LF."
                                     "\t" (ngit-refname-text ref) "\n"))
               (let ((value (ngit--ref-format repo ref hex format)))
                 (unless (and omit-empty (string-empty-p value))
-                  (ngit--emit value "\n")))))))
+                  (ngit--emit value "\n"))))
+              (error
+               (when (ngit-object-exists-p repo (ngit-unhex hex))
+                 (signal (car err) (cdr err)))
+               (ngit--die "fatal: missing object %s for %s" hex (ngit-refname-text ref)))))))
       (ngit--flush)
       0)))
 
@@ -501,7 +515,10 @@ LF terminates a line, and CR is removed only immediately before LF."
         (when head
           (let ((oid (ngit-resolve-ref repo "HEAD")))
             (when oid (funcall show "HEAD" oid))))
-        (dolist (ref (ngit-list-refs repo "refs/"))
+        (dolist (ref (ngit-list-refs repo "refs/"
+                                     (lambda (name reason)
+                                       (unless (eq reason 'dangling)
+                                         (list name ngit-hash-null nil)))))
           (let ((name (car ref)))
             (when (and (or (not (or heads tags))
                            (and heads (string-prefix-p "refs/heads/" name))

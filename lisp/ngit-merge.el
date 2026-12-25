@@ -429,7 +429,8 @@ REMOTE is a commit or a list of commits."
 
 (defun ngit-merge--resolve-parent (repo name)
   (let ((hex (ngit-rev-try repo name)))
-    (or (and hex (ngit-rev--peel-onion repo hex 'commit name))
+    (or (and hex (ngit-object-exists-p repo (ngit-unhex hex))
+             (ngit-rev--peel-onion repo hex 'commit name))
         (ngit--die-with 1 "merge: %s - not something we can merge" name))))
 
 (defun ngit--merge-upstream (repo)
@@ -464,8 +465,9 @@ SUFFIX says for the message that the branch is not merged whole."
 (defun ngit--merge-tag (repo name)
   "Return (HEX . PLACE) when NAME is a tag or a ref below refs/tags/, or nil.
 PLACE is `foreign' for a tag object that the ref of its own name is not."
-  (let* ((hex (ngit-rev-try repo name))
-         (object (and hex (eq (ngit--object-type repo hex) 'tag)
+  (let* ((hex (let ((ngit-rev-no-broken-warning t)) (ngit-rev-try repo name)))
+         (object (and hex (ngit-object-exists-p repo (ngit-unhex hex))
+                      (eq (ngit--object-type repo hex) 'tag)
                       (ngit-read-object repo (ngit-unhex hex)))))
     (cond (object
            (let ((own (ngit-header (ngit-parse-commit (cdr object)) "tag")))

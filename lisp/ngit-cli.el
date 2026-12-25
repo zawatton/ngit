@@ -84,7 +84,7 @@ already written what precedes the failure."
                             "clean" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
-                            "stash" "diff"))
+                            "stash" "diff" "symbolic-ref"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
     (setq command "diff --no-index"))
@@ -748,24 +748,7 @@ before it is a bad revision."
         (if (= count 1) (apply show-rev last) (funcall no-single))))
     0)))
 
-(defun ngit-cmd-symbolic-ref (repo args)
-  (let* ((stop (seq-position args t (lambda (a _) (ngit--option-stop-p a))))
-         (options (if stop (seq-take args stop) args))
-         (short (member "--short" options))
-         (name (or (seq-find (lambda (a) (not (string-prefix-p "-" a))) options)
-                   (and stop (nth (1+ stop) args))
-                   "HEAD"))
-         (val (ngit-read-ref repo name)))
-    (if (and val (string-prefix-p "ref: " val))
-        (let ((target (substring val 5)))
-          (ngit--emit (if (and short (string-prefix-p "refs/heads/" target))
-                          (substring target 11)
-                        target)
-                      "\n")
-          0)
-      (unless (or (member "-q" options) (member "--quiet" options))
-        (ngit--die "fatal: ref %s is not a symbolic ref" name))
-      1)))
+(autoload 'ngit-cmd-symbolic-ref "ngit-symbolic-ref")
 
 ;;;; cat-file / ls-tree
 
@@ -1255,7 +1238,7 @@ before status prints anything."
                          (member (car cmd)
                                  (if (equal (cadr args) "--git-completion-helper")
                                      '("archive" "check-ignore" "interpret-trailers"
-                                       "notes" "stripspace")
+                                       "notes" "stripspace" "symbolic-ref")
                                    '("log" "show" "rev-list" "describe" "ls-files"
                                    "blame" "grep" "rev-parse" "cat-file" "ls-tree"
                                    "diff-tree" "diff-index" "diff-files"
@@ -1266,7 +1249,7 @@ before status prints anything."
                                    "for-each-ref" "commit-tree" "write-tree" "mktree"
                                    "mktag" "unpack-file" "read-tree" "update-ref"
                                    "merge-tree" "archive" "check-ignore" "check-ref-format"
-                                   "interpret-trailers" "notes" "stripspace" "var"))))
+                                   "interpret-trailers" "notes" "stripspace" "symbolic-ref" "var"))))
                     (if (equal (cadr args) "-h")
                         (ngit--option-help (car cmd))
                       (require 'ngit-cli-usage)
@@ -1286,7 +1269,7 @@ before status prints anything."
                                         '("ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
-                                          "stripspace" "interpret-trailers" "bundle"))
+                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
                                   (error
