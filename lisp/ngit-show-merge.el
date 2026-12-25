@@ -225,8 +225,10 @@ Ties choose NEW, as in combine-diff.c's coalesce_lines."
               (setq rlines (- rlines null-context)))
             (ngit--emit ats)
             (while (< p parents)
-              (let* ((nums (aref lnos p)) (start (aref nums i)))
-                (ngit--emit (format " -%d,%d" start (- (aref nums end) start null-context))))
+              (let* ((nums (aref lnos p)) (start (aref nums i))
+                     (count (- (aref nums end) start null-context)))
+                (ngit--emit (format " -%d," start)
+                            (if (< count 0) "18446744073709551615" (number-to-string count))))
               (setq p (1+ p)))
             (ngit--emit (format " +%d," (1+ i))
                         ;; Match C's unsigned long when -U0 subtracts the

@@ -439,7 +439,9 @@ BLOBS holds the contents for a no-index diff."
                               (> (length change) 8)
                               (aref change 8)
                               (ngit--binary-p repo (aref change 8) old)))))
-        (let ((diff (ngit-xdiff-unified old new 0)) (hit nil))
+        ;; git greps a diff with the usual context: without any, the
+        ;; common tail is dropped first and a change can move.
+        (let ((diff (ngit-xdiff-unified old new 3)) (hit nil))
           (dolist (line (split-string diff "\n" t))
             (when (and (> (length line) 1) (memq (aref line 0) '(?+ ?-))
                        (string-match-p pattern (substring line 1)))
