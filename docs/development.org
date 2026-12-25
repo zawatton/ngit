@@ -704,6 +704,7 @@ sh test/index-revisions.sh  # index revisions: :PATH, :N:PATH and error cases
 sh test/log-path-arguments.sh  # log/rev-list/shortlog/show arguments before "--": revision or pathspec, magic, wildcards, messages
 python3 test/merge-octopus.py # several heads: merge, pull and FETCH_HEAD against git, random histories
 python3 test/autostash.py     # --autostash of merge, rebase and pull; injected failures lose no change
+python3 test/merge-mix.py     # random histories, sparse and not, against git; no step may lose data (--seed, --count)
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)

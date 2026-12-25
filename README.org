@@ -429,6 +429,12 @@ ngit prints no "sparse index is expanding" hints. =checkout -m=, =am --3way= and
 not remove files they write outside the checkout; =sparse-checkout reapply=
 does. =grep= and =diff= of revisions are unchanged by the patterns.
 
+Where Git would lose data in a sparse checkout, ngit keeps it: a refused merge
+keeps an unstaged change to a file outside the patterns, and =stash pop= or
+=reset --keep= refuse, or keep, instead of writing over an untracked file there.
+After an octopus merge gives up, or in the text of the "not up to date"
+warnings (one per path against one list), ngit may also differ slightly.
+
 apply and am still differ from Git on: stash push --staged of a file whose
 name contains a byte that is not valid UTF-8 (ngit saves the stash, then
 fails to read the name back and keeps the change), and apply --index over

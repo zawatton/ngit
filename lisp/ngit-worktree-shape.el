@@ -6,6 +6,8 @@
 (autoload 'ngit--stash-apply "ngit-stash")
 (autoload 'ngit-update-index--conflict-p "ngit-update-index")
 
+(defvar ngit-sparse--replaying) ; ngit-sparse
+
 (defun ngit-worktree-delete-directory (directory)
   "Delete DIRECTORY and unlink any symlinks it contains."
   (if (file-symlink-p directory)
@@ -80,6 +82,7 @@
   "Restore the temporary stash after a rejected merge strategy."
   (when stash
     (ngit--reset-hard repo tree "HEAD")
-    (ngit--stash-apply repo (list stash) t t)))
+    (let ((ngit-sparse--replaying t))
+      (ngit--stash-apply repo (list stash) t t))))
 
 (provide 'ngit-worktree-shape)

@@ -21,6 +21,8 @@
 (autoload 'ngit-autostash-finish-merge "ngit-autostash")
 (autoload 'ngit-octopus-action "ngit-merge-octopus")
 
+(defvar ngit-sparse--per-path) ; ngit-sparse
+
 (defvar ngit-merge--strategy "ort" "Strategy named by the reflog and the messages.")
 (defvar ngit-merge--drop-head nil "Non-nil when HEAD is left out of a merge's parents.")
 (defvar ngit-merge--signoff nil "Non-nil to sign off the automatic merge commit.")
@@ -35,27 +37,37 @@
 (defun ngit--merge-autostash-waiting-p (repo)
   (file-exists-p (ngit--merge-file repo "MERGE_AUTOSTASH")))
 
-(defun ngit--merge-run (repo run)
-  "Call RUN, then bring back the autostash unless the merge stays open."
-  (if (not ngit-merge--autostash)
-      (funcall run)
-    (let* ((ngit-merge--stashed nil)
-           (status (condition-case err (funcall run)
+(defun ngit--merge-run (repo squash run)
+  "Call RUN, then bring back the autostash unless the merge stays open.
+SQUASH says that RUN leaves the result for a later commit.  A stash that
+already waited comes back when RUN moves HEAD."
+  (let* ((before (and (ngit--merge-autostash-waiting-p repo)
+                      (ngit-resolve-ref repo "HEAD")))
+         (ngit-merge--stashed nil)
+         (status (if (not ngit-merge--autostash)
+                     (funcall run)
+                   (condition-case err (funcall run)
                      (ngit-fatal
                       ;; A failed stash stays where it is, as git leaves it.
                       (unless ngit-merge--stashed (signal (car err) (cdr err)))
                       (unless (equal (cadr err) "")
                         (ngit-native-write-stderr (concat (cadr err) "\n")))
-                      (or (nth 2 err) 128)))))
-      (when ngit-merge--stashed
-        (if (or (file-exists-p (ngit--merge-file repo "MERGE_HEAD"))
-                (and (not (eq ngit-merge--stashed 'forwarded))
-                     (file-exists-p (ngit--merge-file repo "SQUASH_MSG"))))
-            (ngit--emit "When finished, apply stashed changes with `git stash pop`\n")
-          (ngit-autostash-finish-merge repo)
-          ;; A finished merge drops its state after the apply.
-          (when (equal status 0) (ngit-ref-delete-state repo "AUTO_MERGE"))))
-      status)))
+                      (or (nth 2 err) 128))))))
+    ;; While the merge stays open the stash waits for the commit.
+    (when (and (if ngit-merge--stashed
+                   (not (and squash (not (eq ngit-merge--stashed 'forwarded))))
+                 (and before (not (equal before (ngit-resolve-ref repo "HEAD")))))
+               (not (file-exists-p (ngit--merge-file repo "MERGE_HEAD"))))
+      (ngit-autostash-finish-merge repo)
+      ;; A finished merge drops its state after the apply.
+      (when (equal status 0) (ngit-ref-delete-state repo "AUTO_MERGE")))
+    status))
+
+(defun ngit--merge-nothing-to-do (repo)
+  "Drop the state git drops when there is nothing to merge."
+  (ngit-ref-delete-state repo "AUTO_MERGE")
+  (when (ngit--merge-autostash-waiting-p repo)
+    (ngit-autostash-finish-merge repo t)))
 
 (defun ngit--merge-file (repo name)
   (expand-file-name name (ngit-repo-gitdir repo)))
@@ -329,7 +341,7 @@ REMOTE is a commit or a list of commits."
              (hex (ngit-hex (ngit-write-object repo "commit" data))))
         (ngit-update-head repo hex head committer
                           (concat action ": Merge made by the '" ngit-merge--strategy "' strategy."))
-        (ngit-commit-clear-merge-state repo)
+        (ngit-commit-clear-merge-state repo nil t)
         hex))))
 
 (defun ngit--merge-abort (repo &optional target)
@@ -397,7 +409,8 @@ REMOTE is a commit or a list of commits."
       (ngit--append-reflog repo "HEAD" head head (ngit-ident repo "COMMITTER")
                            (concat "reset: moving to " (or target "HEAD"))))
     (ngit-commit-clear-merge-state repo)
-    (when (ngit-sparse-if-enabled repo) (ngit-sparse-after repo))
+    (when (ngit-sparse-if-enabled repo)
+      (let ((ngit-sparse--per-path t)) (ngit-sparse-after repo)))
     (when (ngit--merge-autostash-waiting-p repo)
       ;; `reset --merge REV' abandons the merge; `merge --abort' undoes it.
       (ngit-autostash-finish-merge repo (and target t)))
@@ -511,7 +524,7 @@ REMOTE is a commit or a list of commits."
                (ngit-cli--usage-text "merge")))
       (ngit--die-with 129 ""))
     (cond
-     (quit (ngit-commit-clear-merge-state repo)
+     (quit (ngit-commit-clear-merge-state repo nil t)
            (when (ngit--merge-autostash-waiting-p repo) (ngit-autostash-finish-merge repo t))
            0)
      (abort (ngit--merge-abort repo))
@@ -568,7 +581,7 @@ REMOTE is a commit or a list of commits."
                                                   (ngit-config-bool repo "merge.autostash" nil)
                                                 autostash)))
         (ngit--merge-run
-         repo
+         repo squash
          (lambda ()
         (cond
          (heads
@@ -581,6 +594,7 @@ REMOTE is a commit or a list of commits."
          ((and head (or (equal head remote)
                         (and (= (length bases) 1) (equal remote (ngit--c-hex (car bases))))))
           (unless quiet (ngit--emit (if squash "Already up to date. (nothing to squash)\n" "Already up to date.\n")))
+          (ngit--merge-nothing-to-do repo)
           0)
          ((and head (not bases)) (ngit--die "fatal: refusing to merge unrelated histories"))
          ((and (not (eq ff 'no))
@@ -654,7 +668,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
          (heads (mapconcat #'identity (ensure-list remotes) "\n")))
     (when squash (ngit--merge-squash-message repo head remotes))
     (if (or conflicted (plist-get options :no-commit))
-        (progn
+        (prog2
           (ngit--merge-state repo heads message no-ff conflicts squash conflicted)
           (if conflicted
               (progn (ngit-rerere repo (plist-get options :rerere))
@@ -665,7 +679,10 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
                      1)
             (ngit-native-write-stderr "Automatic merge went well; stopped before committing as requested\n")
             (when squash (ngit-hook-run repo "post-merge" '("1")))
-            0))
+            0)
+          ;; git says this whether or not there was anything to stash.
+          (when ngit-merge--autostash
+            (ngit--emit "When finished, apply stashed changes with `git stash pop`\n")))
       (if (not (ngit--merge-commit repo head remotes tree message name no-ff
                                    (plist-get options :no-verify) (plist-get options :edit)
                                    (plist-get options :cleanup)))
@@ -689,7 +706,9 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
       (ngit--merge-squash-message repo head remote)
     (ngit-update-head repo remote head (ngit-ident repo "COMMITTER") (concat action ": Fast-forward")))
   (when stat (ngit--merge-stat repo ours theirs))
-  (unless squash (ngit-commit-clear-merge-state repo))
+  (if squash
+      (ngit-ref-delete-state repo "AUTO_MERGE")
+    (ngit-commit-clear-merge-state repo nil t))
   (ngit-hook-run repo "post-merge" (list (if squash "1" "0"))))
 
 (provide 'ngit-merge)

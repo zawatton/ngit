@@ -147,7 +147,9 @@ are two =-s= options and file/directory conflicts in an octopus merge.
 =merge=, =rebase= and =pull= take =--autostash= (also =merge.autoStash= and
 =rebase.autoStash=). The stash commit is recorded in =MERGE_AUTOSTASH= or
 =rebase-merge/autostash= before the work tree is cleaned. Unlike Git,
-=gc= and =prune= keep what these two name.
+=gc= and =prune= keep what these two name. A waiting =MERGE_AUTOSTASH= is applied
+when a later =merge= (or =commit=) concludes, and is moved to the stash list by
+=checkout=, =reset=, =merge --quit= and a merge with nothing to do, as in Git.
 
 =submodule= provides =status=, =init=, =deinit=, =sync=, =set-url=,
 =set-branch=, =foreach=, =summary= and =absorbgitdirs= (see =submodule -h=).

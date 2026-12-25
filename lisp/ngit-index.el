@@ -20,6 +20,8 @@
 (declare-function ngit-sparse-clear-present "ngit-sparse")
 (declare-function ngit-sparse-expand "ngit-sparse")
 
+(defvar ngit-ignore-sparse) ; ngit-match
+
 (defun ngit-index-file (repo)
   (let ((env (getenv "GIT_INDEX_FILE")))
     (if (and env (not (string= env "")))
@@ -180,7 +182,8 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                                  (not (ngit-config-bool
                                        repo "sparse.expectFilesOutsideOfPatterns" nil)))
                         (require 'ngit-sparse)
-                        (ngit-sparse-clear-present repo index))
+                        (ngit-sparse-clear-present repo index)
+                        (setq ngit-ignore-sparse (cons repo (aref index 0))))
                       (when ngit-index-read-observer
                         (funcall ngit-index-read-observer index))
                       (setq result index))))
@@ -197,7 +200,9 @@ wherever they are, sparse checkout or not.")
        (progn (require 'ngit-sparse) (ngit-sparse-load repo))))
 
 (autoload 'ngit-sparse-in-p "ngit-sparse")
+(defvar ngit-sparse--per-path) ; ngit-sparse
 (autoload 'ngit-sparse-after "ngit-sparse")
+(autoload 'ngit-sparse-restored "ngit-sparse")
 (autoload 'ngit-sparse-withhold "ngit-sparse")
 (autoload 'ngit-sparse-mark-entry "ngit-sparse")
 
