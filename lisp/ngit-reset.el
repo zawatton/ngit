@@ -208,6 +208,8 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
   (let* ((index (ngit-read-index repo)) (old (aref index 0))
          (root (ngit-ct-root index))
          (changes (ngit-diff-tree-index repo tree))
+         ;; Before the first write, so that a failure changes nothing.
+         (_prefetch (ngit--prefetch-changes repo changes 2))
          (dropped (make-hash-table :test 'equal))
          (targets-by-path (make-hash-table :test 'equal))
          (removed-by-path (make-hash-table :test 'equal))

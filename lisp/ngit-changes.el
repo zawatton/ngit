@@ -69,7 +69,7 @@ base costs microseconds per call on NeLisp.")
   "Return the changes from tree A to tree B (20-byte names, nil = empty)."
   (let ((out nil) (prefix (or prefix "")))
     (ngit--diff-trees repo a b prefix (lambda (c) (push c out)))
-    (nreverse out)))
+    (setq ngit--fetch-candidates (nreverse out))))
 
 (defun ngit--tree-key (e)
   (if (= (nth 0 e) ngit-mode-tree) (concat (nth 1 e) "/") (nth 1 e)))
@@ -159,7 +159,7 @@ parsed.  Commits usually change a few entries of a large tree."
          (emit (lambda (c) (push c out))))
     (ngit--diff-tree-index repo tree "" entries 0 (length entries)
                            (ngit-index-cache-tree index) emit)
-    (nreverse out)))
+    (setq ngit--fetch-candidates (nreverse out))))
 
 (defun ngit--emit-index-added (e emit)
   (when (ngit--index-live-p e)

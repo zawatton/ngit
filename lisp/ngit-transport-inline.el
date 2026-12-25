@@ -5,7 +5,8 @@
 (defun ngit-tr--inline-open (path)
   (let* ((process-environment (ngit-transport--env 2))
          (source (ngit-pack-server-repo path)))
-    (unless (or (ngit-shallow-oids source)
+    ;; A partial source must refuse to fetch, as upload-pack does.
+    (unless (or (ngit--partial-p source) (ngit-shallow-oids source)
                 (ngit-config-get source "uploadpack.packobjectshook"))
       (vector 'ngit-inline-upload source process-environment
               (ngit-upload--refs source)

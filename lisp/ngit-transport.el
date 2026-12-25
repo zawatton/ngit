@@ -123,6 +123,12 @@
 (defvar ngit-tr--shallow-since nil)
 (defvar ngit-tr--shallow-exclude nil)
 (defvar ngit-tr--shallow-oids nil)
+(defvar ngit-tr--filter nil "Object filter to request, or nil.")
+(defvar ngit-tr--filter-option nil
+  "What fetch was told about filtering: a spec, `none' or nil.")
+(defvar ngit-tr--refetch nil "Non-nil to fetch everything again.")
+(defvar ngit-tr--promisor nil
+  "When a string, mark received packs as promisor packs with this content.")
 
 (defun ngit-tr--inline-p (conn)
   (memq (aref conn 0) '(ngit-inline-upload ngit-bundle)))
@@ -155,6 +161,7 @@
                      (>= (ngit-transport-memory-budget) 8192)
                      (not (eq ngit-tr--fetch-progress t))
                      (not (ngit-tr--deepening-p))
+                     (not ngit-tr--filter) (not ngit-tr--promisor) (not ngit-tr--refetch)
                      (not (and repo (ngit-shallow-oids repo)))
                      (not (equal (getenv "NGIT_INLINE_UPLOAD") "0"))
                      (= 2 (ngit-transport-protocol-version repo "git-upload-pack"))
@@ -628,6 +635,9 @@
           (ngit-native-close idx))))
     (if shared (ngit-repo-make-directory repo dir) (ngit-create-directory dir t))
     (ngit-native-close path)
+    ;; The mark must exist before the pack it protects does.
+    (when ngit-tr--promisor
+      (ngit-write-file (concat base ".promisor") ngit-tr--promisor))
     (when shared
       (dolist (file (list path idx))
         (set-file-modes file (ngit-native-creation-mode #o444))
@@ -648,6 +658,17 @@
       (unless progress (push (ngit-tr--pkt "no-progress") parts))
       (when (eq ngit-tr--include-tag t) (push (ngit-tr--pkt "include-tag") parts))
       (push (ngit-tr--pkt "ofs-delta") parts))
+    (when (and ngit-tr--filter
+               (not (if v2
+                        (member "filter" (split-string (or (cdr (assoc "fetch" (nth 1 adv))) "") " " t))
+                      (assoc "filter" (ngit-tr--capabilities (nth 1 adv))))))
+      (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n")
+      ;; Git repeats it when it builds a v0 request.
+      (unless (or v2 (not ngit-tr--clone))
+        (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n"))
+      (setq ngit-tr--filter nil))
+    (when (and ngit-tr--filter v2)
+      (push (ngit-tr--pkt (concat "filter " ngit-tr--filter "\n")) parts))
     (dolist (oid wants)
       (push (ngit-tr--pkt
              (concat "want " oid
@@ -663,6 +684,7 @@
                           (unless progress " no-progress")
                           (when (and (eq ngit-tr--include-tag t) (assoc "include-tag" caps)) " include-tag")
                           (when (assoc "ofs-delta" caps) " ofs-delta")
+                          (when ngit-tr--filter " filter")
                           (when (assoc "deepen-since" caps) " deepen-since")
                           (when (assoc "deepen-not" caps) " deepen-not")
                           (when (and ngit-tr--depth-relative (assoc "deepen-relative" caps))
@@ -685,7 +707,10 @@
         (push (ngit-tr--pkt (format "deepen-since %d\n" ngit-tr--shallow-since)) parts))
       (dolist (ref (reverse ngit-tr--shallow-exclude))
         (push (ngit-tr--pkt (concat "deepen-not " ref "\n")) parts)))
-    (unless v2 (push "0000" parts))
+    (unless v2
+      (when ngit-tr--filter
+        (push (ngit-tr--pkt (concat "filter " ngit-tr--filter "\n")) parts))
+      (push "0000" parts))
     (apply #'concat (nreverse parts))))
 
 (defun ngit-tr--negotiate-v2 (conn state header)
@@ -885,14 +910,16 @@
   (let* ((ngit--commit-table (make-hash-table :test 'equal))
          (before (ngit-shallow-oids repo))
          (state (unless (or (null wants)
-                            (and (not ngit-tr--clone) (not before)
+                            (and (not ngit-tr--clone) (not before) (not ngit-tr--refetch)
                                  (not (ngit-tr--deepening-p)) (ngit-tr--known-wants-p repo wants)))
-                  (ngit-neg-init repo (car adv))))
+                  ;; A refetch offers no haves, so the server sends everything.
+                  (if ngit-tr--refetch (vector repo (ngit--pq-new t) 0)
+                    (ngit-neg-init repo (car adv)))))
          (ngit-tr--shallow-oids (copy-sequence before))
          (seen (make-hash-table :test 'equal)) needed)
     (dolist (oid wants)
       (when (and state oid (or ngit-tr--clone (not (gethash oid seen)))
-                 (or (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
+                 (or ngit-tr--refetch (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
         (puthash oid t seen) (push oid needed)))
     (if (null needed)
         (progn
@@ -1132,7 +1159,8 @@
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
         (ngit-tr--upload-program nil)
-        (ngit-tr--server-options nil))
+        (ngit-tr--server-options nil)
+        (ngit-tr--filter nil) (ngit-tr--promisor nil) filters filter)
     (while args
       (unless literal (setq args (ngit--short-options args "clone" "qnvsl46" "boucj" nil)))
       (let* ((a (pop args))
@@ -1184,6 +1212,11 @@
               ((equal a "--no-remote-submodules") (setq remote-submodules nil))
               ((equal a "--also-filter-submodules") (setq also-filter t))
               ((equal a "--no-also-filter-submodules") (setq also-filter nil))
+              ((equal option "--filter")
+               (push (if equals (substring a (1+ equals))
+                       (or (pop args) (ngit--option-missing "clone" option)))
+                     filters))
+              ((equal a "--no-filter") (setq filters nil))
               ((member option '("--filter" "--sparse" "--bundle-uri"))
                (when (and (member option '("--filter" "--bundle-uri")) (not equals))
                  (unless (pop args) (ngit--option-missing "clone" option)))
@@ -1247,6 +1280,15 @@
     (when (and ref-format (not (equal ref-format "files")))
       (ngit--die "fatal: unknown ref storage format '%s'" ref-format))
     (when unsupported (ngit--die "fatal: clone option '%s' is not supported" (car (last unsupported))))
+    (when filters
+      (require 'ngit-filter-spec)
+      (dolist (text (reverse filters))
+        (setq filter (ngit-filter-spec-add filter text))))
+    ;; Set before connecting: a filtered request needs a real upload-pack.
+    (setq ngit-tr--filter filter)
+    (when (and also-filter filter)
+      (if recurse (ngit--die "ngit: --also-filter-submodules is not supported")
+        (ngit--die "fatal: the option '--also-filter-submodules' requires '--recurse-submodules'")))
     (let* ((resolved (let ((process-environment (copy-sequence process-environment)))
                        (when common (setenv "GIT_COMMON_DIR" common))
                        (when objects (setenv "GIT_OBJECT_DIRECTORY" objects))
@@ -1301,7 +1343,7 @@
                               (if (string-empty-p dest) "No such file or directory" "Permission denied"))))))
             (unless quiet
               (ngit-native-write-stderr (concat "Cloning into " (if bare "bare repository " "") "'" dest "'...\n")))
-            (when also-filter
+            (when (and also-filter (not filter))
               (ngit--die "fatal: the option '--also-filter-submodules' requires '--filter'"))
             (when (and (not separate) (not (file-directory-p gitdir))
                        (file-directory-p (file-name-directory (directory-file-name gitdir)))
@@ -1344,6 +1386,10 @@
                 (when (car pair)
                   (ngit-native-write-stderr
                    (format "warning: %s is ignored in local clones; use file:// instead.\n" (cdr pair)))))
+              (when filter
+                (ngit-native-write-stderr
+                 "warning: --filter is ignored in local clones; use file:// instead.\n")
+                (setq ngit-tr--filter nil))
               (setq ngit-tr--depth nil ngit-tr--shallow-since nil ngit-tr--shallow-exclude nil))
             (when (and (stringp resolved)
                        (file-exists-p (expand-file-name "shallow" (ngit--common-directory resolved))))
@@ -1452,7 +1498,18 @@
                 (dolist (want wants)
                   (unless (ngit-object-exists-p repo (ngit-unhex want))
                     (ngit--die "fatal: local source changed during clone: missing %s" want))))
-             (t (ngit-tr--receive repo conn adv (nreverse wants))))
+             (t (when filter
+                  (require 'ngit-promisor)
+                  (setq ngit-tr--promisor
+                        (ngit-promisor-sought
+                         (delq nil (mapcar (lambda (ref)
+                                             (and (nth 1 ref) (member (nth 1 ref) wants)
+                                                  (or (equal (car ref) "HEAD")
+                                                      (string-prefix-p "refs/" (car ref)))
+                                                  (cons (car ref) (nth 1 ref))))
+                                           refs)))))
+                (ngit-tr--receive repo conn adv (nreverse wants))
+                (setq ngit-tr--filter nil ngit-tr--promisor nil)))
             (when (and (not copied) wants)
               (require 'ngit-clone-local)
               (ngit-clone-local-finalize-packs repo))
@@ -1493,6 +1550,11 @@
                                (let ((tag (ngit-refname-text (car target))))
                                  (concat "+" tag ":" tag)))
                               (t (concat "+refs/heads/*:refs/remotes/" origin "/*")))))
+              (when filter
+                (require 'ngit-promisor)
+                (ngit-config-set repo "core.repositoryformatversion" "1")
+                (dolist (setting (ngit-promisor-config origin filter))
+                  (push setting writes)))
               (ngit-config-set-batch repo (nreverse writes)))
             (dolist (ref (nreverse loose-tags))
               (ngit-ref-write repo (car ref) (nth 1 ref)))
@@ -1866,7 +1928,8 @@
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
         (ngit-tr--upload-program nil)
-        (ngit-tr--server-options nil))
+        (ngit-tr--server-options nil)
+        (ngit-tr--filter-option nil) (ngit-tr--refetch nil))
     (while args
       (setq args (ngit--short-options args "fetch" "pPtqvfamknu" "oj" nil))
       (let ((a (pop args)))
@@ -1879,6 +1942,16 @@
                (setq args (ngit-tr--shallow-option repo "fetch" a args)))
               ((equal a "--upload-pack")
                (setq ngit-tr--upload-program (or (pop args) (ngit--option-missing "fetch" a))))
+              ((or (equal a "--filter") (string-prefix-p "--filter=" a))
+               (require 'ngit-filter-spec)
+               (setq ngit-tr--filter-option
+                     (ngit-filter-spec-add
+                      (and (stringp ngit-tr--filter-option) ngit-tr--filter-option)
+                      (cond ((string-search "=" a) (substring a 9))
+                            ((pop args))
+                            (t (ngit--option-missing "fetch" a))))))
+              ((equal a "--no-filter") (setq ngit-tr--filter-option 'none))
+              ((equal a "--refetch") (setq ngit-tr--refetch t))
               ((string-prefix-p "--upload-pack=" a)
                (setq ngit-tr--upload-program (substring a 14)))
               ((member a '("--prune-tags" "-P")) (setq prune-tags t))
@@ -2038,6 +2111,16 @@
            (explicit (not (null specs)))
            (specs (or specs tracking '("HEAD")))
            (conn nil) (updates nil) (deletions nil) (auto-tags nil)
+           (promisor (and (ngit--partial-p repo)
+                          (progn (require 'ngit-promisor)
+                                 (member remote (ngit-promisor-remotes repo)))))
+           (ngit-tr--filter
+            (cond ((eq ngit-tr--filter-option 'none) nil)
+                  (ngit-tr--filter-option)
+                  (promisor (ngit-config-get repo (concat remote-key "partialclonefilter")))))
+           (new-filter (and (not promisor) ngit-tr--filter))
+           ;; Set before connecting: marking packs needs a real upload-pack.
+           (ngit-tr--promisor (and (or promisor ngit-tr--filter) ""))
            (ngit-tr--fetch-progress progress)
            (ngit-tr--upload-program
             (or ngit-tr--upload-program
@@ -2122,9 +2205,15 @@
                 (setq source-width (max source-width (ngit--display-width (ngit-tr--short (car item)))))))
             (let ((needed (seq-some
                            (lambda (oid)
-                             (and oid (not (ngit-object-exists-p repo (ngit-unhex oid)))))
+                             (and oid (or ngit-tr--refetch
+                                          (not (ngit-object-exists-p repo (ngit-unhex oid))))))
                            wants)))
               (ngit-tr--receive repo conn adv wants check mapping)
+              (when (and new-filter (not dry-run)
+                         (ngit-config-get repo (concat remote-key "url")))
+                (require 'ngit-promisor)
+                (ngit-config-set repo "core.repositoryformatversion" "1")
+                (ngit-config-set-batch repo (ngit-promisor-config remote new-filter)))
               ;; Git checks upload-pack's status when it requested a pack,
               ;; but accepts a complete advertisement for a no-op fetch.
               (when needed

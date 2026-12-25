@@ -830,7 +830,66 @@ affects speed, since an object's content is fixed."
                   (ngit--repo-alternates repo))
         ;; Git knows the empty tree without its being stored.
         (and (equal hex "4b825dc642cb6eb9a060e54bf8d69288fbee4904") (cons 'tree ""))
+        ;; Only a missing object can reach here; a partial clone fetches it.
+        (and (ngit--lazy-fetch repo hex) (ngit-read-object repo bin))
         (error "fatal: Not a valid object name %s" hex))))
+
+(declare-function ngit-promisor-fetch "ngit-promisor")
+
+(defvar ngit--fetch-candidates nil
+  "Changes of the latest tree comparison.
+When one of their blobs turns out to be missing, the others will be read
+next, so they are asked for in the same request, as Git does.  Recording
+them costs nothing until then.")
+
+(defun ngit--candidate-oids (hex)
+  "Return the blobs compared together with HEX, or just HEX."
+  (let (oids found)
+    (dolist (change ngit--fetch-candidates)
+      (dolist (slot '(2 4))
+        (let ((mode (aref change slot)) (bin (aref change (1+ slot))))
+          (when (and bin mode (/= mode 0) (/= mode #o160000))
+            (let ((oid (ngit-hex bin)))
+              (when (equal oid hex) (setq found t))
+              (push oid oids))))))
+    (if found (nreverse oids) (list hex))))
+
+(defun ngit--lazy-fetch (repo hex)
+  "Ask a promisor remote of REPO for HEX; nil when there is none."
+  (and (ngit--partial-p repo)
+       (require 'ngit-promisor)
+       (let ((oids (ngit--candidate-oids hex)))
+         (if (cdr oids) (ngit-promisor-prefetch repo oids)
+           (ngit-promisor-fetch repo oids)))))
+
+(declare-function ngit-config-entries "ngit-config")
+(declare-function ngit-promisor-prefetch "ngit-promisor")
+
+(defun ngit--partial-p (repo)
+  "Non-nil when REPO's configuration names a promisor remote.
+This is the cheap test that keeps other repositories from loading the
+lazy fetching code."
+  ;; Alternate object stores are bare vectors without a git directory.
+  (and (aref repo 0)
+       (seq-some (lambda (entry)
+                   (let ((key (car entry)))
+                     (or (equal key "extensions.partialclone")
+                         (and (string-prefix-p "remote." key)
+                              (or (string-suffix-p ".partialclonefilter" key)
+                                  (string-suffix-p ".promisor" key))))))
+                 (ngit-config-entries repo))))
+
+(defun ngit--prefetch-changes (repo changes mode-slot)
+  "Fetch at once the blobs that writing CHANGES would miss.
+MODE-SLOT selects the side to write: 2 for the old one, 4 for the new."
+  (when (and changes (ngit--partial-p repo))
+    (require 'ngit-promisor)
+    (ngit-promisor-prefetch
+     repo (mapcar (lambda (change)
+                    (let ((mode (aref change mode-slot)))
+                      (and (/= mode 0) (/= mode #o160000)
+                           (ngit-hex (aref change (1+ mode-slot))))))
+                  changes))))
 
 (defun ngit-object-exists-p (repo bin)
   (or (ngit--find-packed repo bin)

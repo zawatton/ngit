@@ -372,6 +372,8 @@ enough, simple enough and the runtime is safe to fork."
          (changes (and (not (ngit-windows-p))
                        (= (length (aref index 0)) 0)
                        (ngit-diff-tree-index repo tree)))
+         ;; One request, before workers are forked.
+         (_prefetch (ngit--prefetch-changes repo changes 2))
          (count (length changes))
          (workers (if (= count 0) 1
                     (ngit-transport-checkout--workers repo count))))

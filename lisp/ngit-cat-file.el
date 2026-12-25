@@ -257,7 +257,8 @@ The Git v2.47.3 `expand_format' recognizes metadata atoms and C-style escapes."
 
 (defun ngit-cat-file--batch-object (repo hex name rest format separator contents transform mailmap)
   (let* ((oid (and (stringp hex) (ngit-unhex hex)))
-         (object (and oid (ngit-object-exists-p repo oid) (ngit-read-object repo oid))))
+         (object (and oid (or (ngit-object-exists-p repo oid) (ngit--lazy-fetch repo hex))
+                      (ngit-read-object repo oid))))
     (cond
      ((consp hex)
       (ngit-cat-file--write (concat (car hex) " " (number-to-string (length (cdr hex))) separator (cdr hex) separator))
