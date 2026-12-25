@@ -20,6 +20,7 @@ done
 export NGIT_NELISP=$tmp/runtime/${runtime##*/} NGIT_NELISP_ROOT=$ffi
 unset NGIT_NO_IMAGE NGIT_NO_ELC NGIT_PROFILE NGIT_MEMORY_BUDGET_MIB
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null LC_ALL=C
+export NGIT_IMAGE_LOG=$tmp/build-log
 ngit=$tmp/tree/bin/ngit
 image=$tmp/tree/target/startup-image/ngit.cold
 git -C "$tmp/repo" init -q --template=
@@ -41,6 +42,24 @@ wait "$first"
 cmp "$tmp/first" "$tmp/second"
 test -s "$image"
 built_inode=$(stat -c %i "$image")
+# The warm-up succeeded, left nothing on disk and no state in the image.
+if grep -q 'uncaught error' "$tmp/build-log"; then cat "$tmp/build-log"; exit 1; fi
+grep -q '^Warm Up$' "$tmp/build-log"
+test ! -e "${image%/*}/pending.d"
+"$NGIT_NELISP" --cold-load-from "$image" --eval '
+  (let ((bad nil))
+    (dolist (name (quote (ngit-native--sha1-context ngit-native--sha1-functions
+                          ngit--config-startup-repo ngit--config-startup-entries
+                          ngit--rv-repo ngit--rv-commits ngit-wt--top)))
+      (when (and (boundp name) (symbol-value name)) (push name bad)))
+    (dolist (name (quote (ngit--loose-names ngit--commit-table ngit-wt--top-fds)))
+      (when (and (boundp name) (hash-table-p (symbol-value name))
+                 (> (hash-table-count (symbol-value name)) 0))
+        (push name bad)))
+    (dotimes (i (length ngit-native--buffers))
+      (when (aref ngit-native--buffers i) (push i bad)))
+    (when bad (princ (format "state left in the image: %S\n" bad)))
+    (kill-emacs (if bad 1 0)))'
 "$NGIT_NELISP" --cold-load-from "$image" --eval '
   (kill-emacs (if (and (zerop (hash-table-count nl-ffi--libraries))
                       (zerop (hash-table-count nl-ffi--dlsym-cache))
@@ -168,7 +187,7 @@ out=$(cd "$tmp/repo" && n=1 a=2 here=3 version=4 cache=5 key=6 image=7 id=8 file
 rm "$tmp/repo/.git/hooks/pre-commit"
 # A build that fails is not repeated for each command, and commands still work.
 cp "$tmp/tree/tools/startup-image.el" "$tmp/builder"
-printf '(write-region "x" nil "%s/builds" t (quote silent))\n(kill-emacs 3)\n' "$tmp" >"$tmp/tree/tools/startup-image.el"
+printf '(unless (getenv "NGIT_IMAGE_WARM") (write-region "x" nil "%s/builds" t (quote silent)))\n(kill-emacs 3)\n' "$tmp" >"$tmp/tree/tools/startup-image.el"
 for i in 1 2 3; do
   [ "$("$ngit" -C "$tmp/repo" rev-parse HEAD)" = "$(git -C "$tmp/repo" rev-parse HEAD)" ]
 done
@@ -176,4 +195,19 @@ done
 cp "$tmp/builder" "$tmp/tree/tools/startup-image.el"
 NGIT_TEST_IMAGE_MARK=$tmp/recovered "$ngit" -C "$tmp/repo" rev-parse HEAD >/dev/null
 [ -e "$tmp/recovered" ] || { echo "FAIL no image after the builder was repaired"; exit 1; }
+git -C "$tmp/repo" rev-parse HEAD >"$tmp/first"
+# A warm-up that fails, leaves state behind or loads a module gives a plain image.
+for change in '(0 "init" "-q")/(1 "init" "-q")' \
+  '(ngit-image--restore snapshot)/(progn (nconc ngit--commands (list 1)) (ngit-image--restore snapshot))' \
+  '(ngit-image--restore snapshot)/(progn (fset (quote ngit-main) (quote ignore)) (ngit-image--restore snapshot))' \
+  '"ngit-setup-cold" / '; do
+  sed "s/${change%%/*}/${change#*/}/" "$tmp/builder" >"$tmp/tree/tools/startup-image.el"
+  if cmp -s "$tmp/builder" "$tmp/tree/tools/startup-image.el"; then echo "FAIL no change: $change"; exit 1; fi
+  : >"$tmp/build-log"
+  rm -f "$tmp/recovered"
+  NGIT_TEST_IMAGE_MARK=$tmp/recovered "$ngit" -C "$tmp/repo" rev-parse HEAD >"$tmp/actual"
+  cmp "$tmp/first" "$tmp/actual"
+  [ -e "$tmp/recovered" ] || { echo "FAIL no plain image after: $change"; exit 1; }
+  grep -q 'Warm-up' "$tmp/build-log" || { cat "$tmp/build-log"; echo "FAIL warm-up accepted: $change"; exit 1; }
+done
 echo 'PASS startup image'

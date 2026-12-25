@@ -81,6 +81,12 @@ $ngit_key" ] || exit 1
   mv -fT -- "$ngit_output" "$ngit_image.manifest"
 )
 
+ngit_run_builder() {
+  timeout --foreground 60 env -i PATH=/usr/bin:/bin NGIT_IMAGE_OUT=/proc/self/fd/7/pending \
+    NGIT_IMAGE_LISP="$ngit_here/lisp" NGIT_NELISP_ROOT="$ngit_nelisp_root" "$@" \
+    "$ngit_runtime_file" --load "$ngit_here/tools/startup-image.el"
+}
+
 ngit_build_image() (
   umask 077
   # flock releases the lock even when the builder is killed.
@@ -97,11 +103,16 @@ $ngit_key" ]; then
     fi
   fi
   ngit_pending=$ngit_cache/pending
-  trap 'rm -f -- "$ngit_pending" "$ngit_pending.key"' EXIT
+  ngit_warm=$(readlink -f -- "$ngit_cache") && ngit_warm=$ngit_warm/pending.d || exit 1
+  trap 'rm -f -- "$ngit_pending" "$ngit_pending.key"; rm -rf -- "$ngit_warm"' EXIT
   rm -f -- "$ngit_pending" "$ngit_pending.key" || exit 1
+  rm -rf -- "$ngit_warm" && mkdir -- "$ngit_warm" || exit 1
   cd / || exit 1
-  env -i PATH=/usr/bin:/bin NGIT_IMAGE_OUT=/proc/self/fd/7/pending NGIT_IMAGE_LISP="$ngit_here/lisp" \
-    NGIT_NELISP_ROOT="$ngit_nelisp_root" "$ngit_runtime_file" --load "$ngit_here/tools/startup-image.el" || exit 1
+  # The warm-up only saves time, so an image without it is the second choice.
+  ngit_run_builder NGIT_IMAGE_WARM="$ngit_warm" || {
+    rm -f -- "$ngit_pending"
+    ngit_run_builder
+  } || exit 1
   [ -s "$ngit_pending" ] && [ "$(ngit_image_key)" = "$ngit_key" ] || exit 1
   env -i PATH=/usr/bin:/bin "$ngit_runtime_file" --cold-load-from "$ngit_pending" \
     --eval '(kill-emacs (if (fboundp (quote ngit-main--from-image)) 0 1))' || exit 1

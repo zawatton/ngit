@@ -398,9 +398,27 @@ starts the daemon in the background when an eligible command finds none.
 *** Image contents
 
 The builder uses an empty environment apart from its paths, starts at
-=/= with stdin closed to user input. It loads definitions from the core
-and the modules listed in =ngit-main--lazy-modules=. The image contains no
-repository operation. At resume, NeLisp supplies the
+=/= with stdin closed to user input. It loads definitions from the core,
+the modules listed in =ngit-main--lazy-modules= and those in
+=ngit-image--modules=, which common commands would otherwise load on demand.
+The image contains no state of a repository operation.
+
+The builder then runs common commands once in a temporary repository
+(=pending.d= in the cache directory). The runtime prepares much on a first
+call: it compiles interpreted library functions after a few calls and checks
+each byte-code object. The image keeps this work. Afterwards the builder
+puts back every =ngit= and =nl-ffi= variable, compares deep copies, and
+stops with an error if a function, a feature or the contents of a value
+changed. It also finishes the compilation countdowns that the warm-up moved
+(a countdown left near its end would compile in every later command) and
+prepares all byte code. If the warm-up fails, the launcher builds an image
+without it; =NGIT_IMAGE_LOG= names a file for the messages. A module that a
+warm-up command newly needs must be added to =ngit-image--modules=.
+
+In 50 common commands this halved the time spent in ngit's Lisp code
+(884 to 457 ms in total) and left no module load or compilation in them.
+
+At resume, NeLisp supplies the
 live command line, process environment and cwd. Ngit closes the three
 launcher descriptors, restores the executable name, reseeds =random=,
 and reads the codec settings from the live environment. A failed build
