@@ -88,8 +88,11 @@
                    (argv (if program
                              (list "/bin/sh" "-c" (concat program " \"$1\"") service path)
                            (ngit-tr--service-command native path))))
-              (ngit-transport--spawn argv (ngit-transport--env version)
-                                     (ngit-tr--local-directory repo)))))))
+              (let ((env (ngit-transport--env version))
+                    (directory (ngit-tr--local-directory repo)))
+                (or (and (not program) (equal native "receive-pack")
+                         (ngit-transport-fork-connect directory path env))
+                    (ngit-transport--spawn argv env directory))))))))
     (setq conn (vconcat conn (make-vector (max 0 (- 10 (length conn))) nil)))
     ;; Git gives a separate diagnostic if the local service never advertises.
     (when (eq (car parsed) 'local) (aset conn 9 t))
@@ -441,8 +444,7 @@
           (list (nreverse refs) caps 2))
       (when (equal (car lines) "version 1") (setq lines (cdr lines)))
       (append (ngit-tr--v0-refs lines)
-              (list 0 (unless receive
-                        (seq-filter (lambda (line) (string-prefix-p "shallow " line)) lines)))))))
+              (list 0 (seq-filter (lambda (line) (string-prefix-p "shallow " line)) lines))))))
 
 (defun ngit-tr--short (ref)
   (cond ((string-prefix-p "refs/heads/" ref) (substring ref 11))
@@ -2772,15 +2774,109 @@
   (unless (ngit-hex-p oid 40) (ngit--die "fatal: bad object %s" oid))
   (downcase oid))
 
-(defun ngit-tr--push-objects (repo wants haves)
-  "Collect wanted objects, cutting off common commits and shared subtrees."
+(defun ngit-tr--push-commit (repo oid)
+  "Return (OID DATE . PARENTS) of the commit that OID names, or nil.
+An object that cannot be read counts as absent; whoever needs it complains."
+  (condition-case nil
+      (let ((object (ngit-read-object repo (ngit-unhex oid))))
+        (while (eq (car object) 'tag)
+          (setq oid (downcase (cdar (ngit-object-links object)))
+                object (ngit-read-object repo (ngit-unhex oid))))
+        (when (eq (car object) 'commit)
+          (let* ((parsed (ngit-parse-commit (cdr object)))
+                 (who (or (ngit-header parsed "committer") "")))
+            (cons oid
+                  (cons (if (string-match "> \\([0-9]+\\)" who)
+                            (string-to-number (match-string 1 who))
+                          0)
+                        (unless (ngit-shallow-p repo oid)
+                          (mapcar #'downcase (ngit-header-all parsed "parent"))))))))
+    (error nil)))
+
+(defconst ngit-tr--push-near 64
+  "New commits to read before the dates of many common tips are looked at.")
+
+(defconst ngit-tr--push-many-tips 256
+  "Above this number of common tips, reading them all first does not pay.")
+
+(defun ngit-tr--push-near-p (repo wants common)
+  "Return non-nil when a few commits lead from WANTS to COMMON only.
+Some of them may still be older than another common tip; sending those few
+again is cheaper than reading very many tips."
+  (let ((seen (make-hash-table :test 'equal)) (left ngit-tr--push-near)
+        (stack (copy-sequence wants)))
+    (while (and stack (> left 0))
+      (let ((oid (pop stack)))
+        (unless (or (gethash oid common) (gethash oid seen))
+          (puthash oid t seen)
+          (setq left (1- left))
+          (let ((commit (ngit-tr--push-commit repo oid)))
+            (unless (or (null commit) (gethash (car commit) common))
+              ;; The end of history: it may all be older than the tips.
+              (unless (cddr commit) (setq left -1))
+              (setq stack (append (cddr commit) stack)))))))
+    (and (null stack) (>= left 0))))
+
+(defun ngit-tr--push-ancestors (repo wants haves common)
+  "Add to COMMON the ancestors of HAVES where the history of WANTS meets them.
+Like git's revision walk this goes by commit dates, newest first, until only
+history of HAVES is left.  Wrong dates can only make it miss some."
+  (let ((flags (make-hash-table :test 'equal)) ; 1 wanted, 2 common
+        (queued (make-hash-table :test 'equal))
+        (known (make-hash-table :test 'equal))
+        (open 0) queue mark)
+    (setq mark
+          (lambda (oid bits initial)
+            (let* ((commit (or (gethash oid known)
+                               (puthash oid (or (ngit-tr--push-commit repo oid) 'none)
+                                        known)))
+                   (oid (if (consp commit) (car commit) oid))
+                   (old (gethash oid flags 0)) (new (logior old bits)))
+              (when (and (consp commit) (/= new old))
+                (puthash oid commit known)
+                (puthash oid new flags)
+                (when (and (= old 1) (gethash oid queued)) (setq open (1- open)))
+                (unless (gethash oid queued)
+                  (puthash oid t queued)
+                  (when (= new 1) (setq open (1+ open)))
+                  (if (or initial (null queue) (>= (cadr commit) (cadr (car queue))))
+                      (push commit queue)
+                    (let ((at queue))
+                      (while (and (cdr at) (< (cadr commit) (cadr (cadr at))))
+                        (setq at (cdr at)))
+                      (setcdr at (cons commit (cdr at))))))))))
+    (dolist (oid haves) (funcall mark oid 2 t))
+    (dolist (oid wants) (funcall mark oid 1 t))
+    (setq queue (sort queue (lambda (a b) (> (cadr a) (cadr b)))))
+    (while (and queue (> open 0))
+      (let* ((commit (pop queue)) (bits (gethash (car commit) flags)))
+        (remhash (car commit) queued)
+        (when (= bits 1) (setq open (1- open)))
+        (dolist (parent (cddr commit)) (funcall mark parent bits nil))))
+    (maphash (lambda (oid bits) (when (>= bits 2) (puthash oid t common))) flags)))
+
+(defun ngit-tr--push-objects (repo wants haves &optional tips)
+  "Collect wanted objects, cutting off common commits and shared subtrees.
+The other side has everything below HAVES, unless TIPS says that its history
+is cut: then only HAVES themselves are taken to be there."
+  (if haves
+      (ngit-tr--push-objects-since repo wants haves tips)
+    ;; With nothing to cut off this is the plain closure.
+    (let ((ngit-object--strict t))
+      (ngit-pack-reachable repo (mapcar #'ngit-tr--push-object-oid wants)))))
+
+(defun ngit-tr--push-objects-since (repo wants haves tips)
+  "`ngit-tr--push-objects' with common commits HAVES."
   (let ((known (make-hash-table :test 'equal))
         (common (make-hash-table :test 'equal))
         (seen (make-hash-table :test 'equal))
         pending out)
-    (dolist (oid haves)
-      (puthash oid t known)
-      (puthash oid t common))
+    (dolist (oid haves) (puthash oid t common))
+    (unless (or tips
+                (and (> (hash-table-count common) ngit-tr--push-many-tips)
+                     (ngit-tr--push-near-p repo wants common)))
+      (ngit-tr--push-ancestors repo wants haves common))
+    (maphash (lambda (oid _) (puthash oid t known)) common)
     (setq pending (mapcar (lambda (oid) (list nil (ngit-tr--push-object-oid oid))) wants))
     (while pending
       (pcase-let ((`(,type ,oid . ,tail) (pop pending)))
@@ -3221,6 +3317,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               (ngit-transport-write conn (apply #'concat (nreverse parts))))
             (setq started t)
             (when wants
+              ;; An autoload would read the source file.
+              (require 'ngit-native-codec-stream)
               ;; Exclude only advertised histories actually present locally.
               (dolist (ref refs)
                 (when (ngit-object-exists-p repo (ngit-unhex (nth 1 ref))) (push (nth 1 ref) haves)))
@@ -3228,18 +3326,18 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                        wants)))
                 (if missing
                     (ngit-native-write-stderr (format "fatal: bad object %s\n" missing))
-                  (let* ((reachable (ngit-tr--push-objects repo wants haves))
-                         (ngit-pack--loose-only t)
+                  (let* ((reachable (ngit-tr--push-objects repo wants haves (nth 3 adv)))
+                         (ngit-pack--loose-only
+                          (seq-every-p (lambda (oid)
+                                         (file-regular-p (ngit--loose-path repo oid)))
+                                       reachable))
                          (base (expand-file-name (concat "objects/pack/push-" (number-to-string (emacs-pid))) (ngit-repo-commondir repo)))
                          (sha nil) path)
-                    (dolist (oid reachable)
-                      (unless (file-regular-p (ngit--loose-path repo oid)) (setq ngit-pack--loose-only nil)))
-                    (setq sha (ngit-pack-write repo reachable base 0 0 t)
+                    (setq sha (ngit-pack-write repo reachable base 0 0 t 'stream)
                           path (concat base "-" sha ".pack"))
                     (unwind-protect (ngit-transport-send-file conn path)
                       (ngit-native-close path)
-                      (ngit-delete-file path)
-                      (ngit-delete-file (concat base "-" sha ".idx")))))))
+                      (ngit-delete-file path))))))
             (ngit-tr--finish-write conn)
             (when sent
               (let ((status (ngit-tr--push-status (ngit-tr--push-report conn sideband) updates)))

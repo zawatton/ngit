@@ -87,7 +87,8 @@
       (let* ((common (seq-filter (lambda (oid) (ngit-upload--have source oid)) tips))
              (ngit-object--keep-binary-closure (and ngit-tr--clone (null common)))
              (ngit-object--binary-closure nil)
-             (objects (if common (ngit-tr--push-objects source needs common)
+             (objects (if common (ngit-tr--push-objects source needs common
+                                                         (ngit-shallow-oids repo))
                         (ngit-pack-reachable source needs)))
              (objects (if (eq ngit-tr--include-tag t)
                           (ngit-upload--include-tags source objects (aref conn 3))

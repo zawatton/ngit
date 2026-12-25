@@ -201,6 +201,11 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
 (defvar ngit-object--keep-binary-closure nil)
 (defvar ngit-object--binary-closure nil)
 
+(declare-function ngit--die "ngit-cli" (fmt &rest args))
+
+(defvar ngit-object--strict nil
+  "Non-nil makes `ngit-pack-reachable' refuse as a push does.")
+
 (defun ngit-pack-reachable (repo roots)
   "Return the object closure of ROOTS in REPO, failing on broken edges."
   (let ((ngit--pack-cache-limit 32768)
@@ -258,9 +263,14 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
                     ;; The pack writer trusts this closure.  Commit/tag
                     ;; headers are textual input, unlike binary tree/index
                     ;; names, and must be checked before hex decoding.
+                    (when (and ngit-object--strict (eq (car obj) 'commit)
+                               (not (assq 'tree links)))
+                      (ngit--die "fatal: bad object nil"))
                     (dolist (link links)
                       (unless (ngit-hex-p (cdr link) 40)
-                        (error "fatal: bad object %s" (cdr link)))
+                        (if ngit-object--strict
+                            (ngit--die "fatal: bad object %s" (cdr link))
+                          (error "fatal: bad object %s" (cdr link))))
                       (setcdr link (downcase (cdr link))))
                     (puthash key links ngit-object--links))
                   (let ((shallow (and (eq (car obj) 'commit) (ngit-shallow-p repo hex))))

@@ -230,6 +230,71 @@ than the reads."
           (nreverse out))
       (nl-ffi-memory-release owner))))
 
+(defconst ngit-pack--pick-ratio 4
+  "Above 1/RATIO of a pack's entries, reading its whole index pays.")
+
+(defconst ngit-pack--pick-names 1024
+  "Selections this small are looked up one by one in any pack.")
+
+(defconst ngit-pack--pick-size-limit (* 1024 1024)
+  "Largest entry whose end `ngit-pack--pick' finds by inflating it.")
+
+(defun ngit-pack--entry-end (head cache)
+  "Offset past the entry with parsed HEAD inside window CACHE, or nil.
+The index has no lengths; the zlib stream tells its own."
+  (let ((size (aref head 1)) (data (aref head 2))
+        (start (aref cache 2)) (got (aref cache 3)))
+    (when (and (<= size ngit-pack--pick-size-limit) (< data (+ start got)))
+      (let ((result (ngit-native-inflate-pointer
+                     (+ (aref cache 1) (- data start)) (- (+ start got) data)
+                     (ngit-native--buffer-address 1 (max 1 size)) (max 1 size))))
+        (and (= (car result) 0) (= (nth 2 result) size)
+             (+ data (nth 1 result)))))))
+
+(defun ngit-pack--pick (pack names done)
+  "Index entries of the objects NAMES, a list of (HEX . BIN), found in PACK.
+Return [BIN CRC OFFSET HEX END] vectors in offset order; END is nil for
+names already in table DONE.  Return `full' when the whole index is
+needed: unmapped index, a wanted name stored twice, or an END not found."
+  (let ((map (ngit--pack-map pack)) (n (aref pack 2)) found)
+    (catch 'full
+      (unless map (throw 'full 'full))
+      (dolist (name names)
+        (let ((pos (ngit--pack-find pack (cdr name))))
+          (when pos
+            (when (and (< (1+ pos) n)
+                       (string= (ptr-read-bytes (+ map 1032 (* 20 (1+ pos))) 20)
+                                (cdr name)))
+              (throw 'full 'full))
+            (push (vector (cdr name)
+                          (ngit-pack--ptr-be32 map (+ 1032 (* 20 n) (* 4 pos)))
+                          (ngit--pack-offset pack pos) (car name) nil)
+                  found))))
+      (when (> (* ngit-pack--pick-ratio (length found)) n)
+        (throw 'full 'full))
+      (setq found (sort found (lambda (a b) (< (aref a 2) (aref b 2)))))
+      (when found
+        (let* ((path (aref pack 0))
+               (size (ngit-native-file-size path))
+               (owner (nl-ffi-memory-allocate ngit-pack--header-window))
+               (cache (vector owner (nl-ffi-memory-address owner) 0 0 size)))
+          (unwind-protect
+              (dolist (info found)
+                (unless (gethash (aref info 3) done)
+                  (let* ((at (aref info 2))
+                         (head (ngit-pack--parse-header-windowed path at cache))
+                         (end (or (ngit-pack--entry-end head cache)
+                                  ;; Cut off by the window: start one here.
+                                  (progn
+                                    (aset cache 3 0)
+                                    (setq head (ngit-pack--parse-header-windowed
+                                                path at cache))
+                                    (ngit-pack--entry-end head cache)))))
+                    (unless (and end (<= end (- size 20))) (throw 'full 'full))
+                    (aset info 4 end))))
+            (nl-ffi-memory-release owner))))
+      found)))
+
 (defvar ngit-pack--validated-sources (make-hash-table :test 'equal))
 
 (defun ngit-pack--validate-source (pack)
@@ -641,21 +706,24 @@ WINDOW defaults to 10 and DEPTH to 50.  The exact unique input set is
 written.  Existing compressed entries and deltas are retained when safe.
 TRUSTED skips textual OID validation for a caller-provided graph closure.
 DESTINATION defaults to REPO and supplies the shared permission policy.
-Use `temporary' for a pack that will be streamed and discarded."
+Use `temporary' for a pack that will be streamed and discarded, `stream'
+for one whose index is not needed either."
   (let* ((wanted-pair (ngit-pack--wanted hex-list trusted))
          (wanted (car wanted-pair)) (ordered (cdr wanted-pair))
          (small-set (and (<= (length ordered) 32) (mapcar #'ngit-unhex ordered)))
          (count (length ordered)) (window (if (null window) 10 window))
          (depth (if (null depth) 50 depth))
          (level (ngit-pack--compression-level repo))
-         (target (unless (eq destination 'temporary) (or destination repo)))
+         (target (pcase destination
+                   ('temporary nil) ('stream repo) (_ (or destination repo))))
          (shared (ngit-repo-shared-mode target))
          (tmp (concat base-name "-tmp-" (number-to-string (emacs-pid))))
          (fd nil) (position 12) records recent
          (ngit-pack--hash-stream nil)
          (ngit-pack--payload-temp 'deferred)
          (ngit-pack--delta-work-left ngit-pack--delta-work-budget)
-         (out-offset (make-hash-table :test 'equal)))
+         (out-offset (make-hash-table :test 'equal))
+         names)
     (let ((dir (file-name-directory (expand-file-name base-name))))
       (if (and shared (string-prefix-p (ngit--objects-dir target)
                                        (expand-file-name dir)))
@@ -674,7 +742,16 @@ Use `temporary' for a pack that will be streamed and discarded."
                                             packs)
                               packs))))
             (ngit-pack--validate-source pack)
-            (let* ((infos (ngit-pack--idx-info pack))
+            (let* ((picked
+                    (if (> count (max ngit-pack--pick-names
+                                     (/ (aref pack 2) ngit-pack--pick-ratio)))
+                        'full
+                      (unless names
+                        (setq names (mapcar (lambda (hex) (cons hex (ngit-unhex hex)))
+                                            ordered)))
+                      (ngit-pack--pick pack names out-offset)))
+                   (full (eq picked 'full))
+                   (infos (if full (ngit-pack--idx-info pack) picked))
                    (chosen-count 0) duplicate previous)
               (dolist (info infos)
                 (let* ((hex (aref info 3))
@@ -708,7 +785,7 @@ Use `temporary' for a pack that will be streamed and discarded."
                         (setq position (+ position (nth 2 r))))))))
                ;; Whole-pack bulk path.  All raw entry bytes and OFS distances
                ;; remain identical after a constant offset translation.
-               ((and (> chosen-count 0) (= chosen-count (length infos)))
+               ((and (> chosen-count 0) (= chosen-count (aref pack 2)))
                 (let* ((path (aref pack 0))
                        (body (- (ngit-native-file-size path) 32))
                        (shift (- position 12)))
@@ -719,8 +796,10 @@ Use `temporary' for a pack that will be streamed and discarded."
                       (puthash hex (+ shift (aref info 2)) out-offset)))
                   (setq position (+ position body))))
                ((> chosen-count 0)
-                (let* ((by-offset (sort (copy-sequence infos)
-                                        (lambda (a b) (< (aref a 2) (aref b 2)))))
+                (let* ((by-offset (if full
+                                      (sort (copy-sequence infos)
+                                            (lambda (a b) (< (aref a 2) (aref b 2))))
+                                    infos))
                        (end-by (make-hash-table :test 'eql))
                        (oid-by (make-hash-table :test 'eql))
                        chosen
@@ -738,8 +817,10 @@ Use `temporary' for a pack that will be streamed and discarded."
                           (while xs
                             (let* ((cur (car xs))
                                    (hex (aref cur 3)))
-                              (puthash (aref cur 2)
-                                       (if (cdr xs) (aref (cadr xs) 2) pack-end) end-by)
+                              (when full
+                                (puthash (aref cur 2)
+                                         (if (cdr xs) (aref (cadr xs) 2) pack-end)
+                                         end-by))
                               (puthash (aref cur 2) hex oid-by)
                               ;; Reuse this physical-order pass to select the
                               ;; entries without sorting a second list.
@@ -750,7 +831,8 @@ Use `temporary' for a pack that will be streamed and discarded."
                         (setq chosen (nreverse chosen))
                         (dolist (info chosen)
                           (let* ((hex (aref info 3))
-                                 (old (aref info 2)) (end (gethash old end-by))
+                                 (old (aref info 2))
+                                 (end (if full (gethash old end-by) (aref info 4)))
                                  (head (ngit-pack--parse-header-windowed path old header-cache))
                                  (type (aref head 0)) (base (aref head 3))
                                  (base-hex
@@ -845,11 +927,12 @@ Use `temporary' for a pack that will be streamed and discarded."
               (when shared (ngit--adjust-shared-permissions tmp shared))
               (unless (file-exists-p pack-path) (ngit-rename-file tmp pack-path))
               (when (file-exists-p tmp) (ngit-delete-file tmp))
-              (let ((idx-tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid)))))
-                (ngit-write-file idx-tmp (ngit-pack--idx-bytes records sum) nil nil
-                                 (ngit-native-creation-mode #o444))
-                (when shared (ngit--adjust-shared-permissions idx-tmp shared))
-                (ngit-rename-file idx-tmp idx-path t))
+              (unless (eq destination 'stream)
+                (let ((idx-tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid)))))
+                  (ngit-write-file idx-tmp (ngit-pack--idx-bytes records sum) nil nil
+                                   (ngit-native-creation-mode #o444))
+                  (when shared (ngit--adjust-shared-permissions idx-tmp shared))
+                  (ngit-rename-file idx-tmp idx-path t)))
               hex)))
       (ngit-native-sha1-stream-close ngit-pack--hash-stream)
       (when (stringp ngit-pack--payload-temp)

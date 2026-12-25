@@ -629,6 +629,118 @@ created; `checkout' says that only the checkout is missing; `none' ends it."
                      (ngit-native-fd-write ngit-transport-junk-fd address (length bytes)))
             (error "fatal: cannot report the clone state")))))))
 
+;; `push' to a local repository runs our own receive-pack.  Starting it costs
+;; another startup, so the process forks right after loading, before it has
+;; read any configuration or repository: the child is then as fresh as a new
+;; process.  It waits for the directory, the path and the environment that the
+;; exec would have given it, followed by the Git protocol on the same pipe.
+
+(declare-function ngit-main "ngit-cli" (args))
+
+(defvar ngit-transport--forked nil
+  "Connection to the waiting receive-pack child, or nil.")
+
+(defun ngit-transport-fork-prepare (args)
+  "Fork the waiting child when ARGS name a push that may use it."
+  (while (and args (string-prefix-p "-" (car args)))
+    (when (member (car args) '("-C" "-c" "--git-dir" "--work-tree" "--namespace"))
+      (setq args (cdr args)))
+    (setq args (cdr args)))
+  (when (and (equal (car args) "push")
+             (eq system-type 'gnu/linux)
+             ;; The memory guard supervises a new process.
+             (not (getenv "NGIT_MEMORY_BUDGET_MIB")))
+    (let ((input (ngit-transport--pipe))
+          (output (ngit-transport--pipe)))
+      (if (< (min (car input) (cdr input) (car output) (cdr output)) 3)
+          (dolist (fd (list (car input) (cdr input) (car output) (cdr output)))
+            (syscall-direct ngit-transport--sys-close fd 0 0 0 0 0))
+        (dolist (fd (list (cdr input) (car output)))
+          (syscall-direct ngit-transport--sys-fcntl fd ngit-transport--f-setfd
+                          ngit-transport--fd-cloexec 0 0 0))
+        (let ((pid (syscall-direct ngit-transport--sys-fork 0 0 0 0 0 0)))
+          (when (= pid 0)
+            (syscall-direct ngit-transport--sys-close (cdr input) 0 0 0 0 0)
+            (syscall-direct ngit-transport--sys-close (car output) 0 0 0 0 0)
+            (ngit-transport--fork-child (car input) (cdr output)))
+          (syscall-direct ngit-transport--sys-close (car input) 0 0 0 0 0)
+          (syscall-direct ngit-transport--sys-close (cdr output) 0 0 0 0 0)
+          (if (< pid 0)
+              (progn
+                (syscall-direct ngit-transport--sys-close (cdr input) 0 0 0 0 0)
+                (syscall-direct ngit-transport--sys-close (car output) 0 0 0 0 0))
+            (setq ngit-transport--forked
+                  (vector ngit-transport--tag pid (cdr input) (car output)
+                          nil nil))))))))
+
+(defun ngit-transport--fork-read (fd count)
+  "Read exactly COUNT bytes from FD, or end this child quietly."
+  (ngit-native--with-memory (owner (max 1 count))
+    (let ((address (nl-ffi-memory-address owner)) (done 0))
+      (while (< done count)
+        (let ((rc (syscall-direct ngit-transport--sys-read fd (+ address done)
+                                  (- count done) 0 0 0)))
+          (cond ((> rc 0) (setq done (+ done rc)))
+                ((/= rc -4) (syscall-direct 231 0 0 0 0 0 0)))))
+      (ptr-read-bytes address count))))
+
+(defun ngit-transport--fork-string (bytes)
+  "Decode the file name BYTES as an argument: one that is not UTF-8 stays."
+  (let ((string (decode-coding-string bytes 'utf-8)))
+    (if (seq-some (lambda (char) (>= char #x3fff80)) string) bytes string)))
+
+(defun ngit-transport--fork-child (in out)
+  "Become receive-pack on descriptors IN and OUT once asked to."
+  ;; Only definitions are loaded here, while the parent goes on.
+  (require 'ngit-receive-pack)
+  (require 'ngit-pack-server)
+  (require 'ngit-native-codec-stream)
+  (require 'ngit-transport-fetch-atomic)
+  (let* ((size (string-to-number (ngit-transport--fork-read in 10)))
+         (fields (split-string (ngit-transport--fork-read in size) "\0"))
+         (directory (ngit-transport--fork-string (car fields)))
+         (path (ngit-transport--fork-string (cadr fields)))
+         (cv (ngit-transport--cstring-vector (list directory))))
+    (syscall-direct ngit-transport--sys-dup2 in 0 0 0 0 0)
+    (syscall-direct ngit-transport--sys-dup2 out 1 0 0 0 0)
+    (syscall-direct ngit-transport--sys-close in 0 0 0 0 0)
+    (syscall-direct ngit-transport--sys-close out 0 0 0 0 0)
+    (when (< (syscall-direct ngit-transport--sys-chdir
+                             (ptr-read-u64 (cdr cv) 0) 0 0 0 0 0)
+             0)
+      (syscall-direct 231 127 0 0 0 0 0))
+    (setq process-environment
+          (mapcar (lambda (entry) (decode-coding-string entry 'utf-8)) (cddr fields))
+          default-directory (file-name-as-directory (file-truename directory)))
+    (set-default 'default-directory default-directory)
+    (setcdr command-line-args
+            (list "--" "--@" "@receive-pack" (concat "@" path)))
+    (random t)
+    (ngit-native-read-environment)
+    (kill-emacs (ngit-main (list "receive-pack" path)))))
+
+(defun ngit-transport-fork-connect (directory path env)
+  "Start the waiting child in DIRECTORY on PATH with ENV; return it, or nil."
+  (let ((conn ngit-transport--forked))
+    (when conn
+      (setq ngit-transport--forked nil)
+      ;; Encode each string alone, as an exec does: joining first would turn
+      ;; the raw bytes of a name that is not UTF-8 into characters.
+      (let ((bytes (mapconcat (lambda (string) (encode-coding-string string 'utf-8))
+                              (cons directory (cons path env)) "\0")))
+        (ngit-transport-write conn (format "%010d" (length bytes)))
+        (ngit-transport-write conn bytes))
+      conn)))
+
+(defun ngit-transport-fork-discard ()
+  "End the child that no connection used."
+  (when ngit-transport--forked
+    ;; It has only loaded definitions, so there is nothing to wait for.
+    (syscall-direct ngit-transport--sys-kill (aref ngit-transport--forked 1)
+                    9 0 0 0 0)
+    (ngit-transport-close ngit-transport--forked)
+    (setq ngit-transport--forked nil)))
+
 (provide 'ngit-transport-process)
 
 ;;; ngit-transport-process.el ends here

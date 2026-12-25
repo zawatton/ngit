@@ -31,6 +31,8 @@
 
 ;; Records are [OFF END STORED SIZE DATA-AT BASE TYPE OID CRC DEPTH CHILDREN
 ;; ROOT/WORKER FOREST-WEIGHT].
+(defvar ngit-transport-index-types nil
+  "When a hash table, `ngit-transport-index-pack' maps binary names to types.")
 (defvar ngit-transport-index--path nil)
 (defvar ngit-transport-index--by-offset nil)
 (defvar ngit-transport-index--by-oid nil)
@@ -602,6 +604,14 @@ does the work and reports the error."
                   (error "fatal: unresolved %s base %s" (aref record 2)
                          (if (stringp (aref record 5))
                              (ngit-hex (aref record 5)) (aref record 5))))))
+            (when ngit-transport-index-types
+              ;; Workers do not report delta types.  A base precedes its
+              ;; delta here, since REF deltas were resolved in this process.
+              (dolist (record records)
+                (unless (aref record 6)
+                  (aset record 6 (aref (ngit-transport-index--base record) 6)))
+                (puthash (aref record 7) (aref record 6)
+                         ngit-transport-index-types)))
             records)
         (dolist (offset ngit-transport-index--cache-order)
           (ngit-transport-index--release (gethash offset ngit-transport-index--cache)))

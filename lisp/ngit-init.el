@@ -13,6 +13,24 @@
 (declare-function ngit--discovery-errno-string "ngit-discovery-kernel" (errno))
 (declare-function syscall-direct nil (number a b c d e f))
 
+;; The global and command-line settings do not change while init writes the
+;; repository's own file, yet every read of them after one of the repository
+;; parses everything again.  Within one initialization one read serves all.
+(defvar ngit-init--global nil
+  "(ENTRIES) once read, the symbol `unread' before, nil outside one.")
+
+(defun ngit-init--global (key)
+  "Return the last value of the lower-case KEY outside any repository."
+  (let ((entries (if (consp ngit-init--global)
+                     (car ngit-init--global)
+                   (ngit-config-entries nil)))
+        value)
+    (when (eq ngit-init--global 'unread)
+      (setq ngit-init--global (list entries)))
+    (dolist (entry entries)
+      (when (equal (car entry) key) (setq value (cdr entry))))
+    value))
+
 (defun ngit-init--valid-branch-p (name)
   (and (stringp name) (not (equal name ""))
        (ngit--valid-branch-name-p (concat "init/" name))))
@@ -104,7 +122,7 @@
           (format "ref storage format '%s' is not supported by ngit" storage)))))))
 
 (defun ngit-init--template (template target shared)
-  (let* ((configured (ngit-config-get nil "init.templatedir"))
+  (let* ((configured (ngit-init--global "init.templatedir"))
          (directory
           (or template (getenv "GIT_TEMPLATE_DIR")
               (and (stringp configured)
@@ -134,7 +152,7 @@
 
 (defun ngit-init--format (option env key supported unavailable description)
   (let ((selected (or option (getenv env)))
-        (configured (ngit-config-get nil key)))
+        (configured (ngit-init--global key)))
     (when (and selected (not (member selected (list supported unavailable))))
       (ngit--die "fatal: unknown %s '%s'" description selected))
     (unless selected
@@ -155,7 +173,7 @@
 
 (defun ngit-init--head (repo branch quiet)
   (let ((env (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME"))
-        (configured (ngit-config-get nil "init.defaultbranch"))
+        (configured (ngit-init--global "init.defaultbranch"))
         (head (expand-file-name "HEAD" (ngit-repo-gitdir repo))))
     (if (or (file-exists-p head) (file-symlink-p head))
         (when branch
@@ -176,7 +194,8 @@
 BARE and BRANCH select layout and initial branch. TEMPLATE and GITDIR override
 their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
 :quiet, and :separate (write a gitfile at PATH/.git)."
-  (car (ngit-init--repository path bare branch template gitdir options)))
+  (let ((ngit-init--global 'unread))
+    (car (ngit-init--repository path bare branch template gitdir options))))
 
 (defun ngit-init--repository (path bare branch template gitdir options)
   "Return the repository and whether its HEAD was already present."
@@ -325,7 +344,7 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
     (let ((option (plist-get options (car spec))))
       (if check-unsupported
           (let ((selected (or option (getenv (nth 1 spec))
-                              (ngit-config-get nil (nth 2 spec)))))
+                              (ngit-init--global (nth 2 spec)))))
             (when (equal selected (nth 4 spec))
               (ngit--die "fatal: %s '%s' is not supported by ngit"
                          (nth 5 spec) selected)))
@@ -333,7 +352,8 @@ their defaults. OPTIONS may specify :shared, :object-format, :ref-format,
 
 (defun ngit-cmd-init (_repo args)
   "Implement Git's init command for ARGS."
-  (let ((bare ngit--bare-option) quiet branch template separate shared object ref paths literal)
+  (let ((ngit-init--global 'unread)
+        (bare ngit--bare-option) quiet branch template separate shared object ref paths literal)
     (while args
       (unless literal (setq args (ngit--short-options args "init" "q" "b" nil)))
       (let* ((arg (pop args))

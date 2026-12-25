@@ -9,6 +9,7 @@
 
 (defconst ngit-receive--zero (make-string 40 ?0))
 (defvar ngit-hook-output-function)
+(defvar ngit-transport-index-types)
 (defvar ngit-receive--sideband-conn nil)
 
 (defun ngit-receive--output (bytes)
@@ -42,6 +43,9 @@
       (ngit-transport-write conn
                             (ngit-tr--pkt (concat ngit-receive--zero
                                                  " capabilities^{}" suffix "\n"))))
+    ;; A sender must not count on what lies below a cut.
+    (dolist (oid (ngit-shallow-oids repo))
+      (ngit-transport-write conn (ngit-tr--pkt (concat "shallow " oid "\n"))))
     (ngit-transport-write conn "0000")))
 
 (defun ngit-receive--read-lines (conn &optional verbatim)
@@ -178,7 +182,7 @@
       (push head tips))
     (vector (mapcar (lambda (oid) (cons nil oid)) (delete-dups tips))
             nil (make-hash-table :test 'equal) (make-hash-table :test 'equal)
-            (make-hash-table :test 'equal))))
+            (make-hash-table :test 'equal) nil)))
 
 (defun ngit-receive--links (repo hex object)
   (let ((edges (ngit-object-links object)))
@@ -186,18 +190,21 @@
         (assq-delete-all 'commit edges)
       edges)))
 
-(defun ngit-receive--packed-blob-p (repo hit)
-  "Read an existing packed object's type without inflating its contents."
+(defun ngit-receive--packed-base (repo hit)
+  "Return (TYPE . SIZE) of the undeltified entry below the packed object HIT.
+Nothing is inflated.  SIZE is about that of the object itself."
   (when (and (consp hit) (vectorp (car hit)))
     (let* ((pack (car hit))
            (offset (ngit--pack-offset pack (cdr hit)))
-           (left 64) type)
+           (left 64) type size)
       (while (and offset (> left 0))
         (let* ((path (aref pack 0))
                (header (and (<= 12 offset) (< offset (- (ngit-native-file-size path) 20))
                             (ngit-pack--parse-header path offset)))
                (base (and header (aref header 3))))
-          (setq type (and header (aref header 0)) left (1- left))
+          (setq type (and header (aref header 0))
+                size (and header (aref header 1))
+                left (1- left))
           (pcase type
             ('ofs-delta (setq offset (and (< base offset) base)))
             ('ref-delta
@@ -205,19 +212,86 @@
                (setq pack (car parent)
                      offset (and parent (ngit--pack-offset pack (cdr parent))))))
             (_ (setq offset nil)))))
-      (eq type 'blob))))
+      (cons type size))))
 
-(defun ngit-receive--reachable-type (repo frontier hex bin)
+(defun ngit-receive--packed-blob-p (repo hit)
+  "Read an existing packed object's type without inflating its contents."
+  (eq (car (ngit-receive--packed-base repo hit)) 'blob))
+
+(defconst ngit-receive--walk-reads '((blob . 8) (tree . 64))
+  "Reads after which looking for an old object of a type is given up.
+The object is then checked by itself, with everything below it.  Later
+lookups go on from there, so all of them together read history only once.")
+
+(defconst ngit-receive--direct-blob-size (* 1024 1024)
+  "Larger blobs are looked for without a limit rather than read.")
+
+(defun ngit-receive--reachable-commit (repo frontier hex)
+  "Look for commit HEX in FRONTIER, reading only commits and tags."
+  (let ((known (aref frontier 2)) (attempted (aref frontier 3))
+        queue next rest)
+    (dolist (edge (append (aref frontier 0) (reverse (aref frontier 1))))
+      (if (memq (if (stringp (car edge)) (cadr edge) (car edge)) '(nil commit tag))
+          (push edge queue)
+        (push edge rest)))
+    (setq queue (nreverse queue))
+    (while (and (not (gethash hex known)) (or queue next))
+      (unless queue (setq queue (nreverse next) next nil))
+      (let* ((edge (pop queue)) (expected (car edge)) (oid (cdr edge)))
+        (cond
+         ((stringp expected)
+          (dolist (link (ngit-receive--links repo expected oid))
+            (if (memq (car link) '(commit tag)) (push link next) (push link rest))))
+         ((and (not (gethash oid known)) (not (gethash edge attempted))
+               (ngit-hex-p oid 40))
+          (puthash edge t attempted)
+          (let* ((key (ngit-unhex oid))
+                 (object (and (ngit-object-exists-p repo key) (ngit-read-object repo key)))
+                 (type (car object)))
+            (when (and object (or (not expected) (eq expected type)))
+              (puthash oid type known)
+              (cond ((memq type '(commit tag)) (push (cons oid object) queue))
+                    ((eq type 'tree) (push (cons oid object) rest)))))))))
+    ;; Trees come first: they are what is looked for next.
+    (aset frontier 0 (nconc (nreverse rest) queue (nreverse next)))
+    (aset frontier 1 nil)
+    (unless (gethash hex known) (aset frontier 5 t))
+    (gethash hex known)))
+
+(defun ngit-receive--walk-limit (repo hex hit expected)
+  "Return how many reads the search for HEX of type EXPECTED may take, or nil.
+HIT is where the object is stored."
+  (if (and (eq expected 'blob)
+           (> (or (if (and (consp hit) (vectorp (car hit)))
+                      (cdr (ngit-receive--packed-base repo hit))
+                    (let ((path (ngit--find-loose-path repo hex)))
+                      (and path (ngit-native-file-size path))))
+                  0)
+              ngit-receive--direct-blob-size))
+      nil
+    (or (cdr (assq expected ngit-receive--walk-reads)) 64)))
+
+(defun ngit-receive--reachable-type (repo frontier hex bin &optional expected)
+  "Return the type of the old object HEX when FRONTIER leads to it.
+EXPECTED is the type that it should have.  Nil means that it was not found
+with reasonable effort, or is not there; the caller then has to read it."
   (let ((known (aref frontier 2))
         (attempted (aref frontier 3))
-        (blobs (aref frontier 4)))
+        (blobs (aref frontier 4))
+        (limit nil) (reads 0) found)
     (when (and (not (gethash hex known))
                (or (gethash hex blobs) (aref frontier 0) (aref frontier 1))
-               (ngit-object-exists-p repo bin))
+               (setq found (ngit-object-exists-p repo bin)))
       (when (gethash hex blobs)
         (remhash hex blobs)
         (aset frontier 0 (cons (cons 'blob hex) (aref frontier 0))))
-      (while (and (not (gethash hex known))
+      (when (and (memq expected '(nil commit tag)) (not (aref frontier 5)))
+        (ngit-receive--reachable-commit repo frontier hex))
+      ;; Only commits and tags lead to commits.
+      (setq limit (if (eq expected 'commit) 0
+                    (or (gethash hex known)
+                        (ngit-receive--walk-limit repo hex found expected))))
+      (while (and (not (gethash hex known)) (or (not limit) (< reads limit))
                   (or (aref frontier 0) (aref frontier 1)))
         (unless (aref frontier 0)
           (aset frontier 0 (nreverse (aref frontier 1)))
@@ -237,6 +311,7 @@
            ((and (not (gethash oid known)) (not (gethash edge attempted))
                  (ngit-hex-p oid 40))
             (puthash edge t attempted)
+            (setq reads (1+ reads))
             (let* ((key (ngit-unhex oid)) (hit (ngit-object-exists-p repo key)))
               (when hit
                 (let* ((object (if (and (eq expected 'blob)
@@ -250,9 +325,16 @@
                       (aset frontier 0 (cons (cons oid object) (aref frontier 0)))))))))))))
     (gethash hex known)))
 
-(defun ngit-receive--verify (repo commands &optional extra base frontier)
+(defun ngit-receive--verify (repo commands &optional extra base frontier types)
+  "Check that everything COMMANDS and the EXTRA edges need is in REPO.
+TYPES maps the binary name of each received object to its type."
   (let ((seen (make-hash-table :test 'equal))
+        (binary (make-hash-table :test 'equal))
+        (chunks (make-hash-table :test 'equal))
         (strict (make-hash-table :test 'equal))
+        (ngit-object--chunk-cache-clears 0)
+        ;; Trees of a history are deltas of each other; keep the bases.
+        (ngit--pack-cache-limit 32768)
         (pending extra))
     (dolist (edge extra) (puthash (cdr edge) t strict))
     (dolist (cmd commands)
@@ -267,8 +349,12 @@
           (unless (ngit-hex-p hex 40) (ngit--die "fatal: invalid object link"))
           (let* ((bin (ngit-unhex hex))
                  (check (gethash hex strict)))
-            (setq type (and frontier (not check)
-                            (ngit-receive--reachable-type base frontier hex bin)))
+            (cond
+             ;; The indexer has hashed a received blob, and it links nowhere.
+             ((and types (eq (gethash bin types) 'blob)) (setq type 'blob))
+             ((and frontier (not check))
+              (setq type (ngit-receive--reachable-type base frontier hex bin
+                                                       expected))))
             (unless type
               (let ((object (ngit-read-object repo bin)))
                 (unless object (ngit--die "fatal: missing object %s" hex))
@@ -280,10 +366,32 @@
                 (when (and (eq type 'tag)
                            (not (ngit-header (ngit-parse-commit (cdr object)) "object")))
                   (ngit--die "fatal: tag %s has no target" hex))
-                (setq pending (nconc (ngit-receive--links repo hex object) pending))))
+                (setq pending
+                      (nconc
+                       (if (eq type 'tree)
+                           (ngit-receive--tree-edges (cdr object) binary types chunks)
+                         (ngit-receive--links repo hex object))
+                       pending))))
+            (puthash bin type binary)
             (puthash hex type seen)))
         (when (and expected (not (eq expected type)))
           (ngit--die "fatal: object %s is %s, expected %s" hex type expected))))))
+
+(defun ngit-receive--tree-edges (data binary types chunks)
+  "Return the edges of tree DATA that still need to be checked.
+An entry is left out when BINARY says that its object was checked and has
+the type of the entry's mode, or when it is a received blob of TYPES."
+  (let (edges)
+    (ngit-object-tree-each
+     data
+     (lambda (tree bin)
+       (let ((expected (if tree 'tree 'blob)))
+         (unless (eq (gethash bin binary) expected)
+           (if (and types (not tree) (eq (gethash bin types) 'blob))
+               (puthash bin 'blob binary)
+             (push (cons expected (ngit-object--hex bin)) edges)))))
+     chunks)
+    (nreverse edges)))
 
 (defun ngit-receive--non-fast-forwards (repo commands)
   (when (ngit-config-bool repo "receive.denyNonFastForwards" nil)
@@ -308,7 +416,9 @@
           (progn
             (when (< (ngit-receive--copy-pack path (ngit-config-int repo "receive.maxInputSize" 0)) 12)
               (signal 'ngit-receive-early-eof nil))
-            (let* ((indexed (ngit-tr--index-received-pack repo path idx))
+            (let* ((types (make-hash-table :test 'equal))
+                   (indexed (let ((ngit-transport-index-types types))
+                              (ngit-tr--index-received-pack repo path idx)))
                    (checked (copy-sequence repo))
                    (pack (ngit--open-pack idx))
                    (ngit--pack-order nil)
@@ -325,7 +435,7 @@
                                       (ngit-native-read-bytes idx (+ 1032 (* 20 i)) 20)))
                            objects))
                    objects))
-               repo frontier)
+               repo frontier types)
               (let ((non-fast-forwards (ngit-receive--non-fast-forwards checked commands)))
                 (ngit-native-close path)
                 (ngit-native-close idx)

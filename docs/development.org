@@ -641,6 +641,9 @@ sh test/commit-attr-summary.sh  # commit summaries with index-only .gitattribute
 sh test/switch-dwim.sh          # checkout/switch name resolution: tags and commits before remote guesses
 sh test/clone-checkout-parallel.sh # clone's checkout: git, one process and several; failures and hostile trees
 python3 test/pack-index-parallel.py # received packs indexed by several processes; bad deltas (needs strace)
+sh test/push-fork.sh               # a local push forks its receive-pack: hooks, options, odd names, like git
+python3 test/receive-verify.py     # incomplete, wrongly typed and corrupt pushes are refused
+python3 test/push-random.py        # random histories pushed between ngit and git; incomplete packs, shallow receivers
 sh test/reset-symlink-dirs.sh   # refresh with symbolic links as leading directories
 sh test/log-commit-graph.sh     # walks over a current, stale, removed and tampered commit-graph
 sh test/diff-attr-index.sh      # log, show and two-tree diffs ignore index-only .gitattributes

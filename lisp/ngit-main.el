@@ -165,6 +165,8 @@ tools/compile.el also concatenates their byte code into ngit-core.elc.")
 (declare-function ngit-main "ngit-cli" (args))
 (declare-function ngit-native-read-environment "ngit-native" ())
 (declare-function ngit-server-main "ngit-server" (args from-image))
+(declare-function ngit-transport-fork-prepare "ngit-transport-process" (args))
+(declare-function ngit-transport-fork-discard "ngit-transport-process" ())
 
 (defun ngit-main--from-image ()
   (when (equal (nth 2 (member "--" command-line-args)) "@server")
@@ -187,7 +189,15 @@ tools/compile.el also concatenates their byte code into ngit-core.elc.")
   (ngit-native-read-environment)
   (let ((args (ngit-main--args)))
     (ngit-main--load ngit-native--dir args t)
-    (kill-emacs (ngit-main args))))
+    ;; Before anything is read: see `ngit-transport-fork-prepare'.
+    (if (not (and (member "push" args) (featurep 'ngit-transport-process)))
+        (kill-emacs (ngit-main args))
+      ;; Both sides of a push are short; a collection costs more than it frees.
+      (setq gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024)))
+      (ngit-transport-fork-prepare args)
+      (let ((status (ngit-main args)))
+        (ngit-transport-fork-discard)
+        (kill-emacs status)))))
 
 (unless ngit-main--building-image
   (let ((args (ngit-main--args))
