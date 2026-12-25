@@ -460,7 +460,8 @@ in the last head or 2 when the strategy gives up."
         ((and ff (equal common tips))
          (ngit--emit "Fast-forwarding to: " name "\n")
          (setq table (funcall tables remote) tips (list remote))
-         (ngit-octopus--check repo index original table nil))
+         (ngit-octopus--check repo index original table nil)
+         (setq ngit-octopus--written nil))
         (t
          (setq ff nil)
          (ngit--emit "Trying simple merge with " name "\n")
@@ -468,6 +469,9 @@ in the last head or 2 when the strategy gives up."
                        table (mapcar tables common) (funcall tables remote))))
            (setq table (car step) unmerged (cdr step))
            (ngit-octopus--check repo index original table unmerged)
+           ;; This round's read-tree takes the files of earlier rounds out
+           ;; of a sparse checkout again.
+           (setq ngit-octopus--written nil)
            (when unmerged
              (ngit--emit "Simple merge did not work, trying automatic merge.\n")
              (let (left)

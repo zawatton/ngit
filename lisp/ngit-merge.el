@@ -53,9 +53,11 @@ already waited comes back when RUN moves HEAD."
                       (unless (equal (cadr err) "")
                         (ngit-native-write-stderr (concat (cadr err) "\n")))
                       (or (nth 2 err) 128))))))
-    ;; While the merge stays open the stash waits for the commit.
+    ;; While the merge stays open the stash waits for the commit.  A squash
+    ;; that could not start (status 2 and more) leaves nothing to commit.
     (when (and (if ngit-merge--stashed
-                   (not (and squash (not (eq ngit-merge--stashed 'forwarded))))
+                   (not (and squash (not (eq ngit-merge--stashed 'forwarded))
+                             (memq status '(0 1))))
                  (and before (not (equal before (ngit-resolve-ref repo "HEAD")))))
                (not (file-exists-p (ngit--merge-file repo "MERGE_HEAD"))))
       (ngit-autostash-finish-merge repo)
