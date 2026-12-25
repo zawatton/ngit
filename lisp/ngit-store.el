@@ -876,7 +876,7 @@ affects speed, since an object's content is fixed."
         (seq-some (lambda (store) (ngit--read-loose store hex))
                   (ngit--repo-alternates repo))
         ;; Git knows the empty tree without its being stored.
-        (and (equal hex "4b825dc642cb6eb9a060e54bf8d69288fbee4904") (cons 'tree ""))
+        (and (equal hex ngit-hash-empty-tree) (cons 'tree ""))
         ;; Only a missing object can reach here; a partial clone fetches it.
         (and (ngit--lazy-fetch repo hex) (ngit-read-object repo bin))
         (error "fatal: Not a valid object name %s" hex))))

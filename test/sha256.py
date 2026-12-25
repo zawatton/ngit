@@ -143,6 +143,11 @@ def part_local(base):
             "tag -a -m ann annotated", "show annotated", "rev-list --all",
             "rev-list --objects --all", "config extensions.objectformat"):
         p.both(command)
+    # Git knows the empty tree without its being stored.
+    empty = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    for command in ("diff --stat %s HEAD", "diff-tree -r %s HEAD", "ls-tree %s",
+                    "commit-tree %s -m x"):
+        p.both(command % empty)
     p.state("first")
     p.write("a", "one\ntwo changed\nthree\n")
     p.write("new", "n\n")
