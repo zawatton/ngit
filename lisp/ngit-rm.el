@@ -8,6 +8,9 @@
 
 ;;; Code:
 
+(autoload 'ngit-sparse-blocked-p "ngit-sparse")
+(autoload 'ngit-sparse-advise "ngit-sparse")
+(autoload 'ngit-sparse-in-p "ngit-sparse")
 (require 'ngit-command-paths)
 (require 'ngit-checkout)
 
@@ -174,12 +177,14 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
 
 (defun ngit-rm--parse (args)
   (let ((cached nil) (recursive nil) (force nil) (dry nil) (quiet nil)
-        (ignore nil) (paths nil) (options t))
+        (ignore nil) (paths nil) (options t) (sparse nil))
     (while args
       (let ((arg (pop args)))
         (cond
          ((and options (ngit--option-stop-p arg)) (setq options nil))
          ((and options (string= arg "--cached")) (setq cached t))
+         ((and options (member arg '("--sparse" "--no-sparse")))
+          (setq sparse (string= arg "--sparse")))
          ((and options (member arg '("-r" "--recursive"))) (setq recursive t))
          ((and options (member arg '("-f" "--force"))) (setq force t))
          ((and options (member arg '("-n" "--dry-run"))) (setq dry t))
@@ -208,7 +213,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
           (or (ngit-cli-options--option-error "rm" arg "error: unknown option `%s'" arg)
               (ngit--die-with 129 "error: unknown option `%s'" arg)))
          (t (push arg paths)))))
-    (list cached recursive force dry quiet ignore (nreverse paths))))
+    (list cached recursive force dry quiet ignore (nreverse paths) sparse)))
 
 (defun ngit-cmd-rm (repo args)
   (ngit-config-entries repo)
@@ -224,7 +229,12 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
            (recur (make-vector (length items) nil))
            (index-file (ngit-index-file repo))
            (lock (ngit-repo-lock repo index-file))
-           (index nil) (old nil) (selected nil) (absorbed nil)
+           (index nil) (old nil) (selected nil) (absorbed nil) (outside nil)
+           (allow (nth 7 parsed))
+           (m (and (not allow) (ngit-sparse-if-enabled repo)))
+           (blocked (cond (allow #'ignore)
+                          (m (lambda (e) (ngit-sparse-blocked-p m e)))
+                          (t (lambda (e) (memq 'skip-worktree (aref e 5))))))
            (selected-names (make-hash-table :test 'equal)))
       (catch 'ngit-rm-finish
         (unwind-protect
@@ -244,7 +254,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                    (if (cdr item)
                       (while (and (< i (length old)) (not exact))
                         (let* ((entry (aref old i)) (path (aref entry 0)))
-                          (when (and (not (memq 'skip-worktree (aref entry 5)))
+                          (when (and (not (funcall blocked entry))
                                      (or (and (not (vectorp (car item)))
                                               (ngit-paths-covers-p literal path))
                                          (eq (ngit-command-path-class (list item) path nil) 'full)))
@@ -275,7 +285,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                     (if (string= literal "")
                         (while (< i (length old))
                           (let* ((entry (aref old i)) (path (aref entry 0)))
-                            (unless (memq 'skip-worktree (aref entry 5))
+                            (unless (funcall blocked entry)
                               (aset seen j t) (aset recur j t)
                               (unless (gethash path selected-names)
                                 (puthash path t selected-names)
@@ -284,7 +294,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                       (while (and (< i (length old))
                                   (string= (aref (aref old i) 0) literal))
                         (let* ((entry (aref old i)) (path (aref entry 0)))
-                          (unless (memq 'skip-worktree (aref entry 5))
+                          (unless (funcall blocked entry)
                             (aset seen j t)
                             (unless (gethash path selected-names)
                               (puthash path t selected-names)
@@ -294,7 +304,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                       (while (and (< i (length old))
                                   (string-prefix-p prefix (aref (aref old i) 0)))
                         (let* ((entry (aref old i)) (path (aref entry 0)))
-                          (unless (memq 'skip-worktree (aref entry 5))
+                          (unless (funcall blocked entry)
                             (aset seen j t) (aset recur j t)
                             (unless (gethash path selected-names)
                               (puthash path t selected-names)
@@ -320,6 +330,13 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
             (let ((i 0))
               (dolist (original paths)
                 (cond
+                 ((and (not (aref seen i)) m
+                       (seq-some (lambda (e)
+                                   (and (ngit-sparse-blocked-p m e)
+                                        (ngit-command-path-class
+                                         (list (nth i items)) (aref e 0) nil)))
+                                 old))
+                  (push original outside))
                  ((and (not (aref seen i)) (not ignore))
                   (ngit-unlock lock)
                   (setq lock nil)
@@ -330,6 +347,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                   (ngit--die "fatal: not removing '%s' recursively without -r"
                              (if (string= original "") "." original))))
                 (setq i (1+ i))))
+            (when outside (ngit-sparse-advise repo (nreverse outside)))
             (when (and (> (length items) (length paths)) (not recursive)
                        (aref recur (length paths)))
               (ngit--die "fatal: not removing '.' recursively without -r"))
@@ -385,7 +403,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                                                     root))
                 (setq lock nil)
                 (aset repo 6 nil)))
-              0)
+              (if outside 1 0))
           (when lock (ngit-unlock lock)))))))
 
 (defun ngit-mv--basename (path)
@@ -437,12 +455,15 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
               (ngit--emit "Renaming " from " to " to "\n"))))))))
 
 (defun ngit-mv--parse (args)
-  (let ((force nil) (ignore nil) (dry nil) (verbose nil) (paths nil) (options t))
+  (let ((force nil) (ignore nil) (dry nil) (verbose nil) (paths nil) (options t)
+        (sparse nil))
     (while args
       (let ((arg (pop args)))
         (cond
          ((and options (ngit--option-stop-p arg)) (setq options nil))
          ((and options (member arg '("-f" "--force"))) (setq force t))
+         ((and options (member arg '("--sparse" "--no-sparse")))
+          (setq sparse (string= arg "--sparse")))
          ((and options (string= arg "-k")) (setq ignore t))
          ((and options (member arg '("-n" "--dry-run"))) (setq dry t))
          ((and options (member arg '("-v" "--verbose"))) (setq verbose t))
@@ -466,7 +487,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
           (or (ngit-cli-options--option-error "mv" arg "error: unknown option `%s'" arg)
               (ngit--die-with 129 "error: unknown option `%s'" arg)))
          (t (push arg paths)))))
-    (list force ignore dry verbose (nreverse paths))))
+    (list force ignore dry verbose (nreverse paths) sparse)))
 
 (defun ngit-mv--path (repo arg)
   "Normalize a filename, retaining mv's outside-repository diagnostic."
@@ -494,7 +515,9 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
            (lock (ngit-repo-lock repo index-file))
            (index nil) (old nil) (plans nil)
            (clean (make-hash-table :test 'eq))
-           (destinations (make-hash-table :test 'equal)))
+           (destinations (make-hash-table :test 'equal))
+           (m (and (not (nth 5 parsed)) (ngit-sparse-if-enabled repo)))
+           (outside nil))
       (unwind-protect
           (progn
             (setq index (ngit-read-index repo) old (aref index 0))
@@ -519,6 +542,14 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                   (when dry
                     (ngit--emit "Checking rename of '" source "' to '" dest "'\n"))
                   (cond
+                   ;; A source that the checkout leaves out has no file to move.
+                   ((and m (null st)
+                         (let ((e (ngit-index-lookup old source)))
+                           (and e (ngit-sparse-blocked-p m e))))
+                    (push (ngit-rm--decode source) outside)
+                    (unless (ngit-sparse-in-p m dest)
+                      (push (ngit-rm--decode dest) outside))
+                    (setq bad 'outside))
                    ((null st) (setq bad "bad source"))
                    ((and (string-prefix-p source dest)
                          (or (= (length source) (length dest))
@@ -560,8 +591,15 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                              (not dst-dir)
                              (not (and dirp (= (length source-args) 1))))
                     (setq bad "destination directory does not exist"))
+                  (when (and (not bad) m)
+                    (let ((from (seq-some (lambda (e) (ngit-sparse-blocked-p m e)) members))
+                          (to (not (ngit-sparse-in-p m (if dirp (concat dest "/.") dest)))))
+                      (when (or from to)
+                        (when from (push (ngit-rm--decode source) outside))
+                        (when to (push (ngit-rm--decode dest) outside))
+                        (setq bad 'outside))))
                   (if bad
-                      (unless ignore
+                      (unless (or ignore (eq bad 'outside))
                         (ngit-unlock lock)
                         (setq lock nil)
                         (ngit--die "fatal: %s, source=%s, destination=%s"
@@ -578,6 +616,12 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
                         (setq dirp nil)))
                     (push (list source dest dirp members) plans)))))
             (setq plans (nreverse plans))
+            (when outside
+              (ngit-sparse-advise repo (sort outside #'string<))
+              (unless ignore
+                (ngit-unlock lock)
+                (setq lock nil)
+                (ngit--die-with 1 "")))
             (when (seq-some (lambda (plan)
                               (seq-some (lambda (entry) (= (aref entry 2) ngit-mode-gitlink))
                                         (nth 3 plan)))

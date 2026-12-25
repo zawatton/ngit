@@ -89,6 +89,14 @@
                          entry))
                      (nreverse paths)))))
             (ngit-wt-setup (ngit-repo-toplevel repo))
+            (unless (or all ignore-skip)
+              (dolist (entry selection)
+                (when (and entry (memq 'skip-worktree (aref entry 5)))
+                  (unless quiet
+                    (ngit-native-write-stderr
+                     (format "git checkout-index: %s has skip-worktree enabled; use '--ignore-skip-worktree-bits' to checkout\n"
+                             (aref entry 0))))
+                  (setq status 1))))
             (dolist (entry selection)
               (when (and entry (or ignore-skip (not (memq 'skip-worktree (aref entry 5)))))
                 (let* ((path (aref entry 0))

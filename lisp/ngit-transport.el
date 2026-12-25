@@ -31,6 +31,8 @@
 (declare-function ngit-tr--inline-adv "ngit-transport-inline" (conn prefixes))
 (declare-function ngit-tr--inline-receive "ngit-transport-inline" (repo conn wants))
 
+(declare-function ngit-sparse-clone "ngit-sparse-cmd")
+
 (defconst ngit-tr--zero "0000000000000000000000000000000000000000")
 (defvar ngit-tr--action "fetch")
 (defvar ngit-tr--upload-program nil)
@@ -1125,7 +1127,7 @@
   (let (bare branch no-checkout no-local no-hardlinks quiet source dest template no-tags single
         (ngit--shared-mode-fixed 'unset)
         shared references dissociate mirror origin separate ref-format parameters reject-shallow
-        unsupported literal local family
+        unsupported literal local family sparse
         recurse shallow-submodules remote-submodules also-filter jobs
         (ngit-tr--fetch-progress nil)
         (ngit-tr--clone t)
@@ -1184,11 +1186,13 @@
               ((equal a "--no-remote-submodules") (setq remote-submodules nil))
               ((equal a "--also-filter-submodules") (setq also-filter t))
               ((equal a "--no-also-filter-submodules") (setq also-filter nil))
-              ((member option '("--filter" "--sparse" "--bundle-uri"))
+              ((equal a "--sparse") (setq sparse t))
+              ((equal a "--no-sparse") (setq sparse nil))
+              ((member option '("--filter" "--bundle-uri"))
                (when (and (member option '("--filter" "--bundle-uri")) (not equals))
                  (unless (pop args) (ngit--option-missing "clone" option)))
                (push option unsupported))
-              ((member a '("--no-filter" "--no-sparse" "--no-bundle-uri"))
+              ((member a '("--no-filter" "--no-bundle-uri"))
                (setq unsupported (delete (concat "--" (substring a 5)) unsupported)))
               ((equal a "--no-tags") (setq no-tags t))
               ((equal a "--tags") (setq no-tags nil))
@@ -1551,6 +1555,9 @@
               (ngit-clone-local-dissociate repo (delq nil (list oid))))
             (setq success t)
             (ngit-transport-junk 'checkout)
+            (when (and sparse (not bare))
+              (require 'ngit-sparse-cmd)
+              (ngit-sparse-clone repo))
             (let ((checkout-oid (and oid (ngit-peel repo oid 'commit))))
               (when (and (not bare) (not no-checkout) checkout-oid)
                 (let ((default-directory (ngit-repo-toplevel repo))

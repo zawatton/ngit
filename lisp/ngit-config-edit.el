@@ -147,7 +147,12 @@ section event and the full key for an entry."
                        value "")
             quote "\n")))
 
-(defun ngit--config-file (repo) (expand-file-name "config" (ngit-repo-commondir repo)))
+(defvar ngit-config-file-override nil
+  "When non-nil, the file that configuration writes go to.")
+
+(defun ngit--config-file (repo)
+  (or ngit-config-file-override
+      (expand-file-name "config" (ngit-repo-commondir repo))))
 
 (defun ngit--config-write (repo text &optional path)
   (let* ((file (or path (ngit--config-file repo)))

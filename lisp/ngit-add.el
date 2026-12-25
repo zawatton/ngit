@@ -14,6 +14,10 @@
 
 ;;; Code:
 
+(autoload 'ngit-sparse-blocked-p "ngit-sparse")
+(autoload 'ngit-sparse-advise "ngit-sparse")
+(declare-function ngit-command-path-class "ngit-command-paths")
+(declare-function ngit-command-path-items "ngit-command-paths")
 (require 'ngit-write)
 
 (defun ngit--pathspec-item (repo arg)
@@ -95,6 +99,25 @@ bit of regular index entries."
       (if (= chmod ?+) (logior mode #o111) (logand mode (lognot #o111)))
     mode))
 
+(defvar ngit-add--allow-sparse nil
+  "Non-nil under --sparse: update entries outside the sparse checkout too.")
+
+(defvar ngit-add--outside nil
+  "Items that matched only paths outside the sparse checkout, so far.")
+
+(defun ngit-add--outside-arguments (repo paths entries m)
+  "Return the PATHS that match ENTRIES only outside the checkout of M."
+  (let ((out nil))
+    (dolist (arg paths (nreverse out))
+      (let ((items (ngit-command-path-items repo (list arg) t))
+            (inside nil) (outside nil) (i 0))
+        (while (and (not inside) (< i (length entries)))
+          (let ((e (aref entries i)))
+            (when (and e (ngit-command-path-class items (aref e 0) nil))
+              (if (ngit-sparse-blocked-p m e) (setq outside t) (setq inside t))))
+          (setq i (1+ i)))
+        (when (and outside (not inside)) (push arg out))))))
+
 (defun ngit-add-tracked (repo index entries items root checked log dry-run &optional intent errors)
   "Stage changes to the tracked ENTRIES (a vector, updated in place)
 covered by ITEMS: removed paths become nil, changed ones new entries.
@@ -104,13 +127,20 @@ Return the list of items that matched an entry."
   (let* ((filemode (ngit-config-bool repo "core.filemode" t))
          (all (member "" items))
          (matched nil) (k 0) (n (length entries))
+         (sparse (and (not ngit-add--allow-sparse) (ngit-sparse-if-enabled repo)))
          (wanted (and (not all) (ngit--covered-entries entries items))))
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (while (< k n)
       (let* ((e (aref entries k))
              (name (aref e 0))
              (covering (or all (and (aref wanted k) (ngit--matching-items items name)))))
-        (when (and covering (not (memq 'skip-worktree (aref e 5))))
+        (when (and covering sparse (not all) (ngit-sparse-blocked-p sparse e))
+          (dolist (item covering)
+            (unless (member item ngit-add--outside) (push item ngit-add--outside))))
+        (when (and covering
+                   (not (if sparse (ngit-sparse-blocked-p sparse e)
+                          (and (not ngit-add--allow-sparse)
+                               (memq 'skip-worktree (aref e 5))))))
           (when (> (aref e 3) 0)
             (let* ((group (ngit-index-group entries k)) (j (1+ k))
                    (ours (aref (cdr group) 2)))
@@ -364,7 +394,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
 (defun ngit-cmd-add (repo args)
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (chmod nil) (renormalize nil) (ignore-errors nil)
-        (warn-embedded t) (paths nil))
+        (warn-embedded t) (paths nil) (allow-sparse nil))
     (while args
       (setq args (ngit--short-options args "add" "AuvnfN" "" nil))
       (let ((a (pop args)))
@@ -374,6 +404,8 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
               ((string= a "--no-renormalize") (setq renormalize nil))
               ((string= a "--ignore-errors") (setq ignore-errors 'yes))
               ((string= a "--no-ignore-errors") (setq ignore-errors 'no))
+              ((string= a "--sparse") (setq allow-sparse t))
+              ((string= a "--no-sparse") (setq allow-sparse nil))
               ((member a '("-v" "--verbose")) (setq verbose t))
               ((member a '("-n" "--dry-run")) (setq dry-run t))
               ((member a '("-f" "--force")) (setq force t))
@@ -438,6 +470,10 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                     (when (or verbose dry-run)
                       ;; Git's add_to_index() and update_callback() print raw paths.
                       (ngit--emit what " '" path "'\n"))))
+             (ngit-add--allow-sparse allow-sparse)
+             (ngit-add--outside nil)
+             (held nil)
+             (skipping (and (not allow-sparse) (ngit-sparse-if-enabled repo)))
              (_ (ngit--check-pathspecs repo items names))
              (errors (and ignore-errors (list nil)))
              (matched (if renormalize
@@ -448,6 +484,12 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
           (let ((r (ngit-add-untracked repo items (ngit--tracked-set (aref index 0)))))
             (setq ignored (nth 1 r) matched (append (nth 2 r) matched))
             (dolist (p (car r))
+             (if (and skipping (not (ngit-sparse-in-p skipping p)))
+                 (progn
+                   (push p held)
+                   (dolist (item items)
+                     (unless (member item ngit-add--outside)
+                       (push item ngit-add--outside))))
               (let* ((nested (= (aref p (1- (length p))) ?/))
                      (name (if nested (substring p 0 -1) p))
                      (st (ngit-wt-lstat name)))
@@ -475,9 +517,9 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                               (t (ngit--new-entry repo name st filemode nil dry-run)))))
                     (when new (push new new-entries))))
                 (when root (ngit-ct-invalidate root name))
-                (funcall log "add" p)))))
+                (funcall log "add" p))))))
         (dolist (item items)
-          (unless (or renormalize (member item matched))
+          (unless (or renormalize (member item matched) (member item ngit-add--outside))
             (let ((display (ngit-add--spelling names item)))
               (if (and update (ngit-wt-lstat item))
                   (ngit--die "error: pathspec '%s' did not match any file(s) known to git" display)
@@ -491,13 +533,23 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                             result-entries
                             root checked
                             (prog1 chmod-lock (setq chmod-lock nil))))
-        (when ignored
+        (when (consp ignored)
           (ngit--flush)
           (ngit-native-write-stderr
            (concat "The following paths are ignored by one of your .gitignore files:\n"
                    (mapconcat (lambda (p) (concat (decode-coding-string p 'utf-8) "\n")) ignored "")
                    "hint: Use -f if you really want to add them.\n"
                    "hint: Disable this message with \"git config advice.addIgnoredFile false\"\n")))
+        (when skipping
+          ;; Arguments that match only tracked paths outside the checkout are
+          ;; listed, then every untracked path that was left out.
+          (let ((only (ngit-add--outside-arguments repo paths result-entries skipping)))
+            (when only
+              (ngit-sparse-advise repo only)
+              (setq ignored (or ignored 'outside))))
+          (when held
+            (ngit-sparse-advise repo (sort held #'string<))
+            (setq ignored (or ignored 'outside))))
         (when chmod-errors
           (dolist (path chmod-errors)
             (ngit-native-write-stderr

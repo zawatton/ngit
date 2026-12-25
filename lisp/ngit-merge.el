@@ -397,6 +397,7 @@ REMOTE is a commit or a list of commits."
       (ngit--append-reflog repo "HEAD" head head (ngit-ident repo "COMMITTER")
                            (concat "reset: moving to " (or target "HEAD"))))
     (ngit-commit-clear-merge-state repo)
+    (when (ngit-sparse-if-enabled repo) (ngit-sparse-after repo))
     (when (ngit--merge-autostash-waiting-p repo)
       ;; `reset --merge REV' abandons the merge; `merge --abort' undoes it.
       (ngit-autostash-finish-merge repo (and target t)))

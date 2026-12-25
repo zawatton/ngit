@@ -879,6 +879,7 @@ Each object is also verified against its SHA-1 before it is printed."
 
 (autoload 'ngit-cmd-check-attr "ngit-check-attr")
 (autoload 'ngit-cmd-check-ignore "ngit-check-ignore")
+(autoload 'ngit-cmd-sparse-checkout "ngit-sparse-cmd")
 (autoload 'ngit-cmd-check-ref-format "ngit-check-ref-format")
 (autoload 'ngit-cmd-var "ngit-var")
 (autoload 'ngit-cmd-stripspace "ngit-stripspace")
@@ -955,6 +956,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("config" . ngit-cmd-config-write)
     ("check-attr" . ngit-cmd-check-attr)
     ("check-ignore" . ngit-cmd-check-ignore)
+    ("sparse-checkout" . ngit-cmd-sparse-checkout)
     ("check-ref-format" . ngit-cmd-check-ref-format)
     ("var" . ngit-cmd-var)
     ("stripspace" . ngit-cmd-stripspace)

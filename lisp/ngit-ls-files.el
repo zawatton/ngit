@@ -87,15 +87,28 @@
                             (aref entry 1)))))))))
 
 ;;;###autoload
+(defun ngit-ls-files--tagged (tags entry tag index)
+  "Return ENTRY, with the -t or -v letter TAG added in slot 7 when TAGS.
+Under -v the letter is lower case for an assume-unchanged entry of INDEX."
+  (if (not tags) entry
+    (let ((pos (aref entry 4)))
+      (when (and (eq tags 'valid)
+                 (or (memq 'assume-unchanged (aref entry 5))
+                     (and pos (>= (aref (aref index 1) (+ pos 60)) 128))))
+        (setq tag (downcase tag))))
+    (vector (aref entry 0) (aref entry 1) (aref entry 2) (aref entry 3)
+            (aref entry 4) (aref entry 5) (and (> (length entry) 6) (aref entry 6))
+            tag)))
+
 (defun ngit-cmd-list-files (repo args)
   "Implement ls-files selection and invocation-relative display."
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
         (eol nil) (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil)
-        (recurse nil))
+        (recurse nil) (tags nil))
     (when (and (member "--recurse-submodules" args) (member "--error-unmatch" args))
       (ngit--die "fatal: ls-files --recurse-submodules does not support --error-unmatch"))
     (while args
-      (setq args (ngit--short-options args "ls-files" "sumdociz" "" nil))
+      (setq args (ngit--short-options args "ls-files""sumdociztv" "" nil))
       (let ((arg (pop args)))
         (cond ((ngit--option-stop-p arg) (setq paths (append (nreverse paths) args) args nil))
               ((member arg '("-s" "--stage")) (setq stage t cached t))
@@ -105,6 +118,9 @@
               ((member arg '("-o" "--others")) (setq others t))
               ((member arg '("-c" "--cached")) (setq cached t))
               ((member arg '("-i" "--ignored")) (setq ignored t))
+              ((string= arg "-t") (setq tags 'status cached (or cached stage)))
+              ((string= arg "-v") (setq tags 'valid cached (or cached stage)))
+              ((member arg '("--sparse" "--no-sparse")) nil)
               ((string= arg "--eol") (setq eol t))
               ((string= arg "--no-eol") (setq eol nil))
               ((string= arg "--directory") (setq directory t))
@@ -143,6 +159,7 @@
                                       (equal (getenv "GIT_LITERAL_PATHSPECS") "1"))
                                   path (concat ":()" path))) paths)))
            (entries (ngit-index-entries repo))
+           (index (and tags (ngit-read-index repo)))
            (changes (and modified (ngit-wt-changes repo nil t)))
            (filemode (and modified (ngit-config-bool repo "core.filemode" t)))
            (changed (make-hash-table :test 'equal))
@@ -166,19 +183,26 @@
       (let ((i 0))
         (while (< i (length entries))
           (let* ((entry (aref entries i)) (path (aref entry 0))
-                 (missing (and deleted (not (ngit-wt-lstat path))))
+                 (skipped (memq 'skip-worktree (aref entry 5)))
+                 (missing (and deleted (not skipped) (not (ngit-wt-lstat path))))
                  (excluded (and ignored
                                 (let* ((dir (or (file-name-directory path) ""))
                                        (ctx (ngit--ignore-context repo dir)))
                                   (or (cdr ctx) (ngit-excluded-p (car ctx) path (length dir) nil))))))
             (when (and (or (not ignored) excluded)
                        (or (not unmerged) (/= (aref entry 3) 0)))
-              (when (or cached unmerged) (push (cons path entry) names))
-              (when missing (push (cons path entry) names))
-              (when (and modified (gethash path changed)
+              (when (or cached unmerged)
+                (push (cons path (ngit-ls-files--tagged
+                                  tags entry (cond ((/= (aref entry 3) 0) ?M)
+                                                   (skipped ?S) (t ?H))
+                                  index))
+                      names))
+              (when missing
+                (push (cons path (ngit-ls-files--tagged tags entry ?R index)) names))
+              (when (and modified (not skipped) (gethash path changed)
                          (or (= (aref entry 3) 0)
                              (ngit-ls-files--stage-modified-p repo entry filemode)))
-                (push (cons path entry) names))))
+                (push (cons path (ngit-ls-files--tagged tags entry ?C index)) names))))
           (setq i (1+ i))))
       (setq names (nreverse names))
       (when (and recurse
@@ -210,6 +234,8 @@
                (modes nil) (i 0))
           (dolist (pair selected)
             (let ((entry (cdr pair)))
+              (when tags
+                (ngit--emit (if (and entry (> (length entry) 7)) (string (aref entry 7)) "?") " "))
               (when (and stage entry)
                 (let* ((mode (aref entry 2))
                        (octal (or (cdr (assq mode modes))

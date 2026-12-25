@@ -115,6 +115,11 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-switch.el= — switch and checkout of branches: twoway merge
   carrying local changes, overwrite/untracked refusals, tracking DWIM,
   detached HEAD advice and orphaned-commit warnings.
+- =lisp/ngit-sparse.el=, =lisp/ngit-sparse-cmd.el= — sparse checkouts: cone and
+  pattern matching, applying them to an index and work tree, reading a sparse
+  index, and the =sparse-checkout= command.  Loaded only when
+  =core.sparseCheckout= is set; commands that write the work tree withhold
+  outside paths and then settle the rest.
 - =lisp/ngit-rm.el= — rm (up-to-date and staged-content checks, directory
   removal) and mv (files, directories, into a directory, case-only renames).
 - =lisp/ngit-restore.el= — restore of the index and/or work tree from the
@@ -658,6 +663,7 @@ NGIT_FUZZ_NUMSTAT=1 sh test/xdiff-fuzz.sh 1000  # diffstat line counts against g
 sh test/hunk-utf8-check.sh # hunk headers with multibyte/invalid UTF-8 (needs python3)
 sh test/untracked-cache.sh [PAUSE] # core.untrackedCache reuse and invalidation against git
 sh test/commit-attr-summary.sh  # commit summaries with index-only .gitattributes
+python3 test/sparse-checkout.py  # sparse checkouts: a table against git, then git and ngit alternating at random
 sh test/switch-dwim.sh          # checkout/switch name resolution: tags and commits before remote guesses
 sh test/clone-checkout-parallel.sh # clone's checkout: git, one process and several; failures and hostile trees
 python3 test/pack-index-parallel.py # received packs indexed by several processes; bad deltas (needs strace)

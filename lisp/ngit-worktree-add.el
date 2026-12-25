@@ -111,6 +111,20 @@
             (ngit-worktree-cmd--delete-directory entry)
           (ngit-delete-file entry))))))
 
+(defun ngit-worktree-add--copy-sparse (repo admin)
+  "Give the new worktree at ADMIN the sparse checkout settings of REPO's."
+  (dolist (name (list (and (ngit-config-bool repo "extensions.worktreeConfig" nil)
+                           "config.worktree")
+                      (and (ngit-config-bool repo "core.sparseCheckout" nil)
+                           "info/sparse-checkout")))
+    (let ((source (and name (expand-file-name name (ngit-repo-gitdir repo))))
+          (target (and name (expand-file-name name admin))))
+      (when (and source (file-exists-p source))
+        (unless (file-directory-p (file-name-directory target))
+          (ngit-repo-make-directory repo (file-name-directory target)))
+        (ngit-write-file target (ngit--read-file source))
+        (ngit--config-invalidate)))))
+
 (defun ngit-worktree-add--create (repo path raw-head hex checkout quiet reason)
   (let* ((admin (ngit-worktree-add--reserve repo path))
          (gitfile (expand-file-name ".git" path))
@@ -132,6 +146,7 @@
           (setq created-file t)
           (ngit-write-file (expand-file-name "commondir" admin) "../..\n")
           (ngit-repo-make-directory repo (expand-file-name "refs" admin))
+          (ngit-worktree-add--copy-sparse repo admin)
           (let ((view (ngit--make-repo admin (file-name-as-directory path))))
             (ngit-worktree-add--write-initial-head repo view raw-head)
             (let ((ident (and hex (ngit-ident repo "COMMITTER"))))

@@ -14,6 +14,12 @@
 
 (require 'ngit-store)
 
+(declare-function ngit-config-bool "ngit-config")
+(declare-function ngit--die "ngit-core")
+(declare-function ngit-sparse-load "ngit-sparse")
+(declare-function ngit-sparse-clear-present "ngit-sparse")
+(declare-function ngit-sparse-expand "ngit-sparse")
+
 (defun ngit-index-file (repo)
   (let ((env (getenv "GIT_INDEX_FILE")))
     (if (and env (not (string= env "")))
@@ -113,7 +119,8 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                          (count (ngit--be32 raw 8))
                          (entries (make-vector count nil))
                          (pos 12) (k 0) (prev "") (tree nil) (undo nil) (unmerged nil)
-                         (end (- (length raw) 20)))
+                         (end (- (length raw) 20))
+                         (sparse-dirs nil))
                     (unless (memq version '(2 3 4))
                       (error "fatal: index file has unsupported version %d" version))
                     (while (< k count)
@@ -144,7 +151,7 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                         (when (/= 0 stage)
                           (push (aref entries k) unmerged))
                         (setq prev name pos next k (1+ k))))
-                    (while (< (+ pos 8) end)
+                    (while (<= (+ pos 8) end)
                       (let ((sig (substring raw pos (+ pos 4)))
                             (len (ngit--be32 raw (+ pos 4))))
                         ;; Parsed on demand by `ngit-index-cache-tree'.
@@ -152,15 +159,47 @@ data; UNMERGED lists the original stage 1-3 entries in index order."
                           (setq tree (cons (+ pos 8) len)))
                         (when (string= sig "REUC")
                           (setq undo (substring raw (+ pos 8) (+ pos 8 len))))
+                        ;; A lower case signature marks an extension that a
+                        ;; reader must understand.
+                        (when (<= ?a (aref sig 0) ?z)
+                          (if (string= sig "sdir")
+                              (setq sparse-dirs t)
+                            (ngit-native-write-stderr
+                             (format "error: index uses %s extension, which we do not understand\n"
+                                     sig))
+                            (ngit--die "fatal: index file corrupt")))
                         (setq pos (+ pos 8 len))))
                     (let ((index (vector entries raw version tree (car mtime) (cdr mtime)
                                          (nl-ffi-memory-address native) tree undo
                                          (nreverse unmerged) native)))
+                      (when sparse-dirs
+                        (require 'ngit-sparse)
+                        (ngit-sparse-expand repo index))
+                      (when (and (ngit-repo-toplevel repo)
+                                 (ngit-config-bool repo "core.sparseCheckout" nil)
+                                 (not (ngit-config-bool
+                                       repo "sparse.expectFilesOutsideOfPatterns" nil)))
+                        (require 'ngit-sparse)
+                        (ngit-sparse-clear-present repo index))
                       (when ngit-index-read-observer
                         (funcall ngit-index-read-observer index))
                       (setq result index))))
                    (ngit-native-close file)
                    (unless result (nl-ffi-memory-release native)))))))))
+
+(defvar ngit-merge--restoring-local nil
+  "Non-nil while a stash is applied: uncommitted changes are written out
+wherever they are, sparse checkout or not.")
+
+(defun ngit-sparse-if-enabled (repo)
+  "Return REPO's sparse matcher, or nil when the checkout is not sparse."
+  (and (ngit-config-bool repo "core.sparseCheckout" nil)
+       (progn (require 'ngit-sparse) (ngit-sparse-load repo))))
+
+(autoload 'ngit-sparse-in-p "ngit-sparse")
+(autoload 'ngit-sparse-after "ngit-sparse")
+(autoload 'ngit-sparse-withhold "ngit-sparse")
+(autoload 'ngit-sparse-mark-entry "ngit-sparse")
 
 (defun ngit-index-entries (repo) (aref (ngit-read-index repo) 0))
 
