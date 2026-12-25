@@ -39,7 +39,7 @@ have already contributed all their complete entries to that walk."
     (while (< at end)
       (let* ((chunk (substring data at (min end (+ at window))))
              (known (and chunks (gethash chunk chunks)))
-             (limit (- (length chunk) 21)) (pos 0) nul)
+             (limit (- (length chunk) 1 ngit-hash-raw)) (pos 0) nul)
         (if known (setq pos known)
           (while (and (< pos limit)
                       (setq nul (string-search "\0" chunk pos)) (<= nul limit))

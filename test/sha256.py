@@ -736,10 +736,59 @@ def part_negative(base):
         del failures[before:]
 
 
+def part_scale(base):
+    """Large trees, many commits, several stashes and long reflogs."""
+    p = Pair(base, "scale")
+    p.git("init -q --object-format=sha256")
+    for i in range(400):
+        p.write("wide/%s%03d" % ("n" * (i % 23), i), "%d\n" % i)
+        p.write("d%d/e%d/f" % (i % 7, i % 90), "%d\n" % i)
+    p.git("add .")
+    p.git("commit -qm c0")
+    for i in range(1, 45):
+        p.write("wide/%s%03d" % ("n" * (i % 23), i), "changed %d\n" % i)
+        p.write("top%d" % (i % 60), "%d\n" % i)
+        p.git("add .")
+        p.git("commit -qm c%d" % i)
+        if i % 5 == 0:
+            p.git("branch b%d" % i)
+            p.git("tag -a -m t%d t%d" % (i, i))
+    walks = ("rev-list --objects --all", "rev-list --objects b10..b30",
+             "rev-list --count --all", "fsck", "log --oneline --all -- wide/nn002",
+             "ls-tree -r b20", "diff --stat b5 b40", "describe --all b30 b40~3")
+    for command in walks:
+        p.both(command)
+    for i in range(4):
+        p.write("top1", "stash %d\n" % i)
+        p.both("stash push -m s%d" % i)
+    for command in ("stash list", "stash drop", "stash list", "stash drop stash@{1}",
+                    "stash list", "log -g --format=%H%x20%gs refs/stash",
+                    "stash pop", "stash list", "checkout top1", "stash pop",
+                    "stash list", "checkout top1", "reflog delete HEAD@{2}",
+                    "reflog -5", "reflog expire --expire=now b5", "log -g -3 --oneline"):
+        p.both(command)
+    p.state("before gc")
+    p.both("gc -q")
+    for command in walks:
+        p.both(command)
+    p.both("prune --expire=now")
+    p.both("-c protocol.version=2 clone -q --no-local --single-branch -b b20 . ../part")
+    p.both("-C ../part rev-list --objects --all")
+    p.both("-C ../part fetch -q origin b40:b40")
+    p.both("-C ../part fsck")
+    p.both("-C ../part push -q origin b40:refs/heads/again")
+    p.both("clone -q --no-local --depth 3 file://. ../shallow", quiet_err=True)
+    p.both("fsck --full")
+    r = run(GIT, ["fsck", "--strict"], p.dirs[1])
+    if r[0]:
+        failures.append("scale fsck %r" % (r[2][:400],))
+
+
 PARTS = {"init": part_init, "local": part_local, "work": part_work,
          "gc": part_gc, "nested": part_nested,
          "transport": part_transport, "packed": part_packed,
-         "random": part_random, "widths": part_widths, "bundle": part_bundle, "commands": part_commands, "history": part_history, "thin": part_thin, "http": part_http, "refuse": part_refuse, "negative": part_negative}
+         "random": part_random, "widths": part_widths, "bundle": part_bundle, "commands": part_commands, "history": part_history, "thin": part_thin,
+         "scale": part_scale, "http": part_http, "refuse": part_refuse, "negative": part_negative}
 
 
 def main():

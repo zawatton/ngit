@@ -708,7 +708,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
               (ngit--die-with 1 "error: stash reflog changed while dropping entry"))
             (dolist (line lines)
               (unless (= i remove)
-                (push (concat prev (substring line 40) "\n") out)
+                (push (concat prev (substring line ngit-hash-hex) "\n") out)
                 (setq prev (substring line (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))))
               (setq i (1+ i)))
             (let ((lock (ngit-repo-lock repo (ngit--stash-log-file repo))))
