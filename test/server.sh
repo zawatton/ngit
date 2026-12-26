@@ -4,6 +4,7 @@ set -eu
 ulimit -v 8388608
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 exec python3 - "$root" <<'PY'
+import array
 import concurrent.futures
 import ctypes
 import os
@@ -14,7 +15,9 @@ import select
 import shlex
 import shutil
 import signal
+import socket as sockets
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -352,11 +355,16 @@ printf 'pre-commit ran\n' >&2
             old = command(*args, mode='shell', preexec_fn=close_descriptor)
             same(old, command(*args, preexec_fn=close_descriptor), f'closed fd {descriptor}')
 
+        # Linux compares the descriptors in flight of all the user's processes
+        # with this limit: a low one makes the client run the command itself
+        # while other tests run.
+        file_limit = min(5000, resource.getrlimit(resource.RLIMIT_NOFILE)[1])
+
         def settings():
             os.umask(0o077)
             os.nice(5)
             os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-            resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+            resource.setrlimit(resource.RLIMIT_NOFILE, (file_limit, file_limit))
             signal.signal(signal.SIGUSR1, signal.SIG_IGN)
 
         fixture = base / 'write'
@@ -428,13 +436,56 @@ printf 'pre-commit ran\n' >&2
         assert re.search(r'^Umask:\s+0077$', child_status, re.M)
         ignored = int(re.search(r'^SigIgn:\s+(\w+)$', child_status, re.M)[1], 16)
         assert ignored & (1 << (signal.SIGUSR1 - 1))
-        assert resource.prlimit(child, resource.RLIMIT_NOFILE) == (128, 128)
+        assert resource.prlimit(child, resource.RLIMIT_NOFILE) == (file_limit, file_limit)
         assert os.getpriority(os.PRIO_PROCESS, child) == min(19, os.getpriority(os.PRIO_PROCESS, 0) + 5)
         assert os.sched_getaffinity(child) == {min(os.sched_getaffinity(0))}
         client.kill()
         client.communicate(timeout=5)
         until(lambda: not Path(f'/proc/{child}').exists())
         assert client.returncode == -signal.SIGKILL
+
+        def refused_descriptor():
+            """Ask for a command whose worker cannot pass a descriptor back."""
+            address, = image.parent.glob('s-*')
+            ours, theirs = sockets.socketpair()
+            asker = os.fork()
+            if asker == 0:
+                answer = b'failed'
+                try:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (3000, 3000))
+                    os.chdir(address.parent)
+                    peer = sockets.socket(sockets.AF_UNIX)
+                    peer.settimeout(8)
+                    peer.connect(address.name)
+                    os.chdir(repo)
+                    words = ['rev-parse', 'HEAD'] + ['%s=%s' % pair for pair in env.items()]
+                    body = b''.join(os.fsencode(word) + b'\0' for word in words)
+                    null = os.open('/dev/null', os.O_RDWR)
+                    peer.sendmsg([struct.pack('=4I', len(body), 2, 7, 0)],
+                                 [(sockets.SOL_SOCKET, sockets.SCM_RIGHTS,
+                                   array.array('i', [null, null, null, os.open('.', os.O_PATH)]))])
+                    theirs.send(b'1')
+                    theirs.recv(1)
+                    peer.sendall(body)
+                    answer = peer.recv(8)
+                finally:
+                    theirs.send(b'=' + answer)
+                    os._exit(0)
+            first, second = sockets.socketpair()
+            with ours, theirs, first, second:
+                ours.settimeout(10)
+                assert ours.recv(1) == b'1'
+                for _ in range(16):
+                    first.sendmsg([b'x'], [(sockets.SOL_SOCKET, sockets.SCM_RIGHTS,
+                                            array.array('i', [0] * 200))])
+                ours.send(b'2')
+                answer = ours.recv(16)
+            os.waitpid(asker, 0)
+            return answer
+        # An explicit decline lets the client run the command itself.
+        if os.getuid() != 0 and file_limit >= 3000:
+            assert refused_descriptor() == b'=\0'
+        same(head, command('rev-parse', 'HEAD'), 'after a refused descriptor')
 
         client = blocked()
         child = until(lambda: worker(pid))

@@ -352,7 +352,12 @@ The daemon keeps the values of the shell that started it."
       (ptr-write-u8 ngit-server--memory 0 0)
       (ngit-server--send fd ngit-server--memory 1)
       (ngit-server--exit 1))
+    ;; Linux refuses to pass a descriptor while the user has more of them in
+    ;; flight than the limit of open files, which is the client's by now.
+    ;; Nothing has run yet: decline, and the client runs the command itself.
     (unless (ngit-server--accept fd daemon-fd)
+      (ptr-write-u8 ngit-server--memory 0 0)
+      (ngit-server--send fd ngit-server--memory 1)
       (ngit-server--exit 1))
     (ngit-server--call 3 daemon-fd)
     (let ((binary (file-symlink-p "/proc/self/exe")))
