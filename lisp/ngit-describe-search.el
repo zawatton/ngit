@@ -15,6 +15,20 @@
                   (nth 1 (ngit--split-ident (or (ngit-header parsed "tagger") ""))) hex))
       (vector hex (substring (car ref) 10) nil 0 hex))))
 
+(defvar ngit-describe--peeled (make-hash-table :test 'equal)
+  "Object name -> its peeled name; objects never change.")
+
+(defun ngit-describe--peel (repo hex)
+  "Like `ngit-peel' to a non-tag, but read only tags.
+Many refs name the same object, and the type of a packed one is known from
+its entry headers."
+  (or (gethash hex ngit-describe--peeled)
+      (puthash hex
+               (if (eq (ngit--object-type repo hex) 'tag)
+                   (ngit-peel repo hex nil)
+                 hex)
+               ngit-describe--peeled)))
+
 (defun ngit-describe--name (repo ref all matches excludes)
   (let* ((path (car ref))
          (tag (string-prefix-p "refs/tags/" path))
@@ -27,7 +41,7 @@
                (not (seq-some (lambda (p) (ngit-wildmatch p short)) excludes)))
       (let* ((name (if all (substring path 5) short))
              (data (if tag (ngit-describe--tag repo ref)
-                     (vector (ngit-peel repo (nth 1 ref) nil) name nil 0 (nth 1 ref))))
+                     (vector (ngit-describe--peel repo (nth 1 ref)) name nil 0 (nth 1 ref))))
              (priority (cond ((aref data 2) 2) (tag 1) (t 0))))
         (when (aref data 0)
           (vector (aref data 0) name priority (aref data 3)

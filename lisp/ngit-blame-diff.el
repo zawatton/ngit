@@ -27,7 +27,6 @@
 
 (require 'ngit-xdiff)
 
-(defconst ngit-blame-diff--block 32768)
 (defconst ngit-blame-diff--chunk 64
   "Lines per chunk.  Larger chunks make files below a thousand lines slower.")
 (defconst ngit-blame-diff--window 100 "Context records of the first window.")
@@ -104,7 +103,7 @@ side of a split.")
   (let ((records (aref state 1)) (raws (aref state 15))
         (chunks nil) (from start) (i start) (n 0))
     (while (< i end)
-      (let* ((next (ngit-blame-diff--next s i end))
+      (let* ((next (ngit-xdiff--next s i end))
              (rec (substring s i next)))
         (aset raws n (or (gethash rec records) (ngit-blame-diff--intern state rec)))
         (setq i next n (1+ n))
@@ -136,7 +135,7 @@ side of a split.")
   "Whether the chunk text NEEDLE stands as whole records at I of OLD below END."
   (let ((len (length needle)))
     (and (<= (+ i len) end)
-         (ngit-blame-diff--line-start-p old i)
+         (ngit-xdiff--line-start-p old i)
          (or (= (aref needle (1- len)) ?\n) (= (+ i len) (length old)))
          (string= needle (substring old i (+ i len))))))
 
@@ -200,66 +199,6 @@ The files are equal before P, and OLD from QA equals NEW from QB."
         (setq at (+ at n) chunks (cdr chunks))))
     out))
 
-;;;; Common head and tail
-
-(defun ngit-blame-diff--first-difference (a b n)
-  "Return the first position below N where A and B differ, else N."
-  (let ((i 0) (found nil))
-    (while (and (not found) (< i n))
-      (let ((e (min n (+ i ngit-blame-diff--block))))
-        (if (string= (substring a i e) (substring b i e))
-            (setq i e)
-          (let ((r (compare-strings a i e b i e)))
-            (setq found t i (+ i (1- (abs r))))))))
-    i))
-
-(defun ngit-blame-diff--common-tail (a b ea eb n)
-  "Return how many of the N bytes of A before EA and of B before EB are equal,
-counting back from there."
-  (let ((done 0) (step ngit-blame-diff--block))
-    ;; Whole blocks first, then halve the block that differs.
-    (while (> step 0)
-      (let ((k (min step (- n done))))
-        (if (and (> k 0)
-                 (string= (substring a (- ea done k) (- ea done))
-                          (substring b (- eb done k) (- eb done))))
-            (setq done (+ done k))
-          (setq step (/ step 2)))))
-    done))
-
-(defun ngit-blame-diff--line-start-p (s i)
-  (or (= i 0) (= (aref s (1- i)) ?\n)))
-
-(defun ngit-blame-diff--trim (a b ea eb tail)
-  "Return (P QA QB) for the files A up to EA and B up to EB.
-Their bytes differ only in the records in [P,QA) and [P,QB).  TAIL is the
-number of equal bytes before EA and EB."
-  (let* ((n (min ea eb))
-         (d (ngit-blame-diff--first-difference a b n)))
-    (if (and (= d ea) (= d eb))
-        (list ea ea eb)
-      (let ((p d))
-        (while (not (ngit-blame-diff--line-start-p a p)) (setq p (1- p)))
-        (let ((q (- ea (min tail (- n p)))))
-          ;; The tail must begin a record in both files.
-          (unless (and (ngit-blame-diff--line-start-p a q)
-                       (ngit-blame-diff--line-start-p b (+ (- q ea) eb)))
-            (let ((nl (string-search "\n" a q)))
-              (setq q (if (and nl (< nl ea)) (1+ nl) ea))))
-          (list p q (+ (- q ea) eb)))))))
-
-(defun ngit-blame-diff--next (s at end)
-  "Return where the record of S at AT ends, not beyond END."
-  (let ((nl (string-search "\n" s at)))
-    (if (and nl (< nl end)) (1+ nl) end)))
-
-(defun ngit-blame-diff--count-lines (s at end)
-  "Return the number of records of S between AT and END."
-  (let ((n 0))
-    (while (< at end)
-      (setq at (ngit-blame-diff--next s at end) n (1+ n)))
-    n))
-
 ;;;; Line numbers
 
 (defun ngit-blame-diff--lines-before (chunks s pos)
@@ -268,7 +207,7 @@ number of equal bytes before EA and EB."
     (while (and chunks (<= (+ at (aref (car chunks) 0)) pos))
       (setq at (+ at (aref (car chunks) 0)) lines (+ lines (aref (car chunks) 1))
             chunks (cdr chunks)))
-    (+ lines (ngit-blame-diff--count-lines s at pos))))
+    (+ lines (ngit-xdiff--count-lines s at pos))))
 
 ;;;; Record counts of the whole file
 
@@ -423,7 +362,7 @@ files.  The head and tail are first widened by records with equal keys."
 (defun ngit-blame-diff (state oldbin old newbin new)
   "Return the edit script between blobs OLDBIN and NEWBIN of bytes OLD and NEW."
   (let* ((small (min (length old) (length new)))
-         (tail (ngit-blame-diff--common-tail old new (length old) (length new) small))
+         (tail (ngit-xdiff--common-tail old new (length old) (length new) small))
          (cut (ngit-xdiff--tail-cut old tail))
          (ea (- (length old) cut)) (eb (- (length new) cut)))
     (if (or ngit-xdiff-algorithm ngit-xdiff--whitespace-options ngit-xdiff-ignore-regexes)
@@ -446,7 +385,7 @@ TAIL is the number of equal bytes before EA and EB."
                             versions)))
          (chunks (aref vnew 0))
          ;; Records wholly equal in bytes.
-         (trim (ngit-blame-diff--trim old new ea eb tail))
+         (trim (ngit-xdiff--trim old new ea eb tail))
          (start (nth 0 trim))
          (vold (or (gethash oldbin versions)
                    (puthash oldbin

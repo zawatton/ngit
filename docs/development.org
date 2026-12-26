@@ -590,6 +590,16 @@ output and redoes the run serially, so errors and exit codes match a
 serial run.  Attributes are read before the fork, in order, so their
 warnings come out once and as in a serial run.
 
+Unified hunks and diffstats without whitespace, ignore-regex, patience
+or histogram options split only the lines between the files' common head
+and tail when those are less than =ngit-xdiff--trim-share= percent of the
+bytes not yet split (=ngit-xdiff--worth-trimming=).  The result is that of
+the whole files: middle records are still counted in the whole other file
+up to =mlim=, and compaction runs on a window which widens when a group
+comes near its edge.  =test/xdiff-trim-random.py= checks this against git.
+Whitespace options compare keys which =ngit-xdiff--record-keys= makes for
+all new lines at once and keeps for the next file.
+
 Diffstats count lines over whole files, as xdiff classifies them, so a
 blob's line split is worth keeping: =ngit--diff-blob= returns the same
 string for the same blob and =ngit-xdiff--split-shared= keeps its records
@@ -685,6 +695,8 @@ python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tai
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
 sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
+python3 test/xdiff-trim-random.py  # trimmed diffs against git, seed printed
+test/diff-options-random.py        # whitespace, patience, histogram against git
 NGIT_FUZZ_NUMSTAT=1 sh test/xdiff-fuzz.sh 1000  # diffstat line counts against git --numstat
 sh test/hunk-utf8-check.sh # hunk headers with multibyte/invalid UTF-8 (needs python3)
 sh test/untracked-cache.sh [PAUSE] # core.untrackedCache reuse and invalidation against git

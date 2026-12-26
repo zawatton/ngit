@@ -161,10 +161,11 @@ is its entry count less one, without a lookup per new record."
           (aset cnt idx (1+ (aref cnt idx)))
           (aset ha i idx)
           (setq i (1+ i)))
+      ;; Keep original records for output and indent; normalize equality
+      ;; keys as xdl_recmatch/xdl_hash_record do.
+      (setq recs (ngit-xdiff--record-keys recs))
       (while (< i n)
-        ;; Keep original records for output and indent; normalize equality
-        ;; keys as xdl_recmatch/xdl_hash_record do.
-        (setq line (ngit-xdiff--record-key (aref recs i)))
+        (setq line (aref recs i))
         (setq idx (gethash line table))
         (unless idx
           (setq idx (1- (hash-table-count table)))
@@ -178,46 +179,93 @@ is its entry count less one, without a lookup per new record."
   "Whether byte CH is whitespace for Git's xdiff matching rules."
   (or (= ch 32) (= ch 9) (= ch 13)))
 
+(defvar ngit-xdiff--key-cache nil
+  "(OPTIONS . TABLE) for `ngit-xdiff--record-keys'; TABLE maps record to key.")
+
+(defconst ngit-xdiff--key-cache-limit 200000
+  "Records in `ngit-xdiff--key-cache' from which it starts again.")
+
+(defun ngit-xdiff--record-keys (recs)
+  "Return the equality keys of RECS under `ngit-xdiff--whitespace-options'.
+xdl_recmatch compares line contents, not the final newline, so an absent
+one is equivalent under every whitespace mode.  Removing spaces is slow and
+most lines stand in both files and in the next version, so -w and -b keep
+the keys, and make the new ones by rewriting their joined text."
+  (let ((options ngit-xdiff--whitespace-options))
+    (cond
+     ((or (memq 'ignore-all-space options) (memq 'ignore-space-change options))
+      (unless (and (equal (car ngit-xdiff--key-cache) options)
+                   (< (hash-table-count (cdr ngit-xdiff--key-cache))
+                      ngit-xdiff--key-cache-limit))
+        (setq ngit-xdiff--key-cache
+              (cons (copy-sequence options) (make-hash-table :test 'equal))))
+      (let* ((table (cdr ngit-xdiff--key-cache)) (n (length recs))
+             (keys (make-vector n nil)) (new nil) (i 0) rec key)
+        (while (< i n)
+          (setq rec (aref recs i) key (gethash rec table))
+          (cond (key (aset keys i key))
+                (t (puthash rec "" table) ; seen: its key follows below
+                   (setq new (cons rec new))))
+          (setq i (1+ i)))
+        (when new
+          ;; Only the last record may lack a newline, but NEW may hold one
+          ;; from anywhere: give every record exactly one.
+          (let* ((lines (mapcar (lambda (rec)
+                                  (if (string-suffix-p "\n" rec) rec (concat rec "\n")))
+                                new))
+                 (text (ngit-xdiff--squeeze (apply #'concat lines)
+                                            (memq 'ignore-all-space options)))
+                 (made (ngit-xdiff--split-keys text (length new))))
+            (setq i 0)
+            (dolist (rec new)
+              (puthash rec (aref made i) table)
+              (setq i (1+ i)))
+            (setq i 0)
+            (while (< i n)
+              (aset keys i (gethash (aref recs i) table))
+              (setq i (1+ i)))))
+        keys))
+     ((or (memq 'ignore-space-at-eol options) (memq 'ignore-cr-at-eol options))
+      (let* ((n (length recs)) (keys (make-vector n nil))
+             (eol (memq 'ignore-space-at-eol options)) (i 0))
+        (while (< i n)
+          (let* ((rec (aref recs i)) (end (length rec))
+                 (complete (and (> end 0) (= (aref rec (1- end)) 10))))
+            (when complete (setq end (1- end)))
+            (if eol
+                (while (and (> end 0) (ngit-xdiff--ws-byte-p (aref rec (1- end))))
+                  (setq end (1- end)))
+              ;; Only before a newline is a CR part of the line ending.
+              (when (and complete (> end 0) (= (aref rec (1- end)) 13))
+                (setq end (1- end))))
+            (aset keys i (substring rec 0 end)))
+          (setq i (1+ i)))
+        keys))
+     (t recs))))
+
+(defun ngit-xdiff--squeeze (text all)
+  "Return the complete lines TEXT without whitespace if ALL, as for -w.
+Else make each run one space and drop those at line ends, as for -b."
+  (if all
+      (dolist (space '(" " "\t" "\r") text)
+        (setq text (string-replace space "" text)))
+    (setq text (string-replace "\r" " " (string-replace "\t" " " text)))
+    (while (string-search "  " text)
+      (setq text (string-replace "  " " " text)))
+    (string-replace " \n" "\n" text)))
+
+(defun ngit-xdiff--split-keys (text n)
+  "Return the N lines of TEXT without their newlines."
+  (let ((keys (make-vector n "")) (start 0) (i 0) nl)
+    (while (< i n)
+      (setq nl (string-search "\n" text start))
+      (aset keys i (substring text start nl))
+      (setq start (if nl (1+ nl) (length text)) i (1+ i)))
+    keys))
+
 (defun ngit-xdiff--record-key (rec)
   "Return REC's equality key under `ngit-xdiff--whitespace-options'."
-  (if (not (or (memq 'ignore-all-space ngit-xdiff--whitespace-options)
-               (memq 'ignore-space-change ngit-xdiff--whitespace-options)
-               (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options)
-               (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options)))
-      rec
-    (let* ((all (memq 'ignore-all-space ngit-xdiff--whitespace-options))
-           (change (memq 'ignore-space-change ngit-xdiff--whitespace-options))
-           (eol (memq 'ignore-space-at-eol ngit-xdiff--whitespace-options))
-           (cr (memq 'ignore-cr-at-eol ngit-xdiff--whitespace-options))
-           (n (length rec)) (end n) (i 0) (j 0) (out (make-string n 0))
-           complete ch in-ws)
-    ;; xdl_recmatch compares line contents, not the record's final LF, so
-    ;; an absent final newline is equivalent under every whitespace mode.
-    (setq complete (and (> end 0) (= (aref rec (1- end)) 10)))
-    (when complete
-      (setq end (1- end)))
-    ;; CR-at-EOL also treats a terminal CR as part of the line ending.
-    (when (and cr complete (> end 0) (= (aref rec (1- end)) 13))
-      (setq end (1- end)))
-    (when (and eol (> end 0))
-      (while (and (> end 0) (ngit-xdiff--ws-byte-p (aref rec (1- end))))
-        (setq end (1- end))))
-    (while (< i end)
-      (setq ch (aref rec i))
-      (if (and (ngit-xdiff--ws-byte-p ch) (or all change))
-          (unless all
-            (unless in-ws (aset out j 32) (setq j (1+ j)))
-            (setq in-ws t))
-        (aset out j ch)
-        (setq j (1+ j))
-        (setq in-ws nil))
-      (setq i (1+ i)))
-    ;; -b discards trailing whitespace runs, while retaining leading and
-    ;; internal whitespace presence.  This is xdl_recmatch's end trim.
-    (when (and change (not all) (> j 0) (= (aref out (1- j)) 32))
-      (setq j (1- j)))
-    ;; Raw-byte characters in a multibyte OUT become plain bytes again.
-    (with-no-warnings (string-as-unibyte (substring out 0 j))))))
+  (aref (ngit-xdiff--record-keys (vector rec)) 0))
 
 (defun ngit-xdiff--clean-mmatch (dis i s e)
   "Port of xdl_clean_mmatch."
@@ -758,9 +806,12 @@ it for one file pair when a userdiff driver supplies a pattern.")
       (concat (substring line 0 i)
               (if (and (> i 0) (= (aref line (1- i)) 10)) "" "\n")))))
 
-(defun ngit-xdiff--emit (recs1 recs2 script ctx)
-  "Port of xdl_emit_diff for SCRIPT (list of change vectors)."
-  (let ((n1 (length recs1)) (n2 (length recs2))
+(defun ngit-xdiff--emit (recs1 recs2 script ctx &optional offset old start-byte)
+  "Port of xdl_emit_diff for SCRIPT (list of change vectors).
+When the records are a window of the files, OFFSET records precede them
+and the old file OLD continues before byte START-BYTE."
+  (let ((offset (or offset 0))
+        (n1 (length recs1)) (n2 (length recs2))
         (out nil) (funclineprev -1) (func "")
         (max-common (* 2 ctx))
         (nl-marker "\n\\ No newline at end of file\n")
@@ -790,15 +841,18 @@ it for one file pair when a userdiff driver supplies a pattern.")
       (setq e1 (+ (aref xche 0) (aref xche 2) lctx))
       (setq e2 (+ (aref xche 1) (aref xche 3) lctx))
       ;; Function name lookup with git's caching across hunks.
-      (let* ((start (1- s1)) (limit funclineprev)
+      (let* ((start (+ offset (1- s1))) (limit funclineprev)
              (step (if (> start limit) -1 1)) (l start) (found nil))
-        (while (and (not found) (/= l limit) (<= 0 l) (< l n1))
-          (setq found (ngit-xdiff--ff (aref recs1 l)))
+        (while (and (not found) (/= l limit) (<= offset l) (< (- l offset) n1))
+          (setq found (ngit-xdiff--ff (aref recs1 (- l offset))))
           (setq l (+ l step)))
+        ;; Search on in the head which the window leaves out.
+        (when (and (not found) (< l offset) (= step -1) (> l limit))
+          (setq found (ngit-xdiff--find-func-back old start-byte (- l (max limit -1)))))
         (when found (setq func found))
-        (setq funclineprev (1- s1)))
-      (let ((header (concat "@@ -" (ngit-xdiff--hunk-range (1+ s1) (- e1 s1))
-                            " +" (ngit-xdiff--hunk-range (1+ s2) (- e2 s2))
+        (setq funclineprev (+ offset (1- s1))))
+      (let ((header (concat "@@ -" (ngit-xdiff--hunk-range (+ offset s1 1) (- e1 s1))
+                            " +" (ngit-xdiff--hunk-range (+ offset s2 1) (- e2 s2))
                             " @@"
                             (if (> (length func) 0) (concat " " func) "")
                             "\n")))
@@ -858,6 +912,349 @@ it for one file pair when a userdiff driver supplies a pattern.")
         (setq s2 (1+ s2)))
       (setq xch (cdr tail))))
     (apply #'concat (nreverse out))))
+
+;;;; Trimmed diffs
+;; The common head and tail of the two files are found by comparing bytes;
+;; only the lines between them are split and classified.  The result is that
+;; of the whole files: xdl_cleanup_records still sees how often a middle
+;; record occurs in the other whole file (up to mlim), and compaction runs on
+;; a window that grows until no group comes near a cut edge.
+
+(defconst ngit-xdiff--block 32768)
+(defconst ngit-xdiff--window 100 "Context records of the first window.")
+(defconst ngit-xdiff--margin 30
+  "Distance a group must keep from a window edge.
+The indent heuristic looks at up to 20 blank lines and one more on each
+side of a split.")
+(defconst ngit-xdiff--walk-ratio 25
+  "Cost of walking a byte of the common part over searching a byte for one record.
+Counting the middle records by one `string-search' each is chosen while
+their number times the file length stays below this times the common
+length; else the common lines are split once and counted by hash.")
+
+;;;; Common head and tail
+
+(defun ngit-xdiff--first-difference (a b n)
+  "Return the first position below N where A and B differ, else N."
+  (let ((i 0) (found nil))
+    (while (and (not found) (< i n))
+      (let ((e (min n (+ i ngit-xdiff--block))))
+        (if (string= (substring a i e) (substring b i e))
+            (setq i e)
+          (let ((r (compare-strings a i e b i e)))
+            (setq found t i (+ i (1- (abs r))))))))
+    i))
+
+(defun ngit-xdiff--common-tail (a b ea eb n)
+  "Return how many of the N bytes of A before EA and of B before EB are equal,
+counting back from there."
+  (let ((done 0) (step ngit-xdiff--block))
+    ;; Whole blocks first, then halve the block that differs.
+    (while (> step 0)
+      (let ((k (min step (- n done))))
+        (if (and (> k 0)
+                 (string= (substring a (- ea done k) (- ea done))
+                          (substring b (- eb done k) (- eb done))))
+            (setq done (+ done k))
+          (setq step (/ step 2)))))
+    done))
+
+(defun ngit-xdiff--line-start-p (s i)
+  (or (= i 0) (= (aref s (1- i)) ?\n)))
+
+(defun ngit-xdiff--trim (a b ea eb tail)
+  "Return (P QA QB) for the files A up to EA and B up to EB.
+Their bytes differ only in the records in [P,QA) and [P,QB).  TAIL is the
+number of equal bytes before EA and EB."
+  (let* ((n (min ea eb))
+         (d (ngit-xdiff--first-difference a b n)))
+    (if (and (= d ea) (= d eb))
+        (list ea ea eb)
+      (let ((p d))
+        (while (not (ngit-xdiff--line-start-p a p)) (setq p (1- p)))
+        (let ((q (- ea (min tail (- n p)))))
+          ;; The tail must begin a record in both files.
+          (unless (and (ngit-xdiff--line-start-p a q)
+                       (ngit-xdiff--line-start-p b (+ (- q ea) eb)))
+            (let ((nl (string-search "\n" a q)))
+              (setq q (if (and nl (< nl ea)) (1+ nl) ea))))
+          (list p q (+ (- q ea) eb)))))))
+
+(defun ngit-xdiff--next (s at end)
+  "Return where the record of S at AT ends, not beyond END."
+  (let ((nl (string-search "\n" s at)))
+    (if (and nl (< nl end)) (1+ nl) end)))
+
+(defconst ngit-xdiff--trim-share 60
+  "Trim when the middles are below this percentage of the bytes still to split.
+Above it, splitting both whole files costs less, and their records stay in
+`ngit-xdiff--split-shared-cache' for the next commit of a log.")
+
+(defun ngit-xdiff--plain-p ()
+  "Whether the current options allow a trimmed diff."
+  (not (or ngit-xdiff-ignore-regexes ngit-xdiff--whitespace-options
+           (memq ngit-xdiff-algorithm '(patience histogram)))))
+
+(defun ngit-xdiff--bytes-trim (old new)
+  "Return (P QA QB) for the unequal files OLD and NEW.
+They differ only in the records in [P,QA) of OLD and [P,QB) of NEW."
+  (let ((la (length old)) (lb (length new)))
+    (ngit-xdiff--trim old new la lb
+                      (ngit-xdiff--common-tail old new la lb (min la lb)))))
+
+(defun ngit-xdiff--count-lines (s at end)
+  "Return the number of records of S between the record starts AT and END."
+  (let ((n 0) (i at) nl)
+    (while (and (setq nl (string-search "\n" s i)) (< nl end))
+      (setq n (1+ n) i (1+ nl)))
+    (if (< i end) (1+ n) n)))
+
+(defun ngit-xdiff--back (s end fn)
+  "Call FN with the bounds of each record of S before END, last first.
+END is a record start.  Stop when FN returns non-nil and return that."
+  (let ((found nil) (size 4096))
+    (while (and (not found) (> end 0))
+      (let* ((from (max 0 (- end size)))
+             (starts (and (= from 0) (list 0)))
+             (i from) nl)
+        (while (and (setq nl (string-search "\n" s i)) (< nl (1- end)))
+          (setq i (1+ nl) starts (cons i starts)))
+        (if (not starts)
+            (setq size (* 2 size))
+          (while (and starts (not found))
+            (setq found (funcall fn (car starts) end)
+                  end (car starts)
+                  starts (cdr starts))))))
+    found))
+
+(defun ngit-xdiff--find-func-back (s end count)
+  "Return the header text of the nearest of the COUNT records before END of S."
+  (and (> count 0)
+       (let ((r (ngit-xdiff--back
+                 s end
+                 (lambda (beg e)
+                   (setq count (1- count))
+                   (let ((text (if ngit-xdiff-find-func
+                                   (funcall ngit-xdiff-find-func (substring s beg e))
+                                 (let ((c (aref s beg)))
+                                   (and (or (and (>= c ?a) (<= c ?z))
+                                            (and (>= c ?A) (<= c ?Z))
+                                            (eq c ?_) (eq c ?$))
+                                        (ngit-xdiff--def-ff (substring s beg e)))))))
+                     (cond (text) ((= count 0) t)))))))
+         (and (stringp r) r))))
+
+(defun ngit-xdiff--occurrences (s rec limit)
+  "Return how often record REC occurs in S, counting at most to LIMIT."
+  (let ((len (length rec)) (n 0))
+    (if (eq (aref rec (1- len)) ?\n)
+        (let ((needle (concat "\n" rec)) (from 0) i)
+          (when (and (<= len (length s)) (string= rec (substring s 0 len)))
+            (setq n 1))
+          (while (and (< n limit) (setq i (string-search needle s from)))
+            (setq n (1+ n) from (+ i len))))
+      ;; Without a newline REC can only be the last record.
+      (let ((at (- (length s) len)))
+        (when (and (>= at 0) (string= rec (substring s at))
+                   (ngit-xdiff--line-start-p s at))
+          (setq n 1))))
+    n))
+
+(defun ngit-xdiff--count-common (s from to table common nclass)
+  "Add to COMMON the records of S between FROM and TO that TABLE classes.
+Classes of NCLASS and above are not counted."
+  (let ((i from))
+    (while (< i to)
+      (let* ((next (ngit-xdiff--next s i to))
+             (c (gethash (substring s i next) table)))
+        (when (and c (< c nclass))
+          (aset common c (1+ (aref common c))))
+        (setq i next)))))
+
+(defun ngit-xdiff--middle (old new p qa qb)
+  "Split and classify the middles [P,QA) of OLD and [P,QB) of NEW.
+Return [RECS1 RECS2 HA1 HA2 TABLE CNT1 CNT2 SHARED], SHARED meaning that
+some record occurs in both middles and both have records."
+  (let* ((recs1 (ngit-xdiff--split (substring old p qa)))
+         (recs2 (ngit-xdiff--split (substring new p qb)))
+         (size (+ (length recs1) (length recs2) 1))
+         (table (make-hash-table :test 'equal :size size))
+         (counts (vector (make-vector size 0) (make-vector size 0)))
+         ha1 ha2 (shared nil) (i 0))
+    (puthash :count 0 table)
+    (setq ha1 (ngit-xdiff--classify recs1 table counts 0))
+    (setq ha2 (ngit-xdiff--classify recs2 table counts 1))
+    (let ((cnt1 (aref counts 0)) (n (length ha2)))
+      (while (and (not shared) (< i n))
+        (setq shared (> (aref cnt1 (aref ha2 i)) 0) i (1+ i))))
+    (vector recs1 recs2 ha1 ha2 table (aref counts 0) (aref counts 1) shared)))
+
+(defun ngit-xdiff--whole-counts (old p qa mid n1 n2)
+  "Return (OTHER1 . OTHER2) for the middles MID of a file pair.
+OTHER1 counts each class in the whole new file and OTHER2 in the whole old
+file, exactly as far as mlim of N1 resp. N2 matters.  P and QA bound the
+middle of OLD; what precedes and follows it is in both files."
+  (let* ((table (aref mid 4)) (cnt1 (aref mid 5)) (cnt2 (aref mid 6))
+         (nclass (1- (hash-table-count table)))
+         (mlim1 (ngit-xdiff--mlim n1)) (mlim2 (ngit-xdiff--mlim n2))
+         (need (make-vector (1+ nclass) 0)) (common (make-vector (1+ nclass) 0))
+         (wanted 0) (c 0)
+         (len (length old)) (outside (+ p (- (length old) qa))))
+    (while (< c nclass)
+      (let ((w (max (if (> (aref cnt1 c) 0) (- mlim1 (aref cnt2 c)) 0)
+                    (if (> (aref cnt2 c) 0) (- mlim2 (aref cnt1 c)) 0))))
+        (when (> w 0)
+          (aset need c w)
+          (setq wanted (1+ wanted))))
+      (setq c (1+ c)))
+    (cond
+     ((or (= outside 0) (= wanted 0)))
+     ((> (* wanted len) (* ngit-xdiff--walk-ratio outside))
+      (ngit-xdiff--count-common old 0 p table common nclass)
+      (ngit-xdiff--count-common old qa len table common nclass))
+     (t
+      (let ((recs1 (aref mid 0)) (recs2 (aref mid 1))
+            (ha1 (aref mid 2)) (ha2 (aref mid 3)))
+        (dolist (side (list (cons recs1 ha1) (cons recs2 ha2)))
+          (let ((recs (car side)) (ha (cdr side)) (i 0))
+            (while (< i (length ha))
+              (let* ((k (aref ha i)) (w (aref need k)))
+                (when (> w 0)
+                  (aset need k 0)
+                  (aset common k (max 0 (- (ngit-xdiff--occurrences
+                                            old (aref recs i) (+ w (aref cnt1 k)))
+                                           (aref cnt1 k))))))
+              (setq i (1+ i))))))))
+    (let ((other1 (make-vector (1+ nclass) 0)) (other2 (make-vector (1+ nclass) 0))
+          (k 0))
+      (while (< k nclass)
+        (aset other1 k (+ (aref cnt2 k) (aref common k)))
+        (aset other2 k (+ (aref cnt1 k) (aref common k)))
+        (setq k (1+ k)))
+      (cons other1 other2))))
+
+(defun ngit-xdiff--mark-middle (mid others n1 n2 at ha1 ha2 rchg1 rchg2)
+  "Mark in RCHG1 and RCHG2 the changes of the middles MID.
+HA1 and HA2 are the class vectors of the windows, whose middles start at
+AT.  OTHERS are the counts of `ngit-xdiff--whole-counts', nil when every
+middle record changed."
+  (let ((end1 (+ at (length (aref mid 2)))) (end2 (+ at (length (aref mid 3))))
+        (s at))
+    ;; As xdl_trim_ends; the byte trim leaves nothing for it here.
+    (while (and (< s end1) (< s end2) (eq (aref ha1 s) (aref ha2 s)))
+      (setq s (1+ s)))
+    (while (and (< s end1) (< s end2) (eq (aref ha1 (1- end1)) (aref ha2 (1- end2))))
+      (setq end1 (1- end1) end2 (1- end2)))
+    (if (not others)
+        (let ((i s))
+          (while (< i end1) (aset rchg1 (1+ i) 1) (setq i (1+ i)))
+          (setq i s)
+          (while (< i end2) (aset rchg2 (1+ i) 1) (setq i (1+ i))))
+      (ngit-xdiff--do-diff
+       (ngit-xdiff--cleanup ha1 (length ha1) s (1- end1) (car others) rchg1 n1)
+       (ngit-xdiff--cleanup ha2 (length ha2) s (1- end2) (cdr others) rchg2 n2)
+       rchg1 rchg2))))
+
+(defun ngit-xdiff--changed-lines-trimmed (old new trim)
+  "Return (ADDED . DELETED) for the unequal files OLD and NEW."
+  (let* ((p (nth 0 trim)) (qa (nth 1 trim)) (qb (nth 2 trim)))
+    (if (or (= p qa) (= p qb))
+        (cons (ngit-xdiff--count-lines new p qb) (ngit-xdiff--count-lines old p qa))
+      (let* ((mid (ngit-xdiff--middle old new p qa qb))
+             (m1 (length (aref mid 2))) (m2 (length (aref mid 3))))
+        (if (not (aref mid 7))
+            (cons m2 m1)
+          (let* ((outside (+ (ngit-xdiff--count-lines old 0 p)
+                             (ngit-xdiff--count-lines old qa (length old))))
+                 (n1 (+ outside m1)) (n2 (+ outside m2))
+                 (rchg1 (make-vector (+ m1 2) 0)) (rchg2 (make-vector (+ m2 2) 0))
+                 (add 0) (del 0) (k 1))
+            (ngit-xdiff--mark-middle
+             mid (ngit-xdiff--whole-counts old p qa mid n1 n2) n1 n2 0
+             (aref mid 2) (aref mid 3) rchg1 rchg2)
+            (while (<= k m1)
+              (when (= (aref rchg1 k) 1) (setq del (1+ del)))
+              (setq k (1+ k)))
+            (setq k 1)
+            (while (<= k m2)
+              (when (= (aref rchg2 k) 1) (setq add (1+ add)))
+              (setq k (1+ k)))
+            (cons add del)))))))
+
+(defun ngit-xdiff--near-edge-p (reach len head tail margin)
+  "Whether REACH came within MARGIN of a cut edge of a window of LEN records.
+HEAD and TAIL tell whether the window leaves records of the file out."
+  (or (and head (< (car reach) margin))
+      (and tail (> (cdr reach) (- len margin)))))
+
+(defun ngit-xdiff--worth-trimming (old new)
+  "Return the byte trim of OLD and NEW when a trimmed diff pays, else nil."
+  (let ((unsplit (+ (if (gethash old ngit-xdiff--split-shared-cache) 0 (length old))
+                    (if (gethash new ngit-xdiff--split-shared-cache) 0 (length new)))))
+    (and (> unsplit 0)
+         (let* ((trim (ngit-xdiff--bytes-trim old new))
+                (p (nth 0 trim)))
+           (and (< (* 100 (+ (- (nth 1 trim) p) (- (nth 2 trim) p)))
+                   (* ngit-xdiff--trim-share unsplit))
+                trim)))))
+
+(defun ngit-xdiff--unified-trimmed (old new context indent-heuristic trim)
+  "Return the hunks between the unequal files OLD and NEW."
+  (let* ((p (nth 0 trim)) (qa (nth 1 trim)) (qb (nth 2 trim))
+         (mid (ngit-xdiff--middle old new p qa qb))
+         (m1 (length (aref mid 2))) (m2 (length (aref mid 3)))
+         (nhead (ngit-xdiff--count-lines old 0 p))
+         (ntail (and (aref mid 7) (ngit-xdiff--count-lines old qa (length old))))
+         (n1 (and ntail (+ nhead m1 ntail))) (n2 (and ntail (+ nhead m2 ntail)))
+         (others (and ntail (ngit-xdiff--whole-counts old p qa mid n1 n2)))
+         (margin (max ngit-xdiff--margin context))
+         (width (max ngit-xdiff--window (+ context 70)))
+         (result nil))
+    (while (not result)
+      (let* ((lo p) (npre 0) (hi qa) (npost 0) (la (length old)) pre post)
+        (when (> width 0)
+          (ngit-xdiff--back old p (lambda (beg _end)
+                                    (setq lo beg npre (1+ npre))
+                                    (>= npre width)))
+          (while (and (< npost width) (< hi la))
+            (setq hi (ngit-xdiff--next old hi la) npost (1+ npost))))
+        (setq pre (ngit-xdiff--split (substring old lo p))
+              post (ngit-xdiff--split (substring old qa hi)))
+        (let* ((table (aref mid 4))
+               (classes (lambda (recs)
+                          (let ((v (make-vector (length recs) 0)) (i 0) k)
+                            (while (< i (length recs))
+                              (setq k (gethash (aref recs i) table))
+                              (unless k
+                                (setq k (1- (hash-table-count table)))
+                                (puthash (aref recs i) k table))
+                              (aset v i k)
+                              (setq i (1+ i)))
+                            v)))
+               (hpre (funcall classes pre)) (hpost (funcall classes post))
+               (ha1 (vconcat hpre (aref mid 2) hpost))
+               (ha2 (vconcat hpre (aref mid 3) hpost))
+               (recs1 (vconcat pre (aref mid 0) post))
+               (recs2 (vconcat pre (aref mid 1) post))
+               (w1 (length ha1)) (w2 (length ha2))
+               (rchg1 (make-vector (+ w1 2) 0)) (rchg2 (make-vector (+ w2 2) 0))
+               (xdf1 (vector w1 ha1 rchg1 recs1 (make-vector (max w1 1) -2)))
+               (xdf2 (vector w2 ha2 rchg2 recs2 (make-vector (max w2 1) -2)))
+               (reach1 (cons w1 0)) (reach2 (cons w2 0))
+               (head (> lo 0)) (tail (< hi la)))
+          (ngit-xdiff--mark-middle mid others n1 n2 npre ha1 ha2 rchg1 rchg2)
+          (let ((ngit-xdiff--compact-reach reach1))
+            (ngit-xdiff--change-compact xdf1 xdf2 indent-heuristic))
+          (let ((ngit-xdiff--compact-reach reach2))
+            (ngit-xdiff--change-compact xdf2 xdf1 indent-heuristic))
+          (if (or (ngit-xdiff--near-edge-p reach1 w1 head tail margin)
+                  (ngit-xdiff--near-edge-p reach2 w2 head tail margin))
+              (setq width (* width 8))
+            (setq result
+                  (ngit-xdiff--emit recs1 recs2
+                                    (ngit-xdiff--build-script rchg1 w1 rchg2 w2)
+                                    context (- nhead npre) old lo))))))
+    result))
 
 ;;;; Entry point
 
@@ -1050,31 +1447,41 @@ Return \"\" when equal."
     (when (eql context 0)
       (let ((cut (ngit-xdiff--trim-common-tail old new)))
         (setq old (car cut) new (cdr cut))))
-    (let* ((recs1 (ngit-xdiff--split-shared old))
-           (recs2 (ngit-xdiff--split-shared new))
-           (script (ngit-xdiff--diff-script recs1 recs2
-                                            (and (not no-indent-heuristic)
-                                                 ngit-xdiff-indent-heuristic))))
-        (if script
-            (ngit-xdiff--emit recs1 recs2
-                              script context)
-          ""))))
+    (let* ((heuristic (and (not no-indent-heuristic) ngit-xdiff-indent-heuristic))
+           ;; An added or deleted file has no common part, and the script of
+           ;; `ngit-xdiff--diff-script' needs no classes then.
+           (trim (and (ngit-xdiff--plain-p) (> (length old) 0) (> (length new) 0)
+                      (not (string= old new))
+                      (ngit-xdiff--worth-trimming old new))))
+      (if trim
+          (ngit-xdiff--unified-trimmed old new context heuristic trim)
+        (let* ((recs1 (ngit-xdiff--split-shared old))
+               (recs2 (ngit-xdiff--split-shared new))
+               (script (ngit-xdiff--diff-script recs1 recs2 heuristic)))
+          (if script
+              (ngit-xdiff--emit recs1 recs2 script context)
+            ""))))))
 
 (defun ngit-xdiff-changed-lines (old new &optional context)
   "Return (ADDED . DELETED) lines between OLD and NEW, as git's diffstat.
-Both files are classified whole, as xdiff does: the counts of identical
-leading and trailing lines decide which changed lines xdl_cleanup_records
-may discard, so cutting those lines off first changes the result
+The counts are those of the whole files, as xdiff classifies them:
+identical leading and trailing lines decide which changed lines
+xdl_cleanup_records may discard, so forgetting them changes the result
 \(53-mu4e-tools.org in anvil: 25/13, 23/11 when cut).  Compaction moves
-changes but never changes their number, so it is skipped.  The records
-come from `ngit-xdiff--split-shared', so log --stat splits most blobs
-once although it diffs them twice."
+changes but never changes their number, so it is skipped.  Only plain
+options use `ngit-xdiff--changed-lines-trimmed'; the others split both
+files with `ngit-xdiff--split-shared'."
   (if (string= old new)
       (cons 0 0)
     (when (eql context 0)
       (let ((cut (ngit-xdiff--trim-common-tail old new)))
         (setq old (car cut) new (cdr cut))))
-    (if (or ngit-xdiff-ignore-regexes
+    (cond
+     ((and (ngit-xdiff--plain-p) (string= old new)) (cons 0 0))
+     ((and (ngit-xdiff--plain-p)
+           (let ((trim (ngit-xdiff--worth-trimming old new)))
+             (and trim (ngit-xdiff--changed-lines-trimmed old new trim)))))
+     ((or ngit-xdiff-ignore-regexes
             (memq 'ignore-blank-lines ngit-xdiff--whitespace-options))
         (let* ((recs1 (ngit-xdiff--split-shared old))
                (recs2 (ngit-xdiff--split-shared new))
@@ -1095,7 +1502,12 @@ once although it diffs them twice."
             (dolist (change script)
               (setq del (+ del (aref change 2))
                     add (+ add (aref change 3)))))
-          (cons add del))
+          (cons add del)))
+     ;; Nothing to compare in an added or deleted file.
+     ((or (= (length old) 0) (= (length new) 0))
+      (cons (ngit-xdiff--count-lines new 0 (length new))
+            (ngit-xdiff--count-lines old 0 (length old))))
+     (t
       (let* ((m (ngit-xdiff--mark-changes (ngit-xdiff--split-shared old)
                                         (ngit-xdiff--split-shared new)))
            (rchg1 (aref m 2)) (rchg2 (aref m 3))
@@ -1103,7 +1515,7 @@ once although it diffs them twice."
       (while (<= k n1) (when (= (aref rchg1 k) 1) (setq del (1+ del))) (setq k (1+ k)))
       (setq k 1)
       (while (<= k n2) (when (= (aref rchg2 k) 1) (setq add (1+ add))) (setq k (1+ k)))
-      (cons add del)))))
+      (cons add del))))))
 
 (provide 'ngit-xdiff)
 
