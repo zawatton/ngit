@@ -927,20 +927,10 @@ case $1 in
       wrun "$fx/hist" "printf 'local\\n' >> a.txt" reset "$option" HEAD~1
       wrun "$fx/hist" "printf 'staged\\n' >> a.txt; git add a.txt" reset "$option" HEAD~1
     done
+    # Patch mode at the end of input; test/patch-mode-random.py has the rest.
+    wrun "$fx/hist" "" reset -p
+    wrun "$fx/hist" "printf 'staged\\n' >> a.txt; git add a.txt" reset -p
     WTREE=
-    # The patch mode deliberately differs from git; verify rejection
-    # and that no index, ref, reflog or ORIG_HEAD changes occurred.
-    for option in -p; do
-      w="$out/w"; rm -rf "$w"; cp -a "$fx/hist" "$w"
-      wstate "$w" git
-      "$ngit" -C "$w" reset "$option" >"$out/reject.out" 2>&1; ns=$?
-      printf 'fatal: reset %s is not supported\n' "$option" >"$out/reject.want"
-      wstate "$w" ngit
-      if [ "$ns" -ne 128 ] || ! cmp -s "$out/reject.out" "$out/reject.want" ||
-         ! cmp -s "$out/git.state" "$out/ngit.state" || ! cmp -s "$out/git.index" "$out/ngit.index"; then
-        echo "MISMATCH: reset $option rejection"; fail=1
-      fi
-    done
     WREFS= WSTDERR= ;;
   stash-push)
     WTREE=1 WREFS=1 WSTDERR=1
