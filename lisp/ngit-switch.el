@@ -504,8 +504,10 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                       name (length hits)))
           (t nil))))
 
-(defvar ngit--switch-has-paths nil
-  "Non-nil when checkout was given paths, whose errors then come first.")
+(defvar ngit--switch-has-paths #'ignore
+  "Function telling whether checkout was given paths.
+The errors of paths come first.  It may resolve a name and print what git
+prints then, so call it only once the answer decides.")
 
 (defun ngit--switch-parse (repo args checkout)
   "Parse switch-style ARGS.  CHECKOUT selects -b/-B spellings."
@@ -607,15 +609,17 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
     ;; Git validates the new branch name before the options which do not
     ;; go with creating it.
     (let ((name (or create orphan)))
-      (when (and name (not ngit--switch-has-paths)
+      (when (and name
                  (or (and detach (null (cdr pos))) path-option stage
-                           (and merge (or discard discard-changes)))
+                     (and merge (or discard discard-changes)))
+                 (not (funcall ngit--switch-has-paths))
                  (ngit-resolve-ref repo (concat "refs/heads/" name)))
         (ngit--die "fatal: a branch named '%s' already exists" name)))
     (when (and style (not (member style '("merge" "diff3" "zdiff3"))))
       (ngit--die "fatal: unknown style '%s' given for 'merge.conflictstyle'" style))
     ;; The options of path checkouts are refused before these.
-    (unless (or stage path-option ngit--switch-has-paths)
+    (unless (or stage path-option (not merge) (not (or discard discard-changes))
+                (funcall ngit--switch-has-paths))
       (when (and merge discard-changes)
         (ngit--die "fatal: '--discard-changes' cannot be used with '--merge'"))
       (when (and merge discard) (ngit--die "fatal: '-f' cannot be used with '-m'")))
@@ -1126,19 +1130,25 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
     (setq before (nreverse before) plain (nreverse plain))
     (when (and explicit (cdr plain))
       (ngit--die "fatal: only one reference expected, %d given." (length plain)))
-    (let* ((opts (and branch-options
+    (let* ((name (and plain (ngit--checkout-reference-name (car plain))))
+           (resolved nil)
+           ;; Resolve once: a name may come with warnings.
+           (resolve (lambda ()
+                      (cdr (or resolved
+                               (setq resolved
+                                     (cons t (and name (ngit-rev-try-merge-base
+                                                        repo name))))))))
+           (opts (and branch-options
                       (let ((ngit--switch-has-paths
-                             (or after (cdr plain)
-                                 (and plain (not (ngit-rev-try-merge-base
-                                                  repo (ngit--checkout-reference-name
-                                                        (car plain))))))))
+                             (lambda ()
+                               (or after (cdr plain)
+                                   (and plain (not (funcall resolve)))))))
                         (ngit--switch-parse repo before t))))
            (create (or (plist-get opts :create) (plist-get opts :force-create)
                        (plist-get opts :orphan)))
            (detach (plist-get opts :detach))
            (track (plist-get opts :track))
-           (name (and plain (ngit--checkout-reference-name (car plain))))
-           (oid (and name (ngit-rev-try-merge-base repo name)))
+           (oid (funcall resolve))
            (hex (and oid (or (and (ngit--valid-branch-name-p name t)
                                  (ngit-resolve-ref repo (concat "refs/heads/" name)))
                             oid)))
@@ -1153,11 +1163,11 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
         (require 'ngit-checkout-errors)
         (let ((new (ngit-checkout--track-name (car plain) "-b")))
           (when (and paths (not tree))
-            (ngit-checkout--early-paths paths detach new))))
+            (ngit-checkout--early-paths repo paths detach new))))
       (when (and paths (or detach (and create (not tree)))
                  (not (and explicit name (null hex))))
         (require 'ngit-checkout-errors)
-        (ngit-checkout--early-paths paths detach (and (not tree) create)))
+        (ngit-checkout--early-paths repo paths detach (and (not tree) create)))
       (when (or (car spec) (cadr spec))
         (when (and (car spec) detach)
           (ngit--die "fatal: options '--pathspec-from-file' and '--detach' cannot be used together"))

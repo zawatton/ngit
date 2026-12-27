@@ -196,7 +196,12 @@ index is not removed when its place holds untracked files."
       (dolist (c (ngit-diff-tree-index repo new-tree))
         (let ((path (aref c 0)))
           (cond
-           ((= (aref c 2) 0) (when index-wins (push path dropped)))
+           ((= (aref c 2) 0)
+            ;; The directory of a gitlink stays when it is not empty.
+            (let ((entry (and index-wins (ngit-index-lookup entries path))))
+              (when (and index-wins
+                         (not (and entry (= (aref entry 2) ngit-mode-gitlink))))
+                (push path dropped))))
            ((or (member path listed) (ngit-index-lookup entries path)))
            (t (push (vector path ?A (aref c 2) nil (aref c 2)) changes))))))
     ;; Expand untracked directories so a target directory can be diagnosed

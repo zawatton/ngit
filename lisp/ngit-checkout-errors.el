@@ -18,8 +18,10 @@
       (ngit--die "fatal: missing branch name; try %s" flag))
     (substring name (1+ slash))))
 
-(defun ngit-checkout--early-paths (paths detach create)
-  "Refuse PATHS given with DETACH or CREATE, as git does before anything."
+(defun ngit-checkout--early-paths (repo paths detach create)
+  "Refuse PATHS given with DETACH or CREATE, as git does before anything.
+Only an invalid pathspec is refused earlier."
+  (ngit-command-path-items repo paths)
   (when (and create (null (cdr paths)))
     (ngit--die "fatal: '%s' is not a commit and a branch '%s' cannot be created from it"
                (car paths) create))
