@@ -612,7 +612,10 @@ With plain options, unified hunks and diffstat counts come from a native
 kernel (=lisp/ngit-codec-xdiff-source.el=) which splits and classifies
 both files and runs the record cleanup and Myers search of =ngit-xdiff=
 in one bounded work area; compaction, the indent heuristic and output
-stay in Lisp on a window around the changes.  A diff never builds it:
+stay in Lisp on a window around the changes.  The kernel path makes no
+record strings: compaction and output read lines at the kernel's line
+offsets, and runs of output lines are copied together.  A diff never
+builds it:
 =tools/build-elc.sh= (when the NeLisp compiler sources are there),
 =sh tools/build-native-codecs.sh= or the bundle provides it.  A checkout without it, a missing or damaged cache
 file, files over 64 MB or a million records, whitespace and
@@ -620,6 +623,17 @@ ignore options and patience or histogram take the Lisp path with the same
 output; =NGIT_XDIFF_KERNEL=0= forces that.  After a source or runtime
 change run =tools/build-elc.sh= again.  =test/xdiff-native-random.py=
 compares both paths with git.
+
+A chain of two or more offset deltas whose intermediate results total at
+least 256 KB is applied in native memory (=ngit--pack-delta-chain=) with
+the delta kernel (=lisp/ngit-transport-kernel-source.el=), so only the
+result and the entry below it become strings and are cached.  Like the
+diff kernel it is never built by a read: =tools/build-elc.sh=,
+=sh tools/build-native-codecs.sh= or the bundle provides it, and
+=NGIT_DELTA_KERNEL=0= turns it off.  Shorter or smaller chains, sizes
+above 256 MB and any delta the kernel rejects are applied in Lisp, which
+caches every intermediate and reports the errors of a corrupt pack.
+=test/pack-delta-random.py= compares both paths with git.
 
 A log walk goes further and spreads whole commits
 (=ngit--log-next=): it walks 48 commits ahead, computes their changes

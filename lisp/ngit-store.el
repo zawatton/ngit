@@ -660,6 +660,12 @@ unless the index is mapped."
       out)))
 
 (declare-function ngit-read-object "ngit-store")
+(declare-function ngit-codec-cache-ready-address "ngit-codec-cache")
+(declare-function nl-ffi-memory-allocate "ext:nelisp")
+(declare-function nl-ffi-memory-address "ext:nelisp")
+(declare-function nl-ffi-memory-release "ext:nelisp")
+(declare-function ptr-call "ext:nelisp")
+(declare-function ptr-write-bytes "ext:nelisp")
 
 (defconst ngit--pack-head-size 4096
   "Bytes read at an entry's offset; most commits and trees fit.")
@@ -678,6 +684,129 @@ parsed (trees, commits), split into lines or used as delta bases."
 (defvar ngit--pack-cache-limit 1024
   "Maximum materialized entries per pack before dropping the cache.
 Object graph walks bind a larger limit to retain shared delta bases.")
+
+(defconst ngit--delta-chain-min-bytes (* 256 1024)
+  "Smallest amount of intermediate results, in bytes, worth the delta kernel.")
+
+(defconst ngit--delta-chain-max-bytes (* 256 1024 1024)
+  "Largest declared object size given to the delta kernel.")
+
+(defun ngit--delta-kernel ()
+  "Address of the delta kernel, or nil when it is not built or is turned off."
+  (and (not (equal (getenv "NGIT_DELTA_KERNEL") "0"))
+       (require 'ngit-codec-cache)
+       (ngit-codec-cache-ready-address 'ngitDeltaKernel 'ngit-transport-kernel-source)))
+
+(defun ngit--delta-sizes (delta)
+  "Return (BASE-SIZE . RESULT-SIZE) declared by DELTA, or nil when unreadable."
+  (condition-case nil
+      (let* ((r1 (ngit--delta-varint delta 0))
+             (r2 (ngit--delta-varint delta (cdr r1))))
+        (cons (car r1) (car r2)))
+    (error nil)))
+
+(defun ngit--apply-delta-native (kernel base deltas)
+  "Apply DELTAS, the first one first, to BASE with KERNEL in native memory.
+Return (RESULT . BELOW), where BELOW is the result without the last delta,
+or nil when the sizes do not allow it or the kernel rejects a delta; the
+caller then applies them in Lisp, which reports the error of a corrupt
+pack."
+  (let ((size (length base)) (largest (length base)) (delta-largest 1)
+        (between 0) (rest deltas) (ok t))
+    (while (and ok rest)
+      (let ((sizes (ngit--delta-sizes (car rest))))
+        (if (not (and sizes (= (car sizes) size)
+                      (>= (cdr sizes) 0)
+                      (<= (cdr sizes) ngit--delta-chain-max-bytes)))
+            (setq ok nil)
+          (setq size (cdr sizes)
+                largest (max largest size)
+                delta-largest (max delta-largest (length (car rest))))
+          (when (cdr rest) (setq between (+ between size)))))
+      (setq rest (cdr rest)))
+    (and ok
+         (>= between ngit--delta-chain-min-bytes)
+         (let ((buffers nil) (below nil))
+           (unwind-protect
+               (let* ((a (car (push (nl-ffi-memory-allocate (max 1 largest)) buffers)))
+                      (b (car (push (nl-ffi-memory-allocate (max 1 largest)) buffers)))
+                      (d (car (push (nl-ffi-memory-allocate delta-largest) buffers)))
+                      (from (nl-ffi-memory-address a))
+                      (to (nl-ffi-memory-address b))
+                      (at (nl-ffi-memory-address d))
+                      (from-length (length base)))
+                 (ptr-write-bytes from base)
+                 (while (and ok deltas)
+                   (let ((delta (car deltas))
+                         (to-length (cdr (ngit--delta-sizes (car deltas)))))
+                     (ptr-write-bytes at delta)
+                     (if (/= 0 (ptr-call kernel from from-length at (length delta)
+                                         to to-length))
+                         (setq ok nil)
+                       (setq from-length to-length)
+                       (let ((swap from)) (setq from to to swap))))
+                   (setq deltas (cdr deltas))
+                   (when (and ok deltas (not (cdr deltas)))
+                     (setq below (ngit-native--read-out from from-length))))
+                 (and ok (cons (ngit-native--read-out from from-length) below)))
+             (mapc #'nl-ffi-memory-release buffers))))))
+
+(defun ngit--pack-remember (cache offset entry)
+  "Keep ENTRY at OFFSET in CACHE, dropping everything when it is full."
+  (when (> (hash-table-count cache) ngit--pack-cache-limit)
+    (clrhash cache))
+  (puthash offset entry cache))
+
+(defun ngit--pack-delta-chain (repo pack base-offset delta)
+  "Return (TYPE . DATA) for DELTA against the entry at BASE-OFFSET of PACK.
+Follow further offset deltas down to a cached or other entry, then apply
+the chain at once.  The Lisp path caches every intermediate result.  The
+kernel path caches only the entry at BASE-OFFSET: it is often the next
+version a log asks for, and each string made from native memory costs
+about as much as the kernel saves."
+  (let ((cache (aref pack 5))
+        (path (aref pack 0))
+        (deltas (list delta))
+        ;; The entries the deltas below the top belong to, lowest first.
+        (offsets nil)
+        (offset base-offset)
+        (base nil))
+    (while (not base)
+      (or (setq base (gethash offset cache))
+          (let* ((got (ngit-native-read-head path offset ngit--pack-head-size))
+                 (h (ngit-native-head-bytes (min got 48)))
+                 (c (aref h 0))
+                 (type (logand (ash c -4) 7))
+                 (size (logand c 15))
+                 (shift 4) (p 1) (rel 0))
+            (while (/= 0 (logand c 128))
+              (setq c (aref h p)
+                    size (+ size (ash (logand c 127) shift))
+                    shift (+ shift 7)
+                    p (1+ p)))
+            (when (= type 6)
+              (setq c (aref h p) p (1+ p) rel (logand c 127))
+              (while (/= 0 (logand c 128))
+                (setq c (aref h p) p (1+ p)
+                      rel (+ (ash (1+ rel) 7) (logand c 127)))))
+            (if (and (= type 6) (> rel 0) (<= rel offset))
+                (progn
+                  (push (ngit--pack-inflate path offset p size got) deltas)
+                  (push offset offsets)
+                  (setq offset (- offset rel)))
+              (setq base (ngit--pack-entry repo pack offset))))))
+    (let* ((type (car base))
+           (kernel (and (cdr deltas) (ngit--delta-kernel)))
+           (native (and kernel (ngit--apply-delta-native kernel (cdr base) deltas)))
+           (data (car native)))
+      (if native
+          (ngit--pack-remember cache base-offset (cons type (cdr native)))
+        (setq data (cdr base))
+        (dolist (d deltas)
+          (setq data (ngit--apply-delta data d))
+          (when offsets
+            (ngit--pack-remember cache (pop offsets) (cons type data)))))
+      (cons type data))))
 
 (defun ngit--pack-entry (repo pack offset)
   "Return (TYPE . DATA) for the entry at OFFSET in PACK."
@@ -707,9 +836,9 @@ Object graph walks bind a larger limit to retain shared delta bases.")
                              rel (+ (ash (1+ rel) 7) (logand c 127))))
                      ;; Inflate before resolving the base: that reuses the
                      ;; read buffer.
-                     (let* ((delta (ngit--pack-inflate path offset p size got))
-                            (base (ngit--pack-entry repo pack (- offset rel))))
-                       (cons (car base) (ngit--apply-delta (cdr base) delta)))))
+                     (ngit--pack-delta-chain
+                      repo pack (- offset rel)
+                      (ngit--pack-inflate path offset p size got))))
                   ('ref-delta
                    (let* ((width ngit-hash-raw)
                           (delta (ngit--pack-inflate path offset (+ p width)
@@ -719,9 +848,7 @@ Object graph walks bind a larger limit to retain shared delta bases.")
                   ((or 'commit 'tree 'blob 'tag)
                    (cons type (ngit--pack-inflate path offset p size got)))
                   (_ (error "ngit: bad pack entry type at %s:%d" path offset))))
-          (when (> (hash-table-count cache) ngit--pack-cache-limit)
-            (clrhash cache))
-          (puthash offset result cache)))))
+          (ngit--pack-remember cache offset result)))))
 
 ;;;; Objects
 

@@ -521,14 +521,25 @@ NeLisp's `substring' is much slower than this for vectors."
 (defvar ngit-xdiff--record-strings nil
   "The records by number, for a file object whose RECS holds numbers.")
 
+;; The kernel path makes no record strings.  It passes a source (STRING
+;; BASE LO N) instead of a record vector: line I of the window of N lines
+;; is the bytes of STRING between the u32 offsets at BASE + 4 * (LO + I)
+;; and the next one.  The array at BASE covers the whole file.
+
 (defun ngit-xdiff--get-indent (xdf i)
   "Port of get_indent for record I of XDF, cached."
   (let* ((cache (aref xdf 4)) (c (aref cache i)))
     (if (not (eq c -2))
         c
-      (let* ((raw (aref (aref xdf 3) i))
-             (rec (if (integerp raw) (aref ngit-xdiff--record-strings raw) raw))
-             (n (length rec)) (j 0) (ret 0) (res nil) ch)
+      (let ((recs (aref xdf 3)) (ret 0) (res nil) rec j n ch)
+        (if (consp recs)
+            (let ((base (nth 1 recs)) (k (* 4 (+ (nth 2 recs) i))))
+              (setq rec (car recs)
+                    j (ptr-read-u32 base k)
+                    n (ptr-read-u32 base (+ k 4))))
+          (let ((raw (aref recs i)))
+            (setq rec (if (integerp raw) (aref ngit-xdiff--record-strings raw) raw)
+                  j 0 n (length rec))))
         (while (and (not res) (< j n))
           (setq ch (aref rec j))
           (cond ((eq ch 32) (setq ret (1+ ret)))
@@ -812,16 +823,46 @@ it for one file pair when a userdiff driver supplies a pattern.")
       (concat (substring line 0 i)
               (if (and (> i 0) (= (aref line (1- i)) 10)) "" "\n")))))
 
+(defun ngit-xdiff--out-lines (recs from to prefix newline-prefix out)
+  "Push the records FROM below TO of RECS, each after PREFIX, onto OUT.
+OUT is reversed.  NEWLINE-PREFIX is a newline followed by PREFIX.  RECS
+is a record vector or a source (STRING BASE LO N), whose run of lines is
+copied at once."
+  (cond
+   ((>= from to))
+   ((consp recs)
+    (let* ((s (car recs)) (base (nth 1 recs)) (lo (nth 2 recs))
+           (b (ptr-read-u32 base (* 4 (+ lo from))))
+           (e (ptr-read-u32 base (* 4 (+ lo to))))
+           (complete (eq (aref s (1- e)) 10))
+           (text (substring s b (if complete (1- e) e))))
+      (when (> (- to from) 1)
+        (setq text (string-replace "\n" newline-prefix text)))
+      (setq out (cons (if complete "\n" "\n\\ No newline at end of file\n")
+                      (cons text (cons prefix out))))))
+   (t
+    (while (< from to)
+      (let ((rec (aref recs from)))
+        (setq out (cons rec (cons prefix out)))
+        ;; A context record can lack its newline mid-hunk when whitespace
+        ;; options pair it with one that has it (-w, -b).
+        (unless (eq (aref rec (1- (length rec))) 10)
+          (setq out (cons "\n\\ No newline at end of file\n" out))))
+      (setq from (1+ from)))))
+  out)
+
 (defun ngit-xdiff--emit (recs1 recs2 script ctx &optional offset old start-byte)
   "Port of xdl_emit_diff for SCRIPT (list of change vectors).
 When the records are a window of the files, OFFSET records precede them
-and the old file OLD continues before byte START-BYTE."
+and the old file OLD continues before byte START-BYTE.  RECS1 and RECS2
+may instead be sources (see `ngit-xdiff--record-strings'); OLD and
+START-BYTE are then unused."
   (let ((offset (or offset 0))
-        (n1 (length recs1)) (n2 (length recs2))
+        (n1 (if (consp recs1) (nth 3 recs1) (length recs1)))
+        (n2 (if (consp recs2) (nth 3 recs2) (length recs2)))
         (out nil) (funclineprev -1) (func "")
         (max-common (* 2 ctx))
-        (nl-marker "\n\\ No newline at end of file\n")
-        xch xche s1 s2 e1 e2 lctx tail rec)
+        xch xche s1 s2 e1 e2 lctx tail)
     (setq xch script)
     (while xch
       (if (or ngit-xdiff-ignore-regexes
@@ -849,12 +890,27 @@ and the old file OLD continues before byte START-BYTE."
       ;; Function name lookup with git's caching across hunks.
       (let* ((start (+ offset (1- s1))) (limit funclineprev)
              (step (if (> start limit) -1 1)) (l start) (found nil))
-        (while (and (not found) (/= l limit) (<= offset l) (< (- l offset) n1))
-          (setq found (ngit-xdiff--ff (aref recs1 (- l offset))))
-          (setq l (+ l step)))
-        ;; Search on in the head which the window leaves out.
-        (when (and (not found) (< l offset) (= step -1) (> l limit))
-          (setq found (ngit-xdiff--find-func-back old start-byte (- l (max limit -1)))))
+        (if (consp recs1)
+            ;; Read backwards from the offsets of the whole old file.
+            (let ((str (car recs1)) (base (nth 1 recs1)))
+              (while (and (not found) (> l limit) (>= l 0))
+                (let* ((b (ptr-read-u32 base (* 4 l)))
+                       (c (aref str b)))
+                  (when (or ngit-xdiff-find-func
+                            (and (>= c ?a) (<= c ?z))
+                            (and (>= c ?A) (<= c ?Z))
+                            (eq c ?_) (eq c ?$))
+                    (setq found (ngit-xdiff--ff
+                                 (substring str b (ptr-read-u32
+                                                   base (* 4 (1+ l))))))))
+                (setq l (1- l))))
+          (while (and (not found) (/= l limit) (<= offset l) (< (- l offset) n1))
+            (setq found (ngit-xdiff--ff (aref recs1 (- l offset))))
+            (setq l (+ l step)))
+          ;; Search on in the head which the window leaves out.
+          (when (and (not found) (< l offset) (= step -1) (> l limit))
+            (setq found (ngit-xdiff--find-func-back
+                         old start-byte (- l (max limit -1))))))
         (when found (setq func found))
         (setq funclineprev (+ offset (1- s1))))
       (let ((header (concat "@@ -" (ngit-xdiff--hunk-range (+ offset s1 1) (- e1 s1))
@@ -872,50 +928,29 @@ and the old file OLD continues before byte START-BYTE."
                 high)
           (setq header (ngit-xdiff--sane-truncate-line header)))
         (setq out (cons header out)))
-      ;; Pre-context.  A context record can lack its newline mid-hunk when
-      ;; whitespace options pair it with one that has it (-w, -b).
-      (while (< s2 (aref (car xch) 1))
-        (setq rec (aref recs2 s2))
-        (setq out (cons rec (cons " " out)))
-        (unless (eq (aref rec (1- (length rec))) 10)
-          (setq out (cons nl-marker out)))
-        (setq s2 (1+ s2)))
+      ;; Pre-context.
+      (setq out (ngit-xdiff--out-lines recs2 s2 (aref (car xch) 1)
+                                       " " "\n " out))
       (setq s1 (aref (car xch) 0) s2 (aref (car xch) 1))
       (let ((cur xch) (c nil) (stop nil) lim)
         (while (not stop)
           (setq c (car cur))
-          (while (and (< s1 (aref c 0)) (< s2 (aref c 1)))
-            (setq rec (aref recs2 s2) out (cons rec (cons " " out)))
-            (unless (eq (aref rec (1- (length rec))) 10)
-              (setq out (cons nl-marker out)))
-            (setq s1 (1+ s1) s2 (1+ s2)))
+          (let ((k (min (- (aref c 0) s1) (- (aref c 1) s2))))
+            (when (> k 0)
+              (setq out (ngit-xdiff--out-lines recs2 s2 (+ s2 k) " " "\n " out)
+                    s1 (+ s1 k) s2 (+ s2 k))))
           (setq s1 (aref c 0) lim (+ (aref c 0) (aref c 2)))
-          (while (< s1 lim)
-            (setq rec (aref recs1 s1))
-            (setq out (cons rec (cons "-" out)))
-            (unless (eq (aref rec (1- (length rec))) 10)
-              (setq out (cons nl-marker out)))
-            (setq s1 (1+ s1)))
+          (setq out (ngit-xdiff--out-lines recs1 s1 lim "-" "\n-" out))
           (setq s2 (aref c 1) lim (+ (aref c 1) (aref c 3)))
-          (while (< s2 lim)
-            (setq rec (aref recs2 s2))
-            (setq out (cons rec (cons "+" out)))
-            (unless (eq (aref rec (1- (length rec))) 10)
-              (setq out (cons nl-marker out)))
-            (setq s2 (1+ s2)))
+          (setq out (ngit-xdiff--out-lines recs2 s2 lim "+" "\n+" out))
           (if (eq cur tail)
               (setq stop t)
             (setq s1 (+ (aref c 0) (aref c 2)))
             (setq s2 (+ (aref c 1) (aref c 3)))
             (setq cur (cdr cur)))))
       ;; Post-context.
-      (setq s2 (+ (aref xche 1) (aref xche 3)))
-      (while (< s2 e2)
-        (setq rec (aref recs2 s2))
-        (setq out (cons rec (cons " " out)))
-        (unless (eq (aref rec (1- (length rec))) 10)
-          (setq out (cons nl-marker out)))
-        (setq s2 (1+ s2)))
+      (setq out (ngit-xdiff--out-lines recs2 (+ (aref xche 1) (aref xche 3)) e2
+                                       " " "\n " out))
       (setq xch (cdr tail))))
     (apply #'concat (nreverse out))))
 
@@ -1284,8 +1319,8 @@ HEAD and TAIL tell whether the window leaves records of the file out."
 
 (defun ngit-xdiff--unified-kernel (old new context indent-heuristic run)
   "`ngit-xdiff-unified' from the marks, classes and offsets of RUN.
-Record strings are made only around the changes, as in
-`ngit-xdiff--unified-trimmed'."
+No record strings are made: compaction and emission read the lines of
+OLD and NEW at the kernel's offsets."
   (let* ((work (aref run 1)) (n1 (aref run 2)) (n2 (aref run 3))
          (off1 (+ work 64))
          (off2 (+ off1 (logand (+ (* 4 (1+ n1)) 7) -8)))
@@ -1297,8 +1332,7 @@ Record strings are made only around the changes, as in
          (margin (max ngit-xdiff--margin context))
          (width (max ngit-xdiff--window (+ context 70)))
          (result nil))
-    ;; Changes spread over most of a file: take all of it, and keep its
-    ;; records for the next commit of a log.
+    ;; Changes spread over most of a file: take all of it at once.
     (when (>= (* 100 (- (ptr-read-u32 off1 (* 4 (- n1 tail-n)))
                         (ptr-read-u32 off1 (* 4 h))))
               (* ngit-xdiff--trim-share (length old)))
@@ -1307,17 +1341,9 @@ Record strings are made only around the changes, as in
       (let* ((lo (max 0 (- h width)))
              (hi1 (min n1 (+ (- n1 tail-n) width)))
              (hi2 (min n2 (+ (- n2 tail-n) width)))
-             (b1 (ptr-read-u32 off1 (* 4 lo)))
-             (recs1 (if (and (= lo 0) (= hi1 n1))
-                        (ngit-xdiff--split-shared old)
-                      (ngit-xdiff--split
-                       (substring old b1 (ptr-read-u32 off1 (* 4 hi1))))))
-             (recs2 (if (and (= lo 0) (= hi2 n2))
-                        (ngit-xdiff--split-shared new)
-                      (ngit-xdiff--split
-                       (substring new (ptr-read-u32 off2 (* 4 lo))
-                                  (ptr-read-u32 off2 (* 4 hi2))))))
              (w1 (- hi1 lo)) (w2 (- hi2 lo))
+             (recs1 (list old off1 lo w1))
+             (recs2 (list new off2 lo w2))
              (rchg1 (ngit-xdiff--mark-vector marks1 lo hi1))
              (rchg2 (ngit-xdiff--mark-vector marks2 lo hi2))
              (xdf1 (vector w1 (ngit-xdiff--u32-vector class1 lo hi1) rchg1
@@ -1336,7 +1362,7 @@ Record strings are made only around the changes, as in
           (let ((script (ngit-xdiff--build-script rchg1 w1 rchg2 w2)))
             (setq result
                   (if script
-                      (ngit-xdiff--emit recs1 recs2 script context lo old b1)
+                      (ngit-xdiff--emit recs1 recs2 script context lo)
                     ""))))))
     result))
 

@@ -121,5 +121,5 @@
        (intern (format "ngit-codec-%s-source" codec))
        (intern (format "ngit-codec-%s--program" codec))
        binary identity bundled)))
-  (when bundled
-    (ngit-codec-build--compile 'ngit-transport-kernel-source nil binary identity t)))
+  (when (or bundled (null selected) (member "delta" selected))
+    (ngit-codec-build--compile 'ngit-transport-kernel-source nil binary identity bundled)))
