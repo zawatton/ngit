@@ -42,9 +42,9 @@
   "The todo lines, with full object names, for COMMITS."
   (let (out)
     (dolist (hex commits)
-      (let ((parent (car (ngit-commit-parents repo hex))))
+      (progn
         (push (concat "pick " hex " " (ngit-rebase-todo-subject repo hex)
-                      (if (and parent (equal (ngit-seq-tree repo hex) (ngit-seq-tree repo parent)))
+                      (if (equal (ngit-seq-tree repo hex) (ngit-seq-parent-tree repo hex))
                           (concat " " (ngit-editor-comment repo) " empty") ""))
               out)))
     (setq out (nreverse out))
@@ -258,7 +258,7 @@ the resulting lines; on failure remove the state or leave it, as git does,
 and signal the exit."
   (let* ((lines (or lines (list "noop")))
          (help (ngit-rebase-todo-help-text repo ngit-rebase-todo-help))
-         (header (concat "\n# Rebase " (ngit-abbrev repo upstream) ".." (ngit-abbrev repo original)
+         (header (concat "\n# Rebase " (ngit-rebase-range repo upstream original)
                          " onto " (ngit-abbrev repo onto) (ngit-rebase-todo-count lines)
                          help))
          (text (concat (ngit-rebase-todo-display repo lines)
@@ -473,14 +473,16 @@ and signal the exit."
       (setq previous (concat comment " This is a combination of 1 commits.\n"
                              comment " This is the 1st commit message:\n\n" first)))
     (setq body (substring previous (1+ (string-search "\n" previous))))
+    ;; fixup -C keeps only this message.  After a squash or fixup -c the
+    ;; editor stays.
+    (when (and replace flag (not (seq-some (lambda (l) (string-prefix-p "squash " l)) chain))
+               (or (null chain) (ngit-seq-read repo "rebase-merge/message-fixup")))
+      (ngit-rebase-write repo "message-fixup"
+                         (replace-regexp-in-string "\\`amend![^\n]*\n\n*" "" message)))
     (when (and replace flag (not (seq-some (lambda (l) (string-prefix-p "squash " l)) chain))
                ;; git 2.47 looks for "#" past the first message.
                (or (equal comment "#") (null chain)))
-      ;; fixup -C keeps only this message: comment out what is there.
-      ;; After a squash or fixup -c the editor stays.
-      (when (or (null chain) (ngit-seq-read repo "rebase-merge/message-fixup"))
-        (ngit-rebase-write repo "message-fixup"
-                           (replace-regexp-in-string "\\`amend![^\n]*\n\n*" "" message)))
+      ;; Comment out what is there.
       (let ((number 0))
         (setq body (mapconcat
                     (lambda (line)
@@ -529,7 +531,7 @@ and signal the exit."
          (last (car (last (split-string chain "[ \n]" t))))
          ;; git allows an empty result only for a commit that was empty.
          (empty (and last (equal (ngit-seq-tree repo last)
-                                 (ngit-seq-tree repo (car (ngit-commit-parents repo last))))))
+                                 (ngit-seq-parent-tree repo last))))
          (action (cond (continued "continue")
                        ((string-match-p "\\(\\`\\|\n\\)squash [^\n]*\\'" chain) "squash")
                        (t "fixup")))
@@ -584,9 +586,9 @@ and signal the exit."
     (ngit-rebase-write repo "message"
                        (ngit-patch-mail-signoff repo (ngit-seq-read repo "rebase-merge/message"))))
   (let ((ngit--out nil))
-    (dolist (change (ngit-diff-trees repo
-                                     (ngit-seq-tree repo (car (ngit-commit-parents repo hex)))
-                                     (ngit-seq-tree repo hex)))
+    (dolist (change (and (ngit-commit-parents repo hex)
+                         (ngit-diff-trees repo (ngit-seq-parent-tree repo hex)
+                                          (ngit-seq-tree repo hex))))
       (unless (string-search "/" (aref change 0))
         (ngit--emit-patch repo change 3)))
     (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out)))))
@@ -615,6 +617,8 @@ and signal the exit."
              (status 0)
              (ngit-rebase-todo-fast-forwarded nil)
              (commit-failed nil))
+        (when (and fixup (ngit-rebase-onto-root-p repo head))
+          (ngit--die-with 128 "error: cannot fixup root commit"))
         (ngit-rebase-write repo "author-script" (ngit-rebase-author-script (ngit--c-author c)))
         (cond
          (fixup
@@ -628,7 +632,7 @@ and signal the exit."
                       commit-failed (/= status 0))
                 (when (and (= status 0) edited (not (ngit-rebase-todo-next-fixup-p repo)))
                   (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n")))))))
-         ((and (not no-ff) (equal head (car (ngit-commit-parents repo hex))))
+         ((and (not no-ff) (ngit-rebase-in-place-p repo hex head))
           (ngit-rebase-fast-forward repo hex head)
           (setq ngit-rebase-todo-fast-forwarded t))
          (t (let ((ngit-rebase-step-name command))
@@ -646,13 +650,20 @@ and signal the exit."
          ((/= status 0)
           (ngit-rebase-todo-save-stop repo hex)
           (ngit-rebase-write repo "message" (or (ngit-seq-read repo "MERGE_MSG") ""))
-          (when (and fixup (not (ngit-seq-read repo "rebase-merge/message-fixup")))
+          (when (and fixup (not (ngit-seq-read repo "rebase-merge/message-fixup"))
+                     (not (ngit-rebase-todo-next-fixup-p repo)))
             (ngit--merge-write repo "SQUASH_MSG" (ngit-seq-read repo "rebase-merge/message-squash")))
           (when (and fixup (or commit-failed (aref (ngit-read-index repo) 9)
                                (not (ngit-seq-read repo "rebase-merge/message-fixup"))))
             (ngit-rebase-write repo "amend" (concat (ngit-resolve-ref repo "HEAD") "\n")))
-          (ngit-native-write-stderr
-           (concat "Could not apply " (ngit-abbrev repo hex) "... " (nth 2 args) "\n"))
+          (if (not (and (equal command "reword")
+                        (ngit-rebase-onto-root-p repo (ngit-resolve-ref repo "HEAD"))))
+              (ngit-native-write-stderr
+               (concat "Could not apply " (ngit-abbrev repo hex) "... " (nth 2 args) "\n"))
+            (ngit-rebase-write repo "amend" (concat (ngit-resolve-ref repo "HEAD") "\n"))
+            (ngit-native-write-stderr
+             (concat "You can amend the commit now, with\n\n  git commit --amend \n\n"
+                     "Once you are satisfied with your changes, run\n\n  git rebase --continue\n")))
           status)
          ((equal command "edit")
           (ngit-rebase-todo-save-stop repo hex)

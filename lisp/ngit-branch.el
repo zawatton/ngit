@@ -186,6 +186,27 @@ UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
       (ngit-delete-directory d)
       (setq d (directory-file-name (file-name-directory d))))))
 
+(defun ngit--delete-refs-locked-p (repo refs)
+  "Report a lock which keeps REFS from being deleted; return non-nil then.
+git deletes them in one transaction, so none goes when one is locked."
+  (let* ((common (ngit-repo-commondir repo))
+         (found (or (seq-some (lambda (ref)
+                                (let ((file (ngit--ref-file repo ref)))
+                                  (and (file-exists-p (concat file ".lock")) (cons file ref))))
+                              refs)
+                    (let ((file (expand-file-name "packed-refs" common)))
+                      (and refs (file-exists-p (concat file ".lock")) (list file))))))
+    (when found
+      (condition-case err
+          (progn (ngit-unlock (ngit-lock (car found))) nil)
+        (ngit-fatal
+         (ngit--branch-error
+          "could not delete reference%s: %s%s"
+          (if (cdr refs) "s" (concat " " (car refs)))
+          (if (cdr found) (format "cannot lock ref '%s': " (cdr found)) "")
+          (string-remove-prefix "fatal: " (cadr err)))
+         t)))))
+
 (defun ngit--delete-ref (repo ref &optional held-lock old-value head-old-value)
   "Delete REF: its loose file, packed entry and reflog.
 HELD-LOCK, when non-nil, is an already-acquired lock for REF and is consumed.
@@ -1308,7 +1329,10 @@ Each row starts with INDENT."
                   (setq ok nil ret 1))))
             (when ok
               (push (list name short (or symref (ngit-abbrev repo hex))) to-delete)))))))
-    (dolist (d (nreverse to-delete))
+    (setq to-delete (nreverse to-delete))
+    (when (ngit--delete-refs-locked-p repo (mapcar #'car to-delete))
+      (setq to-delete nil ret 1))
+    (dolist (d to-delete)
       (ngit--delete-ref repo (nth 0 d))
       (unless quiet
         (ngit--emit (if remote "Deleted remote-tracking branch " "Deleted branch ")

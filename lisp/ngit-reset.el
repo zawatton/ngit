@@ -526,7 +526,13 @@ With INTENT, removed paths stay as intent-to-add entries."
                                (unless (equal head orig)
                                  (concat (or action "reset") ": updating ORIG_HEAD")))
             (when orig (ngit-ref-delete-state repo "ORIG_HEAD")))
-          (ngit-update-head repo hex head (ngit-ident repo "COMMITTER") msg)))
+          (condition-case err
+              (ngit-update-head repo hex head (ngit-ident repo "COMMITTER") msg)
+            (ngit-fatal
+             (if (string-prefix-p "fatal: Unable to create" (cadr err))
+                 (ngit--die-with 1 "error: update_ref failed for ref 'HEAD': cannot lock ref 'HEAD': %s"
+                                 (substring (cadr err) 7))
+               (signal (car err) (cdr err)))))))
       (unless paths
         (dolist (name '("CHERRY_PICK_HEAD" "REVERT_HEAD"))
           (when (ngit-read-ref repo name) (ngit-ref-delete-state repo name)))

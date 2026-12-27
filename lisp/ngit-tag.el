@@ -274,7 +274,10 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
         (progn
           (ngit--branch-error "could not delete references: multiple updates for ref '%s' not allowed" duplicate)
           (setq status 1))
-      (dolist (it (nreverse found))
+      (setq found (nreverse found))
+      (when (ngit--delete-refs-locked-p repo (mapcar #'cadr found))
+        (setq found nil status 1))
+      (dolist (it found)
         (ngit--delete-ref repo (nth 1 it))
         (ngit--emit (format "Deleted tag '%s' (was %s)\n" (car it)
                             (ngit-abbrev repo (nth 2 it) (ngit-default-abbrev repo))))))

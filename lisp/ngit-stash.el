@@ -176,6 +176,8 @@
           (push (aref (aref entries i) 0) (car module-paths)))
         (setq i (1+ i))))
     (ngit--reset-refresh repo index entries checked t)
+    (when (and (not saving) (file-exists-p (concat (ngit-index-file repo) ".lock")))
+      (ngit--die-with 1 "error: could not write index"))
     (ngit-write-index repo index entries (ngit-ct-root index) checked)
     (ngit-read-index repo)))
 
@@ -613,7 +615,12 @@ Return nil when it fails: the stash is then kept and so are the changes."
             ;; refs/stash is always logged, even with logAllRefUpdates=false.
             (ngit-repo-make-directory repo (file-name-directory log))
             (unless (file-exists-p log) (ngit-write-file log ""))
-            (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") msg t)
+            (condition-case err
+                (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") msg t)
+              (ngit-fatal
+               (ngit--die-with 1 "error: cannot lock ref 'refs/stash': %s%s"
+                               (string-remove-prefix "fatal: " (cadr err))
+                               (if quiet "" "\nCannot save the current status"))))
             (unless quiet (ngit--emit "Saved working directory and index state " (decode-coding-string msg 'utf-8) "\n"))
             ;; Git adds the pathspecs before it removes anything.
             (when (and paths (not staged-only) (not patch))

@@ -1629,6 +1629,10 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
       (when (or check apply)
         (when (equal ngit-patch--whitespace-mode "fix")
           (require 'ngit-patch-whitespace))
+        ;; git locks the index before it looks at, or writes, any file.
+        (when (and apply repo (or cached index threeway intent-to-add)
+                   (file-exists-p (concat (ngit-index-file repo) ".lock")))
+          (ngit-lock (ngit-index-file repo)))
         (let* ((apply-patches patches) (index-bytes nil)
                (ngit-patch--verbose (and (or verbose reject) (not quiet)))
                (prepared (if quiet
