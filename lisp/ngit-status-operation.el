@@ -22,6 +22,11 @@
       (setq line (concat (substring line 0 start)
                          (ngit-abbrev repo (substring line start end))
                          (substring line end)))))
+  ;; git abbreviates whatever names a commit, a branch too.
+  (when (string-match "\\`\\(update-ref\\|u\\) \\(.*\\)\\'" line)
+    (let ((command (match-string 1 line))
+          (hex (ngit-resolve-ref repo (match-string 2 line))))
+      (when hex (setq line (concat command " " (ngit-abbrev repo hex) " ")))))
   (ngit--emit "   " line "\n"))
 
 (defun ngit-status-rebase (repo directory branch unmerged staged)
@@ -43,6 +48,7 @@
              (todo (ngit-status-rebase--commands directory "git-rebase-todo"))
              (completed (length done))
              (remaining (length todo)))
+        (unless done (ngit--emit "No commands done.\n"))
         (when done
           (ngit--emit (if (= completed 1)
                           "Last command done (1 command done):\n"
@@ -64,14 +70,15 @@
                   "  (fix conflicts and then run \"git rebase --continue\")\n"
                   "  (use \"git rebase --skip\" to skip this patch)\n"
                   "  (use \"git rebase --abort\" to check out the original branch)\n\n"))
-     ((or staged (not interactive)
+     ((or (not interactive)
           (file-exists-p (expand-file-name "../MERGE_MSG" directory)))
       (ngit--emit "You are currently " description ".\n"
                   "  (all conflicts fixed: run \"git rebase --continue\")\n\n"))
      (t
       (ngit--emit "You are currently editing a commit "
                   (if (and on-branch onto) (concat "while " description) "during a rebase")
-                  ".\n  (use \"git commit --amend\" to amend the current commit)\n"
-                  "  (use \"git rebase --continue\" once you are satisfied with your changes)\n\n")))))
+                  (if (bound-and-true-p ngit--status-amend-p) ".\n\n"
+                    (concat ".\n  (use \"git commit --amend\" to amend the current commit)\n"
+                            "  (use \"git rebase --continue\" once you are satisfied with your changes)\n\n")))))))
 
 (provide 'ngit-status-operation)

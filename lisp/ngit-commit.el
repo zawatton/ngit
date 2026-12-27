@@ -721,6 +721,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 (autoload 'ngit-trailer-callers-empty-message-p "ngit-trailer-callers")
 
 (defvar ngit-commit-forced-action)
+(defvar ngit-commit-refusal-to-stderr)
 (defvar ngit-commit-reflog-ident nil
   "Identity for the reflog when the commit's committer date is not now.")
 
@@ -1007,7 +1008,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (date-option date)
            (ngit-commit-replay-action
             (or ngit-commit-forced-action
-                (and pick-head "commit (cherry-pick)")))
+                (and pick-head
+                     (if (file-directory-p (ngit--merge-file repo "rebase-merge"))
+                         "commit (rebase)" "commit (cherry-pick)"))))
            (ngit-commit-replay-date (if reset-author date-option
                                       (or pick-head reuse-parsed date-option)))
            (ngit-commit-reset-author reset-author)
@@ -1212,15 +1215,24 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                         (let ((ngit--status-comparison-head-active amend)
                               (ngit--status-comparison-head (and amend (car parents)))
                               (ngit--status-initial-commit (null (if amend parents head)))
-                              (ngit--status-amend-p amend))
-                          (ngit-cmd-status repo (cons "--long" (and ahead-behind
-                                                                    (list ahead-behind)))))
+                              (ngit--status-amend-p amend)
+                              (refused nil))
+                          (if ngit-commit-refusal-to-stderr
+                              ;; The sequencer captures a quiet commit's output.
+                              (ngit--collect-output
+                               (lambda ()
+                                 (ngit-cmd-status repo (cons "--long" (and ahead-behind
+                                                                           (list ahead-behind)))))
+                               (lambda (parts) (setq refused (apply #'concat parts)) ""))
+                            (ngit-cmd-status repo (cons "--long" (and ahead-behind
+                                                                      (list ahead-behind)))))
                         (when amend
                           (ngit--flush)
                           (ngit-native-write-stderr
                            (concat "You asked to amend the most recent commit, but doing so would make\n"
                                    "it empty. You can repeat your command with --allow-empty, or you can\n"
                                    "remove the commit entirely with \"git reset HEAD^\".\n")))
+                          (when refused (ngit-native-write-stderr refused)))
                         (when pick-head
                           (ngit--flush)
                           (ngit-native-write-stderr
@@ -1286,6 +1298,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                          (signal (car err) (cdr err))))))))))))))))
 
 (defvar ngit-commit-replay-action nil)
+(defvar ngit-commit-refusal-to-stderr nil)
 (defvar ngit-commit-forced-action nil
   "Reflog action of the command running commit for its own replay.")
 (defvar ngit-commit-replay-date nil)

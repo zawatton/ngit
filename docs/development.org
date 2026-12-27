@@ -142,9 +142,15 @@ networking disabled and image pulls disabled.
   =lisp/ngit-autostash.el= sets local changes aside for merge and rebase;
   =lisp/ngit-sequencer.el= replays commits for cherry-pick, revert and the
   merge backend of rebase, including =--exec= todo lines, =--empty=,
-  =--keep-empty= and =--reapply-cherry-picks=; =lisp/ngit-merge-xopts.el=
+  =--keep-empty= and =--reapply-cherry-picks=;
+  =lisp/ngit-rebase-todo.el= is the cold module of =rebase -i=: the todo
+  list, its editor and parser, =--autosquash=, =--update-refs=,
+  =--edit-todo= and the reword, edit, squash, fixup, break and drop
+  commands (=test/rebase-interactive-random.py=,
+  =test/option-table-rebase-interactive.py=); =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
-  merge, pull and rebase refuse only interactive and apply-backend rebase,
+  merge, pull and rebase refuse =--rebase-merges=, =rebase -i --root=, the
+  apply backend,
   the =renormalize= and =subtree= strategy options and gpg signatures.
 - =lisp/ngit-merge-base.el= — the merge-base command (builtin/merge-base.c).
 - =lisp/ngit-merge-driver.el= — port of merge-ll.c: =ngit-ll-merge= picks

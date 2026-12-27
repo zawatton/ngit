@@ -568,6 +568,7 @@ Bind it only around code that does not change the object store.")
          (picking (unless rebase
                     (let ((path (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo))))
                       (and (file-exists-p path) (string-trim (ngit--read-file path))))))
+         (pick-head (file-exists-p (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo))))
          (reverting (or (file-exists-p (expand-file-name "REVERT_HEAD" (ngit-repo-gitdir repo)))
                         ;; sequencer_get_last_command: a range in progress
                         ;; whose next todo command is a revert.
@@ -587,11 +588,10 @@ Bind it only around code that does not change the object store.")
           (if d
               (ngit--emit (if (cdr d) "HEAD detached at " "HEAD detached from ") (car d) "\n")
             (ngit--emit "Not currently on any branch.\n")))))
+    ;; git describes a rebase before saying there is no commit yet.
+    (when rebase (ngit-status-rebase repo rebase branch unmerged staged))
     (unless head
       (ngit--emit "\n" (if ngit--status-initial-commit "Initial commit\n\n" "No commits yet\n\n")))
-    (when (and head ngit--status-initial-commit)
-      (ngit--emit "\nInitial commit\n\n"))
-    (when rebase (ngit-status-rebase repo rebase branch unmerged staged))
     (when merging
       (ngit--emit
        (if unmerged
@@ -617,9 +617,11 @@ Bind it only around code that does not change the object store.")
                   "  (use \"git revert --abort\" to cancel the revert operation)\n\n"))
     (when (ngit-config-bool repo "core.sparseCheckout" nil)
       (ngit--status-sparse repo))
+    (when (and head ngit--status-initial-commit)
+      (ngit--emit "\nInitial commit\n\n"))
     (when staged
       (ngit--emit "Changes to be committed:\n"
-                  (cond ((or merging picking) "")
+                  (cond ((or merging picking pick-head) "")
                   ((and head ngit--status-amend-p
                         (not ngit--status-initial-commit))
                    "  (use \"git restore --source=HEAD^1 --staged <file>...\" to unstage)\n")
@@ -637,7 +639,7 @@ Bind it only around code that does not change the object store.")
             (when (memq mask '(1 3 5)) (setq deleted t))
             (unless (= mask 1) (setq only-deleted nil))))
         (ngit--emit "Unmerged paths:\n"
-                    (cond ((or merging picking) "")
+                    (cond ((or merging picking pick-head) "")
                           (head "  (use \"git restore --staged <file>...\" to unstage)\n")
                           (t "  (use \"git rm --cached <file>...\" to unstage)\n"))
                     (cond (only-deleted "  (use \"git rm <file>...\" to mark resolution)\n")

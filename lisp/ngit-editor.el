@@ -14,6 +14,7 @@
 (defvar ngit-commit-fixup nil)
 (defvar ngit-commit-reset-author nil)
 (defvar ngit-editor-verbose)
+(defvar ngit--status-amend-p)
 (defvar ngit-s-iflnk)
 (defvar ngit-s-ifmt)
 (defvar ngit-s-ifreg)
@@ -188,7 +189,8 @@
         (setq status (plist-put status :head parent)
               status (plist-put status :staged staged))))
     ;; git_commit_config shares git_status_config, but commit status stays long.
-    (ngit--status-long repo status nil (cdr (ngit--status-config repo)))
+    (let ((ngit--status-amend-p amend))
+      (ngit--status-long repo status nil (cdr (ngit--status-config repo))))
     (dolist (line (split-string (apply #'concat (nreverse ngit--out)) "\n"))
       (unless (or (string-prefix-p "  (" line)
                   (string-prefix-p "no changes added" line)
