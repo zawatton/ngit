@@ -305,6 +305,16 @@ items which the exclude rules would skip."
             (push item ignored)))))
     (cons missing (nreverse ignored))))
 
+(defun ngit-add--unmatched-wildcards (repo paths update)
+  "Return the arguments among PATHS which are wildcards matching nothing."
+  (seq-filter (lambda (path)
+                (and (string-match-p "[*?[]" path)
+                     (not (string-prefix-p ":" path))
+                     (condition-case nil
+                         (progn (ngit-pathspec-write-items repo (list path) nil nil update) nil)
+                       (ngit-fatal t))))
+              paths))
+
 (defun ngit-add--also-matched (item items entries update)
   "Non-nil when ITEM is not recorded as matched but names something.
 The whole-tree item hides the others in ITEMS; without UPDATE an empty
@@ -526,7 +536,14 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
              ;; Renormalizing walks the index only, as -u does.
              (_ (when renormalize (setq update t)))
              (_ (ngit-add--pathspecs repo paths update))
-             (items (if paths (ngit-pathspec-write-items repo paths nil nil update) '("")))
+             ;; A wildcard matching nothing is no error with --ignore-missing;
+             ;; git then only asks whether it is ignored as a name.
+             (unmatched (and ignore-missing (ngit-add--unmatched-wildcards repo paths update)))
+             (items (cond (unmatched
+                           (let ((rest (seq-filter (lambda (p) (not (member p unmatched))) paths)))
+                             (and rest (ngit-pathspec-write-items repo rest nil nil update))))
+                          (paths (ngit-pathspec-write-items repo paths nil nil update))
+                          (t '(""))))
              ;; Expanded wildcards name existing paths; only literal
              ;; arguments, which keep their order, can still miss.
              (names (and (= (length items) (length paths))
@@ -562,7 +579,12 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                     (let ((set (ngit--tracked-set (aref index 0))))
                       (dolist (name ngit-add--directories set)
                         (remhash name set))))))
-            (setq ignored (nth 1 r) matched (append (nth 2 r) matched))
+            ;; Git does not report a folder whose name the index holds as a file.
+            (setq ignored (seq-remove (lambda (p)
+                                        (ngit-index-lookup (aref index 0)
+                                                           (string-remove-suffix "/" p)))
+                                      (nth 1 r))
+                  matched (append (nth 2 r) matched))
             (dolist (p (car r))
              (if (and skipping (not (ngit-sparse-in-p skipping p)))
                  (progn
@@ -578,7 +600,9 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                       (unless head
                         (ngit-native-write-stderr
                          (format "error: '%s' does not have a commit checked out\n" p))
-                        (ngit--die "fatal: adding files failed"))
+                        (if errors (setcar errors t)
+                          (ngit--die "fatal: adding files failed")))
+                     (when head
                       (when warn-embedded
                         (ngit-native-write-stderr
                          (format "warning: adding embedded git repository: %s\n" name)))
@@ -589,7 +613,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                                 (ngit--intent-entry repo name ngit-mode-gitlink dry-run)
                               (ngit-make-entry name head ngit-mode-gitlink
                                                (ngit-wt-stat-block ngit-mode-gitlink)))
-                            new-entries))
+                            new-entries)))
                   ;; Intent-to-add entries carry no stat data but the mode.
                   (let ((new (cond
                               (ita (ngit--intent-entry repo name (ngit-wt-mode st) dry-run))
@@ -597,9 +621,15 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                               (t (ngit--new-entry repo name st filemode nil dry-run)))))
                     (when new (push new new-entries))))
                 (when root (ngit-ct-invalidate root name))
-                (funcall log "add" p))))))
+                (unless (and nested errors (not (ngit--gitlink-head repo name)))
+                  (funcall log "add" p)))))))
         (when (cdr absent)
           (setq ignored (sort (append (cdr absent) ignored) #'string<)))
+        (when unmatched
+          (setq ignored (append ignored
+                                (cdr (ngit-add--absent
+                                      repo (mapcar (lambda (p) (ngit--pathspec-item repo p)) unmatched)
+                                      (aref index 0))))))
         (dolist (item items)
           (unless (or renormalize (member item matched) (member item ngit-add--outside)
                       ;; --ignore-errors passes over a path which only exists.

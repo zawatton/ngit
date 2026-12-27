@@ -4,6 +4,9 @@
 (require 'ngit-merge-tree)
 (eval-when-compile (require 'subr-x))
 
+(defvar ngit--switch-keep-ignored)
+(defvar ngit--no-excludes)
+
 (defun ngit--switch-merge-local (repo base target label quiet style ancestor)
   "Merge local work-tree edits across a branch change after two-tree refusal."
   (let* ((index (ngit-read-index repo)) (old (aref index 0))
@@ -37,7 +40,16 @@
             (push (ngit--switch-entry path mode bin nil) local)))))
     (let* ((work-entries (ngit-index-overlay old local drop))
            (work (ngit-ct-update repo (ngit-ct-new) work-entries))
-           (_ (ngit--switch-protect-untracked repo base target "checkout"))
+           ;; Git's `add -u' comes first: a tracked path gone from the work
+           ;; tree is no longer in the index, so writing it may not clobber
+           ;; whatever is in its place now.
+           (_ (ngit--switch-protect-untracked
+               repo base target "checkout"
+               (let ((entries (ngit-merge-tree-entries repo target)))
+                 (delq nil (mapcar (lambda (c)
+                                     (and (= (aref c 4) 0)
+                                          (ngit-index-lookup entries (aref c 0))))
+                                   wt)))))
            (ngit--config-cache (cons repo (append (ngit-config-entries repo)
                                                   (and style (list (cons "merge.conflictstyle" style))))))
            (ngit-merge-ancestor-label ancestor)
@@ -165,38 +177,56 @@ forces the move here, refuse before any write when it would lose changes."
             (push path removed)))))
       (ngit--submodule-plan repo old removed writes nil nil 'checkout))))
 
-(defun ngit--switch-protect-untracked (repo old-tree new-tree command &optional writes)
-  "Refuse untracked files that discard-changes would overwrite."
+(defun ngit--switch-protect-untracked (repo old-tree new-tree command &optional writes index-wins)
+  "Refuse untracked files that discard-changes would overwrite.
+With INDEX-WINS follow git's one-way merge: a path both in the index and
+in NEW-TREE is written whatever is in its place, and a path only in the
+index is not removed when its place holds untracked files."
   (let* ((entries (ngit-index-entries repo))
          (tracked (ngit--tracked-set entries))
          (changes (append (ngit-diff-trees repo old-tree new-tree)
                           (mapcar (lambda (entry)
                                     (vector (aref entry 0) ?M (aref entry 2) nil (aref entry 2)))
                                   writes)))
-         (untracked nil) (collisions nil) (removed nil) (dirs nil))
+         (untracked nil) (collisions nil) (removed nil) (dirs nil)
+         (dropped nil))
     ;; A path taken out of the index is written again, even when the two
     ;; trees agree on it.
     (let ((listed (mapcar (lambda (c) (aref c 0)) changes)))
       (dolist (c (ngit-diff-tree-index repo new-tree))
         (let ((path (aref c 0)))
-          (unless (or (= (aref c 2) 0) (member path listed)
-                      (ngit-index-lookup entries path))
-            (push (vector path ?A (aref c 2) nil (aref c 2)) changes)))))
+          (cond
+           ((= (aref c 2) 0) (when index-wins (push path dropped)))
+           ((or (member path listed) (ngit-index-lookup entries path)))
+           (t (push (vector path ?A (aref c 2) nil (aref c 2)) changes))))))
     ;; Expand untracked directories so a target directory can be diagnosed
     ;; precisely while ignored-only directories remain replaceable.
     (ngit-wt-setup (ngit-repo-toplevel repo))
-    (dolist (c changes)
+    (dolist (c (append changes (mapcar (lambda (path) (vector path ?D 0 nil 0))
+                                       dropped)))
       (let* ((path (aref c 0))
              (st (and (gethash path tracked) (ngit--checkout-leading-clear-p path)
                       (ngit-wt-lstat path))))
         (when (and st (/= (aref c 2) ngit-mode-gitlink)
                    (= (ngit-wt-mode st) ngit-mode-tree))
           (remhash path tracked))))
-    (ngit--walk-untracked
-     repo (file-name-as-directory (ngit-repo-toplevel repo)) tracked ""
-     (ngit-ignore-global-patterns repo)
-     (lambda (path) (push path untracked)) nil t)
-    (dolist (c changes)
+    ;; --no-overwrite-ignore protects ignored files like any untracked one.
+    (let ((ngit--no-excludes ngit--switch-keep-ignored))
+      (ngit--walk-untracked
+       repo (file-name-as-directory (ngit-repo-toplevel repo)) tracked ""
+       (ngit-ignore-global-patterns repo)
+       (lambda (path) (push path untracked)) nil t))
+    (dolist (path dropped)
+      (let ((prefix (concat path "/"))
+            (st (and (ngit--checkout-leading-clear-p path) (ngit-wt-lstat path))))
+        (when (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
+                   (seq-some (lambda (name) (string-prefix-p prefix name)) untracked))
+          (push path dirs))))
+    (dolist (c (if index-wins
+                   (seq-remove (lambda (c) (and (/= (aref c 4) 0)
+                                                (ngit-index-lookup entries (aref c 0))))
+                               changes)
+                 changes))
       (let ((path (aref c 0)))
         (if (= (aref c 4) 0)
             (when (member path untracked) (push path removed))

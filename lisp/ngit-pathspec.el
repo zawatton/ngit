@@ -445,7 +445,7 @@ TRACKED limits the expansion to index entries, as add -u does."
       ;; Ordinary items need their wildcard and literal invocation prefix
       ;; information too when they enter the shared magic matcher.
       (setq items (ngit-pathspec-mixed-items repo paths items))
-      (let ((candidates nil) (entries (ngit-index-entries repo))
+      (let ((candidates nil) (entries (ngit-index-entries repo)) (advised nil)
             (ngit--untracked-pathspecs (and (ngit-pathspec-attr-p items) items)))
         (dotimes (i (length entries))
           (let ((entry (aref entries i)))
@@ -479,10 +479,21 @@ TRACKED limits the expansion to index entries, as add -u does."
                                 ;; expanded result back into a recursive add.
                                 (not (and (aref item 8)
                                           (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir))))))
-                (push (aref item 0) candidates))))))
+                (push (aref item 0) candidates)
+                (push (aref item 0) advised))))))
         (setq candidates (sort (delete-dups candidates) #'string<))
         (let ((selected (let ((ngit-pathspec-tree-walk tree))
                           (ngit-pathspec-expand repo items candidates restore))))
+          ;; An ignored path named literally does not satisfy a wildcard.
+          (when advised
+            (let ((others (seq-filter (lambda (path) (not (member path advised))) candidates)))
+              (dolist (item items)
+                (when (and (vectorp item) (not (aref item 1)) (not (aref item 4))
+                           (ngit--glob-special-p (aref item 0) 0)
+                           (not (seq-some (lambda (path) (ngit-pathspec-item-match-p item path))
+                                          others))
+                           (not (ngit-wt-lstat (aref item 0))))
+                  (ngit--die "fatal: pathspec '%s' did not match any files" (aref item 6))))))
           ;; Expansion accepts an existing literal, but -u needs it tracked.
           (when tracked
             (dolist (item items)

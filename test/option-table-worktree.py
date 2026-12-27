@@ -272,5 +272,57 @@ lines("tracked", *(c + S + "; git ls-tree -r HEAD" for c in (
     "git log --oneline -Sa --no-quiet; g log --oneline -Sa --no-quiet")))
 lines("conflicted", "g rm -n -r ." + S, "g rm -n -f -r d" + S, "g checkout a nothing" + S)
 
+# switch --discard-changes: an index-only path under untracked files is kept,
+# a path in both the index and the target is written over whatever is there.
+W = S + "; ls -R . | head -30"
+for change in ("echo s >d/e; git add -A", "echo z >z; git add -A", "git rm -q d/e"):
+    lines("tracked", *("git checkout -qb o; " + change + "; git commit -qm o; git checkout -q main; "
+                       + state + "; g switch --discard-changes o" + W for state in (
+        "echo m >n; git add n; rm n; mkdir n; echo u >n/u",
+        "echo m >d/n; git add d/n; rm d/n; mkdir d/n; echo u >d/n/u",
+        "rm d/e; mkdir d/e; echo u >d/e/u", "rm -r d; echo u >d")))
+
+# switch -m: what git's `add -u' dropped is not written over untracked files.
+lines("tracked", *("git checkout -qb o; echo z >z; echo 2 >a; git add -A; git commit -qm o; "
+                   "git checkout -q main; echo dirty >>a; " + state + "; g switch -m o" + W
+                   for state in ("rm -r d; echo u >d", "rm d/e; mkdir d/e; echo u >d/e/u",
+                                 "rm d/c; mkdir d/c; echo u >d/c/u", ":")))
+
+# A tree path replaces stage 0 entries in its way, never unmerged ones.
+STAGES = ('h=$(echo x | git hash-object -w --stdin); printf "100644 $h 2\\t%s\\n100644 $h 3\\t%s\\n" '
+          '| git update-index --index-info')
+for head, unmerged in (("rm a; mkdir a; echo g >a/g", "a"), ("rm -r d; echo f >d", "d/g")):
+    lines("tracked", *(head + "; git add -A; git commit -qm t; git rm -rq --cached " + head.split()[2].rstrip(";")
+                       + "; " + STAGES % (unmerged, unmerged) + "; g " + c + S for c in (
+        "checkout HEAD -- .", "restore -s HEAD -S .", "reset HEAD -- .")))
+
+# Nested repositories without commits, ignored folders under tracked names,
+# and wildcards next to ignored paths.
+for c in ("g add --ignore-errors .", "g add --ignore-errors -v -- a c?d", "g add --ignore-removal --ignore-errors .",
+          "g add ."):
+    lines("tracked", 'echo u >a; git init -q "c d"; mkdir n; git init -q n/m; ' + c + S)
+for c in ("g add x.ig", "g add --ignore-removal x.ig", "g add --ignore-removal '*.ig'", "g add -u x.ig"):
+    lines("tracked", "echo 1 >x.ig; git add -f x.ig; git commit -qm i; rm x.ig; mkdir x.ig; echo z >x.ig/z; "
+          + c + S)
+for c in ("g add x.ig '*.ig'", "g add '*.ig' x.ig", "g add '*.ig'", "g add -n --ignore-missing '*.ig'",
+          "g add -n --ignore-missing x.ig '*.ig'", "g add -n --ignore-missing 'd/*.ig' a",
+          "g add -n --ignore-missing '*.zz'", "g add -n --ignore-missing y.ig 'zz*'",
+          "g add -f -n '*.ig'"):
+    lines("tracked", "echo 1 >x.ig; echo 1 >d/y.ig; " + c + S)
+
+# The order in which git refuses checkout, switch and restore options.
+for c in ("switch --no-track side", "switch --no-track", "checkout --no-track side", "checkout --no-track",
+          "checkout -t origin/x", "checkout --orphan n -t", "switch --orphan n --no-track",
+          "restore --ours -m --no-staged -- a", "restore --ours --ignore-unmerged -m --source=HEAD a",
+          "restore --conflict=bad --theirs a", "restore --source=nope", "checkout --conflict=bad a",
+          "checkout -b side -- d/c", "checkout -b side . d/c", "checkout --ours -B n HEAD a",
+          "checkout --detach -l a", "checkout -l -- d/c", "checkout --orphan side HEAD a",
+          "checkout --orphan bad..name . a", "checkout -b n -f -m HEAD a", "checkout -B n HEAD a",
+          "checkout -f --overlay --conflict=diff3 side", "checkout --orphan side --no-overlay nope"):
+    lines("tracked", "g " + c + S)
+
+for c in ("switch --no-overwrite-ignore --discard-changes side", "switch --discard-changes side"):
+    lines("sides", "g " + c + W)
+
 if __name__ == "__main__":
     sys.exit(ot.main())

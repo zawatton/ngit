@@ -504,6 +504,9 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                       name (length hits)))
           (t nil))))
 
+(defvar ngit--switch-has-paths nil
+  "Non-nil when checkout was given paths, whose errors then come first.")
+
 (defun ngit--switch-parse (repo args checkout)
   "Parse switch-style ARGS.  CHECKOUT selects -b/-B spellings."
   (let ((quiet nil) (create nil) (force-create nil) (detach nil)
@@ -543,7 +546,10 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
          ((and checkout (string= a "-l")) (setq create-log t))
          ((member a '("-f" "--force")) (setq force t discard t))
          ((member a '("-m" "--merge")) (setq merge t))
-         ((string-prefix-p "--conflict=" a) (setq merge t style (substring a 11)))
+         ((string-prefix-p "--conflict=" a)
+          (setq merge t style (substring a 11))
+          (unless (member style '("merge" "diff3" "zdiff3"))
+            (ngit--die-with 129 "error: unknown conflict style '%s'" style)))
          ((and (string= a "--conflict") (null args))
           (require 'ngit-cli-options)
           (ngit-cli-options--missing-option-value
@@ -596,18 +602,23 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
     (when (> (+ (if create 1 0) (if force-create 1 0) (if orphan 1 0)) 1)
       (ngit--die "fatal: options %s cannot be used together"
                  (if checkout "'-b', '-B', and '--orphan'" "'-c', '-C', and '--orphan'")))
+    (when (and orphan (not (eq track 'default)))
+      (ngit--die "fatal: '--orphan' cannot be used with '-t'"))
     ;; Git validates the new branch name before the options which do not
     ;; go with creating it.
     (let ((name (or create orphan)))
-      (when (and name (or (and detach (null (cdr pos))) path-option stage
+      (when (and name (not ngit--switch-has-paths)
+                 (or (and detach (null (cdr pos))) path-option stage
                            (and merge (or discard discard-changes)))
                  (ngit-resolve-ref repo (concat "refs/heads/" name)))
         (ngit--die "fatal: a branch named '%s' already exists" name)))
     (when (and style (not (member style '("merge" "diff3" "zdiff3"))))
       (ngit--die "fatal: unknown style '%s' given for 'merge.conflictstyle'" style))
-    (when (and merge discard-changes)
-      (ngit--die "fatal: '--discard-changes' cannot be used with '--merge'"))
-    (when (and merge discard) (ngit--die "fatal: '-f' cannot be used with '-m'"))
+    ;; The options of path checkouts are refused before these.
+    (unless (or stage path-option ngit--switch-has-paths)
+      (when (and merge discard-changes)
+        (ngit--die "fatal: '--discard-changes' cannot be used with '--merge'"))
+      (when (and merge discard) (ngit--die "fatal: '-f' cannot be used with '-m'")))
     (list :merge merge :style style :quiet quiet :create create :force-create force-create
           :detach detach :force force :discard discard :orphan orphan :track track
           :guess guess :pos pos :checkout checkout :create-log create-log
@@ -876,6 +887,9 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
 (defun ngit--switch-reject-path-options (opts)
   "Refuse the path checkout options of OPTS when switching branches."
   (let ((stage (plist-get opts :stage)) (path-option (plist-get opts :path-option)))
+    (when (or path-option stage)
+      (dolist (key '(:create :force-create :orphan))
+        (when (plist-get opts key) (ngit--check-branch-name (plist-get opts key)))))
     (when path-option
       (ngit--die "fatal: '%s' cannot be used with switching branches" path-option))
     (when (and stage (null (plist-get opts :pos))
@@ -914,6 +928,11 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
                                            ngit-hash-null "1"))
                       0)
                    0 1))))
+    (when (and (not checkout) (not (memq (plist-get opts :track) '(nil default)))
+               (not (or (plist-get opts :create) (plist-get opts :force-create)
+                        (plist-get opts :orphan))))
+      (require 'ngit-checkout-errors)
+      (ngit-checkout--track-name (car (plist-get opts :pos)) "-c"))
     (when (and (not checkout) (null (plist-get opts :pos))
                (null (plist-get opts :create))
                (null (plist-get opts :force-create))
@@ -950,7 +969,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
             (progn
               (unless (plist-get opts :force)
                 (ngit--switch-protect-untracked
-                 repo old-tree new-tree (if checkout "checkout" "switch")))
+                 repo old-tree new-tree (if checkout "checkout" "switch") nil t))
               (ngit--reset-hard repo new-tree start))
           (let ((ngit--switch-allow-merge (plist-get opts :merge)))
             (setq candidates
@@ -1107,7 +1126,13 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
     (setq before (nreverse before) plain (nreverse plain))
     (when (and explicit (cdr plain))
       (ngit--die "fatal: only one reference expected, %d given." (length plain)))
-    (let* ((opts (and branch-options (ngit--switch-parse repo before t)))
+    (let* ((opts (and branch-options
+                      (let ((ngit--switch-has-paths
+                             (or after (cdr plain)
+                                 (and plain (not (ngit-rev-try-merge-base
+                                                  repo (ngit--checkout-reference-name
+                                                        (car plain))))))))
+                        (ngit--switch-parse repo before t))))
            (create (or (plist-get opts :create) (plist-get opts :force-create)
                        (plist-get opts :orphan)))
            (detach (plist-get opts :detach))
@@ -1124,17 +1149,20 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
                         (ngit--switch-remote-candidate repo name)))
            (tree (and hex (ngit--checkout-source-tree repo hex)))
            (paths (cond (explicit after) (tree (cdr plain)) (t plain))))
+      (when (and track (not (eq track 'default)) (null create))
+        (require 'ngit-checkout-errors)
+        (let ((new (ngit-checkout--track-name (car plain) "-b")))
+          (when (and paths (not tree))
+            (ngit-checkout--early-paths paths detach new))))
+      (when (and paths (or detach (and create (not tree)))
+                 (not (and explicit name (null hex))))
+        (require 'ngit-checkout-errors)
+        (ngit-checkout--early-paths paths detach (and (not tree) create)))
       (when (or (car spec) (cadr spec))
         (when (and (car spec) detach)
           (ngit--die "fatal: options '--pathspec-from-file' and '--detach' cannot be used together"))
         (setq paths (ngit-cli-options--pathspec-file spec paths)
-              from-file paths)
-        (when (and from-file create)
-          (when (and (plist-get opts :create)
-                     (ngit-resolve-ref repo (concat "refs/heads/" create)))
-            (ngit--die "fatal: a branch named '%s' already exists" create))
-          (ngit--die "fatal: Cannot update paths and switch to branch '%s' at the same time."
-                     create)))
+              from-file paths))
       (when (and remote (not explicit) (ngit--rev-parse-file-p repo name))
         (ngit--die "fatal: '%s' could be both a local file and a tracking branch.\nPlease use -- (and optionally --no-guess) to disambiguate" name))
       (when (and explicit name (null hex) (null remote))
@@ -1147,14 +1175,12 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
                           (and (equal (car args) "-b") (= (length args) 2)
                                (not (car spec)) (not (cadr spec)))))
        (t
-        (when (and create-log (or (null track) (eq track 'default)))
-          (ngit--die "fatal: '-l' cannot be used with updating paths"))
-        (when (and paths tree (not detach) (plist-get opts :create)
-                   (ngit-resolve-ref repo (concat "refs/heads/" create)))
-          (ngit--die "fatal: a branch named '%s' already exists" create))
-        (when (and paths (or create detach (and track (not (eq track 'default)))))
+        (when paths
           (require 'ngit-checkout-errors)
-          (ngit-checkout--branch-paths repo paths detach create tree track))
+          (ngit-checkout--branch-paths
+           repo paths detach create
+           (and (or (plist-get opts :create) (plist-get opts :orphan)) create)
+           track create-log before))
         (let ((ngit-convert-filter-revision (and tree (cons name hex))))
           (ngit--checkout-path-command repo args (list (and tree (ngit-unhex tree)) tree paths
                                                      (if from-file (null plain) explicit)))))))))

@@ -881,3 +881,20 @@ nelisp --load test/hash-chars-check.el -- x  # span hash vs reference copy
 NGIT_REAL_REPO=/path/to/repo sh test/compare.sh real
 bin/progress-meter.sh --ledger tools/ai/git-read-core-progress.org   # from Notes
 #+end_src
+
+** Work-tree commands where git stops
+
+- =switch --discard-changes= keeps untracked files under a path which only
+  the index holds, and under =--no-overwrite-ignore= ignored files too; a
+  path both in the index and in the target is written over what is there.
+- =switch -m= first drops the paths gone from the work tree, as git's
+  =add -u= does, before it looks for untracked files in the way.
+- A new index entry removes conflicting file/folder entries of its own
+  stage only, so a tree path leaves unmerged entries alone.
+- Known differences: the usage text after an unknown =checkout= option;
+  =--source=nope= with =--pathspec-file-nul=; a few orders of errors which
+  involve =--track= or =--orphan= with invalid names.
+- =test/worktree-random.py= still finds about 1.5 differences in 1,000 runs:
+  renames next to unmerged paths in =commit --short=, some orders of errors,
+  =switch -m= over file/folder clashes, and links to themselves over
+  unmerged entries, where git stops =commit -a= and ngit commits.

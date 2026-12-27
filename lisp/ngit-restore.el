@@ -53,6 +53,9 @@
             (ngit-cli-options--missing-option-value "restore" a))
           (setq source (pop args)))
          ((string-prefix-p "--source=" a) (setq source (substring a 9)))
+         ((and (string-prefix-p "--conflict=" a)
+               (not (member (substring a 11) '("merge" "diff3" "zdiff3"))))
+          (ngit--die-with 129 "error: unknown conflict style '%s'" (substring a 11)))
          ((or (member a '("--ours" "--theirs" "-2" "-3" "-m" "--merge")) (string-prefix-p "--conflict=" a))
           (push a unmerged-options))
          ((string-prefix-p "-" a)
@@ -69,7 +72,6 @@
     (when (member "" paths)
       (ngit--die
        "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"))
-    (unless paths (ngit--die "fatal: you must specify path(s) to restore"))
     (let ((tree nil))
       (when source
         (let ((hex (or (ngit-rev-try-merge-base repo source)
@@ -78,6 +80,12 @@
                 (ngit-unhex
                  (or (ngit-rev-lookup-tree repo hex)
                      (ngit--die "fatal: unable to read tree (%s)" hex))))))
+      (unless paths (ngit--die "fatal: you must specify path(s) to restore"))
+      (when (and (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
+                 (seq-some (lambda (a) (or (member a '("-m" "--merge"))
+                                           (string-prefix-p "--conflict=" a)))
+                           unmerged-options))
+        (ngit--die "fatal: git checkout: --ours/--theirs, --force and --merge are incompatible when\nchecking out of the index."))
       (when (and ignore-unmerged
                  (seq-some (lambda (a) (or (member a '("-m" "--merge"))
                                            (string-prefix-p "--conflict=" a)))
@@ -85,12 +93,6 @@
         (ngit--die "fatal: options '--ignore-unmerged' and '-m' cannot be used together"))
       (unless (or staged worktree)
         (ngit--die "fatal: neither '--staged' or '--worktree' is specified"))
-      (when (and unmerged-options
-                 (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
-                 (seq-some (lambda (a) (or (member a '("-m" "--merge"))
-                                           (string-prefix-p "--conflict=" a)))
-                           unmerged-options))
-        (ngit--die "fatal: git checkout: --ours/--theirs, --force and --merge are incompatible when\nchecking out of the index."))
       (when (and unmerged-options staged)
         (ngit--die (if (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
                        "fatal: '--ours' or '--theirs' cannot be used with --staged"

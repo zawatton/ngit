@@ -204,7 +204,8 @@ With DRY-RUN, only compute the name."
 
 (defun ngit-index-overlay (old targets dropped &optional removed)
   "Patch OLD with TARGETS and exact names in DROPPED, without sorting OLD.
-Remove conflicting ancestors and descendants of TARGETS too.  Call REMOVED
+Remove conflicting ancestors and descendants of TARGETS too, those of the
+same stage only, as git does.  Call REMOVED
 for topology conflicts, but not for same-name replacements.  Sorted runs of
 unchanged entries are copied as vectors rather than visited individually."
   (if (= (length old) 0)
@@ -214,15 +215,17 @@ unchanged entries are copied as vectors rather than visited individually."
                (lambda (a b) (string< (aref a 0) (aref b 0))))))
     (let ((patches nil) (parts nil) (cursor 0)
           (topology (and removed (make-hash-table :test 'equal))))
-      (let ((drop (lambda (name topology-p)
+      (let ((drop (lambda (name topology-p &optional stage)
                     (let ((lo (ngit-index-find old name)) (hi nil))
                       (setq hi lo)
                       (while (and (< hi (length old))
                                   (string= (aref (aref old hi) 0) name))
-			(when (and topology-p topology)
-                          (puthash name (aref old hi) topology))
+			(when (and topology-p (= (aref (aref old hi) 3) stage))
+                          (push (vector hi (1+ hi) nil) patches)
+                          (when topology (puthash name (aref old hi) topology)))
 			(setq hi (1+ hi)))
-                      (when (> hi lo) (push (vector lo hi nil) patches))))))
+                      (when (and (> hi lo) (not topology-p))
+                        (push (vector lo hi nil) patches))))))
 	(when dropped (maphash (lambda (name _) (funcall drop name nil)) dropped))
 	(dolist (entry targets)
           (let* ((name (aref entry 0)) (lo (ngit-index-find old name))
@@ -231,14 +234,17 @@ unchanged entries are copied as vectors rather than visited individually."
 		 (pos 0) (slash nil))
             (funcall drop name nil)
             (push (vector lo lo entry) patches)
-            (when (> end start)
-              (push (vector start end nil) patches)
-              (when topology
-		(while (< start end)
-                  (puthash (aref (aref old start) 0) (aref old start) topology)
+            (while (< start end)
+              (let ((from start))
+                (while (and (< start end) (= (aref (aref old start) 3) (aref entry 3)))
+                  (when topology
+                    (puthash (aref (aref old start) 0) (aref old start) topology))
+                  (setq start (1+ start)))
+                (if (> start from)
+                    (push (vector from start nil) patches)
                   (setq start (1+ start)))))
             (while (setq slash (ngit--byte-pos name ?/ pos))
-              (funcall drop (substring name 0 slash) t)
+              (funcall drop (substring name 0 slash) t (aref entry 3))
               (setq pos (1+ slash))))))
       (setq patches
             (sort patches
