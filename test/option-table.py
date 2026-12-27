@@ -431,8 +431,11 @@ CLOCK = ("--reset-author-date", "--ignore-date", "--reset-author ")
 
 def clocked(d):
     """Observe D without the commit names a date taken from the clock decides."""
-    log = subprocess.run(["git", "log", "--format=%an <%ae>|%cn %cd|%s|%b|%T"], cwd=d,
+    log = subprocess.run(["git", "log", "--format=%an <%ae>|%cn %ct|%s|%b|%T"], cwd=d,
                          capture_output=True).stdout
+    # git and ngit may run in different seconds: a committer date of today is "now".
+    log = re.sub(rb"(?m) (\d+)\|", lambda m: b" now|" if abs(time.time() - int(m[1])) < 300
+                 else m[0], log)
     age = subprocess.run(["git", "log", "-1", "--format=%at"], cwd=d, capture_output=True).stdout
     out = observe(d)
     return {"log": log, "author date is now": abs(time.time() - int(age or 0)) < 300,
