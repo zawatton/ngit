@@ -11,6 +11,7 @@
 
 (require 'ngit-branch)
 (require 'ngit-commit)
+(defvar ngit--force-reflog)
 
 ;;;; Listing
 
@@ -129,14 +130,25 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
               (t (ngit--tag-version-cmp a b)))))))
 
 (defun ngit--tag-sort (repo items keys icase)
+  "Sort ITEMS by KEYS, last key primary.
+Keys outside the tag command's own few are sorted as for-each-ref sorts."
+  (if (seq-every-p (lambda (k) (member (string-remove-prefix "-" k)
+                                       '("refname" "version:refname" "v:refname"
+                                         "creatordate" "taggerdate")))
+                   keys)
+      (ngit--tag-sort-own repo items keys icase)
+    (require 'ngit-for-each-ref)
+    (mapc #'ngit-for-each-ref--validate-sort keys)
+    (mapcar #'caddr (ngit-for-each-ref--sort
+                     repo (mapcar (lambda (it) (list (concat "refs/tags/" (aref it 0)) (aref it 1) it)) items)
+                     (cons "refname" keys) icase))))
+
+(defun ngit--tag-sort-own (repo items keys icase)
   "Sort ITEMS by KEYS, last key primary; cache values before sorting."
   (let ((specs nil))
     (dolist (key keys)
       (let* ((desc (string-prefix-p "-" key))
              (name (if desc (substring key 1) key)))
-        (unless (member name '("refname" "version:refname" "v:refname"
-                               "creatordate" "taggerdate"))
-          (ngit--die "fatal: unknown field name: %s" name))
         (push (cons name desc) specs)))
     (dolist (it items)
       (let ((values nil))
@@ -268,7 +280,24 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
                             (ngit-abbrev repo (nth 2 it) (ngit-default-abbrev repo))))))
     status))
 
-(defun ngit--tag-create (repo names annotate given message file force cleanup &optional edit)
+(defun ngit--tag-reflog-message (repo hex)
+  "Git's reflog message for a tag naming object HEX."
+  (let* ((action (getenv "GIT_REFLOG_ACTION"))
+         (type (ngit--object-type repo hex)))
+    (concat (or action (concat "tag: tagging " (ngit-abbrev repo hex (ngit-default-abbrev repo))))
+            " ("
+            (pcase type
+              ('commit (let* ((commit (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex))))))
+                         (concat (car (split-string (plist-get commit :message) "\n"))
+                                 ", " (format-time-string "%Y-%m-%d"
+                                                     (ngit--ident-date (ngit-header commit "committer")) t))))
+              ('tree "tree object")
+              ('blob "blob object")
+              ('tag "other tag object")
+              (_ "object of unknown type"))
+            ")")))
+
+(defun ngit--tag-create (repo names annotate given message file force cleanup &optional edit create-reflog)
   (when (cddr names) (ngit--die "fatal: too many arguments"))
   (when (and given file)
     (ngit--die "fatal: options '-F' and '-m' cannot be used together"))
@@ -278,13 +307,14 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
     (setq message (ngit--read-file (expand-file-name file))))
   (let* ((name (car names)) (rev (or (cadr names) "HEAD"))
          (hex (ngit-rev-try repo (encode-coding-string rev 'utf-8)))
-         (ref (concat "refs/tags/" (encode-coding-string name 'utf-8))) (old nil))
+         (ref (concat "refs/tags/" (encode-coding-string name 'utf-8))) (old nil) (target nil))
     (unless hex (ngit--die "fatal: Failed to resolve '%s' as a valid ref." rev))
     ;; Prefixing permits HEAD and @, which are valid tag names.
     (unless (and name (not (string-prefix-p "-" name))
                  (ngit--valid-branch-name-p (concat "tag/" name)))
       (ngit--die "fatal: '%s' is not a valid tag name." name))
-    (setq old (ngit-resolve-ref repo ref))
+    (setq old (ngit-resolve-ref repo ref)
+          target hex)
     (when (and old (not force)) (ngit--die "fatal: tag '%s' already exists" name))
     (unless (ngit-object-exists-p repo (ngit-unhex hex))
       (if (or annotate given file) (ngit--die "fatal: bad object type.")
@@ -296,6 +326,13 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
       (let ((tagger (ngit-ident repo "COMMITTER"))
             (message-path (expand-file-name "TAG_EDITMSG" (ngit-repo-gitdir repo)))
             (editing (or edit (not (or given file)))))
+      (when (and (eq (ngit--object-type repo hex) 'tag) (not (equal (ngit-config-get repo "advice.nestedtag") "false")))
+        (ngit-native-write-stderr
+         (concat "hint: You have created a nested tag. The object referred to by your new tag is\n"
+                 "hint: already a tag. If you meant to tag the object that it points to, use:\n"
+                 "hint:\n"
+                 "hint: \tgit tag -f " name " " rev "^{}\n"
+                 "hint: Disable this message with \"git config advice.nestedTag false\"\n")))
       (when editing
         (require 'ngit-editor)
         (let ((comment (ngit-editor-comment repo)))
@@ -334,13 +371,6 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
              (data (concat "object " hex "\ntype " (symbol-name type)
                            "\ntag " (encode-coding-string name 'utf-8)
                            "\ntagger " tagger "\n\n" message)))
-        (when (and (eq type 'tag) (not (equal (ngit-config-get repo "advice.nestedtag") "false")))
-          (ngit-native-write-stderr
-           (concat "hint: You have created a nested tag. The object referred to by your new tag is\n"
-                   "hint: already a tag. If you meant to tag the object that it points to, use:\n"
-                   "hint:\n"
-                   "hint: \tgit tag -f " name " " rev "^{}\n"
-                   "hint: Disable this message with \"git config advice.nestedTag false\"\n")))
         (setq hex (ngit-hex (ngit-write-object repo "tag" data))))))
     (dolist (existing (ngit-list-refs repo "refs/tags/"))
       (let ((other (car existing)))
@@ -349,7 +379,11 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
           (when (or annotate given file)
             (ngit-native-write-stderr "The tag message has been left in .git/TAG_EDITMSG\n"))
           (ngit--die "fatal: cannot lock ref '%s': '%s' exists; cannot create '%s'" ref other ref))))
-    (ngit--write-ref repo ref hex old nil)
+    (let ((ngit--force-reflog (if create-reflog (ngit-refname-bytes ref)
+                                (bound-and-true-p ngit--force-reflog))))
+      (ngit--write-ref repo ref hex old
+                       (and (ngit--reflog-enabled-p repo ref (ngit--reflog-file repo ref))
+                            (ngit--tag-reflog-message repo target))))
     (when (and (or annotate given file edit)
                (file-exists-p (expand-file-name "TAG_EDITMSG" (ngit-repo-gitdir repo))))
       (ngit-delete-file (expand-file-name "TAG_EDITMSG" (ngit-repo-gitdir repo))))
@@ -362,7 +396,7 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
 
 (defun ngit-cmd-tag (repo args)
   (let ((list nil) (list-explicit nil) (delete nil) (annotate nil) (force nil) (icase nil)
-        (given nil) (message "") (file nil) (lines nil) (keys nil)
+        (given nil) (message "") (file nil) (lines nil) (keys nil) (create-reflog nil) (no-sort nil)
         (filters nil) (names nil) (cleanup "strip") (edit nil) (format nil) (column nil) (color 'default)
         (omit-empty nil))
     (while args
@@ -420,6 +454,16 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
          ;; builtin/tag.c's list_tags() exposes ref-format's omit_empty flag.
          ((string= a "--omit-empty") (setq omit-empty t))
          ((string= a "--no-omit-empty") (setq omit-empty nil))
+         ((string= a "--create-reflog") (setq create-reflog t))
+         ((string= a "--no-create-reflog") (setq create-reflog nil))
+         ((string= a "--no-edit") (setq edit nil))
+         ((member a '("--no-sign" "--no-local-user")))
+         ((string= a "--no-cleanup") (setq cleanup "strip"))
+         ((string= a "--no-force") (setq force nil))
+         ((string= a "--no-format") (setq format nil))
+         ((string= a "--no-ignore-case") (setq icase nil))
+         ((string= a "--no-points-at") (setq filters (plist-put filters :points-at nil)))
+         ((string= a "--no-sort") (setq no-sort t keys nil))
          ((string-prefix-p "--cleanup=" a) (setq cleanup (substring a 10)))
          ((string-match "\\`--\\(contains\\|no-contains\\|merged\\|no-merged\\|points-at\\)\\(?:=\\(.*\\)\\)?\\'" a)
           (let* ((key (intern (concat ":" (match-string 1 a))))
@@ -450,8 +494,9 @@ This follows the bounded backwards scan in `swap_prereleases' (versioncmp.c)."
              (ngit--tag-delete repo names))
      (list (when (or annotate given file force)
              (ngit--die "ngit: tag: incompatible options with --list"))
-           (ngit--tag-list repo names lines keys icase filters format column color omit-empty))
-     (t (ngit--tag-create repo names annotate given message file force cleanup edit)))))
+           (ngit--tag-list repo names lines (or keys (and no-sort '("refname")))
+                             icase filters format column color omit-empty))
+     (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog)))))
 
 (provide 'ngit-tag)
 

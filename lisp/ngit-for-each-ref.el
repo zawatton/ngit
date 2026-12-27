@@ -34,7 +34,7 @@
                  ((string-suffix-p "date" key)
                   (string-to-number
                    (ngit--ref-atom repo (car row) (cadr row) (concat key ":unix"))))
-                 ((equal key "objectsize")
+                 ((member key '("objectsize" "numparent"))
                   (string-to-number (ngit--ref-atom repo (car row) (cadr row) key)))
                  (t (ngit--ref-atom repo (car row) (cadr row) key)))))
     (cond ((numberp value) value)

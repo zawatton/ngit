@@ -348,6 +348,9 @@ subjects in the others into characters."
           (t (ngit-parse-commit-object repo c)
              (ngit--subject (ngit--c-message c))))))
 
+(defvar ngit--branch-sort-icase nil)
+(defvar ngit--force-reflog)
+
 (defun ngit--branch-sort (repo items keys)
   "Sort ITEMS by the --sort KEYS (last key primary), detached HEAD first."
   (let ((key-value
@@ -400,7 +403,25 @@ subjects in the others into characters."
                  (if decided
                      result
                    (string< (aref a 1) (aref b 1)))))))))
-      (sort items cmp))))
+      (if (and (not ngit--branch-sort-icase)
+               (seq-every-p (lambda (k) (member (string-remove-prefix "-" k)
+                                                '("refname" "objectname" "version:refname" "v:refname"
+                                                  "committerdate" "creatordate" "authordate")))
+                            keys))
+          (sort items cmp)
+        (ngit--branch-sort-general repo items keys)))))
+
+(defun ngit--branch-sort-general (repo items keys)
+  "Sort ITEMS with for-each-ref's KEYS, detached HEAD first."
+  (require 'ngit-for-each-ref)
+  (mapc #'ngit-for-each-ref--validate-sort keys)
+  (let ((detached (seq-filter (lambda (it) (eq (aref it 0) 'detached)) items))
+        (rows (mapcar (lambda (it) (list (aref it 1) (aref it 2) it))
+                      (seq-remove (lambda (it) (eq (aref it 0) 'detached)) items))))
+    (append detached
+            (mapcar #'caddr (ngit-for-each-ref--sort
+                             repo rows (cons "refname" keys)
+                             ngit--branch-sort-icase)))))
 
 (defun ngit--branch-subjects (repo items)
   "Map each object named by ITEMS to its subject, or to `gone' if absent."
@@ -459,9 +480,13 @@ subjects in the others into characters."
                         (or (null merged) (seq-find (lambda (m) (ngit--in-merge-bases repo c m)) merged))
                         (or (null no-merged) (not (seq-find (lambda (m) (ngit--in-merge-bases repo c m)) no-merged))))))
                items))))
-    (setq items (ngit--branch-sort repo items (or (plist-get opts :sort)
-                                                  (ngit-config-get-all repo "branch.sort")
-                                                  '("refname"))))
+    (let ((ngit--branch-sort-icase
+           ;; Git folds case through its sort keys: none left, none folded.
+           (and icase (not (and (plist-get opts :no-sort) (not (plist-get opts :sort)))))))
+      (setq items (ngit--branch-sort repo items (or (plist-get opts :sort)
+                                                    (and (not (plist-get opts :no-sort))
+                                                         (ngit-config-get-all repo "branch.sort"))
+                                                    '("refname")))))
     (when (or (plist-get opts :format) (plist-get opts :color)
               (and (not verbose) (ngit--column-options repo "branch" (plist-get opts :column))))
       (throw 'ngit-branch-listed (ngit--branch-formatted-list repo opts items head-ref)))
@@ -742,6 +767,7 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
                 obj (ngit-read-object repo (ngit-unhex peeled))))
         (if peeled (ngit--ref-atom repo ref peeled (substring atom 1)) "")))
      ((string= name "objecttype") (symbol-name (ngit--object-type repo hex)))
+     ((string= name "worktreepath") (or (ngit--branch-checked-out repo ref) ""))
      (t
       (let* ((obj (ngit-read-object repo (ngit-unhex hex)))
              (type (car obj)) (data (cdr obj))
@@ -749,6 +775,8 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
              (msg (or (plist-get parsed :message) "")))
         (cond
          ((string= name "objectsize") (number-to-string (length data)))
+         ((string= name "numparent")
+          (if (eq type 'commit) (number-to-string (length (ngit-header-all parsed "parent"))) ""))
          ((string= name "subject") (ngit--subject msg))
          ((string= name "body") (let ((end (string-search "\n\n" msg))) (if end (substring msg (+ end 2)) "")))
          ((string= name "contents")
@@ -815,7 +843,8 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
                 (ngit--die "fatal: malformed field name: %s" (if (string= atom "*") "*" "")))
               (unless (or (member name '("HEAD" "refname" "symref" "upstream" "push" "color"
                                          "objectname" "objecttype" "objectsize" "subject" "body"
-                                         "contents" "tree" "parent" "tag" "type" "object"))
+                                         "contents" "tree" "parent" "tag" "type" "object"
+                                         "worktreepath" "numparent"))
                           (string-prefix-p "*" name)
                           (string-match-p "\\`\\(author\\|committer\\|tagger\\|creator\\)\\(name\\|email\\|date\\)?\\'" name))
                 (ngit--die "fatal: unknown field name: %s" atom))
@@ -972,6 +1001,12 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
     (dolist (spec (list (ngit-config-get repo "column.ui")
                        (ngit-config-get repo (concat "column." command)) option))
       (when (stringp spec)
+        ;; A layout without always, never or auto implies always.
+        (let ((words (split-string spec "[, ]+" t)))
+          (when (and (or (member "column" words) (member "row" words) (member "plain" words))
+                     (not (or (member "always" words) (member "never" words)
+                              (member "auto" words))))
+            (setq enabled t)))
         (dolist (word (split-string spec "[, ]+" t))
           (cond ((equal word "always") (setq enabled t))
                 ((member word '("never" "auto")) (setq enabled nil))
@@ -986,11 +1021,13 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
 (defun ngit--column-width (s)
   (ngit--display-width (replace-regexp-in-string "\e\\[[0-9;]*m" "" s)))
 
-(defun ngit--print-columns (lines options padding)
-  "Print LINES using Git's column geometry, including dense layouts."
+(defun ngit--print-columns (lines options padding &optional indent)
+  "Print LINES using Git's column geometry, including dense layouts.
+Each row starts with INDENT."
   (let* ((v (vconcat lines)) (n (length v))
          (lens (vconcat (mapcar #'ngit--column-width lines)))
-         (width (1- (max 1 (string-to-number (or (getenv "COLUMNS") "80")))))
+         (width (- (max 1 (string-to-number (or (getenv "COLUMNS") "80")))
+                   1 (length indent)))
          (maxwidth (if lines (apply #'max (append lens nil)) 0))
          (cols (max 1 (min n (/ width (max 1 (+ maxwidth padding))))))
          (rows (/ (+ n cols -1) cols))
@@ -1015,6 +1052,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
           (dotimes (x cols)
             (let ((i (if row (+ (* y cols) x) (+ (* x rows) y))))
               (when (< i n)
+                (when (and indent (= x 0)) (ngit--emit indent))
                 (ngit--emit (aref v i))
                 (if (or (= x (1- cols)) (>= (if row (1+ i) (+ i rows)) n))
                     (ngit--emit "\n")
@@ -1201,6 +1239,13 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
 
 ;;;; Actions
 
+(defun ngit--branch-abbrev-value (value)
+  "The width --abbrev=VALUE asks for, as git's parse_opt_abbrev_cb."
+  (unless (string-match-p "\\`[ \t]*[-+]?[0-9]+\\'" value)
+    (ngit--die-with 129 "error: option `abbrev' expects a numerical value"))
+  (let ((n (string-to-number value)))
+    (cond ((= n 0) 'full) ((< n 4) 4) (t n))))
+
 (defun ngit--branch-create (repo name start force quiet track head-name)
   (ngit--check-branch-name name)
   (let* ((ref (concat "refs/heads/" name))
@@ -1384,7 +1429,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
   (let ((delete 0) (rename 0) (copy 0) (list nil) (show-current nil) (force nil)
         (quiet nil) (verbose 0) (kinds '(local)) (track 'default) (new-upstream nil)
         (unset-upstream nil) (patterns nil) (positional nil) (opts nil) (icase nil) (omit-empty nil)
-        (abbrev nil) (sort-keys nil) (format nil) (column nil) (color 'default) (edit-description nil))
+        (abbrev nil) (create-reflog nil) (no-sort nil) (sort-keys nil) (format nil) (column nil) (color 'default) (edit-description nil))
     (while args
       (setq args (ngit--short-options args "branch" "dDmMcCfqvarli" "u" nil))
       (let ((a (pop args)))
@@ -1414,7 +1459,31 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
          ((string-prefix-p "-u" a) (setq new-upstream (substring a 2)))
          ((string= a "--unset-upstream") (setq unset-upstream t))
          ((string= a "--no-abbrev") (setq abbrev 'full))
-         ((string-prefix-p "--abbrev=" a) (setq abbrev (max 4 (string-to-number (substring a 9)))))
+         ((string= a "--abbrev") (setq abbrev nil))
+         ((string-prefix-p "--abbrev=" a) (setq abbrev (ngit--branch-abbrev-value (substring a 9))))
+         ((string= a "--create-reflog") (setq create-reflog t))
+         ((string= a "--no-create-reflog") (setq create-reflog nil))
+         ((string= a "--set-upstream") (setq track 'removed))
+         ((string= a "--no-set-upstream") (when (eq track 'removed) (setq track 'default)))
+         ((string= a "--no-set-upstream-to") (setq new-upstream nil))
+         ((string= a "--no-unset-upstream") (setq unset-upstream nil))
+         ((string= a "--no-delete") (setq delete 0))
+         ((string= a "--no-move") (setq rename 0))
+         ((string= a "--no-copy") (setq copy 0))
+         ((string= a "--no-list") (setq list nil))
+         ((string= a "--no-show-current") (setq show-current nil))
+         ((string= a "--no-edit-description") (setq edit-description nil))
+         ((string= a "--no-force") (setq force nil))
+         ((string= a "--no-quiet") (setq quiet nil))
+         ((string= a "--no-verbose") (setq verbose 0))
+         ((string= a "--no-ignore-case") (setq icase nil))
+         ((string= a "--no-format") (setq format nil))
+         ((string= a "--no-points-at") (setq opts (plist-put opts :points-at nil)))
+         ;; --no-sort also drops the configured keys.
+         ((string= a "--no-sort") (setq no-sort t sort-keys nil))
+         ((string= a "--sort")
+          (unless args (ngit--option-missing "branch" a))
+          (setq sort-keys (append sort-keys (list (pop args)))))
          ((string-prefix-p "--sort=" a) (setq sort-keys (append sort-keys (list (substring a 7)))))
          ((string-match "\\`--\\(contains\\|no-contains\\|merged\\|no-merged\\|points-at\\)\\(?:=\\(.*\\)\\)?\\'" a)
           (let* ((k (intern (concat ":" (match-string 1 a))))
@@ -1479,7 +1548,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
         (ngit--branch-list
          repo
          (append (list :kinds kinds :verbose (and (> verbose 0) verbose) :patterns positional
-                       :icase icase :sort sort-keys :format format :omit-empty omit-empty :column column :color color
+                       :icase icase :sort sort-keys :no-sort no-sort :format format :omit-empty omit-empty :column column :color color
                        :abbrev (or abbrev (ngit-default-abbrev repo)))
                  (list :contains (mapcar #'ngit-commit (plist-get opts :contains))
                        :no-contains (mapcar #'ngit-commit (plist-get opts :no-contains))
@@ -1537,8 +1606,13 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                                  ((ngit-config-bool repo "branch.autoSetupMerge" t) 'remote)
                                  (t 'none)))
                        track)))
-          (ngit--branch-create repo (car positional) (cadr positional) force quiet
-                               (if (eq track 'none) nil track) head-name))
+          (when (eq track 'removed)
+            (ngit--die "fatal: the '--set-upstream' option is no longer supported. Please use '--track' or '--set-upstream-to' instead"))
+          (let ((ngit--force-reflog (if create-reflog
+                                        (ngit-refname-bytes (concat "refs/heads/" (car positional)))
+                                      (bound-and-true-p ngit--force-reflog))))
+            (ngit--branch-create repo (car positional) (cadr positional) force quiet
+                                 (if (eq track 'none) nil track) head-name)))
         0)
        (t (require 'ngit-cli-options)
           (ngit-cli-options--usage-error "branch" ""))))))

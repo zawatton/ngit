@@ -280,6 +280,25 @@ Bind it only around code that does not change the object store.")
 (defvar ngit-diff--ignore-submodules)
 (defvar ngit--status-rename-override 'default
   "Command-local status rename setting, or default to use configuration.")
+(defvar ngit--status-rename-score nil
+  "The score --find-renames=N asks for, or nil for git's default.")
+(defvar ngit--status-column nil
+  "The column style of --column or --no-column, or nil.")
+
+(declare-function ngit--column-options "ngit-branch" (repo command option))
+(declare-function ngit--print-columns "ngit-branch" (lines options padding &optional indent))
+
+(defun ngit--status-other-names (repo paths)
+  "Print the untracked or ignored PATHS, in columns when asked to."
+  (let ((columns (and (or ngit--status-column
+                          (ngit-config-get repo "column.status")
+                          (ngit-config-get repo "column.ui"))
+                      (progn (require 'ngit-branch)
+                             (ngit--column-options repo "status" ngit--status-column))))
+        (names (mapcar (lambda (p) (ngit-quote-path (ngit--status-path p))) paths)))
+    (if columns
+        (ngit--print-columns names columns 1 "\t")
+      (dolist (name names) (ngit--emit "\t" name "\n")))))
 
 (defun ngit--status-renames-p (repo)
   (if (not (eq ngit--status-rename-override 'default))
@@ -368,8 +387,8 @@ Bind it only around code that does not change the object store.")
     (when renames
       (require 'ngit-rename)
       (let ((limit (ngit-config-int repo "status.renameLimit" nil)))
-        (setq staged (ngit-diffcore-rename repo staged limit)
-              unstaged (ngit-diffcore-rename repo unstaged limit))))
+        (setq staged (ngit-diffcore-rename repo staged limit ngit--status-rename-score)
+              unstaged (ngit-diffcore-rename repo unstaged limit ngit--status-rename-score))))
     (setq staged (delq nil (mapcar (lambda (c)
                                     (if (= (aref c 1) ?U)
                                         (progn (push c unmerged) nil)
@@ -657,7 +676,7 @@ Bind it only around code that does not change the object store.")
     (when untracked
       (ngit--emit "Untracked files:\n"
                   "  (use \"git add <file>...\" to include in what will be committed)\n")
-      (dolist (u untracked) (ngit--emit "\t" (ngit-quote-path (ngit--status-path u)) "\n"))
+      (ngit--status-other-names repo untracked)
       (ngit--emit "\n"))
     (when (and (equal ngit--status-untracked-mode "no") staged)
       (ngit--emit "Untracked files not listed"
@@ -667,8 +686,7 @@ Bind it only around code that does not change the object store.")
     (when (plist-get st :ignored)
       (ngit--emit "Ignored files:\n"
                   "  (use \"git add -f <file>...\" to include in what will be committed)\n")
-      (dolist (p (plist-get st :ignored))
-        (ngit--emit "\t" (ngit-quote-path (ngit--status-path p)) "\n"))
+      (ngit--status-other-names repo (plist-get st :ignored))
       (ngit--emit "\n"))
     (when (and verbose (> verbose 0))
       (require 'ngit-status-verbose)
@@ -715,12 +733,14 @@ Bind it only around code that does not change the object store.")
   (let ((status-config (ngit--status-config repo))
         (fmt nil) (paths nil) (branch-option 'default) (ahead-option 'default) (zero nil)
         (show-stash-option 'default) (verbose 0)
-        (ngit--status-rename-override 'default)
+        (ngit--status-rename-override 'default) (find-renames nil)
+        (ngit--status-rename-score nil) (ngit--status-column nil)
         (ngit--status-untracked-mode (or (ngit-config-get repo "status.showuntrackedfiles") "normal"))
         (ngit--status-ignored-mode "no")
         (ngit-submodule-ignore-argument nil))
     (while args
-      (setq args (ngit--short-options args "status" "sbzv" "" '((?u . "--untracked-files"))))
+      (setq args (ngit--short-options args "status" "sbzv" ""
+                                      '((?u . "--untracked-files") (?M . "--find-renames"))))
       (let ((a (pop args)))
         (cond ((ngit--option-stop-p a) (setq paths (append paths args) args nil))
               ((member a '("-s" "--short")) (setq fmt 'short))
@@ -729,6 +749,9 @@ Bind it only around code that does not change the object store.")
               ((string= a "-b") (setq branch-option t))
               ((member a '("-z" "--null")) (setq zero t))
               ((string= a "--no-null") (setq zero nil))
+              ((string= a "--no-untracked-files")
+               (setq ngit--status-untracked-mode
+                     (or (ngit-config-get repo "status.showuntrackedfiles") "normal")))
               ((string= a "--branch") (setq branch-option t))
               ((string= a "--no-branch") (setq branch-option 'no))
               ((string= a "--ahead-behind") (setq ahead-option t))
@@ -740,6 +763,7 @@ Bind it only around code that does not change the object store.")
                (setq ngit--status-untracked-mode (substring a (if (string-prefix-p "--" a) 18 2)))
                (unless (member ngit--status-untracked-mode '("all" "normal" "no"))
                  (ngit--die "fatal: Invalid untracked files mode '%s'" ngit--status-untracked-mode)))
+              ((string= a "--no-ignored") (setq ngit--status-ignored-mode "no"))
               ((or (equal a "--ignored") (string-prefix-p "--ignored=" a))
                (setq ngit--status-ignored-mode (if (equal a "--ignored") "traditional" (substring a 10)))
                (unless (member ngit--status-ignored-mode '("traditional" "matching" "no"))
@@ -757,12 +781,33 @@ Bind it only around code that does not change the object store.")
               ((string= a "--no-show-stash") (setq show-stash-option nil))
               ((string= a "--no-renames") (setq ngit--status-rename-override nil))
               ((string= a "--renames") (setq ngit--status-rename-override t))
+              ((or (member a '("--find-renames" "-M")) (string-prefix-p "--find-renames=" a))
+               (setq find-renames t)
+               (let ((value (and (> (length a) 15) (substring a 15))))
+                 (when (and value (> (length value) 0))
+                   (require 'ngit-diff)
+                   (setq ngit--status-rename-score
+                         ;; git status takes any value; what is no score
+                         ;; means the default.
+                         (ignore-errors
+                           (ngit--parse-rename-score (string-remove-prefix "=" value)))))))
+              ((string= a "--column")
+               (setq ngit--status-column (concat ngit--status-column ",always")))
+              ((string-prefix-p "--column=" a)
+               (setq ngit--status-column (concat ngit--status-column ",always," (substring a 9)))
+               (dolist (word (split-string (substring a 9) "[, ]+" t))
+                 (unless (member word '("always" "never" "auto" "column" "row" "plain"
+                                        "dense" "nodense"))
+                   (ngit--die-with 129 "error: unsupported option '%s'" word))))
+              ((string= a "--no-column") (setq ngit--status-column "never"))
               ((string-prefix-p "-" a)
                (require 'ngit-cli-options)
                (or (ngit-cli-options--option-error
                     "status" a "unsupported status option %s" a)
                    (ngit--die "unsupported status option %s" a)))
               (t (setq paths (append paths (list a)))))))
+    ;; -M turns detection on even beside --no-renames.
+    (when find-renames (setq ngit--status-rename-override t))
     (when (and (equal ngit--status-untracked-mode "no") (equal ngit--status-ignored-mode "matching"))
       (ngit--die "fatal: Unsupported combination of ignored and untracked-files arguments"))
     ;; finalize_deferred_config in builtin/commit.c resolves this after options.

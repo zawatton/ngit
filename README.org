@@ -440,6 +440,16 @@ given winning, for the default-off options of rm, mv, clean, add, status, blame,
 name-rev, gc, tag, ls-files, ls-tree, for-each-ref, log and show. Only the full
 spelling of the negated name is recognized there.
 
+The listing commands take the options of git that people use: =branch= and
+=tag= with =--sort=, =--abbrev= and =--create-reflog=; =ls-files= with
+=--killed=, the =--exclude= family, =--resolve-undo=, =--with-tree= and
+=--deduplicate=; =blame= with =-l -t -b -c -e -f -n=, =--date=, =--root=,
+=--incremental=, =--contents= and =--minimal=; =name-rev= with =--refs=,
+=--exclude= and =--peel-tag=; =status --column= and =--find-renames=; and the
+=gc= packing options.  Refused: =blame --ignore-rev=, =--ignore-revs-file=,
+=--show-stats=, =--score-debug= and the color options, =tag --verify=,
+=clean --interactive= and abbreviated long options of =apply=.
+
 SHA-256 repositories (=extensions.objectFormat=sha256=) work with every
 command except the internal =status-server=, over local paths and smart
 HTTP, and with version 3 bundles.  A command outside that list stops with

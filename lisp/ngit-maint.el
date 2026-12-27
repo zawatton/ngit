@@ -25,6 +25,28 @@
 
 ;;;; Files and object listings
 
+(defvar ngit-maint--kept-pack nil
+  "Basename of the pack gc --keep-largest-pack leaves as it is.")
+
+(defun ngit-maint--largest-pack (repo)
+  "The largest of REPO's packs that is not a cruft pack, or nil."
+  (let ((size 0) best)
+    (dolist (pack (ngit-repo-packs repo))
+      (let* ((base (file-name-sans-extension (aref pack 1)))
+             (bytes (file-attribute-size (file-attributes (concat base ".pack")))))
+        (when (and bytes (> bytes size) (not (file-exists-p (concat base ".mtimes"))))
+          (setq size bytes best pack))))
+    best))
+
+(defun ngit-maint--without-pack (pack oids)
+  "OIDS without the objects PACK holds."
+  (let* ((n (aref pack 2))
+         (names (ngit-native-read-bytes (aref pack 1) 1032 (* ngit-hash-raw n)))
+         (held (make-hash-table :test 'equal)))
+    (dotimes (i n)
+      (puthash (ngit-hex (substring names (* i ngit-hash-raw) (* (1+ i) ngit-hash-raw))) t held))
+    (seq-remove (lambda (hex) (gethash hex held)) oids)))
+
 (defun ngit-maint--write-c-string (text)
   "Write TEXT as a NUL-terminated native string and return its address."
   (let ((bytes (encode-coding-string text 'utf-8)))
@@ -112,7 +134,8 @@
 (defun ngit-maint--remove-pack (base)
   ;; A .keep file protects its pack from both repacking and deletion.  The
   ;; writer may still duplicate its reachable objects, which is harmless.
-  (unless (file-exists-p (concat base ".keep"))
+  (unless (or (file-exists-p (concat base ".keep"))
+              (equal base ngit-maint--kept-pack))
     ;; The mark goes last: a promisor pack must never be seen unmarked.
     (dolist (ext '(".pack" ".idx" ".rev" ".bitmap" ".mtimes" ".promisor"))
       (let ((path (concat base ext)))
@@ -316,6 +339,12 @@ have to cross objects that were only promised."
                    (dolist (hex reachable)
                      (when (gethash hex loose) (push hex out)))
                    (nreverse out))))
+         (kept (and ngit-maint--kept-pack
+                    (seq-find (lambda (pack)
+                                (equal (file-name-sans-extension (aref pack 1))
+                                       ngit-maint--kept-pack))
+                              (ngit-repo-packs repo))))
+         (_ (when kept (setq oids (ngit-maint--without-pack kept oids))))
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
          (mtimes (and ngit-maint--record-mtimes
@@ -903,12 +932,25 @@ have to cross objects that were only promised."
           (and (> count limit) 'loose)))))))
 
 (defun ngit-cmd-gc (repo args)
-  (let ((auto nil) (quiet nil) (prune nil) (now (floor (float-time))))
+  (let ((auto nil) (quiet nil) (prune nil) (keep-largest nil) (now (floor (float-time))))
     (dolist (a args)
       (cond ((string= a "--auto") (setq auto t))
             ((member a '("-q" "--quiet")) (setq quiet t))
             ((string= a "--prune") (setq prune "2.weeks.ago"))
             ((string-prefix-p "--prune=" a) (setq prune (substring a 8)))
+            ((string= a "--no-prune") (setq prune "never"))
+            ((string= a "--no-quiet") (setq quiet nil))
+            ((string= a "--no-auto") (setq auto nil))
+            ((string= a "--keep-largest-pack") (setq keep-largest t))
+            ((string= a "--no-keep-largest-pack") (setq keep-largest nil))
+            ;; These choose how objects are stored and whether --auto goes
+            ;; to the background, not which objects there are.
+            ((member a '("--aggressive" "--no-aggressive" "--cruft" "--no-cruft"
+                         "--detach" "--no-detach" "--force" "--no-force"
+                         "--no-max-cruft-size")))
+            ((string-prefix-p "--max-cruft-size=" a)
+             (unless (string-match-p "\\`[0-9]+[kKmMgG]?\\'" (substring a 17))
+               (ngit--die-with 129 "error: option `max-cruft-size' expects a non-negative integer value with an optional k/m/g suffix")))
             (t (ngit--die-with 129 "error: unsupported gc option %s" a))))
     (let ((need (and auto (not (ngit--partial-p repo)) (ngit-maint--auto-needed repo))))
       ;; Automatic collection is optional; a partial clone skips it.
@@ -920,6 +962,9 @@ have to cross objects that were only promised."
                    (if (ngit-config-bool repo "gc.autodetach" t) "in background " "")
                    "for optimum performance.\nSee \"git help gc\" for manual housekeeping.\n")))
         (setq prune (or prune (ngit-config-get repo "gc.pruneexpire") "2.weeks.ago"))
+        (setq ngit-maint--kept-pack
+              (let ((pack (and keep-largest (ngit-maint--largest-pack repo))))
+                (and pack (file-name-sans-extension (aref pack 1)))))
         (let ((pack-refs (ngit-config-get repo "gc.packrefs")))
           (when (and (or (not auto) (ngit-maint--auto-pack-refs-p repo))
                      (cond ((null pack-refs) t)

@@ -128,8 +128,10 @@ are admitted whole too (dir.c treat_leading_path)."
   "Return (CANDIDATES . PROTECTED) below DIR.
 PROTECTED means the directory contains something this invocation must keep."
   (let* ((abs (concat top (decode-coding-string dir 'utf-8)))
-         (own (ngit-read-ignore-file
-               (concat (file-name-as-directory abs) ".gitignore") dir t))
+         ;; Under -x only the -e patterns in CMD-STACK exclude.
+         (own (and (not ignored-all)
+                   (ngit-read-ignore-file
+                    (concat (file-name-as-directory abs) ".gitignore") dir t)))
          (stack (if own (cons (ngit-compile-ignore own) stack) stack))
          (candidates nil) (protected nil))
     (dolist (name (sort (ngit--dir-names abs) #'string<))
@@ -155,7 +157,7 @@ PROTECTED means the directory contains something this invocation must keep."
         ;; matching would skip it or descend through a partial directory.
         ;; Otherwise a selected ancestor could be collapsed around that data.
         ;; -x admits it, while -X has its own ignored-directory admission.
-        (when (and st (not ignored-all) (not ignored-only)
+        (when (and st (not ignored-only)
                    (ngit-excluded-p (if cmd-stack (cons cmd-stack stack) stack)
                                     path (ngit-clean--basename-start path) dirp))
           (setq protected t class nil))
@@ -277,6 +279,8 @@ remove_dirs does."
         (cond
          ((ngit--option-stop-p arg) (setq paths (append (reverse args) paths) args nil))
          ((member arg '("--dry-run")) (setq dry-run t))
+         ((string= arg "--quiet") (setq quiet t))
+         ((string= arg "--no-quiet") (setq quiet nil))
          ((member arg '("--force")) (setq force (1+ force)))
          ((string= arg "--exclude")
           (unless args

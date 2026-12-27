@@ -9,21 +9,171 @@
 (require 'ngit-status)
 (require 'ngit-add)
 
+(defvar ngit-ls-files--cmdline nil
+  "Compiled -x patterns, which are checked before every ignore file.")
+
+(defun ngit-ls-files--excluded (stack path start dirp)
+  "`ngit-excluded-p' with the command line patterns put first."
+  (let ((m (and ngit-ls-files--cmdline
+                (ngit--compiled-match ngit-ls-files--cmdline path start dirp))))
+    (if m (not (memq 'negative (aref m 1)))
+      (ngit-excluded-p stack path start dirp))))
+
+(defun ngit-ls-files--context (repo dir per-directory global)
+  "Like `ngit--ignore-context' for the exclude options of ls-files.
+PER-DIRECTORY names the ignore file of each directory, or is nil;
+GLOBAL lists the other compiled patterns in check order."
+  (let* ((top (file-name-as-directory (ngit-repo-toplevel repo)))
+         (stack global)
+         (start 0) (ignored nil) (sub "") own)
+    (while sub
+      (setq own (and per-directory
+                     (ngit-read-ignore-file (concat top (decode-coding-string sub 'utf-8)
+                                                    (and (> (length sub) 0) "/") per-directory)
+                                            (if (string= sub "") "" (concat sub "/"))
+                                            (string= per-directory ".gitignore"))))
+      (when own (push (ngit-compile-ignore own) stack))
+      (setq sub nil)
+      (when (and (not ignored) (< start (length dir)))
+        (let ((slash (ngit--byte-pos dir ?/ start)))
+          (if (ngit-ls-files--excluded stack (substring dir 0 slash) start t)
+              (setq ignored (substring dir 0 slash))
+            (setq sub (substring dir 0 slash)))
+          (setq start (1+ slash)))))
+    (cons stack ignored)))
+
+(defun ngit-ls-files--with-tree (repo entries name)
+  "ENTRIES plus the paths of the tree-ish NAME that they lack."
+  (require 'ngit-diff)
+  (let ((hex (ngit-rev-try repo (encode-coding-string name 'utf-8))) tree add)
+    (unless hex (ngit--die "fatal: tree-ish %s not found." name))
+    (setq tree (ignore-errors (ngit--tree-of repo name)))
+    (unless tree (ngit--die "fatal: bad tree-ish %s" name))
+    (ngit--flatten-tree repo tree ""
+                        (lambda (path mode bin)
+                          ;; As git, only a merged entry hides the tree's.
+                          (let ((old (ngit-index-lookup entries path)))
+                            (unless (and old (= (aref old 3) 0))
+                              (let ((entry (ngit-make-entry path bin mode (make-string 40 0))))
+                                (aset entry 3 1)
+                                (push entry add))))))
+    (if (not add) entries
+      (let ((all (append entries add nil)))
+        (vconcat (sort all (lambda (a b)
+                             (if (string= (aref a 0) (aref b 0)) (< (aref a 3) (aref b 3))
+                               (string< (aref a 0) (aref b 0))))))))))
+
+(defun ngit-ls-files--file-patterns (file)
+  "The compiled patterns of FILE, an argument of --exclude-from."
+  (unless (file-readable-p file)
+    (ngit--die "fatal: cannot use %s as an exclude file" file))
+  (let ((pats (ngit-read-ignore-file file "")))
+    (and pats (ngit-compile-ignore pats))))
+
+(defun ngit-ls-files--killed-p (entries path)
+  "Non-nil when checking out ENTRIES would have to remove the untracked PATH."
+  (let* ((path (string-remove-suffix "/" path))
+         (start 0) slash (found (ngit-index-dir-p entries (concat path "/"))))
+    (while (and (not found) (setq slash (string-search "/" path start)))
+      (setq found (ngit-index-lookup entries (substring path 0 slash))
+            start (1+ slash)))
+    (and found t)))
+
+(defun ngit-ls-files--killed-alone-p (entries path)
+  "Whether --killed without --others reaches the killed PATH.
+It passes over nested repositories and over directories that are
+neither in the index nor in place of an index file."
+  (and (not (string-suffix-p "/" path))
+       (let ((parent (file-name-directory path)))
+         (or (null parent)
+             (ngit-index-dir-p entries parent)
+             (ngit-index-lookup entries (substring parent 0 -1))))))
+
+(defun ngit-ls-files--killed-directories (entries directory paths)
+  "PATHS, where DIRECTORY names once each directory standing on a tracked file."
+  (if (not directory) paths
+    (let (out)
+      (dolist (path paths)
+        (let ((start 0) slash found)
+          (while (and (not found) (setq slash (string-search "/" path start))
+                      (< (1+ slash) (length path)))
+            (when (ngit-index-lookup entries (substring path 0 slash))
+              (setq found (substring path 0 (1+ slash))))
+            (setq start (1+ slash)))
+          (unless (and found (equal found (car out)))
+            (push (or found path) out))))
+      (nreverse out))))
+
+(defun ngit-ls-files--resolve-undo (undo)
+  "The records (PATH STAGE MODE OID) of the raw resolve-undo data UNDO."
+  (let ((pos 0) (limit (length (or undo ""))) (out nil))
+    (while (< pos limit)
+      (let* ((nul (ngit--byte-pos undo 0 pos))
+             (name (substring undo pos nul))
+             (modes (make-vector 3 0)))
+        (setq pos (1+ nul))
+        (dotimes (i 3)
+          (setq nul (ngit--byte-pos undo 0 pos))
+          (aset modes i (string-to-number (substring undo pos nul) 8))
+          (setq pos (1+ nul)))
+        (dotimes (i 3)
+          (unless (= (aref modes i) 0)
+            (push (list name (1+ i) (aref modes i) (substring undo pos (+ pos ngit-hash-raw))) out)
+            (setq pos (+ pos ngit-hash-raw))))))
+    (nreverse out)))
+
+(defun ngit-ls-files--debug (index entry)
+  "Print the cached stat data of ENTRY, as git ls-files --debug does."
+  (let ((raw (aref index 1)) (pos (aref entry 4)))
+    (when pos
+      (let* ((u32 (lambda (i)
+                    (let ((p (+ pos i)))
+                      (+ (ash (aref raw p) 24) (ash (aref raw (+ p 1)) 16)
+                         (ash (aref raw (+ p 2)) 8) (aref raw (+ p 3))))))
+             (at (+ pos 40 ngit-hash-raw))
+             (flags (logand (+ (ash (aref raw at) 8) (aref raw (1+ at))) #xf000)))
+        (when (/= (logand flags #x4000) 0)
+          (setq flags (logior flags (ash (+ (ash (aref raw (+ at 2)) 8) (aref raw (+ at 3))) 16))))
+        (ngit--emit (format "  ctime: %d:%d\n  mtime: %d:%d\n  dev: %d\tino: %d\n  uid: %d\tgid: %d\n  size: %d\tflags: %x\n"
+                            (funcall u32 0) (funcall u32 4) (funcall u32 8) (funcall u32 12)
+                            (funcall u32 16) (funcall u32 20) (funcall u32 28) (funcall u32 32)
+                            (funcall u32 36) flags))))))
+
+(defun ngit-ls-files--unmatched (items paths names)
+  "Report each of the pathspecs PATHS (parsed as ITEMS) that no NAMES matched.
+Return 1 when there is one, else 0."
+  (let ((bad nil) (rest items))
+    (dolist (path paths)
+      (let ((item (car rest)))
+        (setq rest (cdr rest))
+        (unless (or (string-match-p "\\`:\\((?[^)]*exclude\\|[!^]\\)" path)
+                    (seq-some (lambda (name) (ngit-paths-match-p (list item) name)) names))
+          (ngit-native-write-stderr
+           (concat "error: pathspec '" path "' did not match any file(s) known to git\n"))
+          (setq bad t))))
+    (if (not bad) 0
+      (ngit-native-write-stderr "Did you forget to 'git add'?\n")
+      1)))
+
 (declare-function ngit-submodule-walk-index "ngit-submodule-walk" (repo path prefix))
 
 (defun ngit-ls-files--walk (repo top entries dir stack standard ignored inherited
                                      &optional items directory noempty matching)
   "List other paths, preserving inherited exclusions and directory boundaries."
   (let* ((abs (concat top (decode-coding-string dir 'utf-8)))
+         (per (if (stringp standard) standard ".gitignore"))
          (own (and standard (not inherited)
-                   (ngit-read-ignore-file (concat abs ".gitignore") dir t)))
+                   (ngit-read-ignore-file (concat abs per) dir (string= per ".gitignore"))))
          (stack (if own (cons (ngit-compile-ignore own) stack) stack))
          (out nil))
     (dolist (name (ngit--dir-names abs))
       (let* ((path (concat dir name)) (st (ngit-wt-lstat path))
              (dirp (and st (= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)))
-             (excluded (or inherited (and standard (ngit-excluded-p stack path (length dir) dirp)))))
-        (when (and st (not (ngit-index-lookup entries path)))
+             (excluded (or inherited (and (or standard stack ngit-ls-files--cmdline)
+                                          (ngit-ls-files--excluded stack path (length dir) dirp))))
+             (entry (and st (ngit-index-lookup entries path))))
+        ;; A directory where the index has a file holds untracked paths.
+        (when (and st (or (not entry) (and dirp (not directory) (/= (aref entry 2) ngit-mode-gitlink))))
           (if (not dirp)
               (when (eq (and excluded t) (and ignored t)) (push path out))
             (unless (or (and (not ignored) excluded)
@@ -104,19 +254,21 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
   "Implement ls-files selection and invocation-relative display."
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
         (eol nil) (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil)
-        (recurse nil) (tags nil))
+        (recurse nil) (tags nil) (killed nil) (undo nil) (dedup nil) (debug nil)
+        (abbrev nil) (with-tree nil) (asked-cached nil) (error-unmatch nil) (cmdline nil) (per-directory nil)
+        (global nil))
     (when (and (member "--recurse-submodules" args) (member "--error-unmatch" args))
       (ngit--die "fatal: ls-files --recurse-submodules does not support --error-unmatch"))
     (while args
-      (setq args (ngit--short-options args "ls-files""sumdociztv" "" nil))
+      (setq args (ngit--short-options args "ls-files""sumdociztvk" "xX" nil))
       (let ((arg (pop args)))
-        (cond ((ngit--option-stop-p arg) (setq paths (append (nreverse paths) args) args nil))
+        (cond ((ngit--option-stop-p arg) (setq paths (append (reverse args) paths) args nil))
               ((member arg '("-s" "--stage")) (setq stage t cached t))
               ((member arg '("-u" "--unmerged")) (setq unmerged t stage t cached t))
               ((member arg '("-m" "--modified")) (setq modified t))
               ((member arg '("-d" "--deleted")) (setq deleted t))
               ((member arg '("-o" "--others")) (setq others t))
-              ((member arg '("-c" "--cached")) (setq cached t))
+              ((member arg '("-c" "--cached")) (setq cached t asked-cached t))
               ((member arg '("-i" "--ignored")) (setq ignored t))
               ((string= arg "-t") (setq tags 'status cached (or cached stage)))
               ((string= arg "-v") (setq tags 'valid cached (or cached stage)))
@@ -125,7 +277,52 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
               ((string= arg "--no-eol") (setq eol nil))
               ((string= arg "--directory") (setq directory t))
               ((string= arg "--no-empty-directory") (setq noempty t))
-              ((string= arg "--exclude-standard") (setq standard t))
+              ((string= arg "--exclude-standard")
+               (setq standard t per-directory ".gitignore")
+               ;; Later files take precedence over earlier ones.
+               (setq global (append (ngit-ignore-global-patterns repo) global)))
+              ((member arg '("-k" "--killed")) (setq killed t))
+              ((string= arg "--no-killed") (setq killed nil))
+              ((string= arg "--no-stage") (setq stage nil))
+              ((string= arg "--no-cached") (setq cached nil asked-cached nil))
+              ((string= arg "--no-deleted") (setq deleted nil))
+              ((string= arg "--no-modified") (setq modified nil))
+              ((string= arg "--no-others") (setq others nil))
+              ((string= arg "--no-ignored") (setq ignored nil))
+              ((string= arg "--no-directory") (setq directory nil))
+              ((string= arg "--no-unmerged") (setq unmerged nil))
+              ((string= arg "--empty-directory") (setq noempty nil))
+              ((string= arg "--resolve-undo") (setq undo t))
+              ((string= arg "--no-resolve-undo") (setq undo nil))
+              ((string= arg "--error-unmatch") (setq error-unmatch t))
+              ((string= arg "--no-error-unmatch") (setq error-unmatch nil))
+              ((string= arg "--deduplicate") (setq dedup t))
+              ((string= arg "--no-deduplicate") (setq dedup nil))
+              ((string= arg "--debug") (setq debug t))
+              ((string= arg "--no-debug") (setq debug nil))
+              ((string= arg "--abbrev") (setq abbrev t))
+              ((string= arg "--no-abbrev") (setq abbrev nil))
+              ((string-prefix-p "--abbrev=" arg)
+               (setq abbrev (ngit--ls-tree-parse-abbrev (substring arg 9))))
+              ((string= arg "--no-with-tree") (setq with-tree nil))
+              ((string= arg "--no-exclude-per-directory") (setq per-directory nil))
+              ((string-match "\\`\\(?:-\\([xX]\\)\\|--\\(exclude\\|exclude-from\\|exclude-per-directory\\|with-tree\\)\\(?:=\\|\\'\\)\\)" arg)
+               (let* ((name (or (match-string 1 arg) (match-string 2 arg)))
+                      (value (cond ((> (length arg) (match-end 0)) (substring arg (match-end 0)))
+                                   ((string-suffix-p "=" (match-string 0 arg)) "")
+                                   (args (pop args))
+                                   (t (ngit--die-with
+                                       129 (if (match-string 1 arg) "error: switch `%s' requires a value"
+                                             "error: option `%s' requires a value")
+                                       name)))))
+                 (cond ((member name '("x" "exclude"))
+                        (push (if (string-prefix-p "#" value) (concat "\\" value) value) cmdline))
+                       ((member name '("X" "exclude-from"))
+                        (let ((pats (ngit-ls-files--file-patterns value)))
+                          (when pats (push pats global)))
+                        (setq standard (or standard 'files)))
+                       ((equal name "with-tree") (setq with-tree value))
+                       (t (setq per-directory value)))))
               ((string= arg "--full-name") (setq full t))
               ((string= arg "-z") (setq nul t))
               ((string= arg "--recurse-submodules") (setq recurse t))
@@ -147,9 +344,15 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
     (when (and recurse eol)
       (ngit--die "fatal: ls-files --recurse-submodules --eol is not supported"))
     (when eol (require 'ngit-convert))
-    (unless (or others modified deleted unmerged) (setq cached t))
-    (when (and ignored (not standard))
+    (when (and ignored (not (or others asked-cached)))
+      (ngit--die "fatal: ls-files -i must be used with either -o or -c"))
+    (when (and ignored (not (or standard cmdline per-directory)))
       (ngit--die "fatal: ls-files --ignored needs some exclude pattern"))
+    (when (and with-tree (or stage unmerged))
+      (ngit--die "fatal: options 'ls-files --with-tree' and '-s/-u' cannot be used together"))
+    (when (and recurse (or killed undo with-tree))
+      (ngit--die "fatal: ls-files --recurse-submodules unsupported mode"))
+    (unless (or others modified deleted unmerged killed undo) (setq cached t))
     (let* ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) ""))
            (items (ngit-pathspec-items repo
                     (mapcar (lambda (path)
@@ -164,22 +367,42 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
            (filemode (and modified (ngit-config-bool repo "core.filemode" t)))
            (changed (make-hash-table :test 'equal))
            (top (and (ngit-repo-toplevel repo) (file-name-as-directory (ngit-repo-toplevel repo))))
-           (names nil))
+           (names nil)
+           (ngit-ls-files--cmdline
+            (and cmdline (ngit-compile-ignore
+                          (ngit-ignore--parse
+                           (concat (mapconcat #'identity (nreverse cmdline) "\n") "\n") "")))))
+      (when with-tree
+        (setq entries (ngit-ls-files--with-tree repo entries with-tree)))
       (when (> (length items) (length paths))
         (setq items (cons prefix (cdr items))))
       (dolist (c changes) (puthash (aref c 0) t changed))
       (when top (ngit-wt-setup top))
-      (when others
+      (when (or others killed)
         (ngit-config-entries repo)
         (when top
           (ngit-pathspec-directory-warning repo items (and standard (not ignored))))
         (let* ((dir (if (or paths (string= prefix "")) "" (concat prefix "/")))
-               (ctx (and standard (not (string= dir "")) (ngit--ignore-context repo dir)))
-               (stack (and standard (if ctx (car ctx) (ngit-ignore-global-patterns repo)))))
-          (dolist (path (sort (ngit-ls-files--walk repo top entries dir stack standard ignored
-                                                 (and ctx (cdr ctx))
-                                                 items directory noempty) #'string<))
-            (push (cons path nil) names))))
+               (ctx (cond ((string= dir "") nil)
+                          ((or per-directory global ngit-ls-files--cmdline)
+                           (ngit-ls-files--context repo dir per-directory global))))
+               (stack (if ctx (car ctx) global)))
+          (when others
+            (dolist (path (sort (ngit-ls-files--walk repo top entries dir stack per-directory ignored
+                                                   (and ctx (cdr ctx))
+                                                   items directory noempty) #'string<))
+              (push (cons path nil) names)))
+          (when killed
+            (dolist (path (ngit-ls-files--killed-directories
+                           entries directory
+                           (seq-filter
+                            (lambda (path)
+                              (and (ngit-ls-files--killed-p entries path)
+                                   (or others (ngit-ls-files--killed-alone-p entries path))))
+                            (sort (ngit-ls-files--walk repo top entries dir stack per-directory nil
+                                                       (and ctx (cdr ctx)) items)
+                                  #'string<))))
+              (push (cons path (and tags (vector path nil 0 0 nil nil nil ?K))) names)))))
       (let ((i 0))
         (while (< i (length entries))
           (let* ((entry (aref entries i)) (path (aref entry 0))
@@ -187,11 +410,13 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                  (missing (and deleted (not skipped) (not (ngit-wt-lstat path))))
                  (excluded (and ignored
                                 (let* ((dir (or (file-name-directory path) ""))
-                                       (ctx (ngit--ignore-context repo dir)))
-                                  (or (cdr ctx) (ngit-excluded-p (car ctx) path (length dir) nil))))))
-            (when (and (or (not ignored) excluded)
-                       (or (not unmerged) (/= (aref entry 3) 0)))
-              (when (or cached unmerged)
+                                       (ctx (ngit-ls-files--context repo dir per-directory global)))
+                                  (or (cdr ctx)
+                                      (ngit-ls-files--excluded (car ctx) path (length dir) nil))))))
+            (when (or (not ignored) excluded)
+              ;; --unmerged narrows the index listing, not -m and -d.
+              (when (and (or cached unmerged)
+                         (or (not unmerged) (/= (aref entry 3) 0)))
                 (push (cons path (ngit-ls-files--tagged
                                   tags entry (cond ((/= (aref entry 3) 0) ?M)
                                                    (skipped ?S) (t ?H))
@@ -199,11 +424,18 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                       names))
               (when missing
                 (push (cons path (ngit-ls-files--tagged tags entry ?R index)) names))
-              (when (and modified (not skipped) (gethash path changed)
+              (when (and modified (not skipped)
+                         (or (gethash path changed) (and with-tree (/= (aref entry 3) 0)))
                          (or (= (aref entry 3) 0)
                              (ngit-ls-files--stage-modified-p repo entry filemode)))
                 (push (cons path (ngit-ls-files--tagged tags entry ?C index)) names))))
           (setq i (1+ i))))
+      (when undo
+        (dolist (record (ngit-ls-files--resolve-undo (aref (or index (setq index (ngit-read-index repo))) 8)))
+          (push (cons (car record)
+                      (vector (car record) (nth 3 record) (nth 2 record) (nth 1 record)
+                              nil nil nil (and tags ?U) t))
+                names)))
       (setq names (nreverse names))
       (when (and recurse
                  (seq-some (lambda (pair) (= (aref (cdr pair) 2) ngit-mode-gitlink)) names))
@@ -227,6 +459,42 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                          (ngit-paths-match-p items path)))
               (push pair selected))))
         (setq selected (nreverse selected))
+        ;; As git's match_pathspec, a pathspec that has matched its path
+        ;; exactly, which --error-unmatch records, shows it only once.
+        (when error-unmatch
+          (let* ((exact (mapcar (lambda (p) (if (string= prefix "") p (concat prefix "/" p))) paths))
+                 ;; A path matched exactly is still shown again when another
+                 ;; pathspec matches it too.
+                 (others (make-hash-table :test 'equal))
+                 (again (lambda (path)
+                          (let ((rest (gethash path others 'unset)))
+                            (when (eq rest 'unset)
+                              (setq rest (seq-remove
+                                          (lambda (p)
+                                            (string= (if (string= prefix "") p (concat prefix "/" p)) path))
+                                          paths))
+                              (setq rest (and rest (ngit-pathspec-items repo rest)))
+                              (puthash path rest others))
+                            (and rest (ngit-paths-match-p rest path)))))
+                 (last nil))
+            (setq selected (seq-remove (lambda (pair)
+                                         (prog1 (and (equal (car pair) last) (member (car pair) exact)
+                                                      (not (funcall again (car pair)))
+                                                      ;; Not the resolve-undo records.
+                                                      (not (nthcdr 8 (append (cdr pair) nil))))
+                                           (setq last (car pair))))
+                                       selected))))
+        ;; Git looks at -t and -s for this, not at -v.
+        (when (and dedup (not (or stage (eq tags 'status))))
+          (let ((last nil))
+            (setq selected (seq-remove (lambda (pair)
+                                         (prog1 (and (equal (car pair) last)
+                                                     ;; Not the resolve-undo records.
+                                                     (not (nthcdr 8 (append (cdr pair) nil))))
+                                           (setq last (car pair))))
+                                       selected))))
+        (when (and (or debug (integerp abbrev) abbrev) (not index))
+          (setq index (ngit-read-index repo)))
         (let* ((display (vconcat (mapcar (lambda (pair)
                                          (if full (car pair)
                                            (ngit-paths-relative prefix (car pair)))) selected)))
@@ -236,17 +504,23 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
             (let ((entry (cdr pair)))
               (when tags
                 (ngit--emit (if (and entry (> (length entry) 7)) (string (aref entry 7)) "?") " "))
-              (when (and stage entry)
+              (when (and entry (or (and stage (aref entry 1)) (nthcdr 8 (append entry nil))))
                 (let* ((mode (aref entry 2))
                        (octal (or (cdr (assq mode modes))
                                   (let ((value (ngit--octal6 mode)))
                                     (push (cons mode value) modes) value))))
-                  (ngit--emit octal " " (ngit-hex (aref entry 1))
+                  (ngit--emit octal " "
+                              (cond ((null abbrev) (ngit-hex (aref entry 1)))
+                                    (t (ngit-abbrev repo (ngit-hex (aref entry 1))
+                                                    (if (eq abbrev t) (ngit-default-abbrev repo) abbrev))))
                               (format " %d\t" (aref entry 3)))))
               (when eol (ngit-ls-files--eol repo top entries (car pair) entry))
-              (ngit--emit (aref quoted i) (if nul (string 0) "\n")))
-            (setq i (1+ i)))))
-      0)))
+              (ngit--emit (aref quoted i) (if nul (string 0) "\n"))
+              (when (and debug entry (aref entry 1) (not (nthcdr 8 (append entry nil))))
+                (ngit-ls-files--debug index entry)))
+            (setq i (1+ i))))
+        (if (not error-unmatch) 0
+          (ngit-ls-files--unmatched (reverse items) (reverse paths) (mapcar #'car selected)))))))
 
 (defun ngit--ls-tree-object-size (repo mode hex)
   ;; `expand_objectsize' in builtin/ls-tree.c resolves the stored object size.
