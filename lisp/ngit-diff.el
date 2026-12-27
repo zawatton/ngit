@@ -1086,8 +1086,10 @@ worker (`ngit-diff--parallel-off') nothing splits."
       (when (ngit--unmerged-stages c) (aset c 1 ?U)))
     queue))
 
-(defun ngit--compose-tree-wt (repo tree-changes wt-changes)
-  "Combine tree->index and index->work tree changes into tree->work tree."
+(defun ngit--compose-tree-wt (repo tree-changes wt-changes &optional stat-only)
+  "Combine tree->index and index->work tree changes into tree->work tree.
+With STAT-ONLY, keep a path changed on both sides even if its content is
+back to the tree's, as a diff-index without content checks does."
   (let ((wt (make-hash-table :test 'equal)) (out nil) (seen (make-hash-table :test 'equal)))
     (dolist (w wt-changes) (puthash (aref w 0) w wt))
     (dolist (c tree-changes)
@@ -1105,7 +1107,7 @@ worker (`ngit-diff--parallel-off') nothing splits."
          ((null (aref c 3))
           (let ((n (copy-sequence w))) (aset n 1 ?A) (aset n 2 0) (aset n 3 nil) (push n out)))
          (t
-          (unless (and (equal (aref c 3) (aref w 5)) (= (aref c 2) (aref w 4)) (null (aref w 6)))
+          (unless (and (not stat-only) (equal (aref c 3) (aref w 5)) (= (aref c 2) (aref w 4)) (null (aref w 6)))
             (let ((n (copy-sequence w)))
               (aset n 2 (aref c 2)) (aset n 3 (aref c 3))
               (aset n 1 (if (= (logand (aref c 2) #o170000) (logand (aref w 4) #o170000)) ?M ?T))

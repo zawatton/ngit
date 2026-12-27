@@ -1,12 +1,20 @@
-"""Compare work-tree commands with Git on seeded, disposable repositories."""
+"""Compare work-tree commands with Git on seeded, disposable repositories.
 
+Positional arguments (TOOL COUNT SCRATCH [FIRST]) run the plumbing cases;
+--seeds and --seconds run random options of the porcelain commands.
+"""
+
+import argparse
 import concurrent.futures
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 ENV = dict(
     os.environ,
@@ -260,5 +268,263 @@ def main():
     return differences > 0
 
 
+# Random option mode: `--seeds 1,2 --seconds 60'.  Each case is a repository
+# built from a seed and a case number, then one to three of checkout, switch,
+# restore, reset, add, commit and rm with their options, run by git and ngit
+# in equal copies.
+
+FILES = ("a", "b", "c d", "d/x", "d/y", "e/f/g", "x.ig")
+
+
+def build_case(repo, rng, env):
+    def g(*args, ok=True):
+        result = subprocess.run(("git", *args), cwd=repo, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        if ok and result.returncode:
+            raise RuntimeError(f"git {args}: {result.stderr!r}")
+
+    def change(count, names=FILES):
+        for _ in range(count):
+            path = repo / rng.choice(names)
+            for parent in reversed(path.relative_to(repo).parents[:-1]):
+                directory = repo / parent
+                if directory.is_symlink() or directory.is_file():
+                    directory.unlink()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            action = rng.random()
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            path.unlink(missing_ok=True)
+            if action < 0.2:
+                continue
+            if action > 0.96:
+                path.mkdir()
+                (path / "z").write_text("z\n")
+                continue
+            if action > 0.91:
+                path.symlink_to("a")
+            else:
+                path.write_text(rng.choice(("1\n", "2\n", "3\n", "x\ny\nz\n")))
+                path.chmod(0o755 if action > 0.82 else 0o644)
+
+    repo.mkdir()
+    g("init", "-q", "-b", "main", *(("--object-format=sha256",) if rng.random() < 0.35 else ()))
+    (repo / ".gitignore").write_text("*.ig\n")
+    change(7, FILES[:-1])
+    os.path.lexists(repo / "a") or (repo / "a").write_text("1\n")
+    g("add", "-A")
+    g("commit", "-qm", "base")
+    g("branch", "base")
+    g("checkout", "-qb", "side")
+    change(3)
+    g("add", "-A", "-f")
+    g("commit", "-qm", "side", "--allow-empty")
+    g("checkout", "-q", "-f", "main")
+    g("clean", "-qfdx")
+    change(3)
+    g("add", "-A")
+    g("commit", "-qm", "main", "--allow-empty", "--author=Q <q@q>",
+      "--date=1600000000 +0100")
+    if rng.random() < 0.5:
+        g("config", "branch.main.remote", ".")
+        g("config", "branch.main.merge", "refs/heads/base")
+    if rng.random() < 0.15:
+        g("config", "commit.status", "false")
+    state = rng.random()
+    if state < 0.2:
+        g("merge", "-q", "--no-edit", "side", ok=False)
+    elif state < 0.27:
+        g("cherry-pick", "side", ok=False)
+    elif state < 0.37:
+        g("checkout", "-q", "--detach")
+    elif state < 0.4:
+        g("worktree", "add", "-q", "../linked", "side")
+    change(rng.randrange(4))
+    if rng.random() < 0.45:
+        g("add", "-A", ok=False)
+        change(rng.randrange(3))
+    if rng.random() < 0.15:
+        change(1)
+        g("add", "-N", "-A", ok=False)
+    if rng.random() < 0.1:
+        change(2)
+
+
+def option_command(rng):
+    """Return (ARGV, LIST) where LIST is the content of ../list or None."""
+    def some(pool, most=2):
+        return [rng.choice(pool) for _ in range(rng.randrange(most + 1))]
+
+    paths = lambda: [rng.choice(("a", "b", "d", "d/x", "e", "c d", "x.ig", ".",
+                                 "nothing", "*.ig", "a"))
+                     for _ in range(rng.choice((1, 1, 2)))]
+    rev = lambda: rng.choice(("HEAD", "HEAD~1", "side", "main", "base"))
+    content = None
+
+    def operands(before=()):
+        nonlocal content
+        roll = rng.random()
+        if roll < 0.2:
+            nul = rng.random() < 0.3
+            end = "\0" if nul else rng.choice(("\n", "\n", "\r\n"))
+            names = paths() if rng.random() < 0.9 else []
+            content = "".join(name + end for name in names)
+            return ["--pathspec-from-file=../list"] + (
+                ["--pathspec-file-nul"] if nul else [])
+        if roll < 0.65:
+            return (["--"] if rng.random() < 0.3 else []) + paths()
+        return []
+
+    kind = rng.choice(("checkout", "switch", "restore", "reset", "add", "commit", "rm"))
+    if kind == "checkout":
+        args = some(("-q", "--no-quiet", "-f", "--no-force", "-m", "--ours", "--theirs",
+                     "--overlay", "--no-overlay", "--progress", "--no-progress",
+                     "--overwrite-ignore", "--no-overwrite-ignore",
+                     "--ignore-other-worktrees", "--ignore-skip-worktree-bits",
+                     "--detach"))
+        if rng.random() < 0.08:
+            args += [rng.choice(("-b", "-B")), rng.choice(("new", "side"))]
+        if rng.random() < 0.5:
+            args.append(rev())
+        args += operands()
+    elif kind == "switch":
+        args = some(("-q", "--no-quiet", "-f", "-m", "--progress", "--overwrite-ignore",
+                     "--no-overwrite-ignore", "--ignore-other-worktrees",
+                     "--no-ignore-other-worktrees", "--discard-changes",
+                     "--no-discard-changes", "--detach", "--no-create",
+                     "--no-force-create"))
+        if rng.random() < 0.15:
+            args += [rng.choice(("-c", "-C")), rng.choice(("new", "side"))]
+        args.append(rng.choice((rev(), "side", "main")))
+    elif kind == "restore":
+        args = some(("-q", "--no-quiet", "-S", "-W", "--staged", "--worktree",
+                     "--no-staged", "--no-worktree", "--overlay", "--no-overlay",
+                     "--ignore-unmerged", "--no-ignore-unmerged", "--ours", "--theirs",
+                     "-m", "--progress", "--ignore-skip-worktree-bits", "--no-source"), 3)
+        if rng.random() < 0.3:
+            args.append("--source=" + rev())
+        args += operands() or (paths() if rng.random() < 0.8 else [])
+    elif kind == "reset":
+        args = some(("-q", "--no-quiet", "--refresh", "--no-refresh", "-N",
+                     "--intent-to-add", "--no-intent-to-add", "--soft", "--mixed",
+                     "--hard", "--merge", "--keep"))
+        if rng.random() < 0.6:
+            args.append(rev())
+        args += operands()
+    elif kind == "add":
+        args = some(("-A", "-u", "-N", "-n", "-v", "-f", "--refresh", "--no-refresh",
+                     "--ignore-missing", "--ignore-removal", "--no-ignore-removal",
+                     "--all", "--no-all", "--renormalize", "--ignore-errors",
+                     "--no-dry-run", "--no-verbose", "--no-interactive", "--no-patch"), 3)
+        args += operands()
+    elif kind == "rm":
+        args = some(("-r", "-f", "-n", "-q", "--cached", "--ignore-unmatch", "--no-force",
+                     "--no-dry-run", "--no-quiet", "--no-cached", "--no-ignore-unmatch"), 3)
+        args += operands() or (paths() if rng.random() < 0.9 else [])
+    else:
+        args = some(("--reset-author", "--short", "--porcelain", "--long", "--no-short",
+                     "--no-porcelain", "--dry-run", "--branch", "--no-branch", "--status",
+                     "--no-status", "--ahead-behind", "--no-ahead-behind", "--amend",
+                     "-a", "--allow-empty", "-q", "--no-edit"), 3)
+        if rng.random() < 0.6:
+            args += ["-m", "msg"]
+        if rng.random() < 0.08:
+            args += ["-C", "HEAD"]
+        if rng.random() < 0.25:
+            args += operands()
+    return [kind, *args], content
+
+
+def option_case(tool, top, seed, number, keep=None):
+    """Run case NUMBER of SEED; return a line describing a difference, or None."""
+    import gitpair
+
+    rng = random.Random(f"{seed}:{number}")
+    env = dict(gitpair.ENV, HOME=str(top))
+    base = Path(tempfile.mkdtemp(dir=top))
+    build_case(base / "b", rng, env)
+    steps = [option_command(rng) for _ in range(rng.choice((1, 1, 2, 3)))]
+    results = []
+    for name, program in (("g", "git"), ("n", tool)):
+        work = base / "w"
+        shutil.copytree(base / "b", work, symlinks=True)
+        if (base / "linked").exists() and name == "n":
+            pass
+        run(("git", "update-index", "-q", "--refresh"), work)
+        seen = []
+        for argv, content in steps:
+            if content is not None:
+                (base / "list").write_bytes(content.encode())
+            result = subprocess.run((program, *argv), cwd=work, env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=60)
+            state = gitpair.snapshot(str(work))
+            state["flags"] = re.findall(rb"flags: \w+", run(
+                ("git", "ls-files", "--debug"), work).stdout)
+            state["stdout"] = gitpair.normalize(result.stdout, str(work))
+            state["stderr"] = gitpair.normalize(result.stderr, str(work))
+            state["status-code"] = result.returncode
+            seen.append(state)
+        if keep:
+            shutil.copytree(work, os.path.join(keep, name), symlinks=True)
+        shutil.rmtree(work, True)
+        results.append(seen)
+    shutil.rmtree(base, True)
+    for index, (want, got) in enumerate(zip(*results)):
+        keys = [k for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)]
+        if keys:
+            shown = "; ".join(" ".join(argv) + (f" <{content!r}" if content is not None
+                                                else "")
+                              for argv, content in steps[:index + 1])
+            key = next((k for k in ("stderr", "stdout", "status-code") if k in keys), keys[0])
+            return (f"seed {seed} case {number}: {shown} | {','.join(keys)} | "
+                    f"{str(want.get(key))[:150]} / {str(got.get(key))[:150]}")
+    return None
+
+
+def option_main():
+    parser = argparse.ArgumentParser(description="Random options of work-tree commands.")
+    parser.add_argument("ngit", nargs="?",
+                        default=os.path.join(os.path.dirname(os.path.dirname(
+                            os.path.abspath(__file__))), "bin", "ngit"))
+    cpus = len(os.sched_getaffinity(0))
+    parser.add_argument("--seeds", default=",".join(map(str, range(1, cpus + 1))))
+    parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--keep", nargs=2, metavar=("CASE", "FOLDER"))
+    args = parser.parse_args()
+    tool = os.path.abspath(args.ngit)
+    seeds = [int(s) for s in args.seeds.split(",")]
+    with tempfile.TemporaryDirectory(prefix="worktree-random-") as top:
+        if args.keep:
+            line = option_case(tool, top, seeds[0], int(args.keep[0]),
+                               os.path.abspath(args.keep[1]))
+            print(line or "no difference")
+            return bool(line)
+        start = time.time()
+        workers = min(cpus, len(seeds))
+
+        def lane(index):
+            mine = seeds[index::workers]
+            runs = bad = 0
+            for k, seed in enumerate(mine):
+                stop = start + args.seconds * (k + 1) / len(mine)
+                number = 0
+                while time.time() < stop:
+                    number += 1
+                    runs += 1
+                    line = option_case(tool, top, seed, number)
+                    if line:
+                        bad += 1
+                        print(line, flush=True)
+            return runs, bad
+
+        with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+            totals = list(pool.map(lane, range(workers)))
+    runs, bad = map(sum, zip(*totals))
+    print(f"worktree-random: {runs} runs, {bad} differ")
+    return bool(bad)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    option_mode = any(a.startswith(("--seeds", "--seconds", "--keep")) for a in sys.argv[1:])
+    sys.exit(option_main() if option_mode else main())

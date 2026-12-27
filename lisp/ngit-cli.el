@@ -1307,6 +1307,13 @@ before status prints anything."
                        (ngit-i18n-writing (and (member (car cmd) '("cherry-pick" "revert" "rebase" "am"))
                                                t))
                        (cmd-args (ngit-cli--encoding-option (car cmd) (cdr args)))
+                       (cmd-args (if (seq-some (lambda (a)
+                                                 (or (string-prefix-p "--no-" a)
+                                                     (string-prefix-p "--with" a)))
+                                               cmd-args)
+                                     (progn (require 'ngit-cli-options)
+                                            (ngit-cli-options--negate (car cmd) cmd-args))
+                                   cmd-args))
                        (ngit-cli--option-retry-args cmd-args)
                        (ngit-cli--option-dispatch-command (car cmd)))
                   (prog1

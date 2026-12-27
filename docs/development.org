@@ -732,6 +732,8 @@ sh test/real-log.sh /path/to/repo (walk|diff|graph|branch|show|inspect) LIMIT  #
 python3 test/option-table.py [WORD]            # options of cherry-pick, revert, merge, pull and rebase: fixed lines against git
 python3 test/sequence-random.py [NGIT] [--seeds 1,2] [--seconds 60]  # random histories and option mixes of the same, with --continue/--abort/--skip/--quit
 python3 test/sequence-random.py --seeds S --keep RUN FOLDER  # rebuild one run; FOLDER/g is git's, FOLDER/n ngit's
+python3 test/option-table-worktree.py [WORD]   # options of add, reset, rm, checkout, switch, restore, commit and negated forms: fixed lines against git
+python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random option mixes of the same work-tree commands, SHA-1 and SHA-256
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-random.py --negative          # the same must fail on broken copies
 python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories

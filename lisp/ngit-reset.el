@@ -61,10 +61,15 @@ position of its last slash) is a symbolic link."
         (setq found (eq kind 'symlink) start (1+ slash))))
     found))
 
-(defun ngit--reset-refresh (repo index entries checked quiet &optional candidates)
+(defvar ngit--reset-needs-merge nil
+  "Non-nil when a quiet reset still reports unmerged paths.")
+
+(defun ngit--reset-refresh (repo index entries checked quiet &optional candidates report)
   "Refresh ENTRIES, including new entries with zero stat data.
 Keep dirty entries' stat data, as read-cache.c refresh_cache_ent does.
-If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
+If CANDIDATES is a cons, collect unverified paths in its car for a later diff.
+REPORT, if non-nil, is called with the status and name of each changed or
+unmerged path instead of printing them."
   (let ((raw (aref index 1)) (ts (aref index 4))
         (filemode (ngit-config-bool repo "core.filemode" t))
         (prefixes (make-hash-table :test 'equal))
@@ -72,7 +77,7 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
         ;; answer while the directory stays the same (11 -> ~2 ms on
         ;; 2,441 entries).
         (dir nil) (dir-leading nil)
-        (first t) (i 0))
+        (first t) (i 0) (unmerged nil))
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (while (< i (length entries))
       (let* ((e (aref entries i)) (pos (aref e 4)) (mode (aref e 2))
@@ -107,10 +112,12 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
               (setq valid t))
              ((null st)
               (setq status
-                    (if (or leading
-                            (= (ngit-wt-lstat-result (aref e 0))
-                               -2))
-                        "D" "M")))
+                    (cond ((or leading
+                                 (= (ngit-wt-lstat-result (aref e 0)) -2))
+                             "D")
+                            ;; A path below a file is not "missing".
+                            ((memq 'ita (aref e 5)) "A")
+                            (t "M"))))
              (t
               (let ((wmode (ngit-wt-mode st)))
                 (when (and (not filemode) (= (logand mode #o170000) #o100000)
@@ -147,7 +154,19 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
         ;; that bypassed refresh and submodules still need diff's full check.
         (when (and candidates (or skipped status (= mode ngit-mode-gitlink)))
           (push (aref e 0) (car candidates)))
-        (when (and status (not quiet))
+        (when report
+          (when (and (/= (aref e 3) 0) (not (equal unmerged (aref e 0))))
+            (setq unmerged (aref e 0))
+            (funcall report "U" unmerged))
+          (when status (funcall report status (aref e 0))))
+        (when (and ngit--reset-needs-merge (/= (aref e 3) 0)
+                   (not (equal unmerged (aref e 0))))
+          (setq unmerged (aref e 0))
+          (ngit--emit unmerged ": needs merge\n"))
+        (when (and (/= (aref e 3) 0) (not quiet) (not report)
+                   (not (equal unmerged (aref e 0))))
+          (setq unmerged (aref e 0) status "U"))
+        (when (and status (not quiet) (not report))
           (when first
             (ngit--emit "Unstaged changes after reset:\n")
             (setq first nil))
@@ -155,8 +174,9 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           (ngit--emit status "\t" (aref e 0) "\n")))
       (setq i (1+ i)))))
 
-(defun ngit--reset-index (repo tree paths quiet)
-  "Reset the index to TREE, limited to PATHS when non-nil."
+(defun ngit--reset-index (repo tree paths quiet &optional intent)
+  "Reset the index to TREE, limited to PATHS when non-nil.
+With INTENT, removed paths stay as intent-to-add entries."
   (let* ((index (ngit-read-index repo)) (old (aref index 0))
          (root (ngit-ct-root index))
          (items (ngit-command-path-items repo paths))
@@ -165,11 +185,20 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
          (checked (make-hash-table :test 'eql))
          (entries nil) (i 0)
          (sparse (ngit-sparse-if-enabled repo)))
+    ;; -N adds the intent entries again, in path order with the rest, so
+    ;; that they win over an earlier path in their way.
+    (when intent
+      (let ((seen (make-hash-table :test 'equal)))
+        (dolist (c changes) (puthash (aref c 0) t seen))
+        (seq-doseq (e old)
+          (when (and (memq 'ita (aref e 5)) (not (gethash (aref e 0) seen)))
+            (push (vector (aref e 0) nil 0 nil) changes))))
+      (setq changes (sort changes (lambda (x y) (string< (aref x 0) (aref y 0))))))
     (dolist (c changes)
       (let ((path (aref c 0)))
         (when (or (not paths) (ngit--reset-covered-p items path))
           (ngit--reset-invalidate root replaced path)
-          (unless (= (aref c 2) 0)
+          (unless (and (= (aref c 2) 0) (not intent))
             (let* ((pos (ngit-index-find old path))
                    (e (and (< pos (length old)) (aref old pos)))
                    ;; One whose file is there does not get the bit.
@@ -193,13 +222,22 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
                 (while (< j end)
                   (ngit--reset-invalidate root replaced (aref (aref old j) 0))
                   (setq j (1+ j))))
-              (push (ngit-make-entry path (aref c 3) (aref c 2)
-                                     (concat (make-string 24 0) (ngit--be32-bytes (aref c 2))
-                                             (make-string 12 0)) flags)
+              ;; Intent-to-add entries go in path order with the others, so
+              ;; a later path removes an ancestor added just before it.
+              (when intent
+                (setq entries (seq-remove
+                               (lambda (e) (string-prefix-p (concat (aref e 0) "/") path))
+                               entries)))
+              (push (if (= (aref c 2) 0)
+                        (progn (require 'ngit-add)
+                               (ngit--intent-entry repo path #o100644 nil))
+                      (ngit-make-entry path (aref c 3) (aref c 2)
+                                       (concat (make-string 24 0) (ngit--be32-bytes (aref c 2))
+                                               (make-string 12 0)) flags))
                     entries))))))
     (while (< i (length old))
       (let* ((e (aref old i)) (path (aref e 0)))
-        (when (and (not (gethash path replaced)) (memq 'ita (aref e 5))
+        (when (and (not intent) (not (gethash path replaced)) (memq 'ita (aref e 5))
                    (or (not paths) (ngit--reset-covered-p items path)))
           (puthash path t replaced)
           (when root (ngit-ct-invalidate root path))))
@@ -383,21 +421,29 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
     (ngit--reset-command repo (cdr split))))
 
 (defun ngit--reset-command (repo args)
-  (let ((mode nil) (quiet nil) (rest nil) (rev "HEAD") (paths nil) (explicit nil) (oid nil))
+  (let ((mode nil) (quiet nil) (rest nil) (rev "HEAD") (paths nil) (explicit nil) (oid nil)
+        (refresh t) (ita nil) (spec (list nil nil)))
     (while args
-      (setq args (ngit--short-options args "reset" "q" "" nil))
+      (setq args (ngit--short-options args "reset" "qN" "" nil))
       (let ((a (pop args)))
         (cond
          ((ngit--end-of-options-p a)
           (setq rest (append (nreverse rest) args) explicit t args nil))
          ((string= a "--") (setq rest (append (nreverse rest) (cons a args)) args nil explicit t))
          ((member a '("-q" "--quiet")) (setq quiet t))
+         ((member a '("--no-quiet")) (setq quiet nil))
+         ((string= a "--refresh") (setq refresh t))
+         ((string= a "--no-refresh") (setq refresh nil))
+         ((member a '("-N" "--intent-to-add")) (setq ita t))
+         ((string= a "--no-intent-to-add") (setq ita nil))
          ((member a '("--soft" "--mixed" "--hard" "--merge" "--keep")) (setq mode a))
          ((member a '("-p" "--patch"))
           (ngit--die "fatal: reset %s is not supported" a))
-         ((and (string= a "--pathspec-from-file") (null args))
-          (require 'ngit-cli-options)
-          (ngit-cli-options--missing-option-value "reset" a))
+         ((and (string-match-p "\\`--\\(?:no-\\)?pathspec-" a)
+               (require 'ngit-cli-options)
+               (let ((used (ngit-cli-options--pathspec-option "reset" (cons a args) spec)))
+                 (when used (setq args (cdr used)))
+                 used)))
          ((and (not (string= a "-")) (string-prefix-p "-" a))
           (require 'ngit-cli-options)
           (or (ngit-cli-options--option-error
@@ -417,6 +463,9 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
           (ngit-verify-filename repo arg t
                                 (lambda () (ngit--misspelt-revision repo arg)))
           (setq paths rest)))))
+    (when (or (car spec) (cadr spec))
+      (require 'ngit-cli-options)
+      (setq paths (ngit-cli-options--pathspec-file spec paths)))
     (when (string= rev "@") (setq rev "HEAD"))
     (when (member "" paths)
       (ngit--die "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"))
@@ -439,6 +488,8 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
               ((equal mode "--mixed")
                (ngit-native-write-stderr
                 "warning: --mixed with paths is deprecated; use 'git reset -- <paths>' instead.\n"))))
+      (when (and ita (not (member mode '(nil "--mixed"))))
+        (ngit--die "fatal: the option '-N' requires '--mixed'"))
       (if (equal mode "--soft")
           (when (or (file-exists-p (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo)))
                     (seq-some (lambda (e) (/= (aref e 3) 0)) (aref (ngit-read-index repo) 0)))
@@ -454,7 +505,8 @@ If CANDIDATES is a cons, collect unverified paths in its car for a later diff."
                  (require 'ngit-switch)
                  (let ((ngit-sparse--per-path t))
                    (ngit--reset-preserving repo tree (and head (ngit-unhex (ngit-peel repo head 'tree))) rev (equal mode "--keep"))))
-                (t (ngit--reset-index repo tree paths quiet)))))
+                (t (let ((ngit--reset-needs-merge (and quiet refresh)))
+                     (ngit--reset-index repo tree paths (or quiet (not refresh)) ita))))))
       (unless (or paths unborn)
         (let* ((action (getenv "GIT_REFLOG_ACTION"))
                (orig (ngit-resolve-ref repo "ORIG_HEAD"))

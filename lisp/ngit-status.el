@@ -500,7 +500,7 @@ Bind it only around code that does not change the object store.")
                ;; stat_branch_pair compares OIDs before any graph walk.
                (ab (and theirs ours (ngit--status-tracking-counts repo ours (ngit-unhex theirs) (not ahead))))
                (name (if zero branch (ngit-refname-text branch)))
-               (rel (if (null head) (concat "No commits yet on " name) name))
+               (rel (if (or (null head) ngit--status-initial-commit) (concat "No commits yet on " name) name))
                (counts (cond ((eq ab 'different) " [different]")
                              ((and ab (or (> (car ab) 0) (> (cdr ab) 0)))
                               (concat " [" (if (> (car ab) 0) (format "ahead %d" (car ab)) "")
@@ -560,7 +560,7 @@ Bind it only around code that does not change the object store.")
     (if branch
         (progn
           (ngit--emit "On branch " (ngit-refname-text branch) "\n")
-          (when head
+          (when (and head (not ngit--status-initial-commit))
             (let ((info (ngit-tracking-info repo branch quick)))
               (when info (ngit--emit info "\n")))))
       (unless rebase

@@ -11,7 +11,16 @@
               (ngit-win-validate-worktree-records old)
               (ngit-win-validate-worktree-records (ngit-merge-tree-entries repo base))
               (ngit-win-validate-worktree-records (ngit-merge-tree-entries repo target))))
-         (staged (ngit-diff-tree-index repo base))
+         ;; Git counts intent-to-add entries as staged changes here.
+         (staged (sort (append
+                        (ngit-diff-tree-index repo base)
+                        (let ((changed (mapcar (lambda (c) (aref c 0))
+                                               (ngit-diff-tree-index repo base))))
+                          (seq-filter (lambda (e)
+                                        (and (memq 'ita (aref e 5))
+                                             (not (member (aref e 0) changed))))
+                                      old)))
+                       (lambda (x y) (string< (aref x 0) (aref y 0)))))
          (wt (ngit-wt-changes repo nil t))
          (drop (make-hash-table :test 'equal)) (local nil))
     (when staged
@@ -165,6 +174,14 @@ forces the move here, refuse before any write when it would lose changes."
                                     (vector (aref entry 0) ?M (aref entry 2) nil (aref entry 2)))
                                   writes)))
          (untracked nil) (collisions nil) (removed nil) (dirs nil))
+    ;; A path taken out of the index is written again, even when the two
+    ;; trees agree on it.
+    (let ((listed (mapcar (lambda (c) (aref c 0)) changes)))
+      (dolist (c (ngit-diff-tree-index repo new-tree))
+        (let ((path (aref c 0)))
+          (unless (or (= (aref c 2) 0) (member path listed)
+                      (ngit-index-lookup entries path))
+            (push (vector path ?A (aref c 2) nil (aref c 2)) changes)))))
     ;; Expand untracked directories so a target directory can be diagnosed
     ;; precisely while ignored-only directories remain replaceable.
     (ngit-wt-setup (ngit-repo-toplevel repo))

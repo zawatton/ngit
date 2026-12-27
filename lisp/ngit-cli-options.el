@@ -537,6 +537,144 @@ Required values consume the rest of a cluster or the next argv token."
                 (if consume-next (cddr args) (cdr args)))
       args)))
 
+;; Shared reader of --pathspec-from-file and --pathspec-file-nul.
+
+(defun ngit-cli-options--pathspec-records (data nul)
+  "Split pathspec DATA from --pathspec-from-file.
+NUL selects NUL-delimited records; otherwise records end with LF or CRLF
+and may be C-quoted."
+  (let ((records (split-string data (if nul "\0" "\n"))) (paths nil))
+    ;; A terminator ends the last record; it does not start an empty one.
+    (let ((tail (last records)))
+      (when (equal (car tail) "") (setq records (butlast records))))
+    (dolist (record records)
+      (unless nul
+        (when (string-suffix-p "\r" record)
+          (setq record (substring record 0 -1)))
+        (when (string-prefix-p "\"" record)
+          (require 'ngit-match)
+          (let ((quoted (ngit--attr-unquote record)))
+            (unless (and quoted (= (cdr quoted) (length record)))
+              (ngit--die "fatal: line is badly quoted: %s" record))
+            (setq record (car quoted)))))
+      (push record paths))
+    (nreverse paths)))
+
+;; COMMAND, the short letters which take a value, then the options which are
+;; off by default as (LONG SHORT VALUE): VALUE is t for a separate or
+;; attached value and `optional' for an attached one.
+(defconst ngit-cli-options--negatable
+  '(("rm" "" ("dry-run" ?n) ("quiet" ?q) ("cached") ("force" ?f) ("ignore-unmatch")
+     ("pathspec-from-file" nil t) ("pathspec-file-nul"))
+    ("mv" "" ("verbose" ?v) ("dry-run" ?n) ("force" ?f))
+    ("clean" "e" ("quiet" ?q) ("dry-run" ?n) ("force" ?f) ("interactive" ?i))
+    ("add" "" ("dry-run" ?n) ("verbose" ?v) ("interactive" ?i) ("patch" ?p) ("edit" ?e))
+    ("status" "" ("short" ?s) ("porcelain" nil optional) ("long")
+     ("untracked-files" ?u optional))
+    ("blame" "LSCM" ("incremental") ("root") ("show-stats") ("progress")
+     ("score-debug") ("show-name" ?f) ("show-number" ?n) ("show-email" ?e))
+    ("name-rev" "" ("name-only") ("tags") ("all") ("stdin") ("annotate-stdin")
+     ("always") ("refs" nil t) ("exclude" nil t))
+    ("gc" "" ("quiet" ?q) ("aggressive") ("auto") ("force") ("keep-largest-pack"))
+    ("tag" "muF" ("annotate" ?a) ("file" ?F t) ("edit" ?e))
+    ("reset" "" ("patch" ?p))
+    ("ls-files" "xX" ("abbrev" nil optional))
+    ("ls-tree" "" ("full-name") ("full-tree") ("abbrev" nil optional))
+    ("for-each-ref" "" ("format" nil t))
+    ("log" "SGLnOlIUMCBX" ("quiet" ?q) ("decorate-refs" nil t) ("decorate-refs-exclude" nil t))
+    ("show" "SGLnOlIUMCBX" ("quiet" ?q) ("decorate-refs" nil t) ("decorate-refs-exclude" nil t))))
+
+(defun ngit-cli-options--drop (group option stops)
+  "Return GROUP, the tokens of one argument, without OPTION.
+STOPS are the short letters after which a cluster is a value."
+  (let ((token (car group)) (long (concat "--" (car option)))
+        (short (nth 1 option)))
+    (cond
+     ((or (equal token long) (string-prefix-p (concat long "=") token)) nil)
+     ((or (null short) (< (length token) 2) (/= (aref token 0) ?-)
+          (= (aref token 1) ?-))
+      group)
+     (t (let ((i 1) (kept "-") (done nil))
+          (while (< i (length token))
+            (let ((c (aref token i)))
+              (cond (done (setq kept (concat kept (string c))))
+                    ((= c short) (when (nth 2 option) (setq i (length token))))
+                    (t (setq kept (concat kept (string c))
+                             done (seq-contains-p stops c))))
+              (setq i (1+ i))))
+          (and (> (length kept) 1) (cons kept (cdr group))))))))
+
+(defun ngit-cli-options--negate (command args)
+  "Apply the negated options in ARGS of COMMAND: the last one given wins."
+  (let* ((entry (assoc command ngit-cli-options--negatable))
+         (stops (nth 1 entry)) (options (nthcdr 2 entry)) (out nil))
+    (while args
+      (let* ((a (pop args))
+             (off (and (string-prefix-p "--no-" a) (assoc (substring a 5) options))))
+        (cond
+         ((member a '("--" "--end-of-options"))
+          (setq out (nconc (nreverse (mapcar (function list) (cons a args))) out)
+                args nil))
+         (off (setq out (delq nil (mapcar (lambda (g)
+                                            (ngit-cli-options--drop g off stops))
+                                          out))))
+         ((and (member command '("branch" "tag" "for-each-ref"))
+               (string-match "\\`--with\\(out\\)?\\(=\\|\\'\\)" a))
+          (push (list (concat (if (match-beginning 1) "--no-contains" "--contains")
+                              (substring a (match-beginning 2))))
+                out))
+         ((and (= (length a) 2) (= (aref a 0) ?-) (seq-contains-p stops (aref a 1))
+               ;; The values of these are attached only.
+               (not (and (member command '("log" "show" "blame"))
+                         (seq-contains-p "UMCBX" (aref a 1)))))
+          (push (if args (list a (pop args)) (list a)) out))
+         ((seq-find (lambda (o) (and (eq (nth 2 o) t)
+                                     (or (equal a (concat "--" (car o)))
+                                         (and (nth 1 o) (equal a (string ?- (nth 1 o)))))))
+                    options)
+          (push (if args (list a (pop args)) (list a)) out))
+         (t (push (list a) out)))))
+    (apply #'append (nreverse out))))
+
+(defun ngit-cli-options--pathspec-option (command args spec)
+  "Consume a pathspec file option of COMMAND from the head of ARGS.
+SPEC is a list (FILE NUL) which is updated.  Return (t . REST) when the
+first argument was consumed, nil otherwise."
+  (let ((arg (car args)) (rest (cdr args)))
+    (cond
+     ((equal arg "--pathspec-file-nul") (setcar (cdr spec) t) (cons t rest))
+     ((equal arg "--no-pathspec-file-nul") (setcar (cdr spec) nil) (cons t rest))
+     ((equal arg "--no-pathspec-from-file") (setcar spec nil) (cons t rest))
+     ((equal arg "--pathspec-from-file")
+      (unless rest (ngit-cli-options--missing-option-value command arg))
+      (setcar spec (car rest))
+      (cons t (cdr rest)))
+     ((and (stringp arg) (string-prefix-p "--pathspec-from-file=" arg))
+      (setcar spec (substring arg 21))
+      (cons t rest)))))
+
+(defun ngit-cli-options--pathspec-file (spec paths)
+  "Return the paths of a command given PATHS and the pathspec file SPEC."
+  (let ((file (car spec)) (nul (cadr spec)))
+    (cond
+     ((not file)
+      (when nul
+        (ngit--die "fatal: the option '--pathspec-file-nul' requires '--pathspec-from-file'"))
+      paths)
+     (paths
+      (ngit--die "fatal: '--pathspec-from-file' and pathspec arguments cannot be used together"))
+     (t
+      (let ((name (and (not (equal file "-")) (expand-file-name file))))
+        (when (and name (not (file-exists-p name)))
+          (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
+                     file))
+        (let ((records (ngit-cli-options--pathspec-records
+                        (or (if name (ngit--read-file name) (ngit-native-read-stdin)) "")
+                        nul)))
+          (when (member "" records)
+            (ngit--die "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"))
+          records))))))
+
 (provide 'ngit-cli-options)
 
 ;;; ngit-cli-options.el ends here

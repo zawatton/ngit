@@ -715,7 +715,6 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 
 (declare-function ngit--commit-merge-editor "ngit-editor"
                   (repo message &optional cleanup author committer))
-(autoload 'ngit-commit--pathspec-records "ngit-commit-options")
 (autoload 'ngit-octopus-commit-parents "ngit-merge-octopus")
 (autoload 'ngit-trailer-callers-amend "ngit-trailer-callers")
 (autoload 'ngit-trailer-callers-signoff "ngit-trailer-callers")
@@ -737,7 +736,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (cleanup nil) (template nil) (author nil) (date nil)
         (fixup nil) (squash nil) (trailers nil) (signoff nil)
         (pathspec-file nil) (pathspec-file-nul nil)
-        (paths nil) (only nil) (include nil) (forward nil))
+        (paths nil) (only nil) (include nil) (forward nil)
+        (reset-author nil) (ahead-behind nil) (status-option 'default))
     (while args
       (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
                  (member (substring (car args) 2) '("all" "normal" "no")))
@@ -749,11 +749,21 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                                    (ngit-cli-options--missing-option-value "commit" a))) messages))
               ((string= a "--dry-run") (setq dry-run t))
               ((member a '("--short" "--porcelain" "--long"))
-               (setq dry-run t dry-format a))
+               (setq dry-format a))
+              ((member a '("--no-short" "--no-porcelain" "--no-long"))
+               (setq dry-format nil))
+              ((string= a "--no-dry-run") (setq dry-run nil))
+              ((string= a "--status") (setq status-option t))
+              ((string= a "--no-status") (setq status-option nil))
+              ((member a '("--ahead-behind" "--no-ahead-behind"))
+               (setq ahead-behind a))
+              ((string= a "--reset-author") (setq reset-author t))
+              ((string= a "--no-reset-author") (setq reset-author nil))
               ((member a '("--porcelain=v1" "--porcelain=v2"))
                (ngit--die-with 129 "error: option `porcelain' takes no value"))
               ((string= a "-z") (setq dry-zero t))
-              ((string= a "--branch") (setq dry-branch t preview-only-option (or preview-only-option a)))
+              ((string= a "--branch") (setq dry-branch t))
+              ((string= a "--no-branch") (setq dry-branch nil))
               ((or (string= a "-u") (string= a "--untracked-files"))
                (setq dry-untracked "all" preview-only-option (or preview-only-option a)))
               ((or (string-prefix-p "-u" a) (string-prefix-p "--untracked-files=" a))
@@ -877,6 +887,12 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
     (when (and fixup (or (string-prefix-p "amend:" fixup)
                          (string-prefix-p "reword:" fixup)))
       (setq allow-empty t))
+    (when (and reset-author author)
+      (ngit--die "fatal: options '--reset-author' and '--author' cannot be used together"))
+    (when (and reset-author (not (or amend reuse)))
+      (require 'ngit-commit-preview)
+      (unless (ngit-commit--replaying-p repo)
+        (ngit--die "fatal: --reset-author can be used only with -C, -c or --amend.")))
     (when (and reuse-seen reedit-seen)
       (ngit--die "fatal: options '-C' and '-c' cannot be used together"))
     ;; builtin/commit.c parse_and_validate_options() calls
@@ -887,6 +903,17 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                    (car paths)))
       (when (or all include only)
         (ngit--die "fatal: reword option of '--fixup' and '--patch/--interactive/--all/--include/--only' cannot be used together")))
+    ;; These come before the checks of the path options, as in git.
+    (when amend
+      (let ((gitdir (ngit-repo-gitdir repo)))
+        (unless (ngit-resolve-ref repo "HEAD")
+          (ngit--die "fatal: You have nothing to amend."))
+        (when (file-exists-p (expand-file-name "MERGE_HEAD" gitdir))
+          (ngit--die "fatal: You are in the middle of a merge -- cannot amend."))
+        (when (file-exists-p (expand-file-name "CHERRY_PICK_HEAD" gitdir))
+          (ngit--die "fatal: You are in the middle of a %s -- cannot amend."
+                     (if (file-directory-p (expand-file-name "rebase-merge" gitdir))
+                         "rebase" "cherry-pick")))))
     (when (and all only)
       (ngit--die "fatal: options '-o/--only' and '-a/--all' cannot be used together"))
     (when (and all include)
@@ -900,20 +927,11 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
     (when (and all pathspec-file)
       (ngit--die "fatal: options '--pathspec-from-file' and '-a' cannot be used together"))
     (when pathspec-file
-      (let* ((file-name (and (not (string= pathspec-file "-"))
-                             (expand-file-name pathspec-file)))
-             (_ (when (and file-name (not (file-exists-p file-name)))
-                  (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
-                             pathspec-file)))
-             (data (if (string= pathspec-file "-")
-                       (ngit-native-read-stdin)
-                     (ngit--read-file file-name)))
-             (paths-from-file (ngit-commit--pathspec-records (or data "") pathspec-file-nul)))
-        (setq paths paths-from-file)))
+      (require 'ngit-cli-options)
+      (setq paths (ngit-cli-options--pathspec-file
+                   (list pathspec-file pathspec-file-nul) nil)))
     (when (and include (not paths))
       (ngit--die "fatal: No paths with --include/--only does not make sense."))
-    (when (and all paths)
-      (ngit--die "fatal: paths '%s ...' with -a does not make sense" (car paths)))
     (when (> (+ (if messages 1 0) (if file 1 0) (if reuse 1 0)) 1)
       (ngit--die
        (if (not dry-run)
@@ -923,21 +941,18 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
          (cond ((and messages file) "fatal: options '-m' and '-F' cannot be used together")
                ((and messages reuse) "fatal: options '-m' and '-C' cannot be used together")
                (t "fatal: options '-F' and '-C' cannot be used together")))))
+    (when (and all paths)
+      (ngit--die "fatal: paths '%s ...' with -a does not make sense" (car paths)))
     (when (and only (not paths) (not (or amend allow-empty)))
       (ngit--die "fatal: No paths with --include/--only does not make sense."))
     ;; Git's format switches select the dry-run status presentation even when
     ;; --dry-run was omitted (builtin/commit.c finalize_deferred_config).
-    (when dry-zero (setq dry-run t))
+    (when (or dry-zero dry-format) (setq dry-run t))
     (when (and dry-run dry-zero (not dry-format)) (setq dry-format "--porcelain"))
     (when (and dry-run (equal dry-format "--long") dry-zero)
       (ngit--die-with 128 "fatal: options '--long' and '-z' cannot be used together"))
-    (when (and (not dry-run) (or dry-branch dry-untracked))
+    (when (and (not dry-run) dry-untracked)
       (ngit--die "ngit: commit: unsupported argument %s" preview-only-option))
-    (when (and dry-run amend (not (ngit-resolve-ref repo "HEAD")))
-      (ngit--die-with 128 "fatal: You have nothing to amend."))
-    (when (and dry-run amend
-               (file-exists-p (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
-      (ngit--die-with 128 "fatal: You are in the middle of a merge -- cannot amend."))
     (when (and dry-run (ngit-config-bool repo "commit.verbose" nil))
       (setq dry-verbose (max dry-verbose 1)))
     (if dry-run
@@ -945,6 +960,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                (append (list (or dry-format "--long"))
                        (when dry-zero '("-z"))
                        (when dry-branch '("--branch"))
+                       (when ahead-behind (list ahead-behind))
                        (when dry-untracked (list (concat "--untracked-files=" dry-untracked))))))
           ;; The preview keeps the original index and runs without hooks.
           (ngit--commit-dry-status
@@ -992,7 +1008,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (ngit-commit-replay-action
             (or ngit-commit-forced-action
                 (and pick-head "commit (cherry-pick)")))
-           (ngit-commit-replay-date (or pick-head reuse-parsed date-option))
+           (ngit-commit-replay-date (if reset-author date-option
+                                      (or pick-head reuse-parsed date-option)))
+           (ngit-commit-reset-author reset-author)
            (ngit-commit-fixup fixup)
            (merge-head (let ((path (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
                          (and (file-exists-p path) (ngit--read-file path))))
@@ -1130,9 +1148,11 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
           (setq author
                 (condition-case err
                     (ngit-commit--author-ident
-                     repo (cond (reuse-parsed (ngit-header reuse-parsed "author"))
-                                ((and amend (not fixup) parsed) (ngit-header parsed "author"))
-                                (pick-parsed (ngit-header pick-parsed "author")))
+                     repo (cond (reset-author nil)
+                                ;; The picked commit wins over -C, which wins over --amend.
+                                (pick-parsed (ngit-header pick-parsed "author"))
+                                (reuse-parsed (ngit-header reuse-parsed "author"))
+                                ((and amend (not fixup) parsed) (ngit-header parsed "author")))
                      author-option date-option)
                   (error (when lock (ngit-unlock lock)) (signal (car err) (cdr err)))))
           ;; determine_author_info exports these for every later hook, including
@@ -1167,10 +1187,15 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
               (aset repo 6 status-index)
               (unwind-protect
                   (ngit-write-file message-file
-                                   (if merge-head
-                                       (cdr (ngit--commit-merge-editor
-                                             repo message cleanup author committer))
-                                     (ngit-editor-commit-template repo message cleanup author committer amend allow-empty-message)))
+                                   (cond
+                                    ((not (if (eq status-option 'default)
+                                              (ngit-config-bool repo "commit.status" t)
+                                            status-option))
+                                     message)
+                                    (merge-head
+                                     (cdr (ngit--commit-merge-editor
+                                           repo message cleanup author committer)))
+                                    (t (ngit-editor-commit-template repo message cleanup author committer amend allow-empty-message))))
                 (aset repo 6 nil))))
           (let* ((tree (ngit-ct-update repo root entries))
                  (committable
@@ -1183,7 +1208,19 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                   (unwind-protect
                       (progn
                         (when lock (setenv "GIT_INDEX_FILE" lock))
-                        (ngit-cmd-status repo '("--long"))
+                        ;; An amend compares the index with the parent of HEAD.
+                        (let ((ngit--status-comparison-head-active amend)
+                              (ngit--status-comparison-head (and amend (car parents)))
+                              (ngit--status-initial-commit (null (if amend parents head)))
+                              (ngit--status-amend-p amend))
+                          (ngit-cmd-status repo (cons "--long" (and ahead-behind
+                                                                    (list ahead-behind)))))
+                        (when amend
+                          (ngit--flush)
+                          (ngit-native-write-stderr
+                           (concat "You asked to amend the most recent commit, but doing so would make\n"
+                                   "it empty. You can repeat your command with --allow-empty, or you can\n"
+                                   "remove the commit entirely with \"git reset HEAD^\".\n")))
                         (when pick-head
                           (ngit--flush)
                           (ngit-native-write-stderr
@@ -1253,6 +1290,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
   "Reflog action of the command running commit for its own replay.")
 (defvar ngit-commit-replay-date nil)
 (defvar ngit-commit-fixup nil)
+(defvar ngit-commit-reset-author nil
+  "Non-nil under --reset-author.")
 
 (defun ngit-commit--invalid-utf8 (text pos)
   "Where TEXT stops being UTF-8 at or after POS, or nil (find_invalid_utf8)."
@@ -1335,7 +1374,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                     subject "\n")
         (unless (string= (car a) (car c))
           (ngit--emit " Author: " (car a) "\n"))
-        (when (or ngit-commit-replay-date (and amend (not ngit-commit-fixup)))
+        (when (or ngit-commit-replay-date
+                  (and amend (not ngit-commit-fixup) (not ngit-commit-reset-author)))
           (ngit--emit " Date: " (ngit-format-date (nth 1 a) (nth 2 a)) "\n"))
         (when ngit-commit-implicit-ident
           (ngit--emit " Committer: " (car c) "\n")

@@ -14,13 +14,31 @@
 (defun ngit--restore-parse (repo args)
   "Return (TREE SOURCE STAGED WORKTREE QUIET PATHS) for restore ARGS."
   (let ((source nil) (staged nil) (worktree nil) (selected nil)
-        (quiet nil) (paths nil) (unmerged-options nil))
+        (quiet nil) (paths nil) (unmerged-options nil) (overlay nil)
+        (skip-bits nil) (ignore-unmerged nil) (spec (list nil nil)))
     (while args
       (setq args (ngit--short-options args "restore" "qSW" "s" nil))
       (let ((a (pop args)))
         (cond
          ((ngit--option-stop-p a) (setq paths (append (reverse args) paths) args nil))
          ((member a '("-q" "--quiet")) (setq quiet t))
+         ((string= a "--no-quiet") (setq quiet nil))
+         ((member a '("--progress" "--no-progress")) nil)
+         ((string= a "--overlay") (setq overlay t))
+         ((string= a "--no-overlay") (setq overlay nil))
+         ((string= a "--ignore-unmerged") (setq ignore-unmerged t))
+         ((string= a "--no-ignore-unmerged") (setq ignore-unmerged nil))
+         ((string= a "--ignore-skip-worktree-bits") (setq skip-bits t))
+         ((string= a "--no-ignore-skip-worktree-bits") (setq skip-bits nil))
+         ((string= a "--no-source") (setq source nil))
+         ((member a '("--no-staged" "--no-worktree"))
+          (unless selected (setq staged nil worktree nil selected t))
+          (if (string= a "--no-staged") (setq staged nil) (setq worktree nil)))
+         ((and (string-match-p "\\`--\\(?:no-\\)?pathspec-" a)
+               (require 'ngit-cli-options)
+               (let ((used (ngit-cli-options--pathspec-option "restore" (cons a args) spec)))
+                 (when used (setq args (cdr used)))
+                 used)))
          ((member a '("-S" "--staged"))
           (unless selected (setq staged nil worktree nil selected t))
           (setq staged t))
@@ -43,6 +61,9 @@
               (ngit--die-with 129 "error: unknown option `%s'" a)))
          (t (push a paths)))))
     (setq paths (nreverse paths))
+    (when (or (car spec) (cadr spec))
+      (require 'ngit-cli-options)
+      (setq paths (ngit-cli-options--pathspec-file spec paths)))
     (unless selected (setq worktree t))
     (when (and staged (null source)) (setq source "HEAD"))
     (when (member "" paths)
@@ -57,13 +78,27 @@
                 (ngit-unhex
                  (or (ngit-rev-lookup-tree repo hex)
                      (ngit--die "fatal: unable to read tree (%s)" hex))))))
+      (when (and ignore-unmerged
+                 (seq-some (lambda (a) (or (member a '("-m" "--merge"))
+                                           (string-prefix-p "--conflict=" a)))
+                           unmerged-options))
+        (ngit--die "fatal: options '--ignore-unmerged' and '-m' cannot be used together"))
+      (unless (or staged worktree)
+        (ngit--die "fatal: neither '--staged' or '--worktree' is specified"))
+      (when (and unmerged-options
+                 (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
+                 (seq-some (lambda (a) (or (member a '("-m" "--merge"))
+                                           (string-prefix-p "--conflict=" a)))
+                           unmerged-options))
+        (ngit--die "fatal: git checkout: --ours/--theirs, --force and --merge are incompatible when\nchecking out of the index."))
       (when (and unmerged-options staged)
         (ngit--die (if (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
                        "fatal: '--ours' or '--theirs' cannot be used with --staged"
                      "fatal: '--merge' or '--conflict' cannot be used with --staged")))
       (when (and unmerged-options source)
         (ngit--die "fatal: '--merge', '--ours', or '--theirs' cannot be used when checking out of a tree"))
-      (list tree source staged worktree quiet paths (nreverse unmerged-options)))))
+      (list tree source staged worktree quiet paths (nreverse unmerged-options)
+            overlay ignore-unmerged skip-bits))))
 
 (defun ngit--restore-index-targets (entries items matched)
   "Return selected stage-zero ENTRIES, using direct ranges for literals."
@@ -72,7 +107,8 @@
            (lambda (e)
              (let ((path (aref e 0)))
                (when (and (= (aref e 3) 0)
-                          (not (memq 'skip-worktree (aref e 5))))
+                          (or ngit--checkout-skip-bits-ignored
+                              (not (memq 'skip-worktree (aref e 5)))))
                  (ngit--checkout-item-matches items path matched)
                  (unless (gethash path seen)
                    (puthash path t seen)
@@ -190,13 +226,19 @@
   (let* ((split (ngit--recurse-args repo args))
          (ngit-submodule-recursing (car split))
          (parsed (ngit--restore-parse repo (cdr split)))
+         (overlay (nth 7 parsed))
+         (ignore-unmerged (nth 8 parsed))
+         (ngit--checkout-skip-bits-ignored (nth 9 parsed))
          (tree (nth 0 parsed)) (staged (nth 2 parsed))
          (ngit-convert-filter-revision (and tree (cons (nth 1 parsed) nil)))
          (worktree (nth 3 parsed)) (paths (nth 5 parsed))
          (_ (when (and (not tree) (not staged)
                        (nth 6 parsed))
               (let ((ngit--checkout-as-restore t))
-                (ngit--checkout-path-command repo (append '("-q") (nth 6 parsed) '("--") paths)))
+                (ngit--checkout-path-command
+               repo (append '("-q") (nth 6 parsed)
+                            (list (if overlay "--overlay" "--no-overlay"))
+                            '("--") paths)))
               (throw 'ngit-restore-done 0)))
          (magic (ngit-pathspec-magic-p (ngit-pathspec-items repo paths)))
          (expanded (ngit-pathspec-write-items repo paths t tree))
@@ -212,7 +254,10 @@
          (lock (ngit-repo-lock repo (ngit-index-file repo))))
     (unwind-protect
         (let* ((index (ngit-read-index repo)) (old (aref index 0))
-               (selected (ngit--restore-index-targets old items matched))
+               ;; In overlay mode only the source's own paths match.
+               (source-only (and tree overlay))
+               (selected (ngit--restore-index-targets
+                          old items (if source-only (make-vector (length items) nil) matched)))
                (targets (if tree
                             (ngit--checkout-source-entries repo tree items matched)
                           selected))
@@ -220,7 +265,7 @@
           ;; Reading a source tree replaces stages only for paths it contains.
           (dolist (entry (aref index 9))
             (let ((name (aref entry 0)))
-              (when (and (not (memq 'skip-worktree (aref entry 5)))
+              (when (and (not source-only) (not (memq 'skip-worktree (aref entry 5)))
                          (ngit--checkout-match-p items name)
                          (not (seq-find (lambda (target) (equal (aref target 0) name)) targets)))
                 (ngit--checkout-item-matches items name matched)
@@ -231,8 +276,11 @@
             (throw 'ngit-restore-done 1))
           (when unmerged
             (dolist (name (delete-dups (nreverse unmerged)))
-              (ngit-native-write-stderr (format "error: path '%s' is unmerged\n" name)))
-            (throw 'ngit-restore-done 1))
+              (ngit-native-write-stderr
+               (format (if ignore-unmerged "warning: path '%s' is unmerged\n"
+                         "error: path '%s' is unmerged\n")
+                       name)))
+            (unless ignore-unmerged (throw 'ngit-restore-done 1)))
           (progn
             (setq targets (ngit--restore-preserve-same old targets))
             ;; Tree entries have no index stat block.  Stage-only restores
@@ -242,7 +290,7 @@
                 (aset e 6 (concat (make-string 24 0)
                                   (ngit--be32-bytes (aref e 2))
                                   (make-string 12 0)))))
-            (let* ((drop (and tree (ngit--restore-drop-set selected targets)))
+            (let* ((drop (and tree (not overlay) (ngit--restore-drop-set selected targets)))
                    ;; Default index-to-work-tree restore also commits fresh
                    ;; stat data, and must retain the existing cache-tree.
                    (root (and (or staged (and worktree (null tree)))

@@ -5,6 +5,10 @@
 (declare-function ngit-editor-comment "ngit-editor" (repo))
 (declare-function ngit-editor-path-commit "ngit-editor" (repo paths include thunk &optional dry-run))
 
+(defun ngit-commit--replaying-p (repo)
+  "Non-nil while commit would conclude a cherry-pick or rebase pick."
+  (file-exists-p (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo))))
+
 (defun ngit--commit-reprefix-diff (data changes old-a new-a old-b new-b)
   "Rewrite only known file headers in DATA according to CHANGES.
 OLD-A and OLD-B are the emitted source and destination prefixes;

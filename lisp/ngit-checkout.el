@@ -450,7 +450,9 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                   items (delete-dups (mapcar (lambda (e) (aref e 0)) entries)))))
     (while (< i (length entries))
       (let ((e (aref entries i)))
-        (when (and (= (aref e 3) 0) (not (memq 'skip-worktree (aref e 5))))
+        (when (and (= (aref e 3) 0)
+                   (or ngit--checkout-skip-bits-ignored
+                       (not (memq 'skip-worktree (aref e 5)))))
           (ngit--checkout-item-matches items (aref e 0) matched)
           (when (if ordered (gethash (aref e 0) ordered)
                   (ngit--checkout-match-p items (aref e 0)))
@@ -464,6 +466,12 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
 
 (defvar ngit--checkout-as-restore nil)
 (defvar ngit--checkout-stage-removals nil)
+(defvar ngit--checkout-force nil
+  "Non-nil under -f: unmerged paths are skipped with a warning.")
+(defvar ngit--checkout-recreated 0
+  "Number of conflicts which checkout -m recreated.")
+(defvar ngit--checkout-skip-bits-ignored nil
+  "Non-nil under --ignore-skip-worktree-bits.")
 (defvar ngit--checkout-merge-failed nil
   "Non-nil once a merge driver failed for a path of checkout -m.")
 
@@ -520,6 +528,9 @@ Return nil after reporting a failed merge driver (checkout_merged)."
       (ngit-make-entry path (ngit-write-object repo "blob" (cdr merged)) (aref ours 2)
                        (make-string 40 0)))))
 
+(defvar ngit--checkout-unmerged-errors nil
+  "Messages for the unmerged paths which cannot be checked out.")
+
 (defun ngit--checkout-unmerged-targets (repo old items matched stage merge style overlay)
   "Preflight selected unmerged entries and return their work-tree versions."
   (let ((i 0) (targets nil) (errors nil)
@@ -537,23 +548,27 @@ Return nil after reporting a failed merge driver (checkout_merged)."
               (cond
                (stage
                 (if (aref stages stage) (push (aref stages stage) targets)
-                  (if (or ngit--checkout-as-restore (not overlay))
+                  (if (not overlay)
                       (push e ngit--checkout-stage-removals)
                     (push (format "error: path '%s' does not have %s version\n" path (if (= stage 2) "our" "their")) errors))))
                (merge
                 (if (and (aref stages 2) (aref stages 3))
                     (let ((entry (ngit--checkout-conflict-entry repo path stages style)))
-                      (when entry (push entry targets)))
+                      (when entry
+                        (setq ngit--checkout-recreated (1+ ngit--checkout-recreated))
+                        (push entry targets)))
                   (push (format "error: path '%s' does not have all necessary versions\n" path) errors)))
+               (ngit--checkout-force
+                (ngit-native-write-stderr (format "warning: path '%s' is unmerged\n" path)))
                (t (push (format "error: path '%s' is unmerged\n" path) errors))))))))
-    (when errors
-      (ngit-native-write-stderr (apply #'concat (nreverse errors)))
-      (ngit--die-with 1 ""))
+    ;; The caller reports these after any unmatched path.
+    (setq ngit--checkout-unmerged-errors (nreverse errors))
     (nreverse targets)))
 
 (defun ngit--checkout-parse (repo args &optional resolution)
   "Return (TREE SOURCE PATHS EXPLICIT QUIET) for checkout ARGS."
-  (let ((quiet nil) (before nil) (after nil) (explicit nil) (overlay t) (stage nil) (merge nil) (force nil) (style (or (ngit-config-get repo "merge.conflictstyle") "merge")))
+  (let ((quiet nil) (before nil) (after nil) (explicit nil) (overlay t) (stage nil) (merge nil) (force nil) (skip-bits nil)
+        (style (or (ngit-config-get repo "merge.conflictstyle") "merge")))
     (while args
       (setq args (ngit--short-options args "checkout" "qfm23" "" nil))
       (let ((a (pop args)))
@@ -565,6 +580,15 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                    (when (equal operand "--") (setq explicit t)))
                  (setq after (cdr separator) args nil)))
               ((member a '("-q" "--quiet")) (setq quiet t))
+              ((string= a "--no-quiet") (setq quiet nil))
+              ((string= a "--no-merge") (setq merge nil))
+              ((string= a "--no-force") (setq force nil))
+              ((member a '("--progress" "--no-progress" "--overwrite-ignore"
+                           "--no-overwrite-ignore" "--ignore-other-worktrees"
+                           "--no-ignore-other-worktrees"))
+               nil)
+              ((string= a "--ignore-skip-worktree-bits") (setq skip-bits t))
+              ((string= a "--no-ignore-skip-worktree-bits") (setq skip-bits nil))
               ((string= a "--overlay") (setq overlay t))
               ((string= a "--no-overlay") (setq overlay nil))
               ((member a '("-2" "--ours")) (setq stage 2))
@@ -584,8 +608,8 @@ Return nil after reporting a failed merge driver (checkout_merged)."
     (let ((result (append (or resolution (list nil nil (if explicit after (nreverse before)) explicit))
                           (list quiet))))
       (when (and (car result) (or stage merge))
-        (ngit--die "fatal: '%s' cannot be used with switching branches" (if stage "--ours/--theirs" "--merge")))
-      (append result (list overlay stage merge style)))))
+        (ngit--die "fatal: '--merge', '--ours', or '--theirs' cannot be used when checking out of a tree"))
+      (append result (list overlay stage merge style skip-bits force)))))
 
 (defun ngit--checkout-path-command (repo args &optional resolution)
   (let* ((parsed (ngit--checkout-parse repo args resolution))
@@ -593,10 +617,16 @@ Return nil after reporting a failed merge driver (checkout_merged)."
          (paths (nth 2 parsed)) (explicit (nth 3 parsed)) (quiet (nth 4 parsed))
          (overlay (nth 5 parsed)) (stage (nth 6 parsed)) (merge (nth 7 parsed)) (style (nth 8 parsed))
          (ngit--checkout-stage-removals nil)
-         (ngit--checkout-merge-failed nil))
+         (ngit--checkout-merge-failed nil)
+         (ngit--checkout-recreated 0)
+         (ngit--checkout-force (nth 10 parsed))
+         (ngit--checkout-skip-bits-ignored (nth 9 parsed)))
     (when (member "" paths)
       (ngit--die "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths"))
-    (unless paths (ngit--die-with 1 "fatal: you must specify path(s) to restore"))
+    (unless paths
+      (if stage
+          (ngit--die "fatal: '--ours/--theirs' needs the paths to check out")
+        (ngit--die-with 1 "fatal: you must specify path(s) to restore")))
     (let* ((items (ngit-command-path-items repo paths))
            (matched (vconcat (mapcar (lambda (item)
                                        (and (not tree) (vectorp (car item))
@@ -638,6 +668,9 @@ Return nil after reporting a failed merge driver (checkout_merged)."
       (when misses
         (ngit-native-write-stderr (apply #'concat (nreverse misses)))
         (ngit--die-with 1 ""))
+      (when (and (not tree) ngit--checkout-unmerged-errors)
+        (ngit-native-write-stderr (apply #'concat ngit--checkout-unmerged-errors))
+        (ngit--die-with 1 ""))
       (let* ((removed ngit--checkout-stage-removals)
              (drop (and tree (not overlay) (make-hash-table :test 'equal)))
              (_ (when drop
@@ -651,7 +684,7 @@ Return nil after reporting a failed merge driver (checkout_merged)."
                         old))
              (root (ngit-ct-root index))
              (checked (make-hash-table :test 'eql))
-             (updates nil) (count (if drop (hash-table-count drop) 0))
+             (updates nil) (count 0)
              (_ (progn (ngit-win-validate-worktree-records old)
                        (ngit-win-validate-worktree-records removed)
                        (ngit-win-validate-worktree-records targets)
@@ -717,10 +750,16 @@ Return nil after reporting a failed merge driver (checkout_merged)."
           (when lock (ngit-unlock lock)))
         (when ngit--submodule-failed (ngit--die-with 255 ""))
         (when (and (not quiet) (not explicit))
-          (ngit-native-write-stderr
-           (format "Updated %d %s from %s\n" count
-                   (if (= count 1) "path" "paths")
-                   (if tree (ngit-abbrev repo source) "the index"))))
+          (when (> ngit--checkout-recreated 0)
+            (ngit-native-write-stderr
+             (format "Recreated %d merge conflict%s\n" ngit--checkout-recreated
+                     (if (= ngit--checkout-recreated 1) "" "s")))
+            (setq count (- count ngit--checkout-recreated)))
+          (when (or tree (> count 0) (= ngit--checkout-recreated 0))
+            (ngit-native-write-stderr
+             (format "Updated %d %s from %s\n" count
+                     (if (= count 1) "path" "paths")
+                     (if tree (ngit-abbrev repo source) "the index")))))
         (let ((status
                (let ((head (ngit-resolve-ref repo "HEAD")))
                  (unless ngit--checkout-as-restore (ngit-hook-run repo "post-checkout"

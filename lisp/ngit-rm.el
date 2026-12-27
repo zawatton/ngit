@@ -114,6 +114,21 @@
             (file-error (setq slash -1))))))
     failure))
 
+(defun ngit-rm--lines (entries items path)
+  "Return how often git lists the unmerged PATH of ENTRIES for ITEMS.
+An item naming it exactly matches only its first stage; any other match
+lists every stage."
+  (if (not (seq-some (lambda (item)
+                       (and (not (and (vectorp (car item)) (aref (car item) 4)))
+                            (not (ngit-rm--exact-item-p item path))
+                            (ngit-command-path-class (list item) path nil)))
+                     items))
+      1
+    (let ((i (ngit-index-find entries path)) (count 0))
+      (while (and (< i (length entries)) (string= (aref (aref entries i) 0) path))
+        (setq count (1+ count) i (1+ i)))
+      count)))
+
 (defun ngit-rm--check-local (repo index entries cached &optional absorbed)
   "Return non-nil after printing any unsafe removals in ENTRIES.
 The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
@@ -177,7 +192,7 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
 
 (defun ngit-rm--parse (args)
   (let ((cached nil) (recursive nil) (force nil) (dry nil) (quiet nil)
-        (ignore nil) (paths nil) (options t) (sparse nil))
+        (ignore nil) (paths nil) (options t) (sparse nil) (spec (list nil nil)))
     (while args
       (let ((arg (pop args)))
         (cond
@@ -190,9 +205,11 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
          ((and options (member arg '("-n" "--dry-run"))) (setq dry t))
          ((and options (member arg '("-q" "--quiet"))) (setq quiet t))
          ((and options (string= arg "--ignore-unmatch")) (setq ignore t))
-         ((and options (string= arg "--pathspec-from-file") (null args))
-          (require 'ngit-cli-options)
-          (ngit-cli-options--missing-option-value "rm" arg))
+         ((and options (string-match-p "\\`--\\(?:no-\\)?pathspec-" arg)
+               (require 'ngit-cli-options)
+               (let ((used (ngit-cli-options--pathspec-option "rm" (cons arg args) spec)))
+                 (when used (setq args (cdr used)))
+                 used)))
          ((and options (string-prefix-p "-" arg) (> (length arg) 2)
                (not (string-prefix-p "--" arg)))
           (let ((i 1))
@@ -213,7 +230,11 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
           (or (ngit-cli-options--option-error "rm" arg "error: unknown option `%s'" arg)
               (ngit--die-with 129 "error: unknown option `%s'" arg)))
          (t (push arg paths)))))
-    (list cached recursive force dry quiet ignore (nreverse paths) sparse)))
+    (setq paths (nreverse paths))
+    (when (or (car spec) (cadr spec))
+      (require 'ngit-cli-options)
+      (setq paths (ngit-cli-options--pathspec-file spec paths)))
+    (list cached recursive force dry quiet ignore paths sparse (car spec))))
 
 (defun ngit-cmd-rm (repo args)
   (ngit-config-entries repo)
@@ -222,6 +243,9 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
          (force (nth 2 parsed)) (dry (nth 3 parsed))
          (quiet (nth 4 parsed)) (ignore (nth 5 parsed))
          (paths (nth 6 parsed)))
+    ;; Git's rm takes the subdirectory itself as a pathspec there.
+    (when (and (nth 8 parsed) (not (equal (ngit-paths-prefix repo) "")))
+      (ngit--die "fatal: '--pathspec-from-file' and pathspec arguments cannot be used together"))
     (unless paths
       (ngit--die "fatal: No pathspec was given. Which files should I remove?"))
     (let* ((items (ngit-command-path-items repo paths t))
@@ -368,7 +392,9 @@ The submodules at ABSORBED were just moved; as Git, do not compare their HEAD."
               (throw 'ngit-rm-finish 1))
             (dolist (entry selected)
               (unless quiet
-                (ngit--emit "rm '" (ngit-rm--decode (aref entry 0)) "'\n")))
+                (dotimes (_ (if (= (aref entry 3) 0) 1
+                              (ngit-rm--lines old items (aref entry 0))))
+                  (ngit--emit "rm '" (ngit-rm--decode (aref entry 0)) "'\n"))))
             (unless dry
               (let ((dropped (make-hash-table :test 'equal))
                     (root (ngit-ct-root index))
