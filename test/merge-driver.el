@@ -1,6 +1,7 @@
 ;;; merge-driver.el --- Batched content merge comparison -*- lexical-binding: t; -*-
 
 (let ((dir (file-name-directory load-file-name)))
+  (push (expand-file-name "../lisp/" dir) load-path)
   (load (expand-file-name "../lisp/ngit-xdiff.el" dir) nil t)
   (load (expand-file-name "../lisp/ngit-merge-file.el" dir) nil t))
 

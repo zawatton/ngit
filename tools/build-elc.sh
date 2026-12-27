@@ -13,6 +13,18 @@ compiler=${NGIT_NELISP_COMPILER_ROOT:-${NGIT_NELISP_ROOT:-$here/../nelisp}}
 if [ -f "$compiler/lisp/nelisp-aot-compiler.el" ]; then
   NGIT_NELISP_COMPILER_ROOT=$compiler sh "$here/tools/build-ngit-client.sh" ||
     echo "build-elc: optional ngit client build failed; ngit runs without it" >&2
+  # The native diff kernel, again only when its source or NeLisp changed.
+  codecs=${NGIT_NATIVE_CODEC_CACHE_DIR:-$here/target/native-codecs}
+  nelisp=$(command -v "${NGIT_NELISP:-nelisp}")
+  key=$(stat -L -c '%n %s %Y' "$nelisp" "$lisp/ngit-codec-xdiff-source.el" 2>/dev/null)
+  if [ -n "$nelisp" ] && command -v "$emacs" >/dev/null 2>&1 &&
+     [ "$key" != "$(cat "$codecs/.xdiff-key" 2>/dev/null)" ]; then
+    if NGIT_NELISP_COMPILER_ROOT=$compiler sh "$here/tools/build-native-codecs.sh" xdiff >/dev/null; then
+      printf '%s\n' "$key" >"$codecs/.xdiff-key"
+    else
+      echo "build-elc: optional diff kernel build failed; diffs run in Lisp" >&2
+    fi
+  fi
 fi
 
 fresh() {

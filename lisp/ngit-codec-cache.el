@@ -174,5 +174,29 @@
         (setq ngit-codec-cache--addresses (append exports ngit-codec-cache--addresses))
         address)))
 
+;;;; Kernels which are used only when already built
+
+(defvar ngit-codec-cache--ready nil
+  "(PID . ALIST) of (NAME . ADDRESS or nil) looked up in this process.")
+
+(defun ngit-codec-cache--ready-load (name feature)
+  "Publish NAME of FEATURE if its cache file is there; never build it."
+  (condition-case nil
+      (and (fboundp 'ptr-call)
+           (let ((binary (file-symlink-p "/proc/self/exe")))
+             (and binary (file-exists-p (ngit-codec-cache--path feature binary))))
+           (ngit-codec-cache-address name feature nil))
+    (error nil)))
+
+(defun ngit-codec-cache-ready-address (name feature)
+  "Return the address of NAME of FEATURE, or nil when it is not built."
+  (unless (eql (car ngit-codec-cache--ready) (emacs-pid))
+    (setq ngit-codec-cache--ready (list (emacs-pid))))
+  (let ((entry (assq name (cdr ngit-codec-cache--ready))))
+    (unless entry
+      (setq entry (cons name (ngit-codec-cache--ready-load name feature)))
+      (setcdr ngit-codec-cache--ready (cons entry (cdr ngit-codec-cache--ready))))
+    (cdr entry)))
+
 (provide 'ngit-codec-cache)
 ;;; ngit-codec-cache.el ends here

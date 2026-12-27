@@ -115,7 +115,7 @@
   (setq command-line-args-left nil)
   (make-directory (if bundled (expand-file-name "kernels" ngit-codec-cache--root)
                     ngit-codec-cache--directory) t)
-  (dolist (codec '("checksum" "inflate" "deflate"))
+  (dolist (codec '("checksum" "inflate" "deflate" "xdiff"))
     (when (or (null selected) (member codec selected))
       (ngit-codec-build--compile
        (intern (format "ngit-codec-%s-source" codec))

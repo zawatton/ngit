@@ -21,6 +21,12 @@
 
 ;;; Code:
 
+(require 'ngit-codec-xdiff)
+(declare-function ptr-read-u32 "ext:nelisp")
+(declare-function ptr-read-u64 "ext:nelisp")
+(declare-function ptr-read-bytes "ext:nelisp")
+(declare-function nl-ffi-memory-release "ext:nelisp")
+
 (defconst ngit-xdiff--max-eqlimit 1024)
 (defconst ngit-xdiff--simscan-window 100)
 (defconst ngit-xdiff--kpdis-run 4)
@@ -1256,6 +1262,84 @@ HEAD and TAIL tell whether the window leaves records of the file out."
                                     context (- nhead npre) old lo))))))
     result))
 
+;;;; Kernel marks
+
+(defun ngit-xdiff--u32-vector (address from to)
+  "Return the words FROM below TO of the u32 array at ADDRESS."
+  (let ((v (make-vector (- to from) 0)) (i from))
+    (while (< i to)
+      (aset v (- i from) (ptr-read-u32 address (* 4 i)))
+      (setq i (1+ i)))
+    v))
+
+(defun ngit-xdiff--mark-vector (address from to)
+  "Return the change marks of records FROM below TO as `rchg' of a window."
+  (let ((v (make-vector (+ (- to from) 2) 0))
+        (s (ptr-read-bytes (+ address 1 from) (- to from)))
+        (i 0))
+    (while (setq i (string-search "\1" s i))
+      (setq i (1+ i))
+      (aset v i 1))
+    v))
+
+(defun ngit-xdiff--unified-kernel (old new context indent-heuristic run)
+  "`ngit-xdiff-unified' from the marks, classes and offsets of RUN.
+Record strings are made only around the changes, as in
+`ngit-xdiff--unified-trimmed'."
+  (let* ((work (aref run 1)) (n1 (aref run 2)) (n2 (aref run 3))
+         (off1 (+ work 64))
+         (off2 (+ off1 (logand (+ (* 4 (1+ n1)) 7) -8)))
+         (class1 (+ off2 (logand (+ (* 4 (1+ n2)) 7) -8)))
+         (class2 (+ class1 (logand (+ (* 4 n1) 7) -8)))
+         (marks1 (+ class2 (logand (+ (* 4 n2) 7) -8)))
+         (marks2 (+ marks1 (logand (+ n1 9) -8)))
+         (h (ptr-read-u64 work 48)) (tail-n (ptr-read-u64 work 56))
+         (margin (max ngit-xdiff--margin context))
+         (width (max ngit-xdiff--window (+ context 70)))
+         (result nil))
+    ;; Changes spread over most of a file: take all of it, and keep its
+    ;; records for the next commit of a log.
+    (when (>= (* 100 (- (ptr-read-u32 off1 (* 4 (- n1 tail-n)))
+                        (ptr-read-u32 off1 (* 4 h))))
+              (* ngit-xdiff--trim-share (length old)))
+      (setq width (max n1 n2)))
+    (while (not result)
+      (let* ((lo (max 0 (- h width)))
+             (hi1 (min n1 (+ (- n1 tail-n) width)))
+             (hi2 (min n2 (+ (- n2 tail-n) width)))
+             (b1 (ptr-read-u32 off1 (* 4 lo)))
+             (recs1 (if (and (= lo 0) (= hi1 n1))
+                        (ngit-xdiff--split-shared old)
+                      (ngit-xdiff--split
+                       (substring old b1 (ptr-read-u32 off1 (* 4 hi1))))))
+             (recs2 (if (and (= lo 0) (= hi2 n2))
+                        (ngit-xdiff--split-shared new)
+                      (ngit-xdiff--split
+                       (substring new (ptr-read-u32 off2 (* 4 lo))
+                                  (ptr-read-u32 off2 (* 4 hi2))))))
+             (w1 (- hi1 lo)) (w2 (- hi2 lo))
+             (rchg1 (ngit-xdiff--mark-vector marks1 lo hi1))
+             (rchg2 (ngit-xdiff--mark-vector marks2 lo hi2))
+             (xdf1 (vector w1 (ngit-xdiff--u32-vector class1 lo hi1) rchg1
+                           recs1 (make-vector (max w1 1) -2)))
+             (xdf2 (vector w2 (ngit-xdiff--u32-vector class2 lo hi2) rchg2
+                           recs2 (make-vector (max w2 1) -2)))
+             (reach1 (cons w1 0)) (reach2 (cons w2 0))
+             (head (> lo 0)) (tail (or (< hi1 n1) (< hi2 n2))))
+        (let ((ngit-xdiff--compact-reach reach1))
+          (ngit-xdiff--change-compact xdf1 xdf2 indent-heuristic))
+        (let ((ngit-xdiff--compact-reach reach2))
+          (ngit-xdiff--change-compact xdf2 xdf1 indent-heuristic))
+        (if (or (ngit-xdiff--near-edge-p reach1 w1 head tail margin)
+                (ngit-xdiff--near-edge-p reach2 w2 head tail margin))
+            (setq width (* width 8))
+          (let ((script (ngit-xdiff--build-script rchg1 w1 rchg2 w2)))
+            (setq result
+                  (if script
+                      (ngit-xdiff--emit recs1 recs2 script context lo old b1)
+                    ""))))))
+    result))
+
 ;;;; Entry point
 
 (defun ngit-xdiff--diff-script (recs1 recs2 &optional indent-heuristic)
@@ -1437,6 +1521,39 @@ Not for merges, nor when function context is asked for."
           (cons old new)
         (cons (substring old 0 (- la cut)) (substring new 0 (- lb cut)))))))
 
+(defun ngit-xdiff--one-sided (text sign)
+  "Return the one hunk which adds (SIGN \"+\") or deletes (\"-\") all of TEXT.
+TEXT is not empty.  This is what `ngit-xdiff--emit' writes for it, without
+making a string per record."
+  (let* ((end (length text))
+         (open (not (eq (aref text (1- end)) 10)))
+         (body (if open text (substring text 0 (1- end))))
+         (range (ngit-xdiff--hunk-range 1 (ngit-xdiff--count-lines text 0 end))))
+    (concat (if (equal sign "+") "@@ -0,0 +" "@@ -") range
+            (if (equal sign "+") " @@\n" " +0,0 @@\n")
+            sign (string-replace "\n" (concat "\n" sign) body)
+            (if open "\n\\ No newline at end of file\n" "\n"))))
+
+(defun ngit-xdiff--unified-lisp (old new context heuristic)
+  "`ngit-xdiff-unified' of unequal OLD and NEW without the kernel."
+  ;; An added or deleted file has no common part, and the script of
+  ;; `ngit-xdiff--diff-script' needs no classes then.
+  (let ((trim (and (ngit-xdiff--plain-p) (> (length old) 0) (> (length new) 0)
+                   (ngit-xdiff--worth-trimming old new))))
+    (cond
+     (trim (ngit-xdiff--unified-trimmed old new context heuristic trim))
+     ((and (ngit-xdiff--plain-p) (= (length old) 0))
+      (ngit-xdiff--one-sided new "+"))
+     ((and (ngit-xdiff--plain-p) (= (length new) 0))
+      (ngit-xdiff--one-sided old "-"))
+     (t
+      (let* ((recs1 (ngit-xdiff--split-shared old))
+             (recs2 (ngit-xdiff--split-shared new))
+             (script (ngit-xdiff--diff-script recs1 recs2 heuristic)))
+        (if script
+            (ngit-xdiff--emit recs1 recs2 script context)
+          ""))))))
+
 (defun ngit-xdiff-unified (old new context &optional no-indent-heuristic)
   "Return git-style unified diff hunks between unibyte strings OLD and NEW.
 CONTEXT is the number of context lines.  NO-INDENT-HEURISTIC disables
@@ -1448,19 +1565,14 @@ Return \"\" when equal."
       (let ((cut (ngit-xdiff--trim-common-tail old new)))
         (setq old (car cut) new (cdr cut))))
     (let* ((heuristic (and (not no-indent-heuristic) ngit-xdiff-indent-heuristic))
-           ;; An added or deleted file has no common part, and the script of
-           ;; `ngit-xdiff--diff-script' needs no classes then.
-           (trim (and (ngit-xdiff--plain-p) (> (length old) 0) (> (length new) 0)
-                      (not (string= old new))
-                      (ngit-xdiff--worth-trimming old new))))
-      (if trim
-          (ngit-xdiff--unified-trimmed old new context heuristic trim)
-        (let* ((recs1 (ngit-xdiff--split-shared old))
-               (recs2 (ngit-xdiff--split-shared new))
-               (script (ngit-xdiff--diff-script recs1 recs2 heuristic)))
-          (if script
-              (ngit-xdiff--emit recs1 recs2 script context)
-            ""))))))
+           (run (and (ngit-xdiff--plain-p) (> (length old) 0) (> (length new) 0)
+                     (not (string= old new))
+                     (ngit-codec-xdiff--prepare old new))))
+      (if run
+          (unwind-protect
+              (ngit-xdiff--unified-kernel old new context heuristic run)
+            (nl-ffi-memory-release (aref run 0)))
+        (ngit-xdiff--unified-lisp old new context heuristic)))))
 
 (defun ngit-xdiff-changed-lines (old new &optional context)
   "Return (ADDED . DELETED) lines between OLD and NEW, as git's diffstat.
@@ -1478,6 +1590,9 @@ files with `ngit-xdiff--split-shared'."
         (setq old (car cut) new (cdr cut))))
     (cond
      ((and (ngit-xdiff--plain-p) (string= old new)) (cons 0 0))
+     ((and (ngit-xdiff--plain-p)
+           (> (length old) 0) (> (length new) 0)
+           (ngit-codec-xdiff-changed-lines old new)))
      ((and (ngit-xdiff--plain-p)
            (let ((trim (ngit-xdiff--worth-trimming old new)))
              (and trim (ngit-xdiff--changed-lines-trimmed old new trim)))))

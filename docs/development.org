@@ -608,6 +608,19 @@ split, being the old side of the previous commit, stays in the caller
 instead of going to a worker, so the chain of splits of a file edited in
 consecutive commits stays in one process.
 
+With plain options, unified hunks and diffstat counts come from a native
+kernel (=lisp/ngit-codec-xdiff-source.el=) which splits and classifies
+both files and runs the record cleanup and Myers search of =ngit-xdiff=
+in one bounded work area; compaction, the indent heuristic and output
+stay in Lisp on a window around the changes.  A diff never builds it:
+=tools/build-elc.sh= (when the NeLisp compiler sources are there),
+=sh tools/build-native-codecs.sh= or the bundle provides it.  A checkout without it, a missing or damaged cache
+file, files over 64 MB or a million records, whitespace and
+ignore options and patience or histogram take the Lisp path with the same
+output; =NGIT_XDIFF_KERNEL=0= forces that.  After a source or runtime
+change run =tools/build-elc.sh= again.  =test/xdiff-native-random.py=
+compares both paths with git.
+
 A log walk goes further and spreads whole commits
 (=ngit--log-next=): it walks 48 commits ahead, computes their changes
 in order, and has workers compute the diff output of a few consecutive

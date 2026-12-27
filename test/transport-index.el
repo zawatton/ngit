@@ -5,13 +5,13 @@
 ;; pack indexer independently of protocol negotiation and work-tree checkout.
 
 (let ((directory (expand-file-name "../lisp/" (file-name-directory load-file-name))))
+  (push directory load-path)
   (dolist (module '("ngit-native" "ngit-store" "ngit-rev" "ngit-cli"
                     "ngit-config" "ngit-match" "ngit-index" "ngit-worktree"
                     "ngit-changes" "ngit-status" "ngit-xdiff" "ngit-diff"
                     "ngit-write" "ngit-add" "ngit-commit" "ngit-objects"
                     "ngit-pack" "ngit-transport-kernel" "ngit-transport-delta" "ngit-transport-index"))
-    (load (expand-file-name (concat module ".el") directory) nil t))
-  (push directory load-path))
+    (load (expand-file-name (concat module ".el") directory) nil t)))
 
 (condition-case error
     (let* ((ngit-transport-index--workers

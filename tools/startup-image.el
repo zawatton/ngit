@@ -214,6 +214,7 @@
 (dolist (variable '(ngit-native--sha1-context ngit-native--sha1-functions
                     ngit-native--gnutls-stream ngit-native--lookup-unavailable
                     ngit-codec-cache--addresses ngit-codec-cache--pid
+                    ngit-codec-cache--ready
                     ngit-native--memfd ngit-native--umask ngit-transport-kernel--attempted
                     ngit-transport-kernel--address ngit-http-wire--tls-initialized))
   (when (and (boundp variable) (symbol-value variable))

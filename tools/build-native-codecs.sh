@@ -18,6 +18,7 @@ case ${1:-} in
             ngit-codec-checksum-source) set -- checksum ;;
             ngit-codec-inflate-source) set -- inflate ;;
             ngit-codec-deflate-source) set -- deflate ;;
+            ngit-codec-xdiff-source) set -- xdiff ;;
             *) fail "unknown codec feature: $4" ;;
         esac
         ;;
