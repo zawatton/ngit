@@ -180,6 +180,25 @@ As in Git, a file does not come from a symbolic link or the reverse."
               (setq i (1+ i) src (1+ src) n (1- n)))))))))
 
 
+(defun ngit-blame--width (name)
+  "utf8_strwidth: columns of NAME, or its bytes when it is no UTF-8."
+  (let ((i 0) (n (length name)) (valid t))
+    (while (and valid (< i n))
+      (let* ((c (aref name i))
+             (tail (cond ((< c 128) 0) ((< c #xc2) nil) ((< c #xe0) 1) ((< c #xf0) 2)
+                         ((< c #xf5) 3))))
+        (setq valid (and tail (< (+ i tail) n))
+              i (1+ i))
+        (dotimes (_ (if valid tail 0))
+          (unless (= (logand (aref name i) #xc0) #x80) (setq valid nil))
+          (setq i (1+ i)))))
+    (cond
+     ((not valid) n)
+     ;; git_wcwidth gives control characters no column.
+     ((string-match-p "[\000-\037\177]" name)
+      (ngit--display-width (replace-regexp-in-string "[\000-\037\177]" "" name t t)))
+     (t (ngit--display-width name)))))
+
 (defun ngit-blame--ident (ident)
   (let* ((p (ngit--split-ident ident)) (s (car p)) (lt (string-search "<" s)))
     (list (if lt (string-trim-right (substring s 0 lt)) s)
@@ -193,7 +212,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (ngit--emit prefix " " (car p) "\n" prefix "-mail " (nth 1 p) "\n"
                     prefix "-time " (number-to-string (nth 2 p)) "\n"
                     prefix "-tz " (nth 3 p) "\n")))
-    (ngit--emit "summary " (ngit--subject (ngit--c-message c)) "\n")
+    (ngit--emit "summary "
+                (let ((message (ngit--c-message c)))
+                  (if (string-match "\\`\n*\\([^\n]*\\)" message) (match-string 1 message) ""))
+                "\n")
     (when (aref origin 5) (ngit--emit "boundary\n"))))
 
 (defun ngit-blame--range-pos (spec lines start)
@@ -386,7 +408,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                      (date (ngit-show-date (nth 2 a) (nth 3 a) '(iso))))
                 (setq m (cons name date)) (puthash h m metadata)
                 (unless abbrev (setq hash-width (max hash-width (1+ (length (ngit-abbrev repo h))))))))
-            (setq author-width (max author-width (ngit--display-width (car m)))
+            (setq author-width (max author-width (ngit-blame--width (car m)))
                   file-width (max file-width (length (aref origin 1)))
                   line-width (max line-width (length (number-to-string (1+ i)))))
             (unless (string= path (aref origin 1)) (setq show-path t))))
@@ -424,7 +446,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                       (ngit--emit " " (aref origin 1) (make-string (- file-width (length (aref origin 1))) ?\s)))
                     (unless short
                       (let ((m (gethash h metadata)))
-                        (ngit--emit " (" (car m) (make-string (- author-width (ngit--display-width (car m))) ?\s)
+                        (ngit--emit " (" (car m) (make-string (- author-width (ngit-blame--width (car m))) ?\s)
                                     " " (cdr m))))
                     (ngit--emit " " (make-string (- line-width (length (number-to-string (1+ ln)))) ?\s)
                                 (number-to-string (1+ ln)) ") "))

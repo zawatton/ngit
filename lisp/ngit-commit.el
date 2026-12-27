@@ -963,9 +963,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
     (let* ((head (ngit-resolve-ref repo "HEAD"))
            (pick-head (ngit-resolve-ref repo "CHERRY_PICK_HEAD"))
            (revert-head (ngit-resolve-ref repo "REVERT_HEAD"))
-           (pick-parsed (and pick-head (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex pick-head))))))
+           (pick-parsed (and pick-head (ngit-parse-commit (ngit-i18n-recode repo (cdr (ngit-read-object repo (ngit-unhex pick-head)))))))
            (reuse-hex (and reuse (ngit-commit--resolve-commit repo reuse)))
-           (reuse-data (and reuse-hex (cdr (ngit-read-object repo (ngit-unhex reuse-hex)))))
+           (reuse-data (and reuse-hex (ngit-i18n-recode repo (cdr (ngit-read-object repo (ngit-unhex reuse-hex))))))
            (reuse-parsed (and reuse-data (ngit-parse-commit reuse-data)))
            ;; builtin/commit.c prepare_to_commit() formats fixup and squash
            ;; messages from their resolved commit subjects.
@@ -976,10 +976,10 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                                   (substring fixup (1+ (length fixup-mode))))))
            (fixup-hex (and fixup (not dry-run) fixup-rev
                            (ngit-commit--resolve-commit repo fixup-rev)))
-           (fixup-data (and fixup-hex (cdr (ngit-read-object repo (ngit-unhex fixup-hex)))))
+           (fixup-data (and fixup-hex (ngit-i18n-recode repo (cdr (ngit-read-object repo (ngit-unhex fixup-hex))))))
            (squash-hex (and squash (not dry-run)
                             (ngit-commit--resolve-commit repo squash)))
-           (squash-data (and squash-hex (cdr (ngit-read-object repo (ngit-unhex squash-hex)))))
+           (squash-data (and squash-hex (ngit-i18n-recode repo (cdr (ngit-read-object repo (ngit-unhex squash-hex))))))
            (fixup-subject (and fixup-data (ngit--commit-subject (ngit--message-body fixup-data))))
            (squash-subject (and squash-data (ngit--commit-subject (ngit--message-body squash-data))))
            (author-option author)
@@ -989,7 +989,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (ngit-commit-fixup fixup)
            (merge-head (let ((path (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
                          (and (file-exists-p path) (ngit--read-file path))))
-           (head-data (and head (cdr (ngit-read-object repo (ngit-unhex head)))))
+           (head-data (and head (ngit-i18n-recode repo (cdr (ngit-read-object repo (ngit-unhex head))))))
            (parsed (and head-data (ngit-parse-commit head-data)))
            (parents (cond ((not head) nil)
                           (amend (ngit-header-all parsed "parent"))
@@ -1273,8 +1273,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                        "author " author "\n"
                        "committer " committer "\n\n"
                        message))
-         (body (if (or (multibyte-string-p body) (not (string-match-p "[^\000-\177]" body))) body
-                 (ngit-commit--verify-utf8 body)))
+         (plain body)
+         (body (ngit-i18n-commit-object repo body))
          (hex (ngit-hex (ngit-write-object repo "commit" body)))
          (first-line (substring message 0 (or (ngit--byte-pos message ?\n 0) (length message))))
          (ref (ngit-update-head repo hex head committer
@@ -1301,12 +1301,17 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                      (concat head " " hex "\n")
                      (ngit-commit-author-env author)))
     (unless quiet
-      (let ((a (ngit--split-ident author)) (c (ngit--split-ident committer)))
+      (let* ((shown (unless (eq body plain) (ngit-i18n-shown body)))
+             (message (if shown (car shown) message))
+             (a (ngit--split-ident (if shown (ngit-header (cdr shown) "author") author)))
+             (c (ngit--split-ident (if shown (ngit-header (cdr shown) "committer") committer)))
+             (subject (ngit-i18n-summary repo (ngit--subject (ngit-stripspace message))
+                                         (unless (string= (car a) (car c)) (car a)))))
         (ngit--emit "[" (if (string-prefix-p "refs/heads/" ref) (substring ref 11)
                           (if (string= ref "HEAD") "detached HEAD" ref))
                     (if (null head) " (root-commit)" "")
                     " " (ngit-abbrev repo hex) "] "
-                    (ngit--subject (ngit-stripspace message)) "\n")
+                    subject "\n")
         (unless (string= (car a) (car c))
           (ngit--emit " Author: " (car a) "\n"))
         (when (or ngit-commit-replay-date (and amend (not ngit-commit-fixup)))

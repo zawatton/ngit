@@ -87,10 +87,11 @@
     (ngit-hex
      (ngit-write-object
       repo "commit"
-      (concat "tree " (ngit-hex tree) "\n"
-              (mapconcat (lambda (parent) (concat "parent " parent "\n")) parents "")
-              "author " (ngit-ident repo "AUTHOR") "\n"
-              "committer " (ngit-ident repo "COMMITTER") "\n\n" message)))))
+      (ngit-i18n-commit-object
+       repo (concat "tree " (ngit-hex tree) "\n"
+                    (mapconcat (lambda (parent) (concat "parent " parent "\n")) parents "")
+                    "author " (ngit-ident repo "AUTHOR") "\n"
+                    "committer " (ngit-ident repo "COMMITTER") "\n\n" message))))))
 
 (defun ngit-notes-command--publish (repo ref old new message)
   (require 'ngit-check-ref-format)
@@ -413,7 +414,9 @@
       (setq message (ngit-notes-command--join
                      (ngit-notes-command--blob repo old) message separator)))
     (let ((new (if (or (plist-get options :empty) (not (equal message "")))
-                   (ngit-write-object repo "blob" message)
+                   (ngit-write-object repo "blob" (if (multibyte-string-p message)
+                                                      (encode-coding-string message 'utf-8)
+                                                    message))
                  (ngit-native-write-stderr (format "Removing note for object %s\n" oid))
                  nil)))
       (when (or old new)

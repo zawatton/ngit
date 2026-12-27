@@ -160,6 +160,14 @@ graph lacks: the walk may already have rewritten its parents."
       (unless (eq (car obj) 'commit)
         (ngit--die "fatal: object %s is a %s, not a commit" (ngit--c-hex c) (car obj)))
       (let* ((parsed (ngit-parse-commit data))
+             (from (ngit-header parsed "encoding"))
+             ;; Asked of every commit: the usual UTF-8 one costs nothing more.
+             (_ (when (or from ngit-i18n-target
+                          (if (eq (car ngit-i18n--cache) repo) (cddr ngit-i18n--cache)
+                            (ngit-i18n-target repo)
+                            (cddr ngit-i18n--cache)))
+                  (setq data (ngit-reencode-commit data from (ngit-i18n-target repo))
+                        parsed (ngit-parse-commit data))))
              (parents (unless (ngit-shallow-p repo (ngit--c-hex c))
                         (mapcar #'ngit-commit (ngit-header-all parsed "parent"))))
              (committer (or (ngit-header parsed "committer") "")))
@@ -308,7 +316,16 @@ entries on demand; malformed or absent author identities have timestamp 0."
 
 (defun ngit--log-notes-block (repo c)
   "Return the fully formatted notes block for commit C, or nil."
-  (ngit--log-notes-text repo c t))
+  (let ((block (ngit--log-notes-text repo c t))
+        (to (ngit-i18n-target repo)))
+    (if (or (null block) (ngit-i18n-utf8-p to) (equal to ""))
+        block
+      (require 'ngit-reencode)
+      (or (ngit-reencode-string (if (multibyte-string-p block)
+                                    (encode-coding-string block 'utf-8)
+                                  block)
+                                "UTF-8" to)
+          block))))
 (defvar ngit--rv-commits nil "Pending commits, newest first.")
 (defvar ngit--rv-limited nil)
 (defvar ngit--rv-first-parent nil)
@@ -1254,6 +1271,9 @@ An excluded commit named after the option turns the walk on again
   (and (or (plist-get opts :author) (plist-get opts :committer) (plist-get opts :grep))
        opts))
 
+(defun ngit--grep-chars (text)
+  (if (multibyte-string-p text) text (decode-coding-string text 'utf-8)))
+
 (defun ngit--grep-re (pat mode)
   "Translate grep pattern PAT (MODE `fixed', `extended' or `basic') to an
 Emacs regexp."
@@ -1285,7 +1305,12 @@ Emacs regexp."
          (hit (lambda (pats text)
                 (let ((any nil))
                   (dolist (p pats)
-                    (when (string-match-p (ngit--grep-re p fixed) text) (setq any t)))
+                    ;; The runtime matches characters, not high bytes.
+                    (when (if (string-match-p "[^\000-\177]" p)
+                              (string-match-p (ngit--grep-re (ngit--grep-chars p) fixed)
+                                              (ngit--grep-chars text))
+                            (string-match-p (ngit--grep-re p fixed) text))
+                      (setq any t)))
                   any)))
          (authors (plist-get opts :author))
          (committers (plist-get opts :committer))
@@ -1642,7 +1667,18 @@ strftime format string."
 (defun ngit--format-space-p (ch)
   (and ch (memq ch '(?\s ?\t ?\n ?\r ?\f ?\v))))
 
+(defun ngit--format-on-bytes (function text &rest args)
+  "Call FUNCTION with the bytes of TEXT and ARGS; return text of TEXT's kind."
+  (if (multibyte-string-p text)
+      (decode-coding-string
+       (apply function (encode-coding-string text 'utf-8) args) 'utf-8)
+    (apply function text args)))
+
 (defun ngit--format-wrap (text width indent1 indent2)
+  "Wrap TEXT, which may be characters or bytes, to WIDTH columns."
+  (ngit--format-on-bytes #'ngit--format-wrap-bytes text width indent1 indent2))
+
+(defun ngit--format-wrap-bytes (text width indent1 indent2)
   "Port strbuf_add_wrapped_text, including whitespace at joined newlines."
   (let ((out nil) (pos 0) (n (length text)))
     (if (<= width 0)
@@ -1715,7 +1751,8 @@ strftime format string."
       (let ((left (cond ((string= align ">") extra) ((string= align "><") (/ extra 2)) (t 0))))
         (concat (make-string left ?\s) s (make-string (- extra left) ?\s))))
      ((and trunc (>= width 2))
-      (ngit--format-replace-columns
+      (ngit--format-on-bytes
+       #'ngit--format-replace-columns
        s (pcase trunc ("ltrunc" 0) ("mtrunc" (/ (- width 2) 2)) (_ (- width 2)))
        (+ (- len width) 2)))
      (t s))))
@@ -1839,7 +1876,8 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
                      (ngit-patch--subject-prefix subject 1 1 nil)))))
     (concat headers
             (if (ngit-patch--non-ascii-p (ngit-patch--bytes (ngit--c-message c)))
-                "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
+                (concat "MIME-Version: 1.0\nContent-Type: text/plain; charset="
+                        (ngit-i18n-charset) "\nContent-Transfer-Encoding: 8bit\n")
               "")
             "\n"
             (if (string= body "") ""
@@ -2004,7 +2042,11 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
             (let ((s (ngit--person-part (if (= ch ?a) (ngit--c-author c) (ngit--c-committer c))
                                         next date-mode)))
               (and s (cons s 2)))))
-      (?e '("" . 1))
+      (?e (cons (or (ngit-header (ngit-parse-commit
+                                  (cdr (ngit-read-object ngit--rv-repo (ngit-unhex (ngit--c-hex c)))))
+                                 "encoding")
+                    "")
+                1))
       (?B (cons (ngit--c-message c) 1))
       (?N (cons (if ngit--notes-disabled "%N"
                   (or (ngit--log-notes-text ngit--rv-repo c) "")) 1))
@@ -2041,6 +2083,16 @@ mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
 (defvar ngit--pp-abbrev-format nil "Abbreviation length for user formats (nil = default).")
 
 (defun ngit-format-user (c fmt date-mode)
+  "Expand user format FMT for commit C in the log output encoding.
+Git formats in UTF-8 and converts the whole result."
+  (let ((to (if ngit--rv-repo (ngit-i18n-target ngit--rv-repo) "UTF-8")))
+    (if (ngit-i18n-utf8-p to)
+        (ngit--format-user-1 c fmt date-mode)
+      (require 'ngit-reencode)
+      (ngit-reencode-user ngit--rv-repo c to
+                          (lambda (copy) (ngit--format-user-1 copy fmt date-mode))))))
+
+(defun ngit--format-user-1 (c fmt date-mode)
   "Expand a user pretty format, including stateful wrapping and padding."
   (let ((out nil) (finished nil) (i 0) (n (length fmt)) (wrap nil) (pad nil) (ngit--pp-auto-color nil))
     (while (< i n)

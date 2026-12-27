@@ -838,6 +838,7 @@ sh test/compat-fixes.sh         # Git 2.47.3 compatibility regressions for ls-tr
 sh test/ls-tree-opts.sh         # ls-tree directory, size, abbreviation and custom-format parity
 sh test/diff-reverse.sh         # diff -R side swapping across formats and path pairs
 sh test/status-branch.sh       # status branch headers, upstream counts, flags and path encoding against Git
+python3 test/commit-encoding.py  # commits in other encodings, --encoding and i18n.*, read and written
 sh test/quotepath.sh            # core.quotePath output across log, show, tree, grep, blame and format-patch
 sh test/git-dir-worktree.sh     # GIT_DIR/GIT_WORK_TREE and core.worktree discovery, path interpretation, work-tree commands
 sh test/worktree-env.sh        # linked worktree operations with repository environment overrides

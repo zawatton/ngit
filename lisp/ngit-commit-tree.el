@@ -69,19 +69,16 @@
       (setq message (ngit-native-read-stdin)))
     (when (string-search "\0" message)
       (ngit--die-with 1 "error: a NUL byte in commit log message not allowed."))
-    (let* ((encoding (ngit-config-get repo "i18n.commitencoding"))
-           (utf8 (or (null encoding)
-                     (member (downcase encoding) '("utf-8" "utf8"))))
-           (body (concat "tree " tree "\n"
-                         (mapconcat (lambda (p) (concat "parent " p "\n"))
-                                    (nreverse parents) "")
-                         "author " (ngit-ident repo "AUTHOR") "\n"
-                         "committer " (ngit-ident repo "COMMITTER") "\n"
-                         (unless utf8 (concat "encoding " (ngit-refname-bytes encoding) "\n"))
-                         "\n" message)))
-      (ngit--emit (ngit-hex (ngit-write-object
-                            repo "commit" (if utf8 (ngit-commit--verify-utf8 body) body)))
-                  "\n"))
+    (ngit--emit (ngit-hex (ngit-write-object
+                          repo "commit"
+                          (ngit-i18n-commit-object
+                           repo (concat "tree " tree "\n"
+                                        (mapconcat (lambda (p) (concat "parent " p "\n"))
+                                                   (nreverse parents) "")
+                                        "author " (ngit-ident repo "AUTHOR") "\n"
+                                        "committer " (ngit-ident repo "COMMITTER") "\n"
+                                        "\n" message))))
+                "\n")
     0))
 
 (provide 'ngit-commit-tree)

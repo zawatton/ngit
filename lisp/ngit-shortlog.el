@@ -218,7 +218,9 @@ is not parsed for an identity seen before."
             (let* ((subject (unless summary
                               (if (eq (car pretty) 'user)
                                   (ngit-format-user commit (cdr pretty) date-mode)
-                                (ngit--subject (ngit--c-message commit)))))
+                                (if (ngit-i18n-utf8-p (ngit-i18n-target repo))
+                                    (ngit--subject (ngit--c-message commit))
+                                  (ngit-format-user commit "%s" date-mode)))))
                    (keys (mapcar (lambda (fmt) (ngit-format-user commit fmt date-mode)) formats)))
               (when trailers
                 (dolist (value (ngit-trailer-callers-values repo (ngit--c-message commit) trailers))

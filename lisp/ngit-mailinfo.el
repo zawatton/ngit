@@ -29,12 +29,16 @@ Like git, the parser goes on to the next place where it looks at that."
 
 (defvar ngit-mailinfo--recode t "Whether to convert to UTF-8 (git am --no-utf8 does not).")
 
+(defvar ngit-mailinfo--target "UTF-8" "The charset of commit text (i18n.commitEncoding).")
+
 (defun ngit-mailinfo--utf8 (text charset)
-  "Convert bytes TEXT from CHARSET to UTF-8, or return nil (convert_to_utf8)."
-  (if (or (not ngit-mailinfo--recode) (member (downcase (or charset "")) '("" "utf-8" "utf8"))) text
-    (require 'ngit-charset)
-    (or (ngit-charset-to-utf8 text charset)
-        (ngit-mailinfo--fail "cannot convert from %s to UTF-8" charset))))
+  "Convert bytes TEXT from CHARSET to the commit encoding, or return nil."
+  (if (or (not ngit-mailinfo--recode) (member charset '(nil ""))
+          (ngit-i18n-same-p charset ngit-mailinfo--target))
+      text
+    (require 'ngit-reencode)
+    (or (ngit-reencode-string text charset ngit-mailinfo--target)
+        (ngit-mailinfo--fail "cannot convert from %s to %s" charset ngit-mailinfo--target))))
 
 (defvar ngit-mailinfo--keep nil
   "What stays in front of the subject: t for all, `brackets' for [...] but [PATCH].")

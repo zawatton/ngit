@@ -1208,6 +1208,92 @@ Keys: :headers (list of (NAME . VALUE) in order) and :message."
       (when (string= (car h) name) (push (cdr h) vals)))
     (nreverse vals)))
 
+;;;; Commit encodings
+
+(defvar ngit-i18n-option nil "The --encoding given, \"\" for none, or nil.")
+(defvar ngit-i18n-writing nil
+  "Non-nil in commands that copy commits: read them in the commit encoding.")
+(defvar ngit-i18n-target nil "The charset commits are read in, when forced.")
+(defvar ngit-i18n--cache nil
+  "The charset found before, as (REPO NAME . FOREIGN).")
+
+(defun ngit-i18n-utf8-p (name)
+  (or (null name) (and (member (downcase name) '("utf-8" "utf8")) t)))
+
+(defun ngit-i18n-same-p (a b)
+  (if (ngit-i18n-utf8-p a) (ngit-i18n-utf8-p b)
+    (and b (string= (downcase a) (downcase b)))))
+
+(defun ngit-i18n-commit-encoding (repo)
+  (let ((value (ngit-config-get repo "i18n.commitencoding")))
+    (if (stringp value) value "UTF-8")))
+
+(defun ngit-i18n-output-encoding (repo)
+  "The charset of log output; \"\" leaves commits as they are."
+  (or ngit-i18n-option
+      (let ((value (ngit-config-get repo "i18n.logoutputencoding")))
+        (and (stringp value) value))
+      (ngit-i18n-commit-encoding repo)))
+
+(defun ngit-i18n-target (repo)
+  "The charset to read commits of REPO in."
+  (or ngit-i18n-target
+      (if (eq (car ngit-i18n--cache) repo) (cadr ngit-i18n--cache)
+        (let ((name (if ngit-i18n-writing (ngit-i18n-commit-encoding repo)
+                      (ngit-i18n-output-encoding repo))))
+          (setq ngit-i18n--cache
+                (cons repo (cons name (not (ngit-i18n-utf8-p name)))))
+          name))))
+
+(defun ngit-i18n-charset ()
+  "The charset name mail headers give for the commits read."
+  (or ngit-i18n-target (cadr ngit-i18n--cache) "UTF-8"))
+
+(autoload 'ngit-reencode-commit "ngit-reencode")
+(autoload 'ngit-reencode-commit-body "ngit-reencode")
+
+(defun ngit-i18n-recode (repo data)
+  "Commit DATA as a commit copying from it reads it."
+  (let ((from (ngit-header (ngit-parse-commit data) "encoding"))
+        (to (ngit-i18n-commit-encoding repo)))
+    (if (or from (not (ngit-i18n-utf8-p to)))
+        (ngit-reencode-commit data from to)
+      data)))
+
+(defun ngit-i18n-commit-object (repo body)
+  "The commit object to write for BODY."
+  (if (and (ngit-i18n-utf8-p (ngit-i18n-commit-encoding repo))
+           (or (multibyte-string-p body) (not (string-match-p "[^\000-\177]" body))))
+      body
+    (ngit-reencode-commit-body repo body)))
+
+(defun ngit-i18n-shown (body)
+  "What the summary of a new commit shows of its object BODY.
+Return (MESSAGE . PARSED): the message in UTF-8, the headers as written."
+  (let* ((body (if (multibyte-string-p body) (encode-coding-string body 'utf-8) body))
+         (parsed (ngit-parse-commit body))
+         (from (ngit-header parsed "encoding")))
+    (cons (plist-get (if from
+                         (ngit-parse-commit (ngit-reencode-commit body from "UTF-8"))
+                       parsed)
+                     :message)
+          parsed)))
+
+(defun ngit-i18n-summary (repo subject author)
+  "SUBJECT of a commit summary, AUTHOR being named after it or nil.
+Git converts both as one string, so neither is converted when one cannot be."
+  (let ((to (ngit-i18n-output-encoding repo)))
+    (if (or (ngit-i18n-utf8-p to) (equal to ""))
+        subject
+      (require 'ngit-reencode)
+      (let ((all (ngit-reencode-string (concat subject "\n" author) "UTF-8" to)))
+        (if all (substring all 0 (ngit--byte-pos all ?\n 0)) subject)))))
+
+(defun ngit-i18n-raw-message (repo hex)
+  "The unconverted message of commit HEX."
+  (plist-get (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex)))) :message))
+
+
 (defun ngit-parse-tree (data)
   "Parse tree DATA into a list of (MODE NAME BIN)."
   (let ((pos 0) (n (length data)) (entries nil))

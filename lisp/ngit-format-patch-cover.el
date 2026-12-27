@@ -261,7 +261,8 @@ WALKED lists the commits before --ignore-if-in-upstream dropped some."
                 (ngit-patch--subject-prefix (car text) 0 total numbered
                                             ngit-patch--keep-subject)
                 (if eight-bit
-                    "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
+                    (concat "MIME-Version: 1.0\nContent-Type: text/plain; charset="
+                        (ngit-i18n-charset) "\nContent-Transfer-Encoding: 8bit\n")
                   "")
                 ngit-patch--extra-headers
                 "\n"

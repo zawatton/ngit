@@ -260,7 +260,7 @@ Return ARGS without a consumed value."
   (let ((boundary (concat "------------" ngit-patch--boundary)))
     (concat "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"" boundary
             "\"\n\nThis is a multi-part message in MIME format.\n--" boundary
-            "\nContent-Type: text/plain; charset=UTF-8; format=fixed\n"
+            "\nContent-Type: text/plain; charset=" (ngit-i18n-charset) "; format=fixed\n"
             "Content-Transfer-Encoding: 8bit\n\n")))
 
 (defun ngit-patch-mail-part ()

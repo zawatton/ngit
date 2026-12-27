@@ -19,7 +19,7 @@
 (defun ngit-patch--non-ascii-p (s)
   (let ((i 0) (n (length s)) (found nil))
     (while (and (not found) (< i n))
-      (when (>= (aref s i) 128) (setq found t))
+      (when (or (>= (aref s i) 128) (= (aref s i) 27)) (setq found t))
       (setq i (1+ i)))
     found))
 
@@ -399,7 +399,8 @@ means that many columns of the first line are already used."
                              (and ngit-patch--signoff
                                   (ngit-patch--non-ascii-p
                                    (ngit-patch--bytes (ngit-patch-mail--committer repo))))))
-                    "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n"
+                    (concat "MIME-Version: 1.0\nContent-Type: text/plain; charset="
+                        (ngit-i18n-charset) "\nContent-Transfer-Encoding: 8bit\n")
                   "")
                 ngit-patch--extra-headers
                 (if ngit-patch--boundary (ngit-patch-mail-multipart) "")

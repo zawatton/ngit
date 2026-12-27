@@ -340,9 +340,13 @@ subjects in the others into characters."
                             (if (multibyte-string-p part) (encode-coding-string part 'utf-8) part))
                           parts)))
 
-(defun ngit--subject-of (repo hex)
+(defun ngit--subject-of (repo hex &optional raw)
+  "Subject of commit HEX; with RAW, its bytes are not converted."
   (let ((c (ngit--commit-of repo hex)))
-    (if c (progn (ngit-parse-commit-object repo c) (ngit--subject (ngit--c-message c))) "")))
+    (cond ((null c) "")
+          (raw (ngit--subject (ngit-i18n-raw-message repo (ngit--c-hex c))))
+          (t (ngit-parse-commit-object repo c)
+             (ngit--subject (ngit--c-message c))))))
 
 (defun ngit--branch-sort (repo items keys)
   "Sort ITEMS by the --sort KEYS (last key primary), detached HEAD first."
@@ -404,7 +408,7 @@ subjects in the others into characters."
     (dolist (it items)
       (let ((hex (aref it 2)))
         (unless (gethash hex table)
-          (let ((subject (ngit--subject-of repo hex)))
+          (let ((subject (ngit--subject-of repo hex t)))
             ;; Only an empty subject can mean that nothing was read.
             (puthash hex (if (and (string= subject "")
                                   (not (ngit-object-exists-p repo (ngit-unhex hex))))
@@ -1055,7 +1059,7 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
                                               (let ((tr (and (eq kind 'local)
                                                              (ngit--track-string repo (ngit--branch-short it) t))))
                                                 (if (or (null tr) (string= tr "")) "" (concat tr " "))))
-                                            (ngit-refname-text (ngit--subject-of repo hex)))
+                                            (ngit-refname-text (ngit--subject-of repo hex t)))
                           (if (aref it 3) (concat " -> " (ngit-refname-text (ngit-shorten-ref repo (aref it 3)))) "")))) lines)))
     (setq lines (nreverse lines))
     (when (and fmt (plist-get opts :omit-empty))

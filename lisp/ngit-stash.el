@@ -52,10 +52,11 @@
   (ngit-hex
    (ngit-write-object
     repo "commit"
-    (concat "tree " (ngit-hex tree) "\n"
-            (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
-            "author " (ngit-ident repo "AUTHOR") "\n"
-            "committer " (ngit-ident repo "COMMITTER") "\n\n" message))))
+    (ngit-i18n-commit-object
+     repo (concat "tree " (ngit-hex tree) "\n"
+                  (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
+                  "author " (ngit-ident repo "AUTHOR") "\n"
+                  "committer " (ngit-ident repo "COMMITTER") "\n\n" message)))))
 
 (defun ngit--stash-covered-p (items path)
   (or (null items) (ngit--checkout-match-p items path)))

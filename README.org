@@ -409,6 +409,16 @@ delta-encoded binary hunks in output (format-patch always writes
 =literal= binary bodies where Git picks the smaller of delta and literal;
 apply and am read both forms).
 
+Commit text is converted by its encoding header as Git does (=--encoding=,
+=i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the
+ISO-2022 charsets ngit can write only ISO-2022-JP: output in the others
+keeps the original bytes, and =i18n.commitEncoding= must not name one to
+copy UTF-8 commits.
+Git damages a name in ISO-2022-JP when it splits the author line (=log
+--encoding=, =commit -C=, =--amend=); ngit keeps it whole.
+=git archive='s =$Format$= expansion and bundle listings are not checked, and
+=%w= counts columns differently in text that is not valid UTF-8.
+
 Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 --git-dir, --work-tree and --bare (the last three only set GIT_DIR and
 GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git

@@ -392,7 +392,11 @@ when the command fails before committing; return 2."
      ((or (plist-get result :conflicted) (plist-get result :conflicts))
       (when rebase (ngit-ref-delete-state repo "CHERRY_PICK_HEAD"))
       (ngit-native-write-stderr (concat "error: could not " (if revert "revert " "apply ")
-                                       (ngit-abbrev repo hex) "... " subject "\n"))
+                                       (ngit-abbrev repo hex) "... "
+                                       ;; vreportf shows control characters so.
+                                       (replace-regexp-in-string
+                                        "[\000-\010\013-\037\177]" "?" subject t t)
+                                       "\n"))
       (ngit-seq-conflict-hint repo action no-commit rebase)
       (ngit-rerere repo (plist-get opts :rerere))
       1)

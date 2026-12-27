@@ -50,6 +50,27 @@ already written what precedes the failure."
         (signal (car failure) (cdr failure)))
       text)))
 
+(defvar ngit-i18n-option)
+(defvar ngit-i18n--cache)
+(defvar ngit-i18n-writing)
+
+(defun ngit-cli--encoding-option (command args)
+  "Record the --encoding of COMMAND and return ARGS without it."
+  (if (not (and (member command '("log" "show" "rev-list" "diff-tree" "format-patch"
+                                  "shortlog" "blame" "annotate" "reflog" "stash"
+                                  "whatchanged"))
+                (seq-some (lambda (arg) (string-prefix-p "--encoding" arg)) args)))
+      args
+    (let (kept)
+      (while args
+        (let ((arg (pop args)))
+          (cond ((equal arg "--") (setq kept (nconc (reverse args) (cons arg kept)) args nil))
+                ((and (equal arg "--encoding") args) (setq ngit-i18n-option (pop args)))
+                ((string-prefix-p "--encoding=" arg) (setq ngit-i18n-option (substring arg 11)))
+                (t (push arg kept)))))
+      (when (equal ngit-i18n-option "none") (setq ngit-i18n-option ""))
+      (nreverse kept))))
+
 (defun ngit--die (fmt &rest args)
   (signal 'ngit-fatal (list (apply #'format fmt args))))
 
@@ -1281,7 +1302,11 @@ before status prints anything."
                                      (signal (car err) (cdr err)))))
                               (ngit-discover))))
                        (ngit--quote-high-bytes 'config)
-                       (cmd-args (cdr args))
+                       (ngit-i18n-option nil)
+                       (ngit-i18n--cache nil)
+                       (ngit-i18n-writing (and (member (car cmd) '("cherry-pick" "revert" "rebase" "am"))
+                                               t))
+                       (cmd-args (ngit-cli--encoding-option (car cmd) (cdr args)))
                        (ngit-cli--option-retry-args cmd-args)
                        (ngit-cli--option-dispatch-command (car cmd)))
                   (prog1

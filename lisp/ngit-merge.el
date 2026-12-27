@@ -86,10 +86,11 @@ already waited comes back when RUN moves HEAD."
   (ngit-hex
    (ngit-write-object
     repo "commit"
-    (concat "tree " (ngit-hex tree) "\n"
-            (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
-            "author " (ngit-ident repo "AUTHOR") "\ncommitter " (ngit-ident repo "COMMITTER")
-            "\n\n" message))))
+    (ngit-i18n-commit-object
+     repo (concat "tree " (ngit-hex tree) "\n"
+                  (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
+                  "author " (ngit-ident repo "AUTHOR") "\ncommitter " (ngit-ident repo "COMMITTER")
+                  "\n\n" message)))))
 
 (defun ngit--merge-save-state (repo head tree staged)
   "Refresh the index and write merge.c's temporary stash objects."
@@ -251,7 +252,8 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
                               (format " (%d commits)" (length commits)) "") "\n"))
         (dolist (c commits)
           (when (< i log-count)
-            (setq msg (concat msg "  " (ngit-refname-text (ngit--subject (ngit--c-message c))) "\n")))
+            (setq msg (concat msg "  " (ngit-refname-text
+                                       (ngit--subject (ngit-i18n-raw-message repo (ngit--c-hex c)))) "\n")))
           (setq i (1+ i)))
         (when (> i log-count) (setq msg (concat msg "  ...\n")))))
     (when (and (or edit (equal cleanup "verbatim"))
@@ -341,7 +343,8 @@ REMOTE is a commit or a list of commits."
                        (mapconcat (lambda (p) (concat "\nparent " p))
                                   (if ngit-merge--drop-head remotes (cons head remotes)) "")
                        "\nauthor " author "\ncommitter " committer "\n\n" message))
-             (hex (ngit-hex (ngit-write-object repo "commit" data))))
+             (hex (ngit-hex (ngit-write-object
+                             repo "commit" (ngit-i18n-commit-object repo data)))))
         (ngit-update-head repo hex head committer
                           (concat action ": Merge made by the '" ngit-merge--strategy "' strategy."))
         (ngit-commit-clear-merge-state repo nil t)

@@ -171,7 +171,8 @@ NAMES are what they were called, for the messages of tags."
                                (format " (%d commits)" (length commits)) "") "\n"))
          (dolist (c commits)
            (when (< i log-count)
-             (setq msg (concat msg "  " (ngit-refname-text (ngit--subject (ngit--c-message c))) "\n")))
+             (setq msg (concat msg "  " (ngit-refname-text
+                                (ngit--subject (ngit-i18n-raw-message repo (ngit--c-hex c)))) "\n")))
            (setq i (1+ i)))
          (when (> i log-count) (setq msg (concat msg "  ...\n"))))))
     (when (and (or edit (equal cleanup "verbatim"))

@@ -284,6 +284,8 @@
           (require 'ngit-diff-palette)
           (ngit-diff-palette--fatal
            entry (format "error: bad action '%s' for 'mailinfo.quotedcr'" (cdr entry))))))
+    (defvar ngit-mailinfo--target)
+    (setq ngit-mailinfo--target (ngit-i18n-commit-encoding repo))
     (setq info (ngit-mailinfo mail (if scissors (eq scissors t)
                                      (ngit-config-bool repo "mailinfo.scissors" nil))
                               (or (ngit-am--get :quoted-cr) cr) (ngit-am--get :keep)

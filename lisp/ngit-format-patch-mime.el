@@ -25,9 +25,11 @@
   "pretty.c add_rfc2047: S as UTF-8 Q encoded words, USED columns of the
 current line already taken; ADDRESS selects the stricter phrase set."
   (let* ((s (ngit-patch--bytes s)) (n (length s)) (i 0)
-         (out (list "=?UTF-8?q?")) (line-len (+ used 5 5)))
+         (name (ngit-i18n-charset)) (utf8 (ngit-i18n-utf8-p name))
+         (open (concat "=?" name "?q?")) (extra (length name))
+         (out (list open)) (line-len (+ used extra 5)))
     (while (< i n)
-      (let* ((len (ngit-patch--utf8-len s i)) (ch (aref s i))
+      (let* ((len (if utf8 (ngit-patch--utf8-len s i) 1)) (ch (aref s i))
              (special (or (> len 1) (>= ch 128) (< ch 32) (= ch 127)
                           (memq ch '(?\s ?\t ?\n ?\v ?\f ?\r ?= ?? ?_))
                           (and address
@@ -36,8 +38,8 @@ current line already taken; ADDRESS selects the stricter phrase set."
                                         (memq ch '(?! ?* ?+ ?- ?/)))))))
              (enc-len (if special (* 3 len) 1)))
         (when (> (+ line-len enc-len 2) 76)
-          (push "?=\n =?UTF-8?q?" out)
-          (setq line-len (+ 5 5 1)))
+          (push (concat "?=\n " open) out)
+          (setq line-len (+ extra 5 1)))
         (dotimes (k len)
           (push (if special (format "=%02X" (aref s (+ i k))) (string ch)) out))
         (setq line-len (+ line-len enc-len) i (+ i len))))
