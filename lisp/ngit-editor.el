@@ -63,6 +63,8 @@
           (setq pid (syscall-direct 57 0 0 0 0 0 0))
           (cond
            ((= pid 0)
+            (when ngit-native-interrupt-mask
+              (syscall-direct 14 2 ngit-native-interrupt-mask 0 8 0 0))
             (syscall-direct 3 (car pipe) 0 0 0 0 0)
             (let ((rc (syscall-direct 80 (ptr-read-u64 (cdr cv) 0) 0 0 0 0 0)))
               (when (= rc 0)
@@ -107,7 +109,11 @@
                      (if shell
                        (list "/bin/sh" "-c" (concat editor " \"$@\"") editor file)
                      (list editor file))))
-             (result (ngit-editor-process repo argv))
+             ;; As git, take no interrupt of our own while the editor has
+             ;; the terminal, and die with an editor that was interrupted.
+             (result (let ((ngit-native-interrupt-ignored '(2 3)))
+                       (prog1 (ngit-editor-process repo argv)
+                         (ngit-native-check-interrupt))))
              (status (car result)))
         (unless (= status 0)
           (ngit-native-write-stderr

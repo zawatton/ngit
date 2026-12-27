@@ -373,17 +373,29 @@ Return nil when it fails: the stash is then kept and so are the changes."
   ;; Stash judges submodule changes itself (`ngit--stash-submodule-change-p').
   ;; Keep the general comparison from reading the ignore settings too.
   (let ((ngit-submodule-ignore-argument "none"))
-    (ngit--stash-push-1 repo args option-command create)))
+    ;; Patch mode holds temporary files: a signal has to unwind it.
+    (if (let ((rest args) found)
+          (while (and rest (not (equal (car rest) "--")))
+            (when (string-match-p "\\`\\(--patch\\'\\|-[kuaSq]*p\\)" (car rest))
+              (setq found t))
+            (setq rest (cdr rest)))
+          found)
+        (progn
+          (require 'ngit-patch-mode)
+          (ngit-patch-mode-interruptible
+           (lambda () (ngit--stash-push-1 repo args option-command create))))
+      (ngit--stash-push-1 repo args option-command create))))
 
 (defun ngit--stash-push-1 (repo args option-command create)
   (setq option-command (or option-command "stash push"))
   (when (and (not create) (equal args '("-h"))) (ngit--option-help option-command))
   (let ((message (and create (mapconcat #'identity args " ")))
         (keep nil) (untracked nil) (quiet nil) (paths nil)
-        (all nil) (staged-only nil) (status 0))
+        (all nil) (staged-only nil) (status 0)
+        (patch nil) (no-keep nil) (patch-tree nil) (patch-changes nil))
     (when create (setq args nil))
     (while args
-               (setq args (ngit--short-options args option-command "kuaSq" "m" nil))
+               (setq args (ngit--short-options args option-command "kuaSqp" "m" nil))
       (let ((a (pop args)))
         (cond ((equal a "--")
                (setq paths (nconc (reverse args) (cons a paths)) args nil))
@@ -392,7 +404,10 @@ Return nil when it fails: the stash is then kept and so are the changes."
               ((member a '("-m" "--message"))
                (setq message (or (pop args) (ngit--option-missing option-command a))))
               ((string-prefix-p "--message=" a) (setq message (substring a 10)))
-              ((member a '("-k" "--keep-index")) (setq keep t))
+              ((member a '("-k" "--keep-index")) (setq keep t no-keep nil))
+              ((string= a "--no-keep-index") (setq keep nil no-keep t))
+              ((member a '("-p" "--patch")) (setq patch t))
+              ((string= a "--no-patch") (setq patch nil))
               ((member a '("-a" "--all")) (setq all t untracked t))
               ((member a '("-S" "--staged")) (setq staged-only t))
               ((member a '("-u" "--include-untracked")) (setq untracked t all nil))
@@ -406,10 +421,18 @@ Return nil when it fails: the stash is then kept and so are the changes."
                    (ngit--die-with 129 "error: stash option '%s' is not supported" a)))
               (t (push a paths)))))
     (setq paths (nreverse paths))
+    ;; The words after `save' are the message, not paths.
+    (when (equal option-command "stash save")
+      (when paths (setq message (mapconcat #'identity paths " ") paths nil)))
     (cond ((equal (car paths) "--") (pop paths))
           ((and paths (equal option-command "stash"))
            (ngit--die "fatal: subcommand wasn't specified; 'push' can't be assumed due to unexpected token '%s'"
                       (car paths))))
+    (when patch
+      (when untracked
+        (ngit--die-with 1 "Can't use --patch and --include-untracked or --all at the same time"))
+      ;; git's patch mode takes no notice of --staged.
+      (setq staged-only nil keep nil))
     (when (and staged-only untracked)
       (ngit--die-with 1 "Can't use --staged and --include-untracked or --all at the same time"))
     (when (member "" paths)
@@ -523,6 +546,13 @@ Return nil when it fails: the stash is then kept and so are the changes."
               (setq ucommit
                     (ngit--stash-commit repo (ngit-ct-update repo (ngit-ct-new) (vconcat (nreverse entries)))
                                         nil (concat "untracked files on " label "\n")))))
+          (when patch
+            (require 'ngit-patch-mode)
+            (let ((chosen (ngit-patch-mode-stash repo head base paths)))
+              (unless chosen
+                (ngit--die-with 1 (if quiet "" "No changes selected")))
+              (setq patch-tree (car chosen) patch-changes (cdr chosen)
+                    wt nil staged nil)))
           (dolist (c wt)
             (puthash (aref c 0) c dropped)
             (push (aref c 0) names))
@@ -570,7 +600,8 @@ Return nil when it fails: the stash is then kept and so are the changes."
                 (when bin
                   (push (ngit--switch-entry path mode bin nil) targets)))))
           (let* ((entries (ngit-index-overlay old targets dropped))
-                 (tree (ngit--stash-tree repo index entries work-changes))
+                 (tree (or patch-tree
+                           (ngit--stash-tree repo index entries work-changes)))
                  (msg (if (and message (not (string= message "")))
                           (concat "On " branch ": " (encode-coding-string message 'utf-8))
                         (concat "WIP on " label)))
@@ -585,7 +616,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
             (ngit--write-ref repo "refs/stash" hex (ngit-resolve-ref repo "refs/stash") msg t)
             (unless quiet (ngit--emit "Saved working directory and index state " (decode-coding-string msg 'utf-8) "\n"))
             ;; Git adds the pathspecs before it removes anything.
-            (when (and paths (not staged-only))
+            (when (and paths (not staged-only) (not patch))
               (when keep (setq keep-names names))
               (unless (ngit--stash-add repo paths
                                        (cond (all '("--force")) ((not untracked) '("-u"))))
@@ -635,8 +666,17 @@ Return nil when it fails: the stash is then kept and so are the changes."
                       (unless quiet
                         (setq errors (append errors '("Cannot remove worktree changes"))))
                       (ngit--die-with 1 "%s" (mapconcat #'identity errors "\n")))))))
-            (if staged-only
-                (ngit--stash-remove-staged repo base staged paths keep quiet)
+            (cond
+             (patch
+              ;; Only the chosen changes leave the work tree; the index
+              ;; stays unless --no-keep-index says otherwise.
+              (ngit--stash-reverse-patch repo patch-changes 1 nil quiet)
+              (when no-keep
+                (require 'ngit-reset)
+                (ngit-cmd-reset repo (append '("-q") (and paths (cons "--" paths))))))
+             (staged-only
+                (ngit--stash-remove-staged repo base staged paths keep quiet))
+             (t
             (if paths
                 (let ((nested (mapcar (lambda (p) (substring p 0 -1))
                                       (seq-filter (lambda (p) (string-suffix-p "/" p)) unames))))
@@ -655,7 +695,7 @@ Return nil when it fails: the stash is then kept and so are the changes."
               (if (and ref (string-prefix-p "ref: " ref))
                   (ngit-cmd-reset repo '("--hard" "-q"))
                 (ngit--reset-hard repo base "HEAD")
-                (ngit--write-ref repo "ORIG_HEAD" head (ngit-resolve-ref repo "ORIG_HEAD") nil))))
+                (ngit--write-ref repo "ORIG_HEAD" head (ngit-resolve-ref repo "ORIG_HEAD") nil)))))
             (when (and keep (not staged-only) (not (equal itree (ngit-unhex ngit-hash-empty-tree))))
               (if paths
                   ;; Git checks the saved index out, which lacks untracked paths.
@@ -1033,6 +1073,8 @@ What the stash changed from BASE to TREES stays where it was restored."
     (cond
      ((string= command "push")
       (ngit--stash-push repo args (if explicit-command "stash push" "stash")))
+     ((string= command "save")
+      (ngit--stash-push repo args "stash save"))
      ((string= command "create")
       (catch 'ngit-stash-created
         (ngit--stash-push repo args "stash create" t)))

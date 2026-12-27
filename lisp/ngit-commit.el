@@ -725,9 +725,16 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 (defvar ngit-commit-reflog-ident nil
   "Identity for the reflog when the commit's committer date is not now.")
 
+(defvar ngit-commit--patched nil
+  "Non-nil while committing the index that `commit -p' just selected.")
+
+(declare-function ngit-patch-mode-commit "ngit-patch-mode"
+                  (repo args paths dry-run))
+
 (defun ngit-cmd-commit (repo args)
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
   (ngit--status-config repo)
+  (catch 'ngit-commit-patch
   (let ((messages nil) (file nil) (all nil) (quiet nil) (allow-empty nil)
         (dry-run nil) (dry-format nil) (dry-zero nil) (dry-branch nil)
         (dry-untracked nil) (dry-verbose 0) (preview-only-option nil)
@@ -738,12 +745,13 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (fixup nil) (squash nil) (trailers nil) (signoff nil)
         (pathspec-file nil) (pathspec-file-nul nil)
         (paths nil) (only nil) (include nil) (forward nil)
-        (reset-author nil) (ahead-behind nil) (status-option 'default))
+        (reset-author nil) (ahead-behind nil) (status-option 'default)
+        (patch nil) (given args))
     (while args
       (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
                  (member (substring (car args) 2) '("all" "normal" "no")))
         (setq args (cons (concat "--untracked-files=" (substring (car args) 2)) (cdr args))))
-      (setq args (ngit--short-options args "commit" "qaenois" "mFCct" nil))
+      (setq args (ngit--short-options args "commit" "qaenoisp" "mFCct" nil))
       (let* ((start args) (a (pop args)) (path-option nil))
         (cond ((member a '("-m" "--message")) (push (or (pop args)
                             (progn (require 'ngit-cli-options)
@@ -835,6 +843,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                (setq pathspec-file (substring a 21)))
               ((string= a "--pathspec-file-nul") (setq pathspec-file-nul t path-option t))
               ((member a '("-a" "--all")) (setq all t))
+              ((member a '("-p" "--patch")) (setq patch t))
+              ((string= a "--no-patch") (setq patch nil))
               ((member a '("-q" "--quiet")) (setq quiet t))
               ((string= a "--allow-empty") (setq allow-empty t))
               ((string= a "--allow-empty-message") (setq allow-empty-message t))
@@ -904,6 +914,19 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                    (car paths)))
       (when (or all include only)
         (ngit--die "fatal: reword option of '--fixup' and '--patch/--interactive/--all/--include/--only' cannot be used together")))
+    (when patch
+      (when all
+        (ngit--die "fatal: options '-a/--all' and '--interactive/-p/--patch' cannot be used together"))
+      (when (or include only)
+        (ngit--die "fatal: options '%s' and '--interactive/-p/--patch' cannot be used together"
+                   (if include "-i/--include" "-o/--only")))
+      (when pathspec-file
+        (ngit--die "fatal: options '--pathspec-from-file' and '--interactive/--patch' cannot be used together"))
+      (if ngit-commit--patched
+          (setq paths nil)
+        (require 'ngit-patch-mode)
+        (throw 'ngit-commit-patch
+               (ngit-patch-mode-commit repo given paths dry-run))))
     ;; These come before the checks of the path options, as in git.
     (when amend
       (let ((gitdir (ngit-repo-gitdir repo)))
@@ -1295,7 +1318,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                           (require 'ngit-autostash)
                           (ngit-autostash-finish-merge repo))))
                   (error (when lock (ngit-unlock lock))
-                         (signal (car err) (cdr err))))))))))))))))
+                         (signal (car err) (cdr err)))))))))))))))))
 
 (defvar ngit-commit-replay-action nil)
 (defvar ngit-commit-refusal-to-stderr nil)

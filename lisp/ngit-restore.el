@@ -15,15 +15,18 @@
   "Return (TREE SOURCE STAGED WORKTREE QUIET PATHS) for restore ARGS."
   (let ((source nil) (staged nil) (worktree nil) (selected nil)
         (quiet nil) (paths nil) (unmerged-options nil) (overlay nil)
-        (skip-bits nil) (ignore-unmerged nil) (spec (list nil nil)))
+        (skip-bits nil) (ignore-unmerged nil) (spec (list nil nil))
+        (patch nil))
     (while args
-      (setq args (ngit--short-options args "restore" "qSW" "s" nil))
+      (setq args (ngit--short-options args "restore" "qSWp" "s" nil))
       (let ((a (pop args)))
         (cond
          ((ngit--option-stop-p a) (setq paths (append (reverse args) paths) args nil))
          ((member a '("-q" "--quiet")) (setq quiet t))
          ((string= a "--no-quiet") (setq quiet nil))
          ((member a '("--progress" "--no-progress")) nil)
+         ((member a '("-p" "--patch")) (setq patch t))
+         ((string= a "--no-patch") (setq patch nil))
          ((string= a "--overlay") (setq overlay t))
          ((string= a "--no-overlay") (setq overlay nil))
          ((string= a "--ignore-unmerged") (setq ignore-unmerged t))
@@ -64,6 +67,12 @@
               (ngit--die-with 129 "error: unknown option `%s'" a)))
          (t (push a paths)))))
     (setq paths (nreverse paths))
+    (when (and patch overlay)
+      (ngit--die "fatal: options '-p' and '--overlay' cannot be used together"))
+    (when (and patch (car spec))
+      (ngit--die "fatal: options '--pathspec-from-file' and '--patch' cannot be used together"))
+    (when (and patch unmerged-options)
+      (ngit--die "ngit: restore: --patch with %s is not supported" (car unmerged-options)))
     (when (or (car spec) (cadr spec))
       (require 'ngit-cli-options)
       (setq paths (ngit-cli-options--pathspec-file spec paths)))
@@ -80,7 +89,8 @@
                 (ngit-unhex
                  (or (ngit-rev-lookup-tree repo hex)
                      (ngit--die "fatal: unable to read tree (%s)" hex))))))
-      (unless paths (ngit--die "fatal: you must specify path(s) to restore"))
+      (unless (or paths patch)
+        (ngit--die "fatal: you must specify path(s) to restore"))
       (when (and (seq-some (lambda (a) (member a '("--ours" "--theirs" "-2" "-3"))) unmerged-options)
                  (seq-some (lambda (a) (or (member a '("-m" "--merge"))
                                            (string-prefix-p "--conflict=" a)))
@@ -100,7 +110,7 @@
       (when (and unmerged-options source)
         (ngit--die "fatal: '--merge', '--ours', or '--theirs' cannot be used when checking out of a tree"))
       (list tree source staged worktree quiet paths (nreverse unmerged-options)
-            overlay ignore-unmerged skip-bits))))
+            overlay ignore-unmerged skip-bits patch))))
 
 (defun ngit--restore-index-targets (entries items matched)
   "Return selected stage-zero ENTRIES, using direct ranges for literals."
@@ -234,6 +244,18 @@
          (tree (nth 0 parsed)) (staged (nth 2 parsed))
          (ngit-convert-filter-revision (and tree (cons (nth 1 parsed) nil)))
          (worktree (nth 3 parsed)) (paths (nth 5 parsed))
+         (_ (when (nth 10 parsed)
+              (require 'ngit-patch-mode)
+              (throw 'ngit-restore-done
+                     (ngit-patch-mode-select
+                      repo
+                      (cond ((and staged worktree) 'checkout)
+                            (staged 'reset)
+                            (t 'worktree))
+                      (cond ((not tree) nil)
+                            ((equal (nth 1 parsed) "HEAD") "HEAD")
+                            (t (ngit-hex tree)))
+                      paths))))
          (_ (when (and (not tree) (not staged)
                        (nth 6 parsed))
               (let ((ngit--checkout-as-restore t))

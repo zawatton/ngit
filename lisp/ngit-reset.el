@@ -418,13 +418,14 @@ With INTENT, removed paths stay as intent-to-add entries."
 (defun ngit-cmd-reset (repo args)
   (let* ((split (ngit--recurse-args repo args))
          (ngit-submodule-recursing (car split)))
-    (ngit--reset-command repo (cdr split))))
+    (catch 'ngit-reset-patch
+      (ngit--reset-command repo (cdr split)))))
 
 (defun ngit--reset-command (repo args)
   (let ((mode nil) (quiet nil) (rest nil) (rev "HEAD") (paths nil) (explicit nil) (oid nil)
-        (refresh t) (ita nil) (spec (list nil nil)))
+        (refresh t) (ita nil) (spec (list nil nil)) (patch nil))
     (while args
-      (setq args (ngit--short-options args "reset" "qN" "" nil))
+      (setq args (ngit--short-options args "reset" "qNp" "" nil))
       (let ((a (pop args)))
         (cond
          ((ngit--end-of-options-p a)
@@ -437,8 +438,8 @@ With INTENT, removed paths stay as intent-to-add entries."
          ((member a '("-N" "--intent-to-add")) (setq ita t))
          ((string= a "--no-intent-to-add") (setq ita nil))
          ((member a '("--soft" "--mixed" "--hard" "--merge" "--keep")) (setq mode a))
-         ((member a '("-p" "--patch"))
-          (ngit--die "fatal: reset %s is not supported" a))
+         ((member a '("-p" "--patch")) (setq patch t))
+         ((string= a "--no-patch") (setq patch nil))
          ((and (string-match-p "\\`--\\(?:no-\\)?pathspec-" a)
                (require 'ngit-cli-options)
                (let ((used (ngit-cli-options--pathspec-option "reset" (cons a args) spec)))
@@ -463,6 +464,8 @@ With INTENT, removed paths stay as intent-to-add entries."
           (ngit-verify-filename repo arg t
                                 (lambda () (ngit--misspelt-revision repo arg)))
           (setq paths rest)))))
+    (when (and patch (car spec))
+      (ngit--die "fatal: options '--pathspec-from-file' and '--patch' cannot be used together"))
     (when (or (car spec) (cadr spec))
       (require 'ngit-cli-options)
       (setq paths (ngit-cli-options--pathspec-file spec paths)))
@@ -480,7 +483,9 @@ With INTENT, removed paths stay as intent-to-add entries."
               (or (if paths (ngit-rev-lookup-tree repo oid)
                     (ngit-rev-lookup-commit repo oid))
                   (ngit--die "fatal: Could not parse object '%s'." rev)))))
-      (when paths
+      (when (and patch mode)
+        (ngit--die "fatal: options '--patch' and '--{hard,mixed,soft}' cannot be used together"))
+      (when (and paths (not patch))
         (cond ((equal mode "--soft") (ngit--die "fatal: Cannot do soft reset with paths."))
               ((equal mode "--hard") (ngit--die "fatal: Cannot do hard reset with paths."))
               ((member mode '("--merge" "--keep"))
@@ -488,6 +493,10 @@ With INTENT, removed paths stay as intent-to-add entries."
               ((equal mode "--mixed")
                (ngit-native-write-stderr
                 "warning: --mixed with paths is deprecated; use 'git reset -- <paths>' instead.\n"))))
+      (when patch
+        (require 'ngit-patch-mode)
+        (throw 'ngit-reset-patch
+               (ngit-patch-mode-select repo 'reset rev paths)))
       (when (and ita (not (member mode '(nil "--mixed"))))
         (ngit--die "fatal: the option '-N' requires '--mixed'"))
       (if (equal mode "--soft")

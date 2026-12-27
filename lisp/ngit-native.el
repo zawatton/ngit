@@ -308,6 +308,33 @@ to ask for four addresses.")
 
 (define-error 'ngit-native-interrupt "Interrupted")
 
+(defvar ngit-native-interrupt-ignored nil
+  "Signal numbers that are read and dropped, as while an editor runs.")
+
+(defun ngit-native-call-with-interrupts (function)
+  "Call FUNCTION with Linux signals deferred until its locks can be released.
+`ngit-native-check-interrupt' then turns a pending signal into an error."
+  (if (ngit-windows-p) (funcall function)
+    (ngit-native--with-memory (memory 16)
+      (let* ((mask (nl-ffi-memory-address memory))
+             (saved (+ mask 8))
+             (ngit-native-interrupt-mask saved)
+             ngit-native-interrupt-fd)
+        ;; HUP, INT, QUIT, PIPE and TERM.
+        (ptr-write-u64 mask 0 #x5007)
+        (unless (= 0 (syscall-direct 14 0 mask saved 8 0 0))
+          (error "ngit: cannot defer signals"))
+        (unwind-protect
+            (progn
+              (setq ngit-native-interrupt-fd
+                    (syscall-direct 289 -1 mask 8 #o2004000 0 0))
+              (when (< ngit-native-interrupt-fd 0)
+                (error "ngit: cannot open signal descriptor"))
+              (funcall function))
+          (when (and ngit-native-interrupt-fd (>= ngit-native-interrupt-fd 0))
+            (ngit-native-fd-close ngit-native-interrupt-fd))
+          (syscall-direct 14 2 saved 0 8 0 0))))))
+
 (defun ngit-native-check-interrupt (&optional fd events timeout)
   "Check for a pending signal while polling FD for EVENTS.
 When FD is nil, poll only the signal descriptor for TIMEOUT milliseconds."
@@ -326,7 +353,9 @@ When FD is nil, poll only the signal descriptor for TIMEOUT milliseconds."
         (when (/= 0 (ash (ptr-read-u32 address 4) -16))
           (unless (= 128 (ngit-native-fd-read ngit-native-interrupt-fd address 128))
             (error "ngit: cannot read pending signal"))
-          (signal 'ngit-native-interrupt (list (ptr-read-u32 address 0))))))))
+          (let ((number (ptr-read-u32 address 0)))
+            (unless (memq number ngit-native-interrupt-ignored)
+              (signal 'ngit-native-interrupt (list number)))))))))
 
 (defun ngit-native-map-stdin-records (separator function &optional partial)
   "Call FUNCTION with each unibyte stdin record delimited by SEPARATOR.

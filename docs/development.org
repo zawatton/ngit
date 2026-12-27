@@ -147,7 +147,14 @@ networking disabled and image pulls disabled.
   list, its editor and parser, =--autosquash=, =--update-refs=,
   =--edit-todo= and the reword, edit, squash, fixup, break and drop
   commands (=test/rebase-interactive-random.py=,
-  =test/option-table-rebase-interactive.py=); =lisp/ngit-merge-xopts.el=
+  =test/option-table-rebase-interactive.py=);
+  =lisp/ngit-patch-mode.el= is the cold module of patch mode (=add -p= and
+  its relatives): it parses the plumbing diff into hunks, asks, edits and
+  splits them, and applies the chosen patch through =ngit-apply=; =add -i=,
+  =commit --interactive= and =clean -i= are refused
+  (=test/patch-mode-random.py=, =test/option-table-patch-mode.py=,
+  =test/patch-mode-terminal.py=);
+  =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
   merge, pull and rebase refuse =--rebase-merges=, =rebase -i --root=, the
   apply backend,

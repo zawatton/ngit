@@ -451,15 +451,27 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
 (autoload 'ngit-add-renormalize "ngit-add-formats")
 (autoload 'ngit-add--try-entry "ngit-add-formats")
 
+(defun ngit-add--patch (repo paths dry-run spec)
+  "Run `add -p' on PATHS; DRY-RUN and the pathspec file of SPEC are refused."
+  (when dry-run
+    (ngit--die "fatal: options '--dry-run' and '--interactive/--patch' cannot be used together"))
+  (when (car spec)
+    (ngit--die "fatal: options '--pathspec-from-file' and '--interactive/--patch' cannot be used together"))
+  (require 'ngit-patch-mode)
+  (ngit-patch-mode-run repo 'add nil paths))
+
 (defun ngit-cmd-add (repo args)
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (chmod nil) (renormalize nil) (ignore-errors nil)
         (warn-embedded t) (paths nil) (allow-sparse nil)
-        (removal t) (refresh nil) (ignore-missing nil) (spec (list nil nil)))
+        (removal t) (refresh nil) (ignore-missing nil) (spec (list nil nil))
+        (patch nil))
     (while args
-      (setq args (ngit--short-options args "add" "AuvnfN" "" nil))
+      (setq args (ngit--short-options args "add" "AuvnfNp" "" nil))
       (let ((a (pop args)))
-        (cond ((member a '("-A" "--all" "--no-ignore-removal")) (setq all t removal t))
+        (cond ((member a '("-p" "--patch")) (setq patch t))
+              ((string= a "--no-patch") (setq patch nil))
+              ((member a '("-A" "--all" "--no-ignore-removal")) (setq all t removal t))
               ((member a '("--no-all" "--ignore-removal")) (setq all nil removal nil))
               ((member a '("-u" "--update")) (setq update t))
               ((string= a "--renormalize") (setq renormalize t))
@@ -496,6 +508,8 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                     "add" a "ngit: add: unsupported option %s" a)
                    (ngit--die "ngit: add: unsupported option %s" a)))
               (t (push a paths)))))
+    (if patch
+        (ngit-add--patch repo (nreverse paths) dry-run spec)
     (let ((configured nil))
       (dolist (entry (ngit-config-entries repo))
         (when (member (car entry) '("add.ignoreerrors" "add.ignore-errors"))
@@ -679,7 +693,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
             (ngit-native-write-stderr
              (format "error: cannot chmod %cx '%s'\n" chmod path))))
         (cond (chmod-errors 255) ((or ignored (car errors)) 1) (t 0)))))))
-        (when chmod-lock (ngit-unlock chmod-lock))))))
+        (when chmod-lock (ngit-unlock chmod-lock)))))))
 
 (provide 'ngit-add)
 

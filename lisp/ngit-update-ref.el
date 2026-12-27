@@ -24,29 +24,6 @@
         (unless (= (ngit-native-fd-write 1 address (length text)) (length text))
           (error "ngit: cannot write transaction response"))))))
 
-(defun ngit-update-ref--with-interrupts (function)
-  "Run FUNCTION with Linux signals deferred until its locks can be released."
-  (if (ngit-windows-p) (funcall function)
-    (ngit-native--with-memory (memory 16)
-      (let* ((mask (nl-ffi-memory-address memory))
-             (saved (+ mask 8))
-             (ngit-native-interrupt-mask saved)
-             ngit-native-interrupt-fd)
-        ;; HUP, INT, QUIT, PIPE and TERM can interrupt a waiting transaction.
-        (ptr-write-u64 mask 0 #x5007)
-        (unless (= 0 (syscall-direct 14 0 mask saved 8 0 0))
-          (error "ngit: cannot defer signals for the reference transaction"))
-        (unwind-protect
-            (progn
-              (setq ngit-native-interrupt-fd
-                    (syscall-direct 289 -1 mask 8 #o2004000 0 0))
-              (when (< ngit-native-interrupt-fd 0)
-                (error "ngit: cannot open reference transaction signal descriptor"))
-              (funcall function))
-          (when (and ngit-native-interrupt-fd (>= ngit-native-interrupt-fd 0))
-            (ngit-native-fd-close ngit-native-interrupt-fd))
-          (syscall-direct 14 2 saved 0 8 0 0))))))
-
 (defun ngit-update-ref--fatal (format &rest args)
   (throw 'ngit-update-ref-error (apply #'format format args)))
 
@@ -597,7 +574,7 @@
     (condition-case err
         (let ((failure
                (catch 'ngit-update-ref-error
-                 (ngit-update-ref--with-interrupts
+                 (ngit-native-call-with-interrupts
                   (lambda ()
                     (if stdin (ngit-update-ref--stdin repo nul direct)
                       (ngit-update-ref--single repo (car positional) (cadr positional)

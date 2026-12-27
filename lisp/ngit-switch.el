@@ -1097,7 +1097,7 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
 (defun ngit--dispatch-checkout (repo args)
   (let ((before nil) (after nil) (explicit nil) (scan args)
         (branch-options nil) (literal nil) (create-log nil) (plain nil) (guess (ngit-config-bool repo "checkout.guess" t))
-        (spec (list nil nil)) (from-file nil))
+        (spec (list nil nil)) (from-file nil) (patch nil))
     (when (seq-some (lambda (a) (string-match-p "\\`--\\(?:no-\\)?pathspec-" a)) args)
       (require 'ngit-cli-options)
       (let ((rest args) (kept nil))
@@ -1110,12 +1110,14 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
                   (t (push (pop rest) kept)))))
         (setq args (nreverse kept) scan args)))
     (while scan
-      (unless literal (setq scan (ngit--short-options scan "checkout" "qfmdl23" "bB" nil)))
+      (unless literal (setq scan (ngit--short-options scan "checkout" "qfmdl23p" "bB" nil)))
       (let ((a (pop scan)))
         (cond
          ((equal a "--") (setq explicit t after scan scan nil))
          (literal (push a plain) (push a before))
          ((ngit--end-of-options-p a) (setq literal t) (push a before))
+         ((member a '("-p" "--patch")) (setq patch t))
+         ((equal a "--no-patch") (setq patch nil))
          ((member a '("-b" "-B" "--orphan" "--conflict"))
           (when (ngit--checkout-option-p a) (setq branch-options t))
           (push a before)
@@ -1179,21 +1181,32 @@ die_expecting_a_branch: by its ref when exactly one ref rule matches."
         (ngit--die "fatal: invalid reference: %s" name))
       (when (and tree (not explicit) paths)
         (ngit-verify-non-filename repo name))
+      (when (and patch (car spec))
+        (ngit--die "fatal: options '--pathspec-from-file' and '--patch' cannot be used together"))
       (cond
-       ((or (and remote (not from-file)) (null paths))
+       ((and (not patch) (or (and remote (not from-file)) (null paths)))
         (ngit--switch-run repo before t hex
                           (and (equal (car args) "-b") (= (length args) 2)
                                (not (car spec)) (not (cadr spec)))))
        (t
-        (when paths
+        (when (or paths patch)
           (require 'ngit-checkout-errors)
           (ngit-checkout--branch-paths
            repo paths detach create
            (and (or (plist-get opts :create) (plist-get opts :orphan)) create)
            track create-log before))
         (let ((ngit-convert-filter-revision (and tree (cons name hex))))
+          (if patch
+              (progn
+                (require 'ngit-patch-mode)
+                (ngit-patch-mode-select
+                 repo 'checkout
+                 (cond ((not tree) nil)
+                       ((equal name "HEAD") "HEAD")
+                       (t hex))
+                 paths))
           (ngit--checkout-path-command repo args (list (and tree (ngit-unhex tree)) tree paths
-                                                     (if from-file (null plain) explicit)))))))))
+                                                     (if from-file (null plain) explicit))))))))))
 
 (provide 'ngit-switch)
 
