@@ -397,7 +397,9 @@ pruning in partial clones (=gc= and =repack -a= only combine the promisor packs,
 push.default=matching/nothing, parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
 rename thresholds, custom merge
-drivers, rebase --exec, interactive rebase (and its hooks) and
+drivers, interactive rebase (and its hooks), the apply backend of rebase
+(=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
+gpg signatures on cherry-pick, revert, merge, pull and rebase, and
 merge-preserving rebase (pull refuses rebase=merges on diverged histories and
 rebase=interactive unless HEAD is up to date or fast-forwards, before
 installing fetched objects or updating any ref), rerere, =--fix-thin=, git's delta search depth

@@ -141,7 +141,11 @@ networking disabled and image pulls disabled.
   =lisp/ngit-merge-octopus.el= merges several heads and
   =lisp/ngit-autostash.el= sets local changes aside for merge and rebase;
   =lisp/ngit-sequencer.el= replays commits for cherry-pick, revert and the
-  merge backend of rebase.
+  merge backend of rebase, including =--exec= todo lines, =--empty=,
+  =--keep-empty= and =--reapply-cherry-picks=; =lisp/ngit-merge-xopts.el=
+  binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
+  merge, pull and rebase refuse only interactive and apply-backend rebase,
+  the =renormalize= and =subtree= strategy options and gpg signatures.
 - =lisp/ngit-merge-base.el= — the merge-base command (builtin/merge-base.c).
 - =lisp/ngit-merge-driver.el= — port of merge-ll.c: =ngit-ll-merge= picks
   the built-in or the user's merge driver for every content merge.
@@ -725,6 +729,9 @@ sh test/compare.sh SUITE   # basic rev cat all-objects deltas worktree ls-tree l
 sh test/real-write.sh /path/to/repo MODE LIMIT  # on a clone; MODE: tree add commit
     # branch reset tag switch rm-mv restore stash merge gc transport hooks
 sh test/real-log.sh /path/to/repo (walk|diff|graph|branch|show|inspect) LIMIT  # read-only
+python3 test/option-table.py [WORD]            # options of cherry-pick, revert, merge, pull and rebase: fixed lines against git
+python3 test/sequence-random.py [NGIT] [--seeds 1,2] [--seconds 60]  # random histories and option mixes of the same, with --continue/--abort/--skip/--quit
+python3 test/sequence-random.py --seeds S --keep RUN FOLDER  # rebuild one run; FOLDER/g is git's, FOLDER/n ngit's
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-random.py --negative          # the same must fail on broken copies
 python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories

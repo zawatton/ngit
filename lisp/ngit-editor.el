@@ -214,7 +214,14 @@
                          (ngit-format-date (nth 1 a) (nth 2 a)) "\n")))
          (committer-line (when ngit-commit-implicit-ident
                            (concat comment " Committer: " (car c) "\n"))))
-    (concat message "\n"
+    (concat message
+            (if (file-exists-p (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo)))
+                (concat comment "\n"
+                        comment " It looks like you may be committing a cherry-pick.\n"
+                        comment " If this is not correct, please run\n"
+                        comment "\tgit update-ref -d CHERRY_PICK_HEAD\n"
+                        comment " and try again.\n\n\n")
+              "\n")
             (if (equal cleanup "scissors")
                 (concat comment " ------------------------ >8 ------------------------\n"
                         comment " Do not modify or remove the line above.\n"
@@ -241,7 +248,7 @@
                                     comment " Everything below it will be ignored.\n"))
                           (apply #'concat (nreverse ngit--out)))))))))
 
-(defun ngit--commit-merge-editor (repo message &optional cleanup)
+(defun ngit--commit-merge-editor (repo message &optional cleanup author committer)
   "Return (CLEANED . TEMPLATE) for a merge using an unchanged editor."
   (let* ((comment (ngit-editor-comment repo))
          (clean nil) (ngit--out nil) (status nil))
@@ -278,7 +285,11 @@
                            "will be ignored, and an empty message aborts the commit.\n"
                          (concat "will be kept; you may remove them yourself if you want to.\n"
                                  comment " An empty message aborts the commit.\n"))))
-             comment "\n" (apply #'concat status)))))
+             comment "\n"
+             (let ((who (and author (car (ngit--split-ident author)))))
+               (if (or (not who) (equal who (car (ngit--split-ident committer)))) ""
+                 (concat comment " Author:    " who "\n" comment "\n")))
+             (apply #'concat status)))))
 
 (defun ngit-editor-ident-hint (who)
   (ngit-native-write-stderr

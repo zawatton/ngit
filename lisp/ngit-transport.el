@@ -2005,6 +2005,9 @@ A tag that is only the source of a refspec is still followed, as in git."
     ('no '("--no-recurse-submodules"))
     ('on-demand '("--recurse-submodules=on-demand"))))
 
+(defvar ngit-tr--parser-command "fetch"
+  "Whose usage text a bad fetch option shows: `pull' runs the fetch parser.")
+
 (defun ngit-cmd-fetch (repo args)
   (when (equal args '("-h")) (ngit--option-help "fetch"))
   (let ((ngit-tr--action
@@ -2109,7 +2112,7 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((and (not (equal a "-")) (string-prefix-p "-" a))
                (when (and (null args) (equal a "--depth"))
                  (ngit--option-missing "fetch" a))
-               (or (ngit--option-error "fetch" a "error: unknown option '%s'"
+               (or (ngit--option-error ngit-tr--parser-command a "error: unknown option '%s'"
                                        (string-remove-prefix "--" (string-remove-prefix "-" a)))
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
@@ -2576,12 +2579,39 @@ A tag that is only the source of a refspec is still followed, as in git."
 
 (defun ngit-cmd-pull (repo args)
   (let ((fetch-args nil) (merge-args nil) (rebase nil) (rebase-set nil) ff-option
-        autostash submodules
+        (rebase-args nil) (verbosity 0) autostash submodules
         (action (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) ""))))
     (while args
-      (setq args (ngit--short-options args "pull" "qr" "o" nil))
+      (setq args (ngit--short-options args "pull" "qrnv" "osX" nil))
       (let ((a (pop args)))
-        (cond ((member a '("-o" "--server-option"))
+        (cond ((member a '("-q" "--quiet")) (setq verbosity (if (> verbosity 0) -1 (1- verbosity))))
+              ((member a '("-v" "--verbose")) (setq verbosity (if (< verbosity 0) 1 (1+ verbosity))))
+              ;; Options of the merge or rebase that follows the fetch.
+              ((member a '("--squash" "--no-squash" "--commit" "--no-commit" "--edit"
+                           "--no-edit" "--log" "--no-log" "--summary" "--no-summary"
+                           "--allow-unrelated-histories" "--no-allow-unrelated-histories"
+                           "--no-strategy-option"))
+               (push a merge-args))
+              ((string-prefix-p "--log=" a) (push a merge-args))
+              ((member a '("--stat" "--no-stat" "-n" "--verify" "--no-verify"
+                           "--signoff" "--no-signoff"))
+               (push a merge-args)
+               (push a rebase-args))
+              ((or (equal a "--cleanup") (string-prefix-p "--cleanup=" a))
+               (push a merge-args)
+               (when (equal a "--cleanup")
+                 (push (or (pop args) (ngit--option-missing "merge" a)) merge-args)))
+              ((or (member a '("-s" "--strategy" "-X" "--strategy-option"))
+                   (string-prefix-p "--strategy=" a)
+                   (string-prefix-p "--strategy-option=" a))
+               (let ((value (unless (string-search "=" a)
+                              (or (pop args) (ngit--option-missing "merge" a)))))
+                 (push a merge-args)
+                 (push a rebase-args)
+                 (when value
+                   (push value merge-args)
+                   (push value rebase-args))))
+              ((member a '("-o" "--server-option"))
                (unless args
                  (if (equal a "-o")
                      (ngit--option-missing "fetch" "-o")
@@ -2594,8 +2624,6 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((equal a "--autostash") (setq autostash 'yes))
               ((equal a "--no-autostash") (setq autostash 'no))
               ((member a '("--ff-only" "--ff" "--no-ff")) (setq ff-option a))
-              ((member a '("--no-edit" "--no-stat" "--stat")) (push a merge-args))
-              ((member a '("-q" "--quiet")) (push a merge-args) (push a fetch-args))
               ((or (member a '("--recurse-submodules" "--no-recurse-submodules"))
                    (string-prefix-p "--recurse-submodules=" a))
                (setq submodules
@@ -2603,7 +2631,15 @@ A tag that is only the source of a refspec is still followed, as in git."
                            ((equal a "--no-recurse-submodules") 'no)
                            (t (ngit-tr--recurse-value (substring a 21) "recurse-submodules"))))
                (push a fetch-args))
+              ;; Fetch takes these; pull's own option list does not.
+              ((member a '("-m" "--multiple"))
+               (ngit--option-error "pull" a "error: unknown option '%s'"))
               (t (push a fetch-args)))))
+    (dotimes (_ (abs verbosity))
+      (let ((flag (if (< verbosity 0) "-q" "-v")))
+        (push flag merge-args)
+        (push flag rebase-args)
+        (push flag fetch-args)))
     (unless submodules
       (let ((value (ngit-config-get repo "submodule.recurse")))
         (when value
@@ -2643,7 +2679,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                                          (not (equal ff-option "--ff-only")) rebase)))
       (let ((status
              (condition-case err
-                 (ngit-cmd-fetch repo (nreverse fetch-args))
+                 (let ((ngit-tr--parser-command "pull"))
+                   (ngit-cmd-fetch repo (nreverse fetch-args)))
                ;; Git runs fetch as a command and only sees that it failed.
                (ngit-fatal
                 (ngit--die-with (or (nth 2 err) 1)
@@ -2712,9 +2749,10 @@ A tag that is only the source of a refspec is still followed, as in git."
                       (if ngit-tr--pull-rebase-mode
                           (ngit-tr--pull-up-to-date repo head incoming rebase
                                                    (or (member "-q" merge-args) (member "--quiet" merge-args)) action)
-                        (ngit-cmd-rebase repo (list "--onto" incoming
-                                                    (if autostash "--autostash" "--no-autostash")
-                                                    incoming)))
+                        (ngit-cmd-rebase repo (append (reverse rebase-args)
+                                                      (list "--onto" incoming
+                                                            (if autostash "--autostash" "--no-autostash")
+                                                            incoming))))
                     (ngit-tr--pull-merge repo (append (nreverse merge-args) (list "FETCH_HEAD"))
                                          autostash))))
               (setenv "GIT_REFLOG_ACTION" old-action))))))))

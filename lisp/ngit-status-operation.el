@@ -64,7 +64,8 @@
                   "  (fix conflicts and then run \"git rebase --continue\")\n"
                   "  (use \"git rebase --skip\" to skip this patch)\n"
                   "  (use \"git rebase --abort\" to check out the original branch)\n\n"))
-     ((or staged (not interactive))
+     ((or staged (not interactive)
+          (file-exists-p (expand-file-name "../MERGE_MSG" directory)))
       (ngit--emit "You are currently " description ".\n"
                   "  (all conflicts fixed: run \"git rebase --continue\")\n\n"))
      (t

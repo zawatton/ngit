@@ -713,12 +713,17 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
     (let ((path (expand-file-name name (ngit-repo-gitdir repo))))
       (when (file-exists-p path) (ngit-delete-file path)))))
 
-(declare-function ngit--commit-merge-editor "ngit-editor" (repo message &optional cleanup))
+(declare-function ngit--commit-merge-editor "ngit-editor"
+                  (repo message &optional cleanup author committer))
 (autoload 'ngit-commit--pathspec-records "ngit-commit-options")
 (autoload 'ngit-octopus-commit-parents "ngit-merge-octopus")
 (autoload 'ngit-trailer-callers-amend "ngit-trailer-callers")
 (autoload 'ngit-trailer-callers-signoff "ngit-trailer-callers")
 (autoload 'ngit-trailer-callers-empty-message-p "ngit-trailer-callers")
+
+(defvar ngit-commit-forced-action)
+(defvar ngit-commit-reflog-ident nil
+  "Identity for the reflog when the commit's committer date is not now.")
 
 (defun ngit-cmd-commit (repo args)
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
@@ -984,7 +989,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (squash-subject (and squash-data (ngit--commit-subject (ngit--message-body squash-data))))
            (author-option author)
            (date-option date)
-           (ngit-commit-replay-action (and pick-head "commit (cherry-pick)"))
+           (ngit-commit-replay-action
+            (or ngit-commit-forced-action
+                (and pick-head "commit (cherry-pick)")))
            (ngit-commit-replay-date (or pick-head reuse-parsed date-option))
            (ngit-commit-fixup fixup)
            (merge-head (let ((path (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
@@ -993,7 +1000,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (parsed (and head-data (ngit-parse-commit head-data)))
            (parents (cond ((not head) nil)
                           (amend (ngit-header-all parsed "parent"))
-                          (t (cons head (and merge-head (split-string merge-head "\n" t))))))
+                          (t (cons head (and merge-head
+                                             (mapcar (lambda (hex) (ngit-peel repo hex 'commit))
+                                                     (split-string merge-head "\n" t)))))))
            ;; commit.c drops contained parents unless the merge was --no-ff.
            ;; Only a merge of several heads can leave such a parent behind.
            (parents (if (or (not (cddr parents))
@@ -1159,7 +1168,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
               (unwind-protect
                   (ngit-write-file message-file
                                    (if merge-head
-                                       (cdr (ngit--commit-merge-editor repo message cleanup))
+                                       (cdr (ngit--commit-merge-editor
+                                             repo message cleanup author committer))
                                      (ngit-editor-commit-template repo message cleanup author committer amend allow-empty-message)))
                 (aset repo 6 nil))))
           (let* ((tree (ngit-ct-update repo root entries))
@@ -1173,7 +1183,16 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                   (unwind-protect
                       (progn
                         (when lock (setenv "GIT_INDEX_FILE" lock))
-                        (ngit-cmd-status repo '("--long")))
+                        (ngit-cmd-status repo '("--long"))
+                        (when pick-head
+                          (ngit--flush)
+                          (ngit-native-write-stderr
+                           (concat "The previous cherry-pick is now empty, possibly due to conflict resolution.\n"
+                                   "If you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\n"
+                                   "Otherwise, please use 'git "
+                                   (if (file-directory-p (expand-file-name "rebase-merge" (ngit-repo-gitdir repo)))
+                                       "rebase" "cherry-pick")
+                                   " --skip'\n"))))
                     (setenv "GIT_INDEX_FILE" saved)
                     (when lock (ngit-unlock lock)))
                   1)
@@ -1230,6 +1249,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                          (signal (car err) (cdr err))))))))))))))))
 
 (defvar ngit-commit-replay-action nil)
+(defvar ngit-commit-forced-action nil
+  "Reflog action of the command running commit for its own replay.")
 (defvar ngit-commit-replay-date nil)
 (defvar ngit-commit-fixup nil)
 
@@ -1277,7 +1298,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
          (body (ngit-i18n-commit-object repo body))
          (hex (ngit-hex (ngit-write-object repo "commit" body)))
          (first-line (substring message 0 (or (ngit--byte-pos message ?\n 0) (length message))))
-         (ref (ngit-update-head repo hex head committer
+         (ref (ngit-update-head repo hex head (or ngit-commit-reflog-ident committer)
                                 (concat (or ngit-commit-replay-action
                                             (cond (amend "commit (amend)")
                                               ((null head) "commit (initial)")

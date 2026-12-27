@@ -585,9 +585,15 @@ Bind it only around code that does not change the object store.")
                   "  (use \"git cherry-pick --skip\" to skip this patch)\n"
                   "  (use \"git cherry-pick --abort\" to cancel the cherry-pick operation)\n\n"))
     (when reverting
-      (ngit--emit "Revert currently in progress.\n"
-                  (if unmerged "  (fix conflicts and run \"git revert --continue\")\n"
-                    "  (run \"git revert --continue\" to continue)\n")
+      (let ((head (expand-file-name "REVERT_HEAD" (ngit-repo-gitdir repo))))
+        (setq head (and (file-exists-p head) (string-trim (ngit--read-file head))))
+        (ngit--emit (if head
+                        (concat "You are currently reverting commit " (ngit-abbrev repo head) ".\n")
+                      "Revert currently in progress.\n")
+                    (cond (unmerged "  (fix conflicts and run \"git revert --continue\")\n")
+                          (head "  (all conflicts fixed: run \"git revert --continue\")\n")
+                          (t "  (run \"git revert --continue\" to continue)\n"))))
+      (ngit--emit
                   "  (use \"git revert --skip\" to skip this patch)\n"
                   "  (use \"git revert --abort\" to cancel the revert operation)\n\n"))
     (when (ngit-config-bool repo "core.sparseCheckout" nil)

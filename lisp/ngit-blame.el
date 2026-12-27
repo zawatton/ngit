@@ -264,7 +264,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
   "Return the commits of an unfinished merge."
   (let ((file (expand-file-name "MERGE_HEAD" (ngit-repo-gitdir repo))))
     (when (file-exists-p file)
-      (mapcar #'ngit-commit (split-string (ngit--read-file file) "\n" t)))))
+      (mapcar (lambda (hex) (ngit-commit (ngit-peel repo hex 'commit)))
+              (split-string (ngit--read-file file) "\n" t)))))
 
 (defun ngit-blame--check-path (repo parents path)
   "Fail unless one of the commits PARENTS or the index has the file PATH."

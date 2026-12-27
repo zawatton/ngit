@@ -146,6 +146,9 @@ the name of its tag above it in a comment."
           ((null (cdr bodies)) (if (equal (cdar bodies) "") "" (concat "\n" (cdar bodies))))
           (t (concat "\n" (mapconcat (lambda (b) (concat "\n" (car b) (cdr b))) bodies ""))))))
 
+(defvar ngit-merge--credit)
+(declare-function ngit-merge--credit-lines "ngit-merge" (repo incoming))
+
 (defun ngit-octopus-message (repo descriptions head remotes messages log-count cleanup edit into-name names)
   "Like `ngit--merge-message' for the REMOTES named by DESCRIPTIONS.
 NAMES are what they were called, for the messages of tags."
@@ -166,7 +169,11 @@ NAMES are what they were called, for the messages of tags."
        (let ((commits (seq-remove (lambda (c) (cdr (ngit--c-parents c)))
                                   (ngit--merge-incoming repo head remote)))
              (i 0))
-         (setq msg (concat msg "\n* " (ngit-refname-text (aref p 3)) ":"
+         (setq msg (concat msg
+                           (if ngit-merge--credit
+                               (ngit-merge--credit-lines repo (ngit--merge-incoming repo head remote))
+                             "")
+                           "\n* " (ngit-refname-text (aref p 3)) ":"
                            (if (> (length commits) log-count)
                                (format " (%d commits)" (length commits)) "") "\n"))
          (dolist (c commits)

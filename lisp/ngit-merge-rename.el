@@ -26,6 +26,9 @@ merge.renameLimit still bounds its similarity search."
 (autoload 'ngit-merge-rename--candidates "ngit-merge-rename-candidates")
 (autoload 'ngit-merge-directory-map "ngit-merge-rename-candidates")
 
+(defvar ngit-merge-rename-minimum nil
+  "Rename score asked for by -Xfind-renames, or nil for the default.")
+
 (defun ngit-merge-rename-map (repo base side &optional other)
   "Return fresh (SOURCE . DESTINATION) pairs from BASE to SIDE."
   (let* ((limit (or (ngit-config-int repo "merge.renameLimit" nil)
@@ -35,10 +38,12 @@ merge.renameLimit still bounds its similarity search."
          (ngit-rename-limit-warning nil)
          (candidates (ngit-merge-rename--candidates repo (ngit-diff-trees repo base side)
                                                    base side other))
-         (changes (ngit-diffcore-rename repo (car candidates) limit))
+         (changes (ngit-diffcore-rename repo (car candidates) limit
+                                       ngit-merge-rename-minimum))
          (out nil))
     (when (cdr candidates)
-      (setq changes (ngit-diffcore-rename repo (append changes (cdr candidates)) limit)))
+      (setq changes (ngit-diffcore-rename repo (append changes (cdr candidates)) limit
+                                          ngit-merge-rename-minimum)))
     (dolist (c changes)
       (when (= (aref c 1) ?R) (push (cons (aref c 8) (aref c 0)) out)))
     (when ngit-rename-limit-warning

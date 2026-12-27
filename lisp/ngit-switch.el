@@ -113,6 +113,8 @@
     changes))
 
 (defvar ngit--switch-allow-merge nil)
+(defvar ngit--switch-keep-ignored nil
+  "Non-nil under --no-overwrite-ignore: an ignored file is not overwritten.")
 
 (autoload 'ngit--switch-merge-local "ngit-worktree-unpack")
 
@@ -264,6 +266,15 @@ KNOWN-UNTRACKED, when supplied, wraps an already expanded list of paths."
                          (string-prefix-p
                           (concat (string-remove-suffix "/" u) "/") path))
                      (push u collisions)))))))
+      (when ngit--switch-keep-ignored
+        (ngit-wt-setup (ngit-repo-toplevel repo))
+        (dolist (one planned)
+          (when (eq (car one) 'write)
+            (let ((path (aref (cadr one) 0)))
+              (when (and (not (ngit-index-lookup old path))
+                         (/= (ngit-wt-lstat-result path) -2)
+                         (not (member path collisions)))
+                (push path collisions))))))
       (dolist (path removed-check)
         (cond ((or (member path all-untracked)
                    (and (ngit-index-lookup old path) (not (gethash path dropped))))
