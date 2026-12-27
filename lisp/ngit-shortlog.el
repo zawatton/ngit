@@ -57,6 +57,51 @@
             (setq state 'identity name nil))))))
     (when name (funcall insert name ""))))
 
+(defun ngit-shortlog--ident-key (text start eol)
+  "Return \"NAME <MAIL>\" of the identity in TEXT from START to EOL.
+Nil stands for anything but one well formed identity."
+  (let ((gt (string-search ">" text start)))
+    (when (and gt (< gt eol))
+      (let ((next (string-search ">" text (1+ gt))))
+        (unless (and next (< next eol))
+          (substring text start (1+ gt)))))))
+
+(defun ngit-shortlog--header-key (data what)
+  "`ngit-shortlog--ident-key' of the WHAT header of commit DATA.
+Nil with an encoding header: equal bytes may be different names then."
+  (let* ((at (string-search what data))
+         (end (and at (string-search "\n\n" data))))
+    (when (and end (< at end)
+               (let ((encoding (string-search "\nencoding " data at)))
+                 (not (and encoding (< encoding end)))))
+      (let ((start (+ at (length what))))
+        (ngit-shortlog--ident-key data start (string-search "\n" data start))))))
+
+(defun ngit-shortlog--keys (repo commit specs date-mode)
+  "Expand each of SPECS, (FORMAT HEADER CACHE), for COMMIT.
+The result of these formats depends only on the name and mail of one
+identity: each is formatted once, and a commit read from the commit-graph
+is not parsed for an identity seen before."
+  (let* ((parsed (eq (ngit--c-parsed commit) t))
+         (data (unless parsed
+                 (let ((obj (ngit-read-object repo (ngit-unhex (ngit--c-hex commit)))))
+                   (and (eq (car obj) 'commit) (cdr obj))))))
+    (mapcar (lambda (spec)
+              (let* ((header (nth 1 spec))
+                     (id (cond
+                          (data (ngit-shortlog--header-key data header))
+                          (parsed (let ((ident (if (equal header "\nauthor ")
+                                                   (ngit--c-author commit)
+                                                 (ngit--c-committer commit))))
+                                    (ngit-shortlog--ident-key ident 0 (length ident)))))))
+                (or (and id (gethash id (nth 2 spec)))
+                    (progn
+                      (ngit-parse-commit-object repo commit)
+                      (let ((key (ngit-format-user commit (car spec) date-mode)))
+                        (when id (puthash id key (nth 2 spec)))
+                        key)))))
+            specs)))
+
 (defun ngit-shortlog-run (repo args)
   (let ((summary nil) (number nil) (email nil) wrap kinds formats trailers
         (date-mode '(normal)) pretty abbrev (grep nil) (grep-mode 'basic)
@@ -155,9 +200,19 @@
                  (puthash name group table))
                (setcar group (1+ (car group)))
                (unless summary (push (ngit-refname-bytes (ngit-shortlog--subject text)) (cdr group))))))
-          (ngit--pp-abbrev-format abbrev))
+          (ngit--pp-abbrev-format abbrev)
+          ;; A format or a trailer of the user's can show anything.
+          (formats-given (or formats trailers)))
       (when (memq 'author kinds) (push (if email "%aN <%aE>" "%aN") formats))
       (when (memq 'committer kinds) (push (if email "%cN <%cE>" "%cN") formats))
+      (if (and ngit-inspect--pending summary (not formats-given))
+          (let ((specs (mapcar (lambda (fmt)
+                                 (list fmt (if (string-prefix-p "%a" fmt) "\nauthor " "\ncommitter ")
+                                       (make-hash-table :test 'equal)))
+                               formats)))
+            (dolist (commit commits)
+              (dolist (key (delete-dups (ngit-shortlog--keys repo commit specs date-mode)))
+                (funcall insert key nil))))
       (if ngit-inspect--pending
           (dolist (commit commits)
             (let* ((subject (unless summary
@@ -170,7 +225,7 @@
                   (push (or (ngit-shortlog--identity value email) value) keys)))
               (dolist (key (delete-dups keys))
                 (funcall insert key (if (equal subject "") "<none>" subject)))))
-        (ngit-shortlog--stdin kinds email insert)))
+        (ngit-shortlog--stdin kinds email insert))))
     (dolist (name (sort names (lambda (a b)
                                 (let ((ac (car (gethash a table))) (bc (car (gethash b table))))
                                   (if (and number (/= ac bc)) (> ac bc) (string< a b))))))

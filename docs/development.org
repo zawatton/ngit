@@ -574,6 +574,21 @@ ngit only after 100 and not in unlimited walks that show bodies.  Git
 writes the graph from the objects, so the two agree on any graph it
 wrote.
 
+** History walks and ref listings
+
+- A listing of packed refs lowers each object name only when the file
+  held one in upper case (=ngit--packed-lower=); doing it for every name
+  was the largest part of listing 3,500 refs.
+- =describe= asks once per object for its type, which also says whether it
+  exists.
+- =shortlog -s= grouped by author or committer formats each identity
+  once and does not parse a commit whose identity it has seen.
+
+=test/history-refs-table.py= compares these commands with git, for SHA-1
+and SHA-256, with and without a commit graph and with broken refs.
+=string<= is slow on NeLisp only when its caller is interpreted, so time
+ngit after =tools/build-elc.sh=.
+
 ** Parallel patches
 
 =log= and =show= compute the patches and diffstats of a commit with

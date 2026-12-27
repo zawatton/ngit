@@ -22,6 +22,16 @@
   "Byte-indexed table: non-nil for hex digits of either case.
 The packed-refs scan accepts both, as its former case-folding regexp did.")
 
+(defconst ngit--lower-hex-digit-p
+  (let ((v (make-vector 256 nil)))
+    (dolist (c (string-to-list "0123456789abcdef")) (aset v c t))
+    v)
+  "Like `ngit--hex-digit-p', for lower case only.")
+
+(defvar ngit--packed-lower nil
+  "The packed-refs alist last parsed with every value in lower case.
+A listing of it need not copy each value to lower it.")
+
 (defun ngit-refname-bytes (name)
   "Return the bytes of NAME as used by Git's refs backend."
   (if (and (multibyte-string-p name) (/= (string-bytes name) (length name)))
@@ -51,24 +61,31 @@ The packed-refs scan accepts both, as its former case-folding regexp did.")
         cached
       (aset repo 4
             (let ((data (if cached (car cached) (ngit--packed-text repo)))
-                  (refs nil))
+                  (refs nil) (lower t))
               ;; Lines of the form "<40 hex digits> <name>"; peeled
               ;; ("^") and comment lines are skipped.  Scanned by hand: a
               ;; split and a regexp match per line cost milliseconds on
               ;; repositories with hundreds of refs.
-              (let ((n (length data)) (start 0) (hex ngit--hex-digit-p))
+              (let ((n (length data)) (start 0) (hex ngit--hex-digit-p)
+                    (low ngit--lower-hex-digit-p) (digits nil))
                 (while (< start n)
                   (let* ((eol (or (string-search "\n" data start) n))
                          (i start))
                     (when (> (- eol start) (1+ ngit-hash-hex))
+                      (while (and (< i (+ start ngit-hash-hex)) (let ((c (aref data i))) (and (< c 256) (aref low c))))
+                        (setq i (1+ i)))
+                      (setq digits (- i start))
                       (while (and (< i (+ start ngit-hash-hex)) (let ((c (aref data i))) (and (< c 256) (aref hex c))))
                         (setq i (1+ i)))
                       (when (and (= i (+ start ngit-hash-hex)) (= (aref data i) ?\s))
+                        (when (< digits ngit-hash-hex) (setq lower nil))
                         (push (cons (substring data (+ start 1 ngit-hash-hex) eol)
                                     (substring data start i))
                               refs)))
                     (setq start (1+ eol)))))
-              (or (nreverse refs) (list nil)))))))
+              (let ((alist (or (nreverse refs) (list nil))))
+                (when lower (setq ngit--packed-lower alist))
+                alist))))))
 
 (defun ngit--packed-search (data name)
   "Return the value of the first packed-refs line of DATA naming NAME.
@@ -465,6 +482,7 @@ directory walk found and for per-worktree names."
          (read-all (not (and (string-prefix-p "refs/" prefix)
                              (string-suffix-p "/" prefix)
                              (not (eq system-type 'windows-nt)))))
+         (lower (eq ngit--packed-lower (aref repo 4)))
          (out nil))
     (while (or packed loose)
       (let* ((pname (car (car packed)))
@@ -488,7 +506,7 @@ directory walk found and for per-worktree names."
                     (raw (setq reason 'broken))))
           (if (string= value ngit-hash-null)
               (setq reason 'broken)
-            (setq row (list name (downcase value) nil))))
+            (setq row (list name (if lower value (downcase value)) nil))))
         (when (and reason broken)
           (setq row (funcall broken name reason)))
         (when row (push row out))))

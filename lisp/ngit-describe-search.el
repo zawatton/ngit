@@ -16,18 +16,25 @@
       (vector hex (substring (car ref) 10) nil 0 hex))))
 
 (defvar ngit-describe--peeled (make-hash-table :test 'equal)
-  "Object name -> its peeled name; objects never change.")
+  "Object name -> its peeled name, or nil when it is missing.
+It is cleared for each run, so one entry also answers whether the object
+exists.")
 
 (defun ngit-describe--peel (repo hex)
-  "Like `ngit-peel' to a non-tag, but read only tags.
+  "Like `ngit-peel' to a non-tag, but read only tags; nil if HEX is missing.
 Many refs name the same object, and the type of a packed one is known from
-its entry headers."
-  (or (gethash hex ngit-describe--peeled)
-      (puthash hex
-               (if (eq (ngit--object-type repo hex) 'tag)
-                   (ngit-peel repo hex nil)
-                 hex)
-               ngit-describe--peeled)))
+its entry headers, which also tell that it is there."
+  (let ((known (gethash hex ngit-describe--peeled t)))
+    (if (not (eq known t))
+        known
+      (let* ((bin (ngit-unhex hex))
+             (type (or (ngit--packed-object-type repo bin 0)
+                       (and (ngit-object-exists-p repo bin)
+                            (car (ngit-read-object repo bin))))))
+        (puthash hex
+                 (cond ((eq type 'tag) (ngit-peel repo hex nil))
+                       (type hex))
+                 ngit-describe--peeled)))))
 
 (defun ngit-describe--name (repo ref all matches excludes)
   (let* ((path (car ref))
@@ -40,10 +47,12 @@ its entry headers."
                (or (not matches) (seq-some (lambda (p) (ngit-wildmatch p short)) matches))
                (not (seq-some (lambda (p) (ngit-wildmatch p short)) excludes)))
       (let* ((name (if all (substring path 5) short))
-             (data (if tag (ngit-describe--tag repo ref)
+             (data (if tag
+                       (and (ngit-object-exists-p repo (ngit-unhex (nth 1 ref)))
+                            (ngit-describe--tag repo ref))
                      (vector (ngit-describe--peel repo (nth 1 ref)) name nil 0 (nth 1 ref))))
-             (priority (cond ((aref data 2) 2) (tag 1) (t 0))))
-        (when (aref data 0)
+             (priority (cond ((and data (aref data 2)) 2) (tag 1) (t 0))))
+        (when (and data (aref data 0))
           (vector (aref data 0) name priority (aref data 3)
                   (cond ((not (aref data 2)) name)
                         (all (concat "tags/" (aref data 1)))
@@ -236,9 +245,9 @@ its entry headers."
         (throw 'ngit-describe-done (ngit-cmd-name-rev repo name-args t))))
     (setq matches (mapcar #'ngit-refname-bytes matches)
           excludes (mapcar #'ngit-refname-bytes excludes))
+    (clrhash ngit-describe--peeled)
     (dolist (r (ngit-list-refs repo (unless all "refs/tags/")))
-      (let* ((name (and (ngit-object-exists-p repo (ngit-unhex (nth 1 r)))
-                        (ngit-describe--name repo r all matches excludes)))
+      (let* ((name (ngit-describe--name repo r all matches excludes))
              (hex (and name (aref name 0)))
              (old (and hex (gethash hex known))))
         (when (and name (or (null old) (> (aref name 2) (aref old 2))
