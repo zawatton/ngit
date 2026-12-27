@@ -412,19 +412,7 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
 
 (defun ngit-add--hold-index-lock (repo)
   "Hold REPO's index lock with add's pre-pathspec failure behavior."
-  (let* ((index-file (ngit-index-file repo))
-         (lock-file (concat index-file ".lock")))
-    ;; NeLisp's write-region does not consistently surface EXCL when the
-    ;; destination already exists; check before the exclusive create too.
-    (when (file-exists-p lock-file)
-      (ngit--die (concat "fatal: Unable to create '%s': File exists.\n\n"
-                         "Another git process seems to be running in this repository, e.g.\n"
-                         "an editor opened by 'git commit'. Please make sure all processes\n"
-                         "are terminated then try again. If it still fails, a git process\n"
-                         "may have crashed in this repository earlier:\n"
-                         "remove the file manually to continue.")
-                 (expand-file-name lock-file)))
-    (ngit-repo-lock repo index-file)))
+  (ngit-repo-lock repo (ngit-index-file repo)))
 
 (defun ngit-add--embedded-hint (repo name)
   "Explain once per command that NAME is a repository nested in REPO."

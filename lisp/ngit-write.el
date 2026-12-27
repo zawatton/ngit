@@ -58,6 +58,17 @@
     (if shared (ngit--make-shared-directory path shared)
       (ngit-make-directory path t))))
 
+(defun ngit--create-exclusively (path)
+  "Create PATH as an empty file, or signal `file-already-exists'.
+Return nil on any other failure, which the caller's own write reports.
+Some NeLisp runtimes ignore the MUSTBENEW argument of `write-region' and
+overwrite the file, so a lock must not depend on it."
+  (let ((fd (ngit-native-fd-open (expand-file-name path)
+                                 (logior ngit-native--o-rdonly-cloexec #o301)
+                                 #o666)))
+    (cond ((>= fd 0) (ngit-native-fd-close fd) t)
+          ((= fd -17) (signal 'file-already-exists (list "File exists" path))))))
+
 (defun ngit-write-file (path data &optional excl append mode)
   "Write unibyte DATA to PATH; with EXCL, fail when PATH exists.
 With APPEND, append to PATH.  Preserve existing file permissions.
@@ -65,8 +76,11 @@ MODE overrides new file permissions; `defer' leaves them for the caller."
   (if (ngit-windows-p)
       (ngit-win-write-file path data excl append)
    (let ((new (and (not (eq mode 'defer)) (or excl (not (file-exists-p path)))))
-        (coding-system-for-write 'no-conversion))
-    (write-region data nil path append 'silent nil (and excl 'excl))
+        (coding-system-for-write 'no-conversion)
+        (created (and excl (ngit--create-exclusively path))))
+    (unless (and created (string= data ""))
+      (write-region data nil path append 'silent nil
+                    (and excl (not created) 'excl)))
     (when new
       (let ((mode (or mode (ngit-native-creation-mode #o666))))
         ;; Standalone write-region creates files as 0644, ignoring umask.
