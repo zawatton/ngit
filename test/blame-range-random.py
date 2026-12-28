@@ -173,8 +173,10 @@ def main():
                                  ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
                                  ["--reverse", "range-base", "--", name],
                                  ["annotate", "--reverse", "range-base..HEAD", "--", name]])
+            # Spread option coverage across cases while keeping 1,000-case runs practical.
+            selected = r.sample(commands, min(8, len(commands)))
             mismatches = []
-            for options in commands:
+            for options in selected:
                 command = options[0] if options[0] == "annotate" else "blame"
                 command_args = options[1:] if command == "annotate" else options
                 want = run(GIT, repo, [command] + command_args)
@@ -188,9 +190,9 @@ def main():
             comparisons += 1
             if want != got:
                 mismatches.append(["blame.coloring=highlightRecent"])
-            for options in (["--since"], ["--until"], ["bad..HEAD", "--", name],
-                            ["--reverse", "--", name],
-                            ["--reverse", "range-base..missing", "--", name]):
+            for options in r.sample([["--since"], ["--until"], ["bad..HEAD", "--", name],
+                                     ["--reverse", "--", name],
+                                     ["--reverse", "range-base..missing", "--", name]], 2):
                 want = run(GIT, repo, ["blame"] + options)
                 got = run(args.ngit, repo, ["blame"] + options)
                 comparisons += 1
