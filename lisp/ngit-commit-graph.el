@@ -131,6 +131,22 @@
                                       (+ oid-at (* (1+ i) ngit-hash-raw)))) out))
           (nreverse out))))))
 
+(defun ngit-commit-graph--write-locked (repo path data)
+  (ngit-create-directory (file-name-directory path) t)
+  (let ((lock (ngit-repo-lock repo path)))
+    (unwind-protect
+        (ngit-commit-lock lock data #o444)
+      (ngit-unlock lock))))
+
+(defun ngit-commit-graph--write-split-start (repo object-dir data)
+  (let* ((hash (ngit-hex (substring data (- (length data) ngit-hash-raw))))
+         (dir (expand-file-name "info/commit-graphs" object-dir))
+         (graph (expand-file-name (concat "graph-" hash ".graph") dir))
+         (chain (expand-file-name "commit-graph-chain" dir)))
+    (ngit-create-directory dir t)
+    (ngit-commit-graph--write-locked repo graph data)
+    (ngit-commit-graph--write-locked repo chain (concat hash "\n"))))
+
 (defun ngit-commit-graph--commits (repo &optional roots use-roots direct)
   (let ((roots (if use-roots roots
                  (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo)))))
@@ -217,6 +233,7 @@
     (cond
      ((equal sub "write")
       (let ((source nil) (roots nil) (append-graph nil)
+            (split nil)
             (object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil))
         (while args
@@ -240,6 +257,9 @@
                             (string-prefix-p (substring arg 2) "append")))
                    (setq append-graph t))
                   ((equal arg "--no-append") (setq append-graph nil))
+                  ((or (equal arg "--split") (equal arg "--split=no-merge"))
+                   (setq split t))
+                  ((equal arg "--no-split") (setq split nil))
                   ((string-prefix-p "--object-dir=" arg)
                    (setq object-dir-name (substring arg 13)
                          object-dir (expand-file-name object-dir-name)))
@@ -299,12 +319,10 @@
           (let* ((commits (ngit-commit-graph--commits repo roots
                                                        (memq source '(stdin-commits stdin-packs))
                                                        (memq source '(stdin-packs append))))
-                 (path graph-path))
-            (ngit-create-directory (file-name-directory path) t)
-            (let ((lock (ngit-repo-lock repo path)))
-              (unwind-protect
-                  (ngit-commit-lock lock (ngit-commit-graph--make repo commits) #o444)
-                (ngit-unlock lock)))))
+                 (data (ngit-commit-graph--make repo commits)))
+            (if split
+                (ngit-commit-graph--write-split-start repo object-dir data)
+              (ngit-commit-graph--write-locked repo graph-path data))))
         0)))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))

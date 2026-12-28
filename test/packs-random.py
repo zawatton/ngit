@@ -116,8 +116,12 @@ def one_case(ngit, seed, number, keep):
                               if os.path.exists(os.path.join(repo, path)) else None)
                              for path in (".git/info/refs", ".git/objects/info/packs",
                                           ".git/objects/info/commit-graph"))
+            split_dir = os.path.join(repo, ".git", "objects", "info", "commit-graphs")
+            split_metadata = tuple((name, open(os.path.join(split_dir, name), "rb").read())
+                                   for name in sorted(os.listdir(split_dir))
+                                   if os.path.isfile(os.path.join(split_dir, name))) if os.path.isdir(split_dir) else ()
             return tuple((p.returncode, p.stdout, p.stderr)
-                         for p in (objects, refs, index, work, count)) + metadata
+                         for p in (objects, refs, index, work, count)) + metadata + (split_metadata,)
         if state(ref_repo) != state(ngit_repo):
             print("seed=%d case=%d unpack-state options=%r" %
                   (seed, number, unpack_options), file=sys.stderr)
@@ -222,12 +226,16 @@ def one_case(ngit, seed, number, keep):
         shutil.copytree(source, ngit_graph)
         graph_mode = rng.choice(["--reachable", "--rea", "--stdin-commits",
                                  "--stdin-c", "--stdin-packs", "--stdin-p"])
-        append_graph = rng.randrange(2)
+        split_graph = rng.randrange(2)
+        append_graph = rng.randrange(2) if not split_graph else 0
         if append_graph:
             run(["git", "commit-graph", "write", "--reachable"], ref_graph)
             run([ngit, "commit-graph", "write", "--reachable"], ngit_graph)
         ref_graph_options = ["--object-dir=" + os.path.join(ref_graph, ".git", "objects"), graph_mode]
         ngit_graph_options = ["--object-dir=" + os.path.join(ngit_graph, ".git", "objects"), graph_mode]
+        if split_graph:
+            ref_graph_options.insert(1, "--split=no-merge")
+            ngit_graph_options.insert(1, "--split=no-merge")
         if append_graph:
             ref_graph_options.append("--append")
             ngit_graph_options.append("--append")
