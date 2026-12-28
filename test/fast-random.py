@@ -80,7 +80,7 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--no-data", "--show-original-ids"],
                       ["--no-show-original-ids"], ["--all"],
                       ["--all", "--no-data"], ["-M"], ["-M50%"],
-                      ["-M", "--no-data"]])
+                      ["-M", "--no-data"], ["-C"]])
 revision = "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD"
 git_result = call(["git", "fast-export"] + options + [revision], "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + [revision], "ngit-copy")
