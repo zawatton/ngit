@@ -128,13 +128,21 @@ def main():
                         ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
                         ["--no-color-lines", "HEAD", "--", "file.txt"],
                         ["--color-lines", "HEAD", "--", "file.txt"],
+                        ["--color-l", "HEAD", "--", "file.txt"],
                         ["--color-by-age", "HEAD", "--", "file.txt"],
+                        ["--color-b", "HEAD", "--", "file.txt"],
                         ["--no-color-by-age", "HEAD", "--", "file.txt"],
-                        ["--porcelain", "HEAD", "--", "file.txt"]]
+                        ["--color-lines", "--no-color-lines", "HEAD", "--", "file.txt"],
+                        ["-sw", "HEAD", "--", "file.txt"],
+                        ["-pne", "HEAD", "--", "file.txt"],
+                        ["--porcelain", "HEAD", "--", "file.txt"],
+                        ["annotate", "--first-parent", "HEAD", "--", "file.txt"]]
             mismatches = []
             for options in commands:
-                want = run(GIT, repo, ["blame"] + options)
-                got = run(args.ngit, repo, ["blame"] + options)
+                command = options[0] if options[0] == "annotate" else "blame"
+                command_args = options[1:] if command == "annotate" else options
+                want = run(GIT, repo, [command] + command_args)
+                got = run(args.ngit, repo, [command] + command_args)
                 if want != got:
                     mismatches.append(options)
             git(repo, "config", "blame.coloring", "highlightRecent")

@@ -27,6 +27,8 @@
 (defvar ngit-blame--range-boundaries nil)
 (defvar ngit-blame--range-since nil)
 (defvar ngit-blame--color-mode nil)
+(defvar ngit-blame--config-color-mode nil)
+(defvar ngit-blame--annotate-command nil)
 (defvar ngit-blame--reverse-target nil)
 
 (defvar ngit-diff--textconv)
@@ -356,16 +358,19 @@ As in Git, a file does not come from a symbolic link or the reverse."
           (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n"))))))
 
 (defun ngit-cmd-blame (repo args)
-  (let ((short nil) (email 'unset) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
+  (let* ((short nil) (email 'unset) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
         (reverse nil) (ngit-blame--reverse-target nil)
         (ngit-blame--first-parent nil) (ngit-blame--range-boundaries nil)
         (ngit-blame--range-since nil)
-        (color-mode (let ((setting (ngit-config-get repo "blame.coloring")))
-                      (and (member setting '("repeatedLines" "highlightRecent"))
-                           (intern setting))))
+        (ngit-blame--config-color-mode
+         (unless ngit-blame--annotate-command
+           (let ((setting (ngit-config-get repo "blame.coloring")))
+             (cond ((and setting (string-equal setting "repeatedLines")) 'repeatedLines)
+                   ((and setting (string-equal setting "highlightRecent")) 'highlightRecent)))))
+        (color-mode ngit-blame--config-color-mode)
         (color-option-mode nil))
     (while args
       (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
@@ -407,14 +412,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (progn (require 'ngit-blame-range)
                            (ngit-blame-range-option-p a "--color-by-age")))
                (setq color-mode 'highlightRecent color-option-mode 'highlightRecent))
-              ((and (string-prefix-p "--fi" a)
-                    (progn (require 'ngit-blame-range)
-                           (ngit-blame-range-option-p a "--first-parent")))
-               (setq ngit-blame--first-parent t))
-              ((and (string-prefix-p "--rev" a)
-                    (progn (require 'ngit-blame-range)
-                           (ngit-blame-range-option-p a "--reverse")))
-               (setq reverse t))
+              ((string= a "--first-parent") (setq ngit-blame--first-parent t))
+              ((string= a "--reverse") (setq reverse t))
               ((string= a "--no-minimal") (setq minimal nil))
               ((string-prefix-p "--date=" a) (setq date-spec (substring a 7)))
               ((string= a "--date")
@@ -424,12 +423,6 @@ As in Git, a file does not come from a symbolic link or the reverse."
                (require 'ngit-blame-range)
                (setq ngit-blame--range-since
                      (ngit-blame-range-parse-date (substring a (1+ (string-match "=" a))))))
-              ((and (or (string-prefix-p "--sin" a) (string-prefix-p "--aft" a))
-                    (progn (require 'ngit-blame-range)
-                           (or (ngit-blame-range-option-p a "--since")
-                               (ngit-blame-range-option-p a "--after"))))
-               (unless args (ngit--die "fatal: Option '%s' requires a value" a))
-               (setq ngit-blame--range-since (ngit-blame-range-parse-date (pop args))))
               ((member a '("--since" "--after"))
                (unless args
                  (require 'ngit-cli-options)
@@ -442,12 +435,6 @@ As in Git, a file does not come from a symbolic link or the reverse."
                ;; boundaries; the initial blame image still includes HEAD.
                (require 'ngit-blame-range)
                (ngit-blame-range-parse-date (substring a (1+ (string-match "=" a)))))
-              ((and (or (string-prefix-p "--unt" a) (string-prefix-p "--bef" a))
-                    (progn (require 'ngit-blame-range)
-                           (or (ngit-blame-range-option-p a "--until")
-                               (ngit-blame-range-option-p a "--before"))))
-               (unless args (ngit--die "fatal: Option '%s' requires a value" a))
-               (ngit-blame-range-parse-date (pop args)))
               ((member a '("--until" "--before"))
                (unless args
                  (require 'ngit-cli-options)
@@ -468,11 +455,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (progn (require 'ngit-blame-range)
                            (or (ngit-blame-range-option-p a "--no-color-lines")
                                (ngit-blame-range-option-p a "--no-color-by-age"))))
-               (when (or (and (eq color-option-mode 'repeatedLines)
-                              (ngit-blame-range-option-p a "--no-color-lines"))
-                         (and (eq color-option-mode 'highlightRecent)
-                              (ngit-blame-range-option-p a "--no-color-by-age")))
-                 (setq color-mode nil color-option-mode 'disabled)))
+               (setq color-mode ngit-blame--config-color-mode color-option-mode 'disabled))
               ((string= a "--abbrev") (setq abbrev nil))
               ((string= a "--no-abbrev") (setq abbrev 0))
               ((string-prefix-p "--contents=" a) (setq contents (substring a 11)))
@@ -695,6 +678,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (when (or (= (length text) 0) (/= (aref text (1- (length text))) ?\n)) (ngit--emit "\n")))
                   (setq first nil))))))))
       0)))
+
+(defun ngit-cmd-annotate (repo args)
+  "Run annotate-compatible blame on REPO with ARGS."
+  (let ((ngit-blame--annotate-command t))
+    (ngit-cmd-blame repo (cons "-c" args))))
 
 (provide 'ngit-blame)
 ;;; ngit-blame.el ends here
