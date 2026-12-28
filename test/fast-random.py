@@ -131,6 +131,9 @@ if any(arg.startswith("--signed-tags=") for arg in options):
         tags.append("v1")
 revision = (rng.choice(tags) if tags and "--all" not in options and rng.randrange(3) == 0 else
             "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD")
+tracked = [p.decode("utf-8") for p in
+           call(["git", "ls-files", "-z"], source).stdout.split(b"\0") if p]
+pathspecs = [rng.choice(tracked)] if tracked and rng.randrange(4) == 0 else []
 if any(arg.startswith("--import-marks=") for arg in options):
     for folder, exporter in (("git-copy", "git"), ("ngit-copy", ngit)):
         check(call([exporter, "fast-export", "--export-marks=marks", "HEAD"], folder), "seed marks")
@@ -142,8 +145,9 @@ if any(arg.startswith("--import-marks=") for arg in options):
         p = subprocess.run(["git", "commit", "-q", "-m", "after-marks"], cwd=folder,
                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         check(p, "commit after marks")
-git_result = call(["git", "fast-export"] + options + [revision], "git-copy")
-ngit_result = call([ngit, "fast-export"] + options + [revision], "ngit-copy")
+tail = ["--"] + pathspecs if pathspecs else []
+git_result = call(["git", "fast-export"] + options + [revision] + tail, "git-copy")
+ngit_result = call([ngit, "fast-export"] + options + [revision] + tail, "ngit-copy")
 export_path = next((arg.split("=", 1)[1] for arg in options
                     if arg.startswith("--export-marks=")), None)
 if export_path:
@@ -167,12 +171,12 @@ if (git_result.returncode, git_result.stdout, git_result.stderr) != \
     left, right = git_result.stdout, ngit_result.stdout
     first = next((i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]),
                  min(len(left), len(right)))
-    sys.stderr.write("seed=%d options=%r revision=%s statuses=%d/%d\n"
+    sys.stderr.write("seed=%d options=%r revision=%s paths=%r statuses=%d/%d\n"
                      "stdout lengths=%d/%d first-difference=%d tails=%r/%r\n"
                      "heads=%r/%r\n"
                      "around=%r/%r\n"
                      "stderr=%r/%r\n" %
-        (seed, options, revision, git_result.returncode, ngit_result.returncode,
+        (seed, options, revision, pathspecs, git_result.returncode, ngit_result.returncode,
          len(left), len(right), first, left[-120:], right[-120:],
          left[:140], right[:140],
          left[max(0, first - 80):first + 160], right[max(0, first - 80):first + 160],
