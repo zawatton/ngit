@@ -298,6 +298,41 @@ def one_case(ngit, seed, number, keep):
             print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        empty_source = os.path.join(root, "empty-source")
+        os.mkdir(empty_source)
+        run(["git", "init", "-q", "-b", "main", empty_source], empty_source)
+        empty_env = dict(ENV, GIT_AUTHOR_DATE="@946684800 +0000",
+                         GIT_COMMITTER_DATE="@946684800 +0000")
+        empty_commit = subprocess.run(["git", "commit", "--allow-empty", "-qm", "empty"],
+                                      cwd=empty_source, env=empty_env, input=b"",
+                                      capture_output=True, timeout=60)
+        if empty_commit.returncode:
+            raise RuntimeError("could not create empty graph commit: %r" % empty_commit.stderr)
+        empty_ref, empty_ngit = os.path.join(root, "empty-ref"), os.path.join(root, "empty-ngit")
+        shutil.copytree(empty_source, empty_ref)
+        shutil.copytree(empty_source, empty_ngit)
+        a = subprocess.run(["git", "commit-graph", "write", "--reachable", "--changed-paths"],
+                           cwd=empty_ref, env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "commit-graph", "write", "--reachable", "--changed-paths"],
+                           cwd=empty_ngit, env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d empty-changed-paths-write" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        empty_graph = ".git/objects/info/commit-graph"
+        if open(os.path.join(empty_ref, empty_graph), "rb").read() != open(os.path.join(empty_ngit, empty_graph), "rb").read():
+            print("seed=%d case=%d empty-changed-paths-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        for repo, program in ((empty_ref, "git"), (empty_ngit, ngit)):
+            checked = subprocess.run([program, "commit-graph", "verify"], cwd=repo,
+                                     env=ENV, capture_output=True, timeout=60)
+            if checked.returncode:
+                print("seed=%d case=%d empty-changed-paths-verify" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
         graph_paths = [os.path.join(repo, ".git", "objects", "info", "commit-graph")
                        for repo in (ref_graph, ngit_graph)]
         if all(os.path.exists(path) for path in graph_paths):
