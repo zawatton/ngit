@@ -353,8 +353,16 @@ means that many columns of the first line are already used."
 (defun ngit-format-patch--range-diff-text (repo previous current)
   "Render the range-diff from PREVIOUS to CURRENT."
   (require 'ngit-range-diff)
-  (let ((ngit--out nil))
-    (ngit-cmd-range-diff repo (list "--creation-factor=100" previous current))
+  (let* ((old-range
+          (if (string-match-p "\\.\\." previous)
+              previous
+            (let ((range (ngit-diff--range repo current))
+                  (tip (ngit-rev-try repo previous)))
+              (if (and (consp range) tip)
+                  (concat (car range) ".." tip)
+                previous))))
+         (ngit--out nil))
+    (ngit-cmd-range-diff repo (list "--creation-factor=100" old-range current))
     (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
 
 (defun ngit-format-patch--interdiff-text (repo previous commits &optional indent)

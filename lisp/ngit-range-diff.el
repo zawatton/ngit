@@ -254,10 +254,9 @@
       (while (>= j 0)
         (aset (aref table i) j
               (if (or (equal (aref old-keys i) (aref new-keys j))
-                      (and (equal (aref old-subjects i) (aref new-subjects j))
-                           (<= (ngit-range-diff--patch-similarity
-                                repo (nth i old) (nth j new) paths)
-                               creation-factor)))
+                      (<= (ngit-range-diff--patch-similarity
+                           repo (nth i old) (nth j new) paths)
+                          creation-factor))
                   (1+ (aref (aref table (1+ i)) (1+ j)))
                 (max (aref (aref table (1+ i)) j)
                      (aref (aref table i) (1+ j)))))
@@ -268,10 +267,9 @@
       (cond
        ((and (< i old-count) (< j new-count)
              (or (equal (aref old-keys i) (aref new-keys j))
-                 (and (equal (aref old-subjects i) (aref new-subjects j))
-                      (<= (ngit-range-diff--patch-similarity
-                           repo (nth i old) (nth j new) paths)
-                          creation-factor))))
+                 (<= (ngit-range-diff--patch-similarity
+                      repo (nth i old) (nth j new) paths)
+                     creation-factor)))
         (let* ((left (nth i old)) (right (nth j new))
                (same-patch (and (equal (aref old-keys i) (aref new-keys j))
                                 (equal (aref old-subjects i)

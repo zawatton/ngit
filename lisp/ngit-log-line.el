@@ -168,6 +168,9 @@
       (when found
         (when (and graph (not (member "--oneline" options)))
           (ngit--die "fatal: log -L --graph currently requires --oneline"))
+        (unless suppress
+          (unless (or (member "-p" options) (member "--patch" options))
+            (setq options (append options '("-p")))))
         (let ((text
                (let ((ngit--out nil))
                  (ngit--cmd-log-impl
