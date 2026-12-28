@@ -429,6 +429,21 @@ def one_case(ngit, seed, number, keep):
                 print("seed=%d case=%d multi-pack-index-stdin-packs-state" % (seed, number), file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
                 return False
+            before_ref = open(os.path.join(path_ref, midx), "rb").read()
+            before_ngit = open(os.path.join(path_ngit, midx), "rb").read()
+            a = subprocess.run(["git", "multi-pack-index", "write", "--stdin-packs"],
+                               cwd=path_ref, env=ENV, input=b"", capture_output=True, timeout=60)
+            b = subprocess.run([ngit, "multi-pack-index", "write", "--stdin-packs"],
+                               cwd=path_ngit, env=ENV, input=b"", capture_output=True, timeout=60)
+            if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+                print("seed=%d case=%d multi-pack-index-empty-stdin-packs" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+            if (open(os.path.join(path_ref, midx), "rb").read() != before_ref or
+                    open(os.path.join(path_ngit, midx), "rb").read() != before_ngit):
+                print("seed=%d case=%d multi-pack-index-empty-stdin-packs-state" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
             for repo, program in ((path_ref, "git"), (path_ngit, ngit)):
                 restored = subprocess.run([program, "multi-pack-index", "write"], cwd=repo,
                                           env=ENV, capture_output=True, timeout=60)

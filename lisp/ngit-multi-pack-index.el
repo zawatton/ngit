@@ -43,9 +43,9 @@
 (defun ngit-multi-pack-index--u64 (n)
   (concat (ngit-pack--u32 (ash n -32)) (ngit-pack--u32 (logand n #xffffffff))))
 
-(defun ngit-multi-pack-index--write-data (repo &optional selected)
+(defun ngit-multi-pack-index--write-data (repo &optional selected selected-p)
   (let* ((packs (ngit-repo-packs repo))
-         (packs (if selected
+         (packs (if selected-p
                     (seq-filter (lambda (pack)
                                   (member (file-name-nondirectory (aref pack 1)) selected))
                                 packs)
@@ -55,7 +55,9 @@
          (rows nil) (fanout (make-string 1024 0))
          (oidl (make-string 0 0)) (ooff (make-string 0 0))
          (pnam (make-string 0 0)) (count 0))
-    (unless packs (error "fatal: no pack files to index"))
+    (unless packs
+      (ngit-native-write-stderr "error: no pack files to index.\n")
+      (ngit--die-with 1 ""))
     (dolist (name pack-names) (setq pnam (concat pnam name (unibyte-string 0))))
     (while (/= (% (length pnam) 4) 0)
       (setq pnam (concat pnam (unibyte-string 0))))
@@ -226,7 +228,7 @@
                 (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
                               "\n" t)))
         (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
-               (data (ngit-multi-pack-index--write-data repo selected))
+               (data (ngit-multi-pack-index--write-data repo selected stdin-packs))
                (lock (ngit-repo-lock repo path)))
           (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))
           0)))
