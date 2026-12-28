@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Random differential checks for ngit show-related inspection commands."""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import tempfile
+import time
+
+BASE_ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+                LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
+                GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@x",
+                GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x")
+
+
+def run(argv, cwd):
+    p = subprocess.run(argv, cwd=cwd, env=BASE_ENV, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def snapshot(path):
+    return tuple(run(["git"] + args, path) for args in (
+        ["show-ref"], ["ls-files", "--stage", "-z"], ["status", "--porcelain=v2", "-z"],
+        ["count-objects", "-v"]))
+
+
+def seeds(text):
+    result = []
+    for part in text.split(","):
+        lo, sep, hi = part.partition("-")
+        result.extend(range(int(lo), int(hi if sep else lo) + 1))
+    return result
+
+
+def one_case(seed, case, ngit, keep):
+    rng = random.Random((seed << 32) ^ case)
+    path = tempfile.mkdtemp(prefix="ngit-show-")
+    run(["git", "init", "-q", "-b", "main", path], os.getcwd())
+    for i in range(rng.randrange(1, 8)):
+        with open(os.path.join(path, "file"), "a", encoding="utf-8") as f:
+            f.write("line %d %d\n" % (i, rng.randrange(1000)))
+        run(["git", "add", "file"], path)
+        env = dict(BASE_ENV, GIT_AUTHOR_DATE="170000000%d +0000" % (i % 10),
+                   GIT_COMMITTER_DATE="170000000%d +0000" % (i % 10))
+        subprocess.run(["git", "commit", "-qm", "case %d" % i], cwd=path, env=env,
+                       stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    refs = ["HEAD"] + ["HEAD~%d" % i for i in range(min(4, i + 1))]
+    rev = rng.choice(refs)
+    args = ["range-diff", rev, rev, rev]
+    before = snapshot(path)
+    want = run(["git"] + args, path)
+    got = run([ngit] + args, path)
+    after = snapshot(path)
+    if want != got or before != after:
+        print("seed %d case %d: %r" % (seed, case, args))
+        print("git status=%d ngit status=%d state_unchanged=%s" %
+              (want[0], got[0], before == after))
+        if want != got:
+            print("git stdout=%r stderr=%r" % (want[1], want[2]))
+            print("ngit stdout=%r stderr=%r" % (got[1], got[2]))
+        if keep:
+            print("kept %s" % path)
+        else:
+            shutil.rmtree(path)
+        return 1
+    shutil.rmtree(path)
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("ngit")
+    p.add_argument("--seeds", default="1")
+    p.add_argument("--seconds", type=float, default=0)
+    p.add_argument("--cases", type=int, default=20)
+    p.add_argument("--keep", action="store_true")
+    a = p.parse_args()
+    seed_list = seeds(a.seeds)
+    if a.cases < 1 or not seed_list:
+        p.error("--cases and --seeds must select at least one case and seed")
+    start = time.time()
+    total = failed = 0
+    n = 0
+    while n < len(seed_list) or (a.seconds and time.time() - start < a.seconds):
+        seed = seed_list[n] if n < len(seed_list) else seed_list[-1] + n - len(seed_list) + 1
+        for case in range(a.cases):
+            failed += one_case(seed, case, a.ngit, a.keep)
+            total += 1
+            if a.seconds and time.time() - start >= a.seconds:
+                break
+        n += 1
+        if a.seconds and time.time() - start >= a.seconds:
+            break
+    print("%d cases, %d differences" % (total, failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
