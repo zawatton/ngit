@@ -417,6 +417,90 @@ Honors GIT_DIR.  Signals an error outside a repository."
                    (mapcar #'ngit--open-pack
                            (sort (directory-files dir t "\\.idx\\'") #'string<)))))))
 
+(defvar ngit--midx-cache (make-hash-table :test 'equal)
+  "Validated multi-pack-index tables, keyed by path and file identity.")
+
+(defun ngit--midx-forget (repo)
+  "Forget the cached MIDX decision for REPO after a pack or MIDX mutation."
+  (remhash (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo))
+           ngit--midx-cache))
+
+(defun ngit--midx-table (repo)
+  "Return REPO's checked MIDX table, or nil when it is absent or unsafe."
+  (condition-case nil
+      (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
+         (cached (gethash path ngit--midx-cache :uncached)))
+    (if (not (eq cached :uncached))
+        (unless (eq cached :missing) cached)
+      (let ((table
+             (condition-case nil
+                 (let* ((attrs (and (file-exists-p path) (file-attributes path)))
+                        (size (and attrs (nth 7 attrs)))
+                        (data (and size (ngit-native-read-file path size)))
+                        (payload (and size (- size ngit-hash-raw)))
+                        (chunks (and data (>= size 12) (aref data 6)))
+                        (table-end (and chunks (+ 12 (* 12 (1+ chunks)))))
+                        entries)
+                   (when (and data (= (length data) size) (>= size (+ 24 ngit-hash-raw))
+                              (equal (substring data 0 4) "MIDX")
+                              (= (aref data 4) 1)
+                              (= (aref data 5) (if (= ngit-hash-raw 32) 2 1))
+                              (= chunks 4) (<= table-end payload)
+                              (equal (ngit-native-hash (substring data 0 payload))
+                                     (substring data payload)))
+                     (dotimes (i chunks)
+                       (let ((at (+ 12 (* i 12))))
+                         (push (cons (substring data at (+ at 4))
+                                     (+ (* (ngit--be32 data (+ at 4)) #x100000000)
+                                        (ngit--be32 data (+ at 8)))) entries)))
+                     (setq entries (nreverse entries))
+                     (let* ((names (mapcar #'car entries))
+                            (pnam (cdar entries)) (fanout (cdr (nth 1 entries)))
+                            (oidl (cdr (nth 2 entries))) (ooff (cdr (nth 3 entries)))
+                            (pack-count (ngit--be32 data 8))
+                            (count (and (equal names '("PNAM" "OIDF" "OIDL" "OOFF"))
+                                        (ngit--be32 data (+ fanout 1020)))))
+                       (when (and (= pnam table-end) (< pnam fanout) (< fanout oidl)
+                                  (< oidl ooff) (<= ooff payload)
+                                  (= (- oidl fanout) 1024)
+                                  (= (- ooff oidl) (* count ngit-hash-raw))
+                                  (= (- payload ooff) (* count 8)))
+                         (let ((pack-names (split-string (substring data pnam fanout) "\0" t)))
+                           (and (= (length pack-names) pack-count)
+                                (vector pack-names oidl ooff count data))))))
+               (error nil))))
+        (puthash path (or table :missing) ngit--midx-cache)
+        table))))
+    (error nil)))
+
+(defun ngit--midx-find-local-packed (repo bin)
+  "Return (PACK . INDEX-POS) for BIN via REPO's MIDX, or nil.
+Confirm the selected location against the pack's ordinary index."
+  (let ((table (ngit--midx-table repo)))
+    (when table
+      (let* ((pack-names (aref table 0)) (oidl (aref table 1))
+             (ooff (aref table 2)) (count (aref table 3)) (data (aref table 4))
+             (lo 0) (hi count) pos)
+        (while (< lo hi)
+          (let* ((mid (/ (+ lo hi) 2)) (at (+ oidl (* mid ngit-hash-raw)))
+                 (oid (substring data at (+ at ngit-hash-raw))))
+            (if (string< oid bin) (setq lo (1+ mid)) (setq hi mid))))
+        (setq pos lo)
+        (when (< pos count)
+          (let* ((at (+ oidl (* pos ngit-hash-raw)))
+                 (pack-id (ngit--be32 data (+ ooff (* pos 8))))
+                 (offset (ngit--be32 data (+ ooff (* pos 8) 4)))
+                 (name (nth pack-id pack-names))
+                 (pack (and name
+                            (seq-find (lambda (item)
+                                        (equal name (file-name-nondirectory (aref item 1))))
+                                      (ngit-repo-packs repo))))
+                 (index-pos (and pack (eq t (compare-strings data at (+ at ngit-hash-raw)
+                                                             bin 0 ngit-hash-raw))
+                                 (ngit--pack-find pack bin))))
+            (when (and index-pos (eql offset (ngit--pack-offset pack index-pos)))
+              (cons pack index-pos))))))))
+
 (defsubst ngit--pack-fanout (pack byte)
   "The number of PACK's names whose first byte is at most BYTE."
   (let ((fanout (aref pack 7)))
@@ -961,19 +1045,21 @@ table in NeLisp, so callers look lists up instead of iterating)."
 
 (defun ngit--find-local-packed (repo bin)
   "Return (PACK . POSITION) of BIN in REPO's packs, or nil."
-  (unless (and ngit--pack-order
-               (= (length ngit--pack-order) (length (ngit-repo-packs repo)))
-               (memq (car ngit--pack-order) (ngit-repo-packs repo)))
-    (setq ngit--pack-order (copy-sequence (ngit-repo-packs repo))))
-  (let ((packs ngit--pack-order) (found nil) (first t))
-    (while (and packs (not found))
-      (let* ((pack (car packs)) (pos (ngit--pack-find pack bin)))
-        (when pos
-          (setq found (cons pack pos))
-          (unless first
-            (setq ngit--pack-order (cons pack (delq pack ngit--pack-order))))))
-      (setq packs (cdr packs) first nil))
-    found))
+  (or (ngit--midx-find-local-packed repo bin)
+      (progn
+        (unless (and ngit--pack-order
+                     (= (length ngit--pack-order) (length (ngit-repo-packs repo)))
+                     (memq (car ngit--pack-order) (ngit-repo-packs repo)))
+          (setq ngit--pack-order (copy-sequence (ngit-repo-packs repo))))
+        (let ((packs ngit--pack-order) (found nil) (first t))
+          (while (and packs (not found))
+            (let* ((pack (car packs)) (pos (ngit--pack-find pack bin)))
+              (when pos
+                (setq found (cons pack pos))
+                (unless first
+                  (setq ngit--pack-order (cons pack (delq pack ngit--pack-order))))))
+            (setq packs (cdr packs) first nil))
+          found))))
 
 (defun ngit--find-packed (repo bin)
   (or (ngit--find-local-packed repo bin)

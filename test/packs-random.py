@@ -457,6 +457,29 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d multi-pack-index-verify" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        a = subprocess.run(["git", "cat-file", "-p", "HEAD"], cwd=path_ref,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "cat-file", "-p", "HEAD"], cwd=path_ngit,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d multi-pack-index-read" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        # A checksum-damaged MIDX must fall back to the verified pack indexes.
+        midx_ngit = os.path.join(path_ngit, midx)
+        valid_midx = open(midx_ngit, "rb").read()
+        os.chmod(midx_ngit, 0o644)
+        with open(midx_ngit, "wb") as damaged:
+            damaged.write(valid_midx[:-1] + bytes([valid_midx[-1] ^ 1]))
+        b = subprocess.run([ngit, "cat-file", "-p", "HEAD"], cwd=path_ngit,
+                           env=ENV, capture_output=True, timeout=60)
+        with open(midx_ngit, "wb") as restored:
+            restored.write(valid_midx)
+        os.chmod(midx_ngit, 0o444)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d damaged-multi-pack-index-read" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         loose_oids = []
         for contents in (b"alpha\n", b"beta\n"):
             made = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=path_ref,

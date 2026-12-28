@@ -101,6 +101,7 @@
 
 (defun ngit-maint--invalidate-packs (repo)
   (aset repo 3 nil)
+  (ngit--midx-forget repo)
   (setq ngit--pack-order nil)
   (clrhash ngit-native--sizes)
   (ngit-abbrev-forget))

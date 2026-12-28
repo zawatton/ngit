@@ -177,6 +177,7 @@
       (unwind-protect
           (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
         (ngit-unlock lock)))
+    (ngit--midx-forget repo)
     0))
 
 (defun ngit-multi-pack-index--global-options (repo args)
@@ -233,6 +234,7 @@
                (data (ngit-multi-pack-index--write-data repo selected stdin-packs))
                (lock (ngit-repo-lock repo path)))
           (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))
+          (ngit--midx-forget repo)
           0)))
      ((and (equal sub "verify") (null args))
       (let ((failure (ngit-multi-pack-index--verify-file
@@ -307,7 +309,8 @@
             (let ((lock (ngit-repo-lock repo path)))
               (unwind-protect
                   (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
-                (ngit-unlock lock))))
+                (ngit-unlock lock))
+              (ngit--midx-forget repo)))
           0))))
      (t (ngit--emit ngit-multi-pack-index--usage)
         (ngit--die-with 129 "")))))
