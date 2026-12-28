@@ -113,6 +113,16 @@ def command_case(rng, root, number, commands):
                         f.write("child %s\n" % name)
                 run(["git", "config", "maintenance.repo", "../r1"], base)
                 run(["git", "config", "--add", "maintenance.repo", "../r2"], base)
+        if command == "hook":
+            for base in (ref, ng):
+                hook_dir = os.path.join(base, ".git", "hooks")
+                os.makedirs(hook_dir, exist_ok=True)
+                hook = os.path.join(hook_dir, "post-checkout")
+                with open(hook, "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\nprintf 'hook:%s\\n' \"$1\"\nexit 7\n")
+                os.chmod(hook, 0o755)
+                with open(os.path.join(base, "input"), "w", encoding="utf-8") as f:
+                    f.write("stdin data\n")
     if command == "init-db":
         choices = [[], ["-q"], ["--bare"], ["--object-format=sha256"],
                    ["--initial-branch=topic"], ["--bad-option"], ["one", "two"], ["-h"]]
@@ -134,6 +144,12 @@ def command_case(rng, root, number, commands):
         choices = [["--config=maintenance.repo", "--", "status", "--short"],
                    ["--keep-going", "--config=maintenance.repo", "--",
                     "status", "--short"], ["-h"]]
+        args = rng.choice(choices)
+    elif command == "hook":
+        choices = [["run", "post-checkout", "--", "arg"],
+                   ["run", "--ignore-missing", "absent"],
+                   ["run", "--to-stdin=input", "post-checkout"],
+                   ["run", "absent"], ["run", "-h"], ["run", "--bad-option"]]
         args = rng.choice(choices)
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
@@ -183,7 +199,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

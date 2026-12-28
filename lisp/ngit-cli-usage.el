@@ -1295,6 +1295,13 @@
      "                          config key storing a list of repository paths\n"
      "    --[no-]keep-going     keep going even if command fails in a repository\n"
      "\n")
+    ("hook run"
+     "usage: git hook run [--ignore-missing] [--to-stdin=<path>] <hook-name> [-- <hook-args>]\n"
+     "\n"
+     "    --[no-]ignore-missing silently ignore missing requested <hook-name>\n"
+     "    --[no-]to-stdin <path>\n"
+     "                          file to read into hooks' stdin\n"
+     "\n")
     ("check-mailmap"
      "usage: git check-mailmap [<options>] <contact>...\n"
      "\n"
@@ -3137,6 +3144,7 @@
     ("column" . stdout)
     ("check-mailmap" . stdout)
     ("for-each-repo" . stdout)
+    ("hook run" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3146,6 +3154,7 @@
   '(
     ("check-mailmap" "--stdin" "--mailmap-file=" "--mailmap-blob=" "--no-stdin" "--no-mailmap-file" "--no-mailmap-blob")
     ("for-each-repo" "--config=" "--keep-going" "--no-keep-going")
+    ("hook run" "--ignore-missing" "--no-ignore-missing" "--to-stdin=")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")

@@ -942,11 +942,16 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-for-each-repo)
   (ngit-cmd-for-each-repo repo args))
 
+(defun ngit-cli-hook (repo args)
+  (require 'ngit-hook-command)
+  (ngit-cmd-hook repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("column" . ngit-cli-column)
     ("check-mailmap" . ngit-cli-check-mailmap)
     ("for-each-repo" . ngit-cli-for-each-repo)
+    ("hook" . ngit-cli-hook)
     ("init-db" . ngit-cmd-init)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)
