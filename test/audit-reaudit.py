@@ -409,7 +409,7 @@ def final_pull(repo, env):
             compare('round3-pull-multiple-' + word + '-' + specs[-1],
                     ['pull', '-q', '--rebase=' + word, 'origin', *specs], repo, env, mutate=True)
     env = env | dict(GIT_SEQUENCE_EDITOR='true', GIT_EDITOR='true')
-    for word, mode in (('merges', 'merges'), ('m', 'merges'),
+    for word, mode in (('merges', None), ('m', None),
                        ('interactive', 'interactive'), ('i', 'interactive')):
         for key in ('pull.rebase', 'branch.main.rebase'):
             compare('final-pull-divergent-' + key + '-' + word,
@@ -899,8 +899,8 @@ def round4_pull(repo, env):
             ]
             for name, config, opts in forms:
                 special = name in ('config-ff-cli-rebase', 'last-ff')
-                refusal = word if special and (shape == 'divergent' or
-                                               (shape == 'ahead' and word == 'interactive')) else None
+                refusal = word if (special and word == 'interactive' and
+                                   shape in ('divergent', 'ahead')) else None
                 argv = [a for value in config for a in ('-c', value)] + ['pull', '-q', *opts]
                 compare('round4-pull-' + shape + '-' + word + '-' + name,
                         argv, repo, env, mutate=True, refusal=refusal,
