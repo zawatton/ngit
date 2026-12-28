@@ -312,6 +312,7 @@
                                  ((string-suffix-p "\n\n" text) "") (t "\n"))
                       line "\n"))))))
 
+(defvar ngit-am--quiltimport nil)
 (defvar ngit-am--quiltimport-author nil)
 (defvar ngit-am--quiltimport-name nil)
 (defvar ngit-am--quiltimport-subject nil)
