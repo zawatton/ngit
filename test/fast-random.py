@@ -226,6 +226,42 @@ if (git_result.returncode, git_result.stdout, git_result.stderr) != \
          left[max(0, first - 80):first + 160], right[max(0, first - 80):first + 160],
          git_result.stderr, ngit_result.stderr))
     sys.exit(1)
+
+# Exercise fast-import's inline payload offsets, optional author, revision
+# expressions, and nested paths on the same randomly generated history.
+inline_data = ("payload-%d-%s\n" % (seed, "x" * rng.randrange(1, 12))).encode()
+inline_data_2 = ("copy-%d\n" % seed).encode()
+stream = (b"commit refs/heads/imported\n"
+          b"committer Fast Import <import@example.com> 1700003000 +0000\n"
+          b"data 15\ninline-imported\n"
+          b"from refs/heads/master^0\n"
+          b"deleteall\n"
+          b'M 100644 inline "new path"\n'
+          b"data %d\n" % len(inline_data) + inline_data + b"\n" +
+          b"M 100644 inline nested/file\n"
+          b"data %d\n" % len(inline_data_2) + inline_data_2 + b"\n")
+import_results = []
+for folder, importer in (("git-copy", "git"), ("ngit-copy", ngit)):
+    p = subprocess.run([importer, "fast-import", "--quiet", "--force"], cwd=folder,
+                       env=os.environ.copy(), input=stream, capture_output=True, timeout=30)
+    import_results.append((p.returncode, p.stdout, p.stderr))
+if import_results[0] != import_results[1]:
+    sys.stderr.write("seed=%d fast-import statuses=%d/%d stderr=%r/%r\n" %
+                     (seed, import_results[0][0], import_results[1][0],
+                      import_results[0][2], import_results[1][2]))
+    sys.exit(1)
+snapshots = []
+for folder, inspector in (("git-copy", "git"), ("ngit-copy", ngit)):
+    refs = call([inspector, "for-each-ref", "--format=%(refname) %(objectname)"], folder)
+    objects = call([inspector, "cat-file", "--batch-all-objects", "--batch-check"], folder)
+    if refs.returncode or objects.returncode:
+        sys.stderr.write("seed=%d fast-import snapshot failed: %r/%r\n" %
+                         (seed, refs.stderr, objects.stderr))
+        sys.exit(1)
+    snapshots.append((refs.stdout, objects.stdout))
+if snapshots[0] != snapshots[1]:
+    sys.stderr.write("seed=%d fast-import repository differs\n" % seed)
+    sys.exit(1)
 PY
 result=$?
 if test "$result" -ne 0 && test "${KEEP_ARG-0}" = 1; then
