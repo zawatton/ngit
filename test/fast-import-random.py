@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Random empty-commit fast-import comparisons against Git."""
 import argparse
+import difflib
 import os
 import random
 import re
@@ -83,7 +84,11 @@ def one_case(ngit, seed, keep):
         ngit_exported = run([ngit, "-C", source, "fast-export", "--all"], root)
         if ngit_exported.returncode: raise RuntimeError("ngit export: " + ngit_exported.stderr.decode())
         if (exported.stdout, exported.stderr) != (ngit_exported.stdout, ngit_exported.stderr):
-            raise RuntimeError("fast-export streams differ")
+            diff = "".join(difflib.unified_diff(
+                exported.stdout.decode("utf-8", "replace").splitlines(True),
+                ngit_exported.stdout.decode("utf-8", "replace").splitlines(True),
+                fromfile="git", tofile="ngit"))
+            raise RuntimeError("fast-export streams differ: " + diff[:700])
         mark_ids = re.findall(rb"^mark (:[0-9]+)$", exported.stdout, re.M)
         blob_ids = re.findall(rb"^blob\nmark (:[0-9]+)$", exported.stdout, re.M)
         stream = exported.stdout
