@@ -6,8 +6,10 @@
 (require 'ngit-update-ref)
 
 (defvar ngit-fast-import--marks nil)
+(defvar ngit-fast-import--imported-marks nil)
 (defvar ngit-fast-import--force nil)
 (defvar ngit-fast-import--failed nil)
+(defvar ngit-fast-import--pending-refs nil)
 
 (defun ngit-fast-import--ancestor-p (repo ancestor tip)
   "Return non-nil when ANCESTOR is reachable from commit TIP."
@@ -23,18 +25,25 @@
     found))
 
 (defun ngit-fast-import--update-commit-ref (repo ref hex)
-  "Update REF to commit HEX subject to fast-import's branch safety rule."
-  (let ((old (ngit-read-ref repo ref)))
-    (if (and (not ngit-fast-import--force)
-             (string-prefix-p "refs/heads/" ref)
-             old
-             (not (ngit-fast-import--ancestor-p repo old hex)))
-        (progn
-          (setq ngit-fast-import--failed t)
-          (ngit-native-write-stderr
-           (format "warning: Not updating %s (new tip %s does not contain %s)\n"
-                   ref hex old)))
-      (ngit-cmd-update-ref repo (list ref hex)))))
+  "Stage commit HEX as the final stream update for REF."
+  (puthash ref hex ngit-fast-import--pending-refs))
+
+(defun ngit-fast-import--finish-refs (repo)
+  "Apply staged refs after checking each final branch tip once."
+  (maphash
+   (lambda (ref hex)
+     (let ((old (ngit-read-ref repo ref)))
+       (if (and (not ngit-fast-import--force)
+                (string-prefix-p "refs/heads/" ref)
+                old
+                (not (ngit-fast-import--ancestor-p repo old hex)))
+           (progn
+             (setq ngit-fast-import--failed t)
+             (ngit-native-write-stderr
+              (format "warning: Not updating %s (new tip %s does not contain %s)\n"
+                      ref hex old)))
+         (ngit-cmd-update-ref repo (list ref hex)))))
+   ngit-fast-import--pending-refs))
 
 (defun ngit-fast-import--line (input pos)
   (let ((end (string-match "\n" input pos)))
@@ -180,10 +189,11 @@
                 (setq pos start end t))))))))
     (unless (and author committer message)
       (ngit--die "fatal: commit is missing author, committer, or data"))
-    (let* ((parent (and from (if (string-prefix-p ":" from)
-                                 (or (gethash from ngit-fast-import--marks)
-                                     (ngit--die "fatal: mark %s not declared" from))
-                               from)))
+    (let* ((parent (and from
+                        (if (string-prefix-p ":" from)
+                            (or (gethash from ngit-fast-import--marks)
+                                (ngit--die "fatal: mark %s not declared" from))
+                          from)))
            (entries (make-hash-table :test 'equal))
            (parent-object (and parent (ngit-read-object repo (ngit-unhex parent))))
            (parent-tree (and parent-object (ngit-header (ngit-parse-commit (cdr parent-object)) "tree")))
@@ -234,7 +244,8 @@
                            "author " author "\ncommitter " committer "\n"
                            (if encoding (concat "encoding " encoding "\n") "")
                            "\n" message))
-             (hex (ngit-hex (ngit-write-object repo "commit" data))))
+             (hex (or (and mark (gethash mark ngit-fast-import--imported-marks))
+                      (ngit-hex (ngit-write-object repo "commit" data)))))
       (when mark (puthash mark hex ngit-fast-import--marks))
       (ngit-fast-import--update-commit-ref repo ref hex)
       pos))))
@@ -244,11 +255,11 @@
     (when (string-prefix-p "from " (car item))
       (setq pos (cdr item))
       (let ((value (substring (car item) 5)))
-        (ngit-cmd-update-ref repo
-                             (list ref (if (string-prefix-p ":" value)
-                                           (or (gethash value ngit-fast-import--marks)
-                                               (ngit--die "fatal: mark %s not declared" value))
-                                         value)))))
+        (puthash ref (if (string-prefix-p ":" value)
+                         (or (gethash value ngit-fast-import--marks)
+                             (ngit--die "fatal: mark %s not declared" value))
+                       value)
+                 ngit-fast-import--pending-refs)))
     pos))
 
 (defun ngit-fast-import--store-tag (repo input pos name)
@@ -283,7 +294,10 @@
       (dolist (line (split-string (buffer-string) "\n" t))
         (unless (string-match "\\`\\(:[0-9]+\\) \\([0-9a-fA-F]+\\)\\'" line)
           (ngit--die "fatal: malformed marks file"))
-        (puthash (match-string 1 line) (downcase (match-string 2 line)) marks)))))
+        (let ((mark (match-string 1 line))
+              (oid (downcase (match-string 2 line))))
+          (puthash mark oid marks)
+          (puthash mark oid ngit-fast-import--imported-marks))))))
 
 (defun ngit-fast-import--marks-write (file marks)
   (let (keys)
@@ -323,8 +337,10 @@
     (let* ((input (ngit-native-read-stdin))
            (pos 0) (seen-command nil)
            (ngit-fast-import--marks (make-hash-table :test 'equal))
+           (ngit-fast-import--imported-marks (make-hash-table :test 'equal))
            (ngit-fast-import--force force)
-           (ngit-fast-import--failed nil))
+           (ngit-fast-import--failed nil)
+           (ngit-fast-import--pending-refs (make-hash-table :test 'equal)))
       (when import-marks (ngit-fast-import--marks-read import-marks ngit-fast-import--marks optional-marks))
       (while (< pos (length input))
         (let* ((item (ngit-fast-import--line input pos)) (line (car item)))
@@ -383,6 +399,7 @@
                  (ngit--die "fatal: unsupported feature '%s'" (substring line 8)))
                 ((string-prefix-p "option " line))
                 (t (ngit--die-with 128 "fatal: Unsupported command: %s" line)))))
+      (ngit-fast-import--finish-refs repo)
       (when export-marks (ngit-fast-import--marks-write export-marks ngit-fast-import--marks))
       (when pack-edges (with-temp-file pack-edges))
       (when stats (ngit-native-write-stderr "fast-import: 0 commits, 0 objects\n"))

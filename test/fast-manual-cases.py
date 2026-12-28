@@ -158,6 +158,8 @@ for name, args, data in imports:
         (np.returncode, np.stdout, np.stderr, ns.returncode, ns.stdout, ns.stderr, nsnap)):
         failures.append(name)
         explain(name, gp, np, gsnap, nsnap)
+        if name == "I11":
+            print("  git refs %r; ngit refs %r" % (gs.stdout, ns.stdout))
 
 print("fast-manual-cases: %d cases, %d differences" % (len(exports)+len(imports), len(failures)))
 for name in failures: print("DIFF " + name)
