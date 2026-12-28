@@ -419,6 +419,15 @@ Git damages a name in ISO-2022-JP when it splits the author line (=log
 =git archive='s =$Format$= expansion and bundle listings are not checked, and
 =%w= counts columns differently in text that is not valid UTF-8.
 
+The small-command hand matrix records the remaining scoped differences:
+=help -a= and =help -g= list ngit's command and guide names and point to the
+installed manuals instead of reproducing Git's catalog descriptions;
+=help --config= points to =git-config=; =refs migrate --ref-format=reftable=
+fails clearly because ngit stores files refs; and =bugreport= and =diagnose=
+write ngit's own report text. The hand matrix also records that reference
+Git 2.47.3 crashes for =diagnose --mode=all --no-suffix=; ngit does not copy
+that crash.
+
 Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 --git-dir, --work-tree and --bare (the last three only set GIT_DIR and
 GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
