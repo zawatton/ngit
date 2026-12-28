@@ -35,3 +35,14 @@ printf 'blob\nmark :1\ndata <<END\nhello\nEND\nget-mark :1\n' >delimited-stream
 (cd git-delimited && git fast-import --quiet <../delimited-stream >../git-mark)
 (cd ngit-delimited && "$ngit" fast-import --quiet <../delimited-stream >../ngit-mark)
 cmp git-mark ngit-mark
+
+mkdir git-options ngit-options
+git -C git-options init -q
+git -C ngit-options init -q
+(cd git-options && git fast-import --quiet --max-pack-size=1m --depth=10 \
+  --active-branches=3 --big-file-threshold=10 --date-format=raw \
+  --export-pack-edges=../git-edges <../stream)
+(cd ngit-options && "$ngit" fast-import --quiet --max-pack-size=1m --depth=10 \
+  --active-branches=3 --big-file-threshold=10 --date-format=raw \
+  --export-pack-edges=../ngit-edges <../stream)
+cmp git-edges ngit-edges

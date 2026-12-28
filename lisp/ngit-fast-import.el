@@ -245,7 +245,7 @@
 
 (defun ngit-cmd-fast-import (repo args)
   "Import the supported fast-import stream records into REPO."
-  (let ((quiet nil) (stats nil) import-marks export-marks optional-marks)
+  (let ((quiet nil) (stats nil) import-marks export-marks optional-marks pack-edges)
     (while args
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "fast-import"))
@@ -256,6 +256,20 @@
               ((equal arg "--import-marks-if-exists") (setq optional-marks t import-marks (pop args)))
               ((string-prefix-p "--import-marks=" arg) (setq import-marks (substring arg 15)))
               ((string-prefix-p "--export-marks=" arg) (setq export-marks (substring arg 15)))
+              ((equal arg "--export-pack-edges")
+               (unless (cdr args) (ngit--die-with 129 "fatal: option '%s' requires a value" arg))
+               (setq pack-edges (pop args)))
+              ((string-prefix-p "--export-pack-edges=" arg)
+               (setq pack-edges (substring arg 20)))
+              ((member arg '("--max-pack-size" "--big-file-threshold" "--depth"
+                             "--active-branches" "--date-format"))
+               (unless (cdr args) (ngit--die-with 129 "fatal: option '%s' requires a value" arg))
+               (pop args))
+              ((or (string-prefix-p "--max-pack-size=" arg)
+                   (string-prefix-p "--big-file-threshold=" arg)
+                   (string-prefix-p "--depth=" arg)
+                   (string-prefix-p "--active-branches=" arg)
+                   (string-prefix-p "--date-format=" arg)))
               ((member arg '("--force" "--allow-unsafe-features")))
               (t (ngit--die-with 129 "fatal: unknown option: %s" arg)))))
     (let* ((input (ngit-native-read-stdin))
@@ -316,6 +330,7 @@
                 ((string-prefix-p "option " line))
                 (t (ngit--die "fatal: unsupported fast-import command '%s'" line)))))
       (when export-marks (ngit-fast-import--marks-write export-marks ngit-fast-import--marks))
+      (when pack-edges (with-temp-file pack-edges))
       (when stats (ngit-native-write-stderr "fast-import: 0 commits, 0 objects\n"))
       0)))
 
