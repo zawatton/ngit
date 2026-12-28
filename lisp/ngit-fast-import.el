@@ -324,7 +324,11 @@
       (ngit-fast-import--fatal-crash repo input
                                      "fatal: commit is missing author, committer, or data"))
     (unless author (setq author committer))
-    (let* ((parent (and from (ngit-fast-import--resolve-mark-or-revision repo from)))
+    (let* ((parent (or (and from (ngit-fast-import--resolve-mark-or-revision repo from))
+                       (and (not from)
+                            (or (gethash ref ngit-fast-import--pending-refs)
+                                (condition-case nil (ngit-rev-parse repo ref)
+                                  (error nil))))))
            (entries (make-hash-table :test 'equal))
            (parent-object (and parent (ngit-read-object repo (ngit-unhex parent))))
            (parent-tree (and parent-object (ngit-header (ngit-parse-commit (cdr parent-object)) "tree")))
