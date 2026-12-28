@@ -385,6 +385,7 @@ def one_am(seed, case, ngit, git, keep):
             ("mail", "maildir", "mime", "mboxrd", "message-id", "scissors", "quoted-cr",
              "stgit", "hg", "show-current", "linked", "subdir", "bare"))
         object_format = random.Random("%s:am-format:%d" % (seed, case)).choice(("sha1", "sha256"))
+        file_name = random.Random("%s:am-name:%d" % (seed, case)).choice(("f", "café\tf"))
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
@@ -395,11 +396,11 @@ def one_am(seed, case, ngit, git, keep):
             run(init_args, folder)
             run([git, "config", "user.name", "A"], folder)
             run([git, "config", "user.email", "a@example.test"], folder)
-            with open(os.path.join(folder, "f"), "w") as f:
+            with open(os.path.join(folder, file_name), "w") as f:
                 f.write("base %d\n" % case)
-            run([git, "add", "f"], folder)
+            run([git, "add", file_name], folder)
             run([git, "commit", "-qm", "base"], folder)
-            with open(os.path.join(folder, "f"), "a") as f:
+            with open(os.path.join(folder, file_name), "a") as f:
                 f.write("patch %d\n" % case)
             run([git, "commit", "-qam", "change %d" % case], folder)
             _, patch, _ = run([git, "format-patch", "--stdout", "-1"], folder)
@@ -496,7 +497,7 @@ def one_apply(seed, case, ngit, git, keep):
     try:
         rng = random.Random("%s:apply:%d" % (seed, case))
         mode = rng.choice(("traditional", "zero", "recount", "directory", "eof", "strip-two",
-                           "subdir", "bare"))
+                           "subdir", "bare", "quoted", "linked"))
         object_format = random.Random("%s:apply-format:%d" % (seed, case)).choice(("sha1", "sha256"))
         results, states = [], []
         if mode == "zero":
@@ -545,11 +546,22 @@ def one_apply(seed, case, ngit, git, keep):
             if object_format == "sha256":
                 init_args.append("--object-format=sha256")
             run(init_args, folder)
-            target = os.path.join(folder, "subdir", "f") if mode == "subdir" else os.path.join(folder, "f")
+            file_name = "café\tf" if mode == "quoted" else "f"
+            target = (os.path.join(folder, "subdir", file_name) if mode == "subdir"
+                      else os.path.join(folder, file_name))
             if mode == "subdir":
                 os.makedirs(os.path.dirname(target))
             with open(target, "wb") as f:
                 f.write(base)
+            if mode in ("quoted", "linked"):
+                run([git, "config", "user.name", "A"], folder)
+                run([git, "config", "user.email", "a@example.test"], folder)
+                run([git, "add", file_name], folder)
+                run([git, "commit", "-qm", "base"], folder)
+                with open(target, "ab") as f:
+                    f.write(b"+++ new line\n")
+                _, patch, _ = run([git, "diff", "--binary"], folder)
+                run([git, "reset", "--hard", "-q"], folder)
             if mode == "directory":
                 os.mkdir(os.path.join(folder, "nest"))
                 with open(os.path.join(folder, "nest", "f"), "wb") as f:
@@ -557,11 +569,19 @@ def one_apply(seed, case, ngit, git, keep):
             with open(os.path.join(folder, "patch.diff"), "wb") as f:
                 f.write(patch)
             work_folder = os.path.join(folder, "subdir") if mode == "subdir" else folder
+            state_folder = folder
             if mode == "subdir":
+                args = ["apply", "../patch.diff"]
+            elif mode == "linked":
+                worktree_result = run([git, "worktree", "add", "-q", "--detach", "linked", "HEAD"], folder)
+                if worktree_result[0]:
+                    raise RuntimeError("worktree setup failed: %r" % (worktree_result,))
+                work_folder = os.path.join(folder, "linked")
+                state_folder = work_folder
                 args = ["apply", "../patch.diff"]
             code, out, err = run([tool] + args, work_folder)
             results.append((code, out, err))
-            states.append(repo_state(git, folder))
+            states.append(repo_state(git, state_folder))
         if results[0] == results[1] and states[0] == states[1]:
             return True, top, ["apply", "patch.diff"], results, states
         print("seed %s case %d apply" % (seed, case))
@@ -597,16 +617,17 @@ def one_format_patch(seed, case, ngit, git, keep):
             run(init_args, folder)
             run([git, "config", "user.name", "A"], folder)
             run([git, "config", "user.email", "a@example.test"], folder)
+            binary_name = rng.choice(("data.bin", "café\tbinary.bin"))
             data = bytes(rng.getrandbits(8) for _ in range(12000))
-            with open(os.path.join(folder, "data.bin"), "wb") as f:
+            with open(os.path.join(folder, binary_name), "wb") as f:
                 f.write(data)
             with open(os.path.join(folder, "note"), "w") as f:
                 f.write("base\n")
-            run([git, "add", "data.bin", "note"], folder)
+            run([git, "add", binary_name, "note"], folder)
             run([git, "commit", "-qm", "base"], folder)
             changed = bytearray(data)
             changed[4000:4010] = b"changed!!!"
-            with open(os.path.join(folder, "data.bin"), "wb") as f:
+            with open(os.path.join(folder, binary_name), "wb") as f:
                 f.write(changed)
             run([git, "commit", "-qam", "binary change"], folder)
             with open(os.path.join(folder, "note"), "a") as f:
