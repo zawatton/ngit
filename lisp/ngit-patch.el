@@ -1431,6 +1431,20 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
 
 ;;;###autoload
 (defun ngit-cmd-apply (repo args &optional input)
+  (let ((option-names '("--directory" "--recount" "--unidiff-zero" "--inaccurate-eof")))
+    (setq args
+          (mapcar (lambda (arg)
+                    (let* ((equal-pos (and (string-match "\\`\\(--[^=]+\\)=" arg)
+                                           (match-end 1)))
+                           (prefix (if equal-pos (substring arg 0 equal-pos) arg))
+                           (matches (and (string-prefix-p "--" prefix)
+                                         (not (member prefix option-names))
+                                         (seq-filter (lambda (name) (string-prefix-p prefix name))
+                                                     option-names))))
+                      (if (= (length matches) 1)
+                          (concat (car matches) (if equal-pos (substring arg equal-pos) ""))
+                        arg)))
+                  args)))
   (let ((check nil) (cached nil) (index nil) (reverse nil) (reject nil) (threeway nil)
         (favor nil) (stat nil) (numstat nil)
         (summary nil) (quiet nil) (verbose nil) (nul nil) (allow-empty nil)
