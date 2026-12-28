@@ -4,12 +4,61 @@
 
 (require 'ngit-write)
 (require 'ngit-update-ref)
+(require 'cl-lib)
+
+(declare-function ngit--days-from-civil "ngit-commit" (year month day))
 
 (defvar ngit-fast-import--marks nil)
 (defvar ngit-fast-import--imported-marks nil)
 (defvar ngit-fast-import--force nil)
 (defvar ngit-fast-import--failed nil)
 (defvar ngit-fast-import--pending-refs nil)
+(defvar ngit-fast-import--date-format "raw")
+
+(defun ngit-fast-import--rfc2822-date (date)
+  "Convert RFC2822 DATE to Git's raw timestamp and numeric timezone."
+  (unless (string-match
+           "\\`\\(?:[[:alpha:]]+, +\\)?\\([0-9][0-9]?\\) +\\([[:alpha:]]+\\) +\\([0-9][0-9][0-9][0-9]\\) +\\([0-9][0-9]:[0-9][0-9]:[0-9][0-9]\\) +\\([-+][0-9][0-9][0-9][0-9]\\|GMT\\|UTC\\)\\'"
+           date)
+    (ngit--die "fatal: invalid RFC2822 date '%s'" date))
+  (save-match-data (require 'ngit-commit))
+  (let* ((day (string-to-number (match-string 1 date)))
+         (month-name (downcase (match-string 2 date)))
+         (month (or (cl-position month-name
+                                 '("jan" "feb" "mar" "apr" "may" "jun"
+                                   "jul" "aug" "sep" "oct" "nov" "dec")
+                                 :test #'equal :key (lambda (s) (substring s 0 3)))
+                    (ngit--die "fatal: invalid RFC2822 date '%s'" date)))
+         (year (string-to-number (match-string 3 date)))
+         (clock (match-string 4 date))
+         (zone (match-string 5 date))
+         (hour (string-to-number (substring clock 0 2)))
+         (minute (string-to-number (substring clock 3 5)))
+         (second (string-to-number (substring clock 6 8)))
+         (offset (if (member zone '("GMT" "UTC")) 0
+                   (* (if (= (aref zone 0) ?-) -1 1)
+                      (+ (* 3600 (string-to-number (substring zone 1 3)))
+                         (* 60 (string-to-number (substring zone 3 5)))))))
+         (stamp (- (+ (* 86400 (ngit--days-from-civil year (1+ month) day))
+                       (* hour 3600) (* minute 60) second)
+                    offset)))
+    (format "%d %s" stamp
+            (if (member zone '("GMT" "UTC")) "+0000" zone))))
+
+(defun ngit-fast-import--ident-date (ident)
+  "Normalize the date suffix of fast-import identity IDENT."
+  (if (string-match "\\(.*> \\)\\(.*\\)\\'" ident)
+      (let ((prefix (match-string 1 ident)) (date (match-string 2 ident)))
+        (cond
+         ((equal date "now")
+          (unless (equal ngit-fast-import--date-format "now")
+            (ngit--die "fatal: invalid date '%s'" date))
+          (require 'ngit-commit)
+          (concat prefix (ngit--now-date)))
+         ((equal ngit-fast-import--date-format "rfc2822")
+          (concat prefix (ngit-fast-import--rfc2822-date date)))
+         (t ident)))
+    ident))
 
 (defun ngit-fast-import--ancestor-p (repo ancestor tip)
   "Return non-nil when ANCESTOR is reachable from commit TIP."
@@ -148,8 +197,10 @@
         (setq pos (cdr item))
         (cond ((string-match "\\`mark \\(:[0-9]+\\)\\'" line)
                (setq mark (match-string 1 line)))
-              ((string-prefix-p "author " line) (setq author (substring line 7)))
-              ((string-prefix-p "committer " line) (setq committer (substring line 10)))
+              ((string-prefix-p "author " line)
+               (setq author (ngit-fast-import--ident-date (substring line 7))))
+              ((string-prefix-p "committer " line)
+               (setq committer (ngit-fast-import--ident-date (substring line 10))))
               ((string-prefix-p "encoding " line) (setq encoding (substring line 9)))
               ((string-prefix-p "from " line) (setq from (substring line 5)))
               ((string-prefix-p "data " line)
@@ -268,7 +319,8 @@
       (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
         (setq pos (cdr item))
         (cond ((string-prefix-p "from " line) (setq target (substring line 5)))
-              ((string-prefix-p "tagger " line) (setq tagger (substring line 7)))
+              ((string-prefix-p "tagger " line)
+               (setq tagger (ngit-fast-import--ident-date (substring line 7))))
               ((string-prefix-p "data " line)
                (let ((payload (ngit-fast-import--data input start)))
                  (setq message (car payload) pos (cdr payload) done t)))
@@ -311,7 +363,7 @@
 
 (defun ngit-cmd-fast-import (repo args)
   "Import the supported fast-import stream records into REPO."
-  (let ((quiet nil) (stats nil) (force nil)
+  (let ((quiet nil) (stats nil) (force nil) (date-format "raw")
         import-marks export-marks optional-marks pack-edges alias-feature)
     (while args
       (let ((arg (pop args)))
@@ -328,21 +380,25 @@
                (setq pack-edges (pop args)))
               ((string-prefix-p "--export-pack-edges=" arg)
                (setq pack-edges (substring arg 20)))
+              ((string-prefix-p "--date-format=" arg)
+               (setq date-format (substring arg 14)))
               ((or (string-prefix-p "--max-pack-size=" arg)
                    (string-prefix-p "--big-file-threshold=" arg)
                    (string-prefix-p "--depth=" arg)
-                   (string-prefix-p "--active-branches=" arg)
-                   (string-prefix-p "--date-format=" arg)))
+                   (string-prefix-p "--active-branches=" arg)))
               ((equal arg "--force") (setq force t))
               ((equal arg "--allow-unsafe-features"))
               (t (ngit--die-with 128 "fatal: unknown option %s" arg)))))
+    (unless (member date-format '("raw" "rfc2822" "now"))
+      (ngit--die-with 128 "fatal: unknown --date-format argument %s" date-format))
     (let* ((input (ngit-native-read-stdin))
            (pos 0) (seen-command nil)
            (ngit-fast-import--marks (make-hash-table :test 'equal))
            (ngit-fast-import--imported-marks (make-hash-table :test 'equal))
            (ngit-fast-import--force force)
            (ngit-fast-import--failed nil)
-           (ngit-fast-import--pending-refs (make-hash-table :test 'equal)))
+           (ngit-fast-import--pending-refs (make-hash-table :test 'equal))
+           (ngit-fast-import--date-format date-format))
       (when import-marks (ngit-fast-import--marks-read import-marks ngit-fast-import--marks optional-marks))
       (while (< pos (length input))
         (let* ((item (ngit-fast-import--line input pos)) (line (car item)))

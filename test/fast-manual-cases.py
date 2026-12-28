@@ -49,6 +49,9 @@ force_base_stream = (
 force_update_stream = (
     b"commit refs/heads/main\nmark :2\nauthor A <a@x> 1700000001 +0000\n"
     b"committer C <c@x> 1700000001 +0000\ndata 1\nB\n\ndone\n")
+rfc_stream = (
+    b"commit refs/heads/main\nmark :1\nauthor A <a@x> Mon, 01 Jan 2024 00:00:00 +0000\n"
+    b"committer C <c@x> Mon, 01 Jan 2024 00:00:00 +0000\ndata 1\nx\n\ndone\n")
 
 exports = [
     ("E01", []), ("E02", ["HEAD"]), ("E03", ["--all"]),
@@ -102,6 +105,7 @@ imports = [
     ("I26", ["--quiet"], force_update_stream),
     ("I27", ["--quiet", "--force"], force_update_stream),
     ("I28", ["--quiet", "--import-marks-if-exists=absent"], stream),
+    ("I29", ["--quiet", "--date-format=rfc2822"], rfc_stream),
 ]
 
 failures = []
