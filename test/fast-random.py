@@ -52,14 +52,20 @@ check(call(["git", "config", "user.name", "Fast Export"], source), "name")
 check(call(["git", "config", "user.email", "fast@example.com"], source), "email")
 commit_count = rng.randrange(1, 5)
 for index in range(commit_count):
-    for path_index in range(rng.randrange(0, 5)):
-        name = "f%d" % rng.randrange(0, 7)
-        full = os.path.join(source, name)
-        if os.path.exists(full) and rng.randrange(5) == 0:
-            os.unlink(full)
-        else:
-            with open(full, "wb") as f:
-                f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(0, 90))))
+    tracked = call(["git", "ls-files"], source).stdout.decode().splitlines()
+    if index and tracked and rng.randrange(4) == 0:
+        old = rng.choice(tracked)
+        new = "renamed-%d-%d" % (index, seed)
+        check(call(["git", "mv", old, new], source), "rename")
+    else:
+        for path_index in range(rng.randrange(0, 5)):
+            name = "f%d" % rng.randrange(0, 7)
+            full = os.path.join(source, name)
+            if os.path.exists(full) and rng.randrange(5) == 0:
+                os.unlink(full)
+            else:
+                with open(full, "wb") as f:
+                    f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(0, 90))))
     check(call(["git", "add", "-A"], source), "add")
     env = os.environ.copy()
     env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % (1700000000 + seed + index)
@@ -73,7 +79,8 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--show-original-ids"], ["--no-data", "--full-tree"],
                       ["--no-data", "--show-original-ids"],
                       ["--no-show-original-ids"], ["--all"],
-                      ["--all", "--no-data"]])
+                      ["--all", "--no-data"], ["-M"], ["-M50%"],
+                      ["-M", "--no-data"]])
 revision = "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD"
 git_result = call(["git", "fast-export"] + options + [revision], "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + [revision], "ngit-copy")

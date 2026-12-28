@@ -59,7 +59,8 @@
   "Export the commit objects selected by ARGS to a basic fast-import stream."
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
-  (let ((no-data nil) (full-tree nil) (show-original-ids nil) (rest nil))
+  (let ((no-data nil) (full-tree nil) (show-original-ids nil)
+        (rename-score nil) (rest nil))
     (dolist (arg args)
       (cond ((equal arg "--no-data") (setq no-data t))
             ((equal arg "--data") (setq no-data nil))
@@ -67,6 +68,10 @@
             ((equal arg "--no-full-tree") (setq full-tree nil))
             ((equal arg "--show-original-ids") (setq show-original-ids t))
             ((equal arg "--no-show-original-ids") (setq show-original-ids nil))
+            ((equal arg "-M") (setq rename-score 30000))
+            ((and (string-match "\\`-M\\([0-9]+\\)%?\\'" arg)
+                  (<= (string-to-number (match-string 1 arg)) 100))
+             (setq rename-score (* 600 (string-to-number (match-string 1 arg)))))
             (t (push arg rest))))
     (setq args (nreverse rest))
   (when (null args)
@@ -101,14 +106,21 @@
              repo (ngit-unhex tree) ""
              (lambda (path mode bin)
                (push (ngit-fast-export--modify-command repo mode bin path marks) tree-lines)))
-          (dolist (change (ngit-diff-trees repo
+          (let ((changes (ngit-diff-trees repo
                                           (and parent-tree (ngit-unhex parent-tree))
-                                          (ngit-unhex tree)))
-            (if (= (aref change 1) ?D)
-                (push (concat "D " (ngit-quote-path (aref change 0)) "\n") tree-lines)
-              (push (ngit-fast-export--modify-command
-                     repo (aref change 4) (aref change 5) (aref change 0) marks)
-                    tree-lines))))
+                                          (ngit-unhex tree))))
+            (when rename-score
+              (require 'ngit-rename)
+              (setq changes (ngit-diffcore-rename repo changes nil rename-score)))
+            (dolist (change changes)
+              (cond ((= (aref change 1) ?D)
+                     (push (concat "D " (ngit-quote-path (aref change 0)) "\n") tree-lines))
+                    ((= (aref change 1) ?R)
+                     (push (format "R %s %s\n" (ngit-quote-path (aref change 8))
+                                   (ngit-quote-path (aref change 0))) tree-lines))
+                    (t (push (ngit-fast-export--modify-command
+                              repo (aref change 4) (aref change 5) (aref change 0) marks)
+                             tree-lines))))))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark commit-mark)
         (unless reset-sent
