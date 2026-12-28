@@ -39,6 +39,13 @@
           (ngit-fast-export--data (cdr obj) t)
           mark))))
 
+(defun ngit-fast-export--modify-command (repo mode bin path marks)
+  (format "M %o %s %s\n" mode
+          (if ngit-fast-export--no-data
+              (ngit-hex bin)
+            (ngit-fast-export--blob repo bin marks))
+          (ngit-quote-path path)))
+
 (defun ngit-fast-export--tree (repo tree marks)
   (let (lines)
     (ngit--flatten-tree
@@ -71,7 +78,8 @@
          (ngit-fast-export--show-original-ids show-original-ids)
          (commits (ngit-inspect--walk repo args t))
          (marks (make-hash-table :test 'equal))
-         (commit-mark (make-hash-table :test 'equal)))
+         (commit-mark (make-hash-table :test 'equal))
+         (reset-sent nil))
     (setq ngit-fast-export--next-mark 0)
     (dolist (c (reverse commits))
       (ngit-parse-commit-object repo c)
@@ -79,27 +87,42 @@
              (parsed (ngit-parse-commit (aref c 5)))
              (mark nil)
              (tree (ngit-header parsed "tree"))
+             (parent (car (ngit--c-parents c)))
+             (parent-tree (and parent
+                               (ngit-header
+                                (ngit-parse-commit
+                                 (cdr (ngit-read-object repo (ngit-unhex (ngit--c-hex parent)))))
+                                "tree")))
+             (initial-range (and parent (not (gethash (ngit--c-hex parent) commit-mark))))
              (tree-lines nil))
         ;; Emit unique blobs first, as required by fast-import.
-        (ngit--flatten-tree
-         repo (ngit-unhex tree) ""
-         (lambda (path mode bin)
-           (push (format "M %o %s %s\n" mode
-                         (if ngit-fast-export--no-data
-                             (ngit-hex bin)
-                           (ngit-fast-export--blob repo bin marks)) path) tree-lines)))
+        (if (or full-tree initial-range)
+            (ngit--flatten-tree
+             repo (ngit-unhex tree) ""
+             (lambda (path mode bin)
+               (push (ngit-fast-export--modify-command repo mode bin path marks) tree-lines)))
+          (dolist (change (ngit-diff-trees repo
+                                          (and parent-tree (ngit-unhex parent-tree))
+                                          (ngit-unhex tree)))
+            (if (= (aref change 1) ?D)
+                (push (concat "D " (ngit-quote-path (aref change 0)) "\n") tree-lines)
+              (push (ngit-fast-export--modify-command
+                     repo (aref change 4) (aref change 5) (aref change 0) marks)
+                    tree-lines))))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark commit-mark)
-        (ngit--emit "reset refs/heads/master\n"
-                    "commit refs/heads/master"
+        (unless reset-sent
+          (unless parent (ngit--emit "reset refs/heads/master\n"))
+          (setq reset-sent t))
+        (ngit--emit "commit refs/heads/master"
                     "\nmark " mark "\n")
         (when ngit-fast-export--show-original-ids
           (ngit--emit "original-oid " hex "\n"))
         (ngit--emit "author " (ngit-header parsed "author") "\n"
                     "committer " (ngit-header parsed "committer") "\n")
         (ngit-fast-export--data (plist-get parsed :message))
-        (when (ngit--c-parents c)
-          (ngit--emit "from " (gethash (ngit--c-hex (car (ngit--c-parents c))) commit-mark) "\n"))
+        (when (and parent (gethash (ngit--c-hex parent) commit-mark))
+          (ngit--emit "from " (gethash (ngit--c-hex parent) commit-mark) "\n"))
         (when full-tree (ngit--emit "deleteall\n"))
         (apply #'ngit--emit (nreverse tree-lines))
         (ngit--emit "\n")))

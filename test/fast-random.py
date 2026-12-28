@@ -50,17 +50,23 @@ source = os.path.abspath("source")
 check(call(["git", "init", "-q", "--initial-branch=master"], source), "init")
 check(call(["git", "config", "user.name", "Fast Export"], source), "name")
 check(call(["git", "config", "user.email", "fast@example.com"], source), "email")
-count = rng.randrange(0, 7)
-names = ["f%d" % i for i in range(count)]
-for name in names:
-    with open(os.path.join(source, name), "wb") as f:
-        f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(0, 90))))
-check(call(["git", "add", "-A"], source), "add")
-env = os.environ.copy()
-env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % (1700000000 + seed)
-p = subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "subject-%d" % seed],
-                   cwd=source, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
-check(p, "commit")
+commit_count = rng.randrange(1, 5)
+for index in range(commit_count):
+    for path_index in range(rng.randrange(0, 5)):
+        name = "f%d" % rng.randrange(0, 7)
+        full = os.path.join(source, name)
+        if os.path.exists(full) and rng.randrange(5) == 0:
+            os.unlink(full)
+        else:
+            with open(full, "wb") as f:
+                f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(0, 90))))
+    check(call(["git", "add", "-A"], source), "add")
+    env = os.environ.copy()
+    env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % (1700000000 + seed + index)
+    p = subprocess.run(["git", "commit", "-q", "--allow-empty", "-m",
+                        "subject-%d-%d" % (seed, index)], cwd=source, env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    check(p, "commit")
 for name in ("git-copy", "ngit-copy"):
     shutil.copytree(source, name)
 options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
@@ -68,12 +74,13 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--no-data", "--show-original-ids"],
                       ["--no-show-original-ids"], ["--all"],
                       ["--all", "--no-data"]])
-git_result = call(["git", "fast-export"] + options + ["HEAD"], "git-copy")
-ngit_result = call([ngit, "fast-export"] + options + ["HEAD"], "ngit-copy")
+revision = "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD"
+git_result = call(["git", "fast-export"] + options + [revision], "git-copy")
+ngit_result = call([ngit, "fast-export"] + options + [revision], "ngit-copy")
 if (git_result.returncode, git_result.stdout, git_result.stderr) != \
    (ngit_result.returncode, ngit_result.stdout, ngit_result.stderr):
-    sys.stderr.write("seed=%d options=%r\ngit: %d %r %r\nngit: %d %r %r\n" %
-        (seed, options, git_result.returncode, git_result.stdout, git_result.stderr,
+    sys.stderr.write("seed=%d options=%r revision=%s\ngit: %d %r %r\nngit: %d %r %r\n" %
+        (seed, options, revision, git_result.returncode, git_result.stdout, git_result.stderr,
          ngit_result.returncode, ngit_result.stdout, ngit_result.stderr))
     sys.exit(1)
 PY
