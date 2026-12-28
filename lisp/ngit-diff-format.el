@@ -152,12 +152,8 @@ run_diff_files, run_diff_index, and builtin_diff_tree entry points."
                text ngit-diff-format--line-prefix))))
     (if output
         (progn
-          (require 'ngit-write)
-          ;; An external diff writes to standard output all the same.
-          (when ngit--out-externals (setq text (ngit-diff-helper-expand text t)))
-          (ngit-write-file (expand-file-name
-                            output (or ngit--invocation-directory default-directory))
-                           text))
+          (require 'ngit-history-output)
+          (ngit-history-output-write-file output text))
       (ngit--emit text))
     status))
 

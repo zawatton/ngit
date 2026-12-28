@@ -350,7 +350,7 @@ means that many columns of the first line are already used."
            (parent (car (ngit--c-parents first))))
       (when parent (concat (ngit--c-hex parent) ".." (car (last commits)))))))
 
-(defun ngit-format-patch--range-diff-text (repo previous current)
+(defun ngit-format-patch--range-diff-text (repo previous current &optional creation-factor)
   "Render the range-diff from PREVIOUS to CURRENT."
   (require 'ngit-range-diff)
   (let* ((old-range
@@ -362,7 +362,8 @@ means that many columns of the first line are already used."
                   (concat (car range) ".." tip)
                 previous))))
          (ngit--out nil))
-    (ngit-cmd-range-diff repo (list "--creation-factor=100" old-range current))
+    (ngit-cmd-range-diff
+     repo (list (format "--creation-factor=%d" (or creation-factor 100)) old-range current))
     (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
 
 (defun ngit-format-patch--interdiff-text (repo previous commits &optional indent)
@@ -601,7 +602,7 @@ so the walk reports it under its own name."""
         (ngit-patch--moved-settings nil) (ngit-patch--moved-palette nil)
         (numbered nil) (outdir nil) (revisions nil) (literal nil) (max-count nil)
         (cover nil) (cover-mode nil) (description-file nil)
-        (range-diff nil) (interdiff nil)
+        (range-diff nil) (interdiff nil) (creation-factor 100)
         (series nil) (mail-options nil)
         (ngit-patch--signoff nil) (ngit-patch--boundary nil) (ngit-patch--attachment nil)
         (ngit-patch--file-name nil) (ngit-patch--zero-commit nil)
@@ -706,6 +707,19 @@ so the walk reports it under its own name."""
                (unless args (ngit--option-missing "format-patch" arg))
                (setq range-diff (pop args)))
               ((string= arg "--no-range-diff") (setq range-diff nil))
+              ((string-prefix-p "--creation-factor=" arg)
+               (let ((value (substring arg (length "--creation-factor="))))
+                 (unless (and (string-match-p "\\`[0-9]+\\'" value)
+                              (<= 1 (string-to-number value) 999))
+                   (ngit--die-with 129 "fatal: invalid creation factor: %s" value))
+                 (setq creation-factor (string-to-number value))))
+              ((string= arg "--creation-factor")
+               (unless args (ngit--option-missing "format-patch" arg))
+               (let ((value (pop args)))
+                 (unless (and (string-match-p "\\`[0-9]+\\'" value)
+                              (<= 1 (string-to-number value) 999))
+                   (ngit--die-with 129 "fatal: invalid creation factor: %s" value))
+                 (setq creation-factor (string-to-number value))))
               ((string-prefix-p "--interdiff=" arg)
                (setq interdiff (substring arg (length "--interdiff="))))
               ((string= arg "--interdiff")
@@ -924,7 +938,8 @@ so the walk reports it under its own name."""
                 (when range-diff
                   (setq mail
                         (ngit-format-patch--append-range-diff
-                         mail (ngit-format-patch--range-diff-text repo range-diff current)))))))
+                         mail (ngit-format-patch--range-diff-text
+                               repo range-diff current creation-factor)))))))
           (when series (setq mail (ngit-patch-series-cover series mail)))
           ;; print_signature already ends the cover with a blank line.
           (if (or stdout output-file) (ngit--emit mail)
@@ -950,7 +965,8 @@ so the walk reports it under its own name."""
                               (ngit-format-patch--range-spec repo commits))
                          (ngit-format-patch--append-range-diff
                           mail (ngit-format-patch--range-diff-text
-                                repo range-diff (ngit-format-patch--range-spec repo commits)))
+                                repo range-diff (ngit-format-patch--range-spec repo commits)
+                                creation-factor))
                        mail))
                (mail (if (and interdiff (not cover) (= num 1))
                          (ngit-format-patch--append-range-diff
