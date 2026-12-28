@@ -9,6 +9,12 @@
 
 (defconst ngit-cli--usage-texts
   '(
+    ("show-index"
+     "usage: git show-index [--object-format=<hash-algorithm>]\n"
+     "\n"
+     "    --[no-]object-format <hash-algorithm>\n"
+     "                          specify the hash algorithm to use\n"
+     "\n")
     ("commit-tree"
      "usage: git commit-tree <tree> [(-p <parent>)...]\n"
      "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
@@ -3091,6 +3097,7 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("show-index" "--object-format=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
@@ -3176,6 +3183,12 @@
 
 (defconst ngit-cli--option-error-usages
   '(
+    ("show-index"
+     "usage: git show-index [--object-format=<hash-algorithm>]\n"
+     "\n"
+     "    --[no-]object-format <hash-algorithm>\n"
+     "                          specify the hash algorithm to use\n"
+     "\n")
     ("stash"
      "usage: git stash list [<log-options>]\n"
      "   or: git stash show [-u | --include-untracked | --only-untracked] [<diff-options>] [<stash>]\n"

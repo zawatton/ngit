@@ -930,6 +930,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-receive-pack)
   (ngit-receive-pack args))
 
+(defun ngit-cli-show-index (repo args)
+  "Load the pack-index listing command on demand."
+  (require 'ngit-show-index)
+  (ngit-cmd-show-index repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -945,6 +950,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("rev-parse" . ngit-cmd-rev-parse)
     ("symbolic-ref" . ngit-cmd-symbolic-ref)
     ("show-ref" . ngit-cli-show-ref)
+    ("show-index" . ngit-cli-show-index)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)
