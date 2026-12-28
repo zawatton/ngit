@@ -995,4 +995,7 @@ modules loaded by need; =whatchanged= is =ngit--whatchanged= in =ngit-log.el=.
   whole, excluded content included, where ngit lists part of it or keeps it;
   the same files are reported by different lines.
 
-python3 test/mail-random.py "$NGIT" --commands mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport,am,apply,format-patch --seeds 473,991 --cases 500  # latest run: 1,000 cases, 54 differences (38 patch-id, 16 mailsplit); seed/case details in /tmp/ngit-mail-1000-final.log
+python3 /tmp/reap.py python3 test/mail-random.py "$NGIT" --commands mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport,am,apply,format-patch --seeds 473,991 --cases 500  # 1,000 cases, 29 differences, all binary patch-id; /tmp/ngit-mail-1000-current.log
+python3 /tmp/reap.py python3 test/mail-random.py "$NGIT" --commands mailsplit --seeds 473,991 --cases 500  # 1,000 cases, 0 differences
+python3 /tmp/reap.py python3 test/mail-hand-cases.py "$NGIT"  # 187 manual-derived cases; current differences: 50, 170, 185
+python3 /tmp/reap.py python3 test/mail-hand-cases.py "$NGIT" --list  # print the hand-case table in TSV form
