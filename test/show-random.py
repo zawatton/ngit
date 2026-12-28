@@ -87,6 +87,16 @@ def one_case(seed, case, ngit, keep):
     subprocess.run(["git", "commit", "-qm", "rename file"], cwd=path, env=BASE_ENV,
                    stdin=subprocess.DEVNULL, check=True, capture_output=True)
     run(["git", "checkout", "-q", "right"], path)
+    run(["git", "checkout", "-q", "-b", "line-shift"], path)
+    with open(os.path.join(path, "file"), "r+", encoding="utf-8") as f:
+        content = f.read()
+        f.seek(0)
+        f.write("inserted before range\n" + content)
+        f.truncate()
+    run(["git", "add", "file"], path)
+    subprocess.run(["git", "commit", "-qm", "insert before line range"], cwd=path,
+                   env=BASE_ENV, stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "right"], path)
     pick = rng.randrange(4)
     if pick == 0:
         args = ["range-diff", base_oid + "..left", base_oid + "..right"]
@@ -151,6 +161,9 @@ def one_case(seed, case, ngit, keep):
     rename_line_args = ["log", "-L1,1:renamed-file", "-s", "--oneline", "line-rename"]
     rename_line_want = run(["git"] + rename_line_args, path)
     rename_line_got = run([ngit] + rename_line_args, path)
+    shifted_line_args = ["log", "-L2,2:file", "-s", "--oneline", "line-shift"]
+    shifted_line_want = run(["git"] + shifted_line_args, path)
+    shifted_line_got = run([ngit] + shifted_line_args, path)
     old_patch = "left~1" if extra_branch == "left" else "left"
     new_patch = "right~1" if extra_branch == "right" else "right"
     interdiff_args = ["format-patch", "--stdout", "--cover-letter",
@@ -172,6 +185,7 @@ def one_case(seed, case, ngit, keep):
             or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
             or regexp_want != regexp_got or rename_line_want != rename_line_got
+            or shifted_line_want != shifted_line_got
             or interdiff_want != interdiff_got
             or only_want != only_got
             or multi_inter_want != multi_inter_got or before != after):

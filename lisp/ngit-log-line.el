@@ -51,7 +51,7 @@
   (let ((current commit) (result nil))
     (while current
       (ngit-parse-commit-object repo current)
-      (let ((parent (car (ngit--c-orig-parents current))) (changed nil))
+      (let ((parent (car (ngit--c-orig-parents current))) (changed nil) (next nil))
         (dolist (item ranges)
           (let* ((path (car item)) (range (cdr item))
                  (origin (ngit-blame--origin repo current path))
@@ -59,22 +59,34 @@
                   (and parent origin
                        (or (ngit-blame--same-path repo origin parent)
                            (ngit-blame--parent repo origin parent))))
-                 (lines (and origin
-                             (ngit-blame--lines
-                              (ngit-blame--blob repo (aref origin 2) path))))
                  (old-path (and parent-origin (aref parent-origin 1)))
-                 (old-lines (and parent-origin
-                                 (ngit-blame--lines
-                                  (ngit-blame--blob repo (aref parent-origin 2) old-path))))
-                 (i (car range)))
-            (while (and lines (< i (cdr range)) (not changed))
-              (when (or (not old-lines) (>= i (length old-lines))
-                        (not (equal (aref lines i) (aref old-lines i))))
-                (setq changed t))
-              (setq i (1+ i)))
-            (when old-path (setcar item old-path)))
+                 (selected nil) (i (car range)) (script nil) (mapped nil))
+            (when origin
+              (while (< i (cdr range))
+                (push (cons i i) selected)
+                (setq i (1+ i)))
+              (setq selected (ngit-blame-diff-ranges (nreverse selected))))
+            (when parent-origin
+              (setq script (ngit-blame--script repo parent-origin origin))
+              (let ((split (ngit-blame-diff-pass selected script)))
+                (dolist (pass (car split))
+                  (push (cons (nth 1 pass) (+ (nth 1 pass) (nth 2 pass))) mapped))
+                (when (cdr split) (setq changed t)))
+              (dolist (edit script)
+                (when (and (> (aref edit 3) 0)
+                           (< (car range) (+ (aref edit 1) (aref edit 3)))
+                           (< (aref edit 1) (cdr range)))
+                  (setq changed t)
+                  (when (> (aref edit 2) 0)
+                    (push (cons (aref edit 0) (+ (aref edit 0) (aref edit 2))) mapped))))
+              (when (and old-path mapped)
+                (let ((lo (car (car mapped))) (hi (cdr (car mapped))))
+                  (dolist (r (cdr mapped))
+                    (setq lo (min lo (car r)) hi (max hi (cdr r))))
+                  (push (cons old-path (cons lo hi)) next))))
+            (when (and origin (not parent-origin)) (setq changed t)))
           (when changed (push (ngit--c-hex current) result)))
-        (setq current parent)))
+        (setq ranges (nreverse next) current parent)))
     (nreverse result)))
 
 (defun ngit-log-line--run (repo args)
