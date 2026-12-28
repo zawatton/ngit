@@ -179,6 +179,9 @@ def one_case(seed, case, ngit, keep):
                             base_oid + "..right"]
     multi_inter_want = run(["git"] + multi_interdiff_args, path)
     multi_inter_got = run([ngit] + multi_interdiff_args, path)
+    follow_args = ["diff", "--follow", "right~1", "right", "--", "file"]
+    follow_want = run(["git"] + follow_args, path)
+    follow_got = run([ngit] + follow_args, path)
     after = snapshot(path)
     if (want != got or patch_want != patch_got or multi_want != multi_got
             or word_want != word_got or line_want != line_got
@@ -188,7 +191,8 @@ def one_case(seed, case, ngit, keep):
             or shifted_line_want != shifted_line_got
             or interdiff_want != interdiff_got
             or only_want != only_got
-            or multi_inter_want != multi_inter_got or before != after):
+            or multi_inter_want != multi_inter_got or follow_want != follow_got
+            or before != after):
         print("seed %d case %d: %r" % (seed, case, args))
         print("git status=%d ngit status=%d state_unchanged=%s" %
               (want[0], got[0], before == after))
@@ -214,6 +218,11 @@ def one_case(seed, case, ngit, keep):
                   (interdiff_only_args, only_want[0], only_got[0]))
             print("git stdout=%s stderr=%s" % (clipped(only_want[1]), clipped(only_want[2])))
             print("ngit stdout=%s stderr=%s" % (clipped(only_got[1]), clipped(only_got[2])))
+        if follow_want != follow_got:
+            print("diff-follow args=%r git=%d ngit=%d" %
+                  (follow_args, follow_want[0], follow_got[0]))
+            print("git stdout=%s stderr=%s" % (clipped(follow_want[1]), clipped(follow_want[2])))
+            print("ngit stdout=%s stderr=%s" % (clipped(follow_got[1]), clipped(follow_got[2])))
         if keep:
             print("kept %s" % path)
         else:
