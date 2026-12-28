@@ -431,6 +431,10 @@ outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/
 blame/ls-tree/ls-files/clean/rm/mv/checkout/reset/stash/check-ignore/archive,
 log -L, tag signing, diff-index -c/--cc.
 
+=fast-export= currently has only a checked single-commit, full-tree baseline;
+its documented options, tags, range fidelity and fast-import round trips are
+not implemented yet.
+
 The menus of =add -i= (=--interactive=), =commit --interactive= and
 =clean -i= read one answer per line, as patch mode does.  =clean -i= never
 deletes through a symbolic link which took a chosen folder's place, and at
