@@ -291,6 +291,8 @@ def one_patch_id(seed, case, ngit, git, keep):
         opts = (["--stable"] if stream_kind == 5 else
                 [] if config_mode else
                 [rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else [])
+        run_options = ([opts] if stream_kind < 6 else
+                       [["--stable"], ["--unstable"], ["--verbatim"]])
         results = []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
@@ -300,13 +302,18 @@ def one_patch_id(seed, case, ngit, git, keep):
                 run(["git", "config", "patchid.stable", "true"], folder)
             elif config_mode == 2:
                 run(["git", "config", "patchid.verbatim", "true"], folder)
-            results.append(run([tool, "patch-id"] + opts, folder, patch))
+            results.append([run([tool, "patch-id"] + mode, folder, patch)
+                            for mode in run_options])
         if results[0] == results[1]:
             return True, top, ["patch-id"] + opts, results, []
-        print("seed %s case %d patch-id args=%r input=%r" % (seed, case, opts, patch[:700]))
-        for label, x, y in zip(("status", "stdout", "stderr"), results[0], results[1]):
-            if x != y:
-                print("  %s git=%r ngit=%r" % (label, x if isinstance(x, int) else x[:300], y if isinstance(y, int) else y[:300]))
+        print("seed %s case %d patch-id args=%r input=%r" %
+              (seed, case, run_options, patch[:700]))
+        for mode, left, right in zip(run_options, results[0], results[1]):
+            for label, x, y in zip(("status", "stdout", "stderr"), left, right):
+                if x != y:
+                    print("  %r %s git=%r ngit=%r" %
+                          (mode, label, x if isinstance(x, int) else x[:300],
+                           y if isinstance(y, int) else y[:300]))
         if keep:
             print("  kept %s" % top)
         else:
