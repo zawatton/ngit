@@ -238,7 +238,6 @@
 (defun ngit-cmd-fast-export (repo args)
   "Export the commit objects selected by ARGS to a basic fast-import stream."
   (require 'ngit-cli-options)
-  (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
   (require 'ngit-paths)
   (require 'ngit-pathspec)
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
