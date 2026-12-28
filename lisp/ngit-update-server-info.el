@@ -21,7 +21,7 @@
                             (string-prefix-p (substring arg 5) "force")))))
           (push arg seen))
          ((equal arg "-h")
-          (ngit-native-write-stderr ngit-update-server-info--usage)
+          (ngit--emit ngit-update-server-info--usage)
           (ngit--die-with 129 ""))
          ((string-prefix-p "-" arg)
           (ngit-native-write-stderr

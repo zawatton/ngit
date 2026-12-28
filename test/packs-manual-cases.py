@@ -21,7 +21,7 @@ def run(program, cwd, args, data=b"", env=ENV):
                           capture_output=True, timeout=60)
 
 
-def state(repo):
+def state(repo, normalize_pack_list=True):
     found = []
     for parent, dirs, files in os.walk(repo):
         dirs.sort()
@@ -38,7 +38,8 @@ def state(repo):
                     content = stream.read()
                 if rel == "global-config":
                     content = content.replace(repo.encode(), b"<repo>")
-                if rel.replace(os.sep, "/").endswith("objects/info/packs"):
+                if (normalize_pack_list and
+                        rel.replace(os.sep, "/").endswith("objects/info/packs")):
                     # Pack checksums depend on compression and repack options.
                     # Compare the advertised pack count; object identity and
                     # types are compared independently below.

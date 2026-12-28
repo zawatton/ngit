@@ -218,10 +218,11 @@
         (split-string (ngit-native-read-file chain (ngit-native-file-size chain)) "\n" t)
       nil)))
 
-(defun ngit-commit-graph--write-split (repo object-dir selected &optional changed-paths)
+(defun ngit-commit-graph--write-split (repo object-dir selected &optional changed-paths replace)
   (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
          (chain-file (expand-file-name "commit-graph-chain" dir))
-         (base-hashes (ngit-commit-graph--split-hashes object-dir))
+         (old-hashes (ngit-commit-graph--split-hashes object-dir))
+         (base-hashes (unless replace old-hashes))
          (base-oids nil) (base-count 0)
          (old (make-hash-table :test 'equal)) all-commits new data hash path)
     (dolist (hash base-hashes)
@@ -242,7 +243,12 @@
       (ngit-create-directory dir t)
       (ngit-commit-graph--write-locked repo path data)
       (ngit-commit-graph--write-locked repo chain-file
-                                       (concat (mapconcat #'identity (append base-hashes (list hash)) "\n") "\n")))))
+                                       (concat (mapconcat #'identity (append base-hashes (list hash)) "\n") "\n"))
+      (when replace
+        (dolist (old-hash old-hashes)
+          (let ((old-path (expand-file-name (concat "graph-" old-hash ".graph") dir)))
+            (when (and (not (equal old-path path)) (file-exists-p old-path))
+              (ngit-delete-file old-path))))))))
 
 (defun ngit-commit-graph--verify-split (object-dir shallow)
   (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
@@ -285,6 +291,15 @@
         (let ((obj (ngit-read-object repo (ngit-unhex oid))))
           (when (eq (car obj) 'commit) (push (cons oid (cdr obj)) commits)))))
     (sort commits (lambda (a b) (string< (car a) (car b))))))
+
+(defun ngit-commit-graph--packed-commit-oids (repo)
+  "Return commit object IDs stored in REPO's existing packs."
+  (let (oids)
+    (dolist (pack (ngit-repo-packs repo))
+      (dolist (record (ngit-pack--scan (aref pack 0)))
+        (when (eq (aref record 6) 'commit)
+          (push (ngit-hex (aref record 8)) oids))))
+    (delete-dups oids)))
 
 (defun ngit-commit-graph--make (repo commits &optional all-commits base-oids base-hashes changed-paths)
   (let* ((count (length commits)) (index (make-hash-table :test 'equal))
@@ -394,7 +409,7 @@
     (cond
      ((equal sub "write")
       (let ((source nil) (roots nil) (append-graph nil) (changed-paths nil)
-            (split nil)
+            (split nil) (split-replace nil)
             (object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil))
         (while args
@@ -424,8 +439,10 @@
                    (setq changed-paths t))
                   ((equal arg "--no-changed-paths") (setq changed-paths nil))
                   ((or (equal arg "--split")
-                       (member arg '("--split=no-merge" "--split=replace")))
-                   (setq split t))
+                       (equal arg "--split=no-merge"))
+                   (setq split t split-replace nil))
+                  ((equal arg "--split=replace")
+                   (setq split t split-replace t))
                   ((member arg '("--progress" "--no-progress")) nil)
                   ((equal arg "--no-split") (setq split nil))
                   ((string-prefix-p "--object-dir=" arg)
@@ -457,8 +474,14 @@
                (old-oids (and append-graph (ngit-commit-graph--file-oids graph-path))))
         (when old-oids
           (setq roots (append old-oids roots))
-          (unless source (setq source 'append)))
-        (unless source (setq source 'reachable))
+          (unless source
+            (setq source 'append
+                  roots (append roots (ngit-commit-graph--packed-commit-oids repo)))))
+        ;; Without an explicit source, Git writes commits stored in packs.
+        ;; It does not walk refs to include loose commits.
+        (unless source
+          (setq source 'packed
+                roots (ngit-commit-graph--packed-commit-oids repo)))
         (when source
           (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
             (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
@@ -486,12 +509,13 @@
                       (push (ngit-hex (aref record 8)) roots)))))
               (setq roots (nreverse roots))))
           (let* ((commits (ngit-commit-graph--commits repo roots
-                                                       (memq source '(stdin-commits stdin-packs))
-                                                       (memq source '(stdin-packs append))))
+                                                       (memq source '(stdin-commits stdin-packs packed append))
+                                                       (memq source '(stdin-packs packed append))))
                  (data (and (not split) (ngit-commit-graph--make repo commits nil nil nil changed-paths))))
-            (if split
-                (ngit-commit-graph--write-split repo object-dir commits changed-paths)
-              (ngit-commit-graph--write-locked repo graph-path data))))
+            (when commits
+              (if split
+                  (ngit-commit-graph--write-split repo object-dir commits changed-paths split-replace)
+                (ngit-commit-graph--write-locked repo graph-path data)))))
         0)))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))

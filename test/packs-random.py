@@ -222,7 +222,7 @@ def one_case(ngit, seed, number, keep):
             print("kept=" + root, file=sys.stderr)
             return False
         ref_graph, ngit_graph = os.path.join(root, "ref-graph"), os.path.join(root, "ngit-graph")
-        graph_mode = rng.choice(["--reachable", "--rea", "--stdin-commits",
+        graph_mode = rng.choice(["default", "--reachable", "--rea", "--stdin-commits",
                                  "--stdin-c", "--stdin-packs", "--stdin-p"])
         split_graph = rng.randrange(2)
         split_base = split_tip = None
@@ -252,8 +252,11 @@ def one_case(ngit, seed, number, keep):
         if append_graph:
             run(["git", "commit-graph", "write", "--reachable"], ref_graph)
             run([ngit, "commit-graph", "write", "--reachable"], ngit_graph)
-        ref_graph_options = ["--object-dir=" + os.path.join(ref_graph, ".git", "objects"), graph_mode]
-        ngit_graph_options = ["--object-dir=" + os.path.join(ngit_graph, ".git", "objects"), graph_mode]
+        ref_graph_options = ["--object-dir=" + os.path.join(ref_graph, ".git", "objects")]
+        ngit_graph_options = ["--object-dir=" + os.path.join(ngit_graph, ".git", "objects")]
+        if graph_mode != "default":
+            ref_graph_options.append(graph_mode)
+            ngit_graph_options.append(graph_mode)
         if split_graph:
             ref_graph_options.insert(1, "--split=no-merge")
             ngit_graph_options.insert(1, "--split=no-merge")
@@ -298,6 +301,19 @@ def one_case(ngit, seed, number, keep):
             print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        if split_graph:
+            replace_options = ["commit-graph", "write", "--reachable", "--split=replace"]
+            a = subprocess.run(["git"] + replace_options, cwd=ref_graph, env=ENV,
+                               capture_output=True, timeout=60)
+            b = subprocess.run([ngit] + replace_options, cwd=ngit_graph, env=ENV,
+                               capture_output=True, timeout=60)
+            if ((a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr)
+                    or state(ref_graph) != state(ngit_graph)):
+                print("seed=%d case=%d commit-graph-split-replace" % (seed, number), file=sys.stderr)
+                print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+                print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
         empty_source = os.path.join(root, "empty-source")
         os.mkdir(empty_source)
         run(["git", "init", "-q", "-b", "main", empty_source], empty_source)
@@ -308,6 +324,21 @@ def one_case(ngit, seed, number, keep):
                                       capture_output=True, timeout=60)
         if empty_commit.returncode:
             raise RuntimeError("could not create empty graph commit: %r" % empty_commit.stderr)
+        loose_ref, loose_ngit = (os.path.join(root, "loose-commit-graph-ref"),
+                                 os.path.join(root, "loose-commit-graph-ngit"))
+        shutil.copytree(empty_source, loose_ref)
+        shutil.copytree(empty_source, loose_ngit)
+        a = subprocess.run(["git", "commit-graph", "write"], cwd=loose_ref,
+                           env=ENV, input=b"", capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "commit-graph", "write"], cwd=loose_ngit,
+                           env=ENV, input=b"", capture_output=True, timeout=60)
+        if ((a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr)
+                or state(loose_ref) != state(loose_ngit)):
+            print("seed=%d case=%d commit-graph-default-empty-packs" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         empty_ref, empty_ngit = os.path.join(root, "empty-ref"), os.path.join(root, "empty-ngit")
         shutil.copytree(empty_source, empty_ref)
         shutil.copytree(empty_source, empty_ngit)
