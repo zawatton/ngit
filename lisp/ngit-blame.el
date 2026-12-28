@@ -214,7 +214,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                 (when lines
                   (let ((copy (ngit-blame-move-copy-pass
                                repo (car pair) c (aref origin 1) new lines
-                               ngit-blame--copy-score ngit-blame--copy-level)))
+                               ngit-blame--copy-score ngit-blame--copy-level
+                               (delq nil (list (aref origin 1)
+                                               (and (cdr pair) (aref (cdr pair) 1)))))))
                     (setq lines (cdr copy))
                     (dolist (group (car copy))
                       (let ((source (ngit-blame--origin repo (nth 0 group) (nth 1 group))))
@@ -379,7 +381,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
           (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n"))))))
 
 (defun ngit-cmd-blame (repo args)
-  (let ((short nil) (email 'unset) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
+  (let ((short nil) (email 'unset) (porcelain nil) (porcelain-explicit nil)
+        (line-porcelain nil) (ranges nil) (space nil)
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
@@ -438,8 +441,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--incremental") (setq incremental t))
               ((string= a "--progress") (setq progress t))
               ((string= a "--no-progress") (setq progress nil))
-              ((string= a "--no-porcelain") (setq porcelain nil))
-              ((string= a "--no-line-porcelain") (setq line-porcelain nil))
+              ((string= a "--no-porcelain")
+               (setq porcelain nil porcelain-explicit t line-porcelain nil))
+              ((string= a "--no-line-porcelain")
+               (setq line-porcelain nil)
+               (unless porcelain-explicit (setq porcelain nil)))
               ((string= a "--no-contents") (setq contents nil))
               ;; Each of these asks for what is done without it.
               ((member a '("--no-ignore-rev" "--no-ignore-revs-file" "--no-color-lines"
@@ -453,7 +459,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                  (ngit-cli-options--missing-option-value "blame" a))
                (setq contents (pop args)))
               ((string= a "--line-porcelain") (setq porcelain t line-porcelain t))
-              ((member a '("--porcelain" "-p")) (setq porcelain t))
+              ((member a '("--porcelain" "-p")) (setq porcelain t porcelain-explicit t))
               ((string= a "-w") (setq space t))
               ((string= a "--textconv") (setq textconv t))
               ((string= a "--no-textconv") (setq textconv nil))
@@ -473,7 +479,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                    (ngit--die "unsupported blame option %s" a)))
               (t (setq positional (append positional (list a)))))))
     (when date-spec (ngit-parse-date-mode date-spec))
-    (unless (and positional (<= (length positional) 2)) (ngit--die "usage: git blame [rev] -- file"))
+    (unless (and positional (<= (length positional) 2)) (ngit--blame-usage))
+    (when (string-empty-p (car (last positional)))
+      (ngit--die "fatal: no such path '' in %s" (if (cdr positional) (car positional) "HEAD")))
     (when (and progress (or porcelain incremental))
       (ngit--die "fatal: --progress can't be used with --incremental or porcelain formats"))
     (let* ((email (if (eq email 'unset) (ngit-config-bool repo "blame.showemail" nil) email))
