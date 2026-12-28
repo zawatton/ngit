@@ -181,17 +181,52 @@
                         (if colored "\033[m" ""))))
           (cons new-header body-lines))))))
 
+(defun ngit-log-line--hunk-range (header ranges)
+  "Find the selected line range intersecting unified diff HEADER in RANGES."
+  (let ((plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" header)))
+    (when (string-match
+           "\\`@@ -\\([0-9]+\\)\\(,\\([0-9]+\\)\\)? +\\+\\([0-9]+\\)\\(,\\([0-9]+\\)\\)? @@"
+           plain)
+      (let* ((old-start (string-to-number (match-string 1 plain)))
+             (old-count (string-to-number (or (match-string 3 plain) "1")))
+             (new-start (string-to-number (match-string 4 plain)))
+             (new-count (string-to-number (or (match-string 6 plain) "1"))))
+        (let ((remaining ranges) (found nil))
+          (while remaining
+            (let* ((item (pop remaining))
+                   (lo (car (cdr item))) (hi (cdr (cdr item))))
+              (when (or (and (> old-count 0) (<= lo (+ old-start old-count -1))
+                             (>= hi old-start))
+                        (and (> new-count 0) (<= lo (+ new-start new-count -1))
+                             (>= hi new-start)))
+                (setq found
+                      (if found
+                          (cons (car found)
+                                (cons (min (car (cdr found)) lo)
+                                      (max (cdr (cdr found)) hi)))
+                        (cons (car item) (cons lo hi)))))))
+          found)))))
+
 (defun ngit-log-line--patch-output (text ranges)
   "Adjust ordinary diff TEXT to the metadata and line ranges in RANGES."
-  (let ((lines (split-string text "\n" nil)) (out nil)
-        (range (and (= (length ranges) 1) (cdar ranges))))
+  (let ((lines (split-string text "\n" nil)) (out nil) (path nil)
+        (single-range (and (= (length ranges) 1) (cdar ranges))))
     (when (and lines (string-empty-p (car (last lines))))
       (setq lines (butlast lines)))
     (while lines
       (let* ((line (pop lines))
              (plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" line)))
         (cond
-         ((and range (string-match-p "\\`@@ -" plain))
+         ((string-prefix-p "diff --git " plain)
+          (when (and out (not (string-empty-p (car out)))) (push "" out))
+          (when (string-match "\\`diff --git a/\\(.*\\) b/\\(.*\\)\\'" plain)
+            (setq path (match-string 2 plain))
+            (when (string-prefix-p "\"" path)
+              (require 'ngit-patch)
+              (setq path (ngit-patch--unquote path)))
+            (when (string-prefix-p "b/" path) (setq path (substring path 2))))
+          (push line out))
+         ((string-match-p "\\`@@ -" plain)
           (let ((body nil))
             (while (and lines
                         (let ((next (replace-regexp-in-string
@@ -199,7 +234,20 @@
                           (and (> (length next) 0)
                                (memq (aref next 0) '(?\s ?+ ?- ?\\)))))
               (push (pop lines) body))
-            (let ((trimmed (ngit-log-line--trim-hunk line (nreverse body) range)))
+            (let* ((eligible
+                    (if (and ranges
+                             (seq-every-p (lambda (item)
+                                            (equal (car item) (car (car ranges))))
+                                          ranges))
+                        ranges
+                      (seq-filter (lambda (item) (equal (car item) path)) ranges)))
+                   (range (cond (single-range single-range)
+                                ((= (length eligible) 1) (car eligible))
+                                (t (ngit-log-line--hunk-range line eligible))))
+                   (trimmed (and range
+                                 (ngit-log-line--trim-hunk
+                                  line (nreverse body)
+                                  (if single-range range (cdr range))))))
               (when trimmed
                 (push (car trimmed) out)
                 (dolist (body-line (cdr trimmed)) (push body-line out))))))
