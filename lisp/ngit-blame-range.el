@@ -85,10 +85,12 @@
             (right (substring revision (+ dots 2))))
         (when (or (string= left "") (string= right ""))
           (ngit--die "fatal: bad revision '%s'" revision))
+        (unless (and (ngit-rev-try repo left) (ngit-rev-try repo right))
+          (ngit--die "fatal: bad revision '%s'" revision))
         (cons right (ngit-blame-range-excluded repo left))))))
 
-(defun ngit-blame-range-map-line (line script)
-  "Map old LINE through a blame edit SCRIPT, or return nil if deleted."
+(defun ngit-blame-range-map-line (line script &optional old-lines new-lines)
+  "Map old LINE through SCRIPT, recognizing a uniquely moved equal line."
   (let ((delta 0) (edits script) (answer nil) (done nil))
     (while (and edits (not done))
       (let* ((edit (car edits)) (old (aref edit 0)) (new (aref edit 1))
@@ -99,7 +101,14 @@
           (setq answer nil done t))
          (t (setq delta (+ delta (- new-count old-count)) edits (cdr edits))))))
     (unless done (setq answer (+ line delta)))
-    answer))
+    (or answer
+        (when (and old-lines new-lines (< line (length old-lines)))
+          (let ((i 0) (found nil) (matches 0) (text (aref old-lines line)))
+            (while (< i (length new-lines))
+              (when (string= text (aref new-lines i))
+                (setq found i matches (1+ matches)))
+              (setq i (1+ i)))
+            (and (= matches 1) found))))))
 
 (defun ngit-blame-range-reverse-owners (repo start target path first-parent)
   "Return reverse blame owners for lines in START up to TARGET."
@@ -159,13 +168,20 @@
                      (parent-origin (if (string= ph start-hex) start
                                       (and parent-positions
                                            (ngit-blame--origin repo parent path))))
+                     (parent-lines (and parent-origin
+                                        (ngit-blame--lines
+                                         (ngit-blame--blob repo (aref parent-origin 2) path))))
+                     (next-lines (and next
+                                      (ngit-blame--lines
+                                       (ngit-blame--blob repo (aref next 2) path))))
                      (script (and parent-origin
                                   (ngit-blame--script repo parent-origin next))))
                 (when parent-positions
                   (dotimes (i (length lines))
                     (let ((pos (aref parent-positions i)))
                       (when (numberp pos)
-                        (let ((mapped (ngit-blame-range-map-line pos script)))
+                        (let ((mapped (ngit-blame-range-map-line
+                                       pos script parent-lines next-lines)))
                           (when (numberp mapped)
                             (aset next-positions i mapped)
                             (aset owners i (cons next mapped))))))))))

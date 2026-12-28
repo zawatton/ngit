@@ -111,6 +111,7 @@ def main():
     seed = int(os.environ.get("NGIT_RANGE_SEED", int.from_bytes(os.urandom(8), "big")))
     count = 0
     failures = 0
+    comparisons = 0
     deadline = time.monotonic() + max(1, args.seconds)
     while count < args.seeds and time.monotonic() < deadline:
         case_seed = seed + count
@@ -123,19 +124,25 @@ def main():
                         ["--since=2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
                         ["--until=2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
                         ["--reverse", "range-base..HEAD", "--", "file.txt"],
+                        ["--reverse", "--first-parent", "range-base..HEAD", "--", "file.txt"],
                         ["--reverse", "range-base", "--", "file.txt"],
                         ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
                         ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
                         ["--no-color-lines", "HEAD", "--", "file.txt"],
+                        ["--no-color-l", "HEAD", "--", "file.txt"],
                         ["--color-lines", "HEAD", "--", "file.txt"],
                         ["--color-l", "HEAD", "--", "file.txt"],
                         ["--color-by-age", "HEAD", "--", "file.txt"],
                         ["--color-b", "HEAD", "--", "file.txt"],
                         ["--no-color-by-age", "HEAD", "--", "file.txt"],
+                        ["--no-color-b", "HEAD", "--", "file.txt"],
                         ["--color-lines", "--no-color-lines", "HEAD", "--", "file.txt"],
                         ["-sw", "HEAD", "--", "file.txt"],
                         ["-pne", "HEAD", "--", "file.txt"],
                         ["--porcelain", "HEAD", "--", "file.txt"],
+                        ["--color-by-age", "--porcelain", "HEAD", "--", "file.txt"],
+                        ["annotate", "--reverse", "range-base..HEAD", "--", "file.txt"],
+                        ["annotate", "--color-lines", "HEAD", "--", "file.txt"],
                         ["annotate", "--first-parent", "HEAD", "--", "file.txt"]]
             mismatches = []
             for options in commands:
@@ -143,12 +150,23 @@ def main():
                 command_args = options[1:] if command == "annotate" else options
                 want = run(GIT, repo, [command] + command_args)
                 got = run(args.ngit, repo, [command] + command_args)
+                comparisons += 1
                 if want != got:
                     mismatches.append(options)
             git(repo, "config", "blame.coloring", "highlightRecent")
-            if run(GIT, repo, ["blame", "HEAD", "--", "file.txt"]) != run(
-                    args.ngit, repo, ["blame", "HEAD", "--", "file.txt"]):
+            want = run(GIT, repo, ["blame", "HEAD", "--", "file.txt"])
+            got = run(args.ngit, repo, ["blame", "HEAD", "--", "file.txt"])
+            comparisons += 1
+            if want != got:
                 mismatches.append(["blame.coloring=highlightRecent"])
+            for options in (["--since"], ["--until"], ["bad..HEAD", "--", "file.txt"],
+                            ["--reverse", "--", "file.txt"],
+                            ["--reverse", "range-base..missing", "--", "file.txt"]):
+                want = run(GIT, repo, ["blame"] + options)
+                got = run(args.ngit, repo, ["blame"] + options)
+                comparisons += 1
+                if want != got:
+                    mismatches.append(["error"] + options)
             if mismatches:
                 failures += 1
                 print("DIFF seed=%d case=%d args=%r" %
@@ -170,7 +188,8 @@ def main():
                 import shutil
                 shutil.rmtree(repo, ignore_errors=True)
         count += 1
-    print("blame-range-random: %d cases, %d differences" % (count, failures))
+    print("blame-range-random: seed=%d %d cases, %d comparisons, %d differences" %
+          (seed, count, comparisons, failures))
     return 1 if failures or count == 0 else 0
 
 

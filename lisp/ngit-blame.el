@@ -407,13 +407,17 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((and (string-prefix-p "--col" a)
                     (progn (require 'ngit-blame-range)
                            (ngit-blame-range-option-p a "--color-lines")))
-               (setq color-mode 'repeatedLines color-option-mode 'repeatedLines))
+               (unless ngit-blame--annotate-command
+                 (setq color-mode 'repeatedLines color-option-mode 'repeatedLines)))
               ((and (string-prefix-p "--col" a)
                     (progn (require 'ngit-blame-range)
                            (ngit-blame-range-option-p a "--color-by-age")))
-               (setq color-mode 'highlightRecent color-option-mode 'highlightRecent))
+               (unless ngit-blame--annotate-command
+                 (setq color-mode 'highlightRecent color-option-mode 'highlightRecent)))
               ((string= a "--first-parent") (setq ngit-blame--first-parent t))
-              ((string= a "--reverse") (setq reverse t))
+              ((string= a "--reverse")
+               (require 'ngit-blame-range)
+               (setq reverse t))
               ((string= a "--no-minimal") (setq minimal nil))
               ((string-prefix-p "--date=" a) (setq date-spec (substring a 7)))
               ((string= a "--date")
@@ -424,9 +428,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                (setq ngit-blame--range-since
                      (ngit-blame-range-parse-date (substring a (1+ (string-match "=" a))))))
               ((member a '("--since" "--after"))
-               (unless args
-                 (require 'ngit-cli-options)
-                 (ngit-cli-options--missing-option-value "blame" a))
+               (unless args (ngit--die "fatal: Option '%s' requires a value" a))
                (require 'ngit-blame-range)
                (setq ngit-blame--range-since
                      (ngit-blame-range-parse-date (pop args))))
@@ -436,9 +438,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                (require 'ngit-blame-range)
                (ngit-blame-range-parse-date (substring a (1+ (string-match "=" a)))))
               ((member a '("--until" "--before"))
-               (unless args
-                 (require 'ngit-cli-options)
-                 (ngit-cli-options--missing-option-value "blame" a))
+               (unless args (ngit--die "fatal: Option '%s' requires a value" a))
                (require 'ngit-blame-range)
                (ngit-blame-range-parse-date (pop args)))
               ((string= a "--root") (setq root t))
@@ -492,6 +492,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     positional (cons (substring spec 0 (string-match "\\.\\." spec))
                                      (cdr positional))))
           (setq ngit-blame--reverse-target "HEAD"))))
+    (when (and reverse (not ngit-blame--reverse-target))
+      (ngit--die "fatal: No commit to dig up from?"))
     (when (and (not reverse) (= (length positional) 3)
                (string-prefix-p "^" (car positional)))
       (setq positional
