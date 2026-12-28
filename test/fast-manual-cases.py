@@ -91,7 +91,7 @@ imports = [
     ("I20", ["--import-marks=absent"], stream),
     ("I21", ["--export-marks=missing/out"], stream),
     ("I22", ["--quiet"], stream + b"get-mark :1\n"),
-    ("I23", ["--quiet"], stream + b"alias :900 :1\nget-mark :900\n"),
+    ("I23", ["--quiet"], b"feature alias\n" + stream + b"alias :900 :1\nget-mark :900\n"),
     ("I24", ["--quiet"], b"\n"), ("I25", ["--quiet"], b"unknown-record\n"),
 ]
 
@@ -102,7 +102,7 @@ def explain(name, gp, np, gsnap=None, nsnap=None):
     parts = []
     if gp.returncode != np.returncode: parts.append("status %s/%s" % (gp.returncode, np.returncode))
     if gp.stdout != np.stdout: parts.append("stdout %r/%r" % (gp.stdout[:100], np.stdout[:100]))
-    if gp.stderr != np.stderr: parts.append("stderr %r/%r" % (gp.stderr[:100], np.stderr[:100]))
+    if gp.stderr != np.stderr: parts.append("stderr %r/%r" % (gp.stderr[:1200], np.stderr[:1200]))
     if gsnap is not None and gsnap != nsnap:
         keys = sorted(set(gsnap) | set(nsnap))
         key = next(k for k in keys if gsnap.get(k) != nsnap.get(k))
@@ -150,5 +150,5 @@ for name, args, data in imports:
 
 print("fast-manual-cases: %d cases, %d differences" % (len(exports)+len(imports), len(failures)))
 for name in failures: print("DIFF " + name)
-for line in details[:5] + [line for line in details if line.startswith("I")][:5]: print("  " + line)
+for line in details: print("  " + line)
 sys.exit(bool(failures))
