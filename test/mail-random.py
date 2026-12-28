@@ -325,6 +325,7 @@ def one_quiltimport(seed, case, ngit, git, keep):
     top = fresh()
     try:
         object_format = random.Random("%s:quiltformat:%d" % (seed, case)).choice(("sha1", "sha256"))
+        file_name = random.Random("%s:quiltname:%d" % (seed, case)).choice(("f", "café\tf"))
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             rng = random.Random("%s:quiltimport:%d" % (seed, case))
@@ -336,15 +337,15 @@ def one_quiltimport(seed, case, ngit, git, keep):
             run(init_args, folder)
             run([git, "config", "user.name", "A"], folder)
             run([git, "config", "user.email", "a@example.test"], folder)
-            with open(os.path.join(folder, "f"), "w") as f:
+            with open(os.path.join(folder, file_name), "w") as f:
                 f.write("base %d\n" % case)
-            run([git, "add", "f"], folder)
+            run([git, "add", file_name], folder)
             run([git, "commit", "-qm", "base"], folder)
             patch_dir = os.path.join(folder, "patches")
             os.mkdir(patch_dir)
             patch_names = []
             for i in range(rng.randrange(1, 3)):
-                with open(os.path.join(folder, "f"), "a") as f:
+                with open(os.path.join(folder, file_name), "a") as f:
                     f.write("patch %d %d\n" % (case, i))
                 run([git, "commit", "-qam", "change %d" % i], folder)
                 _, patch, _ = run([git, "format-patch", "--stdout", "-1"], folder)
