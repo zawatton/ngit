@@ -144,7 +144,9 @@ def main():
                           ["--since=2023-11-14T22:13:22Z", "HEAD", "--", name],
                           ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", name],
                           ["--until=2023-11-14T22:13:22Z", "HEAD", "--", name],
-                          ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", name] ]
+                          ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", name],
+                          ["--first-parent", "HEAD", "--", name],
+                          ["--first-parent", "range-base..HEAD", "--", name] ]
                         if args.range_only else
                         [["--first-parent", "HEAD", "--", name],
                         ["-p", "range-base..HEAD", "--", name],
