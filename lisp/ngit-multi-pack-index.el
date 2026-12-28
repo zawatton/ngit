@@ -1,7 +1,44 @@
 ;;; ngit-multi-pack-index.el --- multi-pack indexes -*- lexical-binding: t; -*-
 
 (defconst ngit-multi-pack-index--usage
-  "usage: git multi-pack-index <write|verify|expire|repack> [<options>]\n")
+  (concat "usage: git multi-pack-index [<options>] write [--preferred-pack=<pack>][--refs-snapshot=<path>]\n"
+          "   or: git multi-pack-index [<options>] verify\n"
+          "   or: git multi-pack-index [<options>] expire\n"
+          "   or: git multi-pack-index [<options>] repack [--batch-size=<size>]\n\n"
+          "    --[no-]object-dir <directory>\n"
+          "                          object directory containing set of packfile and pack-index pairs\n"))
+
+(defconst ngit-multi-pack-index--write-usage
+  (concat "usage: git multi-pack-index [<options>] write [--preferred-pack=<pack>][--refs-snapshot=<path>]\n\n"
+          "    --[no-]object-dir <directory>\n"
+          "                          object directory containing set of packfile and pack-index pairs\n"
+          "    --[no-]preferred-pack <preferred-pack>\n"
+          "                          pack for reuse when computing a multi-pack bitmap\n"
+          "    --[no-]bitmap         write multi-pack bitmap\n"
+          "    --[no-]progress       force progress reporting\n"
+          "    --[no-]incremental    write a new incremental MIDX\n"
+          "    --[no-]stdin-packs    write multi-pack index containing only given indexes\n"
+          "    --[no-]refs-snapshot <file>\n"
+          "                          refs snapshot for selecting bitmap commits\n"))
+
+(defconst ngit-multi-pack-index--verify-usage
+  (concat "usage: git multi-pack-index [<options>] verify\n\n"
+          "    --[no-]object-dir <directory>\n"
+          "                          object directory containing set of packfile and pack-index pairs\n"
+          "    --[no-]progress       force progress reporting\n"))
+
+(defconst ngit-multi-pack-index--expire-usage
+  (concat "usage: git multi-pack-index [<options>] expire\n\n"
+          "    --[no-]object-dir <directory>\n"
+          "                          object directory containing set of packfile and pack-index pairs\n"
+          "    --[no-]progress       force progress reporting\n"))
+
+(defconst ngit-multi-pack-index--repack-usage
+  (concat "usage: git multi-pack-index [<options>] repack [--batch-size=<size>]\n\n"
+          "    --[no-]object-dir <directory>\n"
+          "                          object directory containing set of packfile and pack-index pairs\n"
+          "    --batch-size <n>      during repack, collect pack-files of smaller size into a batch that is larger than this size\n"
+          "    --[no-]progress       force progress reporting\n"))
 
 (defun ngit-multi-pack-index--u64 (n)
   (concat (ngit-pack--u32 (ash n -32)) (ngit-pack--u32 (logand n #xffffffff))))
@@ -138,6 +175,13 @@
   (let ((sub (pop args)))
     (when (equal sub "-h")
       (ngit--emit ngit-multi-pack-index--usage)
+      (ngit--die-with 129 ""))
+    (when (member "-h" args)
+      (ngit--emit (cond ((equal sub "write") ngit-multi-pack-index--write-usage)
+                        ((equal sub "verify") ngit-multi-pack-index--verify-usage)
+                        ((equal sub "expire") ngit-multi-pack-index--expire-usage)
+                        ((equal sub "repack") ngit-multi-pack-index--repack-usage)
+                        (t ngit-multi-pack-index--usage)))
       (ngit--die-with 129 ""))
     (cond
      ((and (equal sub "write") (null args))
