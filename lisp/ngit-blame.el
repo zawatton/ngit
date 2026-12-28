@@ -628,5 +628,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                   (setq first nil)))))))
       0)))
 
+(defun ngit-cmd-annotate (repo args)
+  "Run blame in annotate's traditional output format."
+  (ngit-cmd-blame repo (cons "-c" args)))
+
 (provide 'ngit-blame)
 ;;; ngit-blame.el ends here
