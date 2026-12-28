@@ -128,6 +128,8 @@ def main():
                     help="test just the A..B revision argument")
     ap.add_argument("--color-only", action="store_true",
                     help="test blame color and coloring settings only")
+    ap.add_argument("--prefix-only", action="store_true",
+                    help="test blame option prefixes and diagnostics only")
     args = ap.parse_args()
     if args.seeds < 1:
         print("blame-range-random: --seeds must be positive", file=sys.stderr)
@@ -141,7 +143,19 @@ def main():
         case_seed = seed + count
         try:
             repo, name, renamed = make_case(case_seed, count)
-            if args.color_only:
+            if args.prefix_only:
+                commands = [["--first-p", "HEAD", "--", name],
+                            ["--si=2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--si", "2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--af=2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--un=2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--be", "2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--no-color-l", "HEAD", "--", name],
+                            ["--no-color-b", "HEAD", "--", name],
+                            ["--col", "HEAD", "--", name],
+                            ["--no-color", "HEAD", "--", name],
+                            ["--not-a-blame-option"], ["--si"]]
+            elif args.color_only:
                 commands = [["--color-lines", "HEAD", "--", name],
                             ["--color-l", "HEAD", "--", name],
                             ["--no-color-lines", "HEAD", "--", name],
@@ -199,17 +213,17 @@ def main():
                         ["--color-by-age", "--porcelain", "HEAD", "--", name],
                         ["annotate", "--color-lines", "HEAD", "--", name],
                         ["annotate", "--first-parent", "HEAD", "--", name]]
-            if not args.color_only and not renamed:
+            if not args.color_only and not args.prefix_only and not renamed:
                 commands.extend([["--reverse", "range-base..HEAD", "--", name],
                                  ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
                                  ["--reverse", "range-base", "--", name],
                                  ["annotate", "--reverse", "range-base..HEAD", "--", name]])
             # Spread option coverage across cases while keeping 1,000-case runs practical.
-            selected = (commands if args.range_only or args.color_only else
+            selected = (commands if args.range_only or args.color_only or args.prefix_only else
                         random.Random(case_seed ^ 0xB1A6E).sample(commands, min(1, len(commands))))
             mismatches = []
             # Keep the first revision-range form in every full random case.
-            if not args.range_only and not args.color_only:
+            if not args.range_only and not args.color_only and not args.prefix_only:
                 range_args = ["range-base..HEAD", "--", name]
                 want = run(GIT, repo, ["blame"] + range_args)
                 got = run(args.ngit, repo, ["blame"] + range_args)
@@ -232,7 +246,7 @@ def main():
                     comparisons += 1
                     if want != got:
                         mismatches.append(["blame.coloring=" + setting])
-            if args.range_only or args.color_only:
+            if args.range_only or args.color_only or args.prefix_only:
                 if mismatches:
                     failures += 1
                     print("DIFF seed=%d case=%d args=%r" %

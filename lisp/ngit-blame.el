@@ -372,6 +372,13 @@ As in Git, a file does not come from a symbolic link or the reverse."
                    ((and setting (string-equal setting "highlightRecent")) 'highlightRecent)))))
         (color-mode ngit-blame--config-color-mode)
         (color-option-mode nil))
+    ;; Long-option prefix parsing is cold; commands without a long option
+    ;; retain the existing blame startup path.
+    (when (seq-some (lambda (argument)
+                      (and (stringp argument) (string-prefix-p "--" argument)))
+                    args)
+      (require 'ngit-cli-options)
+      (setq args (ngit-cli-options--normalize-long-prefixes "blame" args)))
     (while args
       (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
       (let ((a (pop args)))
