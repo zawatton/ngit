@@ -20,7 +20,8 @@
           (setq bad arg))))
       (when bad
         (ngit-native-write-stderr
-         (format "error: unknown option `%s'\n" (substring bad 1)))
+         (format "error: unknown option `%s'\n"
+                 (substring bad (if (string-prefix-p "--" bad) 2 1))))
         (ngit-native-write-stderr (ngit-cli--usage-text "request-pull"))
         (ngit--die-with 129 "")))
     (if empty

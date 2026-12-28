@@ -51,6 +51,14 @@
          ((equal format "files")
           (ngit--die-with 255 "error: repository already uses 'files' format"))
          (t (ngit--die-with 255 "error: unknown ref storage format '%s'" format)))))
+     ((equal sub "-h") (ngit--option-help "refs"))
+     ((and sub (string-prefix-p "-" sub))
+      (ngit-native-write-stderr
+       (format "error: unknown option `%s'\n"
+               (if (string-prefix-p "--" sub) (substring sub 2) (substring sub 1))))
+      (require 'ngit-cli-usage)
+      (ngit-native-write-stderr (ngit-cli--usage-text "refs"))
+      (ngit--die-with 129 ""))
      (t (ngit--option-help "refs")))))
 
 (provide 'ngit-refs-command)

@@ -488,10 +488,10 @@ before traversing trees."
     (cons status (nreverse roots))))
 
 (defun ngit-fsck--parse-options (args)
-  "Parse the supported fsck ARGS into a seven-slot vector."
+  "Parse the supported fsck ARGS into an eight-slot vector."
   (when (equal (car args) "-h") (ngit--option-help "fsck"))
   (let ((unreachable nil) (dangling t) (connectivity-only nil)
-        (reflogs t) (cache nil) (explicit nil) (options t))
+        (reflogs t) (cache nil) (lost-found nil) (explicit nil) (options t))
     (dolist (arg args)
       (cond
        ((and options (ngit--option-stop-p arg)) (setq options nil))
@@ -505,6 +505,8 @@ before traversing trees."
        ((and options (string= arg "--no-reflogs")) (setq reflogs nil))
        ((and options (string= arg "--cache")) (setq cache t))
        ((and options (string= arg "--no-cache")) (setq cache nil))
+       ((and options (string= arg "--lost-found")) (setq lost-found t dangling t))
+       ((and options (string= arg "--no-lost-found")) (setq lost-found nil))
        ((and options (member arg '("--no-progress" "--progress" "--full"
                                     "--no-full" "--strict"))) nil)
        ((and options (not (string= arg "-")) (string-prefix-p "-" arg))
@@ -512,7 +514,19 @@ before traversing trees."
                             (substring arg (if (string-prefix-p "--" arg) 2 1))))
        (t (push arg explicit))))
     (vector unreachable dangling connectivity-only reflogs cache
-            (nreverse explicit) (null explicit))))
+            (nreverse explicit) (null explicit) lost-found)))
+
+(defun ngit-fsck--write-lost-found (repo hex type)
+  "Write dangling object HEX of TYPE under REPO's lost-found directory.
+Do not replace a file already present there."
+  (let* ((kind (if (eq type 'commit) "commit" "other"))
+         (directory (expand-file-name (concat "lost-found/" kind)
+                                      (ngit-repo-gitdir repo)))
+         (path (expand-file-name hex directory)))
+    (unless (file-exists-p path)
+      (make-directory directory t)
+      (let ((object (ngit-read-object repo (ngit-unhex hex))))
+        (ngit-write-file path (cdr object) t)))))
 
 (defun ngit-cmd-fsck (repo args)
   "Check REPO's object database using git-fsck-compatible ARGS."
@@ -523,6 +537,7 @@ before traversing trees."
          (include-reflogs (aref opts 3))
          (include-index (or (aref opts 4) (aref opts 6)))
          (default-heads (aref opts 6))
+         (lost-found (aref opts 7))
          (explicit (aref opts 5))
          (all (ngit-pack-all-oids repo))
          (good (make-hash-table :test 'equal))
@@ -611,6 +626,7 @@ before traversing trees."
            (show-unreachable
             (ngit--emit "unreachable " (symbol-name type) " " hex "\n"))
            ((and show-dangling (not (gethash hex used)))
+            (when lost-found (ngit-fsck--write-lost-found repo hex type))
             (ngit--emit "dangling " (symbol-name type) " " hex "\n")))))))
     status)))
 

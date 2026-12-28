@@ -18,8 +18,10 @@
 ")
 
 (defun ngit-check-attr--usage-error (message)
-  (ngit--die-with 129 "%s%s" (if message (concat "error: " message "\n") "")
-                 ngit-check-attr--usage))
+  (when message
+    (ngit-native-write-stderr (concat "error: " message "\n")))
+  (princ ngit-check-attr--usage)
+  (ngit--die-with 129 ""))
 
 (defun ngit-cmd-check-attr (repo args)
   (let (all stdin nul names paths separated source
@@ -34,7 +36,7 @@
          ((member arg '("--stdin" "--no-stdin")) (setq stdin (equal arg "--stdin")))
          ((equal arg "-z") (setq nul t))
          ((equal arg "--source")
-          (unless args (ngit-check-attr--usage-error "option '--source' requires a value"))
+          (unless args (ngit--die-with 129 "error: option `source' requires a value"))
           (setq source (pop args)))
          ((string-prefix-p "--source=" arg) (setq source (substring arg 9)))
          ((equal arg "-h") (ngit-check-attr--usage-error nil))

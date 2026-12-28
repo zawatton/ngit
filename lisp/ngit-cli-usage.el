@@ -1331,7 +1331,8 @@
      "\n")
     ("refs"
      "usage: git refs migrate --ref-format=<format> [--dry-run]\n"
-     "   or: git refs verify [--strict] [--verbose]\n")
+     "   or: git refs verify [--strict] [--verbose]\n"
+     "\n")
     ("refs verify"
      "usage: git refs verify [--strict] [--verbose]\n"
      "\n"
@@ -1555,6 +1556,22 @@
     ("check-ref-format"
      "usage: git check-ref-format [--normalize] [<options>] <refname>\n"
      "   or: git check-ref-format --branch <branchname-shorthand>\n")
+    ("name-rev"
+     "usage: git name-rev [<options>] <commit>...\n"
+     "   or: git name-rev [<options>] --all\n"
+     "   or: git name-rev [<options>] --annotate-stdin\n"
+     "\n"
+     "    --[no-]name-only      print only ref-based names (no object names)\n"
+     "    --[no-]tags           only use tags to name the commits\n"
+     "    --[no-]refs <pattern> only use refs matching <pattern>\n"
+     "    --[no-]exclude <pattern>\n"
+     "                          ignore refs matching <pattern>\n"
+     "\n"
+     "    --[no-]all            list all commits reachable from all refs\n"
+     "    --[no-]annotate-stdin annotate text from stdin\n"
+     "    --[no-]undefined      allow to print `undefined` names (default)\n"
+     "    --[no-]always         show abbreviated commit object as fallback\n"
+     "\n")
     ("interpret-trailers"
      "usage: git interpret-trailers [--in-place] [--trim-empty]\n"
      "                              [(--trailer (<key>|<key-alias>)[(=|:)<value>])...]\n"
@@ -3229,9 +3246,11 @@
     ("hook run" . stdout)
     ("request-pull" . stdout)
     ("help" . stdout)
-    ("refs" . stderr)
+    ("refs" . stdout)
     ("refs verify" . stdout)
     ("refs migrate" . stdout)
+    ("check-attr" . stdout)
+    ("name-rev" . stdout)
     ("bugreport" . stdout)
     ("diagnose" . stdout)
     ("replace" . stdout)
