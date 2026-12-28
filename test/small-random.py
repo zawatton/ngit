@@ -118,6 +118,11 @@ def command_case(rng, root, number, commands):
             run(["git", "add", "plain"], setup)
         if command == "ls-files-format":
             run(["git", "add", "plain", "space name"], setup)
+        if command == "name-rev-all":
+            run(["git", "config", "user.name", "A"], setup)
+            run(["git", "config", "user.email", "a@x"], setup)
+            run(["git", "add", "plain"], setup)
+            run(["git", "commit", "-m", "first"], setup)
         if command == "add-options":
             nested = os.path.join(setup, "nested")
             os.makedirs(nested)
@@ -267,6 +272,8 @@ def command_case(rng, root, number, commands):
                            ["--format=%(path)|%(stage)|%(objectmode)|%(objectname)"],
                            ["--format", "%(objecttype) %(path)"],
                            ["--format=%(unknown)"]])
+    elif command == "name-rev-all":
+        args = rng.choice([["--all"], ["--name-only", "--all"]])
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
@@ -295,6 +302,8 @@ def command_case(rng, root, number, commands):
         argv = ["check-attr"] + args
     elif command == "ls-files-format":
         argv = ["ls-files"] + args
+    elif command == "name-rev-all":
+        argv = ["name-rev"] + args
     else:
         argv = [command] + args
     if command == "replace-edit":
@@ -346,7 +355,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format,name-rev-all")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

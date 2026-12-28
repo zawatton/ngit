@@ -523,7 +523,7 @@ when it matches only what follows one of REF's slashes, else nil."
   "Implement name-rev for REPO using ARGS.
 DESCRIBE-CONTAINS makes --no-undefined, which `describe --contains' passes,
 ignore the date cutoff."
-  (let ((name-only nil) (tags-only nil) (no-undefined nil) (always nil)
+  (let ((name-only nil) (tags-only nil) (all-refs nil) (no-undefined nil) (always nil)
         (peel-tag nil) (revs nil) (resolved nil)
         (include-refs nil) (exclude-refs nil) (literal nil) (cutoff most-positive-fixnum)
         (names (make-hash-table :test 'equal)) (exact (make-hash-table :test 'equal)))
@@ -535,6 +535,7 @@ ignore the date cutoff."
               ((string= a "--no-name-only") (setq name-only nil))
               ((string= a "--tags") (setq tags-only t))
               ((string= a "--no-tags") (setq tags-only nil))
+              ((string= a "--all") (setq all-refs t))
               ((string= a "--undefined") (setq no-undefined nil))
               ((string= a "--no-undefined") (setq no-undefined t))
               ((string= a "--always") (setq always t))
@@ -553,6 +554,14 @@ ignore the date cutoff."
                    (push (ngit-refname-bytes value) exclude-refs))))
               ((and (not (equal a "-")) (string-prefix-p "-" a)) (ngit--die "unsupported name-rev option %s" a))
               (t (push a revs)))))
+    (when (and all-refs (null revs))
+      (let ((seen (make-hash-table :test 'equal)))
+        (dolist (ref (ngit-inspect--name-refs repo))
+          (let ((hex (nth 1 ref)))
+            (unless (gethash hex seen)
+              (puthash hex t seen)
+              (push (cons hex hex) resolved)))))
+      (setq resolved (nreverse resolved)))
     (dolist (rev (nreverse revs))
       (let ((raw (ngit-rev-try repo rev)))
         (cond
