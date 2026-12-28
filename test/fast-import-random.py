@@ -26,9 +26,11 @@ def one_case(ngit, seed, keep):
         source = os.path.join(root, "source")
         os.mkdir(source)
         os.mkdir(os.path.join(source, "dir"))
-        for args in (["git", "init", "-q", source],):
-            p = run(args, root)
-            if p.returncode: raise RuntimeError(p.stderr.decode())
+        object_format = rng.choice(["sha1", "sha256"])
+        init = ["git", "init", "-q"]
+        if object_format == "sha256": init += ["--object-format=sha256"]
+        p = run(init + [source], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
         for i in range(rng.randrange(1, 8)):
             if os.path.exists(os.path.join(source, "dir", "file")) and rng.randrange(5) == 0:
                 os.unlink(os.path.join(source, "dir", "file"))
@@ -94,7 +96,9 @@ def one_case(ngit, seed, keep):
         for name, command in (("git", ["git", "fast-import", "--quiet"]),
                               ("ngit", [ngit, "fast-import", "--quiet"])):
             target = os.path.join(root, name)
-            p = run(["git", "init", "-q", target], root)
+            init = ["git", "init", "-q"]
+            if object_format == "sha256": init += ["--object-format=sha256"]
+            p = run(init + [target], root)
             marks_file = os.path.join(root, name + "-marks")
             command = command + ["--export-marks=" + marks_file]
             p = run(command, target, stream)
