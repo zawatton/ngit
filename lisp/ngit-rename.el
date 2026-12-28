@@ -147,7 +147,8 @@ before the object database (diff --no-index has no stored objects).")
 (defvar ngit-rename-limit-warning nil
   "Set to the rename limit git would ask for when detection was skipped.")
 
-(defun ngit-diffcore-rename (repo changes &optional limit minimum copies copy-sources allow-renames)
+(defun ngit-diffcore-rename (repo changes &optional limit minimum copies copy-sources
+                                 allow-renames ignored-modified-copy-sources)
   "Return CHANGES with rename detection applied at MINIMUM score.
 LIMIT defaults to diff.renameLimit; zero means unlimited.  MINIMUM uses
 the same 0..60000 scale as the returned scores and defaults to 50%."
@@ -160,7 +161,8 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
          (changes (if copies
                       (progn
                         (require 'ngit-rewrite)
-                        (ngit--find-exact-copy-renames repo changes copy-sources allow-renames))
+                        (ngit--find-exact-copy-renames repo changes copy-sources allow-renames
+                                                       ignored-modified-copy-sources))
                     changes))
          (srcs nil) (dsts nil) (copy-sources (or copy-sources nil)))
     ;; rename_src: deleted entries; rename_dst: added entries, in order.
@@ -170,14 +172,6 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
                (when (or ngit-diff--rename-empty
                          (not (equal (aref spec 2) empty-bin)))
                  (push (vector spec c 0) srcs))))
-            ((and copies (memq (aref c 1) '(?M ?T)))
-             ;; A modified path is eligible as a copy source with -C -C;
-             ;; the source side is its preimage, not its new blob.
-             (let* ((path (or (aref c 8) (aref c 0)))
-                    (spec (ngit--spec path (aref c 2) (aref c 3)))
-                    (source (copy-sequence c)))
-               (aset source 0 path)
-               (push (vector spec source 1) copy-sources)))
             ((and copies (= (aref c 1) ?R))
              (let* ((path (aref c 8))
                     (source (copy-sequence c))

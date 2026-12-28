@@ -475,11 +475,25 @@
                                 (ngit-parse-commit
                                  (cdr (ngit-read-object repo (ngit-unhex (ngit--c-hex parent)))))
                                 "tree")))
+             (parent-parent (and parent (car (ngit--c-parents parent))))
+             (parent-parent-tree
+              (and parent-parent
+                   (ngit-header
+                    (ngit-parse-commit
+                     (cdr (ngit-read-object repo (ngit-unhex (ngit--c-hex parent-parent)))))
+                    "tree")))
+             (ignored-copy-sources (make-hash-table :test 'equal))
              (initial-range (and parent (not parent-mark)
                                  (not ngit-fast-export--reference-excluded-parents)))
              (path-changed (and path-items
                                 (ngit-fast-export--path-change-p repo hex path-items)))
              (tree-lines nil))
+        (when (and copy-detection parent-parent-tree)
+          (dolist (previous-change
+                   (ngit-diff-trees repo (ngit-unhex parent-parent-tree)
+                                    (ngit-unhex parent-tree)))
+            (when (memq (aref previous-change 1) '(?A ?R))
+              (puthash (aref previous-change 0) t ignored-copy-sources))))
         ;; Emit unique blobs first, as required by fast-import.
         (when (or (null path-items) path-changed)
         (if (or full-tree initial-range)
@@ -493,7 +507,8 @@
                                           (ngit-unhex tree))))
             (when rename-score
               (require 'ngit-rename)
-              (setq changes (ngit-diffcore-rename repo changes nil rename-score copy-detection)))
+              (setq changes (ngit-diffcore-rename repo changes nil rename-score copy-detection
+                                                   nil nil ignored-copy-sources)))
             (when path-items
               (let (selected)
                 (dolist (change changes)
@@ -514,12 +529,22 @@
                      (push (format "R %s %s\n"
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
-                           tree-lines))
+                           tree-lines)
+                     (when (or (/= (aref change 2) (aref change 4))
+                               (not (equal (aref change 3) (aref change 5))))
+                       (push (ngit-fast-export--modify-command
+                              repo (aref change 4) (aref change 5) (aref change 0) marks)
+                             tree-lines)))
                     ((= (aref change 1) ?C)
                      (push (format "C %s %s\n"
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
-                           tree-lines))
+                           tree-lines)
+                     (when (or (/= (aref change 2) (aref change 4))
+                               (not (equal (aref change 3) (aref change 5))))
+                       (push (ngit-fast-export--modify-command
+                              repo (aref change 4) (aref change 5) (aref change 0) marks)
+                             tree-lines)))
                     (t (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
                              tree-lines)))))))

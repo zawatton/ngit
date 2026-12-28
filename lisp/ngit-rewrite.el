@@ -9,7 +9,8 @@
 (require 'ngit-rename)
 (require 'seq)
 
-(defun ngit--find-exact-copy-renames (repo changes extra-sources allow-renames)
+(defun ngit--find-exact-copy-renames (repo changes extra-sources allow-renames
+                                           &optional ignored-modified-sources)
   "Resolve exact D/M/unchanged sources against added files in queue order."
   (let ((sources (copy-sequence extra-sources))
         (replacements (make-hash-table :test 'eq))
@@ -20,7 +21,14 @@
          ((= status ?D)
           (let ((spec (ngit--spec (aref c 0) (aref c 2) (aref c 3))))
             (push (vector spec c (if allow-renames 0 1)) sources)))
-         ((memq status '(?M ?T))
+         ((and (memq status '(?M ?T))
+               (not (and ignored-modified-sources
+                         (gethash (aref c 0) ignored-modified-sources)))
+               (< (ngit--estimate-similarity
+                   repo (ngit--spec (aref c 0) (aref c 2) (aref c 3))
+                   (ngit--spec (aref c 0) (aref c 4) (aref c 5))
+                   (/ ngit-max-score 2))
+                  (/ ngit-max-score 2)))
           (let* ((path (or (aref c 8) (aref c 0)))
                  (source (copy-sequence c))
                  (spec (ngit--spec path (aref c 2) (aref c 3))))

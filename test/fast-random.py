@@ -54,14 +54,23 @@ if rng.randrange(4) == 0:
 check(call(init_args, source), "init")
 check(call(["git", "config", "user.name", "Fast Export"], source), "name")
 check(call(["git", "config", "user.email", "fast@example.com"], source), "email")
+copy_source = "copy-source-%d" % seed
+with open(os.path.join(source, copy_source), "wb") as f:
+    f.write(b"x\n")
+check(call(["git", "add", copy_source], source), "copy source add")
+check(call(["git", "commit", "-q", "-m", "copy-source"], source), "copy source commit")
 commit_count = rng.randrange(1, 5)
 for index in range(commit_count):
     tracked = [p.decode("utf-8") for p in
-               call(["git", "ls-files", "-z"], source).stdout.split(b"\0") if p]
+               call(["git", "ls-files", "-z"], source).stdout.split(b"\0")
+               if p and p.decode("utf-8") != copy_source]
     if index and tracked and rng.randrange(4) == 0:
         old = rng.choice(tracked)
         new = "renamed-%d-%d" % (index, seed)
         check(call(["git", "mv", old, new], source), "rename")
+        if rng.randrange(2):
+            with open(os.path.join(source, new), "ab") as f:
+                f.write(("rename-change-%d\n" % seed).encode())
     else:
         for path_index in range(rng.randrange(0, 5)):
             name = rng.choice(["f%d" % rng.randrange(0, 7), "with space",
@@ -79,6 +88,20 @@ for index in range(commit_count):
                         "subject-%d-%d" % (seed, index)], cwd=source, env=env,
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
     check(p, "commit")
+if copy_source:
+    original = copy_source
+    copied = "copy-case-%d" % seed
+    shutil.copyfile(os.path.join(source, original), os.path.join(source, copied))
+    with open(os.path.join(source, original), "ab") as f:
+        f.write(("copy-change-%d-%s\n" % (seed, "changed" * 8)).encode())
+    check(call(["git", "add", "-A"], source), "copy add")
+    env = os.environ.copy()
+    env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % (1700000000 + seed + commit_count)
+    p = subprocess.run(["git", "commit", "-q", "-m", "copy-change-%d" % seed],
+                       cwd=source, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30)
+    check(p, "copy commit")
+    commit_count += 1
 for name in ("git-copy", "ngit-copy"):
     shutil.copytree(source, name)
 options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
@@ -100,7 +123,7 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--anonymize", "--no-data"], ["--all", "--anonymize", "--no-data"],
                       ["--anonymize", "--anonymize-map=f0:pathX"],
                       ["--all", "--no-data"], ["-M"], ["-M50%"],
-                      ["-M", "--no-data"], ["-C"],
+                      ["-M", "--no-data"], ["-C"], ["-C", "-C"],
                       ["--export-marks=marks"], ["--no-data", "--export-marks=marks"],
                       ["--import-marks=marks"],
                       ["--import-marks=marks", "--export-marks=next"],
@@ -151,6 +174,23 @@ if any(arg.startswith("--import-marks=") for arg in options):
 tail = ["--"] + pathspecs if pathspecs else []
 git_result = call(["git", "fast-export"] + options + [revision] + tail, "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + [revision] + tail, "ngit-copy")
+for probe in (["-C", "HEAD"], ["-C", "-C", "--no-data", "HEAD"], ["-M", "HEAD"]):
+    git_probe = call(["git", "fast-export"] + probe, "git-copy")
+    ngit_probe = call([ngit, "fast-export"] + probe, "ngit-copy")
+    if (git_probe.returncode, git_probe.stdout, git_probe.stderr) != \
+       (ngit_probe.returncode, ngit_probe.stdout, ngit_probe.stderr):
+        left, right = git_probe.stdout, ngit_probe.stdout
+        first = next((i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]),
+                     min(len(left), len(right)))
+        sys.stderr.write("seed=%d copy-probe=%r statuses=%d/%d\n"
+                         "stdout lengths=%d/%d first=%d around=%r/%r\n"
+                         "git=%r\nngit=%r\n" %
+                         (seed, probe, git_probe.returncode, ngit_probe.returncode,
+                          len(left), len(right), first,
+                          left[max(0, first-120):first+240],
+                          right[max(0, first-120):first+240],
+                          git_probe.stderr[:500], ngit_probe.stderr[:500]))
+        sys.exit(1)
 export_path = next((arg.split("=", 1)[1] for arg in options
                     if arg.startswith("--export-marks=")), None)
 if export_path:
