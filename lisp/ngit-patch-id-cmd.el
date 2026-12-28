@@ -28,18 +28,24 @@
 (defun ngit-patch-id--payload (lines verbatim)
   "Make one normalized file payload from diff LINES."
   (let ((path nil) (old nil) (new nil) (mode nil) (chunks nil)
-        (diff-line nil) (mode-lines nil) (old-line nil) (new-line nil))
+        (diff-line nil) (mode-lines nil) (old-line nil) (new-line nil)
+        (binary nil) (old-oid nil) (new-oid nil))
     (dolist (line lines)
       (cond
        ((string-prefix-p "diff --git " line)
         (setq diff-line line)
         (setq path (ngit-patch-id--diff-path line)))
+       ((or (string-prefix-p "GIT binary patch" line)
+            (string-prefix-p "Binary files " line)) (setq binary t))
        ((string-prefix-p "new file mode " line) (setq mode (concat "newfilemode" (substring line 14)) mode-lines (append mode-lines (list line))))
        ((string-prefix-p "deleted file mode " line) (setq mode (concat "deletedfilemode" (substring line 18)) mode-lines (append mode-lines (list line))))
        ((string-prefix-p "old mode " line) (setq mode (concat "oldmode" (substring line 9)) mode-lines (append mode-lines (list line))))
        ((string-prefix-p "new mode " line) (setq mode (concat mode "newmode" (substring line 9)) mode-lines (append mode-lines (list line))))
        ((string-prefix-p "--- " line) (setq old (ngit-patch-id--path line "--- ") old-line line))
        ((string-prefix-p "+++ " line) (setq new (ngit-patch-id--path line "+++ ") new-line line))
+       ((and (string-prefix-p "index " line)
+             (string-match "\\`index \\([0-9a-f]+\\)\\.\\.\\([0-9a-f]+\\)" line))
+        (setq old-oid (match-string 1 line) new-oid (match-string 2 line)))
        ((or (string-prefix-p "@@" line) (string-prefix-p "\\ No newline" line)
             (string-prefix-p "index " line) (string-prefix-p "similarity index " line)
             (string-prefix-p "rename from " line) (string-prefix-p "rename to " line)
@@ -58,7 +64,8 @@
           (concat diff-line "\n" (mapconcat #'identity mode-lines "\n")
                   (if mode-lines "\n" "") old-line "\n" new-line "\n"
                   (mapconcat #'identity body-lines "\n") (if body-lines "\n" ""))
-        (concat head (or mode "") (if (or old-line new-line) file-header "")
+        (concat head (if (and binary old-oid new-oid) (concat old-oid new-oid) "")
+                (or mode "") (if (or old-line new-line) file-header "")
                 (ngit-seq-without-space (apply #'concat body-lines)))))))
 
 (defconst ngit-patch-id--usage-text
