@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare same-file blame move detection with Git on fresh histories.
 
-usage: blame-move-random.py NGIT --seeds COUNT --seconds SECONDS [--keep]
+usage: blame-move-random.py NGIT --seeds COUNT --seconds SECONDS [--keep] [--moves-only]
 """
 import os
 import random
@@ -29,7 +29,7 @@ def temp_repo():
     return p.stdout.decode().strip()
 
 
-def case(seed, ngit):
+def case(seed, ngit, moves_only=False):
     r = random.Random(seed)
     repo = temp_repo()
     try:
@@ -88,6 +88,8 @@ def case(seed, ngit):
                     ["annotate", "-M", "f"], ["annotate", "-C", "f"],
                     ["blame", "-M", "-L", span, "HEAD", "--", "f"],
                     ["blame", "-M", "-p", "HEAD", "--", "f"]]
+        if moves_only:
+            commands = [commands[i] for i in (0, 1, 2, 3, 4, 10, 14, 15)]
         for number, args in enumerate(commands):
             expected = run(["git", *args], repo)
             actual = run([ngit, *args], repo)
@@ -125,6 +127,8 @@ def main(argv):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     keep = "--keep" in argv
+    moves_only = "--moves-only" in argv
+    comparisons_per_seed = 8 if moves_only else 16
     if n < 0 or seconds < 0:
         print("seed and time counts must be nonnegative", file=sys.stderr)
         return 2
@@ -133,7 +137,7 @@ def main(argv):
     failures = []
     while completed < n and time.monotonic() < deadline:
         seed = random.SystemRandom().randrange(1, 2**63)
-        failure, repo = case(seed, ngit)
+        failure, repo = case(seed, ngit, moves_only)
         completed += 1
         if failure:
             failures.append(failure)
@@ -144,7 +148,7 @@ def main(argv):
                 shutil.rmtree(repo, ignore_errors=True)
         else:
             shutil.rmtree(repo, ignore_errors=True)
-    print("cases %d, comparisons %d, failures %d" % (completed, completed * 16, len(failures)))
+    print("cases %d, comparisons %d, failures %d" % (completed, completed * comparisons_per_seed, len(failures)))
     return 1 if completed != n or failures else 0
 
 

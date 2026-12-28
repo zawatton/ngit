@@ -24,6 +24,62 @@
       (replace-regexp-in-string "[ \t\r\n]+" "" line t t)
     line))
 
+(defun ngit-blame-move--piece-score (lines start count)
+  "Return one plus ASCII alphanumeric characters in LINES at START for COUNT."
+  (let ((score 1) (i start) (end (+ start count)))
+    (while (< i end)
+      (let ((line (aref lines i)) (j 0))
+        (while (< j (length line))
+          (let ((c (aref line j)))
+            (when (or (and (<= ?a c) (<= c ?z))
+                      (and (<= ?A c) (<= c ?Z))
+                      (and (<= ?0 c) (<= c ?9)))
+              (setq score (1+ score))))
+          (setq j (1+ j))))
+      (setq i (1+ i)))
+    score))
+
+(defun ngit-blame-move--subvector (lines start count)
+  "Return COUNT records of LINES starting at START."
+  (let ((out (make-vector count nil)) (i 0))
+    (while (< i count)
+      (aset out i (aref lines (+ start i)))
+      (setq i (1+ i)))
+    out))
+
+(defun ngit-blame-move-search (repo new-origin parents new remain minimum)
+  "Find the best same-file match of each REMAIN piece in PARENTS.
+Return (ASSIGNMENTS . LEFT), with assignments as (PARENT RANGE) pairs."
+  (let ((pieces (copy-sequence remain)) (assignments nil) (left nil))
+    (while pieces
+      (let* ((piece (pop pieces)) (final (car piece)) (source (nth 1 piece))
+             (count (nth 2 piece)) (best nil))
+        (when (> (ngit-blame-move--piece-score new source count) minimum)
+          (dolist (parent parents)
+            (let* ((old-data (ngit-blame--blob repo (aref parent 2) (aref parent 1)))
+                   (old (ngit-blame--lines old-data))
+                   (part (ngit-blame-move--subvector new source count))
+                   (part-data (mapconcat #'identity (append part nil) ""))
+                   (part-bin (ngit-native-hash part-data))
+                   (script (ngit-blame-diff ngit-blame--diff-state
+                                            (aref parent 2) old-data part-bin part-data))
+                   (matches (car (ngit-blame-diff-pass (list (list 0 0 count)) script))))
+              (dolist (match matches)
+                (let ((score (ngit-blame-move--piece-score part (car match) (nth 2 match))))
+                  (when (and (> score minimum) (or (null best) (> score (aref best 4))))
+                    (setq best (vector parent (car match) (nth 1 match) (nth 2 match) score))))))))
+        (if best
+            (let* ((at (aref best 1)) (length (aref best 3))
+                   (parent (aref best 0)))
+              (push (list parent (list (+ final at) (aref best 2) length)) assignments)
+              (when (> at 0)
+                (push (list final source at) pieces))
+              (when (< (+ at length) count)
+                (push (list (+ final at length) (+ source at length)
+                            (- count at length)) pieces)))
+          (push piece left))))
+    (cons (nreverse assignments) (ngit-blame-diff-normalize (nreverse left)))))
+
 (defun ngit-blame-move-pass (old new script remain minimum)
   "Find same-file moved lines in REMAIN between OLD and NEW.
 SCRIPT is the edit script and MINIMUM is the score threshold.
