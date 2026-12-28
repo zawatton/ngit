@@ -133,13 +133,6 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (b (ngit-blame--blob repo (aref new 2) (aref new 1))))
     (ngit-blame-diff ngit-blame--diff-state (aref old 2) a (aref new 2) b)))
 
-(defun ngit-blame--queue-ranges (origin ranges pending queue)
-  "Queue RANGES for ORIGIN in PENDING and return the updated QUEUE."
-  (let* ((key (concat (ngit--c-hex (aref origin 0)) ":" (aref origin 1)))
-         (old (gethash key pending)))
-    (puthash key (if old (append ranges old) ranges) pending)
-    (if old queue (append queue (list origin)))))
-
 (defun ngit-blame--assign (repo start selected owners)
   "Assign SELECTED (FINAL . SOURCE) lines starting at origin START."
   (let ((pending (make-hash-table :test 'equal)) (queue nil))
@@ -196,30 +189,6 @@ As in Git, a file does not come from a symbolic link or the reverse."
                         (while (and tail (>= (ngit--c-date (aref (car tail) 0)) date))
                           (push (pop tail) before))
                         (setq queue (append (nreverse before) (cons po tail)))))))))))
-        (when (and lines ngit-blame--move-score)
-          (require 'ngit-blame-move)
-          (let* ((new-lines (ngit-blame--lines
-                             (ngit-blame--blob repo (aref origin 2) (aref origin 1))))
-                 (search (ngit-blame-move-search
-                          repo origin (delq nil (mapcar #'cdr parents)) new-lines lines
-                          ngit-blame--move-score)))
-            (setq lines (cdr search))
-            (dolist (item (car search))
-              (setq queue (ngit-blame--queue-ranges
-                           (car item) (list (cadr item)) pending queue)))))
-        (when (and lines ngit-blame--copy-level)
-          (require 'ngit-blame-move)
-          (let* ((new-lines (ngit-blame--lines
-                             (ngit-blame--blob repo (aref origin 2) (aref origin 1))))
-                 (candidates (ngit-blame-move-copy-candidates
-                              repo c (aref origin 1) (delq nil (mapcar #'cdr parents))
-                              ngit-blame--copy-level))
-                 (search (ngit-blame-move-search
-                          repo origin candidates new-lines lines ngit-blame--copy-score)))
-            (setq lines (cdr search))
-            (dolist (item (car search))
-              (setq queue (ngit-blame--queue-ranges
-                           (car item) (list (cadr item)) pending queue)))))
         (when (and ngit-blame--report lines)
           (funcall ngit-blame--report origin lines))
         (dolist (range lines)
@@ -629,10 +598,6 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (when (or (= (length text) 0) (/= (aref text (1- (length text))) ?\n)) (ngit--emit "\n")))
                   (setq first nil)))))))
       0)))
-
-(defun ngit-cmd-annotate (repo args)
-  "Run blame options ARGS with git-annotate's default output style."
-  (ngit-cmd-blame repo (cons "-c" args)))
 
 (provide 'ngit-blame)
 ;;; ngit-blame.el ends here
