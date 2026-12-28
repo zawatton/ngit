@@ -42,7 +42,11 @@ def seeds(text):
 def one_case(seed, case, ngit, keep):
     rng = random.Random((seed << 32) ^ case)
     path = tempfile.mkdtemp(prefix="ngit-show-")
-    run(["git", "init", "-q", "-b", "main", path], os.getcwd())
+    init = ["git", "init", "-q", "-b", "main"]
+    if rng.randrange(5) == 0:
+        init.append("--object-format=sha256")
+    init.append(path)
+    run(init, os.getcwd())
     for i in range(rng.randrange(2, 8)):
         with open(os.path.join(path, "file"), "a", encoding="utf-8") as f:
             f.write("line %d %d\n" % (i, rng.randrange(1000)))
