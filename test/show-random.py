@@ -48,11 +48,26 @@ def one_case(seed, case, ngit, keep):
                        stdin=subprocess.DEVNULL, check=True, capture_output=True)
     refs = ["HEAD~%d" % i for i in range(1, min(5, i + 1))]
     base = rng.choice(refs)
-    if rng.randrange(2):
-        spec = base + "..HEAD"
-        args = ["range-diff", spec, spec]
+    base_oid = run(["git", "rev-parse", base], path)[1].decode().strip()
+    branch_tips = []
+    for branch, stamp in (("left", 1700100001), ("right", 1700100002)):
+        run(["git", "checkout", "-q", "-b", branch, base_oid], path)
+        with open(os.path.join(path, "file"), "a", encoding="utf-8") as f:
+            f.write("paired patch\n")
+        env = dict(BASE_ENV, GIT_AUTHOR_DATE="@%d +0000" % stamp,
+                   GIT_COMMITTER_DATE="@%d +0000" % stamp)
+        subprocess.run(["git", "commit", "-qam", "paired subject"], cwd=path, env=env,
+                       stdin=subprocess.DEVNULL, check=True, capture_output=True)
+        branch_tips.append(branch)
+    pick = rng.randrange(4)
+    if pick == 0:
+        args = ["range-diff", base_oid + "..left", base_oid + "..right"]
+    elif pick == 1:
+        args = ["range-diff", base_oid, "main", "main"]
+    elif pick == 2:
+        args = ["range-diff", "left...right"]
     else:
-        args = ["range-diff", base, "HEAD", "HEAD"]
+        args = ["range-diff", base_oid + "..left", base_oid + "..left"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
