@@ -36,6 +36,12 @@
           (t (ngit--die "fatal: encountered signed tag %s; use --signed-tags=<mode> to handle it" oid)))))
 
 (defun ngit-fast-export--map-ref (ref refspecs)
+  (when ngit-fast-export--anonymize
+    (let* ((parts (split-string ref "/"))
+           (prefix (if (and (>= (length parts) 3) (equal (car parts) "refs"))
+                       (concat (nth 0 parts) "/" (nth 1 parts) "/") "")))
+      (setq ref (concat prefix "ref"
+                        (ngit-fast-export--anon-number ngit-fast-export--anon-refs ref)))))
   (or (seq-some
        (lambda (spec)
          (let* ((split (string-match ":" spec))
@@ -106,6 +112,46 @@
 (defvar ngit-fast-export--next-mark 0)
 (defvar ngit-fast-export--no-data nil)
 (defvar ngit-fast-export--show-original-ids nil)
+(defvar ngit-fast-export--anonymize nil)
+(defvar ngit-fast-export--anon-names nil)
+(defvar ngit-fast-export--anon-refs nil)
+(defvar ngit-fast-export--anon-paths nil)
+(defvar ngit-fast-export--anon-blobs nil)
+(defvar ngit-fast-export--anon-messages nil)
+(defvar ngit-fast-export--anon-tag-messages nil)
+(defvar ngit-fast-export--anonymize-map nil)
+(defvar ngit-fast-export--new-commit-marks nil)
+
+(defun ngit-fast-export--anon-number (table key)
+  (or (gethash key table)
+      (let ((number (number-to-string (hash-table-count table))))
+        (puthash key number table)
+        number)))
+
+(defun ngit-fast-export--anon-ident (ident)
+  (if (or (not ngit-fast-export--anonymize)
+          (not (string-match "\\`\\(.*\\) <\\([^>]+\\)>\\( [0-9]+ [+-][0-9]+\\)\\'" ident)))
+      ident
+    (let* ((key (concat (match-string 1 ident) " <" (match-string 2 ident) ">"))
+           (suffix (match-string 3 ident))
+           (number (ngit-fast-export--anon-number ngit-fast-export--anon-names key)))
+      (concat "User " number " <user" number "@example.com>" suffix))))
+
+(defun ngit-fast-export--anon-message (message kind)
+  (if (not ngit-fast-export--anonymize) message
+    (let* ((key (car (split-string message "\n")))
+           (number (ngit-fast-export--anon-number
+                    (if (equal kind "tag") ngit-fast-export--anon-tag-messages
+                      ngit-fast-export--anon-messages)
+                                                  (concat kind ":" key))))
+      (if (equal kind "tag") (format "tag message %s" number)
+        (format "subject %s\n\nbody\n" number)))))
+
+(defun ngit-fast-export--anon-path (path)
+  (if ngit-fast-export--anonymize
+      (or (cdr (assoc path ngit-fast-export--anonymize-map))
+          (concat "path" (ngit-fast-export--anon-number ngit-fast-export--anon-paths path)))
+    path))
 
 (defun ngit-fast-export--blob (repo bin marks)
   (let ((hex (ngit-hex bin)))
@@ -118,15 +164,27 @@
           (ngit--emit "blob\nmark " mark "\n")
           (when ngit-fast-export--show-original-ids
             (ngit--emit "original-oid " hex "\n"))
-          (ngit-fast-export--data (cdr obj) t)
+          (ngit-fast-export--data
+           (if ngit-fast-export--anonymize
+               (format "anonymous blob %s"
+                       (ngit-fast-export--anon-number ngit-fast-export--anon-blobs hex))
+             (cdr obj)) t)
           mark))))
 
 (defun ngit-fast-export--modify-command (repo mode bin path marks)
   (format "M %o %s %s\n" mode
           (if ngit-fast-export--no-data
-              (ngit-hex bin)
+              (if ngit-fast-export--anonymize
+                  (let* ((number (1+ (string-to-number
+                                      (ngit-fast-export--anon-number
+                                       ngit-fast-export--anon-blobs (ngit-hex bin)))))
+                         (hex (ngit-hex bin)))
+                    (concat (make-string (max 0 (- (length hex)
+                                                    (length (number-to-string number)))) ?0)
+                            (number-to-string number)))
+                (ngit-hex bin))
             (ngit-fast-export--blob repo bin marks))
-          (ngit-quote-path path)))
+          (ngit-quote-path (ngit-fast-export--anon-path path))))
 
 (defun ngit-fast-export--ref-info (repo args)
   "Return (DESTINATION-REF TAG-OBJECT TAG-NAME) for ARGS."
@@ -170,6 +228,7 @@
   (require 'ngit-pathspec)
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
         (use-done-feature nil) (mark-tags nil) (signed-tags nil) (refspecs nil)
+        (anonymize nil) (anonymize-map nil)
         (reencode nil) (tag-filter-mode nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil) (pathspecs nil) (path-mode nil))
@@ -187,6 +246,18 @@
             ((equal arg "--no-use-done-feature") (setq use-done-feature nil))
             ((equal arg "--mark-tags") (setq mark-tags t))
             ((equal arg "--no-mark-tags") (setq mark-tags nil))
+            ((equal arg "--anonymize") (setq anonymize t))
+            ((equal arg "--no-anonymize") (setq anonymize nil))
+            ((string-match "\\`--anonymize-map=\\(.+\\)\\'" arg)
+             (let ((pair (match-string 1 arg)))
+               (unless (string-match "\\`\\([^:]+\\):\\(.*\\)\\'" pair)
+                 (ngit-fast-export--usage-error))
+               (push (cons (match-string 1 pair) (match-string 2 pair)) anonymize-map)))
+            ((equal arg "--anonymize-map")
+             (let ((pair (or (pop args) (ngit--option-missing "fast-export" arg))))
+               (unless (string-match "\\`\\([^:]+\\):\\(.*\\)\\'" pair)
+                 (ngit-fast-export--usage-error))
+               (push (cons (match-string 1 pair) (match-string 2 pair)) anonymize-map)))
             ((string-match "\\`--signed-tags=\\(.+\\)\\'" arg)
              (setq signed-tags (match-string 1 arg)))
             ((string-match "\\`--refspec=\\(.+\\)\\'" arg)
@@ -236,6 +307,14 @@
     (when bad (ngit-fast-export--usage-error)))
   (let* ((ngit-fast-export--no-data no-data)
          (ngit-fast-export--show-original-ids show-original-ids)
+         (ngit-fast-export--anonymize anonymize)
+         (ngit-fast-export--anon-names (make-hash-table :test 'equal))
+         (ngit-fast-export--anon-refs (make-hash-table :test 'equal))
+         (ngit-fast-export--anon-paths (make-hash-table :test 'equal))
+         (ngit-fast-export--anon-blobs (make-hash-table :test 'equal))
+         (ngit-fast-export--anon-messages (make-hash-table :test 'equal))
+         (ngit-fast-export--anon-tag-messages (make-hash-table :test 'equal))
+         (ngit-fast-export--anonymize-map (nreverse anonymize-map))
          (ref-info (ngit-fast-export--ref-info repo args))
          (destination-ref (car ref-info))
          (path-items (and pathspecs (ngit-pathspec-items repo pathspecs)))
@@ -254,7 +333,7 @@
          (path-commit-mark (make-hash-table :test 'equal))
          (imported-commits nil)
          (exported-commit-marks nil)
-         (new-commit-marks nil)
+         (ngit-fast-export--new-commit-marks nil)
          (new-commit-ids (make-hash-table :test 'equal))
          (all-tag-records nil)
          (all-tag-error nil)
@@ -326,6 +405,8 @@
                                  (cdr (ngit-read-object repo (ngit-unhex (ngit--c-hex parent)))))
                                 "tree")))
              (initial-range (and parent (not path-items) (not parent-mark)))
+             (path-changed (and path-items
+                                (ngit-fast-export--path-change-p repo hex path-items)))
              (tree-lines nil))
         ;; Emit unique blobs first, as required by fast-import.
         (if (or full-tree initial-range)
@@ -350,24 +431,30 @@
                      changes)))
             (dolist (change changes)
               (cond ((= (aref change 1) ?D)
-                     (push (concat "D " (ngit-quote-path (aref change 0)) "\n") tree-lines))
+                     (push (concat "D " (ngit-quote-path
+                                          (ngit-fast-export--anon-path (aref change 0))) "\n")
+                           tree-lines))
                     ((= (aref change 1) ?R)
-                     (push (format "R %s %s\n" (ngit-quote-path (aref change 8))
-                                   (ngit-quote-path (aref change 0))) tree-lines))
+                     (push (format "R %s %s\n"
+                                   (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
+                                   (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
+                           tree-lines))
                     ((= (aref change 1) ?C)
-                     (push (format "C %s %s\n" (ngit-quote-path (aref change 8))
-                                   (ngit-quote-path (aref change 0))) tree-lines))
+                     (push (format "C %s %s\n"
+                                   (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
+                                   (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
+                           tree-lines))
                     (t (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
                              tree-lines))))))
-        (when (or (null pathspecs) tree-lines)
+        (when (or (null pathspecs) path-changed)
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark commit-mark)
         (when path-items (puthash hex mark path-commit-mark))
         (puthash destination t emitted-refs)
         (puthash hex t new-commit-ids)
         (push (concat mark " " hex "\n") exported-commit-marks)
-        (push (concat mark " " hex "\n") new-commit-marks)
+        (push (concat mark " " hex "\n") ngit-fast-export--new-commit-marks)
         (when (or (null parent)
                   (and path-items (null parent-mark)
                        (or tag-info (not range-request))))
@@ -376,11 +463,15 @@
                     "\nmark " mark "\n")
         (when ngit-fast-export--show-original-ids
           (ngit--emit "original-oid " hex "\n"))
-        (ngit--emit "author " (ngit-header parsed "author") "\n"
-                    "committer " (ngit-header parsed "committer") "\n")
+        (let ((committer (ngit-fast-export--anon-ident
+                          (ngit-header parsed "committer")))
+              (author (ngit-fast-export--anon-ident (ngit-header parsed "author"))))
+          (ngit--emit "author " author "\n" "committer " committer "\n"))
         (when (and (equal reencode "no") (ngit-header parsed "encoding"))
           (ngit--emit "encoding " (ngit-header parsed "encoding") "\n"))
-        (ngit-fast-export--data (ngit-fast-export--message parsed reencode (ngit--c-hex c)))
+        (ngit-fast-export--data
+         (ngit-fast-export--anon-message
+          (ngit-fast-export--message parsed reencode (ngit--c-hex c)) "commit"))
         (when parent-mark (ngit--emit "from " parent-mark "\n"))
         (dolist (merge-parent (cdr (ngit--c-parents c)))
           (let ((merge-mark (gethash (ngit--c-hex merge-parent) commit-mark)))
@@ -414,13 +505,14 @@
                              "\nfrom " ngit-hash-null "\n\n")))))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let ((ref (car entry)) (hex (cdr entry))
+              (mapped-ref (ngit-fast-export--map-ref (car entry) refspecs))
               (mark (if path-items
                         (ngit-fast-export--parent-mark repo path-commit-mark (cdr entry))
                       (gethash (cdr entry) commit-mark))))
           (when (if path-items
-                    (not (gethash ref emitted-refs))
+                    (not (gethash mapped-ref emitted-refs))
                   (or (null mark) (not (equal ref (gethash hex branch-destination)))))
-            (ngit--emit "reset " (ngit-fast-export--map-ref ref refspecs)
+            (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
       (when all-tag-error
         (ngit-fast-export--tag-message
@@ -431,7 +523,9 @@
       (dolist (record (nreverse all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (message (ngit-fast-export--tag-message
-                         (ngit-fast-export--message tag reencode oid) signed-tags oid)))
+                         (ngit-fast-export--anon-message
+                          (ngit-fast-export--message tag reencode oid) "tag")
+                         signed-tags oid)))
           (ngit--emit "tag " (ngit-fast-export--map-tag-name
                               (ngit-header tag "tag") refspecs) "\n")
           (when mark-tags
@@ -441,13 +535,20 @@
           (when ngit-fast-export--show-original-ids
             (ngit--emit "original-oid " oid "\n"))
           (when (ngit-header tag "tagger")
-            (ngit--emit "tagger " (ngit-header tag "tagger") "\n"))
-          (ngit--emit (ngit-fast-export--data-text message) "\n"))))
+            (ngit--emit "tagger " (ngit-fast-export--anon-ident
+                                    (ngit-header tag "tagger")) "\n"))
+          (ngit--emit (ngit-fast-export--data-text message)
+                     (when (and (> (length message) 0)
+                                (= (aref message (1- (length message))) ?\n)) "\n")))))
     (unless all-refs
     (when tag-info
       (let* ((tag (cdr tag-info))
              (target (ngit-header tag "object"))
-             (target-mark (gethash target commit-mark)))
+             (target-mark (gethash target commit-mark))
+             (message (ngit-fast-export--tag-message
+                       (ngit-fast-export--anon-message
+                        (ngit-fast-export--message tag reencode (car tag-info)) "tag")
+                       signed-tags (car tag-info))))
         (when (and pathspecs (not target-mark)
                    (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
           (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
@@ -463,24 +564,24 @@
           (when ngit-fast-export--show-original-ids
             (ngit--emit "original-oid " (car tag-info) "\n"))
           (when (ngit-header tag "tagger")
-            (ngit--emit "tagger " (ngit-header tag "tagger") "\n"))
-          (ngit-fast-export--data
-           (ngit-fast-export--tag-message (ngit-fast-export--message tag reencode (car tag-info))
-                                          signed-tags (car tag-info)))
-          (ngit--emit "\n")))))
+          (ngit--emit "tagger " (ngit-fast-export--anon-ident
+                                  (ngit-header tag "tagger")) "\n"))
+          (ngit-fast-export--data message)
+          (when (and (> (length message) 0)
+                     (= (aref message (1- (length message))) ?\n))
+            (ngit--emit "\n")))))))
     (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
                (not (gethash tag-target new-commit-ids)))
       (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
-                  (gethash tag-target commit-mark) "\n\n")))
-    (when (and pathspecs (not all-refs) (not tag-info) destination-ref
-               (null new-commit-marks))
+                  (gethash tag-target commit-mark) "\n\n"))
+    (when (and pathspecs (not all-refs) (not tag-info) (not tag-target) destination-ref
+               (null ngit-fast-export--new-commit-marks))
       (let* ((tip (ngit-read-ref repo destination-ref))
              (tip-mark (and tip (ngit-fast-export--parent-mark repo
                                                               path-commit-mark tip))))
-        (when tip-mark
-          (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
-                      "\nfrom " tip-mark "\n\n"))))
-    (when (and marks-file new-commit-marks)
+        (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
+                    "\nfrom " (or tip-mark ngit-hash-null) "\n\n")))
+    (when (and marks-file ngit-fast-export--new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
                        (apply #'concat (nreverse exported-commit-marks))))
     (when use-done-feature (ngit--emit "done\n"))
