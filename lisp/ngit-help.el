@@ -19,6 +19,9 @@
                 ngit-help--guides "")
      "Read a guide with: man git<guide>\n")
     0)
+   ((member "--config" args)
+    (ngit--emit "Read the installed configuration variable manual with: man git-config\n")
+    0)
    ((or (member "-a" args) (member "--all" args))
     (ngit--emit "ngit command names:\n"
                 (mapconcat (lambda (entry) (concat "   " (car entry) "\n"))

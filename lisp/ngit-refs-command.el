@@ -42,7 +42,9 @@
                                       (substring arg 2) (substring arg 1))))
              (t (ngit--option-error "refs migrate" arg
                                     "error: unexpected argument '%s'" arg)))))
-        (unless format (ngit--option-help "refs migrate"))
+        (unless format
+          (ngit-native-write-stderr "usage: missing --ref-format=<format>\n")
+          (ngit--die-with 129 ""))
         (cond
          ((equal format "reftable")
           (ngit--die-with 128 "fatal: ngit does not support reftable reference storage"))

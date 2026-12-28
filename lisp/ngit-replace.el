@@ -53,7 +53,7 @@
     (unless (equal (ngit-replace--type repo original) 'commit)
       (ngit--die-with 128 "error: --graft requires a commit object"))
     (when (equal original replacement)
-      (ngit--die-with 128 "error: new commit is the same as the old one: '%s'" original))
+      (ngit--die-with 255 "error: new commit is the same as the old one: '%s'" original))
     (when (and (not force) (ngit-resolve-ref repo ref))
       (ngit--die-with 255 "error: replace ref '%s' already exists" ref))
     (ngit-cmd-update-ref repo (list ref replacement))))

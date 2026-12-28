@@ -4,7 +4,7 @@
 
 (defun ngit-diagnostics--parse (command args)
   "Parse COMMAND's output options from ARGS."
-  (let ((directory ".") (suffix (format-time-string "%Y-%m-%d-%H%M%S"))
+  (let ((directory ".") (suffix (format-time-string "%Y-%m-%d-%H%M"))
         (mode "stats") (diagnose nil))
     (when (equal command "bugreport") (setq diagnose nil))
     (while args
@@ -19,6 +19,7 @@
                               (ngit--option-missing command arg))))
          ((member name '("-s" "--suffix"))
           (setq suffix (or value (pop args) (ngit--option-missing command arg))))
+         ((equal name "--no-suffix") (setq suffix nil))
          ((and (equal command "bugreport") (equal name "--diagnose"))
           (setq diagnose t mode (or value "stats")))
          ((and (equal command "bugreport") (equal name "--no-diagnose"))
@@ -37,8 +38,12 @@
 (defun ngit-diagnostics--collect (command directory suffix mode report)
   "Create command's report in DIRECTORY using SUFFIX and MODE."
   (make-directory directory t)
-  (let ((archive (expand-file-name (format "git-diagnostics-%s.zip" suffix) directory))
-        (report-path (expand-file-name (format "git-bugreport-%s.txt" suffix) directory)))
+  (let ((archive (expand-file-name
+                  (concat "git-diagnostics" (if suffix (concat "-" suffix) "") ".zip")
+                  directory))
+        (report-path (expand-file-name
+                      (concat "git-bugreport" (if suffix (concat "-" suffix) "") ".txt")
+                      directory)))
     (when (member command '("diagnose" "bugreport"))
       (let* ((temporary (make-temp-file "ngit-diagnostics-"))
              (log (concat "diagnostics mode: " mode "\n"
@@ -51,9 +56,10 @@
     (when report
       (ngit-write-file report-path
                        (format "ngit bug report\nRepository: %s\n" (expand-file-name default-directory))))
-    (ngit--emit "Collecting diagnostic info\n\n"
-                (format "Diagnostics complete.\nAll of the gathered info is captured in '%s'\n"
-                        (file-relative-name archive default-directory)))
+    (ngit--emit "Collecting diagnostic info\n\n")
+    (ngit-native-write-stderr
+     (format "\nDiagnostics complete.\nAll of the gathered info is captured in '%s'\n"
+             (file-relative-name archive default-directory)))
     (when report
       (ngit--emit (format "Created new report at '%s'.\n"
                           (file-relative-name report-path default-directory))))
@@ -71,13 +77,19 @@
     (when (nth 3 options)
       (ngit-diagnostics--collect "bugreport" (nth 0 options) (nth 1 options)
                                  (nth 2 options) nil))
+    (make-directory (nth 0 options) t)
     (ngit-write-file
-     (expand-file-name (format "git-bugreport-%s.txt" (nth 1 options)) (nth 0 options))
+     (expand-file-name
+      (concat "git-bugreport" (if (nth 1 options) (concat "-" (nth 1 options)) "") ".txt")
+      (nth 0 options))
      (format "ngit bug report\nRepository: %s\n" (expand-file-name default-directory)))
-    (ngit--emit (format "Created new report at '%s'.\n"
-                        (file-relative-name
-                         (expand-file-name (format "git-bugreport-%s.txt" (nth 1 options))
-                                           (nth 0 options)) default-directory)))
+    (ngit-native-write-stderr
+     (format "Created new report at '%s'.\n"
+             (file-relative-name
+              (expand-file-name
+               (concat "git-bugreport"
+                       (if (nth 1 options) (concat "-" (nth 1 options)) "") ".txt")
+               (nth 0 options)) default-directory)))
     0))
 
 (provide 'ngit-diagnostics)

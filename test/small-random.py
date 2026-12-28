@@ -30,7 +30,7 @@ def normalize(result, cwd):
             result[2].replace(prefix, b"<repo>"))
 
 
-def state(path):
+def state(path, ignore_report_wording=False):
     result = []
     for root, dirs, files in os.walk(path, followlinks=False):
         dirs.sort()
@@ -39,7 +39,9 @@ def state(path):
             full = os.path.join(root, name)
             rel = os.path.relpath(full, path)
             mode = os.lstat(full).st_mode & 0o777
-            if os.path.islink(full):
+            if ignore_report_wording and name.startswith(("git-bugreport", "git-diagnostics")):
+                data = b"<ngit and git use their own report wording>"
+            elif os.path.islink(full):
                 data = os.readlink(full).encode()
             elif os.path.isfile(full):
                 with open(full, "rb") as f:
@@ -76,8 +78,8 @@ def state(path):
     return result, index
 
 
-def command_case(rng, root, number, commands):
-    command = rng.choice(commands)
+def command_case(rng, root, number, commands, forced=None):
+    command = forced[0] if forced is not None else rng.choice(commands)
     ref = os.path.join(root, "ref", "repo")
     ng = os.path.join(root, "ngit", "repo")
     os.makedirs(ref)
@@ -106,7 +108,11 @@ def command_case(rng, root, number, commands):
             run(["git", "add", "plain", "space name"], setup)
             run(["git", "commit", "-m", "first"], setup)
             run(["git", "branch", "-M", "main"], setup)
-            run(["git", "branch", "topic"], setup)
+            run(["git", "checkout", "-b", "topic"], setup)
+            with open(os.path.join(setup, "space name"), "ab") as f:
+                f.write(b"second\n")
+            run(["git", "add", "space name"], setup)
+            run(["git", "commit", "-m", "second"], setup)
             run(["git", "init", "--bare", "local.git"], setup)
             run(["git", "push", "local.git", "main", "topic"], setup)
         if command == "tag-trailer":
@@ -283,8 +289,17 @@ def command_case(rng, root, number, commands):
                         ["--no-stdin", "Old Person <old@x>"],
                         ["--no-mailmap-file", "Old Person <old@x>"]])
         args = rng.choice(choices)
+    if forced is not None:
+        args = list(forced[1])
+        if command == "check-mailmap" and blob_oid:
+            args = [arg.replace("$BLOB", blob_oid) for arg in args]
+        if command.startswith("replace") and replace_oids:
+            args = [arg.replace("$OLD", replace_oids[0]).replace("$NEW", replace_oids[1])
+                    for arg in args]
     input_data = (b"alpha\nbeta\ngamma\n" if command == "column" else
                   b"Old Person <old@x>\n<only@x>\n" if "--stdin" in args else None)
+    if forced is not None and len(forced) > 2:
+        input_data = forced[2]
     if command == "replace-read":
         argv = args
     elif command == "replace-read-disabled":
@@ -313,14 +328,19 @@ def command_case(rng, root, number, commands):
         ENV["GIT_COMMITTER_DATE"] = "@1700000000 +0000"
     if command == "add-options":
         ENV["GIT_EDITOR"] = "true"
+    if command == "bugreport":
+        ENV["GIT_EDITOR"] = "true"
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
     actual = normalize(run([NGIT] + argv, ng, input_data), ng)
-    same_tree = state(ref) == state(ng)
+    same_tree = state(ref, command in ("bugreport", "diagnose")) == state(
+        ng, command in ("bugreport", "diagnose"))
     if command == "replace-edit":
         ENV.pop("GIT_EDITOR", None)
     if command == "tag-trailer":
         ENV.pop("GIT_COMMITTER_DATE", None)
     if command == "add-options":
+        ENV.pop("GIT_EDITOR", None)
+    if command == "bugreport":
         ENV.pop("GIT_EDITOR", None)
     return argv, expected, actual, same_tree, root
 

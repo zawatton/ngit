@@ -6,13 +6,16 @@
 (require 'ngit-log)
 
 (defun ngit-cmd-request-pull (repo args)
-  "Implement the equal-tip request-pull case for REPO and ARGS."
-  (let ((bad nil) (empty (null args)) (original (copy-sequence args)))
+  "Implement request-pull summaries and optional patches for REPO and ARGS."
+  (let ((bad nil) (patch nil) (empty (null args)) (original (copy-sequence args)))
     (while args
       (let ((arg (pop args)))
         (cond
          ((equal arg "-h") (ngit--option-help "request-pull"))
-         ((equal arg "-p"))
+         ;; In the equal-tip case there are no commits to print as a patch,
+         ;; but Git still accepts -p and produces the ordinary request text.
+         ((equal arg "-p")
+          (setq patch t original (delete "-p" original)))
          ((and (string-prefix-p "-" arg) (not (equal arg "-")))
           (setq bad arg))))
       (when bad
@@ -28,9 +31,12 @@
              (url (nth 1 original))
              (end (or (nth 2 original) "HEAD"))
              (start-hex (ngit-rev-parse repo start))
-             (end-hex (ngit-rev-parse repo end)))
-        (unless (equal start-hex end-hex)
-          (ngit--die-with 1 "fatal: request-pull ranges are not implemented"))
+             (end-hex (ngit-rev-parse repo end))
+             (start-obj (ngit-read-object repo (ngit-unhex start-hex)))
+             (start-parsed (ngit-parse-commit (cdr start-obj)))
+             (start-author (ngit--split-ident (ngit-header start-parsed "author")))
+             (start-subject (car (split-string (plist-get start-parsed :message) "\n")))
+             (start-date (ngit-show-date (nth 1 start-author) (nth 2 start-author) '(iso))))
         (let* ((obj (ngit-read-object repo (ngit-unhex end-hex)))
                (parsed (ngit-parse-commit (cdr obj)))
                (author (ngit--split-ident (ngit-header parsed "author")))
@@ -38,12 +44,20 @@
                (date (ngit-show-date (nth 1 author) (nth 2 author) '(iso))))
           (ngit--emit
            (format "The following changes since commit %s:\n\n  %s (%s)\n\n"
-                   start-hex subject date)
+                   start-hex start-subject start-date)
            (format "are available in the Git repository at:\n\n  %s %s\n\n"
                    url end)
            (format "for you to fetch changes up to %s:\n\n  %s (%s)\n\n"
                    end-hex subject date)
            "----------------------------------------------------------------\n")
+          (unless (equal start-hex end-hex)
+            (require 'ngit-shortlog)
+            (require 'ngit-diff)
+            (ngit-shortlog-run repo (list (concat start ".." end)))
+            (ngit-cmd-diff repo (list "--stat" start end))
+            (when patch
+              (ngit--emit "\n")
+              (ngit-cmd-diff repo (list start end))))
           0)))))
 
 (provide 'ngit-request-pull)
