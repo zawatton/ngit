@@ -433,9 +433,14 @@ log -L, tag signing, diff-index -c/--cc.
 
 =fast-export= supports checked commits and ranges, tree deltas, rename and
 copy records, marks, selected refs and =--all= branch and tag refs, signed tag
-handling, refspecs, message re-encoding and the done feature. Anonymization and
-path filtering are not implemented. =fast-import= and fast-export/import
-round trips are not implemented yet.
+handling, refspecs, message re-encoding, path filtering, anonymization and the
+done feature. =fast-import= handles blobs, commits, trees, tags, resets, marks,
+notes, mark and object queries, merge parents, inline and delimited data, and
+the pack sizing options. Git's full =--stats= output and the complete feature
+and option command set are not implemented. Import currently reads the full
+stream into memory, so the 10,000-commit check is a size regression check, not
+a bounded-memory guarantee. Fast-export/import round trips are checked for the
+covered stream subset only.
 
 The menus of =add -i= (=--interactive=), =commit --interactive= and
 =clean -i= read one answer per line, as patch mode does.  =clean -i= never

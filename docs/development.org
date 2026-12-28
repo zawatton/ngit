@@ -131,8 +131,12 @@ networking disabled and image pulls disabled.
   to stderr.
 - =lisp/ngit-fast-export.el= — fast-export stream writer for commits, ranges,
   trees, rename and copy records, marks, selected refs and =--all= refs,
-  signed tags, refspecs, message re-encoding and done; see README compatibility
-  limits for anonymization, path filtering and round trips.
+  signed tags, refspecs, message re-encoding, anonymization and path filtering.
+- =lisp/ngit-fast-import.el= — fast-import reader for the covered blob, commit,
+  tree, tag, reset, notes, marks and query records; test with
+  =test/fast-import-basic.sh=, =test/fast-import-random.py= and
+  =test/fast-import-memory.sh=. See README compatibility limits for remaining
+  stream, option and memory differences.
 - =ngit-main.el= loads the larger command modules only when an argument
   names their command (=ngit-main--lazy-modules=).
 - =lisp/ngit-commit.el= — commit: index refresh, -a, COMMIT_EDITMSG,
