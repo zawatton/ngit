@@ -96,14 +96,14 @@
   (setq cli-overrides (ngit-column--option-overrides args))
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes
-              "column" (ngit-column--expand-equals args)))
+              "column" args))
   (let ((mode "auto") (width 80) (padding 1) (indent "") (nl "\n") (raw nil)
         (command nil) (i 0) (argc (length args)))
     (while (< i argc)
       (let* ((arg (nth i args))
              (eqpos (and (string-prefix-p "--" arg) (string-search "=" arg)))
              (name (if eqpos (substring arg 0 eqpos) arg)))
-        (when (and (string-prefix-p "-" arg)
+        (when (and (string-prefix-p "-" arg) (not (equal arg "--"))
                    (not (member name '("--mode" "--no-mode" "--width"
                                        "--indent" "--nl" "--padding"
                                        "--raw-mode" "--command"))))
@@ -152,8 +152,9 @@
              ((equal name "--padding") (setq padding (ngit-column--number "padding" v)))
              ((equal name "--indent") (setq indent v))
              ((equal name "--nl") (setq nl v))
-             ((equal name "--raw-mode") (setq raw (ngit-column--number "raw-mode" v)))))
-         ((equal arg "--") (ngit--option-help "column"))
+             ((equal name "--raw-mode")
+              (setq raw (ngit-column--number "raw-mode" v))))))
+         ((equal arg "--") (setq i argc))
          ((string-prefix-p "-" arg)
           (ngit-native-write-stderr
            (format "error: unknown option `%s'\n"
@@ -192,7 +193,7 @@
        ((member style '("column" "row" "dense"))
         (ngit--emit (ngit-column--render items style width padding indent nl)))
        (t (ngit--emit input))))
-    0)))
+    0))
 
 (provide 'ngit-column)
 ;;; ngit-column.el ends here
