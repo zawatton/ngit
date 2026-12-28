@@ -413,7 +413,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((member a '("-e" "--show-email")) (setq email t))
               ((string= a "--no-show-email") (setq email nil))
               ((member a '("-f" "--show-name")) (setq names t))
+              ((string= a "--no-show-name") (setq names nil))
               ((member a '("-n" "--show-number")) (setq numbers t))
+              ((string= a "--no-show-number") (setq numbers nil))
               ((string= a "-l") (setq long t))
               ((string= a "-t") (setq stamp t))
               ((string= a "-b") (setq blank t))
@@ -439,6 +441,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--root") (setq root t))
               ((string= a "--no-root") (setq root nil))
               ((string= a "--incremental") (setq incremental t))
+              ((string= a "--no-incremental") (setq incremental nil))
               ((string= a "--progress") (setq progress t))
               ((string= a "--no-progress") (setq progress nil))
               ((string= a "--no-porcelain")
@@ -449,7 +452,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--no-contents") (setq contents nil))
               ;; Each of these asks for what is done without it.
               ((member a '("--no-ignore-rev" "--no-ignore-revs-file" "--no-color-lines"
-                           "--no-color-by-age")))
+                           "--no-color-by-age" "--no-show-stats" "--no-score-debug")))
               ((string= a "--abbrev") (setq abbrev nil))
               ((string= a "--no-abbrev") (setq abbrev 0))
               ((string-prefix-p "--contents=" a) (setq contents (substring a 11)))
