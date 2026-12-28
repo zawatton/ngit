@@ -41,7 +41,58 @@ def seeds(text):
     return result
 
 
+def diff_index_case(seed, case, ngit, keep):
+    """Compare combined diff-index output for an unresolved merge."""
+    path = tempfile.mkdtemp(prefix="ngit-show-index-")
+    run(["git", "init", "-q", "-b", "main", path], os.getcwd())
+    with open(os.path.join(path, "conflict"), "w", encoding="utf-8") as f:
+        f.write("base line\n")
+    run(["git", "add", "conflict"], path)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=path, env=BASE_ENV,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "-b", "side"], path)
+    with open(os.path.join(path, "conflict"), "w", encoding="utf-8") as f:
+        f.write("side value %d\n" % case)
+    subprocess.run(["git", "commit", "-qam", "side"], cwd=path, env=BASE_ENV,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "main"], path)
+    with open(os.path.join(path, "conflict"), "w", encoding="utf-8") as f:
+        f.write("main value %d\n" % seed)
+    subprocess.run(["git", "commit", "-qam", "main"], cwd=path, env=BASE_ENV,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "merge", "side"], path)
+    before = snapshot(path)
+    args = (["diff-index", "-c", "HEAD"], ["diff-index", "--cc", "HEAD"],
+            ["diff-index", "-c", "--cached", "HEAD"],
+            ["diff-index", "--cc", "--cached", "HEAD"],
+            ["diff-index", "-c", "--raw", "HEAD"],
+            ["diff-index", "--cc", "--name-status", "-z", "HEAD"])
+    differences = []
+    for command in args:
+        want = run(["git"] + command, path)
+        got = run([ngit] + command, path)
+        if want != got:
+            differences.append((command, want, got))
+    after = snapshot(path)
+    if differences or before != after:
+        print("seed %d case %d: diff-index combined" % (seed, case))
+        for command, want, got in differences:
+            print("args=%r git=%d ngit=%d" % (command, want[0], got[0]))
+            print("git stdout=%s stderr=%s" % (clipped(want[1]), clipped(want[2])))
+            print("ngit stdout=%s stderr=%s" % (clipped(got[1]), clipped(got[2])))
+        if before != after:
+            print("diff-index changed repository state")
+        if keep:
+            print("kept %s" % path)
+        else:
+            shutil.rmtree(path)
+        return max(1, len(differences))
+    shutil.rmtree(path)
+    return 0
+
+
 def one_case(seed, case, ngit, keep):
+    index_failed = diff_index_case(seed, case, ngit, keep)
     rng = random.Random((seed << 32) ^ case)
     path = tempfile.mkdtemp(prefix="ngit-show-")
     init = ["git", "init", "-q", "-b", "main"]
@@ -237,9 +288,9 @@ def one_case(seed, case, ngit, keep):
             print("kept %s" % path)
         else:
             shutil.rmtree(path)
-        return 1
+        return 1 + index_failed
     shutil.rmtree(path)
-    return 0
+    return index_failed
 
 
 def main():
