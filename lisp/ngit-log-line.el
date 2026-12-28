@@ -13,7 +13,10 @@
 (defun ngit-log-line--split-spec (spec)
   "Split line-range SPEC into its range and file parts."
   (let ((colon (string-match ":[^:]*\\'" spec)))
-    (unless colon (ngit--die-with 129 "fatal: -L requires a range and file"))
+    (unless colon
+      (ngit--die-with 128
+                      "fatal: -L argument not 'start,end:file' or ':funcname:file': %s"
+                      spec))
     (cons (substring spec 0 colon) (substring spec (1+ colon)))))
 
 (defun ngit-log-line--file-lines (repo commit path)
@@ -38,7 +41,7 @@
                      (string-match-p name (aref lines i)))
             (setq start i))
           (setq i (1+ i)))
-        (unless start (ngit--die "fatal: -L parameter '%s' starting at line 1: No match" name))
+        (unless start (ngit--die "fatal: -L parameter '%s' starting at line 1: no match" name))
         (setq i (1+ start))
         (while (and (< i n) (not end))
           (when (string-match-p header-re (aref lines i)) (setq end i))
@@ -140,7 +143,7 @@
          ((and (not literal) (string-prefix-p "-" arg))
           (ngit--die "fatal: unsupported log -L option %s" arg))
          ((not literal) (setq rev arg))
-         (t (ngit--die "fatal: unsupported log -L path %s" arg)))))
+         (t (ngit--die "fatal: -L<range>:<file> cannot be used with pathspec")))))
     (unless specs
       (ngit--die-with 129 "fatal: -L requires a range and file"))
     (let* ((raw (or (ngit-rev-try repo rev)
