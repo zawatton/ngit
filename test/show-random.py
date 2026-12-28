@@ -64,13 +64,14 @@ def one_case(seed, case, ngit, keep):
         subprocess.run(["git", "commit", "-qam", "paired subject"], cwd=path, env=env,
                        stdin=subprocess.DEVNULL, check=True, capture_output=True)
         branch_tips.append(branch)
-    run(["git", "checkout", "-q", "right"], path)
+    extra_branch = rng.choice(["left", "right"])
+    run(["git", "checkout", "-q", extra_branch], path)
     with open(os.path.join(path, "g"), "w", encoding="utf-8") as f:
-        f.write("right only\n")
+        f.write("only on " + extra_branch + "\n")
     run(["git", "add", "g"], path)
     env = dict(BASE_ENV, GIT_AUTHOR_DATE="@1700100003 +0000",
                GIT_COMMITTER_DATE="@1700100003 +0000")
-    subprocess.run(["git", "commit", "-qm", "extra on right"], cwd=path, env=env,
+    subprocess.run(["git", "commit", "-qm", "extra on " + extra_branch], cwd=path, env=env,
                    stdin=subprocess.DEVNULL, check=True, capture_output=True)
     pick = rng.randrange(4)
     if pick == 0:

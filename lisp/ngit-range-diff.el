@@ -41,7 +41,7 @@
     (let ((base (ngit-diff--merge-base repo sym)))
       (list (list base (nth 3 sym)) (list base (nth 4 sym))))))
 
-(defun ngit-range-diff--emit-identical (repo old-range new-range &optional paths color left-only right-only)
+(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only)
   "Emit patch-equivalent matches and unmatched commits for two ranges."
   (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range)) paths))
          (new (ngit-cherry--walk repo (cadr new-range) (list (car new-range)) paths))
@@ -50,7 +50,7 @@
          (old-subjects (make-vector old-count nil)) (new-subjects (make-vector new-count nil))
          (table (make-vector (1+ old-count) nil))
          (abbrev (ngit-default-abbrev repo))
-         (same nil) (i 0) (j 0)
+         (i 0) (j 0)
          (out nil))
     (unless (and old new)
       (ngit--die-with 129 "fatal: need two commit ranges"))
@@ -174,12 +174,12 @@
     (let ((color (ngit--diff-color repo all-args)))
     (pcase (length ranges)
       (1 (let ((pair (ngit-range-diff--symmetric-ranges repo (car ranges))))
-           (ngit-range-diff--emit-identical repo (car pair) (cadr pair)
-                                            paths color left-only right-only)))
-      (2 (ngit-range-diff--emit-identical
+           (ngit-range-diff--emit-comparison repo (car pair) (cadr pair)
+                                             paths color left-only right-only)))
+      (2 (ngit-range-diff--emit-comparison
           repo (ngit-range-diff--range repo (car ranges))
           (ngit-range-diff--range repo (cadr ranges)) paths color left-only right-only))
-      (3 (ngit-range-diff--emit-identical
+      (3 (ngit-range-diff--emit-comparison
           repo (list (ngit-range-diff--resolve repo (car ranges))
                      (ngit-range-diff--resolve repo (cadr ranges)))
           (list (ngit-range-diff--resolve repo (car ranges))
