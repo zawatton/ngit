@@ -87,7 +87,20 @@ def one(seed, case, ngit, git, keep):
             opts = [x for x in opts if x != "-b"]
         input_name = "Maildir" if mode == 2 else "box"
         collision = rng.random() < .12
-        args = opts + [input_name]
+        syntax = case % 5
+        stdin_data = None
+        if mode == 2:
+            syntax = 4
+        if syntax == 0:
+            args, stdin_data = list(opts), data
+        elif syntax == 1:
+            args, stdin_data = ["out", "-"], data
+        elif syntax == 2:
+            args, stdin_data = ["out"], data
+        elif syntax == 3:
+            args = list(opts) + ["--", input_name]
+        else:
+            args = list(opts) + [input_name]
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
@@ -108,7 +121,7 @@ def one(seed, case, ngit, git, keep):
                 offset = next((int(x[2:]) for x in opts if x.startswith("-f")), 0) + 1
                 with open(os.path.join(outdir, ("%0" + str(precision) + "d") % offset), "wb") as f:
                     f.write(b"KEEP\n")
-            code, out, err = run([tool, "mailsplit"] + args, folder)
+            code, out, err = run([tool, "mailsplit"] + args, folder, stdin_data)
             results.append((code, out, err))
             states.append(snapshot(folder))
         if results[0] == results[1] and states[0] == states[1]:
