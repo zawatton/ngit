@@ -27,6 +27,13 @@
      "usage: git pack-redundant [--verbose] [--alt-odb] (--all | <pack-filename>...)\n")
     ("update-server-info"
      "usage: git update-server-info [-f | --force]\n\n    -f, --[no-]force      update the info files from scratch\n\n")
+    ("commit-graph"
+     "usage: git commit-graph verify [--object-dir <dir>] [--shallow] [--[no-]progress]\n"
+     "   or: git commit-graph write [--object-dir <dir>] [--append]\n"
+     "                              [--split[=<strategy>]] [--reachable | --stdin-packs | --stdin-commits]\n"
+     "                              [--changed-paths] [--[no-]max-new-filters <n>] [--[no-]progress]\n"
+     "                              <split-options>\n\n"
+     "    --[no-]object-dir <dir>\n                          the object directory to store the graph\n\n")
     ("commit-tree"
      "usage: git commit-tree <tree> [(-p <parent>)...]\n"
      "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
@@ -3113,6 +3120,7 @@
     ("prune-packed" "--dry-run" "--no-dry-run" "--quiet" "--no-quiet")
     ("pack-redundant" "--verbose" "--alt-odb" "--all")
     ("update-server-info" "--force" "--no-force")
+    ("commit-graph" "--reachable" "--stdin-packs" "--stdin-commits" "--object-dir=" "--shallow" "--progress")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")

@@ -51,6 +51,10 @@
   (+ (ash (ngit-commit-graph--read-u32 data at) 32)
      (ngit-commit-graph--read-u32 data (+ at 4))))
 
+(defun ngit-commit-graph--valid-object-dir-p (repo path)
+  (ignore repo)
+  (file-directory-p path))
+
 (defun ngit-commit-graph--verify-file (path)
   "Verify the single commit graph at PATH and return an error message or nil."
   (when (file-exists-p path)
@@ -193,7 +197,9 @@
       (ngit--die-with 129 ""))
     (cond
      ((equal sub "write")
-      (let ((source nil) (roots nil))
+      (let ((source nil) (roots nil)
+            (object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
+            (object-dir-name nil))
         (while args
           (let ((arg (pop args)))
             (cond ((or (member arg '("--reachable" "--stdin-commits"))
@@ -210,6 +216,20 @@
                   ((or (equal arg "--no-reachable") (equal arg "--no-stdin-commits")
                        (equal arg "--no-stdin-packs"))
                    (setq source nil))
+                  ((string-prefix-p "--object-dir=" arg)
+                   (setq object-dir-name (substring arg 13)
+                         object-dir (expand-file-name object-dir-name)))
+                  ((or (equal arg "--object-dir")
+                       (and (string-prefix-p "--" arg) (> (length arg) 2)
+                            (string-prefix-p (substring arg 2) "object-dir")))
+                   (unless args
+                     (ngit-native-write-stderr "error: option `object-dir' requires a value\n")
+                     (ngit--die-with 129 ""))
+                   (setq object-dir-name (pop args)
+                         object-dir (expand-file-name object-dir-name)))
+                  ((member arg '("--no-object-dir"))
+                   (setq object-dir (expand-file-name "objects" (ngit-repo-commondir repo))
+                         object-dir-name nil))
                   ((equal arg "-h")
                    (ngit--emit ngit-commit-graph--write-usage)
                    (ngit--die-with 129 ""))
@@ -222,6 +242,8 @@
                    (ngit-native-write-stderr ngit-commit-graph--write-usage)
                    (ngit--die-with 129 "")))))
         (when source
+          (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
+            (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
           (when (eq source 'stdin-commits)
             (let ((input (ngit-native-read-stdin)))
               (dolist (line (split-string input "\n" t))
@@ -231,7 +253,7 @@
                   (push (downcase oid) roots)))
               (setq roots (nreverse roots))))
           (when (eq source 'stdin-packs)
-            (let ((packdir (expand-file-name "objects/pack" (ngit-repo-commondir repo)))
+            (let ((packdir (expand-file-name "pack" object-dir))
                   (input (ngit-native-read-stdin)))
               (dolist (line (split-string input "\n" t))
                 (let* ((name (string-trim line))
@@ -248,12 +270,13 @@
           (let* ((commits (ngit-commit-graph--commits repo roots
                                                        (memq source '(stdin-commits stdin-packs))
                                                        (eq source 'stdin-packs)))
-                 (path (expand-file-name "objects/info/commit-graph" (ngit-repo-commondir repo))))
+                 (path (expand-file-name "info/commit-graph" object-dir)))
             (ngit-create-directory (file-name-directory path) t)
             (ngit-write-file path (ngit-commit-graph--make repo commits) nil nil #o444)))
         0))
      ((equal sub "verify")
-      (let ((path (expand-file-name "objects/info/commit-graph" (ngit-repo-commondir repo)))
+      (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
+            (object-dir-name nil)
             (shallow nil) (progress nil))
         (while args
           (let ((arg (pop args)))
@@ -272,9 +295,22 @@
                    (unless args
                      (ngit-native-write-stderr "error: option `object-dir' requires a value\n")
                      (ngit--die-with 129 ""))
-                   (setq path (expand-file-name "info/commit-graph" (pop args))))
+                   (setq object-dir-name (pop args)
+                         object-dir (expand-file-name object-dir-name)))
                   ((string-prefix-p "--object-dir=" arg)
-                   (setq path (expand-file-name "info/commit-graph" (substring arg 13))))
+                   (setq object-dir-name (substring arg 13)
+                         object-dir (expand-file-name object-dir-name)))
+                  ((and (string-prefix-p "--" arg) (> (length arg) 2)
+                        (string-prefix-p (substring arg 2) "object-dir"))
+                   (unless args
+                     (ngit-native-write-stderr "error: option `object-dir' requires a value\n")
+                     (ngit--die-with 129 ""))
+                   (setq object-dir-name (pop args)
+                         object-dir (expand-file-name object-dir-name)))
+                  ((and (string-prefix-p "--no-" arg) (> (length arg) 5)
+                        (string-prefix-p (substring arg 5) "object-dir"))
+                   (setq object-dir-name nil
+                         object-dir (expand-file-name "objects" (ngit-repo-commondir repo))))
                   ((string-prefix-p "-" arg)
                    (ngit-native-write-stderr
                     (concat (format "error: unknown option `%s'\n" (substring arg 2))
@@ -282,7 +318,10 @@
                    (ngit--die-with 129 ""))
                   (t (ngit--emit ngit-commit-graph--verify-usage)
                      (ngit--die-with 129 "")))))
-        (let ((failure (ngit-commit-graph--verify-file path)))
+        (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
+          (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
+        (let ((failure (ngit-commit-graph--verify-file
+                        (expand-file-name "info/commit-graph" object-dir))))
           (when failure
             (ngit-native-write-stderr failure)
             (ngit--die-with (if (string-match-p "checksum" failure) 2 1) "")))

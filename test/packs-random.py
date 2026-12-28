@@ -220,36 +220,39 @@ def one_case(ngit, seed, number, keep):
         ref_graph, ngit_graph = os.path.join(root, "ref-graph"), os.path.join(root, "ngit-graph")
         shutil.copytree(source, ref_graph)
         shutil.copytree(source, ngit_graph)
-        graph_options = rng.choice([["--reachable"], ["--rea"],
-                                    ["--stdin-commits"], ["--stdin-c"],
-                                    ["--stdin-packs"], ["--stdin-p"]])
+        graph_mode = rng.choice(["--reachable", "--rea", "--stdin-commits",
+                                 "--stdin-c", "--stdin-packs", "--stdin-p"])
+        ref_graph_options = ["--object-dir=" + os.path.join(ref_graph, ".git", "objects"), graph_mode]
+        ngit_graph_options = ["--object-dir=" + os.path.join(ngit_graph, ".git", "objects"), graph_mode]
         graph_input = None
-        if graph_options[0].startswith("--stdin-"):
-            if "packs" in graph_options[0]:
+        if graph_mode.startswith("--stdin-"):
+            if "packs" in graph_mode:
                 graph_input = (os.path.basename(packfile[:-5] + ".idx").encode() + b"\n")
             else:
                 graph_input = run(["git", "rev-parse", "HEAD"], source).stdout.strip() + b"\n"
-        a = subprocess.run(["git", "commit-graph", "write"] + graph_options,
+        a = subprocess.run(["git", "commit-graph", "write"] + ref_graph_options,
                            cwd=ref_graph, env=ENV, input=graph_input,
                            capture_output=True, timeout=60)
-        b = subprocess.run([ngit, "commit-graph", "write"] + graph_options,
+        b = subprocess.run([ngit, "commit-graph", "write"] + ngit_graph_options,
                            cwd=ngit_graph, env=ENV, input=graph_input,
                            capture_output=True, timeout=60)
         if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
             print("seed=%d case=%d commit-graph-write options=%r" %
-                  (seed, number, graph_options), file=sys.stderr)
+                  (seed, number, graph_mode), file=sys.stderr)
             print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
             print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
         if state(ref_graph) != state(ngit_graph):
             print("seed=%d case=%d commit-graph-state options=%r" %
-                  (seed, number, graph_options), file=sys.stderr)
+                  (seed, number, graph_mode), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
-        a = subprocess.run(["git", "commit-graph", "verify"], cwd=ref_graph,
+        ref_verify_options = ["--object-dir=" + os.path.join(ref_graph, ".git", "objects")]
+        ngit_verify_options = ["--object-dir=" + os.path.join(ngit_graph, ".git", "objects")]
+        a = subprocess.run(["git", "commit-graph", "verify"] + ref_verify_options, cwd=ref_graph,
                            env=ENV, capture_output=True, timeout=60)
-        b = subprocess.run([ngit, "commit-graph", "verify"], cwd=ngit_graph,
+        b = subprocess.run([ngit, "commit-graph", "verify"] + ngit_verify_options, cwd=ngit_graph,
                            env=ENV, capture_output=True, timeout=60)
         if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
             print("seed=%d case=%d commit-graph-verify" % (seed, number), file=sys.stderr)
@@ -266,9 +269,9 @@ def one_case(ngit, seed, number, keep):
                 damaged[-1] ^= 1
                 with open(graph_path, "wb") as stream:
                     stream.write(damaged)
-            a = subprocess.run(["git", "commit-graph", "verify"], cwd=ref_graph,
+            a = subprocess.run(["git", "commit-graph", "verify"] + ref_verify_options, cwd=ref_graph,
                                env=ENV, capture_output=True, timeout=60)
-            b = subprocess.run([ngit, "commit-graph", "verify"], cwd=ngit_graph,
+            b = subprocess.run([ngit, "commit-graph", "verify"] + ngit_verify_options, cwd=ngit_graph,
                                env=ENV, capture_output=True, timeout=60)
             if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
                 print("seed=%d case=%d damaged-commit-graph-verify" % (seed, number), file=sys.stderr)
