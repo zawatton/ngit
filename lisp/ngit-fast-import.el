@@ -46,8 +46,8 @@
     (format "%d %s" stamp
             (if (member zone '("GMT" "UTC")) "+0000" zone))))
 
-(defun ngit-fast-import--ident-date (ident)
-  "Normalize the date suffix of fast-import identity IDENT."
+(defun ngit-fast-import--ident-date (repo input ident)
+  "Normalize and validate the date suffix of fast-import identity IDENT."
   (if (string-match "\\(.*> \\)\\(.*\\)\\'" ident)
       (let ((prefix (match-string 1 ident)) (date (match-string 2 ident)))
         (cond
@@ -58,6 +58,14 @@
           (concat prefix (ngit--now-date)))
          ((equal ngit-fast-import--date-format "rfc2822")
           (concat prefix (ngit-fast-import--rfc2822-date date)))
+         ((equal ngit-fast-import--date-format "raw-permissive") ident)
+         ((equal ngit-fast-import--date-format "raw")
+          (unless (and (string-match "\\`[0-9]+ \\([+-]\\)\\([0-9][0-9]\\)\\([0-9][0-9]\\)\\'" date)
+                       (< (string-to-number (match-string 2 date)) 24)
+                       (< (string-to-number (match-string 3 date)) 60))
+            (ngit-fast-import--fatal-crash
+             repo input (format "fatal: Invalid raw date \"%s\" in ident: %s" date ident)))
+          ident)
          (t ident)))
     ident))
 
@@ -94,6 +102,14 @@
     (with-temp-file path (insert input))
     shown))
 
+(defun ngit-fast-import--die-with-crash (repo input message status)
+  "Write a crash report and signal MESSAGE with STATUS."
+  (let ((crash-path (ngit-fast-import--crash-report repo input)))
+    (ngit-native-write-stderr (concat message "\n"))
+    (ngit-native-write-stderr
+     (format "fast-import: dumping crash report to %s\n" crash-path))
+    (ngit--die-with status "")))
+
 (defun ngit-fast-import--fatal-crash (repo input message)
   "Report MESSAGE, save INPUT as a crash report, and abort this stream."
   (let ((crash-path (ngit-fast-import--crash-report repo input)))
@@ -103,11 +119,14 @@
     (setq ngit-fast-import--failed 128)
     (throw 'ngit-fast-import-abort nil)))
 
-(defun ngit-fast-import--option-error (arg)
+(defun ngit-fast-import--option-error (repo arg)
   "Report an invalid fast-import command line like Git."
-  (require 'ngit-cli-usage)
-  (ngit-native-write-stderr (ngit-cli--usage-text "fast-import"))
-  (ngit--die-with 129 "fatal: unknown option %s" arg))
+  (if (string-prefix-p "-" arg)
+      (ngit-fast-import--die-with-crash
+       repo (ngit-native-read-stdin) (format "fatal: unknown option %s" arg) 129)
+    (require 'ngit-cli-usage)
+    (ngit-native-write-stderr (ngit-cli--usage-text "fast-import"))
+    (ngit--die-with 129 "")))
 
 (defun ngit-fast-import--check-ident (repo input ident)
   "Validate the required angle-bracket form in imported identity IDENT."
@@ -264,10 +283,10 @@
                (setq mark (match-string 1 line)))
               ((string-prefix-p "author " line)
                (ngit-fast-import--check-ident repo input (substring line 7))
-               (setq author (ngit-fast-import--ident-date (substring line 7))))
+               (setq author (ngit-fast-import--ident-date repo input (substring line 7))))
               ((string-prefix-p "committer " line)
                (ngit-fast-import--check-ident repo input (substring line 10))
-               (setq committer (ngit-fast-import--ident-date (substring line 10))))
+               (setq committer (ngit-fast-import--ident-date repo input (substring line 10))))
               ((string-prefix-p "encoding " line) (setq encoding (substring line 9)))
               ((string-prefix-p "from " line) (setq from (substring line 5)))
               ((string-prefix-p "data " line)
@@ -422,7 +441,7 @@
         (cond ((string-prefix-p "from " line) (setq target (substring line 5)))
               ((string-prefix-p "tagger " line)
                (ngit-fast-import--check-ident repo input (substring line 7))
-               (setq tagger (ngit-fast-import--ident-date (substring line 7))))
+               (setq tagger (ngit-fast-import--ident-date repo input (substring line 7))))
               ((string-prefix-p "data " line)
                (let ((payload (ngit-fast-import--data repo input start)))
                  (setq message (car payload) pos (cdr payload) done t)))
@@ -439,10 +458,10 @@
       (ngit-cmd-update-ref repo (list (concat "refs/tags/" name) hex))
       pos)))
 
-(defun ngit-fast-import--marks-read (file marks optional)
+(defun ngit-fast-import--marks-read (repo input file marks optional)
   (when (or (file-exists-p file) (not optional))
     (unless (file-exists-p file)
-      (ngit--die-with 128 "fatal: cannot read '%s': No such file or directory" file))
+      (ngit-fast-import--die-with-crash repo input (format "fatal: cannot read '%s': No such file or directory" file) 128))
     (with-temp-buffer
       (insert-file-contents file)
       (dolist (line (split-string (buffer-string) "\n" t))
@@ -496,7 +515,7 @@
                (let ((value (substring arg 8)))
                  (unless (and (string-match-p "\\`[0-9]+\\'" value)
                               (>= (string-to-number value) 0))
-                   (ngit--die-with 128 "fatal: --depth: argument must be a non-negative integer"))))
+                   (ngit-fast-import--die-with-crash repo (ngit-native-read-stdin) "fatal: --depth: argument must be a non-negative integer" 128))))
               ((string-prefix-p "--max-pack-size=" arg)
                (let ((value (substring arg 16)))
                  (when (and (string-match-p "\\`[0-9]+\\'" value)
@@ -507,9 +526,9 @@
                    (string-prefix-p "--active-branches=" arg)))
               ((equal arg "--force") (setq force t))
               ((equal arg "--allow-unsafe-features") (setq allow-unsafe-features t))
-              (t (ngit-fast-import--option-error arg)))))
+              (t (ngit-fast-import--option-error repo arg)))))
     (unless (member date-format '("raw" "raw-permissive" "rfc2822" "now"))
-      (ngit--die-with 128 "fatal: unknown --date-format argument %s" date-format))
+      (ngit-fast-import--die-with-crash repo (ngit-native-read-stdin) (format "fatal: unknown --date-format argument %s" date-format) 128))
     (let* ((input (ngit-native-read-stdin))
            (pos 0) (seen-command nil) (command-count 0) done
            (ngit-fast-import--marks (make-hash-table :test 'equal))
@@ -518,7 +537,7 @@
            (ngit-fast-import--failed nil)
            (ngit-fast-import--pending-refs (make-hash-table :test 'equal))
            (ngit-fast-import--date-format date-format))
-      (when import-marks (ngit-fast-import--marks-read import-marks ngit-fast-import--marks optional-marks))
+      (when import-marks (ngit-fast-import--marks-read repo input import-marks ngit-fast-import--marks optional-marks))
       (catch 'ngit-fast-import-abort
       (while (and (< pos (length input)) (not done))
         (let* ((item (ngit-fast-import--line input pos)) (line (car item)))
