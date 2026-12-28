@@ -1447,7 +1447,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
   (when (member "-h" args)
     (require 'ngit-cli-usage)
     (ngit-cli-usage--exit "apply"))
-  (let ((option-names '("--exclude" "--include" "--no-add" "--add" "--stat" "--no-stat"
+  (let ((option-names '("--exclude" "--include" "--add" "--stat" "--no-stat"
                         "--numstat" "--no-numstat" "--summary" "--no-summary" "--check" "--no-check"
                         "--index" "--no-index" "--intent-to-add" "--cached" "--no-cached"
                         "--unsafe-paths" "--apply" "--3way" "--no-3way" "--ours" "--theirs"
@@ -1470,9 +1470,12 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                                          (not (member prefix option-names))
                                          (seq-filter (lambda (name) (string-prefix-p prefix name))
                                                      option-names))))
-                      (if (= (length matches) 1)
-                          (concat (car matches) (if equal-pos (substring arg equal-pos) ""))
-                        arg)))
+                      (cond ((= (length matches) 1)
+                             (concat (car matches) (if equal-pos (substring arg equal-pos) "")))
+                            ((> (length matches) 1)
+                             (ngit--die-with 129 "error: ambiguous option: %s (could be %s)"
+                                             (substring prefix 2) (mapconcat #'identity matches " or ")))
+                            (t arg))))
                   args)))
   (let ((check nil) (cached nil) (index nil) (reverse nil) (reject nil) (threeway nil)
         (favor nil) (stat nil) (numstat nil)
@@ -1558,6 +1561,11 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((string-prefix-p "--include=" arg) (push (cons t (substring arg 10)) filters))
               ((string-prefix-p "--exclude=" arg) (push (cons nil (substring arg 10)) filters))
               ((string-prefix-p "--directory=" arg) (setq directory (substring arg 12)))
+              ((member arg '("--exclude" "--include"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "apply" arg))
+               (push (cons (eq (intern arg) '--include) (pop args)) filters))
               ((string= arg "--directory")
                (unless args
                  (require 'ngit-cli-options)
