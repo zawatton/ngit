@@ -439,19 +439,24 @@ def one_case(ngit, seed, number, keep):
                 if os.path.exists(destination):
                     os.chmod(destination, 0o644)
                 shutil.copy2(os.path.join(path_ref, ".git/objects/pack", name), destination)
+        ref_pack_dir = os.path.join(path_ref, ".git/objects/pack")
+        ngit_pack_dir = os.path.join(path_ngit, ".git/objects/pack")
         for repo, program in ((path_ref, "git"), (path_ngit, ngit)):
             written = subprocess.run([program, "multi-pack-index", "write"], cwd=repo,
                                      env=ENV, capture_output=True, timeout=60)
             if written.returncode:
                 return False
+        if open(os.path.join(ref_pack_dir, "multi-pack-index"), "rb").read() != open(os.path.join(ngit_pack_dir, "multi-pack-index"), "rb").read():
+            print("seed=%d case=%d duplicate-multi-pack-index-write" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        for repo, program in ((path_ref, "git"), (path_ngit, ngit)):
             expired = subprocess.run([program, "multi-pack-index", "expire"], cwd=repo,
                                      env=ENV, capture_output=True, timeout=60)
             if expired.returncode:
                 print("seed=%d case=%d multi-pack-index-expire" % (seed, number), file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
                 return False
-        ref_pack_dir = os.path.join(path_ref, ".git/objects/pack")
-        ngit_pack_dir = os.path.join(path_ngit, ".git/objects/pack")
         ref_pack_state = sorted((name, open(os.path.join(ref_pack_dir, name), "rb").read())
                                 for name in os.listdir(ref_pack_dir))
         ngit_pack_state = sorted((name, open(os.path.join(ngit_pack_dir, name), "rb").read())
