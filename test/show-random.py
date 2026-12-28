@@ -212,6 +212,9 @@ def one_case(seed, case, ngit, keep):
     line_args = ["log", "-L1,1:file", "-s", "--oneline", "right"]
     line_want = run(["git"] + line_args, path)
     line_got = run([ngit] + line_args, path)
+    patch_line_args = ["log", "-L1,1:file", "-p", "--oneline", "right"]
+    patch_line_want = run(["git"] + patch_line_args, path)
+    patch_line_got = run([ngit] + patch_line_args, path)
     graph_line_args = ["log", "-L1,1:file", "-s", "--graph", "--oneline", "right"]
     graph_line_want = run(["git"] + graph_line_args, path)
     graph_line_got = run([ngit] + graph_line_args, path)
@@ -268,6 +271,7 @@ def one_case(seed, case, ngit, keep):
     after = snapshot(path)
     if (want != got or patch_want != patch_got or multi_want != multi_got
             or word_want != word_got or line_want != line_got
+            or patch_line_want != patch_line_got
             or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
             or regexp_want != regexp_got or rename_line_want != rename_line_got
@@ -284,6 +288,7 @@ def one_case(seed, case, ngit, keep):
         comparisons = (("range-diff", want, got), ("format-patch cover", patch_want, patch_got),
                        ("format-patch", multi_want, multi_got), ("word-diff", word_want, word_got),
                        ("log -L", line_want, line_got), ("log -L graph", graph_line_want, graph_line_got),
+                       ("log -L patch", patch_line_want, patch_line_got),
                        ("log -L multiple", multi_line_want, multi_line_got),
                        ("log -L function", function_want, function_got),
                        ("log -L regexp", regexp_want, regexp_got),
@@ -301,6 +306,7 @@ def one_case(seed, case, ngit, keep):
             print("ngit stdout=%s stderr=%s" % (clipped(got[1]), clipped(got[2])))
         for label, command, expected, actual in (
                 ("log -L", line_args, line_want, line_got),
+                ("log -L patch", patch_line_args, patch_line_want, patch_line_got),
                 ("log -L graph", graph_line_args, graph_line_want, graph_line_got),
                 ("log -L multiple", multi_line_args, multi_line_want, multi_line_got),
                 ("log -L function", function_args, function_want, function_got),

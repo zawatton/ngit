@@ -90,7 +90,7 @@
     (nreverse result)))
 
 (defun ngit-log-line--run (repo args)
-  "Run the supported suppressed-patch subset of log -L in REPO."
+  "Run line-history output for log -L in REPO."
   (let ((rest args) (specs nil) (rev "HEAD") (options nil)
         (suppress nil) (graph nil) (literal nil))
     (while rest
@@ -106,6 +106,8 @@
             (push parts specs)))
          ((member arg '("-s" "--no-patch"))
           (setq suppress t options (append options (list arg))))
+         ((member arg '("-p" "--patch"))
+          (setq options (append options (list arg))))
          ((string= arg "--graph") (setq graph t))
          ((member arg '("--oneline" "--color" "--no-color"))
           (setq options (append options (list arg))))
@@ -117,8 +119,6 @@
          (t (ngit--die "fatal: unsupported log -L path %s" arg)))))
     (unless specs
       (ngit--die-with 129 "fatal: -L requires a range and file"))
-    (unless suppress
-      (ngit--die "fatal: log -L currently requires -s or --no-patch"))
     (let* ((raw (or (ngit-rev-try repo rev)
                     (ngit--die "fatal: bad revision '%s'" rev)))
            (hex (or (ngit-peel repo raw 'commit t)
@@ -147,7 +147,10 @@
         (let ((text
                (let ((ngit--out nil))
                  (ngit--cmd-log-impl
-                  repo (append options (list "--no-walk=unsorted") found))
+                  repo (append options (list "--no-walk=unsorted") found
+                               (and (not suppress)
+                                    (append (list "--")
+                                            (delete-dups (mapcar #'car (nreverse ranges)))))))
                  (apply #'concat (nreverse ngit--out)))))
           (if graph
               (dolist (line (split-string text "\n" t))
