@@ -164,13 +164,16 @@ def one_case(seed, case, ngit, keep):
                          ["--diff-merges=off"], ["--color=always"], ["--color=never"],
                          ["--color=auto"], ["--no-color"]])
     if case == 0:
-        option = ["--left-only"]
+        # Start with the smallest successful range-diff: the same non-empty
+        # range on both sides, with no formatting options or pathspec.
+        args = ["range-diff", base_oid + "..left", base_oid + "..left"]
+        option = []
     elif case == 1:
         option = ["--right-only"]
     args[1:1] = option
-    if rng.random() < 0.3:
+    if case != 0 and rng.random() < 0.3:
         args += ["--", "file"]
-    diagnostic = rng.randrange(15)
+    diagnostic = None if case == 0 else rng.randrange(15)
     if diagnostic == 0:
         args = ["range-diff"]
     elif diagnostic == 1:
