@@ -129,7 +129,8 @@
       (setq j (1- new-count))
       (while (>= j 0)
         (aset (aref table i) j
-              (if (equal (aref old-subjects i) (aref new-subjects j))
+              (if (or (equal (aref old-subjects i) (aref new-subjects j))
+                      (equal (aref old-keys i) (aref new-keys j)))
                   (1+ (aref (aref table (1+ i)) (1+ j)))
                 (max (aref (aref table (1+ i)) j)
                      (aref (aref table i) (1+ j)))))
@@ -139,9 +140,12 @@
     (while (or (< i old-count) (< j new-count))
       (cond
        ((and (< i old-count) (< j new-count)
-             (equal (aref old-subjects i) (aref new-subjects j)))
+             (or (equal (aref old-subjects i) (aref new-subjects j))
+                 (equal (aref old-keys i) (aref new-keys j))))
         (let* ((left (nth i old)) (right (nth j new))
-               (same-patch (equal (aref old-keys i) (aref new-keys j)))
+               (same-patch (and (equal (aref old-keys i) (aref new-keys j))
+                                (equal (aref old-subjects i)
+                                       (aref new-subjects j))))
                (line (format "%d:  %s %s %d:  %s %s"
                              (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
                              (if same-patch "=" "!")
