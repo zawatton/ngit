@@ -25,6 +25,7 @@
   "Function called by --incremental with an origin and its settled ranges.")
 (defvar ngit-blame--first-parent nil)
 (defvar ngit-blame--range-boundaries nil)
+(defvar ngit-blame--range-since nil)
 (defvar ngit-blame--reverse-target nil)
 
 (defvar ngit-diff--textconv)
@@ -152,6 +153,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
         ;; A revision-range boundary is itself blamed but its parents are not.
         (when (and ngit-blame--range-boundaries
                    (gethash (ngit--c-hex c) ngit-blame--range-boundaries))
+          (aset origin 5 t))
+        (when (and ngit-blame--range-since
+                   (< (ngit--c-date c) ngit-blame--range-since))
           (aset origin 5 t))
         ;; Git tests all same-path parents before looking for renames.
         (dolist (p (if (aref origin 5) nil
@@ -356,7 +360,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
         (reverse nil) (ngit-blame--reverse-target nil)
-        (ngit-blame--first-parent nil) (ngit-blame--range-boundaries nil))
+        (ngit-blame--first-parent nil) (ngit-blame--range-boundaries nil)
+        (ngit-blame--range-since nil))
     (while args
       (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
       (let ((a (pop args)))
@@ -402,6 +407,28 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--date")
                (unless args (ngit--die "fatal: Option '--date' requires a value"))
                (setq date-spec (pop args)))
+              ((or (string-prefix-p "--since=" a) (string-prefix-p "--after=" a))
+               (require 'ngit-blame-range)
+               (setq ngit-blame--range-since
+                     (ngit-blame-range-parse-date (substring a (1+ (string-match "=" a))))))
+              ((member a '("--since" "--after"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "blame" a))
+               (require 'ngit-blame-range)
+               (setq ngit-blame--range-since
+                     (ngit-blame-range-parse-date (pop args))))
+              ((or (string-prefix-p "--until=" a) (string-prefix-p "--before=" a))
+               ;; Git's upper date limit does not mark older origins as
+               ;; boundaries; the initial blame image still includes HEAD.
+               (require 'ngit-blame-range)
+               (ngit-blame-range-parse-date (substring a (1+ (string-match "=" a)))))
+              ((member a '("--until" "--before"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "blame" a))
+               (require 'ngit-blame-range)
+               (ngit-blame-range-parse-date (pop args)))
               ((string= a "--root") (setq root t))
               ((string= a "--no-root") (setq root nil))
               ((string= a "--incremental") (setq incremental t))

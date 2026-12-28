@@ -10,6 +10,12 @@
                                 '("--first-parent" "--reverse" "--root" "--range"))))))
 
 (defvar ngit-blame--range-boundaries nil)
+(defvar ngit-blame--range-since nil)
+
+(defun ngit-blame-range-parse-date (text)
+  "Parse blame's revision date limit TEXT to epoch seconds."
+  (require 'ngit-date)
+  (ngit--parse-approxidate text))
 
 (defun ngit-blame-range-excluded (repo revision)
   "Return the commits reachable from REVISION, including REVISION itself."

@@ -115,20 +115,22 @@ def main():
                         ["-p", "range-base..HEAD", "--", "file.txt"],
                         ["--first-parent", "range-base..HEAD", "--", "file.txt"],
                         ["^range-base", "HEAD", "--", "file.txt"],
+                        ["--since=2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
+                        ["--until=2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
                         ["--reverse", "range-base..HEAD", "--", "file.txt"],
-                        ["--reverse", "range-base", "--", "file.txt"]]
-            mismatch = None
+                        ["--reverse", "range-base", "--", "file.txt"],
+                        ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
+                        ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"]]
+            mismatches = []
             for options in commands:
                 want = run(GIT, repo, ["blame"] + options)
                 got = run(args.ngit, repo, ["blame"] + options)
                 if want != got:
-                    mismatch = (options, want, got)
-                    break
-            if mismatch:
-                options, want, got = mismatch
+                    mismatches.append(options)
+            if mismatches:
                 failures += 1
-                print("DIFF seed=%d case=%d args=%r status=%s/%s" %
-                      (case_seed, count, options, want[0], got[0]), file=sys.stderr)
+                print("DIFF seed=%d case=%d args=%r" %
+                      (case_seed, count, mismatches), file=sys.stderr)
                 if args.keep:
                     print("kept=" + repo, file=sys.stderr)
                 else:
