@@ -458,6 +458,35 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d multi-pack-index-expire-state" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        single_source = os.path.join(root, "single-pack-source")
+        os.mkdir(single_source)
+        run(["git", "init", "-q", "-b", "main", single_source], single_source)
+        with open(os.path.join(single_source, "one"), "wb") as stream:
+            stream.write(b"single pack\n")
+        run(["git", "add", "one"], single_source)
+        run(["git", "commit", "-qm", "single"], single_source)
+        listing = run(["git", "rev-list", "--objects", "--all"], single_source)
+        packed = subprocess.run(["git", "pack-objects", ".git/objects/pack/pack"],
+                                cwd=single_source, env=ENV, input=listing.stdout,
+                                capture_output=True, timeout=60)
+        if packed.returncode:
+            return False
+        single_ref, single_ngit = os.path.join(root, "single-ref"), os.path.join(root, "single-ngit")
+        shutil.copytree(single_source, single_ref)
+        shutil.copytree(single_source, single_ngit)
+        for repo, program in ((single_ref, "git"), (single_ngit, ngit)):
+            for command in ("write", "repack"):
+                result = subprocess.run([program, "multi-pack-index", command], cwd=repo,
+                                        env=ENV, capture_output=True, timeout=60)
+                if result.returncode:
+                    print("seed=%d case=%d single-pack-midx-%s" % (seed, number, command), file=sys.stderr)
+                    print("kept=" + root, file=sys.stderr)
+                    return False
+        single_midx = ".git/objects/pack/multi-pack-index"
+        if open(os.path.join(single_ref, single_midx), "rb").read() != open(os.path.join(single_ngit, single_midx), "rb").read():
+            print("seed=%d case=%d single-pack-midx-repack-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         graph_paths = [os.path.join(repo, ".git", "objects", "info", "commit-graph")
                        for repo in (ref_graph, ngit_graph)]
         if all(os.path.exists(path) for path in graph_paths):

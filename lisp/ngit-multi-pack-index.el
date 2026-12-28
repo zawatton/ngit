@@ -155,6 +155,17 @@
         0))
      ((and (equal sub "expire") (null args))
       (ngit-multi-pack-index--expire repo))
+     ((and (equal sub "repack") (null args))
+      (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
+             (failure (ngit-multi-pack-index--verify-file path)))
+        (when failure
+          (ngit-native-write-stderr failure)
+          (ngit--die-with 1 ""))
+        (if (<= (ngit-commit-graph--read-u32
+                 (ngit-native-read-file path (ngit-native-file-size path)) 8) 1)
+            0
+          (ngit-native-write-stderr "fatal: multi-pack-index repack is unsupported for multiple packs\n")
+          (ngit--die-with 1 ""))))
      (t (ngit--emit ngit-multi-pack-index--usage)
         (ngit--die-with 129 "")))))
 
