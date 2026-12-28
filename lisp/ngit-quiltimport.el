@@ -55,13 +55,20 @@
       (let ((paths (mapcar (lambda (name) (expand-file-name name patch-dir)) files)))
         (dolist (path paths)
           (unless (file-readable-p path) (ngit--die "fatal: cannot open patch '%s'" path)))
-        (dolist (path paths)
-          (unless dry
-            (ngit-cmd-am repo (append (list "--quiet")
-                                      (and author (list (concat "--author=" author)))
-                                      (and keep (list "--keep-non-patch"))
-                                      (list path))))
-          (princ (concat (file-name-nondirectory path) "\n"))))
+        (unless dry
+          (let ((mailbox (make-temp-file "ngit-quiltimport-")))
+            (unwind-protect
+                (progn
+                  (with-temp-buffer
+                    (dolist (path paths)
+                      (insert-file-contents-literally path))
+                    (write-region (point-min) (point-max) mailbox nil 'silent))
+                  (ngit-cmd-am repo (append (list "--quiet")
+                                            (and author (list (concat "--author=" author)))
+                                            (and keep (list "--keep-non-patch"))
+                                            (list mailbox))))
+              (delete-file mailbox))))
+        (dolist (name files) (princ (concat name "\n"))))
       0)))
 
 (provide 'ngit-quiltimport)
