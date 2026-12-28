@@ -113,7 +113,8 @@ def main():
             repo = make_case(case_seed, count)
             commands = [["--first-parent", "HEAD", "--", "file.txt"],
                         ["-p", "range-base..HEAD", "--", "file.txt"],
-                        ["--first-parent", "range-base..HEAD", "--", "file.txt"]]
+                        ["--first-parent", "range-base..HEAD", "--", "file.txt"],
+                        ["^range-base", "HEAD", "--", "file.txt"]]
             mismatch = None
             for options in commands:
                 want = run(GIT, repo, ["blame"] + options)

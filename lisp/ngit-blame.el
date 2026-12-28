@@ -435,6 +435,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     "blame" a "error: unknown option `%s'" a)
                    (ngit--die "unsupported blame option %s" a)))
               (t (setq positional (append positional (list a)))))))
+    (when (and (= (length positional) 3)
+               (string-prefix-p "^" (car positional)))
+      (setq positional
+            (list (concat (substring (car positional) 1) ".." (cadr positional))
+                  (nth 2 positional))))
     (when (and (= (length positional) 2) (string-match "\\.\\." (car positional)))
       (require 'ngit-blame-range)
       (let ((range (ngit-blame-range-split repo (car positional))))
