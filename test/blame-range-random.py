@@ -45,7 +45,16 @@ def commit(repo, message, tick):
 def make_case(seed, case):
     r = random.Random(seed)
     repo = shell_repo()
-    git(repo, "init", "-q")
+    name = ["file.txt", "café name.txt", 'quoted" name.txt', "line\nbreak.txt"][case % 4]
+    eol = "\r\n" if r.randrange(4) == 0 else "\n"
+    final_newline = bool(r.randrange(2))
+
+    def save(lines):
+        data = eol.join(lines) + (eol if final_newline else "")
+        with open(os.path.join(repo, name), "wb") as f:
+            f.write(data.encode("utf-8"))
+
+    git(repo, "init", "-q", *( ["--object-format=sha256"] if case % 7 == 6 else []))
     git(repo, "config", "user.name", "a")
     git(repo, "config", "user.email", "a@x")
     git(repo, "config", "color.ui", "always")
@@ -54,9 +63,8 @@ def make_case(seed, case):
     git(repo, "config", "color.blame.highlightRecent",
         "red,2023-11-14T22:13:20Z,green,2023-11-14T22:13:22Z,blue")
     lines = ["line-%d base" % i for i in range(r.randrange(3, 16))]
-    with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    git(repo, "add", "file.txt")
+    save(lines)
+    git(repo, "add", name)
     commit(repo, "base", 1700000000 + case * 10)
     git(repo, "tag", "range-base")
     git(repo, "branch", "side")
@@ -66,7 +74,7 @@ def make_case(seed, case):
     for dest, label in ((main, "main"), (side, "side")):
         for _ in range(r.randrange(1, 4)):
             at = r.randrange(len(dest))
-            action = r.choice(("replace", "insert", "delete", "move"))
+            action = r.choice(("replace", "insert", "delete", "move", "copy", "split", "join", "indent"))
             if action == "replace":
                 dest[at] = "%s-%d" % (label, r.randrange(1000))
             elif action == "insert":
@@ -76,14 +84,21 @@ def make_case(seed, case):
             elif action == "move" and len(dest) > 2:
                 value = dest.pop(at)
                 dest.insert(r.randrange(len(dest) + 1), value)
-    with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(main) + "\n")
-    git(repo, "add", "file.txt")
+            elif action == "copy":
+                dest.insert(at, dest[r.randrange(len(dest))])
+            elif action == "split":
+                dest[at:at + 1] = [dest[at] + " left", "right-%d" % r.randrange(1000)]
+            elif action == "join" and len(dest) > 1:
+                at = min(at, len(dest) - 2)
+                dest[at:at + 2] = [dest[at] + " " + dest[at + 1]]
+            elif action == "indent":
+                dest[at] = ("  " + dest[at]) if r.random() < 0.5 else dest[at].strip()
+    save(main)
+    git(repo, "add", name)
     commit(repo, "main", 1700000001 + case * 10)
     git(repo, "checkout", "-q", "side")
-    with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(side) + "\n")
-    git(repo, "add", "file.txt")
+    save(side)
+    git(repo, "add", name)
     commit(repo, "side", 1700000002 + case * 10)
     git(repo, "checkout", "-q", "master" if os.path.exists(os.path.join(repo, ".git", "refs", "heads", "master")) else "main")
     subprocess.run([GIT, "merge", "--no-ff", "-qm", "merge", "side"], cwd=repo, env=ENV,
@@ -91,11 +106,16 @@ def make_case(seed, case):
     # A conflict resolution is a legitimate merge result and exercises first parent.
     if subprocess.run([GIT, "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=repo,
                       env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
-            f.write("\n".join(main + [x for x in side if x not in main]) + "\n")
-        git(repo, "add", "file.txt")
+        save(main + [x for x in side if x not in main])
+        git(repo, "add", name)
         commit(repo, "merge", 1700000003 + case * 10)
-    return repo
+    renamed = case % 5 == 4
+    if renamed:
+        new_name = "renamed " + name
+        git(repo, "mv", name, new_name)
+        commit(repo, "rename", 1700000004 + case * 10)
+        name = new_name
+    return repo, name, renamed
 
 
 def main():
@@ -116,34 +136,43 @@ def main():
     while count < args.seeds and time.monotonic() < deadline:
         case_seed = seed + count
         try:
-            repo = make_case(case_seed, count)
-            commands = [["--first-parent", "HEAD", "--", "file.txt"],
-                        ["-p", "range-base..HEAD", "--", "file.txt"],
-                        ["--first-parent", "range-base..HEAD", "--", "file.txt"],
-                        ["^range-base", "HEAD", "--", "file.txt"],
-                        ["--since=2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
-                        ["--until=2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
-                        ["--reverse", "range-base..HEAD", "--", "file.txt"],
-                        ["--reverse", "--first-parent", "range-base..HEAD", "--", "file.txt"],
-                        ["--reverse", "range-base", "--", "file.txt"],
-                        ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
-                        ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
-                        ["--no-color-lines", "HEAD", "--", "file.txt"],
-                        ["--no-color-l", "HEAD", "--", "file.txt"],
-                        ["--color-lines", "HEAD", "--", "file.txt"],
-                        ["--color-l", "HEAD", "--", "file.txt"],
-                        ["--color-by-age", "HEAD", "--", "file.txt"],
-                        ["--color-b", "HEAD", "--", "file.txt"],
-                        ["--no-color-by-age", "HEAD", "--", "file.txt"],
-                        ["--no-color-b", "HEAD", "--", "file.txt"],
-                        ["--color-lines", "--no-color-lines", "HEAD", "--", "file.txt"],
-                        ["-sw", "HEAD", "--", "file.txt"],
-                        ["-pne", "HEAD", "--", "file.txt"],
-                        ["--porcelain", "HEAD", "--", "file.txt"],
-                        ["--color-by-age", "--porcelain", "HEAD", "--", "file.txt"],
-                        ["annotate", "--reverse", "range-base..HEAD", "--", "file.txt"],
-                        ["annotate", "--color-lines", "HEAD", "--", "file.txt"],
-                        ["annotate", "--first-parent", "HEAD", "--", "file.txt"]]
+            repo, name, renamed = make_case(case_seed, count)
+            commands = [["--first-parent", "HEAD", "--", name],
+                        ["-p", "range-base..HEAD", "--", name],
+                        ["--first-parent", "range-base..HEAD", "--", name],
+                        ["^range-base", "HEAD", "--", name],
+                        ["--since=2023-11-14T22:13:22Z", "HEAD", "--", name],
+                        ["--until=2023-11-14T22:13:22Z", "HEAD", "--", name],
+                        ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", name],
+                        ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", name],
+                        ["--minimal", "HEAD", "--", name],
+                        ["--no-minimal", "HEAD", "--", name],
+                        ["--root", "range-base..HEAD", "--", name],
+                        ["--date=unix", "HEAD", "--", name],
+                        ["--abbrev=12", "HEAD", "--", name],
+                        ["-L", "1,3", "HEAD", "--", name],
+                        ["--no-color-lines", "HEAD", "--", name],
+                        ["--no-color-l", "HEAD", "--", name],
+                        ["--color-lines", "HEAD", "--", name],
+                        ["--color-l", "HEAD", "--", name],
+                        ["--color-by-age", "HEAD", "--", name],
+                        ["--color-b", "HEAD", "--", name],
+                        ["--no-color-by-age", "HEAD", "--", name],
+                        ["--no-color-b", "HEAD", "--", name],
+                        ["--color-lines", "--no-color-lines", "HEAD", "--", name],
+                        ["-sw", "HEAD", "--", name],
+                        ["-pne", "HEAD", "--", name],
+                        ["--porcelain", "HEAD", "--", name],
+                        ["--line-porcelain", "HEAD", "--", name],
+                        ["--incremental", "HEAD", "--", name],
+                        ["--color-by-age", "--porcelain", "HEAD", "--", name],
+                        ["annotate", "--color-lines", "HEAD", "--", name],
+                        ["annotate", "--first-parent", "HEAD", "--", name]]
+            if not renamed:
+                commands.extend([["--reverse", "range-base..HEAD", "--", name],
+                                 ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
+                                 ["--reverse", "range-base", "--", name],
+                                 ["annotate", "--reverse", "range-base..HEAD", "--", name]])
             mismatches = []
             for options in commands:
                 command = options[0] if options[0] == "annotate" else "blame"
@@ -154,19 +183,35 @@ def main():
                 if want != got:
                     mismatches.append(options)
             git(repo, "config", "blame.coloring", "highlightRecent")
-            want = run(GIT, repo, ["blame", "HEAD", "--", "file.txt"])
-            got = run(args.ngit, repo, ["blame", "HEAD", "--", "file.txt"])
+            want = run(GIT, repo, ["blame", "HEAD", "--", name])
+            got = run(args.ngit, repo, ["blame", "HEAD", "--", name])
             comparisons += 1
             if want != got:
                 mismatches.append(["blame.coloring=highlightRecent"])
-            for options in (["--since"], ["--until"], ["bad..HEAD", "--", "file.txt"],
-                            ["--reverse", "--", "file.txt"],
-                            ["--reverse", "range-base..missing", "--", "file.txt"]):
+            for options in (["--since"], ["--until"], ["bad..HEAD", "--", name],
+                            ["--reverse", "--", name],
+                            ["--reverse", "range-base..missing", "--", name]):
                 want = run(GIT, repo, ["blame"] + options)
                 got = run(args.ngit, repo, ["blame"] + options)
                 comparisons += 1
                 if want != got:
                     mismatches.append(["error"] + options)
+            if count % 25 == 0:
+                for kind in ("shallow", "bare"):
+                    clone = shell_repo()
+                    clone_args = (["clone", "-q", "--depth", "2", "file://" + repo, clone]
+                                  if kind == "shallow" else ["clone", "-q", "--bare", repo, clone])
+                    subprocess.run([GIT] + clone_args, env=ENV, check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    for options in (["HEAD", "--", name], ["--first-parent", "HEAD", "--", name]):
+                        want = run(GIT, clone, ["blame"] + options)
+                        got = run(args.ngit, clone, ["blame"] + options)
+                        comparisons += 1
+                        if want != got:
+                            mismatches.append([kind] + options)
+                    if not (mismatches and args.keep):
+                        import shutil
+                        shutil.rmtree(clone, ignore_errors=True)
             if mismatches:
                 failures += 1
                 print("DIFF seed=%d case=%d args=%r" %
@@ -176,8 +221,6 @@ def main():
                 else:
                     import shutil
                     shutil.rmtree(repo, ignore_errors=True)
-                if failures >= 10:
-                    break
             else:
                 import shutil
                 shutil.rmtree(repo, ignore_errors=True)
