@@ -403,6 +403,8 @@ gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
 compression defaults to level 1), blame -M/-C, grep -P, name-rev --all,
+blame =--ignore-rev= and =--ignore-revs-file= can still assign changed
+lines differently from Git in ambiguous, reordered, joined and split hunks,
 general MIME mail in am/apply, traditional (non-git) patches
 whose body lines look like a =+++= header line,
 delta-encoded binary hunks in output (format-patch always writes
