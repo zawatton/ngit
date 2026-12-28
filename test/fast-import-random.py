@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Random empty-commit fast-import comparisons against Git."""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           LC_ALL="C", GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.com",
+           GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example.com",
+           NGIT_NO_IMAGE="1")
+
+def run(argv, cwd, stdin=None):
+    return subprocess.run(argv, cwd=cwd, env=ENV, input=stdin,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+
+def one_case(ngit, seed, keep):
+    root = tempfile.mkdtemp(prefix="ngit-fast-import-")
+    rng = random.Random(seed)
+    try:
+        source = os.path.join(root, "source")
+        os.mkdir(source)
+        for args in (["git", "init", "-q", source],):
+            p = run(args, root)
+            if p.returncode: raise RuntimeError(p.stderr.decode())
+        for i in range(rng.randrange(1, 8)):
+            p = run(["git", "-C", source, "-c", "user.name=A", "-c",
+                     "user.email=a@example.com", "commit", "--allow-empty", "-qm",
+                     "subject-%d-%d" % (seed, i)], root)
+            if p.returncode: raise RuntimeError(p.stderr.decode())
+        exported = run(["git", "-C", source, "fast-export", "--all"], root)
+        if exported.returncode: raise RuntimeError(exported.stderr.decode())
+        results = []
+        for name, command in (("git", ["git", "fast-import", "--quiet"]),
+                              ("ngit", [ngit, "fast-import", "--quiet"])):
+            target = os.path.join(root, name)
+            p = run(["git", "init", "-q", target], root)
+            p = run(command, target, exported.stdout)
+            results.append((p.returncode, p.stdout, p.stderr))
+            if p.returncode: raise RuntimeError(name + ": " + p.stderr.decode())
+        if results[0] != results[1]: raise RuntimeError("import command result differs")
+        refs = []
+        for name in ("git", "ngit"):
+            p = run(["git", "-C", os.path.join(root, name), "show-ref"], root)
+            refs.append(p.stdout)
+        if refs[0] != refs[1]: raise RuntimeError("refs differ")
+        objects = []
+        for name in ("git", "ngit"):
+            p = run(["git", "-C", os.path.join(root, name), "rev-list", "--objects", "--all"], root)
+            objects.append(p.stdout)
+        if objects[0] != objects[1]: raise RuntimeError("objects differ")
+        return None
+    except Exception as e:
+        if keep: print("kept " + root, file=sys.stderr)
+        else: shutil.rmtree(root, ignore_errors=True)
+        return str(e)
+    finally:
+        if not keep: shutil.rmtree(root, ignore_errors=True)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ngit")
+    ap.add_argument("--seeds", default="")
+    ap.add_argument("--seconds", type=float, default=1)
+    ap.add_argument("--keep", action="store_true")
+    a = ap.parse_args()
+    seeds = [int(x) for x in a.seeds.split(",") if x] or [random.SystemRandom().randrange(1, 2**31)]
+    start = time.monotonic(); case = 0
+    while True:
+        seed = seeds[case % len(seeds)] + case
+        error = one_case(a.ngit, seed, a.keep)
+        if error:
+            print("fast-import-random: seed %d case %d: %s" % (seed, case + 1, error), file=sys.stderr)
+            return 1
+        case += 1
+        if a.seconds <= 0 or time.monotonic() - start >= a.seconds: break
+    print("fast-import-random: %d cases" % case)
+    return 0 if case else 1
+
+if __name__ == "__main__": sys.exit(main())
