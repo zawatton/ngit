@@ -158,6 +158,16 @@ def one_case(seed, case, ngit, keep):
     run(["git", "add", "file"], path)
     subprocess.run(["git", "commit", "-qm", "insert before line range"], cwd=path,
                    env=BASE_ENV, stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "-b", "line-merge", "right"], path)
+    run(["git", "checkout", "-q", "-b", "line-topic", base_oid], path)
+    with open(os.path.join(path, "topic-file"), "w", encoding="utf-8") as f:
+        f.write("line introduced on side of merge\n")
+    run(["git", "add", "topic-file"], path)
+    subprocess.run(["git", "commit", "-qm", "line topic"], cwd=path, env=BASE_ENV,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "line-merge"], path)
+    subprocess.run(["git", "merge", "--no-edit", "line-topic"], cwd=path, env=BASE_ENV,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
     run(["git", "checkout", "-q", "right"], path)
     pick = rng.randrange(4)
     if pick == 0:
@@ -290,6 +300,9 @@ def one_case(seed, case, ngit, keep):
     shifted_line_args = ["log", "-L2,2:file", "-s", "--oneline", "line-shift"]
     shifted_line_want = run(["git"] + shifted_line_args, path)
     shifted_line_got = run([ngit] + shifted_line_args, path)
+    merged_line_args = ["log", "-L1,1:topic-file", "-s", "--oneline", "line-merge"]
+    merged_line_want = run(["git"] + merged_line_args, path)
+    merged_line_got = run([ngit] + merged_line_args, path)
     old_patch = "left~1" if extra_branch == "left" else "left"
     new_patch = ("left" if case == 0 else
                  "right~1" if extra_branch == "right" else "right")
@@ -344,6 +357,7 @@ def one_case(seed, case, ngit, keep):
             or regexp_want != regexp_got or rename_line_want != rename_line_got
             or rename_line_patch_want != rename_line_patch_got
             or shifted_line_want != shifted_line_got
+            or merged_line_want != merged_line_got
             or interdiff_want != interdiff_got
             or only_want != only_got
             or multi_inter_want != multi_inter_got or follow_want != follow_got
@@ -402,7 +416,9 @@ def one_case(seed, case, ngit, keep):
                 ("log -L function", function_args, function_want, function_got),
                 ("log -L regexp", regexp_args, regexp_want, regexp_got),
                 ("log -L rename patch", rename_line_patch_args,
-                 rename_line_patch_want, rename_line_patch_got)):
+                 rename_line_patch_want, rename_line_patch_got),
+                ("log -L merge", merged_line_args,
+                 merged_line_want, merged_line_got)):
             if expected != actual:
                 print("%s args=%r git=%d ngit=%d" %
                       (label, command, expected[0], actual[0]))

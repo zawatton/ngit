@@ -278,6 +278,22 @@
             (push (cons path range) ranges))))
       (setq ranges (nreverse ranges)
             found (ngit-log-line--history repo commit ranges))
+      ;; The line walk discovers parents as it follows the selected lines,
+      ;; which can differ from log's default date order when a later change
+      ;; replaces a line introduced on another path through the history.
+      ;; Match log's stable newest-committer-date ordering before asking the
+      ;; ordinary formatter to render the selected commits without walking.
+      (setq found
+            (mapcar (lambda (c) (aref c 0))
+                    (let ((commits
+                           (mapcar (lambda (id)
+                                     (ngit-parse-commit-object repo (ngit-commit id)))
+                                   found)))
+                      (sort commits
+                            (lambda (a b)
+                              (if (= (ngit--c-date a) (ngit--c-date b))
+                                  (and (not (eq a b)) (ngit--history-reaches a b))
+                                (> (ngit--c-date a) (ngit--c-date b))))))))
       (when found
         (when (and graph (not (member "--oneline" options)))
           (ngit--die "fatal: log -L --graph currently requires --oneline"))
