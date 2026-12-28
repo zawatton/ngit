@@ -9,6 +9,7 @@
 
 (require 'ngit-diff-stat-layout)
 (require 'ngit-patch-common)
+(require 'ngit-cli-usage)
 
 (require 'ngit-checkout)
 
