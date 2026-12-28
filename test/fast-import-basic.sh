@@ -59,3 +59,17 @@ git -C ngit-notes init -q
 git -C git-notes show-ref >git-note-refs
 git -C ngit-notes show-ref >ngit-note-refs
 cmp git-note-refs ngit-note-refs
+
+mkdir git-mark-import ngit-mark-import
+git -C git-mark-import init -q
+git -C ngit-mark-import init -q
+(cd git-mark-import && git fast-import --quiet --export-marks=../git-in.marks <../stream)
+(cd ngit-mark-import && "$ngit" fast-import --quiet --export-marks=../ngit-in.marks <../stream)
+cmp git-in.marks ngit-in.marks
+printf 'blob\nmark :2\ndata 6\nsecond\nget-mark :1\nget-mark :2\n' >mark-import-stream
+(cd git-mark-import && git fast-import --quiet --import-marks=../git-in.marks \
+  --export-marks=../git-out.marks <../mark-import-stream >../git-mark-output)
+(cd ngit-mark-import && "$ngit" fast-import --quiet --import-marks=../ngit-in.marks \
+  --export-marks=../ngit-out.marks <../mark-import-stream >../ngit-mark-output)
+cmp git-out.marks ngit-out.marks
+cmp git-mark-output ngit-mark-output
