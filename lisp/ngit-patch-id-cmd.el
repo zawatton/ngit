@@ -61,9 +61,7 @@
                                (if (equal new "/dev/null") "+++/dev/null" (concat "+++b/" (or new path)))))
           (body-lines (nreverse chunks)))
       (if verbatim
-          (concat diff-line "\n" (mapconcat #'identity mode-lines "\n")
-                  (if mode-lines "\n" "") old-line "\n" new-line "\n"
-                  (mapconcat #'identity body-lines "\n") (if body-lines "\n" ""))
+          (mapconcat #'identity lines "\n")
         (concat head (if (and binary old-oid new-oid) (concat old-oid new-oid) "")
                 (or mode "") (if (or old-line new-line) file-header "")
                 (ngit-seq-without-space (apply #'concat body-lines)))))))
