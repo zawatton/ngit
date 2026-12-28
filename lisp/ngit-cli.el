@@ -102,7 +102,7 @@ already written what precedes the failure."
   "Return the option parser label for COMMAND and ARGS."
   (unless (member command '("add" "commit" "rm" "mv" "status" "reset"
                             "restore" "switch" "checkout" "branch" "tag"
-                            "clean" "grep" "blame" "describe" "for-each-ref" "cat-file"
+                            "clean" "column" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
                             "stash" "diff" "symbolic-ref"))
@@ -930,8 +930,13 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-receive-pack)
   (ngit-receive-pack args))
 
+(defun ngit-cli-column (_repo args)
+  (require 'ngit-column)
+  (ngit-cmd-column nil (or args '("--mode=auto"))))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
+    ("column" . ngit-cli-column)
     ("init-db" . ngit-cmd-init)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)
@@ -1273,7 +1278,7 @@ before status prints anything."
                                    "blame" "grep" "rev-parse" "cat-file" "ls-tree"
                                    "diff-tree" "diff-index" "diff-files"
                                    "status" "commit" "add" "rm" "mv" "restore"
-                                   "reset" "switch" "checkout" "branch" "tag" "clean"
+                            "reset" "switch" "checkout" "branch" "tag" "clean" "column"
                                    "stash" "merge" "rebase" "cherry-pick" "fetch"
                                    "push" "clone" "remote" "config" "init" "worktree"
                                    "for-each-ref" "commit-tree" "write-tree" "mktree"
@@ -1289,7 +1294,7 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack"))
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "column"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)

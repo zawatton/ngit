@@ -1288,6 +1288,18 @@
      "    -x                    remove ignored files, too\n"
      "    -X                    remove only ignored files\n"
      "\n")
+    ("column"
+     "usage: git column [<options>]\n"
+     "\n"
+     "    --[no-]command <name> lookup config vars\n"
+     "    --[no-]mode[=<style>] layout to use\n"
+     "    --[no-]raw-mode <n>   layout to use\n"
+     "    --[no-]width <n>      maximum width\n"
+     "    --[no-]indent <string>\n"
+     "                          padding space on left border\n"
+     "    --[no-]nl <string>    padding space on right border\n"
+     "    --[no-]padding <n>    padding space between columns\n"
+     "\n")
     ("fsck"
      "usage: git fsck [--tags] [--root] [--unreachable] [--cache] [--no-reflogs]\n"
      "                [--[no-]full] [--strict] [--verbose] [--lost-found]\n"
@@ -3106,6 +3118,7 @@
     ("push" . stdout)
     ("clone" . stdout)
     ("init" . stdout)
+    ("column" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3113,6 +3126,7 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")

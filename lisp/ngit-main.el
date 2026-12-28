@@ -26,6 +26,10 @@
 (defconst ngit-main--lazy-modules
   '(("status-server" "ngit-status-watch" "ngit-status-session")
     ("init" "ngit-init")
+    ("init-db" "ngit-init")
+    ("stage" "ngit-add")
+    ("fsck-objects" "ngit-objects" "ngit-pack" "ngit-fsck")
+    ("column" "ngit-column")
     ("sparse-checkout" "ngit-add" "ngit-checkout" "ngit-switch" "ngit-sparse" "ngit-config-edit" "ngit-sparse-cmd")
     ("remote" "ngit-rename" "ngit-log" "ngit-branch" "ngit-remote")
     ("clone" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-objects" "ngit-pack" "ngit-transport-kernel" "ngit-transport-delta" "ngit-transport-index" "ngit-transport-checkout" "ngit-remote" "ngit-transport-process" "ngit-negotiate" "ngit-transport")

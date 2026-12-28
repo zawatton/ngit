@@ -1,0 +1,117 @@
+;;; ngit-column.el --- git column formatting -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(require 'cl-lib)
+
+(defun ngit-column--value (name arg args equals)
+  "Return (VALUE . REMAINING-ARGS) for NAME in ARG and ARGS."
+  (let ((value (and equals (substring arg (1+ equals)))))
+    (unless equals
+      (setq value (car args) args (cdr args)))
+    (unless value
+      (ngit--die-with 129 "error: option `%s' requires a value"
+                      (if (string-prefix-p "--" name) (substring name 2) name)))
+    (cons value args)))
+
+(defun ngit-column--number (name value)
+  "Parse nonnegative integer VALUE for NAME."
+  (if (equal value "")
+      (ngit--die-with 129 "error: option `%s' expects a numerical value" name)
+    (string-to-number value)))
+
+(defun ngit-column--pad (text width)
+  (concat text (make-string (max 0 (- width (string-width text))) ?\s)))
+
+(defun ngit-column--render (items mode width padding indent nl)
+  "Lay out ITEMS according to MODE and return the formatted string."
+  (let* ((n (length items))
+         (maxwidth (if items (apply #'max (mapcar #'string-width items)) 0))
+         (columns (max 1 (min n (if (= width 0) 1
+                                 (max 1 (/ (+ width padding)
+                                           (max 1 (+ maxwidth padding))))))))
+         (rows (if (= columns 0) 0 (/ (+ n columns -1) columns)))
+         (dense (equal mode "dense"))
+         (row-major (equal mode "row"))
+         (out ""))
+    (dotimes (row rows)
+      (let ((line indent))
+        (dotimes (col columns)
+          (let* ((idx (if row-major (+ (* row columns) col) (+ row (* col rows))))
+                 (text (and (< idx n) (nth idx items)))
+                 (colwidth maxwidth))
+            (when dense
+              (setq colwidth 0)
+              (dotimes (r rows)
+                (let ((i (if row-major (+ (* r columns) col) (+ r (* col rows)))))
+                  (when (< i n)
+                    (setq colwidth (max colwidth (string-width (nth i items))))))))
+            (when text
+              (setq line (concat line (if (< col (1- columns))
+                                          (concat (ngit-column--pad text colwidth)
+                                                  (make-string padding ?\s))
+                                        text)))))
+          )
+        (setq out (concat out line nl))))
+    out))
+
+(defun ngit-cmd-column (_repo args)
+  "Implement Git's column formatter for ARGS and standard input."
+  (let ((mode "auto") (width 80) (padding 1) (indent "") (nl "\n") (raw nil)
+        (command nil) (i 0) (argc (length args)))
+    (while (< i argc)
+      (let* ((arg (nth i args))
+             (eqpos (and (string-prefix-p "--" arg) (string-search "=" arg)))
+             (name (if eqpos (substring arg 0 eqpos) arg)))
+        (setq i (1+ i))
+        (cond
+         ((equal arg "-h") (ngit--option-help "column"))
+         ((equal name "--mode")
+          (setq mode (if eqpos (substring arg (1+ eqpos)) "column")))
+         ((equal name "--no-mode") (setq mode nil))
+         ((or (equal name "--command") (equal name "--width")
+              (equal name "--padding") (equal name "--indent")
+              (equal name "--nl") (equal name "--raw-mode"))
+          (let ((v (if eqpos (substring arg (1+ eqpos))
+                     (if (< i argc)
+                         (prog1 (nth i args) (setq i (1+ i)))
+                       (ngit--die-with 129 "error: option `%s' requires a value"
+                                       (substring name 2))))))
+            (cond
+             ((equal name "--command") (setq command v))
+             ((equal name "--width") (setq width (ngit-column--number "width" v)))
+             ((equal name "--padding")
+              (setq padding (ngit-column--number "padding" v)))
+             ((equal name "--indent") (setq indent v))
+             ((equal name "--nl") (setq nl v))
+             ((equal name "--raw-mode") (setq raw (ngit-column--number "raw-mode" v)))))
+         ((equal arg "--") (ngit--option-help "column"))
+         ((string-prefix-p "-" arg)
+          (ngit--option-error "column" arg "error: unknown option `%s'"
+                              (if (string-prefix-p "--" arg) (substring arg 2)
+                                (substring arg 1))))
+         (t (ngit--option-help "column")))))
+    (when (< padding 0) (ngit--die "fatal: --padding must be non-negative"))
+    (when (and mode (not (member mode '("column" "row" "plain" "dense"
+                                         "nodense" "always" "auto" "never"))))
+      (ngit--die-with 129 "error: unsupported option '%s'" mode))
+    (let* ((input (ngit-native-read-stdin))
+           (items (if (equal input "") nil
+                    (let ((lines (split-string input "\n" nil)))
+                      (if (string-suffix-p "\n" input) (butlast lines) lines))))
+           (enabled (member mode '("column" "row" "plain" "dense" "nodense" "always")))
+           (style (cond ((equal mode "plain") "plain")
+                        ((equal mode "row") "row")
+                        ((equal mode "dense") "dense")
+                        (t "column"))))
+      (cond
+       ((or (null enabled) (member mode '("auto" "never"))) (ngit--emit input))
+       ((equal style "plain")
+        (ngit--emit (mapconcat (lambda (item) (concat indent item nl)) items "")))
+       ((member style '("column" "row" "dense"))
+        (ngit--emit (ngit-column--render items style width padding indent nl)))
+       (t (ngit--emit input))))
+    0)))
+
+(provide 'ngit-column)
+;;; ngit-column.el ends here

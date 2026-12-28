@@ -12,13 +12,15 @@ import time
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
+           NGIT_NO_IMAGE="1",
            GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@x",
            GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x")
 
 
-def run(argv, cwd):
-    p = subprocess.run(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=30)
+def run(argv, cwd, input_data=None):
+    p = subprocess.run(argv, cwd=cwd, env=ENV,
+                       stdin=subprocess.DEVNULL if input_data is None else None,
+                       input=input_data, capture_output=True, timeout=30)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -75,7 +77,7 @@ def state(path):
 
 
 def command_case(rng, root, number):
-    command = rng.choice(("init-db", "stage", "fsck-objects"))
+    command = rng.choice(("init-db", "stage", "fsck-objects", "column"))
     ref = os.path.join(root, "ref", "repo")
     ng = os.path.join(root, "ngit", "repo")
     os.makedirs(ref)
@@ -102,13 +104,19 @@ def command_case(rng, root, number):
         choices = [["-A"], ["."], ["plain"], ["--dry-run", "."],
                    ["--intent-to-add", "plain"], ["--bad-option"], ["-h"], ["--", "space name"]]
         args = rng.choice(choices)
-    else:
+    elif command == "fsck-objects":
         choices = [[], ["--full"], ["--no-dangling"], ["--connectivity-only"],
                    ["--no-progress"], ["--bad-option"], ["-h"]]
         args = rng.choice(choices)
+    else:
+        choices = [[], ["--mode=auto"], ["--mode=column"], ["--mode=row"],
+                   ["--mode=plain"], ["--mode=column", "--width=12"],
+                   ["--mode=plain", "--indent=>", "--nl=:"], ["--bad-option"], ["-h"]]
+        args = rng.choice(choices)
+    input_data = (b"alpha\nbeta\ngamma\n" if command == "column" else None)
     argv = [command] + args
-    expected = normalize(run(["git"] + argv, ref), ref)
-    actual = normalize(run([NGIT] + argv, ng), ng)
+    expected = normalize(run(["git"] + argv, ref, input_data), ref)
+    actual = normalize(run([NGIT] + argv, ng, input_data), ng)
     same_tree = state(ref) == state(ng)
     return argv, expected, actual, same_tree, root
 
