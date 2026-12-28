@@ -80,11 +80,14 @@
                   (when (< i n)
                     (setq colwidth (max colwidth (string-width (nth i items))))))))
             (when text
-              (setq line (concat line (if (< col (1- columns))
+              (let ((next-index (if row-major
+                                    (1+ idx)
+                                  (+ row (* (1+ col) rows)))))
+                (setq line (concat line (if (< next-index n)
                                           (concat (ngit-column--pad text colwidth)
                                                   (make-string padding ?\s))
                                         text)))))
-          )
+          ))
         (setq out (concat out line nl))))
     out))
 
