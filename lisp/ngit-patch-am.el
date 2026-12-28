@@ -238,7 +238,9 @@
 
 (defun ngit-am--mails (repo files format keep-cr)
   "The mails of FILES in FORMAT, nil to detect it (split_mail)."
-  (let* ((top (ngit-repo-toplevel repo))
+  (if ngit-am--quiltimport-mail-data
+      (list ngit-am--quiltimport-mail-data)
+    (let* ((top (ngit-repo-toplevel repo))
          (prefix (and top (file-relative-name default-directory top)))
          (prefix (if (or (null prefix) (string-prefix-p "." prefix)) "" (concat prefix "/")))
          (shown (lambda (f) (if (file-name-absolute-p f) f (concat prefix f))))
@@ -271,7 +273,7 @@
                                       (split-string (string-remove-suffix
                                                      "\n" (ngit-am--input (car files) (funcall shown (car files))))
                                                     "\n")))
-                  #'ngit-mailsplit-stgit))))))
+                  #'ngit-mailsplit-stgit)))))))
 
 ;;;; Mails
 
@@ -316,6 +318,7 @@
 (defvar ngit-am--quiltimport-author nil)
 (defvar ngit-am--quiltimport-name nil)
 (defvar ngit-am--quiltimport-subject nil)
+(defvar ngit-am--quiltimport-mail-data nil)
 
 (defun ngit-am--parse (repo mail)
   "Set the state up from MAIL; return nil when it is to be skipped (parse_mail)."
@@ -510,7 +513,9 @@ QUIET drops what it has to say."
   (let* ((index (ngit-read-index repo)) (root (or (ngit-ct-root index) (ngit-ct-new)))
          (tree (ngit-ct-update repo root (aref index 0)))
          (message (ngit-am--get :msg))
-         (message (if ngit-am--quiltimport (concat message "\n") message)))
+         (message (if (and ngit-am--quiltimport
+                           (not (string-match-p "\n\n" message)))
+                      (concat message "\n") message)))
     (when (and (not (ngit-am--get :no-verify)) (ngit-hook-exists-p repo "pre-applypatch"))
       (when (/= (ngit-hook-run repo "pre-applypatch") 0) (ngit--die-with 1 ""))
       (ngit-write-index repo index (aref index 0) root))

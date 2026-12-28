@@ -1649,8 +1649,9 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                     (dolist (key '(:old :new))
                       (when (plist-get patch key)
                         (plist-put patch key
-                                   (concat (and directory (file-name-as-directory directory))
-                                           invocation-prefix
+                                   (concat (if directory
+                                               (file-name-as-directory directory)
+                                             invocation-prefix)
                                            (plist-get patch key)))))
                     patch))
            (selected
@@ -1659,7 +1660,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                   (progn (require 'ngit-patch-options)
                          (ngit-patch--apply-filter
                           (list (list :new (concat (and directory (file-name-as-directory directory))
-                                                   invocation-prefix path)))
+                                                   (if directory "" invocation-prefix) path)))
                           filters)))))
            ;; Go through the parsed PATCHES and their part of the text as
            ;; apply_patch does: whitespace errors, and patches left out.
@@ -1695,18 +1696,32 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
         (ngit--die-with 128 (if quiet "" "error: No valid patches in input (allow with \"--allow-empty\")")))
       (setq patches (mapcar enter patches))
       (funcall review patches nil)
-      ;; From a subdirectory, --directory can map an existing patch header
-      ;; onto a target outside the current path set. Git silently omits an
-      ;; update whose transformed old path is absent there.
+      ;; From a subdirectory, --directory replaces the invocation prefix.
+      ;; Git silently omits a patch whose transformed target directory is
+      ;; absent. If the directory exists but an update target does not, Git
+      ;; fails the patch without writing an error for this remapped path.
       (when (and directory invocation-prefix)
-        (setq patches
-              (seq-filter
-               (lambda (patch)
-                 (let ((old (plist-get patch :old)))
-                   (or (null old) (equal old "/dev/null")
-                       (file-exists-p
-                        (expand-file-name old (ngit-repo-toplevel repo))))))
-               patches)))
+        (let ((missing-update
+               (seq-some
+                (lambda (patch)
+                  (let* ((old (plist-get patch :old))
+                         (old-path (and old (not (equal old "/dev/null"))
+                                        (expand-file-name old (ngit-repo-toplevel repo)))))
+                    (and old-path (file-directory-p (file-name-directory old-path))
+                         (not (file-exists-p old-path)))))
+                patches)))
+          (if missing-update
+              (setq apply-status 1 patches nil)
+            (setq patches
+                  (seq-filter
+                   (lambda (patch)
+                     (let* ((path (or (and (plist-get patch :new)
+                                           (not (equal (plist-get patch :new) "/dev/null"))
+                                           (plist-get patch :new))
+                                      (plist-get patch :old)))
+                            (target (expand-file-name path (ngit-repo-toplevel repo))))
+                       (file-directory-p (file-name-directory target))))
+                   patches)))))
       (when filters (setq patches (ngit-patch--apply-filter patches filters)))
       ;; Fatal whitespace errors keep everything from being written.
       (when (and ngit-patch--ws-seen (> (aref ngit-patch--ws-seen 2) 0)

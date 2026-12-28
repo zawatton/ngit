@@ -8,6 +8,7 @@
 (defvar ngit-am--quiltimport-name)
 (defvar ngit-am--quiltimport-name)
 (defvar ngit-am--quiltimport-subject)
+(defvar ngit-am--quiltimport-mail-data)
 
 (defconst ngit-quiltimport--usage
   (concat "usage: git quiltimport [options]\n\n"
@@ -112,7 +113,14 @@
                 (let* ((ngit-am--quiltimport t)
                        (ngit-am--quiltimport-name (file-name-nondirectory path))
                        (ngit-am--quiltimport-author (and author (ngit-quiltimport--author author)))
-                       (ngit-am--quiltimport-subject (file-name-sans-extension (file-name-nondirectory path))))
+                       (ngit-am--quiltimport-subject (file-name-sans-extension (file-name-nondirectory path)))
+                       (ngit-am--quiltimport-mail-data
+                        (let ((data (ngit--read-file path)))
+                          (and ngit-am--quiltimport-author
+                               (not (ngit-quiltimport--has-author-p path))
+                               (null (ngit-mailsplit-format data))
+                               (concat "From: " (car ngit-am--quiltimport-author) " <"
+                                       (cadr ngit-am--quiltimport-author) ">\n\n" data)))))
                   (ngit-cmd-am repo (append (list "--quiet" level)
                                             (and keep (list "--keep-non-patch"))
                                             (list path)))))

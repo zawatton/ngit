@@ -243,7 +243,7 @@ def one_patch_id(seed, case, ngit, git, keep):
         run(["git", "config", "user.name", "A"], source)
         run(["git", "config", "user.email", "a@example.test"], source)
         paths = ["f", "g", "space name", "café", "tab\tname"]
-        stream_kind = case % 7
+        stream_kind = case % 8
         for name in paths[:rng.randrange(1, 4)]:
             with open(os.path.join(source, name), "w", encoding="utf-8") as f:
                 f.write("base %d\nkeep %d\nend\n" % (case, rng.randrange(8)))
@@ -251,7 +251,7 @@ def one_patch_id(seed, case, ngit, git, keep):
         run(["git", "commit", "-qm", "base"], source)
         for name in paths:
             full = os.path.join(source, name)
-            if stream_kind <= 4 and os.path.exists(full) and rng.random() < .7:
+        if stream_kind <= 4 and os.path.exists(full) and rng.random() < .7:
                 with open(full, "a", encoding="utf-8") as f:
                     f.write("new %d\n" % rng.randrange(9))
         if stream_kind in (0, 1, 2, 3, 4):
@@ -274,15 +274,23 @@ def one_patch_id(seed, case, ngit, git, keep):
                 run(["git", "add", "-A"], source)
                 run(["git", "commit", "-qm", "mode only"], source)
                 _, patch, _ = run(["git", "show", "--format=fuller", "HEAD"], source)
+        elif stream_kind == 5:
+            old_name, new_name = paths[0], paths[4]
+            os.rename(os.path.join(source, old_name), os.path.join(source, new_name))
+            run(["git", "add", "-A"], source)
+            run(["git", "commit", "-qm", "rename only"], source)
+            _, patch, _ = run(["git", "show", "--find-renames", "--format=fuller", "HEAD"], source)
         else:
             with open(os.path.join(source, paths[0]), "wb") as f:
                 f.write(b"binary\x00\xff\x01\n")
             run(["git", "add", "-A"], source)
             run(["git", "commit", "-qm", "binary"], source)
-            binary_args = [] if stream_kind == 5 else ["--binary"]
+            binary_args = [] if stream_kind == 6 else ["--binary"]
             _, patch, _ = run(["git", "show"] + binary_args + ["--format=fuller", "HEAD"], source)
-        config_mode = case % 3
-        opts = [] if config_mode else ([rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else [])
+        config_mode = 0 if stream_kind == 5 else case % 3
+        opts = (["--stable"] if stream_kind == 5 else
+                [] if config_mode else
+                [rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else [])
         results = []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
@@ -568,7 +576,8 @@ def one_apply(seed, case, ngit, git, keep):
     try:
         rng = random.Random("%s:apply:%d" % (seed, case))
         mode = rng.choice(("traditional", "zero", "recount", "directory", "eof", "strip-two",
-                           "subdir", "bare", "quoted", "linked", "directory-subdir"))
+                           "subdir", "bare", "quoted", "linked", "directory-subdir",
+                           "directory-missing-subdir"))
         object_format = random.Random("%s:apply-format:%d" % (seed, case)).choice(("sha1", "sha256"))
         results, states = [], []
         if mode == "zero":
@@ -589,6 +598,13 @@ def one_apply(seed, case, ngit, git, keep):
             patch = (b"--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n"
                      b" alpha\n+middle\n omega\n")
             args = ["apply", "--directory=d/e", "../patch.diff"]
+        elif mode == "directory-missing-subdir":
+            base = b"alpha\nomega\n"
+            patch = b""
+            prefix = "nest%d/x" % rng.randrange(1000)
+            change_line = ("change %d\n" % rng.randrange(10000)).encode()
+            new_name = "new%d" % rng.randrange(1000)
+            args = ["apply", "--directory=" + prefix, "../patch.diff"]
         elif mode == "eof":
             base = b"alpha"
             patch = (b"--- a/f\n+++ b/f\n@@ -1 +1 @@\n-alpha\n"
@@ -629,25 +645,35 @@ def one_apply(seed, case, ngit, git, keep):
                 os.makedirs(os.path.dirname(target))
             with open(target, "wb") as f:
                 f.write(base)
-            if mode in ("quoted", "linked", "directory-subdir"):
+            if mode in ("quoted", "linked", "directory-subdir", "directory-missing-subdir"):
                 run([git, "config", "user.name", "A"], folder)
                 run([git, "config", "user.email", "a@example.test"], folder)
                 run([git, "add", file_name], folder)
                 run([git, "commit", "-qm", "base"], folder)
-                with open(target, "ab") as f:
-                    f.write(b"+++ new line\n")
-                _, patch, _ = run([git, "diff", "--binary"], folder)
-                run([git, "reset", "--hard", "-q"], folder)
+                if mode == "directory-missing-subdir":
+                    with open(target, "ab") as f:
+                        f.write(change_line)
+                    with open(os.path.join(folder, new_name), "wb") as f:
+                        f.write(b"new file\n")
+                    run([git, "add", "-A"], folder)
+                    run([git, "commit", "-qm", "change"], folder)
+                    _, patch, _ = run([git, "diff", "HEAD~1"], folder)
+                    run([git, "reset", "--hard", "-q", "HEAD~1"], folder)
+                else:
+                    with open(target, "ab") as f:
+                        f.write(b"+++ new line\n")
+                    _, patch, _ = run([git, "diff", "--binary"], folder)
+                    run([git, "reset", "--hard", "-q"], folder)
             if mode == "directory":
                 os.mkdir(os.path.join(folder, "nest"))
                 with open(os.path.join(folder, "nest", "f"), "wb") as f:
                     f.write(base)
             with open(os.path.join(folder, "patch.diff"), "wb") as f:
                 f.write(patch)
-            work_folder = os.path.join(folder, "subdir") if mode in ("subdir", "directory-subdir") else folder
+            work_folder = os.path.join(folder, "subdir") if mode in ("subdir", "directory-subdir", "directory-missing-subdir") else folder
             state_folder = folder
-            if mode in ("subdir", "directory-subdir"):
-                if mode == "directory-subdir":
+            if mode in ("subdir", "directory-subdir", "directory-missing-subdir"):
+                if mode in ("directory-subdir", "directory-missing-subdir"):
                     os.mkdir(work_folder)
                 else:
                     args = ["apply", "../patch.diff"]
