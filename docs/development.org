@@ -614,6 +614,13 @@ ngit only after 100 and not in unlimited walks that show bodies.  Git
 writes the graph from the objects, so the two agree on any graph it
 wrote.
 
+The command also writes and verifies split chains, including append,
+reachable, stdin pack/commit and changed-path inputs. The revision reader
+still uses only a validated single graph; a stale or damaged graph is
+ignored and commit objects supply the result. Multi-pack-index reads validate
+the chunk table and checksum before object lookup, and fall back to ordinary
+pack indexes when the file is absent or unsafe.
+
 ** History walks and ref listings
 
 - A listing of packed refs lowers each object name only when the file
@@ -783,6 +790,8 @@ python3 test/blame-worktree.py                 # git vs ngit blame without a rev
 python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tail git drops first
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
 sh test/maintenance-scheduler.sh  # start/stop compared with fake systemd and crontab
+sh test/packs-manual-cases.sh  # command and option cases for pack, graph, MIDX and maintenance tools
+python3 test/packs-random.py /tmp/ngit/bin/ngit --seeds S --seconds N  # randomized Git parity for those tools
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
 sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
 python3 test/xdiff-trim-random.py  # trimmed diffs against git, seed printed
