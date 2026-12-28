@@ -68,6 +68,10 @@ def one_case(seed, case, ngit, keep):
         args = ["range-diff", "left...right"]
     else:
         args = ["range-diff", base_oid + "..left", base_oid + "..left"]
+    option = rng.choice([[], ["--creation-factor=65"], ["--creation-factor", "45"],
+                         ["--no-dual-color"], ["--left-only"], ["--right-only"],
+                         ["--cre=60"], ["--left"], ["--right"]])
+    args[1:1] = option
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)

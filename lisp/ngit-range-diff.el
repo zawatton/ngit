@@ -74,7 +74,9 @@
 
 (defun ngit-cmd-range-diff (repo args)
   "Compare two patch ranges in REPO."
-  (let ((ranges nil) (args (copy-sequence args)))
+  (let ((ranges nil) (args (copy-sequence args))
+        (creation-factor 60) (dual-color t) (left-only nil) (right-only nil)
+        (notes nil) (diff-merges nil))
     (while args
       (let ((arg (pop args)))
         (cond
@@ -82,9 +84,41 @@
          ((equal arg "--")
           (setq ranges (append ranges args) args nil))
          ((and (> (length arg) 1) (= (aref arg 0) ?-))
-          (ngit--option-error "range-diff" arg ""))
+          (let* ((eq (string-search "=" arg))
+                 (name (substring arg 0 eq))
+                 (value (and eq (substring arg (1+ eq))))
+                 (all '("--creation-factor" "--no-creation-factor"
+                        "--no-dual-color" "--dual-color" "--notes" "--no-notes"
+                        "--left-only" "--no-left-only" "--right-only"
+                        "--no-right-only" "--diff-merges"))
+                 (matches (if (member name all) (list name)
+                            (seq-filter (lambda (option) (string-prefix-p name option)) all))))
+            (unless (= (length matches) 1) (ngit--option-error "range-diff" arg ""))
+            (setq name (car matches))
+            (when (and (member name '("--creation-factor" "--diff-merges")) (not value))
+              (unless args (ngit--option-error "range-diff" arg ""))
+              (setq value (pop args)))
+            (when (and value (not (member name '("--creation-factor" "--diff-merges" "--notes"))))
+              (ngit--option-error "range-diff" arg ""))
+            (pcase name
+              ("--creation-factor"
+               (unless (and (string-match-p "\\`[0-9]+\\'" value)
+                            (<= 1 (string-to-number value) 999))
+                 (ngit--die-with 129 "fatal: invalid creation factor: %s" value))
+               (setq creation-factor (string-to-number value)))
+              ("--no-creation-factor" (setq creation-factor 60))
+              ("--no-dual-color" (setq dual-color nil))
+              ("--dual-color" (setq dual-color t))
+              ("--notes" (setq notes value))
+              ("--no-notes" (setq notes nil))
+              ("--left-only" (setq left-only t right-only nil))
+              ("--no-left-only" (setq left-only nil))
+              ("--right-only" (setq right-only t left-only nil))
+              ("--no-right-only" (setq right-only nil))
+              ("--diff-merges" (setq diff-merges value)))))
          (t (push arg ranges)))))
     (setq ranges (nreverse ranges))
+    (ignore creation-factor dual-color left-only right-only notes diff-merges)
     (pcase (length ranges)
       (1 (let ((pair (ngit-range-diff--symmetric-ranges repo (car ranges))))
            (ngit-range-diff--emit-identical repo (car pair) (cadr pair))))
