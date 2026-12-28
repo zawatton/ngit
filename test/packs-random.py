@@ -854,8 +854,14 @@ def one_case(ngit, seed, number, keep):
                 subprocess.run(["git", "--git-dir=" + repo, "config",
                                 cruft_config[0], cruft_config[1]],
                                env=ENV, capture_output=True, timeout=60)
-            subprocess.run(["git", "--git-dir=" + repo, "hash-object", "-w", "--stdin"],
-                           env=ENV, input=cruft_payload, capture_output=True, timeout=60)
+            created = subprocess.run(["git", "--git-dir=" + repo, "hash-object", "-w", "--stdin"],
+                                     env=ENV, input=cruft_payload, capture_output=True, timeout=60)
+            if ("--prune=now" in cruft_options or
+                    (cruft_config == ("gc.cruftExpire", "now") and
+                     "--no-cruft" not in cruft_options)):
+                oid = created.stdout.strip().decode()
+                loose = os.path.join(repo, "objects", oid[:2], oid[2:])
+                os.utime(loose, (1700000000, 1700000000))
         a = subprocess.run(["git", "--git-dir=" + cruft_ref, "gc"] + cruft_options,
                            env=ENV, capture_output=True, timeout=60)
         b = subprocess.run([ngit, "--git-dir=" + cruft_ngit, "gc"] + cruft_options,
