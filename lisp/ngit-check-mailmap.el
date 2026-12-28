@@ -19,9 +19,12 @@
 (defun ngit-check-mailmap--file (repo path)
   "Read mailmap entries from PATH into REPO's current command cache."
   (let ((file (expand-file-name path default-directory)))
-    (unless (file-regular-p file)
-      (ngit--die "fatal: unable to read mailmap file: %s" path))
-    (ngit-mailmap--read (ngit--read-file file) ngit--mailmap-cache)))
+    ;; Git treats a mailmap file that does not exist as an empty optional
+    ;; source. Preserve errors for paths that exist but are not regular files.
+    (when (file-exists-p file)
+      (unless (file-regular-p file)
+        (ngit--die "fatal: unable to read mailmap file: %s" path))
+      (ngit-mailmap--read (ngit--read-file file) ngit--mailmap-cache))))
 
 (defun ngit-cmd-check-mailmap (repo args)
   "Implement Git's check-mailmap command for ARGS."
@@ -52,11 +55,14 @@
     (let ((ngit--mailmap-cache (copy-hash-table (ngit-mailmap-load repo))))
       (when file (ngit-check-mailmap--file repo file))
       (when blob
-        (let* ((hex (ngit-rev-parse repo blob))
-               (obj (ngit-read-object repo (ngit-unhex hex))))
-          (unless (eq (car obj) 'blob)
-            (ngit--die "fatal: object '%s' is not a blob" blob))
-          (ngit-mailmap--read (cdr obj) ngit--mailmap-cache)))
+        (let ((hex (let ((ngit-rev-quietly t))
+                     (condition-case nil (ngit-rev-parse repo blob) (error nil)))))
+          (when hex
+            (let ((obj (ngit-read-object repo (ngit-unhex hex))))
+              (if (eq (car obj) 'blob)
+                  (ngit-mailmap--read (cdr obj) ngit--mailmap-cache)
+                (ngit-native-write-stderr
+                 (format "error: mailmap is not a blob: %s\n" blob)))))))
       (when stdin
         (setq contacts
               (append contacts

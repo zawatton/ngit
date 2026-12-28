@@ -110,6 +110,10 @@ def command_case(rng, root, number, commands, forced=None):
             with open(os.path.join(setup, "extra.map"), "wb") as f:
                 f.write(b"Extra <extra@x> Other <other@x>\n")
             blob_oid = run(["git", "hash-object", "-w", "extra.map"], setup)[1].decode().strip()
+            run(["git", "-c", "user.name=A", "-c", "user.email=a@x",
+                 "add", ".mailmap", "extra.map"], setup)
+            run(["git", "-c", "user.name=A", "-c", "user.email=a@x",
+                 "commit", "-qm", "mailmap fixture"], setup)
         if command == "column":
             run(["git", "config", "column.ui", "never"], setup)
             run(["git", "config", "column.case", "always,row,dense"], setup)
@@ -335,7 +339,10 @@ def command_case(rng, root, number, commands, forced=None):
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
         choices.extend([["--mailmap-file=extra.map", "Other <other@x>"],
+                        ["--mailmap-file=missing.map", "Other <other@x>"],
                         ["--mailmap-blob=" + blob_oid, "Other <other@x>"],
+                        ["--mailmap-blob=nope", "Other <other@x>"],
+                        ["--mailmap-blob=HEAD", "Other <other@x>"],
                         ["--no-stdin", "Old Person <old@x>"],
                         ["--no-mailmap-file", "Old Person <old@x>"]])
         args = rng.choice(choices)
