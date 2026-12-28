@@ -3352,11 +3352,18 @@ cmd_whatchanged).")
   ;; Bare --stat has always been handled by the common log path.  Do not
   ;; load the option support layer for it; parameterized stat options still
   ;; need that layer to preserve their newer parsing behavior.
-  (let ((diff-option nil) (rest args))
-    (while (and rest (not diff-option) (not (ngit--option-stop-p (car rest))))
-      (setq diff-option (ngit--log-diff-option-candidate-p (car rest))
-            rest (cdr rest)))
-  (if (or diff-option
+  (let ((line-range (seq-some (lambda (arg)
+                                (or (string= arg "-L")
+                                    (string-prefix-p "-L" arg)))
+                              (seq-take-while (lambda (arg)
+                                                (not (ngit--option-stop-p arg))) args)))
+        (diff-option nil) (rest args))
+    (if line-range
+        (progn (require 'ngit-log-line) (ngit-log-line--run repo args))
+      (while (and rest (not diff-option) (not (ngit--option-stop-p (car rest))))
+        (setq diff-option (ngit--log-diff-option-candidate-p (car rest))
+              rest (cdr rest)))
+      (if (or diff-option
           ;; These settings alter HEAD's stat layout and are interpreted by
           ;; the extended stat renderer, so retain that path when configured.
           (and (member "--stat" args)
@@ -3375,7 +3382,7 @@ cmd_whatchanged).")
              (if needed
                  (ngit-log-diff-options--run repo args)
                (ngit--cmd-log-impl repo args))))
-    (ngit--cmd-log-impl repo args))))
+      (ngit--cmd-log-impl repo args)))))
 
 (defun ngit--cmd-log-impl (repo args)
   (let* ((ngit--attr-skip-index t)
