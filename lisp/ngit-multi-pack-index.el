@@ -1,5 +1,7 @@
 ;;; ngit-multi-pack-index.el --- multi-pack indexes -*- lexical-binding: t; -*-
 
+(require 'ngit-commit-graph)
+
 (defconst ngit-multi-pack-index--usage
   (concat "usage: git multi-pack-index [<options>] write [--preferred-pack=<pack>][--refs-snapshot=<path>]\n"
           "   or: git multi-pack-index [<options>] verify\n"
