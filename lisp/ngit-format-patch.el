@@ -924,7 +924,7 @@ so the walk reports it under its own name."""
                (ngit-patch--file-name name)
                (ngit-patch--diff-failure nil)
                (mail (ngit-patch--mail repo hex actual (+ start total -1) numbered items))
-               (mail (if (and range-diff (not cover) (= total 1)
+               (mail (if (and range-diff (not cover) (= num 1)
                               (ngit-format-patch--range-spec repo commits))
                          (ngit-format-patch--append-range-diff
                           mail (ngit-format-patch--range-diff-text

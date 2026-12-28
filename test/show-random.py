@@ -118,6 +118,10 @@ def one_case(seed, case, ngit, keep):
                   "--range-diff=" + base_oid + "..left", base_oid + "..right"]
     patch_want = run(["git"] + patch_args, path)
     patch_got = run([ngit] + patch_args, path)
+    multi_args = ["format-patch", "--stdout",
+                  "--range-diff=" + base_oid + "..left", base_oid + "..right"]
+    multi_want = run(["git"] + multi_args, path)
+    multi_got = run([ngit] + multi_args, path)
     old_patch = "left~1" if extra_branch == "left" else "left"
     new_patch = "right~1" if extra_branch == "right" else "right"
     interdiff_args = ["format-patch", "--stdout", "--cover-letter",
@@ -130,8 +134,8 @@ def one_case(seed, case, ngit, keep):
     only_want = run(["git"] + interdiff_only_args, path)
     only_got = run([ngit] + interdiff_only_args, path)
     after = snapshot(path)
-    if (want != got or patch_want != patch_got or interdiff_want != interdiff_got
-            or only_want != only_got or before != after):
+    if (want != got or patch_want != patch_got or multi_want != multi_got
+            or interdiff_want != interdiff_got or only_want != only_got or before != after):
         print("seed %d case %d: %r" % (seed, case, args))
         print("git status=%d ngit status=%d state_unchanged=%s" %
               (want[0], got[0], before == after))
