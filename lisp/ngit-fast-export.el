@@ -112,6 +112,8 @@
 (defvar ngit-fast-export--next-mark 0)
 (defvar ngit-fast-export--no-data nil)
 (defvar ngit-fast-export--show-original-ids nil)
+(defvar ngit-fast-export--progress nil)
+(defvar ngit-fast-export--progress-count 0)
 (defvar ngit-fast-export--anonymize nil)
 (defvar ngit-fast-export--anon-names nil)
 (defvar ngit-fast-export--anon-refs nil)
@@ -158,6 +160,13 @@
            (split-string path "/" t) "/"))
     path))
 
+(defun ngit-fast-export--progress-object ()
+  (when ngit-fast-export--progress
+    (cl-incf ngit-fast-export--progress-count)
+    (when (= (% ngit-fast-export--progress-count ngit-fast-export--progress) 0)
+      (ngit--emit "progress " (number-to-string ngit-fast-export--progress-count)
+                  " objects\n"))))
+
 (defun ngit-fast-export--blob (repo bin marks)
   (let ((hex (ngit-hex bin)))
     (or (gethash hex marks)
@@ -174,6 +183,7 @@
                (format "anonymous blob %s"
                        (ngit-fast-export--anon-number ngit-fast-export--anon-blobs hex))
              (cdr obj)) t)
+          (ngit-fast-export--progress-object)
           mark))))
 
 (defun ngit-fast-export--modify-command (repo mode bin path marks)
@@ -234,7 +244,9 @@
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
         (use-done-feature nil) (mark-tags nil) (signed-tags nil) (refspecs nil)
         (anonymize nil) (anonymize-map nil)
-        (reencode nil) (tag-filter-mode nil)
+        (reencode nil) (tag-filter-mode nil) (progress nil)
+        (reference-excluded-parents nil)
+        (fake-missing-tagger nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil) (pathspecs nil) (path-mode nil))
     (while args
@@ -243,6 +255,15 @@
             ((equal arg "--") (setq path-mode t))
             ((equal arg "--no-data") (setq no-data t))
             ((equal arg "--data") (setq no-data nil))
+            ((equal arg "--fake-missing-tagger") (setq fake-missing-tagger t))
+            ((equal arg "--no-fake-missing-tagger") (setq fake-missing-tagger nil))
+            ((equal arg "--no-progress") (setq progress nil))
+            ((equal arg "--reference-excluded-parents") (setq reference-excluded-parents t))
+            ((equal arg "--no-reference-excluded-parents") (setq reference-excluded-parents nil))
+            ((equal arg "--progress")
+             (setq progress (string-to-number (or (pop args) (ngit--option-missing "fast-export" arg)))))
+            ((string-match "\\`--progress=\\([0-9]+\\)\\'" arg)
+             (setq progress (string-to-number (match-string 1 arg))))
             ((equal arg "--full-tree") (setq full-tree t))
             ((equal arg "--no-full-tree") (setq full-tree nil))
             ((equal arg "--show-original-ids") (setq show-original-ids t))
@@ -265,12 +286,14 @@
                (push (cons (match-string 1 pair) (match-string 2 pair)) anonymize-map)))
             ((string-match "\\`--signed-tags=\\(.+\\)\\'" arg)
              (setq signed-tags (match-string 1 arg)))
+            ((equal arg "--no-signed-tags") (setq signed-tags nil))
             ((string-match "\\`--refspec=\\(.+\\)\\'" arg)
              (push (match-string 1 arg) refspecs))
             ((string-match "\\`--reencode=\\(.+\\)\\'" arg)
              (setq reencode (match-string 1 arg)))
             ((string-match "\\`--tag-of-filtered-object=\\(.+\\)\\'" arg)
              (setq tag-filter-mode (match-string 1 arg)))
+            ((equal arg "--no-tag-of-filtered-object") (setq tag-filter-mode nil))
             ((equal arg "--refspec")
              (push (or (pop args) (ngit--option-missing "fast-export" arg)) refspecs))
             ((equal arg "--no-refspec") (setq refspecs nil))
@@ -312,6 +335,9 @@
     (when bad (ngit-fast-export--usage-error)))
   (let* ((ngit-fast-export--no-data no-data)
          (ngit-fast-export--show-original-ids show-original-ids)
+         (ngit-fast-export--progress progress)
+         (ngit-fast-export--progress-count 0)
+         (ngit-fast-export--reference-excluded-parents reference-excluded-parents)
          (ngit-fast-export--anonymize anonymize)
          (ngit-fast-export--anon-names (make-hash-table :test 'equal))
          (ngit-fast-export--anon-refs (make-hash-table :test 'equal))
@@ -478,12 +504,15 @@
          (ngit-fast-export--anon-message
           (ngit-fast-export--message parsed reencode (ngit--c-hex c)) "commit"))
         (when parent-mark (ngit--emit "from " parent-mark "\n"))
+        (when (and ngit-fast-export--reference-excluded-parents parent (not parent-mark))
+          (ngit--emit "from " (ngit--c-hex parent) "\n"))
         (dolist (merge-parent (cdr (ngit--c-parents c)))
           (let ((merge-mark (gethash (ngit--c-hex merge-parent) commit-mark)))
             (when merge-mark (ngit--emit "merge " merge-mark "\n"))))
         (when full-tree (ngit--emit "deleteall\n"))
         (apply #'ngit--emit (nreverse tree-lines))
-        (ngit--emit "\n"))))
+        (ngit--emit "\n")
+        (ngit-fast-export--progress-object))))
     (when all-refs
       (dolist (ref (ngit-list-refs repo "refs/tags/"))
         (let* ((name (car ref))
@@ -532,6 +561,7 @@
                          (ngit-fast-export--anon-message
                           (ngit-fast-export--message tag reencode oid) "tag")
                          signed-tags oid)))
+          (ngit-fast-export--progress-object)
           (ngit--emit "tag " (ngit-fast-export--map-tag-name
                               (ngit-header tag "tag") refspecs) "\n")
           (when mark-tags
@@ -545,7 +575,7 @@
                                     (ngit-header tag "tagger")) "\n"))
           (ngit--emit (ngit-fast-export--data-text message)
                      (when (and (> (length message) 0)
-                                (= (aref message (1- (length message))) ?\n)) "\n")))))
+                                (= (aref message (1- (length message))) ?\n)) "\n"))))
     (unless all-refs
     (when tag-info
       (let* ((tag (cdr tag-info))
@@ -561,6 +591,7 @@
                      (car tag-info)))
         (when (or target-mark (and pathspecs (equal tag-filter-mode "rewrite")))
           (unless (and pathspecs (equal tag-filter-mode "drop"))
+          (ngit-fast-export--progress-object)
           (ngit--emit "tag " (ngit-fast-export--map-tag-name tag-name refspecs) "\n")
           (when mark-tags
             (ngit--emit "mark :" (number-to-string
@@ -575,7 +606,8 @@
           (ngit-fast-export--data message)
           (when (and (> (length message) 0)
                      (= (aref message (1- (length message))) ?\n))
-            (ngit--emit "\n")))))))
+            (ngit--emit "\n"))
+          ))))))
     (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
                (not (gethash tag-target new-commit-ids)))
       (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "

@@ -272,7 +272,6 @@
               ((equal arg "--stats") (setq stats t))
               ((equal arg "--import-marks") (setq import-marks (pop args)))
               ((equal arg "--export-marks") (setq export-marks (pop args)))
-              ((equal arg "--import-marks-if-exists") (setq optional-marks t import-marks (pop args)))
               ((string-prefix-p "--import-marks=" arg) (setq import-marks (substring arg 15)))
               ((string-prefix-p "--export-marks=" arg) (setq export-marks (substring arg 15)))
               ((equal arg "--export-pack-edges")
@@ -280,10 +279,6 @@
                (setq pack-edges (pop args)))
               ((string-prefix-p "--export-pack-edges=" arg)
                (setq pack-edges (substring arg 20)))
-              ((member arg '("--max-pack-size" "--big-file-threshold" "--depth"
-                             "--active-branches" "--date-format"))
-               (unless (cdr args) (ngit--die-with 129 "fatal: option '%s' requires a value" arg))
-               (pop args))
               ((or (string-prefix-p "--max-pack-size=" arg)
                    (string-prefix-p "--big-file-threshold=" arg)
                    (string-prefix-p "--depth=" arg)
