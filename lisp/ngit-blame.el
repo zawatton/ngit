@@ -23,6 +23,7 @@
   "Non-nil under --root: root commits are not marked as boundaries.")
 (defvar ngit-blame--report nil
   "Function called by --incremental with an origin and its settled ranges.")
+(defvar ngit-blame--first-parent nil)
 
 (defvar ngit-diff--textconv)
 (defvar ngit--attr-skip-index)
@@ -147,7 +148,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
              (parents nil) (whole nil))
         (puthash key nil pending)
         ;; Git tests all same-path parents before looking for renames.
-        (dolist (p (ngit--c-orig-parents c))
+        (dolist (p (if ngit-blame--first-parent
+                       (and (ngit--c-orig-parents c)
+                            (list (car (ngit--c-orig-parents c))))
+                     (ngit--c-orig-parents c)))
           (let ((po (ngit-blame--same-path repo origin p)))
             (push (cons p po) parents)))
         (setq parents (nreverse parents))
@@ -343,7 +347,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
   (let ((short nil) (email 'unset) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
-        (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil))
+        (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
+        (ngit-blame--first-parent nil))
     (while args
       (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
       (let ((a (pop args)))
@@ -376,6 +381,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "-b") (setq blank t))
               ((string= a "-c") (setq annotate t))
               ((string= a "--minimal") (setq minimal t))
+              ((and (string-prefix-p "--first-p" a)
+                    (progn (require 'ngit-blame-range)
+                           (ngit-blame-range-option-p a "--first-parent")))
+               (setq ngit-blame--first-parent t))
               ((string= a "--no-minimal") (setq minimal nil))
               ((string-prefix-p "--date=" a) (setq date-spec (substring a 7)))
               ((string= a "--date")
