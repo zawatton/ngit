@@ -103,7 +103,7 @@ def main():
     if args.seeds < 1:
         print("blame-range-random: --seeds must be positive", file=sys.stderr)
         return 2
-    seed = int.from_bytes(os.urandom(8), "big")
+    seed = int(os.environ.get("NGIT_RANGE_SEED", int.from_bytes(os.urandom(8), "big")))
     count = 0
     failures = 0
     deadline = time.monotonic() + max(1, args.seconds)
@@ -114,7 +114,9 @@ def main():
             commands = [["--first-parent", "HEAD", "--", "file.txt"],
                         ["-p", "range-base..HEAD", "--", "file.txt"],
                         ["--first-parent", "range-base..HEAD", "--", "file.txt"],
-                        ["^range-base", "HEAD", "--", "file.txt"]]
+                        ["^range-base", "HEAD", "--", "file.txt"],
+                        ["--reverse", "range-base..HEAD", "--", "file.txt"],
+                        ["--reverse", "range-base", "--", "file.txt"]]
             mismatch = None
             for options in commands:
                 want = run(GIT, repo, ["blame"] + options)
