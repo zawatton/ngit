@@ -402,7 +402,7 @@ drivers, the apply backend of rebase
 gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
-compression defaults to level 1), blame -M/-C, grep -P, name-rev --all,
+compression defaults to level 1), grep -P, name-rev --all,
 general MIME mail in am/apply, traditional (non-git) patches
 whose body lines look like a =+++= header line,
 delta-encoded binary hunks in output (format-patch always writes
@@ -452,14 +452,15 @@ spelling of the negated name is recognized there.
 The listing commands take the options of git that people use: =branch= and
 =tag= with =--sort=, =--abbrev= and =--create-reflog=; =ls-files= with
 =--killed=, the =--exclude= family, =--resolve-undo=, =--with-tree= and
-=--deduplicate=; =blame= with =-l -t -b -c -e -f -n=, =--date=, =--root=,
+=--deduplicate=; =blame= with =-M=, =-C= (up to three
+times), =--reverse=, =--first-parent=, =-S=, revision ranges and dates,
+=--color-lines=, =--color-by-age= and their settings, =-l -t -b -c -e -f -n=, =--date=, =--root=,
 =--incremental=, =--contents=, =--minimal=, =--ignore-rev= and
 =--ignore-revs-file=; =name-rev= with =--refs=,
 =--exclude= and =--peel-tag=; =status --column= and =--find-renames=; and the
 =gc= packing options.  =blame.markIgnoredLines= and
 =blame.markUnblamableLines= configure blame's ignored-line markers.
-Refused: =blame --show-stats=, =--score-debug= and
-the color options, =tag --verify=
+Refused: =blame --show-stats= and =--score-debug=, =tag --verify=
 and abbreviated long options of =apply=.
 
 =cherry=, =whatchanged= and =show-branch= are supported.  =whatchanged=

@@ -62,6 +62,7 @@ NO_SELECTOR = {
     'cherry': 'commits only, no paths',
     'show-branch': 'revisions and ref globs, no paths',
     'blame': 'one literal filename, not a pathspec',
+    'annotate': 'one literal filename, not a pathspec',
     'sparse-checkout': 'directories or sparse patterns, not pathspecs',
     'mv': 'literal source/destination names, not pathspecs',
     'check-attr': 'literal filenames, not pathspecs',

@@ -23,9 +23,29 @@
   "Non-nil under --root: root commits are not marked as boundaries.")
 (defvar ngit-blame--report nil
   "Function called by --incremental with an origin and its settled ranges.")
+(defvar ngit-blame--moves nil
+  "(LEVEL MOVE-SCORE COPY-SCORE) under -M and -C, else nil.")
+(defvar ngit-blame--limits nil
+  "[FIRST-PARENT SINCE CHILDREN] when not every parent is asked, else nil.")
+(defvar ngit-blame--reversed nil
+  "Non-nil under --reverse: the oldest version is examined first.")
+(defvar ngit-blame--no-follow nil
+  "Non-nil under --no-follow: a file has no origin at another path.")
 (defvar ngit-blame--command "blame")
 
 (defvar ngit-diff--textconv)
+(declare-function ngit-blame-move-options "ngit-blame-move")
+(declare-function ngit-blame-move-pass "ngit-blame-move")
+(declare-function ngit-blame-range-ages "ngit-blame-range")
+(declare-function ngit-blame-range-age-color "ngit-blame-range")
+(declare-function ngit-blame-range-coloring "ngit-blame-range")
+(declare-function ngit-blame-range-final "ngit-blame-range")
+(declare-function ngit-blame-range-grafts "ngit-blame-range")
+(declare-function ngit-blame-range-parents "ngit-blame-range")
+(declare-function ngit-blame-range-pending "ngit-blame-range")
+(declare-function ngit-blame-range-repeated "ngit-blame-range")
+(declare-function ngit-blame-range-reverse-start "ngit-blame-range")
+(declare-function ngit-blame-range-walk "ngit-blame-range")
 (defvar ngit--attr-skip-index)
 (declare-function ngit-diff--conversion "ngit-diff" (repo path mode))
 (declare-function ngit-diff-helper-convert "ngit-diff-helper"
@@ -148,8 +168,13 @@ As in Git, a file does not come from a symbolic link or the reverse."
               (puthash pk (if old (append old passed) passed) pending)
               (unless old
                 ;; Keep newest suspects first so merge contributions coalesce.
-                (let ((before nil) (tail queue) (date (ngit--c-date (aref po 0))))
-                  (while (and tail (>= (ngit--c-date (aref (car tail) 0)) date))
+                ;; Git takes all files of a commit together, the last found first.
+                (let ((before nil) (tail queue) (c (aref po 0))
+                      (date (ngit--c-date (aref po 0))))
+                  (while (and tail (not (eq (aref (car tail) 0) c))
+                              (let ((other (ngit--c-date (aref (car tail) 0))))
+                                (if ngit-blame--reversed (<= other date)
+                                  (>= other date))))
                     (push (pop tail) before))
                   (setq queue (append (nreverse before) (cons po tail)))))))))
     (puthash (concat (ngit--c-hex (aref start 0)) ":" (aref start 1))
@@ -158,7 +183,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
     (while queue
       (let* ((origin (pop queue)) (c (aref origin 0))
              (key (concat (ngit--c-hex c) ":" (aref origin 1)))
-             (lines (if ngit-blame--report
+             (lines (if (or ngit-blame--report ngit-blame--moves)
                         ;; --incremental shows Git's entries as they were split.
                         (sort (copy-sequence (gethash key pending))
                               (lambda (x y) (< (nth 1 x) (nth 1 y))))
@@ -166,7 +191,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
              (parents nil) (whole nil) (scripts nil))
         (puthash key nil pending)
         ;; Git tests all same-path parents before looking for renames.
-        (dolist (p (ngit--c-orig-parents c))
+        (dolist (p (if ngit-blame--limits (ngit-blame-range-parents repo origin)
+                     (ngit--c-orig-parents c)))
           (let ((po (ngit-blame--same-path repo origin p)))
             (push (cons p po) parents)))
         (setq parents (nreverse parents))
@@ -177,7 +203,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
         ;; renames on other merge sides, as pass_blame() does.
         (when whole (setq parents (list (cons (aref whole 0) whole))))
         (dolist (pair parents)
-          (unless (cdr pair) (setcdr pair (ngit-blame--parent repo origin (car pair)))))
+          (unless (or (cdr pair) ngit-blame--no-follow) (setcdr pair (ngit-blame--parent repo origin (car pair)))))
         (dolist (pair parents)
           (let ((po (cdr pair)))
             (when (and po (not (aref origin 4))) (aset origin 4 po))
@@ -224,6 +250,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                             (aset ngit-blame--line-flags at
                                   (logior (car part) (aref ngit-blame--line-flags at)))))))
                     (when passed (funcall hand po passed))))))))
+        (when (and lines parents ngit-blame--moves)
+          (setq lines (ngit-blame-move-pass repo origin parents lines
+                                            ngit-blame--moves hand)))
         (when (and ngit-blame--report lines)
           (funcall ngit-blame--report origin lines))
         (dolist (range lines)
@@ -365,9 +394,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
     (lambda (origin lines)
       (let ((h (ngit--c-hex (aref origin 0))))
         (ngit-parse-commit-object repo (aref origin 0))
-        (dolist (range (sort (copy-sequence lines)
-                             ;; Ranges with one source line stay as they came.
-                             (lambda (a b) (< (nth 1 a) (nth 1 b)))))
+        (dolist (range (if ngit-blame--moves lines
+                         (sort (copy-sequence lines)
+                               ;; Ranges with one source line stay as they came.
+                               (lambda (a b) (< (nth 1 a) (nth 1 b))))))
           (ngit--emit h " " (number-to-string (1+ (nth 1 range))) " "
                       (number-to-string (1+ (car range))) " "
                       (number-to-string (nth 2 range)) "\n")
@@ -384,9 +414,13 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
-        (ignore-values nil))
+        (ignore-values nil) (moves nil) (move-score 20) (copy-score 40)
+        (first-parent nil) (reverse nil) (since nil) (until nil) (grafts nil) (dashes nil) (full nil) (ranged nil)
+        (color-lines nil) (color-age nil) (final nil) (pending nil)
+        (ngit-blame--moves nil) (ngit-blame--limits nil) (ngit-blame--reversed nil)
+        (ngit-blame--no-follow nil))
     (while args
-      (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
+      (setq args (ngit--short-options args "blame" "sewefnltbcp" "LS" '((?M) (?C))))
       (let ((a (pop args)))
         (cond ((ngit--end-of-options-p a)
                ;; Blame records parse-options' stopping position even when
@@ -406,12 +440,47 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                                  (list (nth 1 args)))))))
                  (_ (ngit--blame-usage)))
                (setq args nil))
-              ((equal a "--") (setq positional (append positional args) args nil))
+              ((equal a "--")
+               (cond ((= (length args) 1) (setq positional (append positional args)))
+                     ;; "-- FILE REV" is taken too.
+                     ((and (= (length args) 2) (null positional))
+                      (setq positional (reverse args)))
+                     (t (ngit--blame-usage)))
+               (setq args nil dashes t))
               ((string= a "-s") (setq short t))
               ((member a '("-e" "--show-email")) (setq email t))
               ((string= a "--no-show-email") (setq email nil))
               ((member a '("-f" "--show-name")) (setq names t))
+              ((string= a "--no-show-name") (setq names nil))
               ((member a '("-n" "--show-number")) (setq numbers t))
+              ((string= a "--no-show-number") (setq numbers nil))
+              ((or (string-prefix-p "-M" a) (string-prefix-p "-C" a))
+               (require 'ngit-blame-move)
+               (setq moves (ngit-blame-move-options
+                            (car moves) (substring a 2) move-score copy-score
+                            (= (aref a 1) ?C))
+                     move-score (nth 1 moves) copy-score (nth 2 moves)))
+              ((string= a "-S")
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value ngit-blame--command a))
+               (setq grafts (pop args)))
+              ((string= a "--first-parent") (setq first-parent t))
+              ((string= a "--reverse") (setq reverse t))
+              ((string= a "--follow") (setq ngit-blame--no-follow nil))
+              ((string= a "--no-follow") (setq ngit-blame--no-follow t))
+              ((string-match "\\`--\\(since\\|after\\|until\\|before\\|max-age\\|min-age\\)\\(=\\|\\'\\)" a)
+               (let* ((name (match-string 1 a))
+                      (value (if (string= (match-string 2 a) "=") (substring a (match-end 0))
+                               (unless args
+                                 (ngit--die "fatal: Option '--%s' requires a value" name))
+                               (pop args)))
+                      (time (progn (require 'ngit-date)
+                                   (if (string-suffix-p "-age" name)
+                                       (ngit--log-age-value value (concat "--" name))
+                                     (ngit--parse-approxidate value)))))
+                 (if (member name '("since" "after" "max-age")) (setq since time)
+                   (setq until time))))
               ((string= a "-l") (setq long t))
               ((string= a "-t") (setq stamp t))
               ((string= a "-b") (setq blank t))
@@ -425,10 +494,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--root") (setq root t))
               ((string= a "--no-root") (setq root nil))
               ((string= a "--incremental") (setq incremental t))
+              ((string= a "--no-incremental") (setq incremental nil))
               ((string= a "--progress") (setq progress t))
               ((string= a "--no-progress") (setq progress nil))
               ((string= a "--no-porcelain") (setq porcelain nil))
-              ((string= a "--no-line-porcelain") (setq line-porcelain nil))
+              ((string= a "--no-line-porcelain") (setq porcelain nil line-porcelain nil))
               ((string= a "--no-contents") (setq contents nil))
               ;; Each of these asks for what is done without it.
               ((equal a "--no-ignore-rev") (push '(clear-revs) ignore-values))
@@ -444,7 +514,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                  (ngit-cli-options--missing-option-value ngit-blame--command a))
                (push (cons (if (equal a "--ignore-rev") 'rev 'file) (pop args))
                      ignore-values))
-              ((member a '("--no-color-lines" "--no-color-by-age")))
+              ((member a '("--no-show-stats" "--no-score-debug")))
+              ((string= a "--color-lines") (setq color-lines t))
+              ((string= a "--no-color-lines") (setq color-lines nil))
+              ((string= a "--color-by-age") (setq color-age t))
+              ((string= a "--no-color-by-age") (setq color-age nil))
               ((string= a "--abbrev") (setq abbrev nil))
               ((string= a "--no-abbrev") (setq abbrev 0))
               ((string-prefix-p "--contents=" a) (setq contents (substring a 11)))
@@ -466,6 +540,12 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string-prefix-p "-L" a) (push (substring a 2) ranges))
               ((string-prefix-p "--abbrev=" a) (setq abbrev (string-to-number (substring a 9))))
               ((string= a "-"))
+              ((and (string-prefix-p "--" a)
+                    (progn (require 'ngit-cli-options)
+                           (setq full (ngit-cli-options--normalize-long-prefixes
+                                       "blame" (list a) nil ngit-blame--command))
+                           (not (equal (car full) a))))
+               (setq args (append full args)))
               ((string-prefix-p "-" a)
                (require 'ngit-cli-options)
                (ngit-cli-options--missing-if-required ngit-blame--command a args)
@@ -479,11 +559,40 @@ As in Git, a file does not come from a symbolic link or the reverse."
     (when (or ignore-values (ngit-config-get-all repo "blame.ignoreRevsFile"))
       (require 'ngit-blame-ignore)
       (setq ignore-values (ngit-blame-ignore-revisions repo (nreverse ignore-values))))
-    (unless (and positional (<= (length positional) 2))
-      (if (string= ngit-blame--command "annotate")
-          (progn (require 'ngit-cli-options)
-                 (ngit-cli-options--usage-error "annotate" ""))
-        (ngit--die "usage: git blame [rev] -- file")))
+    (unless positional
+      (require 'ngit-cli-options)
+      (ngit-cli-options--usage-error ngit-blame--command ""))
+    ;; "FILE REV" is taken too, when REV is a revision.
+    (when (and (not dashes) (= (length positional) 2)
+               (ngit-rev-try repo (cadr positional)))
+      (setq positional (reverse positional)))
+    ;; Without a work tree the newest commit is meant.
+    (when (and (null (cdr positional)) (not contents) (not reverse)
+               (null (ngit-repo-toplevel repo)))
+      (push "HEAD" positional))
+    (setq ngit-blame--moves moves)
+    (when (or reverse since until first-parent grafts (cddr positional)
+              (and (cdr positional)
+                   (string-match-p "\\`\\^\\|\\.\\.\\|\\^[-@!]" (car positional))))
+      (require 'ngit-blame-range)
+      (when (and reverse contents)
+        (ngit--die "fatal: --contents and --reverse do not blend well."))
+      (when grafts (ngit-blame-range-grafts repo grafts))
+      (setq pending (ngit-blame-range-pending repo (butlast positional)))
+      (when reverse (setq pending (ngit-blame-range-reverse-start repo pending)))
+      (setq final (ngit-blame-range-final pending reverse))
+      (when (and reverse (null final)) (ngit--die "fatal: No commit to dig up from?"))
+      (setq positional (append (and final (list (nth 2 final))) (last positional))
+            ranged t))
+    (let ((setting (ngit-config-get repo "blame.coloring")))
+      (when (or color-lines color-age setting)
+        (require 'ngit-blame-range)
+        (let ((configured (and setting (ngit-blame-range-coloring repo))))
+          (unless (or color-lines color-age)
+            (setq color-lines (eq configured 'lines) color-age (eq configured 'age))))
+        (when (or porcelain incremental annotate) (setq color-lines nil color-age nil))
+        (when color-lines (setq color-lines (ngit-blame-range-repeated repo)))
+        (when color-age (setq color-age (ngit-blame-range-ages repo)))))
     (when (and progress (or porcelain incremental))
       (ngit--die "fatal: --progress can't be used with --incremental or porcelain formats"))
     (let* ((email (if (eq email 'unset) (ngit-config-bool repo "blame.showemail" nil) email))
@@ -508,7 +617,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
            (ngit-blame--root (if (eq root 'unset) (ngit-config-bool repo "blame.showroot" nil) root))
            (path (car (ngit-paths-items repo (last positional))))
            (rev (if (cdr positional) (car positional) "HEAD"))
-           (raw (or (ngit-rev-try repo rev)
+           (raw (or (and final (ngit--c-hex (car final)))
+                    (ngit-rev-try repo rev)
                     (ngit--die "fatal: bad revision '%s'" rev)))
            (_ (unless (ngit-object-exists-p repo (ngit-unhex raw))
                 (ngit--die "fatal: bad object %s" rev)))
@@ -528,6 +638,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
       (unless (or start (not explicit) contents) (ngit--die "fatal: no such path %s in %s" path rev))
       ;; The default final image is the work tree, including uncommitted lines.
       (when (or contents (not explicit))
+        (unless (or contents (ngit-repo-toplevel repo))
+          (ngit--die "fatal: this operation must be run in a work tree"))
         (let ((parents (cons c (ngit-blame--merge-heads repo))))
           (ngit-blame--check-path repo parents path)
           (let* ((data (if contents (ngit-blame--contents-data repo path contents)
@@ -559,6 +671,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                          ngit-blame--blobs)
                 (setq start (vector fake path bin nil nil nil mode)))))))
       (unless start (ngit--die "fatal: no such path %s" path))
+      (when ranged
+        (ngit-blame-range-walk repo pending (aref start 0) first-parent since until
+                               reverse))
       (let* ((lines (ngit-blame--lines
                      (ngit-blame--blob repo (aref start 2) (aref start 1))))
              (ngit-blame--line-flags
@@ -567,7 +682,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
              (chosen (make-vector (length lines) nil)) (author-width 0) (file-width 0)
              (line-width 1) (number-width 1) (hash-width (if abbrev (if (= abbrev 0) ngit-hash-hex (1+ abbrev))
                                            (1+ (ngit-default-abbrev repo))))
-             (show-path nil) (seen (make-hash-table :test 'equal)) (metadata (make-hash-table :test 'equal)))
+             (show-path nil) (seen (make-hash-table :test 'equal))
+             (files (make-hash-table :test 'equal)) (metadata (make-hash-table :test 'equal)))
         (dolist (range (ngit-blame--ranges (nreverse ranges) lines path))
           (let ((i (car range)))
             (while (< i (cdr range))
@@ -593,7 +709,12 @@ As in Git, a file does not come from a symbolic link or the reverse."
                   file-width (max file-width (length (aref origin 1)))
                   line-width (max line-width (length (number-to-string (1+ i))))
                   number-width (max number-width (length (number-to-string (1+ (cdr (aref owners i)))))))
-            (unless (string= path (aref origin 1)) (setq show-path t))))
+            (unless (string= path (aref origin 1)) (setq show-path t))
+            ;; Porcelain names the file each time for a commit with several.
+            (when porcelain
+              (let ((known (gethash h files)))
+                (cond ((null known) (puthash h origin files))
+                      ((not (eq known origin)) (puthash h t files)))))))
         (when names (setq show-path t))
         (let ((remaining selected))
           (while remaining
@@ -607,8 +728,14 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                  (aref ngit-blame--line-flags next))))
                 (push next group) (setq tail (cdr tail) next (1+ next) src (1+ src)))
               (setq group (nreverse group) remaining tail)
-              (let ((first t))
+              (let ((first t) (color nil))
                 (dolist (ln group)
+                  (setq color (or (and color-lines (not first) color-lines)
+                                  (and color-age
+                                       (ngit-blame-range-age-color
+                                        color-age
+                                        (nth 2 (ngit-blame--ident (ngit--c-author c)))))))
+                  (when color (ngit--emit color))
                   (if porcelain
                       (progn
                         (ngit--emit h " " (number-to-string (1+ (cdr (aref owners ln)))) " "
@@ -617,13 +744,15 @@ As in Git, a file does not come from a symbolic link or the reverse."
                         ;; Git's emit_one_suspect_detail() repeats metadata
                         ;; for OUTPUT_LINE_PORCELAIN, while ordinary porcelain
                         ;; emits it once per commit.
-                        (when (or line-porcelain (and first (not (gethash h seen))))
-                          (ngit-blame--porcelain-meta origin)
-                          (when (aref origin 4)
-                            (ngit--emit "previous " (ngit--c-hex (aref (aref origin 4) 0)) " "
-                                        (ngit-quote-path (aref (aref origin 4) 1)) "\n"))
-                          (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n")
-                          (unless line-porcelain (puthash h t seen)))
+                        (let ((fresh (or line-porcelain
+                                         (and first (not (gethash h seen))))))
+                          (when fresh (ngit-blame--porcelain-meta origin))
+                          (when (or fresh (and first (eq (gethash h files) t)))
+                            (when (aref origin 4)
+                              (ngit--emit "previous " (ngit--c-hex (aref (aref origin 4) 0)) " "
+                                          (ngit-quote-path (aref (aref origin 4) 1)) "\n"))
+                            (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n")
+                            (puthash h t seen)))
                         (ngit--emit "\t"))
                     (let ((width (if long ngit-hash-hex (min ngit-hash-hex hash-width))))
                       (let ((mark (if ngit-blame--line-flags
@@ -655,6 +784,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                       " " (make-string (max 0 (- 10 (ngit-blame--width (cdr m)))) ?\s) (cdr m))))
                       (ngit--emit " " (make-string (- line-width (length (number-to-string (1+ ln)))) ?\s)
                                   (number-to-string (1+ ln)) ") ")))
+                  (when color (ngit--emit "\e[m"))
                   (let ((text (aref lines ln)))
                     (ngit--emit text)
                     (when (or (= (length text) 0) (/= (aref text (1- (length text))) ?\n)) (ngit--emit "\n")))

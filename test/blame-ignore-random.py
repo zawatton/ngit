@@ -127,6 +127,7 @@ def main():
     p.add_argument("--report", help="write every differential failure to this file")
     p.add_argument("--keep", action="store_true")
     a = p.parse_args()
+    a.ngit = os.path.abspath(a.ngit)
     end = time.monotonic() + a.seconds
     n = 0; failures = []
     with ThreadPoolExecutor(max_workers=4) as pool:
