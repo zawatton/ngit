@@ -257,6 +257,9 @@ def one_case(seed, case, ngit, keep):
         base_oid, "left", "right"]
     combined_want = run(["git"] + combined_args, path)
     combined_got = run([ngit] + combined_args, path)
+    combined4_args = ["diff", base_oid, "left", "right", "line-rename"]
+    combined4_want = run(["git"] + combined4_args, path)
+    combined4_got = run([ngit] + combined4_args, path)
     prefix_args = ["diff", "--name-status", "-z", "--line-prefix=@",
                    base_oid, "right"]
     prefix_want = run(["git"] + prefix_args, path)
@@ -285,6 +288,7 @@ def one_case(seed, case, ngit, keep):
             or only_want != only_got
             or multi_inter_want != multi_inter_got or follow_want != follow_got
             or combined_want != combined_got
+            or combined4_want != combined4_got
             or prefix_want != prefix_got
             or output_want != output_got or output_want_file != output_got_file
             or before != after):
@@ -305,12 +309,18 @@ def one_case(seed, case, ngit, keep):
                        ("multi interdiff", multi_inter_want, multi_inter_got),
                        ("diff follow", follow_want, follow_got), ("line prefix", prefix_want, prefix_got),
                        ("combined diff", combined_want, combined_got),
+                       ("four-revision diff", combined4_want, combined4_got),
                        ("output file", output_want, output_got))
         print("different checks: %s" % ", ".join(name for name, left, right in comparisons
                                                   if left != right))
         if want != got:
             print("git stdout=%s stderr=%s" % (clipped(want[1]), clipped(want[2])))
             print("ngit stdout=%s stderr=%s" % (clipped(got[1]), clipped(got[2])))
+        if combined4_want != combined4_got:
+            print("four-revision args=%r git=%d ngit=%d" %
+                  (combined4_args, combined4_want[0], combined4_got[0]))
+            print("four-revision stdout: %s" %
+                  first_difference(combined4_want[1], combined4_got[1]))
         for label, command, expected, actual in (
                 ("log -L", line_args, line_want, line_got),
                 ("log -L patch", patch_line_args, patch_line_want, patch_line_got),
