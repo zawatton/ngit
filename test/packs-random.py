@@ -333,6 +333,52 @@ def one_case(ngit, seed, number, keep):
                 print("seed=%d case=%d empty-changed-paths-verify" % (seed, number), file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
                 return False
+        path_source = os.path.join(root, "path-source")
+        os.mkdir(path_source)
+        run(["git", "init", "-q", "-b", "main", path_source], path_source)
+        with open(os.path.join(path_source, "a"), "wb") as stream:
+            stream.write(b"changed path\n")
+        with open(os.path.join(path_source, "space name"), "wb") as stream:
+            stream.write(b"quoted path\n")
+        with open(os.path.join(path_source, "caf\u00e9"), "wb") as stream:
+            stream.write(b"utf8 path\n")
+        path_env = dict(ENV, GIT_AUTHOR_DATE="@946684801 +0000",
+                        GIT_COMMITTER_DATE="@946684801 +0000")
+        path_commit = subprocess.run(["git", "add", "a", "space name", "caf\u00e9"], cwd=path_source,
+                                     env=path_env, capture_output=True, timeout=60)
+        if path_commit.returncode:
+            return False
+        path_commit = subprocess.run(["git", "commit", "-qm", "path"], cwd=path_source,
+                                     env=path_env, capture_output=True, timeout=60)
+        if path_commit.returncode:
+            return False
+        with open(os.path.join(path_source, "b"), "wb") as stream:
+            stream.write(b"another changed path\n")
+        path_env.update(GIT_AUTHOR_DATE="@946684802 +0000",
+                        GIT_COMMITTER_DATE="@946684802 +0000")
+        path_commit = subprocess.run(["git", "add", "b"], cwd=path_source,
+                                     env=path_env, capture_output=True, timeout=60)
+        if path_commit.returncode:
+            return False
+        path_commit = subprocess.run(["git", "commit", "-qm", "second path"], cwd=path_source,
+                                     env=path_env, capture_output=True, timeout=60)
+        if path_commit.returncode:
+            return False
+        path_ref, path_ngit = os.path.join(root, "path-ref"), os.path.join(root, "path-ngit")
+        shutil.copytree(path_source, path_ref)
+        shutil.copytree(path_source, path_ngit)
+        a = subprocess.run(["git", "commit-graph", "write", "--reachable", "--changed-paths"],
+                           cwd=path_ref, env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "commit-graph", "write", "--reachable", "--changed-paths"],
+                           cwd=path_ngit, env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d changed-paths-write" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if open(os.path.join(path_ref, ".git/objects/info/commit-graph"), "rb").read() != open(os.path.join(path_ngit, ".git/objects/info/commit-graph"), "rb").read():
+            print("seed=%d case=%d changed-paths-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         graph_paths = [os.path.join(repo, ".git", "objects", "info", "commit-graph")
                        for repo in (ref_graph, ngit_graph)]
         if all(os.path.exists(path) for path in graph_paths):
