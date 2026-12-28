@@ -91,6 +91,11 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--reencode=yes"], ["--reencode=no"],
                       ["--all", "--tag-of-filtered-object=drop"],
                       ["--all", "--tag-of-filtered-object=rewrite"],
+                      ["--all", "--signed-tags=verbatim"],
+                      ["--all", "--signed-tags=abort"],
+                      ["--all", "--signed-tags=strip"],
+                      ["--all", "--signed-tags=warn"],
+                      ["--all", "--signed-tags=warn-strip"],
                       ["--all", "--no-data"], ["-M"], ["-M50%"],
                       ["-M", "--no-data"], ["-C"],
                       ["--export-marks=marks"], ["--no-data", "--export-marks=marks"],
@@ -110,6 +115,20 @@ if rng.randrange(2):
     for folder in ("source", "git-copy", "ngit-copy"):
         check(call(["git", "tag", "-a", "v1", "-m", "annotated"], folder), "annotated tag")
     tags.append("v1")
+if any(arg.startswith("--signed-tags=") for arg in options):
+    for folder in ("source", "git-copy", "ngit-copy"):
+        if call(["git", "rev-parse", "--verify", "refs/tags/v1"], folder).returncode:
+            check(call(["git", "tag", "-a", "v1", "-m", "annotated"], folder), "signed tag")
+        raw = call(["git", "cat-file", "tag", "v1"], folder).stdout
+        signed = raw + b"\n-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----\n"
+        created = subprocess.run(["git", "hash-object", "-t", "tag", "-w", "--stdin"],
+                                 cwd=folder, env=os.environ.copy(), input=signed,
+                                 capture_output=True, timeout=30)
+        check(created, "write signed tag")
+        check(call(["git", "update-ref", "refs/tags/v1", created.stdout.decode().strip()],
+                   folder), "update signed tag")
+    if "v1" not in tags:
+        tags.append("v1")
 revision = (rng.choice(tags) if tags and "--all" not in options and rng.randrange(3) == 0 else
             "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD")
 if any(arg.startswith("--import-marks=") for arg in options):

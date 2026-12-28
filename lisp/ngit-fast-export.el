@@ -341,20 +341,7 @@
           (when (and tag (not mark) (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it" oid))
           (cond ((and tag (or mark (equal tag-filter-mode "rewrite")))
-                 (let ((message (ngit-fast-export--tag-message
-                                 (ngit-fast-export--message tag reencode oid) signed-tags oid)))
-                 (push (concat "tag " (ngit-fast-export--map-tag-name
-                                        (ngit-header tag "tag") refspecs) "\n"
-                               (if mark-tags
-                                   (concat "mark :" (number-to-string
-                                                     (cl-incf ngit-fast-export--next-mark)) "\n") "")
-                               "from " (or mark target) "\n"
-                                 (if ngit-fast-export--show-original-ids
-                                     (concat "original-oid " oid "\n") "")
-                                 (if (ngit-header tag "tagger")
-                                     (concat "tagger " (ngit-header tag "tagger") "\n") "")
-                                 (ngit-fast-export--data-text message) "\n")
-                         all-tag-records)))
+                 (push (list tag oid target (or mark target)) all-tag-records))
                  ((and (not tag) mark)
                  (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
                              "\nfrom " mark "\n\n"))
@@ -367,7 +354,21 @@
           (when (or (null mark) (not (equal ref (gethash hex branch-destination))))
             (ngit--emit "reset " (ngit-fast-export--map-ref ref refspecs)
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
-      (dolist (record (nreverse all-tag-records)) (ngit--emit record)))
+      (dolist (record (nreverse all-tag-records))
+        (let* ((tag (nth 0 record)) (oid (nth 1 record))
+               (message (ngit-fast-export--tag-message
+                         (ngit-fast-export--message tag reencode oid) signed-tags oid)))
+          (ngit--emit "tag " (ngit-fast-export--map-tag-name
+                              (ngit-header tag "tag") refspecs) "\n")
+          (when mark-tags
+            (ngit--emit "mark :" (number-to-string
+                                   (cl-incf ngit-fast-export--next-mark)) "\n"))
+          (ngit--emit "from " (nth 3 record) "\n")
+          (when ngit-fast-export--show-original-ids
+            (ngit--emit "original-oid " oid "\n"))
+          (when (ngit-header tag "tagger")
+            (ngit--emit "tagger " (ngit-header tag "tagger") "\n"))
+          (ngit--emit (ngit-fast-export--data-text message) "\n"))))
     (unless all-refs
     (when tag-info
       (let* ((tag (cdr tag-info))
