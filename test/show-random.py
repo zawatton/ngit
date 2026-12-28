@@ -82,6 +82,11 @@ def one_case(seed, case, ngit, keep):
                GIT_COMMITTER_DATE="@1700100003 +0000")
     subprocess.run(["git", "commit", "-qm", "extra on " + extra_branch], cwd=path, env=env,
                    stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "-b", "line-rename", base_oid], path)
+    run(["git", "mv", "file", "renamed-file"], path)
+    subprocess.run(["git", "commit", "-qm", "rename file"], cwd=path, env=BASE_ENV,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "right"], path)
     pick = rng.randrange(4)
     if pick == 0:
         args = ["range-diff", base_oid + "..left", base_oid + "..right"]
@@ -143,6 +148,9 @@ def one_case(seed, case, ngit, keep):
     regexp_args = ["log", "-L/return 1;/,/return 2;/:src.c", "-s", "--oneline", "right"]
     regexp_want = run(["git"] + regexp_args, path)
     regexp_got = run([ngit] + regexp_args, path)
+    rename_line_args = ["log", "-L1,1:renamed-file", "-s", "--oneline", "line-rename"]
+    rename_line_want = run(["git"] + rename_line_args, path)
+    rename_line_got = run([ngit] + rename_line_args, path)
     old_patch = "left~1" if extra_branch == "left" else "left"
     new_patch = "right~1" if extra_branch == "right" else "right"
     interdiff_args = ["format-patch", "--stdout", "--cover-letter",
@@ -163,7 +171,8 @@ def one_case(seed, case, ngit, keep):
             or word_want != word_got or line_want != line_got
             or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
-            or regexp_want != regexp_got or interdiff_want != interdiff_got
+            or regexp_want != regexp_got or rename_line_want != rename_line_got
+            or interdiff_want != interdiff_got
             or only_want != only_got
             or multi_inter_want != multi_inter_got or before != after):
         print("seed %d case %d: %r" % (seed, case, args))

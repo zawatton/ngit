@@ -8,6 +8,7 @@
 ;;; Code:
 
 (require 'ngit-blame)
+(require 'ngit-rename)
 
 (defun ngit-log-line--split-spec (spec)
   "Split line-range SPEC into its range and file parts."
@@ -53,14 +54,25 @@
       (let ((parent (car (ngit--c-orig-parents current))) (changed nil))
         (dolist (item ranges)
           (let* ((path (car item)) (range (cdr item))
-                 (lines (ngit-log-line--file-lines repo current path))
-                 (old-lines (and parent (ngit-log-line--file-lines repo parent path)))
+                 (origin (ngit-blame--origin repo current path))
+                 (parent-origin
+                  (and parent origin
+                       (or (ngit-blame--same-path repo origin parent)
+                           (ngit-blame--parent repo origin parent))))
+                 (lines (and origin
+                             (ngit-blame--lines
+                              (ngit-blame--blob repo (aref origin 2) path))))
+                 (old-path (and parent-origin (aref parent-origin 1)))
+                 (old-lines (and parent-origin
+                                 (ngit-blame--lines
+                                  (ngit-blame--blob repo (aref parent-origin 2) old-path))))
                  (i (car range)))
             (while (and lines (< i (cdr range)) (not changed))
               (when (or (not old-lines) (>= i (length old-lines))
                         (not (equal (aref lines i) (aref old-lines i))))
                 (setq changed t))
-              (setq i (1+ i))))
+              (setq i (1+ i)))
+            (when old-path (setcar item old-path)))
           (when changed (push (ngit--c-hex current) result)))
         (setq current parent)))
     (nreverse result)))
