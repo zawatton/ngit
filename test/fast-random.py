@@ -231,6 +231,7 @@ if (git_result.returncode, git_result.stdout, git_result.stderr) != \
 # expressions, and nested paths on the same randomly generated history.
 inline_data = ("payload-%d-%s\n" % (seed, "x" * rng.randrange(1, 12))).encode()
 inline_data_2 = ("copy-%d\n" % seed).encode()
+note_data = ("note-%d\n" % seed).encode()
 stream = (b"commit refs/heads/imported\n"
           b"committer Fast Import <import@example.com> 1700003000 +0000\n"
           b"data 15\ninline-imported\n"
@@ -240,6 +241,12 @@ stream = (b"commit refs/heads/imported\n"
           b"data %d\n" % len(inline_data) + inline_data + b"\n" +
           b"M 100644 inline nested/file\n"
           b"data %d\n" % len(inline_data_2) + inline_data_2 + b"\n")
+stream += (b"commit refs/heads/notes\n"
+           b"committer Fast Import <import@example.com> 1700003001 +0000\n"
+           b"data 12\ninline-notes\n"
+           b"from refs/heads/master^0\n"
+           b"N inline refs/heads/master^0\n"
+           b"data %d\n" % len(note_data) + note_data + b"\n")
 import_results = []
 for folder, importer in (("git-copy", "git"), ("ngit-copy", ngit)):
     p = subprocess.run([importer, "fast-import", "--quiet", "--force"], cwd=folder,
@@ -260,7 +267,11 @@ for folder, inspector in (("git-copy", "git"), ("ngit-copy", ngit)):
         sys.exit(1)
     snapshots.append((refs.stdout, objects.stdout))
 if snapshots[0] != snapshots[1]:
-    sys.stderr.write("seed=%d fast-import repository differs\n" % seed)
+    sys.stderr.write("seed=%d fast-import repository differs\n"
+                     "refs=%r/%r\nobjects=%d/%d\nobjects-tail=%r/%r\n" %
+                     (seed, snapshots[0][0], snapshots[1][0],
+                      len(snapshots[0][1]), len(snapshots[1][1]),
+                      snapshots[0][1][-500:], snapshots[1][1][-500:]))
     sys.exit(1)
 PY
 result=$?

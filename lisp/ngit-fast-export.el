@@ -722,8 +722,9 @@
                              "\nfrom " ngit-hash-null "\n\n")))))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let* ((ref (car entry)) (hex (cdr entry))
-              (mapped-ref (ngit-fast-export--map-ref (car entry) refspecs))
               (tag-ref-p (string-prefix-p "refs/tags/" ref))
+              (mapped-ref (and (not tag-ref-p)
+                               (ngit-fast-export--map-ref ref refspecs)))
               (mark (or (gethash (cdr entry) commit-mark)
                         (and path-items
                              (ngit-fast-export--parent-mark repo path-commit-mark (cdr entry))))))
