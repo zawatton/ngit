@@ -88,6 +88,7 @@ CASES = [
     ("refs", ["migrate", "--ref-format=reftable"]),
     ("refs", ["migrate", "--dry-run"]), ("refs", ["migrate", "-h"]),
     ("refs", ["-h"]), ("refs", ["--bad-option"]),
+    ("refs-verify-populated", ["verify", "--verbose"]),
     ("bugreport", ["-h"]), ("bugreport", ["--output-directory", "missing-dir"]),
     ("bugreport", ["--suffix=case"]), ("bugreport", ["--no-suffix"]),
     ("bugreport", ["--output-directory"]), ("bugreport", ["--suffix"]),

@@ -20,10 +20,10 @@
                                   "error: unknown option `%s'"
                                   (if (string-prefix-p "--" arg)
                                       (substring arg 2) (substring arg 1))))))
-        (require 'ngit-describe)
-        (ngit-inspect--name-refs repo)
         (when verbose
-          (ngit-native-write-stderr "Checking references consistency\n"))
+          (ngit-native-write-stderr "Checking references consistency\n")
+          (dolist (ref (ngit-list-refs repo "refs/"))
+            (ngit-native-write-stderr (format "Checking %s\n" (car ref)))))
         0))
      ((equal sub "migrate")
       (let ((format nil) (dry-run nil))

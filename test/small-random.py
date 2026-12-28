@@ -129,6 +129,11 @@ def command_case(rng, root, number, commands, forced=None):
             run(["git", "config", "user.email", "a@x"], setup)
             run(["git", "add", "plain"], setup)
             run(["git", "commit", "-m", "first"], setup)
+        if command == "refs-verify-populated":
+            run(["git", "config", "user.name", "A"], setup)
+            run(["git", "config", "user.email", "a@x"], setup)
+            run(["git", "add", "plain"], setup)
+            run(["git", "commit", "-m", "first"], setup)
         if command == "commit-options":
             run(["git", "add", "plain"], setup)
         if command == "ls-files-format":
@@ -272,6 +277,8 @@ def command_case(rng, root, number, commands, forced=None):
         args = rng.choice([["verify"], ["verify", "--strict"],
                            ["verify", "--verbose"], ["verify", "-h"],
                            ["migrate", "-h"], ["migrate", "--ref-format=files"]])
+    elif command == "refs-verify-populated":
+        args = ["verify", "--verbose"]
     elif command in ("diagnose", "bugreport"):
         args = ["-h"]
     elif command == "tag-trailer":
@@ -345,6 +352,8 @@ def command_case(rng, root, number, commands, forced=None):
         argv = ["ls-files"] + args
     elif command == "name-rev-all":
         argv = ["name-rev"] + args
+    elif command == "refs-verify-populated":
+        argv = ["refs"] + args
     else:
         argv = [command] + args
     if command == "replace-edit":
@@ -432,7 +441,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,replace-fsck,replace-repack,replace-clone,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format,name-rev-all")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,refs-verify-populated,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,replace-fsck,replace-repack,replace-clone,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format,name-rev-all")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []
