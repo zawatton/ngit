@@ -292,7 +292,7 @@ def one_patch_id(seed, case, ngit, git, keep):
                 [] if config_mode else
                 [rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else [])
         run_options = ([opts] if stream_kind < 6 else
-                       [["--stable"], ["--unstable"], ["--verbatim"]])
+                       [["--stable"], ["--unstable"], ["--verbatim"], []])
         results = []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
