@@ -33,6 +33,17 @@ def clipped(data):
     return text + ("..." if len(data) > 300 else "")
 
 
+def first_difference(want, got):
+    """Return short byte context for the first exact comparison failure."""
+    if want == got:
+        return "equal"
+    limit = min(len(want), len(got))
+    offset = next((i for i in range(limit) if want[i] != got[i]), limit)
+    return "offset %d lengths %d/%d git=%s ngit=%s" % (
+        offset, len(want), len(got), clipped(want[max(0, offset - 60):offset + 120]),
+        clipped(got[max(0, offset - 60):offset + 120]))
+
+
 def seeds(text):
     result = []
     for part in text.split(","):
@@ -185,12 +196,13 @@ def one_case(seed, case, ngit, keep):
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
+    patch_tip = "left" if case == 0 else "right"
     patch_args = ["format-patch", "--stdout", "--cover-letter",
-                  "--range-diff=" + base_oid + "..left", base_oid + "..right"]
+                  "--range-diff=" + base_oid + "..left", base_oid + ".." + patch_tip]
     patch_want = run(["git"] + patch_args, path)
     patch_got = run([ngit] + patch_args, path)
     multi_args = ["format-patch", "--stdout",
-                  "--range-diff=" + base_oid + "..left", base_oid + "..right"]
+                  "--range-diff=" + base_oid + "..left", base_oid + ".." + patch_tip]
     multi_want = run(["git"] + multi_args, path)
     multi_got = run([ngit] + multi_args, path)
     word_args = ["format-patch", "--stdout", "--word-diff", "--word-diff=porcelain",
@@ -219,7 +231,8 @@ def one_case(seed, case, ngit, keep):
     shifted_line_want = run(["git"] + shifted_line_args, path)
     shifted_line_got = run([ngit] + shifted_line_args, path)
     old_patch = "left~1" if extra_branch == "left" else "left"
-    new_patch = "right~1" if extra_branch == "right" else "right"
+    new_patch = ("left" if case == 0 else
+                 "right~1" if extra_branch == "right" else "right")
     interdiff_args = ["format-patch", "--stdout", "--cover-letter",
                       "--range-diff=" + base_oid + ".." + old_patch,
                       "--interdiff=" + old_patch, base_oid + ".." + new_patch]
@@ -230,7 +243,7 @@ def one_case(seed, case, ngit, keep):
     only_want = run(["git"] + interdiff_only_args, path)
     only_got = run([ngit] + interdiff_only_args, path)
     multi_interdiff_args = ["format-patch", "--stdout", "--interdiff=" + old_patch,
-                            base_oid + "..right"]
+                            base_oid + ".." + patch_tip]
     multi_inter_want = run(["git"] + multi_interdiff_args, path)
     multi_inter_got = run([ngit] + multi_interdiff_args, path)
     follow_args = ["diff", "--follow", "right~1", "right", "--", "file"]
@@ -268,9 +281,35 @@ def one_case(seed, case, ngit, keep):
         print("seed %d case %d: %r" % (seed, case, args))
         print("git status=%d ngit status=%d state_unchanged=%s" %
               (want[0], got[0], before == after))
+        comparisons = (("range-diff", want, got), ("format-patch cover", patch_want, patch_got),
+                       ("format-patch", multi_want, multi_got), ("word-diff", word_want, word_got),
+                       ("log -L", line_want, line_got), ("log -L graph", graph_line_want, graph_line_got),
+                       ("log -L multiple", multi_line_want, multi_line_got),
+                       ("log -L function", function_want, function_got),
+                       ("log -L regexp", regexp_want, regexp_got),
+                       ("log -L rename", rename_line_want, rename_line_got),
+                       ("log -L shift", shifted_line_want, shifted_line_got),
+                       ("format-patch interdiff", interdiff_want, interdiff_got),
+                       ("interdiff only", only_want, only_got),
+                       ("multi interdiff", multi_inter_want, multi_inter_got),
+                       ("diff follow", follow_want, follow_got), ("line prefix", prefix_want, prefix_got),
+                       ("output file", output_want, output_got))
+        print("different checks: %s" % ", ".join(name for name, left, right in comparisons
+                                                  if left != right))
         if want != got:
             print("git stdout=%s stderr=%s" % (clipped(want[1]), clipped(want[2])))
             print("ngit stdout=%s stderr=%s" % (clipped(got[1]), clipped(got[2])))
+        for label, command, expected, actual in (
+                ("log -L", line_args, line_want, line_got),
+                ("log -L graph", graph_line_args, graph_line_want, graph_line_got),
+                ("log -L multiple", multi_line_args, multi_line_want, multi_line_got),
+                ("log -L function", function_args, function_want, function_got),
+                ("log -L regexp", regexp_args, regexp_want, regexp_got)):
+            if expected != actual:
+                print("%s args=%r git=%d ngit=%d" %
+                      (label, command, expected[0], actual[0]))
+                print("git stdout=%s stderr=%s" % (clipped(expected[1]), clipped(expected[2])))
+                print("ngit stdout=%s stderr=%s" % (clipped(actual[1]), clipped(actual[2])))
         if patch_want != patch_got:
             print("format-patch args=%r git=%d ngit=%d" %
                   (patch_args, patch_want[0], patch_got[0]))
@@ -281,6 +320,8 @@ def one_case(seed, case, ngit, keep):
         if interdiff_want != interdiff_got:
             print("interdiff args=%r git=%d ngit=%d" %
                   (interdiff_args, interdiff_want[0], interdiff_got[0]))
+            print("interdiff stdout: %s" %
+                  first_difference(interdiff_want[1], interdiff_got[1]))
             print("git stdout=%s stderr=%s" %
                   (clipped(interdiff_want[1]), clipped(interdiff_want[2])))
             print("ngit stdout=%s stderr=%s" %
