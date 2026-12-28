@@ -148,6 +148,12 @@ def command_case(rng, root, number, commands, forced=None):
             run(["git", "commit", "-m", "first"], setup)
             run(["git", "tag", "v1"], setup)
         if command == "add-options":
+            run(["git", "config", "user.name", "A"], setup)
+            run(["git", "config", "user.email", "a@x"], setup)
+            run(["git", "add", "plain", "space name"], setup)
+            run(["git", "commit", "-m", "base"], setup)
+            with open(os.path.join(setup, "plain"), "a", encoding="utf-8") as f:
+                f.write("changed\n")
             nested = os.path.join(setup, "nested")
             os.makedirs(nested)
             run(["git", "init", "-q", nested], root)
@@ -157,6 +163,10 @@ def command_case(rng, root, number, commands, forced=None):
                 f.write("child\n")
             run(["git", "-C", nested, "add", "child"], root)
             run(["git", "-C", nested, "commit", "-m", "child"], root)
+            editor = os.path.join(root, "editor.sh")
+            with open(editor, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nsed -i 's/^+changed$/+edited/' \"$1\"\n")
+            os.chmod(editor, 0o755)
         if command == "check-attr-source":
             run(["git", "config", "user.name", "A"], setup)
             run(["git", "config", "user.email", "a@x"], setup)
@@ -296,7 +306,7 @@ def command_case(rng, root, number, commands, forced=None):
                            ["--dry-run", "--verify"], ["--dry-run", "--post-rewrite"],
                            ["-h"]])
     elif command == "add-options":
-        args = rng.choice([["--edit", "plain"], ["-e", "plain"],
+        args = rng.choice([["--edit", "plain"], ["-e", "plain"], ["-e"],
                            ["--warn-embedded-repo", "plain"],
                            ["--no-warn-embedded-repo", "plain"],
                            ["--warn-embedded-repo", "nested"],
@@ -366,7 +376,7 @@ def command_case(rng, root, number, commands, forced=None):
     if command == "tag-trailer":
         ENV["GIT_COMMITTER_DATE"] = "@1700000000 +0000"
     if command == "add-options":
-        ENV["GIT_EDITOR"] = "true"
+        ENV["GIT_EDITOR"] = editor
     if command == "bugreport":
         ENV["GIT_EDITOR"] = "true"
     expected = normalize(run(["git"] + argv, ref, input_data), ref)

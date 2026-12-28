@@ -779,7 +779,7 @@ python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random opti
 python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files, blame, name-rev, status, clean, gc and apply --reject
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
 python3 /tmp/reap.py python3 test/small-random.py bin/ngit --seeds S --seconds N  # small command aliases and compatibility options, comparing output and repository state to Git
-python3 /tmp/reap.py python3 test/small-hand.py bin/ngit  # 183 explicit synopsis and option cases; reports only the documented scoped differences
+python3 /tmp/reap.py python3 test/small-hand.py bin/ngit  # 184 explicit synopsis and option cases; reports only the documented scoped differences
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-random.py --negative          # the same must fail on broken copies
 python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories

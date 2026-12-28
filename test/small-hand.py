@@ -127,6 +127,7 @@ CASES = [
     ("commit-options", ["--dry-run", "--post-rewrite"]),
     ("commit-options", ["-h"]), ("commit-options", ["--bad-option"]),
     ("add-options", ["--edit", "plain"]), ("add-options", ["-e", "plain"]),
+    ("add-options", ["-e"]),
     ("add-options", ["--warn-embedded-repo", "nested"]),
     ("add-options", ["--no-warn-embedded-repo", "nested"]),
     ("add-options", ["--", "space name"]), ("add-options", ["-h"]),
