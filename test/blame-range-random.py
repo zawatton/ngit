@@ -124,6 +124,8 @@ def main():
     ap.add_argument("--seeds", type=int, required=True)
     ap.add_argument("--seconds", type=int, required=True)
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--range-only", action="store_true",
+                    help="test just the A..B revision argument")
     args = ap.parse_args()
     if args.seeds < 1:
         print("blame-range-random: --seeds must be positive", file=sys.stderr)
@@ -137,7 +139,8 @@ def main():
         case_seed = seed + count
         try:
             repo, name, renamed = make_case(case_seed, count)
-            commands = [["--first-parent", "HEAD", "--", name],
+            commands = ([["range-base..HEAD", "--", name]] if args.range_only else
+                        [["--first-parent", "HEAD", "--", name],
                         ["-p", "range-base..HEAD", "--", name],
                         ["--first-parent", "range-base..HEAD", "--", name],
                         ["^range-base", "HEAD", "--", name],
@@ -167,8 +170,8 @@ def main():
                         ["--incremental", "HEAD", "--", name],
                         ["--color-by-age", "--porcelain", "HEAD", "--", name],
                         ["annotate", "--color-lines", "HEAD", "--", name],
-                        ["annotate", "--first-parent", "HEAD", "--", name]]
-            if not renamed:
+                        ["annotate", "--first-parent", "HEAD", "--", name]])
+            if not args.range_only and not renamed:
                 commands.extend([["--reverse", "range-base..HEAD", "--", name],
                                  ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
                                  ["--reverse", "range-base", "--", name],
@@ -176,6 +179,14 @@ def main():
             # Spread option coverage across cases while keeping 1,000-case runs practical.
             selected = random.Random(case_seed ^ 0xB1A6E).sample(commands, min(1, len(commands)))
             mismatches = []
+            # Keep the first revision-range form in every full random case.
+            if not args.range_only:
+                range_args = ["range-base..HEAD", "--", name]
+                want = run(GIT, repo, ["blame"] + range_args)
+                got = run(args.ngit, repo, ["blame"] + range_args)
+                comparisons += 1
+                if want != got:
+                    mismatches.append(range_args)
             for options in selected:
                 command = options[0] if options[0] == "annotate" else "blame"
                 command_args = options[1:] if command == "annotate" else options
@@ -184,6 +195,18 @@ def main():
                 comparisons += 1
                 if want != got:
                     mismatches.append(options)
+            if args.range_only:
+                if mismatches:
+                    failures += 1
+                    print("DIFF seed=%d case=%d args=%r" %
+                          (case_seed, count, mismatches), file=sys.stderr)
+                    if args.keep:
+                        print("kept=" + repo, file=sys.stderr)
+                else:
+                    import shutil
+                    shutil.rmtree(repo, ignore_errors=True)
+                count += 1
+                continue
             git(repo, "config", "blame.coloring", "highlightRecent")
             want = run(GIT, repo, ["blame", "HEAD", "--", name])
             got = run(args.ngit, repo, ["blame", "HEAD", "--", name])
