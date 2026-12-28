@@ -109,6 +109,11 @@ def command_case(rng, root, number, commands):
             run(["git", "branch", "topic"], setup)
             run(["git", "init", "--bare", "local.git"], setup)
             run(["git", "push", "local.git", "main", "topic"], setup)
+        if command == "tag-trailer":
+            run(["git", "config", "user.name", "A"], setup)
+            run(["git", "config", "user.email", "a@x"], setup)
+            run(["git", "add", "plain"], setup)
+            run(["git", "commit", "-m", "first"], setup)
         if command in ("replace", "replace-read", "replace-read-disabled", "replace-convert", "replace-edit"):
             run(["git", "config", "user.name", "A"], setup)
             run(["git", "config", "user.email", "a@x"], setup)
@@ -215,6 +220,10 @@ def command_case(rng, root, number, commands):
                            ["migrate", "-h"], ["migrate", "--ref-format=files"]])
     elif command in ("diagnose", "bugreport"):
         args = ["-h"]
+    elif command == "tag-trailer":
+        args = rng.choice([["-a", "v1", "-m", "body", "--trailer=Reviewed-by: Me"],
+                           ["-a", "v1", "-m", "body", "--trailer=Acked-by: A",
+                            "--trailer=Tested-by: B"]])
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
@@ -233,15 +242,21 @@ def command_case(rng, root, number, commands):
         argv = ["replace"] + args
     elif command == "replace-edit":
         argv = ["replace"] + args
+    elif command == "tag-trailer":
+        argv = ["tag"] + args
     else:
         argv = [command] + args
     if command == "replace-edit":
         ENV["GIT_EDITOR"] = editor
+    if command == "tag-trailer":
+        ENV["GIT_COMMITTER_DATE"] = "@1700000000 +0000"
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
     actual = normalize(run([NGIT] + argv, ng, input_data), ng)
     same_tree = state(ref) == state(ng)
     if command == "replace-edit":
         ENV.pop("GIT_EDITOR", None)
+    if command == "tag-trailer":
+        ENV.pop("GIT_COMMITTER_DATE", None)
     return argv, expected, actual, same_tree, root
 
 
@@ -276,7 +291,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []
