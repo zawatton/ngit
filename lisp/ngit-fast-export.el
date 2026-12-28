@@ -53,6 +53,21 @@
   (let ((ref (ngit-fast-export--map-ref (concat "refs/tags/" name) refspecs)))
     (if (string-prefix-p "refs/tags/" ref) (substring ref 10) name)))
 
+(defun ngit-fast-export--message (parsed mode oid)
+  (let ((encoding (ngit-header parsed "encoding"))
+        (message (plist-get parsed :message)))
+    (cond ((not encoding) message)
+          ((equal mode "no")
+           (condition-case nil (encode-coding-string message (intern (downcase encoding)))
+             (error message)))
+          ((not (equal mode "yes"))
+           (ngit--die "fatal: Encountered commit-specific encoding %s in commit %s; use --reencode=[yes|no] to handle it"
+                      encoding oid))
+          (t (condition-case nil
+                 (encode-coding-string
+                  (decode-coding-string message (intern (downcase encoding))) 'utf-8)
+               (error message))))))
+
 (defun ngit-fast-export--usage-error ()
   (require 'ngit-cli-usage)
   (ngit-native-write-stderr (ngit-cli--usage-text "fast-export"))
@@ -123,6 +138,7 @@
   (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
         (use-done-feature nil) (mark-tags nil) (signed-tags nil) (refspecs nil)
+        (reencode nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil))
     (while args
@@ -141,6 +157,8 @@
              (setq signed-tags (match-string 1 arg)))
             ((string-match "\\`--refspec=\\(.+\\)\\'" arg)
              (push (match-string 1 arg) refspecs))
+            ((string-match "\\`--reencode=\\(.+\\)\\'" arg)
+             (setq reencode (match-string 1 arg)))
             ((equal arg "--refspec")
              (push (or (pop args) (ngit--option-missing "fast-export" arg)) refspecs))
             ((equal arg "--no-refspec") (setq refspecs nil))
@@ -168,6 +186,8 @@
             (t (push arg rest)))))
     (setq args (nreverse rest))
   (when (null args)
+    (ngit-fast-export--usage-error))
+  (unless (or (null reencode) (member reencode '("yes" "no" "abort")))
     (ngit-fast-export--usage-error))
   (let ((bad (seq-find (lambda (a) (and (string-prefix-p "-" a)
                                         (not (equal a "--all")))) args)))
@@ -236,7 +256,8 @@
     (dolist (c (reverse commits))
       (ngit-parse-commit-object repo c)
       (let* ((hex (ngit--c-hex c))
-             (parsed (ngit-parse-commit (aref c 5)))
+             (parsed (ngit-parse-commit
+                      (cdr (ngit-read-object repo (ngit-unhex hex)))))
              (mark nil)
              (tree (ngit-header parsed "tree"))
              (parent (car (ngit--c-parents c)))
@@ -286,7 +307,9 @@
           (ngit--emit "original-oid " hex "\n"))
         (ngit--emit "author " (ngit-header parsed "author") "\n"
                     "committer " (ngit-header parsed "committer") "\n")
-        (ngit-fast-export--data (plist-get parsed :message))
+        (when (and (equal reencode "no") (ngit-header parsed "encoding"))
+          (ngit--emit "encoding " (ngit-header parsed "encoding") "\n"))
+        (ngit-fast-export--data (ngit-fast-export--message parsed reencode (ngit--c-hex c)))
         (when (and parent (gethash (ngit--c-hex parent) commit-mark))
           (ngit--emit "from " (gethash (ngit--c-hex parent) commit-mark) "\n"))
         (dolist (merge-parent (cdr (ngit--c-parents c)))
@@ -306,7 +329,7 @@
                (mark (gethash target commit-mark)))
           (cond ((and tag mark)
                  (let ((message (ngit-fast-export--tag-message
-                                 (plist-get tag :message) signed-tags oid)))
+                                 (ngit-fast-export--message tag reencode oid) signed-tags oid)))
                  (push (concat "tag " (ngit-fast-export--map-tag-name
                                         (ngit-header tag "tag") refspecs) "\n"
                                (if mark-tags
@@ -348,8 +371,8 @@
           (when (ngit-header tag "tagger")
             (ngit--emit "tagger " (ngit-header tag "tagger") "\n"))
           (ngit-fast-export--data
-           (ngit-fast-export--tag-message (plist-get tag :message) signed-tags
-                                          (car tag-info)))
+           (ngit-fast-export--tag-message (ngit-fast-export--message tag reencode (car tag-info))
+                                          signed-tags (car tag-info)))
           (ngit--emit "\n"))))
     (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
                (not (gethash tag-target new-commit-ids)))

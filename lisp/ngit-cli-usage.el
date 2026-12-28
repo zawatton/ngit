@@ -3127,7 +3127,7 @@
     ("fast-export" "--no-data" "--data" "--full-tree" "--no-full-tree"
      "--show-original-ids" "--no-show-original-ids" "--use-done-feature"
      "--no-use-done-feature" "--mark-tags" "--no-mark-tags" "--signed-tags="
-     "--refspec=" "--no-refspec"
+     "--refspec=" "--no-refspec" "--reencode="
      "--export-marks="
      "--no-export-marks" "--import-marks=" "--import-marks-if-exists="
      "--no-import-marks" "--all")
