@@ -52,6 +52,7 @@ def cases():
     for name in ("mailsplit", "mailinfo", "patch-id", "get-tar-commit-id",
                  "quiltimport", "am", "apply", "format-patch"):
         add(name + " help", [name, "-h"])
+        add(name + " unknown option", [name, "--mail-hand-unknown"])
     for label, args, feed in [
         ("mailsplit stdin", ["mailsplit", "-oout"], "mbox"),
         ("mailsplit dash", ["mailsplit", "-oout", "--", "-"], "mbox"),
@@ -100,6 +101,8 @@ def cases():
         ("quilt dry run", ["quiltimport", "-n", "--patches=patches", "--series=series"]),
         ("quilt author", ["quiltimport", "--author=Person <p@example.test>", "--patches=patches", "--series=series"]),
         ("quilt keep non patch", ["quiltimport", "--keep-non-patch", "--patches=patches", "--series=series"]),
+        ("quilt no dry run", ["quiltimport", "--no-dry-run", "--patches=patches", "--series=series"]),
+        ("quilt no keep non patch", ["quiltimport", "--no-keep-non-patch", "--patches=patches", "--series=series"]),
         ("quilt missing series", ["quiltimport", "--series=gone"]),
         ("quilt missing patch", ["quiltimport", "--patches=patches", "--series=series"]),
     ]:
@@ -116,6 +119,16 @@ def cases():
         ("am directory", ["--directory=sub"]), ("am exclude", ["--exclude=f"]),
         ("am include", ["--include=f"]), ("am continue", ["--continue"]),
         ("am skip", ["--skip"]), ("am abort", ["--abort"]), ("am quit", ["--quit"]),
+        ("am keep non patch", ["--keep-non-patch"]), ("am no keep non patch", ["--no-keep-non-patch"]),
+        ("am keep cr", ["--keep-cr"]), ("am no keep cr", ["--no-keep-cr"]),
+        ("am whitespace", ["--whitespace=nowarn"]), ("am ignore space change", ["--ignore-space-change"]),
+        ("am ignore whitespace", ["--ignore-whitespace"]), ("am patch format", ["--patch-format=mbox"]),
+        ("am reject", ["--reject"]), ("am resolve", ["--resolved"]),
+        ("am retry", ["--retry"]), ("am allow empty", ["--allow-empty"]),
+        ("am empty keep", ["--empty=keep"]), ("am rerere", ["--rerere-autoupdate"]),
+        ("am no rerere", ["--no-rerere-autoupdate"]), ("am gpg sign", ["--no-gpg-sign"]),
+        ("am resolve message", ["--resolvemsg=resolved"]), ("am context", ["-C1"]),
+        ("am strip one", ["-p1"]),
     ]:
         add(label, ["am"] + opts, "mail-patch")
     for label, opts in [
@@ -129,6 +142,21 @@ def cases():
         ("apply summary", ["--summary"]), ("apply binary", ["--binary"]),
         ("apply threeway", ["--3way"]), ("apply whitespace", ["--whitespace=fix"]),
         ("apply prefix value", ["--excl", "g"]), ("apply ambiguous", ["--no-a"]),
+        ("apply add", ["--add"]), ("apply intent to add", ["--intent-to-add"]),
+        ("apply unsafe paths", ["--unsafe-paths"]), ("apply no unsafe paths", ["--no-unsafe-paths"]),
+        ("apply no apply", ["--no-apply", "--stat"]), ("apply ours", ["--3way", "--ours"]),
+        ("apply theirs", ["--3way", "--theirs"]), ("apply union", ["--3way", "--union"]),
+        ("apply fake ancestor", ["--3way", "--build-fake-ancestor=ancestor"]),
+        ("apply nul numstat", ["--numstat", "-z"]), ("apply context", ["-C1"]),
+        ("apply p0", ["-p0"]), ("apply p1", ["-p1"]),
+        ("apply ignore space change", ["--ignore-space-change"]),
+        ("apply ignore whitespace", ["--ignore-whitespace"]),
+        ("apply no overlap", ["--no-allow-overlap"]), ("apply overlap", ["--allow-overlap"]),
+        ("apply verbose", ["--verbose"]), ("apply quiet", ["--quiet"]),
+        ("apply no empty", ["--no-allow-empty"]), ("apply allow empty", ["--allow-empty"]),
+        ("apply no check", ["--no-check"]),
+        ("apply short prefix ambiguity", ["--i"]),
+        ("apply terminator", ["--"]),
     ]:
         add(label, ["apply"] + opts + ["delta.diff"], "none")
     for label, opts in [
@@ -146,6 +174,21 @@ def cases():
         ("format no signature", ["--no-signature"]), ("format keep subject", ["--keep-subject"]),
         ("format quiet", ["--quiet"]), ("format output directory", ["--output-directory=out"]),
         ("format range diff", ["--range-diff=HEAD~1..HEAD"]),
+        ("format filename length", ["--filename-max-length=80"]),
+        ("format rfc", ["--rfc"]), ("format cover description", ["--cover-from-description=auto"]),
+        ("format description file", ["--description-file=description"]),
+        ("format no stat", ["-p"]), ("format header", ["--add-header=X-Test: yes"]),
+        ("format in reply to", ["--in-reply-to=<m@example.test>"]),
+        ("format from identity", ["--from=A <a@example.test>"]),
+        ("format attach boundary", ["--attach=BOUNDARY"]),
+        ("format inline boundary", ["--inline=BOUNDARY"]),
+        ("format thread style", ["--thread=shallow"]),
+        ("format base", ["--base=HEAD~1"]),
+        ("format signature file", ["--signature-file=description"]),
+        ("format progress", ["--progress"]),
+        ("format interdiff", ["--interdiff=HEAD~1"]),
+        ("format creation factor", ["--creation-factor=80"]),
+        ("format in body from", ["--force-in-body-from"]),
     ]:
         add(label, ["format-patch"] + opts + ["HEAD~1..HEAD"], "none")
     return c

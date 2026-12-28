@@ -72,9 +72,10 @@
         (cond
          ((equal arg "-h") (ngit-quiltimport--usage t))
          ((member arg '("-n" "--dry-run")) (setq dry t))
-         ((equal arg "--no-dry-run") (setq dry nil))
+         ((member arg '("--no-dry-run" "--no-keep-non-patch"))
+          (princ ngit-quiltimport--usage)
+          (ngit--die-with 1 ""))
          ((member arg '("--keep-non-patch" "--keep-non-patch=true")) (setq keep t))
-         ((equal arg "--no-keep-non-patch") (setq keep nil))
          ((equal arg "--patches")
           (unless rest (ngit--die-with 129 "error: option `patches' requires a value"))
           (setq patches (pop rest)))
