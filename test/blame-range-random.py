@@ -174,7 +174,7 @@ def main():
                                  ["--reverse", "range-base", "--", name],
                                  ["annotate", "--reverse", "range-base..HEAD", "--", name]])
             # Spread option coverage across cases while keeping 1,000-case runs practical.
-            selected = r.sample(commands, min(8, len(commands)))
+            selected = random.Random(case_seed ^ 0xB1A6E).sample(commands, min(8, len(commands)))
             mismatches = []
             for options in selected:
                 command = options[0] if options[0] == "annotate" else "blame"
@@ -190,7 +190,7 @@ def main():
             comparisons += 1
             if want != got:
                 mismatches.append(["blame.coloring=highlightRecent"])
-            for options in r.sample([["--since"], ["--until"], ["bad..HEAD", "--", name],
+            for options in random.Random(case_seed ^ 0xD47E).sample([["--since"], ["--until"], ["bad..HEAD", "--", name],
                                      ["--reverse", "--", name],
                                      ["--reverse", "range-base..missing", "--", name]], 2):
                 want = run(GIT, repo, ["blame"] + options)
