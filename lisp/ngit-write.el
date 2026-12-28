@@ -140,7 +140,9 @@ With MODE, set final permissions after writing, before the rename."
 (defun ngit-write-object (repo type data &optional dry-run)
   "Store DATA as a loose object of TYPE (a string); return its 20-byte name.
 With DRY-RUN, only compute the name."
-  (let* ((obj (concat type " " (number-to-string (length data)) "\0" data))
+  (let* ((data (string-as-unibyte data))
+         (obj (concat (string-as-unibyte
+                       (format "%s %d\0" type (length data))) data))
          (size (length obj))
          (source (unless (ngit-windows-p) (ngit-native--buffer-address 4 size)))
          (bin (if source

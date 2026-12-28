@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare ngit's show-index implementation with Git on generated indexes.
+"""Compare ngit's pack commands with Git on generated repositories.
 
 Usage: packs-random.py NGIT --seeds S[,S2|A-B] --seconds N [--keep]
 """
@@ -71,6 +71,74 @@ def one_case(ngit, seed, number, keep):
             print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        source = os.path.join(root, "source")
+        os.mkdir(source)
+        run(["git", "init", "-q", "-b", "main", source], source)
+        for i in range(rng.randrange(1, 4)):
+            name = rng.choice(["plain", "space name", "é_日本", "line\nname"])
+            with open(os.path.join(source, name), "wb") as stream:
+                stream.write(rng.randbytes(rng.randrange(1, 200)))
+            run(["git", "add", "-A"], source)
+            run(["git", "commit", "-qm", "unpack case %d" % i], source)
+        run(["git", "repack", "-ad"], source)
+        packdir = os.path.join(source, ".git", "objects", "pack")
+        packfile = next(os.path.join(packdir, f) for f in os.listdir(packdir)
+                        if f.endswith(".pack"))
+        with open(packfile, "rb") as stream:
+            pack = stream.read()
+        size = len(pack)
+        choices = [[], ["-n"], ["-q"], ["-r"], ["--strict"], ["-h"],
+                   ["--max-input-size=%d" % size], ["--max-input-size=1"],
+                   ["--max-input-size"], ["--str"], ["--bad"]]
+        unpack_options = choices[rng.randrange(len(choices))]
+        ref_repo, ngit_repo = os.path.join(root, "ref"), os.path.join(root, "ngit")
+        run(["git", "init", "-q", ref_repo], root)
+        run(["git", "init", "-q", ngit_repo], root)
+        a = subprocess.run(["git", "unpack-objects"] + unpack_options, cwd=ref_repo,
+                           env=ENV, input=pack, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "unpack-objects"] + unpack_options, cwd=ngit_repo,
+                           env=ENV, input=pack, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d unpack-options=%r" % (seed, number, unpack_options), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        def state(repo):
+            objects = run(["git", "cat-file", "--batch-all-objects",
+                           "--batch-check=%(objectname) %(objecttype) %(objectsize)"], repo)
+            refs = run(["git", "for-each-ref", "--format=%(refname) %(objectname)"], repo)
+            index = run(["git", "ls-files", "--stage", "-z"], repo)
+            work = run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], repo)
+            return tuple((p.returncode, p.stdout, p.stderr) for p in (objects, refs, index, work))
+        if state(ref_repo) != state(ngit_repo):
+            print("seed=%d case=%d unpack-state options=%r" %
+                  (seed, number, unpack_options), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        damaged = bytearray(pack)
+        damaged[-1] ^= 1
+        for recover_options in ([], ["-r"]):
+            ref_bad = os.path.join(root, "ref-bad" + str(len(recover_options)))
+            ngit_bad = os.path.join(root, "ngit-bad" + str(len(recover_options)))
+            run(["git", "init", "-q", ref_bad], root)
+            run(["git", "init", "-q", ngit_bad], root)
+            a = subprocess.run(["git", "unpack-objects"] + recover_options, cwd=ref_bad,
+                               env=ENV, input=damaged, capture_output=True, timeout=60)
+            b = subprocess.run([ngit, "unpack-objects"] + recover_options, cwd=ngit_bad,
+                               env=ENV, input=damaged, capture_output=True, timeout=60)
+            if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+                print("seed=%d case=%d damaged-pack options=%r" %
+                      (seed, number, recover_options), file=sys.stderr)
+                print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+                print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+            if state(ref_bad) != state(ngit_bad):
+                print("seed=%d case=%d damaged-pack-state options=%r" %
+                      (seed, number, recover_options), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
         if keep:
             print("kept=" + root)
         else:
@@ -101,7 +169,7 @@ def main():
     if not cases:
         print("0 cases", file=sys.stderr)
         return 1
-    print("packs-random: %d show-index cases passed" % cases)
+    print("packs-random: %d pack command cases passed" % cases)
     return 0
 
 

@@ -935,6 +935,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-show-index)
   (ngit-cmd-show-index repo args))
 
+(defun ngit-cli-unpack-objects (repo args)
+  "Load the pack unpacking command on demand."
+  (require 'ngit-unpack-objects)
+  (ngit-cmd-unpack-objects repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -951,6 +956,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("symbolic-ref" . ngit-cmd-symbolic-ref)
     ("show-ref" . ngit-cli-show-ref)
     ("show-index" . ngit-cli-show-index)
+    ("unpack-objects" . ngit-cli-unpack-objects)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)

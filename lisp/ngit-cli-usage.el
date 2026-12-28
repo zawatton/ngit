@@ -15,6 +15,8 @@
      "    --[no-]object-format <hash-algorithm>\n"
      "                          specify the hash algorithm to use\n"
      "\n")
+    ("unpack-objects"
+     "usage: git unpack-objects [-n] [-q] [-r] [--strict]\n")
     ("commit-tree"
      "usage: git commit-tree <tree> [(-p <parent>)...]\n"
      "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
