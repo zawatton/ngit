@@ -9,6 +9,20 @@
 
 (defconst ngit-cli--usage-texts
   '(
+    ("range-diff"
+     "usage: git range-diff [<options>] <old-base>..<old-tip> <new-base>..<new-tip>\n"
+     "   or: git range-diff [<options>] <old-tip>...<new-tip>\n"
+     "   or: git range-diff [<options>] <base> <old-tip> <new-tip>\n"
+     "\n"
+     "    --[no-]creation-factor <n>\n"
+     "                          percentage by which creation is weighted\n"
+     "    --no-dual-color       use simple diff colors\n"
+     "    --dual-color          opposite of --no-dual-color\n"
+     "    --[no-]notes[=<notes>]\n"
+     "                          passed to 'git log'\n"
+     "    --[no-]left-only      only emit output related to the first range\n"
+     "    --[no-]right-only     only emit output related to the second range\n"
+     "\n")
     ("commit-tree"
      "usage: git commit-tree <tree> [(-p <parent>)...]\n"
      "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
@@ -3091,6 +3105,7 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("range-diff" "--creation-factor=" "--no-dual-color" "--dual-color" "--notes" "--left-only" "--right-only")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")

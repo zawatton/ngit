@@ -47,6 +47,7 @@
     ("whatchanged" "ngit-log")
     ("cherry" "ngit-rename" "ngit-log" "ngit-cherry")
     ("show-branch" "ngit-rename" "ngit-log" "ngit-show-branch")
+    ("range-diff" "ngit-range-diff")
     ("blame" "ngit-rename" "ngit-log" "ngit-lines" "ngit-blame-diff" "ngit-blame")
     ("grep" "ngit-rename" "ngit-log" "ngit-lines" "ngit-grep")
     ("describe" "ngit-rename" "ngit-log" "ngit-describe")

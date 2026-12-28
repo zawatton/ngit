@@ -951,6 +951,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("whatchanged" . ngit-cmd-whatchanged)
     ("cherry" . ngit-cmd-cherry)
     ("show-branch" . ngit-cmd-show-branch)
+    ("range-diff" . ngit-cmd-range-diff)
     ("blame" . ngit-cmd-blame)
     ("grep" . ngit-cmd-grep)
     ("describe" . ngit-cmd-describe)
