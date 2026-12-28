@@ -18,6 +18,7 @@
 
 (defvar ngit-fast-export--next-mark 0)
 (defvar ngit-fast-export--no-data nil)
+(defvar ngit-fast-export--show-original-ids nil)
 
 (defun ngit-fast-export--blob (repo bin marks)
   (let ((hex (ngit-hex bin)))
@@ -28,6 +29,8 @@
             (ngit--die "fatal: expected blob object %s" hex))
           (puthash hex mark marks)
           (ngit--emit "blob\nmark " mark "\n")
+          (when ngit-fast-export--show-original-ids
+            (ngit--emit "original-oid " hex "\n"))
           (ngit-fast-export--data (cdr obj) t)
           mark))))
 
@@ -43,14 +46,17 @@
 (defun ngit-cmd-fast-export (repo args)
   "Export the commit objects selected by ARGS to a basic fast-import stream."
   (let ((no-data (member "--no-data" args))
-        (full-tree (member "--full-tree" args)))
-    (dolist (option '("--no-data" "--data" "--full-tree" "--no-full-tree"))
+        (full-tree (member "--full-tree" args))
+        (show-original-ids (member "--show-original-ids" args)))
+    (dolist (option '("--no-data" "--data" "--full-tree" "--no-full-tree"
+                      "--show-original-ids" "--no-show-original-ids"))
       (setq args (delete option args)))
   (when (null args)
     (ngit--usage-error "fast-export"))
   (when (seq-some (lambda (a) (string-prefix-p "-" a)) args)
     (ngit--option-error "fast-export" (car args) "error: unknown option '%s'" (car args)))
   (let* ((ngit-fast-export--no-data no-data)
+         (ngit-fast-export--show-original-ids show-original-ids)
          (commits (ngit-inspect--walk repo args t))
          (marks (make-hash-table :test 'equal))
          (commit-mark (make-hash-table :test 'equal)))
@@ -74,7 +80,10 @@
         (puthash hex mark commit-mark)
         (ngit--emit "reset refs/heads/master\n"
                     "commit refs/heads/master"
-                    "\nmark " mark "\nauthor " (ngit-header parsed "author") "\n"
+                    "\nmark " mark "\n")
+        (when ngit-fast-export--show-original-ids
+          (ngit--emit "original-oid " hex "\n"))
+        (ngit--emit "author " (ngit-header parsed "author") "\n"
                     "committer " (ngit-header parsed "committer") "\n")
         (ngit-fast-export--data (plist-get parsed :message))
         (when (ngit--c-parents c)
