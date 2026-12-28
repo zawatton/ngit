@@ -284,6 +284,9 @@ def one_case(seed, case, ngit, keep):
     rename_line_args = ["log", "-L1,1:renamed-file", "-s", "--oneline", "line-rename"]
     rename_line_want = run(["git"] + rename_line_args, path)
     rename_line_got = run([ngit] + rename_line_args, path)
+    rename_line_patch_args = ["log", "-L1,1:renamed-file", "-p", "--oneline", "line-rename"]
+    rename_line_patch_want = run(["git"] + rename_line_patch_args, path)
+    rename_line_patch_got = run([ngit] + rename_line_patch_args, path)
     shifted_line_args = ["log", "-L2,2:file", "-s", "--oneline", "line-shift"]
     shifted_line_want = run(["git"] + shifted_line_args, path)
     shifted_line_got = run([ngit] + shifted_line_args, path)
@@ -339,6 +342,7 @@ def one_case(seed, case, ngit, keep):
             or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
             or regexp_want != regexp_got or rename_line_want != rename_line_got
+            or rename_line_patch_want != rename_line_patch_got
             or shifted_line_want != shifted_line_got
             or interdiff_want != interdiff_got
             or only_want != only_got
@@ -366,6 +370,7 @@ def one_case(seed, case, ngit, keep):
                        ("log -L function", function_want, function_got),
                        ("log -L regexp", regexp_want, regexp_got),
                        ("log -L rename", rename_line_want, rename_line_got),
+                       ("log -L rename patch", rename_line_patch_want, rename_line_patch_got),
                        ("log -L shift", shifted_line_want, shifted_line_got),
                        ("format-patch interdiff", interdiff_want, interdiff_got),
                        ("interdiff only", only_want, only_got),
@@ -395,7 +400,9 @@ def one_case(seed, case, ngit, keep):
                 ("log -L graph", graph_line_args, graph_line_want, graph_line_got),
                 ("log -L multiple", multi_line_args, multi_line_want, multi_line_got),
                 ("log -L function", function_args, function_want, function_got),
-                ("log -L regexp", regexp_args, regexp_want, regexp_got)):
+                ("log -L regexp", regexp_args, regexp_want, regexp_got),
+                ("log -L rename patch", rename_line_patch_args,
+                 rename_line_patch_want, rename_line_patch_got)):
             if expected != actual:
                 print("%s args=%r git=%d ngit=%d" %
                       (label, command, expected[0], actual[0]))
