@@ -69,18 +69,32 @@
   "Return the nested patch comparison for OLD and NEW commits."
   (let* ((left (ngit-range-diff--patch-text repo old paths))
          (right (ngit-range-diff--patch-text repo new paths))
-         (diff (ngit-xdiff-unified left right 3 t))
+         (left-body (replace-regexp-in-string "^@@ .*\n" "" left))
+         (right-body (replace-regexp-in-string "^@@ .*\n" "" right))
+         (diff (ngit-xdiff-unified left-body right-body 3 t))
          (lines (split-string diff "\n" nil))
          (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ " line))
                                  (split-string left "\n" t)))
-         (path-prefix (mapconcat (lambda (line) (concat "    " line "\n"))
-                                 path-lines ""))
+         (path-prefix (if path-lines
+                          (if (<= (length (seq-filter
+                                           (lambda (line) (string-prefix-p " " line))
+                                           (split-string left-body "\n" t))) 1)
+                              (concat "    @@ Commit message\n"
+                                      (mapconcat
+                                       (lambda (line)
+                                         (concat "      ## "
+                                                 (substring line 3) " ##\n"))
+                                       path-lines ""))
+                            (mapconcat (lambda (line) (concat "    " line "\n"))
+                                       path-lines ""))
+                        ""))
          (seen-hunk nil) (out nil))
     (when (and lines (string-empty-p (car (last lines))))
       (setq lines (butlast lines)))
     (dolist (line lines)
       (cond
        ((string-prefix-p "@@ -" line) (setq seen-hunk t))
+       ((string-prefix-p "@@ " line))
        (seen-hunk (push (concat "    " line "\n") out))))
     (concat path-prefix (apply #'concat (nreverse out)))))
 
