@@ -1473,8 +1473,10 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                       (cond ((= (length matches) 1)
                              (concat (car matches) (if equal-pos (substring arg equal-pos) "")))
                             ((> (length matches) 1)
-                             (ngit--die-with 129 "error: ambiguous option: %s (could be %s)"
-                                             (substring prefix 2) (mapconcat #'identity matches " or ")))
+                             (ngit-native-write-stderr
+                              (format "error: ambiguous option: %s (could be %s)\n"
+                                      (substring prefix 2) (mapconcat #'identity matches " or ")))
+                             (ngit-cli-usage--exit "apply"))
                             (t arg))))
                   args)))
   (let ((check nil) (cached nil) (index nil) (reverse nil) (reject nil) (threeway nil)
