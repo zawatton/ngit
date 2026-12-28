@@ -46,6 +46,31 @@
             (ngit-fast-export--blob repo bin marks))
           (ngit-quote-path path)))
 
+(defun ngit-fast-export--ref-info (repo args)
+  "Return (DESTINATION-REF TAG-OBJECT TAG-NAME) for ARGS."
+  (let* ((head (ngit-read-ref repo "HEAD"))
+         (head-ref (and (stringp head) (string-prefix-p "ref: " head)
+                        (substring head 5)))
+         (revision (car (last (seq-remove (lambda (a) (equal a "--all")) args))))
+         (revision (and revision
+                        (if (string-match "\\.\\.\\(.+\\)\\'" revision)
+                            (match-string 1 revision) revision)))
+         (tag-ref (and revision (if (string-prefix-p "refs/tags/" revision)
+                                    revision (concat "refs/tags/" revision))))
+         (branch-ref (and revision (if (string-prefix-p "refs/heads/" revision)
+                                       revision (concat "refs/heads/" revision))))
+         (tag-oid (and tag-ref (ngit-read-ref repo tag-ref)))
+         (tag-object (and tag-oid (ngit-read-object repo (ngit-unhex tag-oid))))
+         (tag (and tag-object (eq (car tag-object) 'tag)
+                   (ngit-parse-commit (cdr tag-object)))))
+    (list (cond (tag-ref (if (and tag-oid (ngit-ref-read-object repo tag-oid)) tag-ref head-ref))
+                ((and branch-ref (ngit-read-ref repo branch-ref)) branch-ref)
+                (head-ref head-ref)
+                (t "refs/heads/master"))
+          (and tag (cons tag-oid tag))
+          (and tag (ngit-header tag "tag"))
+          (and tag-ref tag-oid (if tag (ngit-header tag "object") tag-oid)))))
+
 (defun ngit-fast-export--tree (repo tree marks)
   (let (lines)
     (ngit--flatten-tree
@@ -100,9 +125,16 @@
     (when bad (ngit-fast-export--usage-error)))
   (let* ((ngit-fast-export--no-data no-data)
          (ngit-fast-export--show-original-ids show-original-ids)
+         (ref-info (ngit-fast-export--ref-info repo args))
+         (destination-ref (car ref-info))
+         (tag-info (cadr ref-info))
+         (tag-name (caddr ref-info))
+         (tag-target (nth 3 ref-info))
          (marks (make-hash-table :test 'equal))
          (commit-mark (make-hash-table :test 'equal))
          (exported-commit-marks nil)
+         (new-commit-marks nil)
+         (new-commit-ids (make-hash-table :test 'equal))
          (commits nil)
          (reset-sent nil))
     (setq ngit-fast-export--next-mark 0)
@@ -165,11 +197,13 @@
                              tree-lines))))))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark commit-mark)
+        (puthash hex t new-commit-ids)
         (push (concat mark " " hex "\n") exported-commit-marks)
+        (push (concat mark " " hex "\n") new-commit-marks)
         (unless reset-sent
-          (unless parent (ngit--emit "reset refs/heads/master\n"))
+          (unless parent (ngit--emit "reset " destination-ref "\n"))
           (setq reset-sent t))
-        (ngit--emit "commit refs/heads/master"
+        (ngit--emit "commit " destination-ref
                     "\nmark " mark "\n")
         (when ngit-fast-export--show-original-ids
           (ngit--emit "original-oid " hex "\n"))
@@ -181,7 +215,23 @@
         (when full-tree (ngit--emit "deleteall\n"))
         (apply #'ngit--emit (nreverse tree-lines))
         (ngit--emit "\n")))
-    (when marks-file
+    (when tag-info
+      (let* ((tag (cdr tag-info))
+             (target (ngit-header tag "object"))
+             (target-mark (gethash target commit-mark)))
+        (when target-mark
+          (ngit--emit "tag " tag-name "\nfrom " target-mark "\n")
+          (when ngit-fast-export--show-original-ids
+            (ngit--emit "original-oid " (car tag-info) "\n"))
+          (when (ngit-header tag "tagger")
+            (ngit--emit "tagger " (ngit-header tag "tagger") "\n"))
+          (ngit-fast-export--data (plist-get tag :message))
+          (ngit--emit "\n"))))
+    (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
+               (not (gethash tag-target new-commit-ids)))
+      (ngit--emit "reset " destination-ref "\nfrom "
+                  (gethash tag-target commit-mark) "\n\n"))
+    (when (and marks-file new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
                        (apply #'concat (nreverse exported-commit-marks))))
     0)))

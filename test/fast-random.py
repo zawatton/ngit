@@ -39,6 +39,7 @@ python3 - "$NGIT_ARG" "$SEED_ARG" <<'PY'
 import os, random, shutil, subprocess, sys
 ngit, seed = sys.argv[1], int(sys.argv[2])
 rng = random.Random(seed)
+os.environ["GIT_COMMITTER_DATE"] = "%d +0000" % (1700002000 + seed)
 def call(args, cwd):
     return subprocess.run(args, cwd=cwd, env=os.environ.copy(), stdin=subprocess.DEVNULL,
                           capture_output=True, timeout=30)
@@ -85,7 +86,18 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--import-marks=marks"],
                       ["--import-marks=marks", "--export-marks=next"],
                       ["--import-marks-if-exists=missing"]])
-revision = "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD"
+tags = []
+if "--all" not in options:
+    if rng.randrange(2):
+        for folder in ("source", "git-copy", "ngit-copy"):
+            check(call(["git", "tag", "light"], folder), "lightweight tag")
+        tags.append("light")
+    if rng.randrange(2):
+        for folder in ("source", "git-copy", "ngit-copy"):
+            check(call(["git", "tag", "-a", "v1", "-m", "annotated"], folder), "annotated tag")
+        tags.append("v1")
+revision = (rng.choice(tags) if tags and rng.randrange(3) == 0 else
+            "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD")
 if any(arg.startswith("--import-marks=") for arg in options):
     for folder, exporter in (("git-copy", "git"), ("ngit-copy", ngit)):
         check(call([exporter, "fast-export", "--export-marks=marks", "HEAD"], folder), "seed marks")
@@ -103,10 +115,17 @@ export_path = next((arg.split("=", 1)[1] for arg in options
                     if arg.startswith("--export-marks=")), None)
 if export_path:
     mark_paths = (os.path.join("git-copy", export_path), os.path.join("ngit-copy", export_path))
-    mark_results = []
-    for path in mark_paths:
-        with open(path, "rb") as f:
-            mark_results.append(dict(line.split() for line in f.read().splitlines()))
+    if [os.path.exists(path) for path in mark_paths] == [False, False]:
+        mark_results = [None, None]
+    elif all(os.path.exists(path) for path in mark_paths):
+        mark_results = []
+        for path in mark_paths:
+            with open(path, "rb") as f:
+                mark_results.append(dict(line.split() for line in f.read().splitlines()))
+    else:
+        sys.stderr.write("marks-file presence differs %r options=%r revision=%s\n" %
+                         ([os.path.exists(path) for path in mark_paths], options, revision))
+        sys.exit(1)
 else:
     mark_results = [None, None]
 if (git_result.returncode, git_result.stdout, git_result.stderr) != \
