@@ -193,9 +193,22 @@ def one_case(seed, case, ngit, keep):
         args = ["range-diff", "--unknown-option"]
     elif diagnostic == 3:
         args = ["range-diff", "--diff-merges=off"]
+    for branch, subject in (("message-left", "left message"),
+                            ("message-right", "right message")):
+        run(["git", "checkout", "-q", "-b", branch, base_oid], path)
+        with open(os.path.join(path, "message-file"), "w", encoding="utf-8") as f:
+            f.write("same patch content\n")
+        run(["git", "add", "message-file"], path)
+        subprocess.run(["git", "commit", "-qm", subject], cwd=path, env=BASE_ENV,
+                       stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "right"], path)
+    message_args = ["range-diff", base_oid + "..message-left",
+                    base_oid + "..message-right"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
+    message_want = run(["git"] + message_args, path)
+    message_got = run([ngit] + message_args, path)
     patch_tip = "left" if case == 0 else "right"
     patch_args = ["format-patch", "--stdout", "--cover-letter",
                   "--range-diff=" + base_oid + "..left", base_oid + ".." + patch_tip]
@@ -295,7 +308,9 @@ def one_case(seed, case, ngit, keep):
         print("seed %d case %d: %r" % (seed, case, args))
         print("git status=%d ngit status=%d state_unchanged=%s" %
               (want[0], got[0], before == after))
-        comparisons = (("range-diff", want, got), ("format-patch cover", patch_want, patch_got),
+        comparisons = (("range-diff", want, got),
+                       ("range-diff message diff", message_want, message_got),
+                       ("format-patch cover", patch_want, patch_got),
                        ("format-patch", multi_want, multi_got), ("word-diff", word_want, word_got),
                        ("log -L", line_want, line_got), ("log -L graph", graph_line_want, graph_line_got),
                        ("log -L patch", patch_line_want, patch_line_got),

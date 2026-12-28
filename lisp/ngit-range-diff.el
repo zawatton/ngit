@@ -72,10 +72,24 @@
          (left-body (replace-regexp-in-string "^@@ .*\n" "" left))
          (right-body (replace-regexp-in-string "^@@ .*\n" "" right))
          (diff (ngit-xdiff-unified left-body right-body 3 t))
+         (old-subject (ngit-pretty-builtin old 'oneline nil))
+         (new-subject (ngit-pretty-builtin new 'oneline nil))
+         (message-changed (not (equal old-subject new-subject)))
          (lines (split-string diff "\n" nil))
          (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ " line))
                                  (split-string left "\n" t)))
-         (path-prefix (if path-lines
+         (path-prefix (if message-changed
+                          (concat
+                           "    @@ Metadata\n"
+                           "     Author: " (car (ngit--split-ident (ngit--c-author old))) "\n"
+                           "     \n"
+                           "      ## Commit message ##\n"
+                           "    -    " old-subject "\n"
+                           "    +    " new-subject "\n"
+                           "     \n"
+                           "      ## file ##\n"
+                           "     @@\n")
+                        (if path-lines
                           (if (<= (length (seq-filter
                                            (lambda (line) (string-prefix-p " " line))
                                            (split-string left-body "\n" t))) 1)
@@ -87,7 +101,7 @@
                                        path-lines ""))
                             (mapconcat (lambda (line) (concat "    " line "\n"))
                                        path-lines ""))
-                        ""))
+                          "")))
          (seen-hunk nil) (out nil))
     (when (and lines (string-empty-p (car (last lines))))
       (setq lines (butlast lines)))
@@ -150,7 +164,7 @@
                              (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
                              (if same-patch "=" "!")
                              (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
-                             (aref new-subjects j)))
+                             (aref old-subjects i)))
                (patch-diff (and (not same-patch)
                                 (ngit-range-diff--patch-comparison repo left right paths))))
           (cond
