@@ -606,6 +606,7 @@ def one_format_patch(seed, case, ngit, git, keep):
     try:
         cover = bool(random.Random("%s:format-patch:%d" % (seed, case)).randrange(2))
         object_format = random.Random("%s:format-format:%d" % (seed, case)).choice(("sha1", "sha256"))
+        context = random.Random("%s:format-context:%d" % (seed, case)).choice(("root", "subdir", "bare"))
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             rng = random.Random("%s:format-patch:%d" % (seed, case))
@@ -633,11 +634,24 @@ def one_format_patch(seed, case, ngit, git, keep):
             with open(os.path.join(folder, "note"), "a") as f:
                 f.write("second change\n")
             run([git, "commit", "-qam", "text change"], folder)
+            work_folder = folder
+            state_folder = folder
+            include_worktree = True
+            if context == "subdir":
+                work_folder = os.path.join(folder, "subdir")
+                os.mkdir(work_folder)
+            elif context == "bare":
+                work_folder = os.path.join(folder, "bare")
+                run([git, "clone", "-q", "--bare", folder, work_folder], folder)
+                run([git, "config", "user.name", "A"], work_folder)
+                run([git, "config", "user.email", "a@example.test"], work_folder)
+                state_folder = work_folder
+                include_worktree = False
             args = (["format-patch", "--stdout", "--cover-letter", "HEAD~2..HEAD"]
                     if cover else ["format-patch", "--stdout", "--bin", "-1"])
-            code, out, err = run([tool] + args, folder)
+            code, out, err = run([tool] + args, work_folder)
             results.append((code, out, err))
-            states.append(repo_state(git, folder))
+            states.append(repo_state(git, state_folder, include_worktree))
         if results[0] == results[1] and states[0] == states[1]:
             return True, top, args, results, states
         print("seed %s case %d format-patch" % (seed, case))
