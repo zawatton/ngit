@@ -363,7 +363,7 @@ means that many columns of the first line are already used."
                 previous))))
          (ngit--out nil))
     (ngit-cmd-range-diff
-     repo (list (format "--creation-factor=%d" (or creation-factor 100)) old-range current))
+     repo (list (format "--creation-factor=%d" (or creation-factor 200)) old-range current))
     (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
 
 (defun ngit-format-patch--interdiff-text (repo previous commits &optional indent)
@@ -602,7 +602,7 @@ so the walk reports it under its own name."""
         (ngit-patch--moved-settings nil) (ngit-patch--moved-palette nil)
         (numbered nil) (outdir nil) (revisions nil) (literal nil) (max-count nil)
         (cover nil) (cover-mode nil) (description-file nil)
-        (range-diff nil) (interdiff nil) (creation-factor 100)
+        (range-diff nil) (interdiff nil) (creation-factor 200)
         (series nil) (mail-options nil)
         (ngit-patch--signoff nil) (ngit-patch--boundary nil) (ngit-patch--attachment nil)
         (ngit-patch--file-name nil) (ngit-patch--zero-commit nil)

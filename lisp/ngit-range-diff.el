@@ -25,6 +25,7 @@
   "Resolve NAME to a commit object name in REPO."
   (let* ((hex (ngit-rev-try repo name))
          (commit (and hex (ngit-rev-lookup-commit repo hex t))))
+    (unless hex (ngit--die-with 128 "fatal: bad revision '%s'" name))
     (unless commit (ngit--die "fatal: unknown commit %s" name))
     commit))
 
