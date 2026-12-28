@@ -892,6 +892,7 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-check-ref-format "ngit-check-ref-format")
 (autoload 'ngit-cmd-var "ngit-var")
 (autoload 'ngit-cmd-stripspace "ngit-stripspace")
+(autoload 'ngit-cmd-mailsplit "ngit-mail-cmd")
 (autoload 'ngit-cmd-interpret-trailers "ngit-trailers")
 (autoload 'ngit-cmd-notes "ngit-notes-command")
 (autoload 'ngit-cmd-archive "ngit-archive")
@@ -958,6 +959,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("shortlog" . ngit-cmd-shortlog)
     ("rev-list" . ngit-cmd-rev-list)
     ("show" . ngit-cmd-show)
+    ("mailsplit" . ngit-cmd-mailsplit)
     ("format-patch" . ngit-cmd-format-patch)
     ("apply" . ngit-cmd-apply)
     ("am" . ngit-cmd-am)
@@ -1296,7 +1298,7 @@ before status prints anything."
                                         '("ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
-                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle"))
+                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
                                   (error

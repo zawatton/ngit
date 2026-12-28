@@ -59,6 +59,7 @@
     ("revert" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer")
     ("rebase" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer")
     ("show" "ngit-rename" "ngit-log" "ngit-show")
+    ("mailsplit" "ngit-mail-cmd")
     ("format-patch" "ngit-rename" "ngit-log" "ngit-patch-common" "ngit-format-patch")
     ("apply" "ngit-rename" "ngit-log" "ngit-checkout" "ngit-patch-common" "ngit-patch")
     ("am" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer" "ngit-patch" "ngit-patch-am")
