@@ -111,7 +111,7 @@
                 (cl-mapc (lambda (parent parent-map)
                            (when (cdr parent-map)
                              (push (cons parent (cdr parent-map)) pending)))
-                         (reverse parents) (reverse maps))))))))
+                         parents maps)))))))
     (nreverse result)))
 
 (defun ngit-log-line--format-count (start count)
@@ -129,7 +129,7 @@
          (old-count (and start (string-to-number (or (match-string 2 plain) ",1"))))
          (new-start (and start (string-to-number (match-string 3 plain))))
          (new-count (and start (string-to-number (or (match-string 4 plain) ",1"))))
-         (tail (and start (substring plain (match-end 0))))
+         (tail "")
          (lo (1+ (car range))) (hi (cdr range))
          (old-pos old-start) (new-pos new-start)
          (first-old nil) (first-new nil) (first-old-cursor nil) (first-new-cursor nil)
