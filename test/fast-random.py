@@ -48,7 +48,10 @@ def check(p, label):
         raise RuntimeError(label + " failed: " + p.stderr.decode("utf-8", "replace"))
 os.mkdir("source")
 source = os.path.abspath("source")
-check(call(["git", "init", "-q", "--initial-branch=master"], source), "init")
+init_args = ["git", "init", "-q", "--initial-branch=master"]
+if rng.randrange(4) == 0:
+    init_args += ["--object-format=sha256"]
+check(call(init_args, source), "init")
 check(call(["git", "config", "user.name", "Fast Export"], source), "name")
 check(call(["git", "config", "user.email", "fast@example.com"], source), "email")
 commit_count = rng.randrange(1, 5)

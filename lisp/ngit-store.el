@@ -172,7 +172,7 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
 (defconst ngit-sha256-commands
   '("init" "hash-object" "cat-file" "rev-parse" "add" "commit" "status" "log"
     "show" "diff" "ls-files" "ls-tree" "write-tree" "commit-tree" "update-ref"
-    "symbolic-ref" "show-ref" "for-each-ref" "rev-list" "branch" "tag" "config"
+    "symbolic-ref" "show-ref" "for-each-ref" "rev-list" "fast-export" "branch" "tag" "config"
     "checkout" "switch" "restore" "reset" "rm" "mv" "clean" "merge" "merge-base"
     "cherry-pick" "revert" "rebase" "stash" "notes" "describe" "blame" "grep"
     "mktag" "mktree" "update-index" "read-tree" "apply" "diff-tree" "diff-index"
