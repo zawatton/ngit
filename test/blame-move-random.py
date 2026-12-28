@@ -46,9 +46,14 @@ def case(seed, ngit):
         lines = ["item%03d-%s" % (i, "".join(r.choice("abcdefghijklmno0123456789")
                                                   for _ in range(r.randrange(8, 46))))
                  for i in range(count)]
+        copied = ["copied%03d-%s" % (i, "".join(r.choice("abcdefghijklmno0123456789")
+                                                  for _ in range(40))) for i in range(2)]
         with open(os.path.join(repo, "f"), "w", newline="") as f:
             f.write("\n".join(lines) + "\n")
+        with open(os.path.join(repo, "source"), "w", newline="") as f:
+            f.write("\n".join(copied) + "\n")
         git("add", "f")
+        git("add", "source")
         git("commit", "-qm", "base")
         moved = list(lines)
         for _ in range(r.randrange(1, 6)):
@@ -64,8 +69,11 @@ def case(seed, ngit):
         if r.random() < .3:
             at = r.randrange(len(moved))
             moved[at] = "edited-%d" % seed
+        moved.extend(copied)
         with open(os.path.join(repo, "f"), "w", newline="") as f:
             f.write("\n".join(moved) + "\n")
+        with open(os.path.join(repo, "source"), "a", newline="") as f:
+            f.write("source-edited-%d\n" % seed)
         git("add", "f")
         git("commit", "-qm", "move")
         begin = r.randrange(1, len(moved) + 1)
@@ -73,6 +81,9 @@ def case(seed, ngit):
         commands = [["blame", "-M", "f"], ["blame", "-M20", "f"],
                     ["blame", "-M1", "f"], ["blame", "-M60", "f"],
                     ["blame", "-w", "-M", "f"],
+                    ["blame", "-C", "f"], ["blame", "-C40", "f"],
+                    ["blame", "-CC", "f"], ["blame", "-CCC", "f"],
+                    ["blame", "-C", "--show-name", "f"],
                     ["blame", "-M", "-L", span, "HEAD", "--", "f"],
                     ["blame", "-M", "-p", "HEAD", "--", "f"]]
         for number, args in enumerate(commands):

@@ -25,6 +25,10 @@
   "Function called by --incremental with an origin and its settled ranges.")
 (defvar ngit-blame--move-score nil
   "Minimum alphanumeric score for same-file moved lines, or nil.")
+(defvar ngit-blame--copy-level nil
+  "Copy-detection level for this blame, or nil when disabled.")
+(defvar ngit-blame--copy-score 40
+  "Minimum alphanumeric score for copied lines.")
 
 (defvar ngit-diff--textconv)
 (defvar ngit--attr-skip-index)
@@ -169,13 +173,13 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (dolist (pair parents)
           (let ((po (cdr pair)))
             (when (and po lines)
-              (let ((passed nil) (remain nil))
+              (let ((passed nil) (remain nil) (copied nil)
+                    (script (unless whole (ngit-blame--script repo po origin))))
                 (if whole
                     ;; The same blob keeps every source index: hand the
                     ;; ranges over unchanged.
                     (setq passed lines)
-                  (let ((split (ngit-blame-diff-pass
-                                lines (ngit-blame--script repo po origin))))
+                  (let ((split (ngit-blame-diff-pass lines script)))
                     (setq passed (car split) remain (cdr split))
                     (when ngit-blame--move-score
                       (require 'ngit-blame-move)
@@ -184,10 +188,18 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                      (ngit-blame--blob repo (aref po 2) (aref po 1)))
                                     (ngit-blame--lines
                                      (ngit-blame--blob repo (aref origin 2) (aref origin 1)))
-                                    (ngit-blame--script repo po origin)
+                                    script
                                     remain ngit-blame--move-score)))
                         (setq passed (append passed (car moved))
-                              remain (cdr moved))))))
+                              remain (cdr moved))))
+                    (when ngit-blame--copy-level
+                      (require 'ngit-blame-move)
+                      (let ((copies (ngit-blame-move-copy-pass
+                                     repo (car pair) (aref origin 0) (aref origin 1)
+                                     (ngit-blame--lines
+                                      (ngit-blame--blob repo (aref origin 2) (aref origin 1)))
+                                     remain ngit-blame--copy-score ngit-blame--copy-level)))
+                        (setq copied (car copies) remain (cdr copies)))))
                 (setq lines remain)
                 (when passed
                   (let* ((pk (concat (ngit--c-hex (aref po 0)) ":" (aref po 1)))
@@ -198,7 +210,15 @@ As in Git, a file does not come from a symbolic link or the reverse."
                       (let ((before nil) (tail queue) (date (ngit--c-date (aref po 0))))
                         (while (and tail (>= (ngit--c-date (aref (car tail) 0)) date))
                           (push (pop tail) before))
-                        (setq queue (append (nreverse before) (cons po tail)))))))))))
+                        (setq queue (append (nreverse before) (cons po tail)))))))
+                (dolist (group copied)
+                  (let* ((co (ngit-blame--origin repo (car pair) (car group)))
+                         (ck (and co (concat (ngit--c-hex (aref co 0)) ":" (aref co 1))))
+                         (prior (and ck (gethash ck pending))))
+                    (when co
+                      (puthash ck (append (cdr group) prior) pending)
+                      (unless prior
+                        (setq queue (append queue (list co))))))))))))
         (when (and ngit-blame--report lines)
           (funcall ngit-blame--report origin lines))
         (dolist (range lines)
@@ -357,9 +377,12 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
-        (move-score nil))
+        (move-score nil) (copy-score 40) (copy-level nil))
     (while args
-      (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" '((?M))))
+      (when (member (car args) '("-CC" "-CCC"))
+        (let ((count (length (car args))))
+          (setq args (append (make-list count "-C") (cdr args)))))
+      (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" '((?M) (?C))))
       (let ((a (pop args)))
         (cond ((ngit--end-of-options-p a)
                ;; Blame records parse-options' stopping position even when
@@ -421,6 +444,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((and (string-prefix-p "-M" a) (> (length a) 2)
                     (string-match-p "\\`[0-9]+\\'" (substring a 2)))
                (setq move-score (string-to-number (substring a 2))))
+              ((string= a "-C") (setq copy-level (1+ (or copy-level 0)) copy-score 40))
+              ((and (string-prefix-p "-C" a) (> (length a) 2)
+                    (string-match-p "\\`[0-9]+\\'" (substring a 2)))
+               (setq copy-level (1+ (or copy-level 0))
+                     copy-score (string-to-number (substring a 2))))
               ((string= a "--textconv") (setq textconv t))
               ((string= a "--no-textconv") (setq textconv nil))
               ((string= a "-L")
@@ -471,6 +499,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
            (ngit-blame--diff-state (ngit-blame-diff-state space))
            (ngit-blame--convert textconv)
            (ngit-blame--move-score move-score)
+           (ngit-blame--copy-level copy-level)
+           (ngit-blame--copy-score copy-score)
            ;; With a revision Git never reads the index.
            (ngit--attr-skip-index (and (cdr positional) t))
            (start (ngit-blame--origin repo c path)))
