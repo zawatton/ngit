@@ -156,7 +156,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
              (lines (if ngit-blame--report
                         ;; --incremental shows Git's entries as they were split.
                         (sort (copy-sequence (gethash key pending))
-                              (lambda (x y) (< (nth 1 x) (nth 1 y))))
+                              (lambda (x y)
+                                (or (< (nth 1 x) (nth 1 y))
+                                    (and (= (nth 1 x) (nth 1 y))
+                                         (< (car x) (car y))))))
                       (ngit-blame-diff-normalize (gethash key pending))))
              (parents nil) (whole nil))
         (puthash key nil pending)
@@ -219,7 +222,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                           (setq queue (ngit-blame--queue-ranges
                                        pending queue source (nth 2 group))))))))))))
         (when (and ngit-blame--report lines)
-          (funcall ngit-blame--report origin lines))
+          (funcall ngit-blame--report
+           origin (if (and ngit-blame--move-score
+                          (string= (ngit--c-hex c)
+                                   (ngit--c-hex (aref start 0))))
+                      (reverse lines) lines)))
         (dolist (range lines)
           (let ((i (car range)) (src (nth 1 range)) (n (nth 2 range)))
             (while (> n 0)
@@ -359,7 +366,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
     (lambda (origin lines)
       (let ((h (ngit--c-hex (aref origin 0))))
         (ngit-parse-commit-object repo (aref origin 0))
-        (dolist (range (sort (copy-sequence lines) (lambda (a b) (< (nth 1 a) (nth 1 b)))))
+        (dolist (range lines)
           (ngit--emit h " " (number-to-string (1+ (nth 1 range))) " "
                       (number-to-string (1+ (car range))) " "
                       (number-to-string (nth 2 range)) "\n")

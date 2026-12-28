@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare same-file blame move detection with Git on fresh histories.
 
-usage: blame-move-random.py NGIT --seeds COUNT --seconds SECONDS [--keep] [--moves-only] [--copy-basic-only] [--copy-deep-only]
+usage: blame-move-random.py NGIT --seeds COUNT --seconds SECONDS [--replay SEED] [--keep] [--moves-only] [--copy-basic-only] [--copy-deep-only]
 """
 import os
 import random
@@ -66,6 +66,13 @@ def case(seed, ngit, moves_only=False, copy_basic_only=False, mode=""):
         git("add", "source")
         git("add", "source2")
         git("commit", "-qm", "base")
+        main_branch = git("branch", "--show-current").stdout.decode().strip()
+        git("checkout", "-qb", "side")
+        with open(os.path.join(repo, "sidefile"), "w", newline="") as f:
+            f.write("side-line-%d\n" % seed)
+        git("add", "sidefile")
+        git("commit", "-qm", "side")
+        git("checkout", "-q", main_branch)
         moved = list(lines)
         for _ in range(r.randrange(1, 6)):
             if len(moved) < 3:
@@ -77,6 +84,15 @@ def case(seed, ngit, moves_only=False, copy_basic_only=False, mode=""):
             moved[at:at] = block
         if r.random() < .35:
             moved.insert(r.randrange(len(moved) + 1), r.choice(moved))
+        if len(moved) > 4 and r.random() < .5:
+            block_start = r.randrange(len(moved) - 1)
+            block = moved[block_start:block_start + r.randrange(2, 5)]
+            at = r.randrange(len(moved) + 1)
+            moved[at:at] = block
+        if r.random() < .5:
+            for _ in range(r.randrange(1, 4)):
+                at = r.randrange(len(moved))
+                moved[at] = "  " + moved[at]
         if r.random() < .3:
             at = r.randrange(len(moved))
             moved[at] = "edited-%d" % seed
@@ -85,30 +101,42 @@ def case(seed, ngit, moves_only=False, copy_basic_only=False, mode=""):
             f.write("\n".join(moved) + "\n")
         with open(os.path.join(repo, "source"), "a", newline="") as f:
             f.write("source-edited-%d\n" % seed)
-        with open(os.path.join(repo, "source2"), "a", newline="") as f:
+        git("mv", "source2", "source-renamed")
+        with open(os.path.join(repo, "source-renamed"), "a", newline="") as f:
             f.write("other-edited-%d\n" % seed)
-        git("add", "f", "source", "source2")
+        git("add", "-A")
         git("commit", "-qm", "move")
-        begin = r.randrange(1, len(moved) + 1)
+        git("merge", "-qm", "merge", "side")
+        late = ["late%03d-%s" % (i, "".join(r.choice("abcdefghijklmno0123456789")
+                                                 for _ in range(40))) for i in range(2)]
+        with open(os.path.join(repo, "renamed"), "w", newline="") as f:
+            f.write("\n".join(moved + copied + copied2 + late) + "\n")
+        git("rm", "-q", "f")
+        git("add", "renamed")
+        git("commit", "-qm", "rename target and copy")
+        target = "renamed"
+        begin = r.randrange(1, len(moved + copied + copied2 + late) + 1)
         span = "%d,+%d" % (begin, r.randrange(1, 8))
-        commands = [["blame", "-M", "f"], ["blame", "-M20", "f"],
-                    ["blame", "-M1", "f"], ["blame", "-M60", "f"],
-                    ["blame", "-w", "-M", "f"],
-                    ["blame", "-C", "f"], ["blame", "-C40", "f"],
-                    ["blame", "-C", "-C", "f"], ["blame", "-C", "-C", "-C", "f"],
-                    ["blame", "-C", "--show-name", "f"],
-                    ["blame", "-wM", "f"], ["annotate", "f"],
-                    ["annotate", "-M", "f"], ["annotate", "-C", "f"],
-                    ["blame", "-M", "-L", span, "HEAD", "--", "f"],
-                    ["blame", "-M", "-p", "HEAD", "--", "f"],
-                    ["blame", "-M5", "f"], ["blame", "-C5", "f"],
-                    ["blame", "-C", "-C5", "f"], ["blame", "-C", "-C", "-C5", "f"]]
+        commands = [["blame", "-M", target], ["blame", "-M20", target],
+                    ["blame", "-M1", target], ["blame", "-M60", target],
+                    ["blame", "-w", "-M", target],
+                    ["blame", "-C", target], ["blame", "-C40", target],
+                    ["blame", "-C", "-C", target], ["blame", "-C", "-C", "-C", target],
+                    ["blame", "-C", "--show-name", target],
+                    ["blame", "-wM", target], ["annotate", target],
+                    ["annotate", "-M", target], ["annotate", "-C", target],
+                    ["blame", "-M", "-L", span, "HEAD", "--", target],
+                    ["blame", "-M", "-p", "HEAD", "--", target],
+                    ["blame", "-M", "--incremental", target],
+                    ["blame", "-M", "--porcelain", target],
+                    ["blame", "-M5", target], ["blame", "-C5", target],
+                    ["blame", "-C", "-C5", target], ["blame", "-C", "-C", "-C5", target]]
         if moves_only:
-            commands = [commands[i] for i in (0, 1, 2, 3, 4, 10, 14, 15)]
+            commands = [commands[i] for i in (0, 1, 2, 3, 4, 10, 14, 15, 16, 17)]
         elif copy_basic_only:
-            commands = [commands[i] for i in (5, 6, 7, 9, 13, 17, 18)]
+            commands = [commands[i] for i in (5, 6, 7, 8, 9, 13, 19, 20, 21)]
         elif "deep" in mode:
-            commands = [commands[i] for i in (8, 19)]
+            commands = [commands[i] for i in (8, 21)]
         for number, args in enumerate(commands):
             expected = run(["git", *args], repo)
             actual = run([ngit, *args], repo)
@@ -142,6 +170,7 @@ def main(argv):
     try:
         n = int(argv[argv.index("--seeds") + 1])
         seconds = int(argv[argv.index("--seconds") + 1])
+        replay = int(argv[argv.index("--replay") + 1]) if "--replay" in argv else None
     except (ValueError, IndexError):
         print(__doc__.strip(), file=sys.stderr)
         return 2
@@ -150,7 +179,7 @@ def main(argv):
     copy_basic_only = "--copy-basic-only" in argv
     copy_deep_only = "--copy-deep-only" in argv
     mode = "deep" if copy_deep_only else ""
-    comparisons_per_seed = 9 if moves_only else (7 if copy_basic_only else (2 if copy_deep_only else 20))
+    comparisons_per_seed = 10 if moves_only else (9 if copy_basic_only else (2 if copy_deep_only else 22))
     if n < 0 or seconds < 0:
         print("seed and time counts must be nonnegative", file=sys.stderr)
         return 2
@@ -158,7 +187,7 @@ def main(argv):
     completed = 0
     failures = []
     while completed < n and time.monotonic() < deadline:
-        seed = random.SystemRandom().randrange(1, 2**63)
+        seed = replay if replay is not None else random.SystemRandom().randrange(1, 2**63)
         failure, repo = case(seed, ngit, moves_only, copy_basic_only, mode)
         completed += 1
         if failure:
@@ -170,6 +199,8 @@ def main(argv):
                 shutil.rmtree(repo, ignore_errors=True)
         else:
             shutil.rmtree(repo, ignore_errors=True)
+        if replay is not None:
+            break
     print("cases %d, comparisons %d, failures %d" % (completed, completed * comparisons_per_seed, len(failures)))
     return 1 if completed != n or failures else 0
 
