@@ -12,8 +12,9 @@ ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat")
 
 
-def run(argv, cwd):
-    p = subprocess.run(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+def run(argv, cwd, stdin=None):
+    p = subprocess.run(argv, cwd=cwd, env=ENV, input=stdin,
+                       stdin=subprocess.DEVNULL if stdin is None else None,
                        capture_output=True, timeout=60)
     return p.returncode, p.stdout, p.stderr
 
@@ -128,6 +129,47 @@ def one(seed, case, ngit, git, keep):
         raise
 
 
+def one_mailinfo(seed, case, ngit, git, keep):
+    rng = random.Random("%s:mailinfo:%d" % (seed, case))
+    top = fresh()
+    try:
+        names = [b"Alice <a@example.test>", b"Bob <b@example.test>", "Zoë <z@example.test>".encode()]
+        subjects = [b"hello", b"[PATCH] update", "héllo 日本".encode()]
+        body = [b"message text", b"", b"---", b"diff --git a/f b/f", b"+new line", b"-old line"]
+        eol = rng.choice([b"\n", b"\r\n"])
+        mail = (b"From: " + rng.choice(names) + eol + b"Subject: " + rng.choice(subjects) + eol
+                + b"Date: Tue, 1 Feb 2022 12:00:00 +0000" + eol + eol
+                + eol.join(rng.choice(body) for _ in range(rng.randrange(2, 8))) + eol)
+        results, states = [], []
+        for tool, label in ((git, "git"), (ngit, "ngit")):
+            folder = os.path.join(top, label)
+            os.mkdir(folder)
+            code, out, err = run([tool, "mailinfo", "msg", "patch"], folder, mail)
+            results.append((code, out, err))
+            states.append(snapshot(folder))
+        if results[0] == results[1] and states[0] == states[1]:
+            return True, top, ["mailinfo", "msg", "patch"], results, states
+        print("seed %s case %d mailinfo" % (seed, case))
+        for label, x, y in zip(("status", "stdout", "stderr", "files"),
+                               (*results[0], states[0]), (*results[1], states[1])):
+            if x != y:
+                if label == "files":
+                    x = [(n, len(b), b[:120]) for n, b in x]
+                    y = [(n, len(b), b[:120]) for n, b in y]
+                elif label in ("stdout", "stderr"):
+                    x, y = x[:300], y[:300]
+                print("  %s git=%r ngit=%r" % (label, x, y))
+        if keep:
+            print("  kept %s" % top)
+        else:
+            shutil.rmtree(top)
+        return False, top, ["mailinfo", "msg", "patch"], results, states
+    except Exception:
+        if not keep:
+            shutil.rmtree(top, ignore_errors=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
@@ -135,6 +177,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=100)
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--commands", default="mailsplit,mailinfo")
     a = parser.parse_args()
     seeds = []
     for part in a.seeds.split(","):
@@ -152,7 +195,8 @@ def main():
             seed_index += 1
             case = 0
             continue
-        ok, *_ = one(seed, case, ngit, git, a.keep)
+        command = random.Random("%s:%d:command" % (seed, case)).choice(a.commands.split(","))
+        ok, *_ = (one_mailinfo if command == "mailinfo" else one)(seed, case, ngit, git, a.keep)
         total += 1
         failed += not ok
         case += 1
