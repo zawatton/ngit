@@ -483,3 +483,11 @@ fails to read the name back and keeps the change), and apply --index over
 an intent-to-add entry marked valid by an fsmonitor enabled only through
 GIT_TEST_FSMONITOR; =sh test/apply-gen.sh deferred= carries them as failing
 cases d5-disc-1 and d5-deferred-1.
+
+The current mail command work still has compatibility gaps: =patch-id= does not
+match Git's encoded binary hunks; =quiltimport= still needs the same
+non-applying-patch exit/session behavior and commit identity as Git; and
+some =mailsplit= option forms still differ. The apply directory diagnostic
+for a missing target from a subdirectory has not been verified. The mail
+random test includes these formats as regressions and reports their seed and
+case when they differ.
