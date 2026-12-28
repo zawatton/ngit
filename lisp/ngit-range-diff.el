@@ -71,12 +71,18 @@
          (right (ngit-range-diff--patch-text repo new paths))
          (diff (ngit-xdiff-unified left right 3 t))
          (lines (split-string diff "\n" nil))
-         (out nil) (seen-hunk nil))
+         (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ " line))
+                                 (split-string left "\n" t)))
+         (path-prefix (mapconcat (lambda (line) (concat "    " line "\n"))
+                                 path-lines ""))
+         (seen-hunk nil) (out nil))
+    (when (and lines (string-empty-p (car (last lines))))
+      (setq lines (butlast lines)))
     (dolist (line lines)
       (cond
        ((string-prefix-p "@@ -" line) (setq seen-hunk t))
        (seen-hunk (push (concat "    " line "\n") out))))
-    (apply #'concat (nreverse out))))
+    (concat path-prefix (apply #'concat (nreverse out)))))
 
 (defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only)
   "Emit patch-equivalent matches and unmatched commits for two ranges."

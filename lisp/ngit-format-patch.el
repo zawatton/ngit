@@ -357,7 +357,7 @@ means that many columns of the first line are already used."
     (ngit-cmd-range-diff repo (list previous current))
     (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
 
-(defun ngit-format-patch--interdiff-text (repo previous commits)
+(defun ngit-format-patch--interdiff-text (repo previous commits &optional indent)
   "Return the interdiff between PREVIOUS and one patch in COMMITS."
   (unless commits (ngit--die-with 129 "fatal: interdiff requires a patch"))
   (require 'ngit-diff)
@@ -367,22 +367,35 @@ means that many columns of the first line are already used."
     (unless (and old-id new-id) (ngit--die "fatal: unknown commit %s" previous))
     (let ((ngit--out nil)
           (ngit--out-externals nil))
-      (ngit-cmd-diff repo (list "--no-color" "--no-ext-diff" "--no-textconv"
-                                old-id new-id))
-      (concat "Interdiff:\n" (apply #'concat (nreverse ngit--out))))))
+      (ngit-cmd-diff repo (append (list "--no-color" "--no-ext-diff" "--no-textconv")
+                                  (list old-id new-id)))
+      (let* ((diff (apply #'concat (nreverse ngit--out)))
+             (lines (split-string diff "\n" nil)))
+        (when (and indent (not (string-empty-p diff)))
+          (when (string-empty-p (car (last lines))) (setq lines (butlast lines)))
+          (setq diff (concat (mapconcat (lambda (line) (concat "  " line)) lines "\n") "\n")))
+        (concat "Interdiff:\n" diff)))))
 
 (defun ngit-format-patch--append-range-diff (mail text)
   "Insert range-diff TEXT before MAIL's signature."
   (let ((signature (string-search "\n-- \n" mail)))
     (if signature
         (let ((prefix (substring mail 0 signature)))
-          (concat prefix
-                  (cond ((string-prefix-p "Interdiff:\n" text) "\n")
-                        ((string-match-p "Interdiff:\n" prefix)
-                         (if (string-suffix-p "\n" prefix) "" "\n"))
-                        ((string-suffix-p "\n" prefix) "\n")
-                        (t "\n\n"))
-                  text (substring mail (1+ signature))))
+          (when (and (string-match-p "Interdiff:\n" prefix)
+                     (string-suffix-p "\n\n" prefix))
+            (setq prefix (substring prefix 0 -1)))
+          (replace-regexp-in-string
+           "Interdiff:\n\nRange-diff:" "Interdiff:\nRange-diff:"
+           (concat prefix
+                   (cond ((string-prefix-p "Interdiff:\n" text)
+                          (if (string-suffix-p "\n" prefix) "\n" "\n\n"))
+                         ((string-match-p "Interdiff:\n" prefix)
+                          (if (string-match-p "Interdiff:\n\\(?:diff --\\|Binary files\\)" prefix)
+                              (if (string-suffix-p "\n" prefix) "" "\n")
+                            "\n\n"))
+                         ((string-suffix-p "\n" prefix) "\n")
+                         (t "\n\n"))
+                   text (substring mail (1+ signature))) t t))
       (concat mail "\n\n" text))))
 
 (defun ngit-patch--mail (repo hex number total numbered &optional items)
@@ -879,7 +892,7 @@ so the walk reports it under its own name."""
                 (seq-remove known commits))))
            (total (length commits)) (num 0) (quiet (and mail-options (aref mail-options 6)))
            (cover (and commits
-                       (or range-diff interdiff
+                       (or (and (> total 1) (or range-diff interdiff))
                            (if (eq cover 'auto) (> total 1) (eq cover t)))))
            (numbered (and (not (eq numbered 'never)) (or numbered (> total 1) cover)))
            (start (if series (aref series 3) 1))
@@ -933,7 +946,8 @@ so the walk reports it under its own name."""
                        mail))
                (mail (if (and interdiff (not cover) (= num 1))
                          (ngit-format-patch--append-range-diff
-                          mail (ngit-format-patch--interdiff-text repo interdiff commits))
+                          mail (ngit-format-patch--interdiff-text
+                                repo interdiff commits t))
                        mail))
                (mail (if series
                          (ngit-patch-series-mail series mail hex actual
