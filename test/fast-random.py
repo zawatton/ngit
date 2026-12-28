@@ -80,12 +80,22 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--no-data", "--show-original-ids"],
                       ["--no-show-original-ids"], ["--all"],
                       ["--all", "--no-data"], ["-M"], ["-M50%"],
-                      ["-M", "--no-data"], ["-C"]])
+                      ["-M", "--no-data"], ["-C"],
+                      ["--export-marks=marks"], ["--no-data", "--export-marks=marks"]])
 revision = "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD"
 git_result = call(["git", "fast-export"] + options + [revision], "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + [revision], "ngit-copy")
+mark_paths = (os.path.join("git-copy", "marks"), os.path.join("ngit-copy", "marks"))
+if "--export-marks=marks" in options:
+    mark_results = []
+    for path in mark_paths:
+        with open(path, "rb") as f:
+            mark_results.append(dict(line.split() for line in f.read().splitlines()))
+else:
+    mark_results = [None, None]
 if (git_result.returncode, git_result.stdout, git_result.stderr) != \
-   (ngit_result.returncode, ngit_result.stdout, ngit_result.stderr):
+   (ngit_result.returncode, ngit_result.stdout, ngit_result.stderr) or \
+   mark_results[0] != mark_results[1]:
     sys.stderr.write("seed=%d options=%r revision=%s\ngit: %d %r %r\nngit: %d %r %r\n" %
         (seed, options, revision, git_result.returncode, git_result.stdout, git_result.stderr,
          ngit_result.returncode, ngit_result.stdout, ngit_result.stderr))

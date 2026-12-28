@@ -3125,7 +3125,8 @@
 (defconst ngit-cli--completion-options
   '(
     ("fast-export" "--no-data" "--data" "--full-tree" "--no-full-tree"
-     "--show-original-ids" "--no-show-original-ids" "--all")
+     "--show-original-ids" "--no-show-original-ids" "--export-marks="
+     "--no-export-marks" "--all")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
