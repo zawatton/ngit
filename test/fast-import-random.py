@@ -53,6 +53,26 @@ def one_case(ngit, seed, keep):
                      "user.email=a@example.com", "commit", "--allow-empty", "-qm",
                      "subject-%d-%d" % (seed, i)], root)
             if p.returncode: raise RuntimeError(p.stderr.decode())
+        base_branch = run(["git", "-C", source, "branch", "--show-current"], root).stdout.decode().strip()
+        p = run(["git", "-C", source, "branch", "side"], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
+        p = run(["git", "-C", source, "checkout", "-q", "side"], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
+        with open(os.path.join(source, "side-file"), "wb") as f: f.write(bytes([seed % 256]))
+        run(["git", "-C", source, "add", "side-file"], root)
+        p = run(["git", "-C", source, "-c", "user.name=A", "-c", "user.email=a@example.com",
+                 "commit", "-qm", "side"], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
+        p = run(["git", "-C", source, "checkout", "-q", base_branch], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
+        with open(os.path.join(source, "main-file"), "wb") as f: f.write(bytes([seed % 251]))
+        run(["git", "-C", source, "add", "main-file"], root)
+        p = run(["git", "-C", source, "-c", "user.name=A", "-c", "user.email=a@example.com",
+                 "commit", "-qm", "main"], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
+        p = run(["git", "-C", source, "-c", "user.name=A", "-c", "user.email=a@example.com",
+                 "merge", "--no-ff", "-qm", "merge", "side"], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
         p = run(["git", "-C", source, "-c", "user.name=A", "-c",
                  "user.email=a@example.com", "tag", "-a", "v%d" % seed, "-m", "tag"], root)
         if p.returncode: raise RuntimeError(p.stderr.decode())
