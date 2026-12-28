@@ -150,7 +150,12 @@
 (defun ngit-fast-export--anon-path (path)
   (if ngit-fast-export--anonymize
       (or (cdr (assoc path ngit-fast-export--anonymize-map))
-          (concat "path" (ngit-fast-export--anon-number ngit-fast-export--anon-paths path)))
+          (mapconcat
+           (lambda (part)
+             (or (cdr (assoc part ngit-fast-export--anonymize-map))
+                 (concat "path" (ngit-fast-export--anon-number
+                                  ngit-fast-export--anon-paths part))))
+           (split-string path "/" t) "/"))
     path))
 
 (defun ngit-fast-export--blob (repo bin marks)
@@ -511,7 +516,8 @@
                       (gethash (cdr entry) commit-mark))))
           (when (if path-items
                     (not (gethash mapped-ref emitted-refs))
-                  (or (null mark) (not (equal ref (gethash hex branch-destination)))))
+                  (or (null mark) (not (gethash hex new-commit-ids))
+                      (not (equal ref (gethash hex branch-destination)))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
       (when all-tag-error
@@ -583,7 +589,7 @@
                     "\nfrom " (or tip-mark ngit-hash-null) "\n\n")))
     (when (and marks-file ngit-fast-export--new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
-                       (apply #'concat (nreverse exported-commit-marks))))
+                       (apply #'concat exported-commit-marks)))
     (when use-done-feature (ngit--emit "done\n"))
     0)))
 
