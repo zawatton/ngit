@@ -194,9 +194,17 @@ def command_case(rng, root, number, commands):
         args = rng.choice([["-f", old, new], ["-l"], ["--format=long", "-l"],
                            ["-d", old], ["--graft", new], ["-h"]])
     elif command == "replace-read":
-        args = [replace_oids[0] + ":plain"]
+        oid = replace_oids[0]
+        args = rng.choice([["show", oid + ":plain"], ["cat-file", "-p", oid],
+                           ["cat-file", "-t", oid],
+                           ["log", "-1", "--format=%s", oid],
+                           ["rev-list", "--count", oid]])
     elif command == "replace-read-disabled":
-        args = [replace_oids[0] + ":plain"]
+        oid = replace_oids[0]
+        args = rng.choice([["show", oid + ":plain"], ["cat-file", "-p", oid],
+                           ["cat-file", "-t", oid],
+                           ["log", "-1", "--format=%s", oid],
+                           ["rev-list", "--count", oid]])
     elif command == "replace-convert":
         args = ["--convert-graft-file"]
     elif command == "replace-edit":
@@ -218,9 +226,9 @@ def command_case(rng, root, number, commands):
     input_data = (b"alpha\nbeta\ngamma\n" if command == "column" else
                   b"Old Person <old@x>\n<only@x>\n" if "--stdin" in args else None)
     if command == "replace-read":
-        argv = ["show"] + args
+        argv = args
     elif command == "replace-read-disabled":
-        argv = ["--no-replace-objects", "show"] + args
+        argv = ["--no-replace-objects"] + args
     elif command == "replace-convert":
         argv = ["replace"] + args
     elif command == "replace-edit":
