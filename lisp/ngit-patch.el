@@ -1686,6 +1686,18 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
         (ngit--die-with 128 (if quiet "" "error: No valid patches in input (allow with \"--allow-empty\")")))
       (setq patches (mapcar enter patches))
       (funcall review patches nil)
+      ;; From a subdirectory, --directory can map an existing patch header
+      ;; onto a target outside the current path set. Git silently omits an
+      ;; update whose transformed old path is absent there.
+      (when (and directory invocation-prefix)
+        (setq patches
+              (seq-filter
+               (lambda (patch)
+                 (let ((old (plist-get patch :old)))
+                   (or (null old) (equal old "/dev/null")
+                       (file-exists-p
+                        (expand-file-name old (ngit-repo-toplevel repo))))))
+               patches)))
       (when filters (setq patches (ngit-patch--apply-filter patches filters)))
       ;; Fatal whitespace errors keep everything from being written.
       (when (and ngit-patch--ws-seen (> (aref ngit-patch--ws-seen 2) 0)
