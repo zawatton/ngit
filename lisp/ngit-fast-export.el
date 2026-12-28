@@ -193,10 +193,11 @@
                   (let* ((number (1+ (string-to-number
                                       (ngit-fast-export--anon-number
                                        ngit-fast-export--anon-blobs (ngit-hex bin)))))
-                         (hex (ngit-hex bin)))
+                         (hex (ngit-hex bin))
+                         (number-hex (format "%x" number)))
                     (concat (make-string (max 0 (- (length hex)
-                                                    (length (number-to-string number)))) ?0)
-                            (number-to-string number)))
+                                                    (length number-hex))) ?0)
+                            number-hex))
                 (ngit-hex bin))
             (ngit-fast-export--blob repo bin marks))
           (ngit-quote-path (ngit-fast-export--anon-path path))))
