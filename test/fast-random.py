@@ -81,12 +81,28 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--no-show-original-ids"], ["--all"],
                       ["--all", "--no-data"], ["-M"], ["-M50%"],
                       ["-M", "--no-data"], ["-C"],
-                      ["--export-marks=marks"], ["--no-data", "--export-marks=marks"]])
+                      ["--export-marks=marks"], ["--no-data", "--export-marks=marks"],
+                      ["--import-marks=marks"],
+                      ["--import-marks=marks", "--export-marks=next"],
+                      ["--import-marks-if-exists=missing"]])
 revision = "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD"
+if any(arg.startswith("--import-marks=") for arg in options):
+    for folder, exporter in (("git-copy", "git"), ("ngit-copy", ngit)):
+        check(call([exporter, "fast-export", "--export-marks=marks", "HEAD"], folder), "seed marks")
+        with open(os.path.join(folder, "after-import"), "wb") as f:
+            f.write(("after-%d\n" % seed).encode())
+        check(call(["git", "add", "after-import"], folder), "add after marks")
+        env = os.environ.copy()
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % (1700001000 + seed)
+        p = subprocess.run(["git", "commit", "-q", "-m", "after-marks"], cwd=folder,
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        check(p, "commit after marks")
 git_result = call(["git", "fast-export"] + options + [revision], "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + [revision], "ngit-copy")
-mark_paths = (os.path.join("git-copy", "marks"), os.path.join("ngit-copy", "marks"))
-if "--export-marks=marks" in options:
+export_path = next((arg.split("=", 1)[1] for arg in options
+                    if arg.startswith("--export-marks=")), None)
+if export_path:
+    mark_paths = (os.path.join("git-copy", export_path), os.path.join("ngit-copy", export_path))
     mark_results = []
     for path in mark_paths:
         with open(path, "rb") as f:
