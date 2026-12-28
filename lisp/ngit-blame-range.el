@@ -181,13 +181,13 @@
         (let* ((hex (ngit--c-hex ready))
                (next (ngit-blame--origin repo ready path))
                (next-positions (make-vector (length lines) nil))
-               (next-owners (make-vector (length lines) nil)))
-          (let* ((prior-parent (car (ngit--c-orig-parents ready)))
-                 (prior (and prior-parent
-                             (gethash (ngit--c-hex prior-parent) owners-by-commit))))
-            (when (vectorp prior)
-              (dotimes (i (min (length lines) (length prior)))
-                (aset next-owners i (aref prior i)))))
+               (next-owners (make-vector (length lines) nil))
+               (prior-parent (car (ngit--c-orig-parents ready)))
+               (prior (and prior-parent
+                           (gethash (ngit--c-hex prior-parent) owners-by-commit))))
+          (when (vectorp prior)
+            (dotimes (i (min (length lines) (length prior)))
+              (aset next-owners i (aref prior i))))
           (when next
             (dolist (parent (if first-parent
                                 (and (ngit--c-orig-parents ready)
@@ -230,7 +230,7 @@
                                                (< i (length parent-owners))
                                                (aref parent-owners i))
                                           (cons start i))
-                                    (cons next mapped))))
+                                    (cons next (or mapped fallback)))))
                           (when (and (not (numberp mapped)) (not (numberp fallback))
                                      (not (numberp (aref next-positions i)))
                                      (vectorp parent-owners)
