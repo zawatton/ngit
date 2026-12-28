@@ -14,6 +14,7 @@ import time
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.com",
            GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example.com",
+           GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000",
            NGIT_NO_IMAGE="1")
 
 def run(argv, cwd, stdin=None):
