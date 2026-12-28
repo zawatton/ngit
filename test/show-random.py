@@ -204,11 +204,14 @@ def one_case(seed, case, ngit, keep):
     run(["git", "checkout", "-q", "right"], path)
     message_args = ["range-diff", base_oid + "..message-left",
                     base_oid + "..message-right"]
+    branch_range_args = ["range-diff", base_oid + "..left", base_oid + "..right"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
     message_want = run(["git"] + message_args, path)
     message_got = run([ngit] + message_args, path)
+    branch_range_want = run(["git"] + branch_range_args, path)
+    branch_range_got = run([ngit] + branch_range_args, path)
     patch_tip = "left" if case == 0 else "right"
     patch_args = ["format-patch", "--stdout", "--cover-letter",
                   "--range-diff=" + base_oid + "..left", base_oid + ".." + patch_tip]
@@ -310,6 +313,7 @@ def one_case(seed, case, ngit, keep):
               (want[0], got[0], before == after))
         comparisons = (("range-diff", want, got),
                        ("range-diff message diff", message_want, message_got),
+                       ("range-diff changed branches", branch_range_want, branch_range_got),
                        ("format-patch cover", patch_want, patch_got),
                        ("format-patch", multi_want, multi_got), ("word-diff", word_want, word_got),
                        ("log -L", line_want, line_got), ("log -L graph", graph_line_want, graph_line_got),
