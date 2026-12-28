@@ -62,6 +62,13 @@ COMMAND-VALUES contains (rev . VALUE), (file . VALUE), or (clear)."
                (setq score (+ score (min count (gethash key b 0))))) a)
     score))
 
+(defun ngit-blame-ignore--subtract (from used)
+  "Subtract multiset USED from FROM, retaining only positive counts."
+  (maphash (lambda (key count)
+             (let ((left (- (gethash key from 0) count)))
+               (if (> left 0) (puthash key left from) (remhash key from))))
+           used))
+
 (defun ngit-blame-ignore--match-hunk
     (new-lines old-lines new-start old-start tn pn expected-lines radius)
   "Return a vector mapping TN hunk lines to parent-local lines, or -1."
@@ -101,7 +108,8 @@ COMMAND-VALUES contains (rev . VALUE), (file . VALUE), or (clear)."
             (setq done t)
           (aset matches chosen-i chosen-j)
           (aset pending chosen-i nil)
-          )))
+          (ngit-blame-ignore--subtract (aref old-keys chosen-j)
+                                       (aref new-keys chosen-i)))))
     matches))
 
 (defun ngit-blame-ignore--hunks (script parent-count)
