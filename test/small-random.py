@@ -116,6 +116,16 @@ def command_case(rng, root, number, commands):
             run(["git", "commit", "-m", "first"], setup)
         if command == "commit-options":
             run(["git", "add", "plain"], setup)
+        if command == "add-options":
+            nested = os.path.join(setup, "nested")
+            os.makedirs(nested)
+            run(["git", "init", "-q", nested], root)
+            run(["git", "-C", nested, "config", "user.name", "A"], root)
+            run(["git", "-C", nested, "config", "user.email", "a@x"], root)
+            with open(os.path.join(nested, "child"), "w", encoding="utf-8") as f:
+                f.write("child\n")
+            run(["git", "-C", nested, "add", "child"], root)
+            run(["git", "-C", nested, "commit", "-m", "child"], root)
         if command in ("replace", "replace-read", "replace-read-disabled", "replace-convert", "replace-edit"):
             run(["git", "config", "user.name", "A"], setup)
             run(["git", "config", "user.email", "a@x"], setup)
@@ -231,6 +241,12 @@ def command_case(rng, root, number, commands):
                            ["--dry-run", "--short", "--untracked-files=no"],
                            ["--dry-run", "--verify"], ["--dry-run", "--post-rewrite"],
                            ["-h"]])
+    elif command == "add-options":
+        args = rng.choice([["--edit", "plain"], ["-e", "plain"],
+                           ["--warn-embedded-repo", "plain"],
+                           ["--no-warn-embedded-repo", "plain"],
+                           ["--warn-embedded-repo", "nested"],
+                           ["--no-warn-embedded-repo", "nested"], ["-h"]])
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
@@ -253,12 +269,16 @@ def command_case(rng, root, number, commands):
         argv = ["tag"] + args
     elif command == "commit-options":
         argv = ["commit"] + args
+    elif command == "add-options":
+        argv = ["add"] + args
     else:
         argv = [command] + args
     if command == "replace-edit":
         ENV["GIT_EDITOR"] = editor
     if command == "tag-trailer":
         ENV["GIT_COMMITTER_DATE"] = "@1700000000 +0000"
+    if command == "add-options":
+        ENV["GIT_EDITOR"] = "true"
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
     actual = normalize(run([NGIT] + argv, ng, input_data), ng)
     same_tree = state(ref) == state(ng)
@@ -266,6 +286,8 @@ def command_case(rng, root, number, commands):
         ENV.pop("GIT_EDITOR", None)
     if command == "tag-trailer":
         ENV.pop("GIT_COMMITTER_DATE", None)
+    if command == "add-options":
+        ENV.pop("GIT_EDITOR", None)
     return argv, expected, actual, same_tree, root
 
 
@@ -300,7 +322,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options,add-options")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []
