@@ -945,6 +945,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-prune-packed)
   (ngit-cmd-prune-packed repo args))
 
+(defun ngit-cli-pack-redundant (repo args)
+  "Load the pack redundancy command on demand."
+  (require 'ngit-pack-redundant)
+  (ngit-cmd-pack-redundant repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -963,6 +968,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("show-index" . ngit-cli-show-index)
     ("unpack-objects" . ngit-cli-unpack-objects)
     ("prune-packed" . ngit-cli-prune-packed)
+    ("pack-redundant" . ngit-cli-pack-redundant)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)

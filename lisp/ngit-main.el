@@ -34,6 +34,7 @@
     ("push" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-objects" "ngit-pack" "ngit-transport-kernel" "ngit-transport-delta" "ngit-transport-index" "ngit-transport-checkout" "ngit-remote" "ngit-transport-process" "ngit-negotiate" "ngit-transport")
     ("pull" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer" "ngit-objects" "ngit-pack" "ngit-transport-kernel" "ngit-transport-delta" "ngit-transport-index" "ngit-transport-checkout" "ngit-remote" "ngit-transport-process" "ngit-negotiate" "ngit-transport")
     ("pack-objects" "ngit-objects" "ngit-pack")
+    ("pack-redundant" "ngit-objects" "ngit-pack" "ngit-pack-redundant")
     ("index-pack" "ngit-objects" "ngit-pack")
     ("verify-pack" "ngit-objects" "ngit-pack")
     ("repack" "ngit-objects" "ngit-pack" "ngit-maint")

@@ -74,7 +74,7 @@ def one_case(ngit, seed, number, keep):
         source = os.path.join(root, "source")
         os.mkdir(source)
         run(["git", "init", "-q", "-b", "main", source], source)
-        for i in range(rng.randrange(1, 4)):
+        for i in range(rng.randrange(2, 5)):
             name = rng.choice(["plain", "space name", "é_日本", "line\nname"])
             with open(os.path.join(source, name), "wb") as stream:
                 stream.write(rng.randbytes(rng.randrange(1, 200)))
@@ -161,6 +161,35 @@ def one_case(ngit, seed, number, keep):
         if state(ref_prune) != state(ngit_prune):
             print("seed=%d case=%d prune-packed-state options=%r" %
                   (seed, number, prune_options), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        pack_names = [".git/objects/pack/" + f for f in os.listdir(packdir)
+                      if f.endswith(".pack")]
+        redundant_cases = [[], ["--i-still-use-this"], ["--all"],
+                           ["--i-still-use-this", "--all"],
+                           ["--i-still-use-this", "--verbose", "--all"],
+                           ["--i-still-use-this", "--alt-odb", "--all"],
+                           ["--i-still-use-this"] + pack_names,
+                           ["--i-still-use-this", "--bad"], ["-h"]]
+        redundant_options = redundant_cases[rng.randrange(len(redundant_cases))]
+        ref_redundant = os.path.join(root, "ref-redundant")
+        ngit_redundant = os.path.join(root, "ngit-redundant")
+        shutil.copytree(source, ref_redundant)
+        shutil.copytree(source, ngit_redundant)
+        a = subprocess.run(["git", "pack-redundant"] + redundant_options,
+                           cwd=ref_redundant, env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "pack-redundant"] + redundant_options,
+                           cwd=ngit_redundant, env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d pack-redundant options=%r" %
+                  (seed, number, redundant_options), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if state(ref_redundant) != state(ngit_redundant):
+            print("seed=%d case=%d pack-redundant-state options=%r" %
+                  (seed, number, redundant_options), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
         if keep:

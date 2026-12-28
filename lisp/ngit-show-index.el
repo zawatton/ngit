@@ -18,7 +18,7 @@
 
 (defun ngit-cmd-show-index (_repo args)
   "Display offset and object name records from a pack index on stdin."
-  (let ((hash-size 20) (seen nil))
+  (let ((hash-size ngit-hash-raw) (seen nil))
     (while args
       (let ((arg (pop args)))
         (cond
