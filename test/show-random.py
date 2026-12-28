@@ -64,6 +64,14 @@ def one_case(seed, case, ngit, keep):
         subprocess.run(["git", "commit", "-qam", "paired subject"], cwd=path, env=env,
                        stdin=subprocess.DEVNULL, check=True, capture_output=True)
         branch_tips.append(branch)
+    run(["git", "checkout", "-q", "right"], path)
+    with open(os.path.join(path, "g"), "w", encoding="utf-8") as f:
+        f.write("right only\n")
+    run(["git", "add", "g"], path)
+    env = dict(BASE_ENV, GIT_AUTHOR_DATE="@1700100003 +0000",
+               GIT_COMMITTER_DATE="@1700100003 +0000")
+    subprocess.run(["git", "commit", "-qm", "extra on right"], cwd=path, env=env,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
     pick = rng.randrange(4)
     if pick == 0:
         args = ["range-diff", base_oid + "..left", base_oid + "..right"]
@@ -79,6 +87,10 @@ def one_case(seed, case, ngit, keep):
                          ["--no-creation-factor"], ["--notes"], ["--no-notes"],
                          ["--diff-merges=off"], ["--color=always"], ["--color=never"],
                          ["--color=auto"], ["--no-color"]])
+    if case == 0:
+        option = ["--left-only"]
+    elif case == 1:
+        option = ["--right-only"]
     args[1:1] = option
     if rng.random() < 0.3:
         args += ["--", "file"]
