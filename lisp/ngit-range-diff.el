@@ -41,6 +41,43 @@
     (let ((base (ngit-diff--merge-base repo sym)))
       (list (list base (nth 3 sym)) (list base (nth 4 sym))))))
 
+(defun ngit-range-diff--patch-text (repo commit paths)
+  "Return normalized patch text for COMMIT, restricted to PATHS."
+  (ngit-parse-commit-object repo commit)
+  (let* ((parent (car (aref commit 11)))
+         (old-tree (and parent (ngit-unhex (aref parent 4))))
+         (new-tree (ngit-unhex (aref commit 4)))
+         (changes (ngit-diff-trees repo old-tree new-tree))
+         (out nil))
+    (dolist (change changes)
+      (let* ((path (aref change 0))
+             (old (ngit--diff-blob repo (aref change 2) (aref change 3)))
+             (new (ngit--diff-blob repo (aref change 4) (aref change 5))))
+        (when (and (or (null paths) (ngit-paths-match-p paths path))
+                   (not (string-match-p "\0" old))
+                   (not (string-match-p "\0" new)))
+          (let ((hunks (ngit-xdiff-unified old new 3 t)))
+            (when (not (string-empty-p hunks))
+              (setq hunks
+                    (replace-regexp-in-string
+                     "^@@ -[0-9]+\\(?:,[0-9]+\\)? +\\+[0-9]+\\(?:,[0-9]+\\)? @@.*$"
+                     "@@" hunks))
+              (push (concat "@@ " (ngit-quote-path path) "\n" hunks) out))))))
+    (apply #'concat (nreverse out))))
+
+(defun ngit-range-diff--patch-comparison (repo old new paths)
+  "Return the nested patch comparison for OLD and NEW commits."
+  (let* ((left (ngit-range-diff--patch-text repo old paths))
+         (right (ngit-range-diff--patch-text repo new paths))
+         (diff (ngit-xdiff-unified left right 3 t))
+         (lines (split-string diff "\n" nil))
+         (out nil) (seen-hunk nil))
+    (dolist (line lines)
+      (cond
+       ((string-prefix-p "@@ -" line) (setq seen-hunk t))
+       (seen-hunk (push (concat "    " line "\n") out))))
+    (apply #'concat (nreverse out))))
+
 (defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only)
   "Emit patch-equivalent matches and unmatched commits for two ranges."
   (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range)) paths))
@@ -89,9 +126,13 @@
                              (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
                              (if same-patch "=" "!")
                              (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
-                             (aref new-subjects j))))
+                             (aref new-subjects j)))
+               (patch-diff (and (not same-patch)
+                                (ngit-range-diff--patch-comparison repo left right paths))))
           (push (if color (concat "\033[33m" line "\033[m\n")
-                  (concat line "\n")) out))
+                  (concat line "\n")) out)
+          (when (and patch-diff (not (string-empty-p patch-diff)))
+            (push patch-diff out)))
         (setq i (1+ i) j (1+ j)))
        ((and (< i old-count)
              (or (= j new-count)
