@@ -2,6 +2,11 @@
 
 ;;; Code:
 
+(require 'ngit-write)
+(require 'ngit-update-ref)
+(require 'ngit-editor)
+(require 'seq)
+
 (defun ngit-replace--type (repo hex)
   "Return the object type for HEX in REPO with replacements disabled."
   (let ((ngit--replace-stack (cons hex ngit--replace-stack)))
@@ -23,6 +28,67 @@
                      (ngit-replace--type repo original) replacement
                      (ngit-replace--type repo replacement)))
             (t (format "%s -> %s\n" original replacement)))))))))
+
+(defun ngit-replace--graft (repo args force)
+  "Make a replacement commit for commit and parent ARGS in REPO."
+  (unless args (ngit--option-help "replace"))
+  (let* ((original (ngit-rev-parse repo (car args)))
+         (parents (mapcar (lambda (rev) (ngit-rev-parse repo rev)) (cdr args)))
+         (ref (concat "refs/replace/" original))
+         (parsed (let ((ngit--replace-stack (cons original ngit--replace-stack)))
+                   (ngit-parse-commit
+                    (cdr (ngit-read-object repo (ngit-unhex original))))))
+         (headers (plist-get parsed :headers))
+         (tree (ngit-header parsed "tree"))
+         (identities
+          (mapconcat (lambda (entry) (format "%s %s" (car entry) (cdr entry)))
+                     (seq-filter (lambda (entry)
+                                   (member (car entry) '("author" "committer" "encoding")))
+                                 headers) "\n"))
+         (data (concat "tree " tree "\n"
+                       (mapconcat (lambda (parent) (concat "parent " parent)) parents "\n")
+                       (if parents "\n" "")
+                       identities "\n\n" (plist-get parsed :message)))
+         (replacement (ngit-hex (ngit-write-object repo "commit" data))))
+    (unless (equal (ngit-replace--type repo original) 'commit)
+      (ngit--die-with 128 "error: --graft requires a commit object"))
+    (when (equal original replacement)
+      (ngit--die-with 128 "error: new commit is the same as the old one: '%s'" original))
+    (when (and (not force) (ngit-resolve-ref repo ref))
+      (ngit--die-with 255 "error: replace ref '%s' already exists" ref))
+    (ngit-cmd-update-ref repo (list ref replacement))))
+
+(defun ngit-replace--convert-grafts (repo force)
+  "Convert REPO's info/grafts file into replacement refs."
+  (let ((path (expand-file-name "info/grafts" (ngit-repo-commondir repo))))
+    (if (not (file-exists-p path)) 1
+      (dolist (line (split-string (ngit--read-file path) "\n" t))
+        (unless (string-prefix-p "#" line)
+          (ngit-replace--graft repo (split-string line " " t) force)))
+      (delete-file path)
+      0)))
+
+(defun ngit-replace--edit (repo args force)
+  "Edit the raw object named by ARGS and create its replacement ref."
+  (unless (= (length args) 1) (ngit--option-help "replace"))
+  (let* ((original (ngit-rev-parse repo (car args)))
+         (raw (let ((ngit--replace-stack (cons original ngit--replace-stack)))
+                (ngit-read-object repo (ngit-unhex original))))
+         (path (expand-file-name "REPLACE_EDITOBJ" (ngit-repo-gitdir repo)))
+         (new nil))
+    (ngit-write-file path (cdr raw))
+    (unless (zerop (ngit-editor-run repo path))
+      (ngit--die-with 1 "fatal: editor failed"))
+    (with-temp-buffer
+      (insert-file-contents-literally path)
+      (setq new (ngit-hex (ngit-write-object repo (symbol-name (car raw))
+                                            (buffer-string)))))
+    (when (equal original new)
+      (ngit--die-with 255 "error: new object is the same as the old one: '%s'" original))
+    (let ((ref (concat "refs/replace/" original)))
+      (when (and (not force) (ngit-resolve-ref repo ref))
+        (ngit--die-with 255 "error: replace ref '%s' already exists" ref))
+      (ngit-cmd-update-ref repo (list ref new)))))
 
 (defun ngit-cmd-replace (repo args)
   "Implement REPLACE modes for REPO."
@@ -54,9 +120,9 @@
          (t (push arg positionals)))))
     (setq positionals (nreverse positionals))
     (cond
-     (convert (ngit--die-with 1 "fatal: graft conversion is not implemented"))
-     (edit (ngit--die-with 1 "fatal: replace --edit is not implemented"))
-     (graft (ngit--die-with 1 "fatal: replace --graft is not implemented"))
+     (convert (ngit-replace--convert-grafts repo force))
+     (edit (ngit-replace--edit repo positionals force))
+     (graft (ngit-replace--graft repo positionals force))
      (list-mode (ngit-replace--list repo format (car positionals)) 0)
      (delete
       (let ((status 0))
