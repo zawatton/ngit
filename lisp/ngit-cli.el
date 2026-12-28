@@ -105,7 +105,7 @@ already written what precedes the failure."
                             "clean" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
-                            "stash" "diff" "symbolic-ref"))
+                            "stash" "diff" "symbolic-ref" "fast-export"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
     (setq command "diff --no-index"))

@@ -1475,10 +1475,37 @@
      "    -c, --comment-lines   prepend comment character and space to each line\n"
      "\n")
     ("fast-export"
-     "usage: git fast-export [<options>] <revision-range>\n\n"
-     "    --all                 export all refs\n"
-     "    --signed-tags=<mode>  how to handle signed tags\n"
-     "    -M, -C                detect renames and copies\n\n")
+     "usage: git fast-export [<rev-list-opts>]\n\n"
+     "    --[no-]progress <n>   show progress after <n> objects\n"
+     "    --[no-]signed-tags <mode>\n"
+     "                          select handling of signed tags\n"
+     "    --[no-]tag-of-filtered-object <mode>\n"
+     "                          select handling of tags that tag filtered objects\n"
+     "    --[no-]reencode <mode>\n"
+     "                          select handling of commit messages in an alternate encoding\n"
+     "    --[no-]export-marks <file>\n"
+     "                          dump marks to this file\n"
+     "    --[no-]import-marks <file>\n"
+     "                          import marks from this file\n"
+     "    --[no-]import-marks-if-exists <file>\n"
+     "                          import marks from this file if it exists\n"
+     "    --[no-]fake-missing-tagger\n"
+     "                          fake a tagger when tags lack one\n"
+     "    --[no-]full-tree      output full tree for each commit\n"
+     "    --[no-]use-done-feature\n"
+     "                          use the done feature to terminate the stream\n"
+     "    --no-data             skip output of blob data\n"
+     "    --data                opposite of --no-data\n"
+     "    --[no-]refspec <refspec>\n"
+     "                          apply refspec to exported refs\n"
+     "    --[no-]anonymize      anonymize output\n"
+     "    --anonymize-map <from:to>\n"
+     "                          convert <from> to <to> in anonymized output\n"
+     "    --[no-]reference-excluded-parents\n"
+     "                          reference parents which are not in fast-export stream by object id\n"
+     "    --[no-]show-original-ids\n"
+     "                          show original object ids of blobs/commits\n"
+     "    --[no-]mark-tags      label tags with mark ids\n\n")
     ("var"
      "usage: git var (-l | <variable>)\n")
     ("for-each-ref"
@@ -3039,6 +3066,7 @@
     ("switch" . stdout)
     ("checkout" . stdout)
     ("for-each-ref" . stdout)
+    ("fast-export" . stdout)
     ("branch" . stderr)
     ("tag" . stdout)
     ("rerere" . stdout)
@@ -3096,6 +3124,7 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("fast-export" "--no-data" "--data" "--all")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")

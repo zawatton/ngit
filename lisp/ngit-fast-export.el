@@ -17,6 +17,7 @@
                 "\n")))
 
 (defvar ngit-fast-export--next-mark 0)
+(defvar ngit-fast-export--no-data nil)
 
 (defun ngit-fast-export--blob (repo bin marks)
   (let ((hex (ngit-hex bin)))
@@ -41,11 +42,14 @@
 
 (defun ngit-cmd-fast-export (repo args)
   "Export the commit objects selected by ARGS to a basic fast-import stream."
+  (let ((no-data (member "--no-data" args)))
+    (setq args (delete "--no-data" (delete "--data" args)))
   (when (null args)
     (ngit--usage-error "fast-export"))
   (when (seq-some (lambda (a) (string-prefix-p "-" a)) args)
-    (ngit--die "fatal: unsupported fast-export option %s" (car args)))
-  (let* ((commits (ngit-inspect--walk repo args t))
+    (ngit--option-error "fast-export" (car args) "error: unknown option '%s'" (car args)))
+  (let* ((ngit-fast-export--no-data no-data)
+         (commits (ngit-inspect--walk repo args t))
          (marks (make-hash-table :test 'equal))
          (commit-mark (make-hash-table :test 'equal)))
     (setq ngit-fast-export--next-mark 0)
@@ -61,7 +65,9 @@
          repo (ngit-unhex tree) ""
          (lambda (path mode bin)
            (push (format "M %o %s %s\n" mode
-                         (ngit-fast-export--blob repo bin marks) path) tree-lines)))
+                         (if ngit-fast-export--no-data
+                             (ngit-hex bin)
+                           (ngit-fast-export--blob repo bin marks)) path) tree-lines)))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark commit-mark)
         (ngit--emit "reset refs/heads/master\n"
@@ -73,7 +79,7 @@
           (ngit--emit "from " (gethash (ngit--c-hex (car (ngit--c-parents c))) commit-mark) "\n"))
         (apply #'ngit--emit (nreverse tree-lines))
         (ngit--emit "\n")))
-    0))
+    0)))
 
 (provide 'ngit-fast-export)
 ;;; ngit-fast-export.el ends here

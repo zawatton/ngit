@@ -63,12 +63,13 @@ p = subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "subject-%d" %
 check(p, "commit")
 for name in ("git-copy", "ngit-copy"):
     shutil.copytree(source, name)
-git_result = call(["git", "fast-export", "HEAD"], "git-copy")
-ngit_result = call([ngit, "fast-export", "HEAD"], "ngit-copy")
+options = ["--no-data"] if rng.randrange(2) else []
+git_result = call(["git", "fast-export"] + options + ["HEAD"], "git-copy")
+ngit_result = call([ngit, "fast-export"] + options + ["HEAD"], "ngit-copy")
 if (git_result.returncode, git_result.stdout, git_result.stderr) != \
    (ngit_result.returncode, ngit_result.stdout, ngit_result.stderr):
-    sys.stderr.write("seed=%d\ngit: %d %r %r\nngit: %d %r %r\n" %
-        (seed, git_result.returncode, git_result.stdout, git_result.stderr,
+    sys.stderr.write("seed=%d options=%r\ngit: %d %r %r\nngit: %d %r %r\n" %
+        (seed, options, git_result.returncode, git_result.stdout, git_result.stderr,
          ngit_result.returncode, ngit_result.stdout, ngit_result.stderr))
     sys.exit(1)
 PY
