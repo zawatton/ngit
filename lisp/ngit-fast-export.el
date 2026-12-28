@@ -648,7 +648,9 @@
                                   (ngit-fast-export--parent-mark
                                    repo path-commit-mark tag-target))
                              (gethash tag-target commit-mark)))))
-      (when (and tag-mark (not tag-info) (not (gethash tag-target new-commit-ids)))
+      (when (and tag-mark (not tag-info) (not (gethash tag-target new-commit-ids))
+                 (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
+                               emitted-refs)))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
                     tag-mark "\n\n")))
     (when (and pathspecs (not all-refs) (not tag-info) (not tag-target) destination-ref
