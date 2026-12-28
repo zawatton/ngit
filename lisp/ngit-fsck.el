@@ -489,6 +489,7 @@ before traversing trees."
 
 (defun ngit-fsck--parse-options (args)
   "Parse the supported fsck ARGS into a seven-slot vector."
+  (when (equal (car args) "-h") (ngit--option-help "fsck"))
   (let ((unreachable nil) (dangling t) (connectivity-only nil)
         (reflogs t) (cache nil) (explicit nil) (options t))
     (dolist (arg args)
@@ -507,7 +508,8 @@ before traversing trees."
        ((and options (member arg '("--no-progress" "--progress" "--full"
                                     "--no-full" "--strict"))) nil)
        ((and options (not (string= arg "-")) (string-prefix-p "-" arg))
-        (ngit--die-with 129 "error: unknown option `%s'" arg))
+        (ngit--option-error "fsck" arg "error: unknown option `%s'"
+                            (substring arg (if (string-prefix-p "--" arg) 2 1))))
        (t (push arg explicit))))
     (vector unreachable dangling connectivity-only reflogs cache
             (nreverse explicit) (null explicit))))

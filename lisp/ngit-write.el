@@ -174,7 +174,7 @@ With DRY-RUN, only compute the name."
                 (setq owned t)
                 (ngit-write-file tmp (ngit-native-deflate-file tmp size level)))
               (unless (ngit-windows-p)
-                (set-file-modes tmp (if shared (ngit-native-creation-mode #o444) #o444)))
+                (set-file-modes tmp (ngit-native-creation-mode #o444)))
               (when shared (ngit--adjust-shared-permissions tmp shared))
               (ngit-rename-file tmp path t)
               (setq owned nil))

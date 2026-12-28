@@ -932,6 +932,9 @@ Each object is also verified against its SHA-1 before it is printed."
 
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
+    ("init-db" . ngit-cmd-init)
+    ("stage" . ngit-cmd-add)
+    ("fsck-objects" . ngit-cmd-fsck)
     ("init" . ngit-cmd-init)
     ("clone" . ngit-cmd-clone)
     ("fetch" . ngit-cmd-fetch)
@@ -1286,7 +1289,7 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "clone" "upload-pack" "receive-pack"))
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)

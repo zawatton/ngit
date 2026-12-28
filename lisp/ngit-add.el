@@ -453,6 +453,7 @@ With MENU, run the menu of `add -i' instead."
     (ngit-interactive-menu-run repo paths)))
 
 (defun ngit-cmd-add (repo args)
+  (when (equal (car args) "-h") (ngit--option-help "add"))
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (chmod nil) (renormalize nil) (ignore-errors nil)
         (warn-embedded t) (paths nil) (allow-sparse nil)

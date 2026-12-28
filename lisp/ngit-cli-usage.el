@@ -1288,6 +1288,27 @@
      "    -x                    remove ignored files, too\n"
      "    -X                    remove only ignored files\n"
      "\n")
+    ("fsck"
+     "usage: git fsck [--tags] [--root] [--unreachable] [--cache] [--no-reflogs]\n"
+     "                [--[no-]full] [--strict] [--verbose] [--lost-found]\n"
+     "                [--[no-]dangling] [--[no-]progress] [--connectivity-only]\n"
+     "                [--[no-]name-objects] [<object>...]\n"
+     "\n"
+     "    -v, --[no-]verbose    be verbose\n"
+     "    --[no-]unreachable    show unreachable objects\n"
+     "    --[no-]dangling       show dangling objects\n"
+     "    --[no-]tags           report tags\n"
+     "    --[no-]root           report root nodes\n"
+     "    --[no-]cache          make index objects head nodes\n"
+     "    --[no-]reflogs        make reflogs head nodes (default)\n"
+     "    --[no-]full           also consider packs and alternate objects\n"
+     "    --[no-]connectivity-only\n"
+     "                          check only connectivity\n"
+     "    --[no-]strict         enable more strict checking\n"
+     "    --[no-]lost-found     write dangling objects in .git/lost-found\n"
+     "    --[no-]progress       show progress\n"
+     "    --[no-]name-objects   show verbose names for reachable objects\n"
+     "\n")
     ("init"
      "usage: git init [-q | --quiet] [--bare] [--template=<template-directory>]\n"
      "                [--separate-git-dir <git-dir>] [--object-format=<format>]\n"
@@ -3085,6 +3106,7 @@
     ("push" . stdout)
     ("clone" . stdout)
     ("init" . stdout)
+    ("fsck" . stdout)
     ("config" . stdout)
     )
   "Standard stream used by Git 2.47.3 when each command prints -h.")
@@ -3651,16 +3673,28 @@
 
 (defun ngit-cli--usage-text (command)
   "Return static Git usage text for COMMAND, or nil when Git emits none."
+  (setq command (or (cdr (assoc command '(("init-db" . "init")
+                                          ("stage" . "add")
+                                          ("fsck-objects" . "fsck"))))
+                    command))
   (let ((entry (or (assoc command ngit-cli--captured-usage-texts)
                    (assoc command ngit-cli--usage-texts))))
     (when entry (apply #'concat (cdr entry)))))
 
 (defun ngit-cli--usage-stream (command)
   "Return `stdout' or `stderr' for COMMAND's Git -h output."
+  (setq command (or (cdr (assoc command '(("init-db" . "init")
+                                          ("stage" . "add")
+                                          ("fsck-objects" . "fsck"))))
+                    command))
   (cdr (assoc command ngit-cli--captured-usage-streams)))
 
 (defun ngit-cli--completion-option-names (command)
   "Return Git's static long-option completion names for COMMAND."
+  (setq command (or (cdr (assoc command '(("init-db" . "init")
+                                          ("stage" . "add")
+                                          ("fsck-objects" . "fsck"))))
+                    command))
   (append (if (equal command "rev-parse")
               (delete "--git-completion-helper-all"
                       (copy-sequence (cdr (assoc command ngit-cli--completion-options))))
