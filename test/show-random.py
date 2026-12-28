@@ -26,6 +26,11 @@ def snapshot(path):
         ["count-objects", "-v"]))
 
 
+def clipped(data):
+    text = repr(data[:300])
+    return text + ("..." if len(data) > 300 else "")
+
+
 def seeds(text):
     result = []
     for part in text.split(","):
@@ -70,10 +75,22 @@ def one_case(seed, case, ngit, keep):
         args = ["range-diff", base_oid + "..left", base_oid + "..left"]
     option = rng.choice([[], ["--creation-factor=65"], ["--creation-factor", "45"],
                          ["--no-dual-color"], ["--left-only"], ["--right-only"],
-                         ["--cre=60"], ["--left"], ["--right"]])
+                         ["--cre=60"], ["--left"], ["--right"],
+                         ["--no-creation-factor"], ["--notes"], ["--no-notes"],
+                         ["--diff-merges=off"], ["--color=always"], ["--color=never"],
+                         ["--color=auto"], ["--no-color"]])
     args[1:1] = option
     if rng.random() < 0.3:
         args += ["--", "file"]
+    diagnostic = rng.randrange(15)
+    if diagnostic == 0:
+        args = ["range-diff"]
+    elif diagnostic == 1:
+        args = ["range-diff", "-h"]
+    elif diagnostic == 2:
+        args = ["range-diff", "--unknown-option"]
+    elif diagnostic == 3:
+        args = ["range-diff", "--diff-merges=off"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
@@ -83,8 +100,8 @@ def one_case(seed, case, ngit, keep):
         print("git status=%d ngit status=%d state_unchanged=%s" %
               (want[0], got[0], before == after))
         if want != got:
-            print("git stdout=%r stderr=%r" % (want[1], want[2]))
-            print("ngit stdout=%r stderr=%r" % (got[1], got[2]))
+            print("git stdout=%s stderr=%s" % (clipped(want[1]), clipped(want[2])))
+            print("ngit stdout=%s stderr=%s" % (clipped(got[1]), clipped(got[2])))
         if keep:
             print("kept %s" % path)
         else:
