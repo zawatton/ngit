@@ -63,16 +63,45 @@ def one(seed, case, ngit, git, keep):
     rng = random.Random("%s:%d" % (seed, case))
     top = fresh()
     try:
-        data = b"".join(make_mail(rng, i) for i in range(rng.randrange(1, 6)))
-        args = options(rng) + ["box"]
-        results = []
-        states = []
+        mode = rng.randrange(4)
+        count = rng.randrange(1, 5)
+        mails = [make_mail(rng, i) for i in range(count)]
+        if mode == 1:
+            data = b"Subject: one message\n\nbody\n"
+            mails = [data]
+        elif mode == 3:
+            data = b"Subject: corrupt mailbox\n\nbody\n"
+            mails = [data]
+        else:
+            data = b"".join(mails)
+        opts = options(rng)
+        if mode == 1 and "-b" not in opts:
+            opts.append("-b")
+        if mode == 3:
+            opts = [x for x in opts if x != "-b"]
+        input_name = "Maildir" if mode == 2 else "box"
+        collision = rng.random() < .12
+        args = opts + [input_name]
+        results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
             os.mkdir(folder)
-            os.mkdir(os.path.join(folder, "out"))
-            with open(os.path.join(folder, "box"), "wb") as f:
-                f.write(data)
+            outdir = os.path.join(folder, "out")
+            os.mkdir(outdir)
+            if mode == 2:
+                newdir = os.path.join(folder, "Maildir", "new")
+                os.makedirs(newdir)
+                for i, mail in enumerate(mails):
+                    with open(os.path.join(newdir, "msg%d" % i), "wb") as f:
+                        f.write(mail)
+            else:
+                with open(os.path.join(folder, "box"), "wb") as f:
+                    f.write(data)
+            if collision:
+                precision = next((int(x[2:]) for x in opts if x.startswith("-d")), 4)
+                offset = next((int(x[2:]) for x in opts if x.startswith("-f")), 0) + 1
+                with open(os.path.join(outdir, ("%0" + str(precision) + "d") % offset), "wb") as f:
+                    f.write(b"KEEP\n")
             code, out, err = run([tool, "mailsplit"] + args, folder)
             results.append((code, out, err))
             states.append(snapshot(folder))
