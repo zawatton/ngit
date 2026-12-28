@@ -347,7 +347,10 @@
           (ngit--die "fatal: log -L --graph currently requires --oneline"))
         (unless suppress
           (unless (or (member "-p" options) (member "--patch" options))
-            (setq options (append options '("-p")))))
+            (setq options (append options '("-p"))))
+          ;; Line history needs the whole selected span available for cropping;
+          ;; ordinary unified context can end before an open-ended -L range.
+          (setq options (append options '("-U999999"))))
         (let ((text
                (let ((ngit--out nil))
                  (ngit--cmd-log-impl
