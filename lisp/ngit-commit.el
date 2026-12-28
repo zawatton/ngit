@@ -770,7 +770,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
               ((string= a "--no-reset-author") (setq reset-author nil))
               ((member a '("--porcelain=v1" "--porcelain=v2"))
                (ngit--die-with 129 "error: option `porcelain' takes no value"))
-              ((string= a "-z") (setq dry-zero t))
+              ((member a '("-z" "--null")) (setq dry-zero t))
+              ((string= a "--no-null") (setq dry-zero nil))
               ((string= a "--branch") (setq dry-branch t))
               ((string= a "--no-branch") (setq dry-branch nil))
               ((or (string= a "-u") (string= a "--untracked-files"))
@@ -867,7 +868,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
               ((member a '("-i" "--include")) (setq include t path-option t))
               ((ngit--option-stop-p a) (setq paths (append paths args) args nil path-option t))
               ((member a '("-n" "--no-verify")) (setq no-verify t))
+              ((string= a "--verify") (setq no-verify nil))
               ((string= a "--no-post-rewrite") (setq no-post-rewrite t))
+              ((string= a "--post-rewrite") (setq no-post-rewrite nil))
               ((string-prefix-p "-" a)
                (require 'ngit-cli-options)
                (or (ngit-cli-options--option-error
@@ -993,6 +996,9 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                        (when dry-branch '("--branch"))
                        (when ahead-behind (list ahead-behind))
                        (when dry-untracked (list (concat "--untracked-files=" dry-untracked))))))
+          ;; Git writes the current index tree before printing a dry-run report.
+          (require 'ngit-write-tree)
+          (let (ngit--out) (ngit-cmd-write-tree repo nil))
           ;; The preview keeps the original index and runs without hooks.
           (ngit--commit-dry-status
            repo all paths include

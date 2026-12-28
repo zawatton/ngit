@@ -114,6 +114,8 @@ def command_case(rng, root, number, commands):
             run(["git", "config", "user.email", "a@x"], setup)
             run(["git", "add", "plain"], setup)
             run(["git", "commit", "-m", "first"], setup)
+        if command == "commit-options":
+            run(["git", "add", "plain"], setup)
         if command in ("replace", "replace-read", "replace-read-disabled", "replace-convert", "replace-edit"):
             run(["git", "config", "user.name", "A"], setup)
             run(["git", "config", "user.email", "a@x"], setup)
@@ -224,6 +226,11 @@ def command_case(rng, root, number, commands):
         args = rng.choice([["-a", "v1", "-m", "body", "--trailer=Reviewed-by: Me"],
                            ["-a", "v1", "-m", "body", "--trailer=Acked-by: A",
                             "--trailer=Tested-by: B"]])
+    elif command == "commit-options":
+        args = rng.choice([["--dry-run", "--short", "--null", "--untracked-files=all"],
+                           ["--dry-run", "--short", "--untracked-files=no"],
+                           ["--dry-run", "--verify"], ["--dry-run", "--post-rewrite"],
+                           ["-h"]])
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
@@ -244,6 +251,8 @@ def command_case(rng, root, number, commands):
         argv = ["replace"] + args
     elif command == "tag-trailer":
         argv = ["tag"] + args
+    elif command == "commit-options":
+        argv = ["commit"] + args
     else:
         argv = [command] + args
     if command == "replace-edit":
@@ -291,7 +300,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []
