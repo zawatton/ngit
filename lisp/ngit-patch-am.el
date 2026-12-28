@@ -499,7 +499,8 @@ QUIET drops what it has to say."
   ;; hook.  A hook may change the index file, but write_index_as_tree writes
   ;; the already loaded index back.
   (let* ((index (ngit-read-index repo)) (root (or (ngit-ct-root index) (ngit-ct-new)))
-         (tree (ngit-ct-update repo root (aref index 0))) (message (ngit-am--get :msg)))
+         (tree (ngit-ct-update repo root (aref index 0)))
+         (message (concat (ngit-am--get :msg) "\n")))
     (when (and (not (ngit-am--get :no-verify)) (ngit-hook-exists-p repo "pre-applypatch"))
       (when (/= (ngit-hook-run repo "pre-applypatch") 0) (ngit--die-with 1 ""))
       (ngit-write-index repo index (aref index 0) root))

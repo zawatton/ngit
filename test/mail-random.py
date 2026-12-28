@@ -10,7 +10,9 @@ import sys
 import time
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-           LC_ALL="C", GIT_PAGER="cat", PAGER="cat")
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
+           GIT_AUTHOR_DATE="2001-02-03T04:05:06+0000",
+           GIT_COMMITTER_DATE="2001-02-03T04:05:06+0000")
 
 
 def run(argv, cwd, stdin=None):
@@ -316,11 +318,11 @@ def repo_state(git, cwd):
 
 
 def one_quiltimport(seed, case, ngit, git, keep):
-    rng = random.Random("%s:quiltimport:%d" % (seed, case))
     top = fresh()
     try:
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
+            rng = random.Random("%s:quiltimport:%d" % (seed, case))
             folder = os.path.join(top, label)
             os.mkdir(folder)
             run([git, "init", "-q"], folder)
