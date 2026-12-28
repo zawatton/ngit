@@ -29,9 +29,8 @@
          ((not hook) (setq hook arg))
          (t (push arg hook-args)))))
     (unless hook
-      (ngit-native-write-stderr
-       (concat "usage: git hook run [--ignore-missing] [--to-stdin=<path>] <hook-name> [-- <hook-args>]\n\n    --[no-]ignore-missing silently ignore missing requested <hook-name>\n    --[no-]to-stdin <path>\n"
-               (make-string 12 ? ) "file to read into hooks' stdin\n\n"))
+      (require 'ngit-cli-usage)
+      (ngit-native-write-stderr (ngit-cli--usage-text "hook run"))
       (ngit--die-with 129 ""))
     (setq hook-args (nreverse hook-args))
     (if (not (ngit-hook-exists-p repo hook))
