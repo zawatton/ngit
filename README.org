@@ -403,11 +403,7 @@ gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
 compression defaults to level 1), blame -M/-C, grep -P, name-rev --all,
-general MIME mail in am/apply, traditional (non-git) patches
-whose body lines look like a =+++= header line,
-delta-encoded binary hunks in output (format-patch always writes
-=literal= binary bodies where Git picks the smaller of delta and literal;
-apply and am read both forms).
+format-patch =--range-diff=.
 
 Commit text is converted by its encoding header as Git does (=--encoding=,
 =i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the
@@ -456,8 +452,7 @@ The listing commands take the options of git that people use: =branch= and
 =--incremental=, =--contents= and =--minimal=; =name-rev= with =--refs=,
 =--exclude= and =--peel-tag=; =status --column= and =--find-renames=; and the
 =gc= packing options.  Refused: =blame --ignore-rev=, =--ignore-revs-file=,
-=--show-stats=, =--score-debug= and the color options, =tag --verify=
-and abbreviated long options of =apply=.
+=--show-stats=, =--score-debug= and the color options, =tag --verify=.
 
 =cherry=, =whatchanged= and =show-branch= are supported.  =whatchanged=
 takes the options of ngit's =log= and refuses what =log= refuses.

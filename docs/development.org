@@ -153,6 +153,13 @@ networking disabled and image pulls disabled.
   splits them, and applies the chosen patch through =ngit-apply=
   (=test/patch-mode-random.py=, =test/option-table-patch-mode.py=,
   =test/patch-mode-terminal.py=);
+  =lisp/ngit-mail-cmd.el=, =lisp/ngit-mailinfo-cmd.el=,
+  =lisp/ngit-patch-id-cmd.el=, =lisp/ngit-get-tar-commit-id.el= and
+  =lisp/ngit-quiltimport.el= are cold plumbing-command modules.  They share
+  mail parsing and patch application with =lisp/ngit-mailinfo.el= and
+  =lisp/ngit-patch-am.el=; =lisp/ngit-patch.el= owns apply and format-patch.
+  =test/mail-random.py= compares their command output and repository state
+  with the Git reference using fresh, equal test repositories.
   =lisp/ngit-interactive-menu.el= is the cold module of the menus of
   =add -i=, =commit --interactive= (which pairs renames, as git's does) and
   =clean -i=; its patch and diff commands call patch mode
