@@ -487,13 +487,20 @@ def one_case(ngit, seed, number, keep):
             if made.returncode:
                 return False
             loose_oids.append(made.stdout.strip())
-        for ordered in (loose_oids, list(reversed(loose_oids))):
+        duplicate_packs = []
+        for sequence, ordered in enumerate((loose_oids, list(reversed(loose_oids)))):
             packed = subprocess.run(["git", "pack-objects", ".git/objects/pack/pack"],
                                     cwd=path_ref, env=ENV,
                                     input=b"\n".join(ordered) + b"\n",
                                     capture_output=True, timeout=60)
             if packed.returncode:
                 return False
+            duplicate_packs.append(packed.stdout.strip().decode())
+            for ext in (".pack", ".idx", ".rev"):
+                path = os.path.join(path_ref, ".git/objects/pack",
+                                    "pack-" + duplicate_packs[-1] + ext)
+                if os.path.exists(path):
+                    os.utime(path, (1700000000 + sequence, 1700000000 + sequence))
         for name in os.listdir(os.path.join(path_ref, ".git/objects/pack")):
             if name.endswith((".idx", ".pack", ".rev")):
                 destination = os.path.join(path_ngit, ".git/objects/pack", name)

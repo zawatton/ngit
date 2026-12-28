@@ -54,6 +54,11 @@
                   packs))
          (pack-names (mapcar (lambda (pack)
                                (file-name-nondirectory (aref pack 1))) packs))
+         ;; Git's pack priority uses st_mtime in whole seconds.
+         (pack-times (mapcar (lambda (pack)
+                               (floor (float-time
+                                       (file-attribute-modification-time
+                                        (file-attributes (aref pack 0)))))) packs))
          (rows nil) (fanout (make-string 1024 0))
          (oidl (make-string 0 0)) (ooff (make-string 0 0))
          (pnam (make-string 0 0)) (count 0))
@@ -72,7 +77,19 @@
                                   (+ 1032 (* (1+ i) ngit-hash-raw)))
                         pack-id (ngit--pack-offset pack i)) rows)))
         (setq pack-id (1+ pack-id))))
-    (setq rows (sort rows (lambda (a b) (string< (car a) (car b)))))
+    ;; Git prefers the newest pack when an object occurs more than once.
+    ;; Make duplicate ordering explicit instead of depending on how the sort
+    ;; implementation handles equal object names.
+    (setq rows
+          (sort rows
+                (lambda (a b)
+                  (or (string< (car a) (car b))
+                      (and (equal (car a) (car b))
+                           (let ((ta (nth (cadr a) pack-times))
+                                 (tb (nth (cadr b) pack-times)))
+                             (if (= ta tb)
+                                 (< (cadr a) (cadr b))
+                               (> ta tb))))))))
     (let ((last nil))
       (dolist (row rows)
         (unless (equal last (car row))
