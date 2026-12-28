@@ -1366,6 +1366,24 @@
      "                          specify a strftime format suffix for the filename\n"
      "    --mode (stats|all)    specify the content of the diagnostic archive\n"
      "\n")
+    ("replace"
+     "usage: git replace [-f] <object> <replacement>\n"
+     "   or: git replace [-f] --edit <object>\n"
+     "   or: git replace [-f] --graft <commit> [<parent>...]\n"
+     "   or: git replace [-f] --convert-graft-file\n"
+     "   or: git replace -d <object>...\n"
+     "   or: git replace [--format=<format>] [-l [<pattern>]]\n"
+     "\n"
+     "    -l, --list            list replace refs\n"
+     "    -d, --delete          delete replace refs\n"
+     "    -e, --edit            edit existing object\n"
+     "    -g, --graft           change a commit's parents\n"
+     "    --convert-graft-file  convert existing graft file\n"
+     "    -f, --[no-]force      replace the ref if it exists\n"
+     "    --[no-]raw            do not pretty-print contents for --edit\n"
+     "    --[no-]format <format>\n"
+     "                          use this format\n"
+     "\n")
     ("check-mailmap"
      "usage: git check-mailmap [<options>] <contact>...\n"
      "\n"
@@ -3216,6 +3234,7 @@
     ("refs migrate" . stdout)
     ("bugreport" . stdout)
     ("diagnose" . stdout)
+    ("replace" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3232,6 +3251,7 @@
     ("refs migrate" "--ref-format=" "--dry-run" "--no-dry-run")
     ("bugreport" "-o" "--output-directory=" "-s" "--suffix=" "--no-suffix" "--diagnose" "--diagnose=")
     ("diagnose" "-o" "--output-directory=" "-s" "--suffix=" "--no-suffix" "--mode=")
+    ("replace" "-f" "--force" "--no-force" "-d" "--delete" "-l" "--list" "-e" "--edit" "-g" "--graft" "--convert-graft-file" "--raw" "--no-raw" "--format=")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")

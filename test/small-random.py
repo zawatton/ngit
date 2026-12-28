@@ -84,6 +84,7 @@ def command_case(rng, root, number, commands):
     os.makedirs(ng)
     if command != "init-db":
         blob_oid = None
+        replace_oids = None
         setup = os.path.join(root, "setup", "repo")
         os.makedirs(setup)
         run(["git", "init", "-q", setup], root)
@@ -108,10 +109,24 @@ def command_case(rng, root, number, commands):
             run(["git", "branch", "topic"], setup)
             run(["git", "init", "--bare", "local.git"], setup)
             run(["git", "push", "local.git", "main", "topic"], setup)
+        if command in ("replace", "replace-read", "replace-read-disabled"):
+            run(["git", "config", "user.name", "A"], setup)
+            run(["git", "config", "user.email", "a@x"], setup)
+            run(["git", "add", "plain"], setup)
+            run(["git", "commit", "-m", "original"], setup)
+            old = run(["git", "rev-parse", "HEAD"], setup)[1].decode().strip()
+            with open(os.path.join(setup, "plain"), "w", encoding="utf-8") as f:
+                f.write("replacement\n")
+            run(["git", "commit", "-am", "replacement"], setup)
+            new = run(["git", "rev-parse", "HEAD"], setup)[1].decode().strip()
+            replace_oids = (old, new)
         shutil.rmtree(ref)
         shutil.rmtree(ng)
         shutil.copytree(setup, ref, symlinks=True)
         shutil.copytree(setup, ng, symlinks=True)
+        if command in ("replace", "replace-read", "replace-read-disabled"):
+            for base in (ref, ng):
+                run(["git", "replace", replace_oids[0], replace_oids[1]], base)
         if command == "for-each-repo":
             for base, label in ((ref, "ref"), (ng, "ngit")):
                 for name in ("r1", "r2"):
@@ -164,6 +179,14 @@ def command_case(rng, root, number, commands):
         args = rng.choice([[], ["-h"], ["main", "local.git", "topic"]])
     elif command == "help":
         args = ["-h"]
+    elif command == "replace":
+        old, new = replace_oids
+        args = rng.choice([["-f", old, new], ["-l"], ["--format=long", "-l"],
+                           ["-d", old], ["-h"]])
+    elif command == "replace-read":
+        args = [replace_oids[0] + ":plain"]
+    elif command == "replace-read-disabled":
+        args = [replace_oids[0] + ":plain"]
     elif command == "refs":
         args = rng.choice([["verify"], ["verify", "--strict"],
                            ["verify", "--verbose"], ["verify", "-h"],
@@ -180,7 +203,12 @@ def command_case(rng, root, number, commands):
         args = rng.choice(choices)
     input_data = (b"alpha\nbeta\ngamma\n" if command == "column" else
                   b"Old Person <old@x>\n<only@x>\n" if "--stdin" in args else None)
-    argv = [command] + args
+    if command == "replace-read":
+        argv = ["show"] + args
+    elif command == "replace-read-disabled":
+        argv = ["--no-replace-objects", "show"] + args
+    else:
+        argv = [command] + args
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
     actual = normalize(run([NGIT] + argv, ng, input_data), ng)
     same_tree = state(ref) == state(ng)
@@ -218,7 +246,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

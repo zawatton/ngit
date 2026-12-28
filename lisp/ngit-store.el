@@ -989,6 +989,44 @@ table in NeLisp, so callers look lists up instead of iterating)."
                     (and (file-exists-p candidate) candidate)))
                 (ngit--repo-alternates repo)))))
 
+(defvar ngit--replace-stack nil
+  "Object names being followed through refs/replace, to stop cycles.")
+
+(defvar ngit--replace-packed-cache (make-hash-table :test 'equal)
+  "Cached packed-refs replacement presence, keyed by path and file stamp.")
+
+(defun ngit--replace-refs-present-p (repo base)
+  "Return non-nil when BASE has replacement refs in REPO."
+  (let* ((common (ngit-repo-commondir repo))
+         (directory (expand-file-name base common))
+         (packed (expand-file-name "packed-refs" common)))
+    (or (file-directory-p directory)
+        (when (file-exists-p packed)
+          (let* ((attrs (file-attributes packed))
+                 (stamp (list (nth 5 attrs) (nth 7 attrs)))
+                 (key (cons packed stamp))
+                 (cached (gethash key ngit--replace-packed-cache 'missing)))
+            (if (not (eq cached 'missing)) cached
+              (let ((found
+                     (with-temp-buffer
+                       (insert-file-contents packed)
+                       (search-forward (concat " " (file-name-as-directory base)) nil t))))
+                (puthash key found ngit--replace-packed-cache)
+                found)))))))
+
+(defun ngit--replace-object (repo hex object)
+  "Return OBJECT after applying a replacement ref for HEX, when enabled."
+  (let* ((base (or (getenv "GIT_REPLACE_REF_BASE") "refs/replace"))
+         (ref (concat (file-name-as-directory base) hex)))
+    (if (or (null object) (getenv "GIT_NO_REPLACE_OBJECTS")
+            (member hex ngit--replace-stack)
+            (not (ngit--replace-refs-present-p repo base)))
+        object
+      (let ((replacement (ngit-resolve-ref repo ref)))
+        (if (or (null replacement) (equal replacement hex)) object
+          (let ((ngit--replace-stack (cons hex ngit--replace-stack)))
+            (ngit-read-object repo (ngit-unhex replacement))))))))
+
 (defun ngit-read-object (repo bin)
   "Return (TYPE . DATA) for object BIN in REPO, or signal an error.
 Packs are searched before loose objects, as in git; the order only
@@ -999,17 +1037,19 @@ affects speed, since an object's content is fixed."
          ;; A listed loose object skips probing every pack.
          (loose (and (gethash (substring hex 2) (ngit-loose-names repo (substring hex 0 2)))
                      (ngit--read-loose repo hex))))
-    (or memory loose
-        (let ((hit (ngit--find-packed repo bin)))
-          (and hit (ngit--pack-entry repo (car hit) (ngit--pack-offset (car hit) (cdr hit)))))
-        (ngit--read-loose repo hex)
-        (seq-some (lambda (store) (ngit--read-loose store hex))
-                  (ngit--repo-alternates repo))
-        ;; Git knows the empty tree without its being stored.
-        (and (equal hex ngit-hash-empty-tree) (cons 'tree ""))
-        ;; Only a missing object can reach here; a partial clone fetches it.
-        (and (ngit--lazy-fetch repo hex) (ngit-read-object repo bin))
-        (error "fatal: Not a valid object name %s" hex))))
+    (ngit--replace-object
+     repo hex
+     (or memory loose
+         (let ((hit (ngit--find-packed repo bin)))
+           (and hit (ngit--pack-entry repo (car hit) (ngit--pack-offset (car hit) (cdr hit)))))
+         (ngit--read-loose repo hex)
+         (seq-some (lambda (store) (ngit--read-loose store hex))
+                   (ngit--repo-alternates repo))
+         ;; Git knows the empty tree without its being stored.
+         (and (equal hex ngit-hash-empty-tree) (cons 'tree ""))
+         ;; Only a missing object can reach here; a partial clone fetches it.
+         (and (ngit--lazy-fetch repo hex) (ngit-read-object repo bin))
+         (error "fatal: Not a valid object name %s" hex)))))
 
 (declare-function ngit-promisor-fetch "ngit-promisor")
 
