@@ -465,7 +465,7 @@ def one_apply(seed, case, ngit, git, keep):
     top = fresh()
     try:
         rng = random.Random("%s:apply:%d" % (seed, case))
-        mode = rng.choice(("traditional", "zero", "recount", "directory", "eof"))
+        mode = rng.choice(("traditional", "zero", "recount", "directory", "eof", "strip-two"))
         results, states = [], []
         if mode == "zero":
             base = b"alpha\nomega\n"
@@ -485,6 +485,11 @@ def one_apply(seed, case, ngit, git, keep):
             patch = (b"--- a/f\n+++ b/f\n@@ -1 +1 @@\n-alpha\n"
                      b"\\ No newline at end of file\n+omega\n\\ No newline at end of file\n")
             args = ["apply", "--inaccurate-eof", "patch.diff"]
+        elif mode == "strip-two":
+            base = b"alpha\nomega\n"
+            patch = (b"--- a/x/f\n+++ b/x/f\n@@ -1,2 +1,3 @@\n"
+                     b" alpha\n++++ body line\n omega\n")
+            args = ["apply", "-p2", "patch.diff"]
         else:
             base = b"alpha\nomega\n"
             patch = (b"--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n"

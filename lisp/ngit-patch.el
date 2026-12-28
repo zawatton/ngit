@@ -1431,13 +1431,26 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
 
 ;;;###autoload
 (defun ngit-cmd-apply (repo args &optional input)
-  (let ((option-names '("--directory" "--recount" "--unidiff-zero" "--inaccurate-eof")))
+  (let ((option-names '("--exclude" "--include" "--no-add" "--add" "--stat" "--no-stat"
+                        "--numstat" "--no-numstat" "--summary" "--no-summary" "--check" "--no-check"
+                        "--index" "--no-index" "--intent-to-add" "--cached" "--no-cached"
+                        "--unsafe-paths" "--apply" "--3way" "--no-3way" "--ours" "--theirs"
+                        "--union" "--whitespace" "--no-whitespace" "--ignore-space-change"
+                        "--no-ignore-space-change" "--ignore-whitespace" "--no-ignore-whitespace"
+                        "--reverse" "--no-reverse" "--unidiff-zero" "--no-unidiff-zero"
+                        "--reject" "--no-reject" "--allow-overlap" "--no-allow-overlap"
+                        "--verbose" "--no-verbose" "--quiet" "--no-quiet" "--inaccurate-eof"
+                        "--no-inaccurate-eof" "--recount" "--no-recount" "--directory" "--no-directory"
+                        "--allow-empty" "--no-allow-empty"))
+        (options-ended nil))
     (setq args
           (mapcar (lambda (arg)
-                    (let* ((equal-pos (and (string-match "\\`\\(--[^=]+\\)=" arg)
+                    (when (string= arg "--") (setq options-ended t))
+                    (let* ((equal-pos (and (not options-ended)
+                                           (string-match "\\`\\(--[^=]+\\)=" arg)
                                            (match-end 1)))
                            (prefix (if equal-pos (substring arg 0 equal-pos) arg))
-                           (matches (and (string-prefix-p "--" prefix)
+                           (matches (and (not options-ended) (string-prefix-p "--" prefix)
                                          (not (member prefix option-names))
                                          (seq-filter (lambda (name) (string-prefix-p prefix name))
                                                      option-names))))
