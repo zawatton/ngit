@@ -177,7 +177,7 @@ def command_case(rng, root, number, commands, forced=None):
             with open(os.path.join(setup, ".gitattributes"), "w", encoding="utf-8") as f:
                 f.write("plain source=worktree\n")
         if command in ("replace", "replace-read", "replace-read-disabled", "replace-convert", "replace-edit",
-                       "replace-fsck", "replace-repack", "replace-clone"):
+                       "replace-fsck", "replace-gc", "replace-repack", "replace-clone"):
             run(["git", "config", "user.name", "A"], setup)
             run(["git", "config", "user.email", "a@x"], setup)
             run(["git", "add", "plain"], setup)
@@ -202,7 +202,7 @@ def command_case(rng, root, number, commands, forced=None):
         shutil.rmtree(ng)
         shutil.copytree(setup, ref, symlinks=True)
         shutil.copytree(setup, ng, symlinks=True)
-        if command in ("replace", "replace-read", "replace-read-disabled", "replace-fsck", "replace-repack", "replace-clone"):
+        if command in ("replace", "replace-read", "replace-read-disabled", "replace-fsck", "replace-gc", "replace-repack", "replace-clone"):
             for base in (ref, ng):
                 run(["git", "replace", replace_oids[0], replace_oids[1]], base)
         if command == "for-each-repo":
@@ -280,6 +280,8 @@ def command_case(rng, root, number, commands, forced=None):
                            ["rev-list", "--count", oid]])
     elif command == "replace-fsck":
         args = ["--full"]
+    elif command == "replace-gc":
+        args = rng.choice([[], ["--aggressive"]])
     elif command == "replace-repack":
         args = ["-ad"]
     elif command == "replace-clone":
@@ -347,6 +349,8 @@ def command_case(rng, root, number, commands, forced=None):
         argv = ["--no-replace-objects"] + args
     elif command == "replace-fsck":
         argv = ["fsck"] + args
+    elif command == "replace-gc":
+        argv = ["gc"] + args
     elif command == "replace-repack":
         argv = ["repack"] + args
     elif command == "replace-clone":
@@ -381,7 +385,7 @@ def command_case(rng, root, number, commands, forced=None):
         ENV["GIT_EDITOR"] = "true"
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
     actual = normalize(run([NGIT] + argv, ng, input_data), ng)
-    if command == "replace-repack":
+    if command in ("replace-gc", "replace-repack"):
         old = replace_oids[0]
         original_ref = normalize(run(["git", "--no-replace-objects", "cat-file", "-p", old], ref), ref)
         original_ng = normalize(run([NGIT, "--no-replace-objects", "cat-file", "-p", old], ng), ng)
@@ -408,8 +412,8 @@ def command_case(rng, root, number, commands, forced=None):
                   actual[1] + original_ng[1] + check_ng[1],
                   actual[2] + original_ng[2] + check_ng[2])
     same_tree = state(ref, command in ("bugreport", "diagnose"),
-                      command == "replace-repack") == state(
-        ng, command in ("bugreport", "diagnose"), command == "replace-repack")
+                      command in ("replace-gc", "replace-repack")) == state(
+        ng, command in ("bugreport", "diagnose"), command in ("replace-gc", "replace-repack"))
     if command == "replace-clone":
         same_tree = (same_tree and
                      state(os.path.join(root, "ref", "clone"), False, True, True) ==
@@ -456,7 +460,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,refs-verify-populated,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,replace-fsck,replace-repack,replace-clone,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format,name-rev-all")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,refs-verify-populated,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,replace-fsck,replace-gc,replace-repack,replace-clone,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format,name-rev-all")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

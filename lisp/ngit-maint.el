@@ -495,8 +495,6 @@ have to cross objects that were only promised."
                                                   nil (list ref-lock)))
                     (ngit-delete-file (cdr item))
                     (ngit-unlock ref-lock)
-                    (ngit-maint--delete-empty-parents
-                     (file-name-directory (cdr item)) (expand-file-name "refs" common))
                     (ngit-ref-finish repo input))
                 (ngit-unlock ref-lock)))))))
     (aset repo 4 nil)))

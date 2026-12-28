@@ -112,6 +112,7 @@ CASES = [
     ("replace-read-disabled", ["cat-file", "-t", "HEAD"]),
     ("replace-read-disabled", ["log", "-1", "--format=%s", "HEAD"]),
     ("replace-fsck", ["--full"]),
+    ("replace-gc", []), ("replace-gc", ["--aggressive"]),
     ("replace-repack", ["-ad"]),
     ("replace-clone", ["--no-hardlinks", ".", "../clone"]),
     ("replace-convert", ["--convert-graft-file"]),
