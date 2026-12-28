@@ -89,7 +89,7 @@
           (ngit--die "fatal: bad revision '%s'" revision))
         (cons right (ngit-blame-range-excluded repo left))))))
 
-(defun ngit-blame-range-map-line (line script)
+(defun ngit-blame-range-map-line (line script &optional _old-lines _new-lines)
   "Map old LINE through SCRIPT, returning nil when it was deleted or moved."
   (let ((delta 0) (edits script) (answer nil) (done nil))
     (while (and edits (not done))
