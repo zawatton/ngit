@@ -126,6 +126,8 @@ def main():
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--range-only", action="store_true",
                     help="test just the A..B revision argument")
+    ap.add_argument("--color-only", action="store_true",
+                    help="test blame color and coloring settings only")
     args = ap.parse_args()
     if args.seeds < 1:
         print("blame-range-random: --seeds must be positive", file=sys.stderr)
@@ -139,16 +141,34 @@ def main():
         case_seed = seed + count
         try:
             repo, name, renamed = make_case(case_seed, count)
-            commands = ([ ["range-base..HEAD", "--", name],
-                          ["^range-base", "HEAD", "--", name],
-                          ["--since=2023-11-14T22:13:22Z", "HEAD", "--", name],
-                          ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", name],
-                          ["--until=2023-11-14T22:13:22Z", "HEAD", "--", name],
-                          ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", name],
-                          ["--first-parent", "HEAD", "--", name],
-                          ["--first-parent", "range-base..HEAD", "--", name] ]
-                        if args.range_only else
-                        [["--first-parent", "HEAD", "--", name],
+            if args.color_only:
+                commands = [["--color-lines", "HEAD", "--", name],
+                            ["--color-l", "HEAD", "--", name],
+                            ["--no-color-lines", "HEAD", "--", name],
+                            ["--no-color-l", "HEAD", "--", name],
+                            ["--color-by-age", "HEAD", "--", name],
+                            ["--color-b", "HEAD", "--", name],
+                            ["--no-color-by-age", "HEAD", "--", name],
+                            ["--no-color-b", "HEAD", "--", name],
+                            ["--color-lines", "--no-color-lines", "HEAD", "--", name],
+                            ["--color-by-age", "--no-color-by-age", "HEAD", "--", name],
+                            ["--color-by-age", "--porcelain", "HEAD", "--", name],
+                            ["annotate", "--color-lines", "HEAD", "--", name],
+                            ["annotate", "--color-by-age", "HEAD", "--", name],
+                            ["annotate", "--no-color-lines", "HEAD", "--", name],
+                            ["annotate", "--no-color-by-age", "HEAD", "--", name]]
+            elif args.range_only:
+                commands = [["range-base..HEAD", "--", name],
+                            ["^range-base", "HEAD", "--", name],
+                            ["--since=2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--until=2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", name],
+                            ["--first-parent", "HEAD", "--", name],
+                            ["--first-parent", "range-base..HEAD", "--", name]]
+            else:
+                commands = [
+                        ["--first-parent", "HEAD", "--", name],
                         ["-p", "range-base..HEAD", "--", name],
                         ["--first-parent", "range-base..HEAD", "--", name],
                         ["^range-base", "HEAD", "--", name],
@@ -178,18 +198,18 @@ def main():
                         ["--incremental", "HEAD", "--", name],
                         ["--color-by-age", "--porcelain", "HEAD", "--", name],
                         ["annotate", "--color-lines", "HEAD", "--", name],
-                        ["annotate", "--first-parent", "HEAD", "--", name]])
-            if not renamed:
+                        ["annotate", "--first-parent", "HEAD", "--", name]]
+            if not args.color_only and not renamed:
                 commands.extend([["--reverse", "range-base..HEAD", "--", name],
                                  ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
                                  ["--reverse", "range-base", "--", name],
                                  ["annotate", "--reverse", "range-base..HEAD", "--", name]])
             # Spread option coverage across cases while keeping 1,000-case runs practical.
-            selected = (commands if args.range_only else
+            selected = (commands if args.range_only or args.color_only else
                         random.Random(case_seed ^ 0xB1A6E).sample(commands, min(1, len(commands))))
             mismatches = []
             # Keep the first revision-range form in every full random case.
-            if not args.range_only:
+            if not args.range_only and not args.color_only:
                 range_args = ["range-base..HEAD", "--", name]
                 want = run(GIT, repo, ["blame"] + range_args)
                 got = run(args.ngit, repo, ["blame"] + range_args)
@@ -204,7 +224,15 @@ def main():
                 comparisons += 1
                 if want != got:
                     mismatches.append(options)
-            if args.range_only:
+            if args.color_only:
+                for setting in ("repeatedLines", "highlightRecent", "none"):
+                    git(repo, "config", "blame.coloring", setting)
+                    want = run(GIT, repo, ["blame", "HEAD", "--", name])
+                    got = run(args.ngit, repo, ["blame", "HEAD", "--", name])
+                    comparisons += 1
+                    if want != got:
+                        mismatches.append(["blame.coloring=" + setting])
+            if args.range_only or args.color_only:
                 if mismatches:
                     failures += 1
                     print("DIFF seed=%d case=%d args=%r" %
