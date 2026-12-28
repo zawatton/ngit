@@ -54,12 +54,17 @@ def case(seed, ngit, moves_only=False, copy_basic_only=False, mode=""):
                  for i in range(count)]
         copied = ["copied%03d-%s" % (i, "".join(r.choice("abcdefghijklmno0123456789")
                                                   for _ in range(40))) for i in range(2)]
+        copied2 = ["other%03d-%s" % (i, "".join(r.choice("abcdefghijklmno0123456789")
+                                                   for _ in range(40))) for i in range(2)]
         with open(os.path.join(repo, "f"), "w", newline="") as f:
             f.write("\n".join(lines) + "\n")
         with open(os.path.join(repo, "source"), "w", newline="") as f:
             f.write("\n".join(copied) + "\n")
+        with open(os.path.join(repo, "source2"), "w", newline="") as f:
+            f.write("\n".join(copied2) + "\n")
         git("add", "f")
         git("add", "source")
+        git("add", "source2")
         git("commit", "-qm", "base")
         moved = list(lines)
         for _ in range(r.randrange(1, 6)):
@@ -75,12 +80,14 @@ def case(seed, ngit, moves_only=False, copy_basic_only=False, mode=""):
         if r.random() < .3:
             at = r.randrange(len(moved))
             moved[at] = "edited-%d" % seed
-        moved.extend(copied)
+        moved.extend(copied + copied2)
         with open(os.path.join(repo, "f"), "w", newline="") as f:
             f.write("\n".join(moved) + "\n")
         with open(os.path.join(repo, "source"), "a", newline="") as f:
             f.write("source-edited-%d\n" % seed)
-        git("add", "f")
+        with open(os.path.join(repo, "source2"), "a", newline="") as f:
+            f.write("other-edited-%d\n" % seed)
+        git("add", "f", "source", "source2")
         git("commit", "-qm", "move")
         begin = r.randrange(1, len(moved) + 1)
         span = "%d,+%d" % (begin, r.randrange(1, 8))
