@@ -495,12 +495,14 @@ QUIET drops what it has to say."
 
 (defun ngit-am--commit (repo)
   "Commit the index with the mail's message and author (do_commit)."
+  (defvar ngit-am--quiltimport nil)
   ;; When pre-applypatch runs, git-am keeps its in-memory index across the
   ;; hook.  A hook may change the index file, but write_index_as_tree writes
   ;; the already loaded index back.
   (let* ((index (ngit-read-index repo)) (root (or (ngit-ct-root index) (ngit-ct-new)))
          (tree (ngit-ct-update repo root (aref index 0)))
-         (message (concat (ngit-am--get :msg) "\n")))
+         (message (ngit-am--get :msg))
+         (message (if ngit-am--quiltimport (concat message "\n") message)))
     (when (and (not (ngit-am--get :no-verify)) (ngit-hook-exists-p repo "pre-applypatch"))
       (when (/= (ngit-hook-run repo "pre-applypatch") 0) (ngit--die-with 1 ""))
       (ngit-write-index repo index (aref index 0) root))

@@ -3,6 +3,7 @@
 ;;; Code:
 
 (declare-function ngit-cmd-am "ngit-patch-am" (repo args))
+(defvar ngit-am--quiltimport)
 
 (defconst ngit-quiltimport--usage
   (concat "usage: git quiltimport [options]\n\n"
@@ -57,10 +58,11 @@
           (unless (file-readable-p path) (ngit--die "fatal: cannot open patch '%s'" path)))
         (dolist (path paths)
           (unless dry
-            (ngit-cmd-am repo (append (list "--quiet")
-                                      (and author (list (concat "--author=" author)))
-                                      (and keep (list "--keep-non-patch"))
-                                      (list path))))
+            (let ((ngit-am--quiltimport t))
+              (ngit-cmd-am repo (append (list "--quiet")
+                                        (and author (list (concat "--author=" author)))
+                                        (and keep (list "--keep-non-patch"))
+                                        (list path)))))
           (princ (concat (file-name-nondirectory path) "\n"))))
       0)))
 

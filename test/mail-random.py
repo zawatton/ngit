@@ -370,6 +370,50 @@ def one_quiltimport(seed, case, ngit, git, keep):
         raise
 
 
+def one_am(seed, case, ngit, git, keep):
+    top = fresh()
+    try:
+        results, states = [], []
+        for tool, label in ((git, "git"), (ngit, "ngit")):
+            folder = os.path.join(top, label)
+            os.mkdir(folder)
+            run([git, "init", "-q"], folder)
+            run([git, "config", "user.name", "A"], folder)
+            run([git, "config", "user.email", "a@example.test"], folder)
+            with open(os.path.join(folder, "f"), "w") as f:
+                f.write("base %d\n" % case)
+            run([git, "add", "f"], folder)
+            run([git, "commit", "-qm", "base"], folder)
+            with open(os.path.join(folder, "f"), "a") as f:
+                f.write("patch %d\n" % case)
+            run([git, "commit", "-qam", "change %d" % case], folder)
+            _, patch, _ = run([git, "format-patch", "--stdout", "-1"], folder)
+            with open(os.path.join(folder, "patch.mail"), "wb") as f:
+                f.write(patch)
+            run([git, "reset", "--hard", "-q", "HEAD~1"], folder)
+            args = ["am", "--quiet", "patch.mail"]
+            code, out, err = run([tool] + args, folder)
+            results.append((code, out, err))
+            states.append(repo_state(git, folder))
+        if results[0] == results[1] and states[0] == states[1]:
+            return True, top, args, results, states
+        print("seed %s case %d am" % (seed, case))
+        for label, x, y in zip(("status", "stdout", "stderr", "repo"),
+                               (*results[0], states[0]), (*results[1], states[1])):
+            if x != y:
+                print("  %s git=%r ngit=%r" % (label, x if label != "repo" else str(x)[:500],
+                                                 y if label != "repo" else str(y)[:500]))
+        if keep:
+            print("  kept %s" % top)
+        else:
+            shutil.rmtree(top)
+        return False, top, args, results, states
+    except Exception:
+        if not keep:
+            shutil.rmtree(top, ignore_errors=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
@@ -377,7 +421,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=100)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--commands", default="mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport")
+    parser.add_argument("--commands", default="mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport,am")
     a = parser.parse_args()
     seeds = []
     for part in a.seeds.split(","):
@@ -397,7 +441,8 @@ def main():
             continue
         command = random.Random("%s:%d:command" % (seed, case)).choice(a.commands.split(","))
         runner = {"mailinfo": one_mailinfo, "patch-id": one_patch_id,
-                   "get-tar-commit-id": one_get_tar, "quiltimport": one_quiltimport}.get(command, one)
+                   "get-tar-commit-id": one_get_tar, "quiltimport": one_quiltimport,
+                   "am": one_am}.get(command, one)
         ok, *_ = runner(seed, case, ngit, git, a.keep)
         total += 1
         failed += not ok
