@@ -261,6 +261,9 @@
                                         (ngit-repo-packs repo)))))
           (ngit-native-write-stderr
            (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
+        ;; Git's multi-pack bitmap needs EWAH reachability data for commits
+        ;; across packs. Do not publish an incomplete sidecar when that
+        ;; writer is unavailable; the MIDX itself remains valid.
         (ignore bitmap)
         (when stdin-packs
           (setq selected

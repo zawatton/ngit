@@ -63,6 +63,7 @@ midx-09	multi-pack-index repack --batch-size=1	batch size limit
 midx-10	multi-pack-index repack --bad	unknown option
 midx-11	multi-pack-index --object-dir=<dir> write	alternate object directory
 midx-12	multi-pack-index verify --bad	unknown option
+midx-13	multi-pack-index write --bitmap	write a multi-pack bitmap
 maintenance-01	maintenance run	default task set
 maintenance-02	maintenance run --task=commit-graph	commit graph task
 maintenance-03	maintenance run --task=loose-objects	loose object task
