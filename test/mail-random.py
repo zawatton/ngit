@@ -231,20 +231,44 @@ def one_patch_id(seed, case, ngit, git, keep):
             if os.path.exists(full) and rng.random() < .7:
                 with open(full, "a", encoding="utf-8") as f:
                     f.write("new %d\n" % rng.randrange(9))
-        if rng.random() < .3:
-            with open(os.path.join(source, paths[0]), "a", encoding="utf-8") as f:
-                f.write("mail-format %d\n" % case)
-            run(["git", "add", "-A"], source)
-            run(["git", "commit", "-qm", "change"], source)
-            _, patch, _ = run(["git", "format-patch", "--stdout", "-1"], source)
+        stream_kind = case % 6
+        if stream_kind in (0, 1, 2, 3, 4):
+            for n in range(3):
+                with open(os.path.join(source, paths[0]), "a", encoding="utf-8") as f:
+                    f.write("mail-format %d-%d\n" % (case, n))
+                run(["git", "add", "-A"], source)
+                run(["git", "commit", "-qm", "change %d" % n], source)
+            if stream_kind == 0:
+                _, patch, _ = run(["git", "log", "-p", "-3"], source)
+            elif stream_kind == 1:
+                _, patch, _ = run(["git", "show", "--format=fuller", "HEAD"], source)
+            elif stream_kind == 2:
+                _, patch, _ = run(["git", "format-patch", "--stdout", "HEAD~3"], source)
+            elif stream_kind == 3:
+                _, ids, _ = run(["git", "rev-list", "--max-count=3", "HEAD"], source)
+                _, patch, _ = run(["git", "diff-tree", "-p", "--stdin"], source, ids)
+            else:
+                os.chmod(os.path.join(source, paths[0]), 0o755)
+                run(["git", "add", "-A"], source)
+                run(["git", "commit", "-qm", "mode only"], source)
+                _, patch, _ = run(["git", "show", "--format=fuller", "HEAD"], source)
         else:
-            _, patch, _ = run(["git", "diff"], source)
-        opts = [rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else []
+            with open(os.path.join(source, paths[0]), "wb") as f:
+                f.write(b"binary\x00\xff\x01\n")
+            run(["git", "add", "-A"], source)
+            run(["git", "commit", "-qm", "binary"], source)
+            _, patch, _ = run(["git", "show", "--binary", "--format=fuller", "HEAD"], source)
+        config_mode = case % 3
+        opts = [] if config_mode else ([rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else [])
         results = []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
             os.mkdir(folder)
             run(["git", "init", "-q", "--object-format=" + object_format], folder)
+            if config_mode == 1:
+                run(["git", "config", "patchid.stable", "true"], folder)
+            elif config_mode == 2:
+                run(["git", "config", "patchid.verbatim", "true"], folder)
             results.append(run([tool, "patch-id"] + opts, folder, patch))
         if results[0] == results[1]:
             return True, top, ["patch-id"] + opts, results, []
