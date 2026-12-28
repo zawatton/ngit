@@ -199,6 +199,11 @@ def one_mailinfo(seed, case, ngit, git, keep):
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
             os.mkdir(folder)
+            run([git, "init", "-q"], folder)
+            if case % 2 == 0:
+                run([git, "config", "mailinfo.scissors", "true"], folder)
+                if b">8" not in mail:
+                    mail += b"\n------------------------ >8 ------------------------\ndiscarded tail\n"
             code, out, err = run([tool, "mailinfo"] + opts + ["msg", "patch"], folder, mail)
             results.append((code, out, err))
             states.append(snapshot(folder))
