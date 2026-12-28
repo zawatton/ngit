@@ -58,6 +58,10 @@ def one_case(ngit, seed, keep):
         if p.returncode: raise RuntimeError(p.stderr.decode())
         exported = run(["git", "-C", source, "fast-export", "--all"], root)
         if exported.returncode: raise RuntimeError(exported.stderr.decode())
+        ngit_exported = run([ngit, "-C", source, "fast-export", "--all"], root)
+        if ngit_exported.returncode: raise RuntimeError("ngit export: " + ngit_exported.stderr.decode())
+        if (exported.stdout, exported.stderr) != (ngit_exported.stdout, ngit_exported.stderr):
+            raise RuntimeError("fast-export streams differ")
         mark_ids = re.findall(rb"^mark (:[0-9]+)$", exported.stdout, re.M)
         blob_ids = re.findall(rb"^blob\nmark (:[0-9]+)$", exported.stdout, re.M)
         stream = exported.stdout
