@@ -187,10 +187,7 @@
         (let ((text
                (let ((ngit--out nil))
                  (ngit--cmd-log-impl
-                  repo (append options (list "--no-walk=unsorted") found
-                               (and (not suppress)
-                                    (append (list "--")
-                                            (delete-dups (mapcar #'car (nreverse ranges)))))))
+                  repo (append options (list "--no-walk=unsorted") found))
                  (apply #'concat (nreverse ngit--out)))))
           (if graph
               (dolist (line (split-string text "\n" t))
