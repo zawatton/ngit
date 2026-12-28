@@ -1,0 +1,41 @@
+;;; ngit-help.el --- git help command -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(defconst ngit-help--guides
+  '("core-tutorial" "credentials" "cvs-migration" "diffcore" "everyday"
+    "faq" "glossary" "namespaces" "remote-helpers" "submodules"
+    "tutorial" "tutorial-2" "workflows"))
+
+(defun ngit-cmd-help (_repo args)
+  "List ngit commands or name the installed manual page for ARGS."
+  (cond
+   ((member "-h" args) (ngit--option-help "help"))
+   ((member "--help" args) (ngit--option-help "help"))
+   ((or (member "-g" args) (member "--guides" args))
+    (ngit--emit
+     "Git concept guides (manual pages):\n"
+     (mapconcat (lambda (name) (concat "   " name "\n"))
+                ngit-help--guides "")
+     "Read a guide with: man git<guide>\n")
+    0)
+   ((or (member "-a" args) (member "--all" args))
+    (ngit--emit "ngit command names:\n"
+                (mapconcat (lambda (entry) (concat "   " (car entry) "\n"))
+                           (sort (copy-sequence ngit--commands)
+                                 (lambda (a b) (string< (car a) (car b)))) "")
+                "Read a command manual with: man git-<command>\n")
+    0)
+   ((null args)
+    (ngit--emit "Use 'ngit help <command>' to name an installed manual page.\n")
+    0)
+   ((string-prefix-p "-" (car args))
+    (ngit--option-error "help" (car args) "error: unknown option `%s'"
+                        (substring (car args) 1)))
+   (t
+    (ngit--emit (format "Read the installed manual page with: man git-%s\n"
+                        (car args)))
+    0)))
+
+(provide 'ngit-help)
+;;; ngit-help.el ends here

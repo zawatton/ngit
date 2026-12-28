@@ -102,7 +102,7 @@ already written what precedes the failure."
   "Return the option parser label for COMMAND and ARGS."
   (unless (member command '("add" "commit" "rm" "mv" "status" "reset"
                             "restore" "switch" "checkout" "branch" "tag"
-                            "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "grep" "blame" "describe" "for-each-ref" "cat-file"
+                            "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "help" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
                             "stash" "diff" "symbolic-ref"))
@@ -950,6 +950,10 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-request-pull)
   (ngit-cmd-request-pull repo args))
 
+(defun ngit-cli-help (repo args)
+  (require 'ngit-help)
+  (ngit-cmd-help repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("column" . ngit-cli-column)
@@ -957,6 +961,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("for-each-repo" . ngit-cli-for-each-repo)
     ("hook" . ngit-cli-hook)
     ("request-pull" . ngit-cli-request-pull)
+    ("help" . ngit-cli-help)
     ("init-db" . ngit-cmd-init)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)

@@ -1307,6 +1307,28 @@
      "\n"
      "    -p                    show patch text as well\n"
      "\n")
+    ("help"
+     "usage: git help [-a|--all] [--[no-]verbose] [--[no-]external-commands] [--[no-]aliases]\n"
+     "   or: git help [[-i|--info] [-m|--man] [-w|--web]] [<command>|<doc>]\n"
+     "   or: git help [-g|--guides]\n"
+     "   or: git help [-c|--config]\n"
+     "   or: git help [--user-interfaces]\n"
+     "   or: git help [--developer-interfaces]\n"
+     "\n"
+     "    -a, --all             print all available commands\n"
+     "    --[no-]external-commands\n"
+     "                          show external commands in --all\n"
+     "    --[no-]aliases        show aliases in --all\n"
+     "    -m, --[no-]man        show man page\n"
+     "    -w, --[no-]web        show manual in web browser\n"
+     "    -i, --[no-]info       show info page\n"
+     "    -v, --[no-]verbose    print command description\n"
+     "    -g, --guides          print list of useful guides\n"
+     "    --user-interfaces     print list of user-facing repository, command and file interfaces\n"
+     "    --developer-interfaces\n"
+     "                          print list of file formats, protocols and other developer interfaces\n"
+     "    -c, --config          print all configuration variable names\n"
+     "\n")
     ("check-mailmap"
      "usage: git check-mailmap [<options>] <contact>...\n"
      "\n"
@@ -3151,6 +3173,7 @@
     ("for-each-repo" . stdout)
     ("hook run" . stdout)
     ("request-pull" . stdout)
+    ("help" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3162,6 +3185,7 @@
     ("for-each-repo" "--config=" "--keep-going" "--no-keep-going")
     ("hook run" "--ignore-missing" "--no-ignore-missing" "--to-stdin=")
     ("request-pull" "-p")
+    ("help" "-a" "--all" "--verbose" "--no-verbose" "--external-commands" "--no-external-commands" "--aliases" "--no-aliases" "-m" "--man" "--no-man" "-w" "--web" "--no-web" "-i" "--info" "--no-info" "-v" "-g" "--guides" "-c" "--config" "--user-interfaces" "--developer-interfaces")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
