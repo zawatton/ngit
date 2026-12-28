@@ -268,7 +268,7 @@
     (while args
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "fast-import"))
-              ((member arg '("--quiet" "-q")) (setq quiet t))
+              ((equal arg "--quiet") (setq quiet t))
               ((equal arg "--stats") (setq stats t))
               ((equal arg "--import-marks") (setq import-marks (pop args)))
               ((equal arg "--export-marks") (setq export-marks (pop args)))
@@ -290,7 +290,7 @@
                    (string-prefix-p "--active-branches=" arg)
                    (string-prefix-p "--date-format=" arg)))
               ((member arg '("--force" "--allow-unsafe-features")))
-              (t (ngit--die-with 129 "fatal: unknown option: %s" arg)))))
+              (t (ngit--die-with 128 "fatal: unknown option %s" arg)))))
     (let* ((input (ngit-native-read-stdin))
            (pos 0)
            (ngit-fast-import--marks (make-hash-table :test 'equal)))
