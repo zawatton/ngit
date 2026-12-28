@@ -133,6 +133,17 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (b (ngit-blame--blob repo (aref new 2) (aref new 1))))
     (ngit-blame-diff ngit-blame--diff-state (aref old 2) a (aref new 2) b)))
 
+(defun ngit-blame--queue-ranges (pending queue origin ranges)
+  "Add RANGES for ORIGIN to PENDING and return the updated QUEUE."
+  (let* ((key (concat (ngit--c-hex (aref origin 0)) ":" (aref origin 1)))
+         (old (gethash key pending)))
+    (puthash key (if old (append ranges old) ranges) pending)
+    (if old queue
+      (let ((before nil) (tail queue) (date (ngit--c-date (aref origin 0))))
+        (while (and tail (>= (ngit--c-date (aref (car tail) 0)) date))
+          (push (pop tail) before))
+        (append (nreverse before) (cons origin tail))))))
+
 (defun ngit-blame--assign (repo start selected owners)
   "Assign SELECTED (FINAL . SOURCE) lines starting at origin START."
   (let ((pending (make-hash-table :test 'equal)) (queue nil))
@@ -180,28 +191,33 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (setq passed (car split) remain (cdr split))))
                 (setq lines remain)
                 (when passed
-                  (let* ((pk (concat (ngit--c-hex (aref po 0)) ":" (aref po 1)))
-                         (old (gethash pk pending)))
-                    (puthash pk (if old (append passed old) passed) pending)
-                    (unless old
-                      ;; Keep newest suspects first so merge contributions coalesce.
-                      (let ((before nil) (tail queue) (date (ngit--c-date (aref po 0))))
-                        (while (and tail (>= (ngit--c-date (aref (car tail) 0)) date))
-                          (push (pop tail) before))
-                        (setq queue (append (nreverse before) (cons po tail)))))))))))
+                  ;; Keep newest suspects first so merge contributions coalesce.
+                  (setq queue (ngit-blame--queue-ranges pending queue po passed)))))))
         ;; Load the potentially expensive move search only for -M/-C runs.
         (when (and lines (or ngit-blame--move-score ngit-blame--copy-level))
           (require 'ngit-blame-move)
-          (let ((matches (ngit-blame-move-search repo origin parents lines nil)))
-            (dolist (match matches)
-              (let ((final (nth 0 match)) (parent (nth 1 match))
-                    (source (nth 2 match)) (count (nth 3 match)))
-                (dotimes (i count)
-                  (aset owners (+ final i) (cons parent (+ source i))))
-                (setq lines
-                      (seq-remove (lambda (r)
-                                    (and (= (car r) final) (= (nth 2 r) count)))
-                                  lines))))))
+          (let* ((new (ngit-blame--lines (ngit-blame--blob repo (aref origin 2) (aref origin 1))))
+                 (move (and ngit-blame--move-score
+                            (ngit-blame-move-search
+                             repo origin (delq nil (mapcar #'cdr parents)) new lines
+                             ngit-blame--move-score))))
+            (when move
+              (setq lines (cdr move))
+              (dolist (assignment (car move))
+                (setq queue (ngit-blame--queue-ranges
+                             pending queue (car assignment) (list (cadr assignment))))))
+            (when ngit-blame--copy-level
+              (dolist (pair parents)
+                (when lines
+                  (let ((copy (ngit-blame-move-copy-pass
+                               repo (car pair) c (aref origin 1) new lines
+                               ngit-blame--copy-score ngit-blame--copy-level)))
+                    (setq lines (cdr copy))
+                    (dolist (group (car copy))
+                      (let ((source (ngit-blame--origin repo (nth 0 group) (nth 1 group))))
+                        (when source
+                          (setq queue (ngit-blame--queue-ranges
+                                       pending queue source (nth 2 group))))))))))))
         (when (and ngit-blame--report lines)
           (funcall ngit-blame--report origin lines))
         (dolist (range lines)
