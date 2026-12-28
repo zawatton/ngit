@@ -364,7 +364,20 @@ As in Git, a file does not come from a symbolic link or the reverse."
     (lambda (origin lines)
       (let ((h (ngit--c-hex (aref origin 0))))
         (ngit-parse-commit-object repo (aref origin 0))
-        (dolist (range (sort (copy-sequence lines) (lambda (a b) (< (nth 1 a) (nth 1 b)))))
+        (let ((ranges nil))
+          (dolist (range (sort (copy-sequence lines)
+                               (lambda (a b) (< (nth 1 a) (nth 1 b)))))
+            (let ((last (car ranges)))
+              (if (and last
+                       (= (+ (nth 1 last) (nth 2 last)) (nth 1 range))
+                       (= (+ (car last) (nth 2 last)) (car range))
+                       (eq (and ngit-blame--line-ignored
+                                (aref ngit-blame--line-ignored (car last)))
+                           (and ngit-blame--line-ignored
+                                (aref ngit-blame--line-ignored (car range)))))
+                  (setcar (nthcdr 2 last) (+ (nth 2 last) (nth 2 range)))
+                (push (copy-sequence range) ranges))))
+          (dolist (range (nreverse ranges))
           (ngit--emit h " " (number-to-string (1+ (nth 1 range))) " "
                       (number-to-string (1+ (car range))) " "
                       (number-to-string (nth 2 range)) "\n")
@@ -374,7 +387,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
           (when (aref origin 4)
             (ngit--emit "previous " (ngit--c-hex (aref (aref origin 4) 0)) " "
                         (ngit-quote-path (aref (aref origin 4) 1)) "\n"))
-          (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n"))))))
+          (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n")))))))
 
 (defun ngit-cmd-blame (repo args)
   (let ((short nil) (email 'unset) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
