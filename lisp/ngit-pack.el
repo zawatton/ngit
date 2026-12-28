@@ -31,6 +31,9 @@
 (defconst ngit-pack--native-loose-threshold (* 64 1024)
   "Minimum compressed loose-object size for native pack emission.")
 
+(defconst ngit-pack--index-pack-usage
+  "usage: git index-pack [-v] [-o <index-file>] [--keep | --keep=<msg>] [--[no-]rev-index] [--verify] [--strict[=<msg-id>=<severity>...]] [--fsck-objects[=<msg-id>=<severity>...]] (<pack-file> | --stdin [--fix-thin] [<pack-file>])\n")
+
 (defun ngit-pack--u32 (v)
   (unibyte-string (logand (ash v -24) 255) (logand (ash v -16) 255)
                   (logand (ash v -8) 255) (logand v 255)))
@@ -960,7 +963,10 @@ for one whose index is not needed either."
                    nil nil t)
     (ngit-native-object-id type data)))
 
-(defun ngit-pack--scan (path &optional object-format)
+(defvar ngit-pack--thin-bases nil
+  "External base objects discovered while fixing a thin pack.")
+
+(defun ngit-pack--scan (path &optional object-format repo)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
 DEPTH BASE-OID CRC]."
@@ -1000,6 +1006,21 @@ DEPTH BASE-OID CRC]."
             (aset r 6 stored) (aset r 7 (aref r 4)) (aset r 9 0)
             (aset r 8 (ngit-pack--object-id stored (aref r 7) algorithm))
             (puthash (aref r 8) r by-oid))))
+      (when repo
+        (let ((seen (make-hash-table :test 'equal)))
+          (dolist (r records)
+            (when (and (eq (aref r 2) 'ref-delta)
+                       (not (gethash (aref r 5) by-oid))
+                       (not (gethash (aref r 5) seen)))
+              (let ((base (condition-case nil
+                              (ngit-read-object repo (aref r 5))
+                            (error nil))))
+                (when base
+                  (let* ((type (car base)) (data (cdr base)) (oid (aref r 5))
+                         (record (vector nil nil type (length data) data nil type data oid 0 nil nil)))
+                    (puthash oid record by-oid)
+                    (puthash oid t seen)
+                    (push (list type data oid) ngit-pack--thin-bases))))))))
       (let ((progress t))
         (while progress
           (setq progress nil)
@@ -1035,6 +1056,77 @@ DEPTH BASE-OID CRC]."
       (ngit-write-file tmp bytes)
       (ngit-rename-file tmp idx-path t))
     (cons (ngit-hex sum) records)))
+
+(defun ngit-pack--write-reverse-index (repo idx-path)
+  "Write IDX-PATH's reverse index if its pack does not already have one."
+  (let* ((pack (ngit--open-pack idx-path))
+         (count (aref pack 2))
+         (reverse-path (concat (file-name-sans-extension idx-path) ".rev")))
+    (unless (file-exists-p reverse-path)
+      (let* ((data (make-string (+ 12 ngit-hash-raw (* 4 count)) 0))
+             (size (ngit-native-file-size idx-path))
+             ordered)
+        (dotimes (pos count)
+          (push (logior (ash (ngit--pack-offset pack pos) 32) pos) ordered))
+        (store-substring data 0 "RIDX")
+        (store-substring data 4 (ngit-pack--u32 1))
+        (store-substring data 8 (ngit-pack--u32 (if (= ngit-hash-raw 32) 2 1)))
+        (let ((cursor 12))
+          (dolist (entry (sort ordered #'<))
+            (store-substring data cursor (ngit-pack--u32 (logand entry #xffffffff)))
+            (setq cursor (+ cursor 4)))
+          (store-substring data cursor
+                           (ngit-native-read-bytes idx-path (- size (* 2 ngit-hash-raw))
+                                                  ngit-hash-raw)))
+        (ngit-write-file reverse-path (concat data (ngit-native-hash data)) t nil #o444)
+        (ngit-repo-adjust-shared-permissions repo reverse-path)))))
+
+(defun ngit-pack--append-bytes (path bytes)
+  "Append BYTES to PATH using the native file interface."
+  (let* ((fd (ngit-native-fd-open path #o2001 (ngit-native-creation-mode #o666)))
+         (owner (ngit-native--buffer 0 (length bytes))))
+    (when (< fd 0) (error "ngit: cannot append to %s (errno %d)" path (- fd)))
+    (unwind-protect
+        (progn
+          (ptr-write-bytes (nl-ffi-memory-address owner) bytes)
+          (ngit-pack--write-pointer fd (nl-ffi-memory-address owner) (length bytes)))
+      (ngit-native-fd-close fd))))
+
+(defun ngit-pack--fix-thin (path repo)
+  "Append missing REF_DELTA bases to thin pack PATH from REPO."
+  (let ((ngit-pack--thin-bases nil))
+    (ngit-pack--scan path nil repo)
+    (when ngit-pack--thin-bases
+      (let* ((size (ngit-native-file-size path))
+             (header (ngit-native-read-bytes path 0 12))
+             (count (ngit--be32 header 8))
+             (fixed (concat path ".fixed"))
+             (fd (ngit-pack--open-output fixed)))
+        (unwind-protect
+            (progn
+              (ngit-pack--write-bytes
+               fd (concat (substring header 0 8)
+                          (ngit-pack--u32 (+ count (length ngit-pack--thin-bases)))))
+              (ngit-pack--copy-range path fd 12 (- size 12 ngit-hash-raw))
+              (dolist (base (nreverse ngit-pack--thin-bases))
+                (ngit-pack--compress-entry fd (nth 1 base) (ngit-pack--compression-level repo)
+                                          (ngit-pack--entry-header (car base)
+                                                                   (length (nth 1 base)))))
+              (ngit-native-fd-close fd)
+              (setq fd nil))
+          (when fd (ngit-native-fd-close fd)))
+        (let* ((payload (ngit-native-file-size fixed))
+               (checksum (if (equal ngit-hash-name "sha1")
+                             (ngit-pack--sha1-file fixed payload)
+                           (ngit-pack--hash-bytes ngit-hash-name
+                                                  (ngit-native-read-bytes fixed 0 payload)))))
+          (ngit-pack--append-bytes fixed checksum))
+        (ngit-native-close fixed)
+        (ngit-native-close path)
+        (remhash path ngit-native--sizes)
+        (ngit-delete-file path)
+        (ngit-rename-file fixed path t)
+        (remhash path ngit-native--sizes)))))
 
 (defun ngit-pack--copy-stdin-raw (fd)
   "Copy fd 0 byte-for-byte to FD using an external buffer."
@@ -1097,13 +1189,22 @@ DEPTH BASE-OID CRC]."
       0)))
 
 (defun ngit-cmd-index-pack (repo args)
-  (let ((stdin nil) path)
+  (when (member "-h" args)
+    (ngit-native-write-stderr ngit-pack--index-pack-usage)
+    (ngit--die-with 129 ""))
+  (let ((stdin nil) (fix-thin nil) (rev-index t) path)
     (dolist (a args)
       (cond ((string= a "--stdin") (setq stdin t))
+            ((string= a "--fix-thin") (setq fix-thin t))
+            ((string= a "--no-rev-index") (setq rev-index nil))
+            ((string= a "--rev-index") (setq rev-index t))
             ((member a '("--strict")) nil)
             ((string-prefix-p "-" a) (ngit--die "fatal: unsupported index-pack option %s" a))
             (path (ngit--die "fatal: too many pack files"))
             (t (setq path (expand-file-name a)))))
+    (when (and fix-thin (not stdin))
+      (ngit-native-write-stderr ngit-pack--index-pack-usage)
+      (ngit--die-with 129 ""))
     (if stdin
         (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
                (_ (ngit-repo-make-directory repo dir))
@@ -1114,6 +1215,7 @@ DEPTH BASE-OID CRC]."
               (progn
                 (ngit-pack--copy-stdin-raw fd)
                 (ngit-native-fd-close fd) (setq fd nil)
+                (when fix-thin (ngit-pack--fix-thin tmp repo))
                 ;; Validate and build the index entirely under temporary
                 ;; names before publishing either file.
                 (let* ((result (ngit-pack--index-pack tmp tmp-idx))
@@ -1127,6 +1229,7 @@ DEPTH BASE-OID CRC]."
                       (ngit--adjust-shared-permissions file shared)))
                   (if (file-exists-p pack) (ngit-delete-file tmp) (ngit-rename-file tmp pack))
                   (ngit-rename-file tmp-idx idx t)
+                  (when rev-index (ngit-pack--write-reverse-index repo idx))
                   (ngit--emit "pack\t" hex "\n")))
             (when fd (ngit-native-fd-close fd))
             (when (file-exists-p tmp) (ngit-delete-file tmp))
@@ -1134,6 +1237,7 @@ DEPTH BASE-OID CRC]."
       (unless path (ngit--die "fatal: index-pack requires a pack file"))
       (let* ((idx (concat (substring path 0 -5) ".idx"))
              (result (ngit-pack--index-pack path idx)))
+        (when rev-index (ngit-pack--write-reverse-index repo idx))
         (ngit--emit (car result) "\n")))
     0))
 

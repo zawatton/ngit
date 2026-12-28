@@ -626,6 +626,75 @@ def one_case(ngit, seed, number, keep):
                 print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
                 return False
+        thin_source = os.path.join(root, "thin-source")
+        os.mkdir(thin_source)
+        run(["git", "init", "-q", "-b", "main", thin_source], thin_source)
+        with open(os.path.join(thin_source, "large"), "wb") as stream:
+            stream.write(b"0123456789abcdef" * 20000 + b"\n")
+        run(["git", "add", "large"], thin_source)
+        run(["git", "commit", "-qm", "thin base"], thin_source)
+        thin_base = run(["git", "rev-parse", "HEAD"], thin_source).stdout.strip()
+        with open(os.path.join(thin_source, "large"), "wb") as stream:
+            stream.write(b"0123456789abcdef" * 10000 + b"X" + b"0123456789abcdef" * 10000 + b"\n")
+        run(["git", "add", "large"], thin_source)
+        run(["git", "commit", "-qm", "thin tip"], thin_source)
+        thin_tip = run(["git", "rev-parse", "HEAD"], thin_source).stdout.strip()
+        thin = subprocess.run(["git", "pack-objects", "--stdout", "--thin", "--revs"],
+                              cwd=thin_source, env=ENV,
+                              input=thin_tip + b"\n^" + thin_base + b"\n",
+                              capture_output=True, timeout=60)
+        if thin.returncode:
+            print("seed=%d case=%d index-pack-thin-seed" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        thin_ref = os.path.join(root, "thin-ref.git")
+        thin_ngit = os.path.join(root, "thin-ngit.git")
+        shutil.copytree(os.path.join(thin_source, ".git"), thin_ref)
+        shutil.copytree(os.path.join(thin_source, ".git"), thin_ngit)
+        a = subprocess.run(["git", "--git-dir=" + thin_ref, "index-pack", "--stdin", "--fix-thin"],
+                           cwd=root, env=ENV, input=thin.stdout, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "--git-dir=" + thin_ngit, "index-pack", "--stdin", "--fix-thin"],
+                           cwd=root, env=ENV, input=thin.stdout, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d index-pack-fix-thin" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        def thin_state(repo):
+            pack_dir = os.path.join(repo, "objects", "pack")
+            return sorted((name, open(os.path.join(pack_dir, name), "rb").read())
+                          for name in os.listdir(pack_dir))
+        if thin_state(thin_ref) != thin_state(thin_ngit):
+            print("seed=%d case=%d index-pack-fix-thin-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        no_rev_ref = os.path.join(root, "thin-no-rev-ref.git")
+        no_rev_ngit = os.path.join(root, "thin-no-rev-ngit.git")
+        shutil.copytree(os.path.join(thin_source, ".git"), no_rev_ref)
+        shutil.copytree(os.path.join(thin_source, ".git"), no_rev_ngit)
+        a = subprocess.run(["git", "--git-dir=" + no_rev_ref, "index-pack", "--stdin",
+                            "--fix-thin", "--no-rev-index"], cwd=root, env=ENV,
+                           input=thin.stdout, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "--git-dir=" + no_rev_ngit, "index-pack", "--stdin",
+                            "--fix-thin", "--no-rev-index"], cwd=root, env=ENV,
+                           input=thin.stdout, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d index-pack-no-rev-index" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if thin_state(no_rev_ref) != thin_state(no_rev_ngit):
+            print("seed=%d case=%d index-pack-no-rev-index-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        a = subprocess.run(["git", "index-pack", "-h"], cwd=root, env=ENV,
+                           capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "index-pack", "-h"], cwd=root, env=ENV,
+                           capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d index-pack-help" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         if keep:
             print("kept=" + root)
         else:
