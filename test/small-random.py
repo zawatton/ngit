@@ -126,6 +126,15 @@ def command_case(rng, root, number, commands):
                 f.write("child\n")
             run(["git", "-C", nested, "add", "child"], root)
             run(["git", "-C", nested, "commit", "-m", "child"], root)
+        if command == "check-attr-source":
+            run(["git", "config", "user.name", "A"], setup)
+            run(["git", "config", "user.email", "a@x"], setup)
+            with open(os.path.join(setup, ".gitattributes"), "w", encoding="utf-8") as f:
+                f.write("plain source=committed\n")
+            run(["git", "add", ".gitattributes"], setup)
+            run(["git", "commit", "-m", "attributes"], setup)
+            with open(os.path.join(setup, ".gitattributes"), "w", encoding="utf-8") as f:
+                f.write("plain source=worktree\n")
         if command in ("replace", "replace-read", "replace-read-disabled", "replace-convert", "replace-edit"):
             run(["git", "config", "user.name", "A"], setup)
             run(["git", "config", "user.email", "a@x"], setup)
@@ -247,6 +256,10 @@ def command_case(rng, root, number, commands):
                            ["--no-warn-embedded-repo", "plain"],
                            ["--warn-embedded-repo", "nested"],
                            ["--no-warn-embedded-repo", "nested"], ["-h"]])
+    elif command == "check-attr-source":
+        args = rng.choice([["--source", "HEAD", "source", "plain"],
+                           ["--source=HEAD", "source", "plain"],
+                           ["--source", "HEAD", "-a", "plain"]])
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
@@ -271,6 +284,8 @@ def command_case(rng, root, number, commands):
         argv = ["commit"] + args
     elif command == "add-options":
         argv = ["add"] + args
+    elif command == "check-attr-source":
+        argv = ["check-attr"] + args
     else:
         argv = [command] + args
     if command == "replace-edit":
@@ -322,7 +337,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options,add-options")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options,add-options,check-attr-source")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

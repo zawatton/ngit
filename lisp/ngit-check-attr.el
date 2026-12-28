@@ -22,7 +22,7 @@
                  ngit-check-attr--usage))
 
 (defun ngit-cmd-check-attr (repo args)
-  (let (all stdin nul names paths separated
+  (let (all stdin nul names paths separated source
         (ngit--attr-index-only nil))
     (while args
       (let ((arg (pop args)))
@@ -33,6 +33,10 @@
          ((member arg '("--cached" "--no-cached")) (setq ngit--attr-index-only (equal arg "--cached")))
          ((member arg '("--stdin" "--no-stdin")) (setq stdin (equal arg "--stdin")))
          ((equal arg "-z") (setq nul t))
+         ((equal arg "--source")
+          (unless args (ngit-check-attr--usage-error "option '--source' requires a value"))
+          (setq source (pop args)))
+         ((string-prefix-p "--source=" arg) (setq source (substring arg 9)))
          ((equal arg "-h") (ngit-check-attr--usage-error nil))
          ((string-prefix-p "-" arg)
           (ngit--die-with 129 "ngit: check-attr: unsupported option %s" arg))
@@ -57,7 +61,13 @@
           (push (decode-coding-string (if quoted (car quoted) line) 'utf-8) paths)))
       (setq paths (nreverse paths)))
     (let ((top (ngit-repo-toplevel repo))
-          (query (if all 'all (delete-dups (copy-sequence names)))))
+          (query (if all 'all (delete-dups (copy-sequence names))))
+          (ngit--attr-source-tree
+           (when source
+             (let* ((hex (ngit-rev-parse repo source))
+                    (tree (ngit-rev-lookup-tree repo hex)))
+               (unless tree (ngit--die "error: '%s' does not resolve to a tree" source))
+               (if (= (length tree) 40) (ngit-unhex tree) tree)))))
       (dolist (p paths)
         (let* ((bp (encode-coding-string p 'utf-8))
                (path (if top (encode-coding-string (file-relative-name (expand-file-name p) top) 'utf-8)
