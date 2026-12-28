@@ -2,10 +2,38 @@
 
 ;;; Code:
 
+(defun ngit-hook-command--subcommand-error (message)
+  "Report a root hook subcommand error MESSAGE with Git's usage line."
+  (ngit-native-write-stderr
+   (format "error: %s\nusage: git hook run [--ignore-missing] [--to-stdin=<path>] <hook-name> [-- <hook-args>]\n\n"
+           message))
+  (ngit--die-with 129 ""))
+
+(defun ngit-hook-command--stdin (path)
+  "Read hook input from PATH, preserving Git's open failure diagnostics."
+  (condition-case err
+      (with-temp-buffer
+        (insert-file-contents-literally path)
+        (buffer-string))
+    (file-error
+     (ngit-native-write-stderr
+      (format "fatal: could not open '%s' for reading: %s\n"
+              path (or (nth 2 err) "No such file or directory")))
+     (ngit--die-with 128 ""))))
+
+(defun ngit-hook-command--run-usage ()
+  "Write error usage for `hook run' and stop with Git's status."
+  (require 'ngit-cli-usage)
+  (ngit-native-write-stderr (ngit-cli--usage-text "hook run"))
+  (ngit--die-with 129 ""))
+
 (defun ngit-cmd-hook (repo args)
   "Run a hook subcommand from ARGS in REPO."
-  (unless (equal (pop args) "run")
-    (ngit--option-help "hook"))
+  (let ((subcommand (pop args)))
+    (unless (equal subcommand "run")
+      (ngit-hook-command--subcommand-error
+       (if subcommand (format "unknown subcommand: `%s'" subcommand)
+         "need a subcommand"))))
   (let ((ignore-missing nil) (stdin nil) (hook nil) (hook-args nil)
         (literal nil))
     (while args
@@ -27,11 +55,9 @@
                               (if (string-prefix-p "--" arg)
                                   (substring arg 2) (substring arg 1))))
          ((not hook) (setq hook arg))
-         (t (push arg hook-args)))))
-    (unless hook
-      (require 'ngit-cli-usage)
-      (ngit-native-write-stderr (ngit-cli--usage-text "hook run"))
-      (ngit--die-with 129 ""))
+         (literal (push arg hook-args))
+         (t (ngit-hook-command--run-usage)))))
+    (unless hook (ngit-hook-command--run-usage))
     (setq hook-args (nreverse hook-args))
     (if (not (ngit-hook-exists-p repo hook))
         (if ignore-missing 0
@@ -41,9 +67,7 @@
             1))
       (ngit-hook-run repo hook hook-args
                      (and stdin
-                          (with-temp-buffer
-                            (insert-file-contents-literally stdin)
-                            (buffer-string)))))))
+                          (ngit-hook-command--stdin stdin))))))
 
 (provide 'ngit-hook-command)
 ;;; ngit-hook-command.el ends here

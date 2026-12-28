@@ -273,7 +273,10 @@ def command_case(rng, root, number, commands, forced=None):
         choices = [["run", "post-checkout", "--", "arg"],
                    ["run", "--ignore-missing", "absent"],
                    ["run", "--to-stdin=input", "post-checkout"],
+                   ["run", "--to-stdin=missing", "post-checkout"],
+                   ["run", "post-checkout", "arg-without-delimiter"],
                    ["run", "absent"], ["run", "-h"], ["run", "--bad-option"]]
+        choices.extend([[], ["bogus"]])
         args = rng.choice(choices)
     elif command == "request-pull":
         args = rng.choice([[], ["-h"], ["main", "local.git", "topic"]])
