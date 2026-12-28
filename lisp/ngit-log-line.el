@@ -135,7 +135,7 @@
       (dolist (spec (nreverse specs))
         (let* ((range-spec (car spec)) (path (cdr spec))
                (start (ngit-blame--origin repo commit path)))
-          (unless start (ngit--die "fatal: no such path %s in %s" path rev))
+          (unless start (ngit--die "fatal: There is no path %s in the commit" path))
           (let* ((lines (ngit-blame--lines (ngit-blame--blob repo (aref start 2) path)))
                  (range (ngit-log-line--range repo range-spec path lines)))
             (unless range (ngit--die "fatal: invalid line range %s" range-spec))

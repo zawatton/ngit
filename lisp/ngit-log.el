@@ -3352,15 +3352,10 @@ cmd_whatchanged).")
   ;; Bare --stat has always been handled by the common log path.  Do not
   ;; load the option support layer for it; parameterized stat options still
   ;; need that layer to preserve their newer parsing behavior.
-  (let ((line-range (seq-some (lambda (arg)
-                                (or (string= arg "-L")
-                                    (string-prefix-p "-L" arg)))
-                              (let (prefix)
-                                (while (and args
-                                            (not (ngit--option-stop-p (car args))))
-                                  (push (car args) prefix)
-                                  (setq args (cdr args)))
-                                (nreverse prefix))))
+  (let ((line-range (cl-loop for arg in args
+                             while (not (ngit--option-stop-p arg))
+                             thereis (or (string= arg "-L")
+                                         (string-prefix-p "-L" arg))))
         (diff-option nil) (rest args))
     (if line-range
         (progn (require 'ngit-log-line) (ngit-log-line--run repo args))
