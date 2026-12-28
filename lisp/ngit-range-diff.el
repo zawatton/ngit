@@ -18,6 +18,45 @@
     (ngit-native-write-stderr (ngit-cli--usage-text "range-diff")))
   (ngit--die-with 129 ""))
 
+(defun ngit-range-diff--resolve (repo name)
+  "Resolve NAME to a commit object name in REPO."
+  (let* ((hex (ngit-rev-try repo name))
+         (commit (and hex (ngit-rev-lookup-commit repo hex t))))
+    (unless commit (ngit--die "fatal: unknown commit %s" name))
+    commit))
+
+(defun ngit-range-diff--range (repo spec)
+  "Resolve two-dot range SPEC to a pair of commit object names."
+  (let ((range (ngit-diff--range repo spec)))
+    (unless (and (consp range) (= (length range) 2))
+      (ngit--die-with 129 "fatal: range-diff requires two <base>..<tip> ranges"))
+    range))
+
+(defun ngit-range-diff--emit-identical (repo old-range new-range)
+  "Emit the identity comparison of OLD-RANGE and NEW-RANGE in REPO."
+  (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range))))
+         (new (ngit-cherry--walk repo (cadr new-range) (list (car new-range))))
+         (number 0)
+         (abbrev (ngit-default-abbrev repo))
+         (same t)
+         (a old) (b new))
+    (unless (and old new)
+      (ngit--die-with 129 "fatal: need two commit ranges"))
+    (while (and a b)
+      (unless (equal (ngit--c-hex (car a)) (ngit--c-hex (car b)))
+        (setq same nil))
+      (setq a (cdr a) b (cdr b)))
+    (unless (and same (null a) (null b))
+      (ngit--die-with 129 "fatal: non-identical patch ranges are not supported yet"))
+    (while old
+      (setq number (1+ number))
+      (let* ((commit (pop old))
+             (id (ngit-abbrev repo (ngit--c-hex commit) abbrev)))
+        (ngit-parse-commit-object repo commit)
+        (ngit--emit (format "%d:  %s = %d:  %s %s\n"
+                            number id number id
+                            (ngit-pretty-builtin commit 'oneline nil)))))))
+
 (defun ngit-cmd-range-diff (repo args)
   "Compare two patch ranges in REPO."
   (let ((ranges nil) (args (copy-sequence args)))
@@ -31,29 +70,16 @@
           (ngit--option-error "range-diff" arg ""))
          (t (push arg ranges)))))
     (setq ranges (nreverse ranges))
-    (unless (= (length ranges) 3) (ngit-range-diff--usage))
-    (let* ((commits
-            (mapcar (lambda (name)
-                      (let* ((hex (ngit-rev-try repo name))
-                             (commit (and hex (ngit-rev-lookup-commit repo hex t))))
-                        (unless commit (ngit--die "fatal: unknown commit %s" name))
-                        commit))
-                    ranges))
-           (base (car commits))
-           (old-tip (cadr commits))
-           (new-tip (caddr commits)))
-      (unless (equal old-tip new-tip)
-        (ngit--die-with 129 "fatal: different ranges are not supported yet"))
-      (let ((series (ngit-cherry--walk repo old-tip (list base)))
-            (number 0)
-            (abbrev (ngit-default-abbrev repo)))
-        (dolist (commit series)
-          (setq number (1+ number))
-          (ngit-parse-commit-object repo commit)
-          (let ((id (ngit-abbrev repo (ngit--c-hex commit) abbrev)))
-            (ngit--emit (format "%d:  %s = %d:  %s %s\n"
-                               number id number id
-                               (ngit-pretty-builtin commit 'oneline nil)))))))
+    (pcase (length ranges)
+      (2 (ngit-range-diff--emit-identical
+          repo (ngit-range-diff--range repo (car ranges))
+          (ngit-range-diff--range repo (cadr ranges))))
+      (3 (ngit-range-diff--emit-identical
+          repo (list (ngit-range-diff--resolve repo (car ranges))
+                     (ngit-range-diff--resolve repo (cadr ranges)))
+          (list (ngit-range-diff--resolve repo (car ranges))
+                (ngit-range-diff--resolve repo (caddr ranges)))))
+      (_ (ngit-range-diff--usage)))
     0))
 
 (provide 'ngit-range-diff)

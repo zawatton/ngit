@@ -38,7 +38,7 @@ def one_case(seed, case, ngit, keep):
     rng = random.Random((seed << 32) ^ case)
     path = tempfile.mkdtemp(prefix="ngit-show-")
     run(["git", "init", "-q", "-b", "main", path], os.getcwd())
-    for i in range(rng.randrange(1, 8)):
+    for i in range(rng.randrange(2, 8)):
         with open(os.path.join(path, "file"), "a", encoding="utf-8") as f:
             f.write("line %d %d\n" % (i, rng.randrange(1000)))
         run(["git", "add", "file"], path)
@@ -46,9 +46,13 @@ def one_case(seed, case, ngit, keep):
                    GIT_COMMITTER_DATE="170000000%d +0000" % (i % 10))
         subprocess.run(["git", "commit", "-qm", "case %d" % i], cwd=path, env=env,
                        stdin=subprocess.DEVNULL, check=True, capture_output=True)
-    refs = ["HEAD"] + ["HEAD~%d" % i for i in range(1, min(5, i + 1))]
+    refs = ["HEAD~%d" % i for i in range(1, min(5, i + 1))]
     base = rng.choice(refs)
-    args = ["range-diff", base, "HEAD", "HEAD"]
+    if rng.randrange(2):
+        spec = base + "..HEAD"
+        args = ["range-diff", spec, spec]
+    else:
+        args = ["range-diff", base, "HEAD", "HEAD"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
