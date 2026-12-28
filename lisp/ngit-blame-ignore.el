@@ -87,6 +87,14 @@ COMMAND-VALUES contains (rev . VALUE), (file . VALUE), or (clear)."
                    (lo (max 0 (- expected radius)))
                    (hi (min (1- pn) (+ expected radius)))
                    (j nil) (best-j nil) (best-score 0) (second-score 0))
+              ;; Matches chosen above and below this line bound its search.
+              ;; Git keeps each hunk's inferred mapping monotone.
+              (dotimes (k tn)
+                (when (and (not (aref pending k)) (>= (aref matches k) 0))
+                  (if (< k i)
+                      (setq lo (max lo (aref matches k)))
+                    (when (> k i)
+                      (setq hi (min hi (aref matches k)))))))
               (setq j lo)
               (while (<= j hi)
                 (let* ((common (ngit-blame-ignore--score (aref new-keys i) (aref old-keys j)))
