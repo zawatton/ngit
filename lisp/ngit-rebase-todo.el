@@ -3,7 +3,7 @@
 ;;; Commentary:
 ;; Cold module: the todo list of `rebase -i', its editor, parser and the
 ;; commands the plain rebase loop does not have.  label, reset and merge are
-;; refused before anything changes.
+;; carried out by ngit-rebase-merges.
 
 ;;; Code:
 
@@ -36,7 +36,10 @@
     (if (member fmt '(nil ""))
         (ngit--subject-of repo hex)
       (require 'ngit-log)
-      (ngit-format-user (ngit-commit hex) fmt nil))))
+      ;; The walk has not read the commit a `reset' line names.
+      (let ((commit (ngit-commit hex)))
+        (ngit-parse-commit-object repo commit)
+        (ngit-format-user commit fmt nil)))))
 
 (defun ngit-rebase-todo-generate (repo commits execs)
   "The todo lines, with full object names, for COMMITS."
@@ -66,18 +69,19 @@
   (let (groups)
     ;; GROUPS is a reversed list of (HEX SUBJECT . REVERSED-LINES).
     (dolist (line lines)
-      (let* ((hex (cadr (split-string line " ")))
-             (subject (ngit--subject-of repo hex))
-             (text subject) kind target)
+      (let* ((hex (cond ((string-match "\\`merge -[Cc] \\([^ ]+\\)" line) (match-string 1 line))
+                        ((string-prefix-p "pick " line) (cadr (split-string line " ")))))
+             (subject (if hex (ngit--subject-of repo hex) ""))
+             (text (if (string-prefix-p "pick " line) subject "")) kind target)
         (while (string-match "\\`\\(fixup\\|squash\\|amend\\)! +" text)
           (unless kind (setq kind (match-string 1 text)))
           (setq text (substring text (match-end 0))))
         (when kind
           (setq target
-                (or (seq-find (lambda (g) (equal (cadr g) text)) (reverse groups))
+                (or (seq-find (lambda (g) (and (car g) (equal (cadr g) text))) (reverse groups))
                     (and (string-match-p "\\`[0-9a-f]\\{4,\\}\\'" text)
-                         (seq-find (lambda (g) (string-prefix-p text (car g))) (reverse groups)))
-                    (seq-find (lambda (g) (string-prefix-p text (cadr g))) (reverse groups)))))
+                         (seq-find (lambda (g) (and (car g) (string-prefix-p text (car g)))) (reverse groups)))
+                    (seq-find (lambda (g) (and (car g) (string-prefix-p text (cadr g)))) (reverse groups)))))
         (if target
             (push (concat (cond ((equal kind "fixup") "fixup")
                                 ((equal kind "amend") "fixup -C")
@@ -101,6 +105,11 @@
                    (concat word " " (if (car args) (concat (car args) " ") "")
                            (if full (nth 1 args) (ngit-abbrev repo (nth 1 args)))
                            (if (equal (nth 2 args) "") "" (concat " " (nth 2 args))))))
+                ((and (equal command "merge")
+                      (string-match "\\`\\(-[Cc]\\) \\([0-9a-f]\\{40,\\}\\)" rest))
+                 (concat word " " (match-string 1 rest) " "
+                         (if full (match-string 2 rest) (ngit-abbrev repo (match-string 2 rest)))
+                         (substring rest (match-end 0))))
                 ((equal rest "") word)
                 (t (concat word " " rest)))
           ;; A note on a busy branch stands where its update-ref would.
@@ -146,10 +155,13 @@
 Return (LINES . BAD), BAD non-nil after the errors have been reported."
   (let* ((comment (ngit-editor-comment repo))
         (number 0) (lines nil) (bad nil)
-        (all (ngit-rebase-todo-strip comment text)))
+        (all (ngit-rebase-todo-strip comment text))
+        ;; git keeps the blank lines of the list; only one with merges has them.
+        (merges (string-match-p "^[ \t]*\\(label\\|l\\|reset\\|t\\|merge\\|m\\)[ \t]" text)))
     (dolist (raw all)
       (setq number (1+ number))
       (let ((line (string-trim-left (string-remove-suffix "\r" raw))))
+        (when (and merges (equal line "")) (push "" lines))
         (unless (or (equal line "") (string-prefix-p comment line))
           (let* ((split (ngit-rebase-todo-split line))
                  (command (car split)) (rest (cdr split))
@@ -157,8 +169,6 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
             (cond
              ((not (assoc command ngit-rebase-todo-commands))
               (setq error (format "error: invalid command '%s'\n" command)))
-             ((member command '("label" "reset" "merge"))
-              (setq error (format "error: ngit: rebase: the '%s' command is not supported\n" command)))
              ((member command '("noop" "break"))
               (if (equal rest "") (push command lines)
                 (setq error (format "error: %s does not accept arguments: '%s'\n" command
@@ -166,9 +176,26 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
                                     (mapconcat (lambda (l) (concat l "\n"))
                                                (cons rest (nthcdr number all)) "")))))
              ((equal rest "")
-              (setq error (format "error: missing arguments for %s\n" command)))
-             ((member command '("exec" "update-ref"))
+              ;; git tells a label of nothing from a missing one.
+              (setq error (if (and (equal command "label") (string-match-p "\\`[ \t]*[a-z]+[ \t]" raw))
+                              "error: '' is not a valid label\n"
+                            (format "error: missing arguments for %s\n" command))))
+             ((member command '("exec" "update-ref" "reset"))
               (push (concat command " " rest) lines))
+             ((equal command "label")
+              (require 'ngit-rebase-merges)
+              (cond ((ngit-rebase-merges-label-valid-p rest) (push (concat command " " rest) lines))
+                    (t (setq error (format "error: '%s' is not a valid label\n" rest)))))
+             ((equal command "merge")
+              (if (not (string-match "\\`\\(-[Cc]\\)[ \t]+\\([^ \t]+\\)" rest))
+                  (push (concat command " " rest) lines)
+                (let* ((flag (match-string 1 rest)) (name (match-string 2 rest))
+                       (tail (substring rest (match-end 0)))
+                       (hex (condition-case nil (ngit-seq-resolve repo name "%s")
+                              (ngit-fatal nil))))
+                  (if hex
+                      (push (concat command " " flag " " hex tail) lines)
+                    (setq error (format "error: could not parse '%s'\n" name))))))
              (t
               (let* ((args (ngit-rebase-todo-parse-pick rest))
                      (name (nth 1 args))
@@ -204,8 +231,11 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
   (let (out)
     (dolist (line lines)
       (let ((split (ngit-rebase-todo-split line)))
-        (when (member (car split) '("pick" "reword" "edit" "squash" "fixup" "drop"))
-          (push (nth 1 (ngit-rebase-todo-parse-pick (cdr split))) out))))
+        (cond ((member (car split) '("pick" "reword" "edit" "squash" "fixup" "drop"))
+               (push (nth 1 (ngit-rebase-todo-parse-pick (cdr split))) out))
+              ((and (equal (car split) "merge")
+                    (string-match "\\`-[Cc] \\([^ \t]+\\)" (cdr split)))
+               (push (match-string 1 (cdr split)) out)))))
     (nreverse out)))
 
 (defun ngit-rebase-todo-line-subject (hex lines)
@@ -274,15 +304,11 @@ and signal the exit."
     (unless (= (ngit-rebase-todo-editor repo file) 0)
       (ngit-rebase-todo-leave repo)
       (ngit--die-with 1 ""))
-    (setq edited (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
+    ;; git strips the trailing blanks of an edited list.
+    (setq edited (replace-regexp-in-string
+                  "[ \t]+$" "" (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")))
     (let* ((read (ngit-rebase-todo-read repo edited nil))
            (new (car read)))
-      ;; Unsupported commands are refused with nothing changed.
-      (when (seq-some (lambda (line)
-                        (member (car (ngit-rebase-todo-split line)) '("label" "reset" "merge")))
-                      (split-string edited "\n" t))
-        (ngit-rebase-todo-leave repo)
-        (ngit--die-with 1 ""))
       (when (and (not new) (not (cdr read)))
         (ngit-rebase-todo-leave repo)
         (ngit--die-with 1 "error: nothing to do"))
@@ -324,7 +350,7 @@ and signal the exit."
     (when (and (member (ngit-seq-read repo "rebase-merge/git-rebase-todo") '(nil ""))
                (not (ngit-seq-read repo "rebase-merge/done")))
       (ngit--die-with 1 "error: no commits parsed."))
-    (ngit-rebase-write repo "end" (format "%d\n" (+ (length done) (length (car read)))))
+    (ngit-rebase-write repo "end" (format "%d\n" (+ (length done) (length (remove "" (car read))))))
     (when (ngit-seq-read repo "rebase-merge/dropped")
       (let ((old (car (ngit-rebase-todo-read
                        repo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo.backup") "") t))))
@@ -370,9 +396,16 @@ and signal the exit."
     (ngit--flush)
     (unless (= (ngit-rebase-todo-editor repo file) 0)
       (ngit--die-with 1 ""))
-    (let ((read (ngit-rebase-todo-read repo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")
+    (let ((read (ngit-rebase-todo-read repo (replace-regexp-in-string
+                                             "[ \t]+$" ""
+                                             (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
                                        (ngit-seq-read repo "rebase-merge/done"))))
       (when (cdr read)
+        ;; git has trimmed the lines of the file by now.
+        (ngit-rebase-write
+         repo "git-rebase-todo"
+         (replace-regexp-in-string
+          "[ \t]+$" "" (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")))
         (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
       ;; The list stays as typed while commits are missing from it.
       (when (ngit-rebase-todo-missing
@@ -555,7 +588,8 @@ and signal the exit."
                    (cond (continued '("-e"))
                          ((not final) '("-q" "--no-verify" "--cleanup=verbatim"))
                          ((equal command "squash") '("-e"))
-                         (t '("-q" "--no-verify" "--cleanup=strip" "--allow-empty-message")))))))
+                         ;; git keeps the message of a fixup chain as it is.
+                         (t '("-q" "--no-verify" "--cleanup=verbatim" "--allow-empty-message")))))))
     (when (= status 0) (ngit-seq-remove repo "MERGE_MSG"))
     ;; A refused commit is retried by `git commit', which leaves its template.
     (dolist (file (and (= status 0) keep))
@@ -605,6 +639,9 @@ and signal the exit."
                  (car (split-string (ngit--c-message (ngit-seq-commit-object repo head)) "\n")) ")\n")))
       'stop)
      ((member command '("drop" "noop")) 0)
+     ((member command '("label" "reset" "merge"))
+      (require 'ngit-rebase-merges)
+      (ngit-rebase-merges-step repo command (cdr split) pick no-ff))
      ((equal command "update-ref")
       (ngit-rebase-todo-note-ref repo (cdr split))
       0)

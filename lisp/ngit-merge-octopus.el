@@ -23,6 +23,9 @@ In a sparse checkout git leaves them there whatever the patterns say.")
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
 
+(defvar ngit-merge-octopus-one-head nil
+  "Non-nil when `rebase --rebase-merges' may run the octopus strategy on one head.")
+
 (defun ngit-octopus-reduce (repo head heads)
   "Drop duplicate and contained members of HEADS, a list of [NAME HEX].
 Return (KEPT . SUBSUMED); SUBSUMED says that HEAD itself is contained."
@@ -207,7 +210,9 @@ STRATEGY is the one asked for, or nil."
           (ngit--die "fatal: Can merge only exactly one commit into empty head")
         (ngit--die "ngit: merge -s into an unborn branch is not supported")))
     (let ((reduced (ngit-octopus-reduce repo head heads)))
-      (when (and (= (length (car reduced)) 1) (member strategy '("octopus" "resolve" "subtree")))
+      (when (and (= (length (car reduced)) 1) (member strategy '("octopus" "resolve" "subtree"))
+                 ;; A rebased merge one of whose parents another contains.
+                 (not (and ngit-merge-octopus-one-head (equal strategy "octopus"))))
         (ngit--die "ngit: merge -s %s with one head is not supported" strategy))
       (list (car reduced) (cdr reduced)
             (if (equal names '("FETCH_HEAD"))

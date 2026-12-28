@@ -211,7 +211,7 @@ ngit log --oneline -5
 
 Alternate Git and ngit in the same repository, finishing one command before
 starting another write. Invoke Git explicitly for unsupported operations,
-for example =git add -i=, =git rebase -i --rebase-merges= or =git commit -S=.
+for example =git add -i= or =git commit -S=.
 
 ** 4. Keep command selection explicit and return to Git when needed
 
@@ -397,12 +397,10 @@ pruning in partial clones (=gc= and =repack -a= only combine the promisor packs,
 push.default=matching/nothing, parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
 rename thresholds, custom merge
-drivers, =rebase -i --root= and the =label=, =reset= and =merge= todo
-commands, the apply backend of rebase
+drivers, the apply backend of rebase
 (=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
 gpg signatures on cherry-pick, revert, merge, pull and rebase, and
-merge-preserving rebase (pull refuses rebase=merges on diverged histories and
-rebase=interactive unless HEAD is up to date or fast-forwards, before
+rebase=interactive pulls (refused unless HEAD is up to date or fast-forwards, before
 installing fetched objects or updating any ref), rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
 compression defaults to level 1), blame -M/-C, grep -P, name-rev --all,

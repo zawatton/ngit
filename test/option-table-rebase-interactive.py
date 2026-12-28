@@ -34,8 +34,6 @@ def todo(d):
 
 
 table.SETUPS["todo"] = (todo, ())
-# --root, -r, --rebase-merges and label are refused (see docs), so no line
-# here can agree with git.
 table.TABLE[:] = []
 table.lines(
     "todo",
@@ -102,6 +100,45 @@ table.lines(
     "t '1ibreak' HEAD~5; echo U >f4; g rebase --abort; g rebase --skip; rm f4; g rebase --abort",
     # A branch another worktree is using stays where it is.
     "g worktree add -q .git/wt side; t '' --no-ff --update-refs HEAD~5; g log --format=%s side",
+)
+
+def merges(d):
+    table.write(d, "o", "o\n")
+    table.commit(d, "base")
+    table.git(d, "branch", "base")
+    table.git(d, "checkout", "-q", "-b", "side")
+    table.write(d, "s", "s\n")
+    table.commit(d, "s")
+    table.git(d, "checkout", "-q", "main")
+    table.write(d, "m", "m\n")
+    table.commit(d, "m")
+    table.git(d, "merge", "-q", "--no-edit", "side")
+    table.write(d, "t", "t\n")
+    table.commit(d, "t")
+
+
+table.SETUPS["merges"] = (merges, ())
+table.lines(
+    "merges",
+    "show -r base",
+    "show --rebase-merges=rebase-cousins base",
+    "show -r --root",
+    "show --root",
+    "g config rebase.rebaseMerges true; show base",
+    "g config rebase.rebaseMerges true; show --no-rebase-merges base",
+    "g rebase -r --force-rebase base",
+    "g rebase -r -q --force-rebase base",
+    "g rebase --rebase-merges --root --force-rebase",
+    "g rebase --root --force-rebase",
+    "t 's/^merge -C/merge -c/' -r base",
+    "GIT_EDITOR=true t 's/^merge -C [0-9a-f]*/merge/' -r --force-rebase base",
+    "t '/^label side/abreak' -r --force-rebase base; g rebase --continue",
+    "t '/^label side/abreak' -r --force-rebase base; echo U >s; g rebase --continue; g status; g rebase --abort",
+    "t 's/^merge /break\\nmerge /' -r --force-rebase base; echo U >s; g rebase --continue; rm s; g rebase --continue",
+    "t 's/^merge /break\\nmerge /' -r --force-rebase base; g rebase --quit; g for-each-ref refs/rewritten",
+    "t '1ilabel ' -r base",
+    "t '1ireset nowhere' -r base",
+    "g rebase -r --force-rebase --update-refs base",
 )
 
 if __name__ == "__main__":

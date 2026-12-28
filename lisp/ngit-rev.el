@@ -115,7 +115,8 @@ This agrees with the parsed alist without parsing the other lines."
   "Return the loose file that would hold ref NAME."
   (let ((per-worktree (or (not (string-prefix-p "refs/" name))
                           (string-prefix-p "refs/bisect/" name)
-                          (string-prefix-p "refs/worktree/" name))))
+                          (string-prefix-p "refs/worktree/" name)
+                          (string-prefix-p "refs/rewritten/" name))))
     (expand-file-name name (if per-worktree
                                (ngit-repo-gitdir repo)
                              (ngit-repo-commondir repo)))))
@@ -445,6 +446,7 @@ The file is normally sorted already; only then is the sort skipped."
 
 (defun ngit--per-worktree-p (name)
   (or (string-prefix-p "refs/bisect/" name)
+      (string-prefix-p "refs/rewritten/" name)
       (string-prefix-p "refs/worktree/" name)))
 
 (defun ngit--loose-refs (repo dir prefix)
@@ -455,7 +457,7 @@ A linked worktree has its own refs/bisect/ and refs/worktree/."
         (gitdir (ngit-repo-gitdir repo)))
     (unless (file-equal-p gitdir (ngit-repo-commondir repo))
       (setq names (seq-remove #'ngit--per-worktree-p names))
-      (dolist (own '("refs/bisect/" "refs/worktree/"))
+      (dolist (own '("refs/bisect/" "refs/worktree/" "refs/rewritten/"))
         ;; The narrower of the two directories: PREFIX or the private one.
         (let* ((below (cond ((string-prefix-p own prefix) prefix)
                             ((string-prefix-p prefix own) own)))

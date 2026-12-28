@@ -1858,8 +1858,7 @@ A tag that is only the source of a refspec is still followed, as in git."
     (when (and (not (cdr (ngit-tr--merge-candidates mapping explicit merge t)))
                (= (length incoming) 1)
                (not (ngit-tr--ff-p repo head (car incoming)))
-               (or (eq mode 'interactive)
-                   (not (ngit-tr--ff-p repo (car incoming) head))))
+               (eq mode 'interactive))
       (ngit--die-with 128 "fatal: pull with rebase=%s is not supported" mode))))
 
 (defun ngit-tr--display-fetch (url rows &optional width)
@@ -2746,10 +2745,13 @@ A tag that is only the source of a refspec is still followed, as in git."
                    (member "-q" merge-args)
                   (if (and rebase (not (member "--ff-only" merge-args))
                            (not (ngit-tr--ff-p repo head incoming)))
-                      (if ngit-tr--pull-rebase-mode
+                      (if (and ngit-tr--pull-rebase-mode
+                               (or (eq rebase 'interactive)
+                                   (ngit-tr--ff-p repo incoming head)))
                           (ngit-tr--pull-up-to-date repo head incoming rebase
                                                    (or (member "-q" merge-args) (member "--quiet" merge-args)) action)
                         (ngit-cmd-rebase repo (append (reverse rebase-args)
+                                                      (and (eq rebase 'merges) '("--rebase-merges"))
                                                       (list "--onto" incoming
                                                             (if autostash "--autostash" "--no-autostash")
                                                             incoming))))

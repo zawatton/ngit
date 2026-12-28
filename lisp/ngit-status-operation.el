@@ -17,16 +17,15 @@
           (push line commands))))))
 
 (defun ngit-status-rebase--emit-command (repo line)
-  (when (string-match "\\`[^ \t]+[ \t]+\\([[:xdigit:]]\\{40,64\\}\\)\\(?:[ \t]\\|\\'\\)" line)
-    (let ((start (match-beginning 1)) (end (match-end 1)))
-      (setq line (concat (substring line 0 start)
-                         (ngit-abbrev repo (substring line start end))
-                         (substring line end)))))
-  ;; git abbreviates whatever names a commit, a branch too.
-  (when (string-match "\\`\\(update-ref\\|u\\) \\(.*\\)\\'" line)
-    (let ((command (match-string 1 line))
-          (hex (ngit-resolve-ref repo (match-string 2 line))))
-      (when hex (setq line (concat command " " (ngit-abbrev repo hex) " ")))))
+  ;; git abbreviates whatever the second word names, a branch too.
+  (when (string-match "\\`\\([^ ]+\\) \\([^ ]+\\)\\(?: \\(.*\\)\\)?\\'" line)
+    (let ((command (match-string 1 line)) (name (match-string 2 line))
+          (rest (or (match-string 3 line) "")))
+      (unless (member command '("exec" "x" "label" "l"))
+        (let ((hex (if (string-match-p "\\`[[:xdigit:]]\\{40,64\\}\\'" name) name
+                     (ngit-rev-try repo name))))
+          (when hex
+            (setq line (concat command " " (ngit-abbrev repo hex) " " rest)))))))
   (ngit--emit "   " line "\n"))
 
 (defun ngit-status-rebase (repo directory branch unmerged staged)
@@ -64,21 +63,24 @@
               (dolist (line (seq-take todo 2)) (ngit-status-rebase--emit-command repo line))
               (ngit--emit "  (use \"git rebase --edit-todo\" to view and edit)\n"))
           (ngit--emit "No commands remaining.\n"))))
-    (cond
-     (unmerged
-      (ngit--emit "You are currently " description ".\n"
-                  "  (fix conflicts and then run \"git rebase --continue\")\n"
-                  "  (use \"git rebase --skip\" to skip this patch)\n"
-                  "  (use \"git rebase --abort\" to check out the original branch)\n\n"))
-     ((or (not interactive)
-          (file-exists-p (expand-file-name "../MERGE_MSG" directory)))
-      (ngit--emit "You are currently " description ".\n"
-                  "  (all conflicts fixed: run \"git rebase --continue\")\n\n"))
-     (t
-      (ngit--emit "You are currently editing a commit "
-                  (if (and on-branch onto) (concat "while " description) "during a rebase")
-                  (if (bound-and-true-p ngit--status-amend-p) ".\n\n"
-                    (concat ".\n  (use \"git commit --amend\" to amend the current commit)\n"
-                            "  (use \"git rebase --continue\" once you are satisfied with your changes)\n\n")))))))
+    (if (file-exists-p (expand-file-name "../MERGE_HEAD" directory))
+        ;; The merge is described instead, after the list.
+        (when interactive (ngit--emit "\n"))
+      (cond
+       (unmerged
+        (ngit--emit "You are currently " description ".\n"
+                    "  (fix conflicts and then run \"git rebase --continue\")\n"
+                    "  (use \"git rebase --skip\" to skip this patch)\n"
+                    "  (use \"git rebase --abort\" to check out the original branch)\n\n"))
+       ((or (not interactive)
+            (file-exists-p (expand-file-name "../MERGE_MSG" directory)))
+        (ngit--emit "You are currently " description ".\n"
+                    "  (all conflicts fixed: run \"git rebase --continue\")\n\n"))
+       (t
+        (ngit--emit "You are currently editing a commit "
+                    (if (and on-branch onto) (concat "while " description) "during a rebase")
+                    (if (bound-and-true-p ngit--status-amend-p) ".\n\n"
+                      (concat ".\n  (use \"git commit --amend\" to amend the current commit)\n"
+                              "  (use \"git rebase --continue\" once you are satisfied with your changes)\n\n"))))))))
 
 (provide 'ngit-status-operation)

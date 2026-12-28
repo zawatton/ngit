@@ -156,9 +156,12 @@ networking disabled and image pulls disabled.
   =test/patch-mode-terminal.py=);
   =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
-  merge, pull and rebase refuse =--rebase-merges=, =rebase -i --root=, the
-  apply backend,
+  merge, pull and rebase refuse the apply backend,
   the =renormalize= and =subtree= strategy options and gpg signatures.
+- =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:
+  the todo list with its labels, the =label=, =reset= and =merge= commands,
+  =--continue= after a merge and the removal of =refs/rewritten=
+  (=test/rebase-merges-random.py=, which also covers =--root=).
 - =lisp/ngit-merge-base.el= — the merge-base command (builtin/merge-base.c).
 - =lisp/ngit-merge-driver.el= — port of merge-ll.c: =ngit-ll-merge= picks
   the built-in or the user's merge driver for every content merge.

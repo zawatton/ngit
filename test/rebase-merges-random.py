@@ -193,7 +193,8 @@ def first_command(r):
         if r.random() < .04:
             args.append('--no-rebase-merges')
         if r.random() < .05:
-            args += r.choice([['-s', 'ours'], ['-X', 'theirs'], ['-X', 'ours'], ['-s', 'recursive']])
+            # -s ours is refused by ngit's rebase, with or without merges.
+            args += r.choice([['-X', 'theirs'], ['-X', 'ours'], ['-s', 'recursive']])
     onto = r.random() < .25
     if onto:
         args += ['--onto', 'other']
