@@ -53,6 +53,7 @@ def make_case(seed, case):
         f.write("\n".join(lines) + "\n")
     git(repo, "add", "file.txt")
     commit(repo, "base", 1700000000 + case * 10)
+    git(repo, "tag", "range-base")
     git(repo, "branch", "side")
     # Independent edits on both sides, then resolve the merge deterministically.
     main = list(lines)
@@ -110,13 +111,21 @@ def main():
         case_seed = seed + count
         try:
             repo = make_case(case_seed, count)
-            options = ["--first-parent", "HEAD", "--", "file.txt"]
-            want = run(GIT, repo, ["blame"] + options)
-            got = run(args.ngit, repo, ["blame"] + options)
-            if want != got:
+            commands = [["--first-parent", "HEAD", "--", "file.txt"],
+                        ["-p", "range-base..HEAD", "--", "file.txt"],
+                        ["--first-parent", "range-base..HEAD", "--", "file.txt"]]
+            mismatch = None
+            for options in commands:
+                want = run(GIT, repo, ["blame"] + options)
+                got = run(args.ngit, repo, ["blame"] + options)
+                if want != got:
+                    mismatch = (options, want, got)
+                    break
+            if mismatch:
+                options, want, got = mismatch
                 failures += 1
-                print("DIFF seed=%d case=%d status=%s/%s" %
-                      (case_seed, count, want[0], got[0]), file=sys.stderr)
+                print("DIFF seed=%d case=%d args=%r status=%s/%s" %
+                      (case_seed, count, options, want[0], got[0]), file=sys.stderr)
                 if args.keep:
                     print("kept=" + repo, file=sys.stderr)
                 else:

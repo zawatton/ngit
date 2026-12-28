@@ -24,6 +24,7 @@
 (defvar ngit-blame--report nil
   "Function called by --incremental with an origin and its settled ranges.")
 (defvar ngit-blame--first-parent nil)
+(defvar ngit-blame--range-boundaries nil)
 
 (defvar ngit-diff--textconv)
 (defvar ngit--attr-skip-index)
@@ -147,11 +148,16 @@ As in Git, a file does not come from a symbolic link or the reverse."
                       (ngit-blame-diff-normalize (gethash key pending))))
              (parents nil) (whole nil))
         (puthash key nil pending)
+        ;; A revision-range boundary is itself blamed but its parents are not.
+        (when (and ngit-blame--range-boundaries
+                   (gethash (ngit--c-hex c) ngit-blame--range-boundaries))
+          (aset origin 5 t))
         ;; Git tests all same-path parents before looking for renames.
-        (dolist (p (if ngit-blame--first-parent
-                       (and (ngit--c-orig-parents c)
-                            (list (car (ngit--c-orig-parents c))))
-                     (ngit--c-orig-parents c)))
+        (dolist (p (if (aref origin 5) nil
+                     (if ngit-blame--first-parent
+                         (and (ngit--c-orig-parents c)
+                              (list (car (ngit--c-orig-parents c))))
+                       (ngit--c-orig-parents c))))
           (let ((po (ngit-blame--same-path repo origin p)))
             (push (cons p po) parents)))
         (setq parents (nreverse parents))
@@ -348,7 +354,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
-        (ngit-blame--first-parent nil))
+        (ngit-blame--first-parent nil) (ngit-blame--range-boundaries nil))
     (while args
       (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
       (let ((a (pop args)))
@@ -429,6 +435,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     "blame" a "error: unknown option `%s'" a)
                    (ngit--die "unsupported blame option %s" a)))
               (t (setq positional (append positional (list a)))))))
+    (when (and (= (length positional) 2) (string-match "\\.\\." (car positional)))
+      (require 'ngit-blame-range)
+      (let ((range (ngit-blame-range-split repo (car positional))))
+        (setq ngit-blame--range-boundaries (cdr range)
+              positional (cons (car range) (cdr positional)))))
     (when date-spec (ngit-parse-date-mode date-spec))
     (unless (and positional (<= (length positional) 2)) (ngit--die "usage: git blame [rev] -- file"))
     (when (and progress (or porcelain incremental))
