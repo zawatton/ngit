@@ -65,7 +65,7 @@
               (push (concat "@@ path: " (ngit-quote-path path) "\n" hunks) out))))))
     (apply #'concat (nreverse out))))
 
-(defun ngit-range-diff--patch-comparison (repo old new paths)
+(defun ngit-range-diff--patch-comparison (repo old new paths &optional color dual-color)
   "Return the nested patch comparison for OLD and NEW commits."
   (let* ((left (ngit-range-diff--patch-text repo old paths))
          (right (ngit-range-diff--patch-text repo new paths))
@@ -135,10 +135,33 @@
       (cond
        ((string-prefix-p "@@ -" line) (setq seen-hunk t))
        ((string-prefix-p "@@ " line))
-       (seen-hunk (push (concat "    " line "\n") out))))
+       (seen-hunk
+        (let ((text (concat "    " line (if color "\033[m" "") "\n")))
+          (when (and color (string-prefix-p "-" line))
+            (setq text
+                  (if dual-color
+                      (concat "    \033[7m\033[31m-\033[m\033[2;32m"
+                              (substring line 1) "\033[m\n")
+                    (concat "    \033[31m" line "\033[m\n"))))
+          (when (and color (string-prefix-p "+" line))
+            (setq text
+                  (if dual-color
+                      (concat "    \033[7m\033[32m+\033[m\033[1;32m"
+                              (substring line 1) "\033[m\n")
+                    (concat "    \033[32m+\033[m\033[32m"
+                            (substring line 1) "\033[m\n"))))
+          (push text out)))))
+    (when color
+      (setq path-prefix
+            (replace-regexp-in-string
+             "^    @@ \\(.*\\)$"
+             (if dual-color
+                 "    \033[7m\033[36m@@\033[m \033[m\\1\033[m"
+               "    \033[36m@@\033[m \033[m\\1\033[m")
+             path-prefix)))
     (concat path-prefix (apply #'concat (nreverse out)))))
 
-(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only)
+(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only dual-color)
   "Emit patch-equivalent matches and unmatched commits for two ranges."
   (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range)) paths))
          (new (ngit-cherry--walk repo (cadr new-range) (list (car new-range)) paths))
@@ -192,11 +215,19 @@
                              (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
                              (aref old-subjects i)))
                (patch-diff (and (not same-patch)
-                                (ngit-range-diff--patch-comparison repo left right paths))))
+                                (ngit-range-diff--patch-comparison
+                                 repo left right paths color dual-color))))
+          (let ((colored-line
+                 (if color
+                     (format "\033[31m%d:  %s \033[m\033[33m%s\033[m\033[32m %d:  %s\033[m\033[33m %s\033[m\n"
+                             (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
+                             (if same-patch "=" "!")
+                             (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
+                             (aref old-subjects i))
+                   (concat line "\n"))))
           (cond
            (same-patch
-            (push (if color (concat "\033[33m" line "\033[m\n")
-                    (concat line "\n")) out))
+            (push colored-line out))
            ((and left-only (not same-patch))
             (let ((single (format "%d:  %s < -:  ------- %s"
                                   (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
@@ -210,11 +241,10 @@
               (push (if color (concat "\033[32m" single "\033[m\n")
                       (concat single "\n")) out)))
            ((not (or left-only right-only))
-            (push (if color (concat "\033[33m" line "\033[m\n")
-                    (concat line "\n")) out)
+            (push colored-line out)
             (when (and patch-diff (not (string-empty-p patch-diff)))
               (push patch-diff out)))))
-        (setq i (1+ i) j (1+ j)))
+        (setq i (1+ i) j (1+ j))))
        ((and (< i old-count)
              (or (= j new-count)
                  (>= (aref (aref table (1+ i)) j)
@@ -292,20 +322,21 @@
          (t (push arg ranges)))))
     (setq ranges (nreverse ranges))
     (when paths (setq paths (ngit--log-pathspec repo paths)))
-    (ignore creation-factor dual-color left-only right-only notes)
+    (ignore creation-factor notes)
     (let ((color (ngit--diff-color repo all-args)))
     (pcase (length ranges)
       (1 (let ((pair (ngit-range-diff--symmetric-ranges repo (car ranges))))
            (ngit-range-diff--emit-comparison repo (car pair) (cadr pair)
-                                             paths color left-only right-only)))
+                                             paths color left-only right-only dual-color)))
       (2 (ngit-range-diff--emit-comparison
           repo (ngit-range-diff--range repo (car ranges))
-          (ngit-range-diff--range repo (cadr ranges)) paths color left-only right-only))
+          (ngit-range-diff--range repo (cadr ranges)) paths color left-only right-only dual-color))
       (3 (ngit-range-diff--emit-comparison
           repo (list (ngit-range-diff--resolve repo (car ranges))
                      (ngit-range-diff--resolve repo (cadr ranges)))
           (list (ngit-range-diff--resolve repo (car ranges))
-                (ngit-range-diff--resolve repo (caddr ranges))) paths color left-only right-only))
+                (ngit-range-diff--resolve repo (caddr ranges)))
+          paths color left-only right-only dual-color))
       (_ (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n")))
     0)))
 
