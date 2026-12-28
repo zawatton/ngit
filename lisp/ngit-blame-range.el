@@ -103,6 +103,31 @@
     (unless done (setq answer (+ line delta)))
     answer))
 
+(defun ngit-blame-range-line-same (left right)
+  "Compare line contents while allowing only a missing final newline."
+  (or (equal left right)
+      (let* ((left-newline (string-suffix-p "\n" left))
+             (right-newline (string-suffix-p "\n" right))
+             (left-end (if left-newline
+                           (if (string-suffix-p "\r\n" left) (- (length left) 2)
+                             (1- (length left)))
+                         (length left)))
+             (right-end (if right-newline
+                            (if (string-suffix-p "\r\n" right) (- (length right) 2)
+                              (1- (length right)))
+                          (length right))))
+        (and (not (eq left-newline right-newline))
+             (equal (substring left 0 left-end)
+                    (substring right 0 right-end))))))
+
+(defun ngit-blame-range-unique-line (line lines)
+  "Return LINE's sole position in LINES, or nil if it is not unique."
+  (let ((found nil) (count 0) (i 0))
+    (dotimes (i (length lines))
+      (when (ngit-blame-range-line-same line (aref lines i))
+        (setq found i count (1+ count))))
+    (and (= count 1) found)))
+
 (defun ngit-blame-range-reverse-owners (repo start target path first-parent)
   "Return reverse blame owners for lines in START up to TARGET."
   (let* ((start-hex (ngit--c-hex (aref start 0)))
@@ -114,6 +139,7 @@
          (todo (list (ngit-commit target-hex)))
          (pending nil) (processed (make-hash-table :test 'equal))
          (positions-by-commit (make-hash-table :test 'equal))
+         (owners-by-commit (make-hash-table :test 'equal))
          (data (ngit-blame--blob repo (aref start 2) path))
          (lines (ngit-blame--lines data))
          (positions (make-vector (length lines) nil))
@@ -122,6 +148,7 @@
       (aset positions i i)
       (aset owners i (cons start i)))
     (puthash start-hex positions positions-by-commit)
+    (puthash start-hex owners owners-by-commit)
     (puthash start-hex t processed)
     (puthash start-hex t seen)
     (while todo
@@ -153,7 +180,14 @@
         (setq pending (delq ready pending))
         (let* ((hex (ngit--c-hex ready))
                (next (ngit-blame--origin repo ready path))
-               (next-positions (make-vector (length lines) nil)))
+               (next-positions (make-vector (length lines) nil))
+               (next-owners (make-vector (length lines) nil)))
+          (let* ((prior-parent (car (ngit--c-orig-parents ready)))
+                 (prior (and prior-parent
+                             (gethash (ngit--c-hex prior-parent) owners-by-commit))))
+            (when (vectorp prior)
+              (dotimes (i (min (length lines) (length prior)))
+                (aset next-owners i (aref prior i)))))
           (when next
             (dolist (parent (if first-parent
                                 (and (ngit--c-orig-parents ready)
@@ -161,29 +195,52 @@
                               (ngit--c-orig-parents ready)))
               (let* ((ph (ngit--c-hex parent))
                      (parent-positions (gethash ph positions-by-commit))
+                     (parent-owners (gethash ph owners-by-commit))
                      (parent-origin (if (string= ph start-hex) start
                                       (and parent-positions
                                            (ngit-blame--origin repo parent path))))
                      (parent-lines (and parent-origin
                                         (ngit-blame--lines
                                          (ngit-blame--blob repo (aref parent-origin 2) path))))
-                     (next-lines (and next
-                                      (ngit-blame--lines
-                                       (ngit-blame--blob repo (aref next 2) path))))
+                     (next-lines (ngit-blame--lines
+                                  (ngit-blame--blob repo (aref next 2) path)))
                      (script (and parent-origin
                                   (ngit-blame--script repo parent-origin next))))
                 (when parent-positions
                   (dotimes (i (length lines))
                     (let ((pos (aref parent-positions i)))
                       (when (numberp pos)
-                        (let ((mapped (ngit-blame-range-map-line
-                                       pos script parent-lines next-lines)))
-                          (when (numberp mapped)
-                            (aset next-positions i mapped)
-                            (aset owners i (cons next mapped))))))))))
+                        (let* ((mapped (ngit-blame-range-map-line
+                                        pos script parent-lines next-lines))
+                               (fallback
+                                (and (not (numberp mapped))
+                                     (> (length (ngit--c-orig-parents ready)) 1)
+                                     parent-lines (< pos (length parent-lines))
+                                     (let ((line (aref parent-lines pos)))
+                                       (and (numberp (ngit-blame-range-unique-line
+                                                      line parent-lines))
+                                            (ngit-blame-range-unique-line
+                                             line next-lines))))))
+                          (when (and (or (numberp mapped) (numberp fallback))
+                                     (not (numberp (aref next-positions i))))
+                            (aset next-positions i (or mapped fallback))
+                            (aset next-owners i
+                                  (if fallback
+                                      (or (and (vectorp parent-owners)
+                                               (< i (length parent-owners))
+                                               (aref parent-owners i))
+                                          (cons start i))
+                                    (cons next mapped))))
+                          (when (and (not (numberp mapped)) (not (numberp fallback))
+                                     (not (numberp (aref next-positions i)))
+                                     (vectorp parent-owners)
+                                     (< i (length parent-owners)))
+                            (aset next-owners i (aref parent-owners i)))))))))
           (puthash hex next-positions positions-by-commit)
-          (puthash hex t processed)))))
-    owners))
+          (puthash hex next-owners owners-by-commit)
+          (puthash hex t processed))))))
+    (let ((result (or (gethash target-hex owners-by-commit) owners)))
+      result)))
 
 (provide 'ngit-blame-range)
 ;;; ngit-blame-range.el ends here
