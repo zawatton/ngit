@@ -476,6 +476,7 @@
          (new-commit-ids (make-hash-table :test 'equal))
          (all-tag-records nil)
          (all-tag-error nil)
+         (all-signed-tag-error nil)
          (commits nil))
     (setq ngit-fast-export--next-mark 0)
     (when use-done-feature (ngit--emit "feature done\n"))
@@ -487,6 +488,15 @@
             (when (eq (car object) 'commit)
               (push (cons name hex) branch-tips)))))
       (setq branch-tips (nreverse branch-tips))
+      (dolist (ref (ngit-list-refs repo "refs/tags/"))
+        (let* ((object (ngit-read-object repo (ngit-unhex (cadr ref))))
+               (tag (and (eq (car object) 'tag)
+                         (ngit-parse-commit (cdr object))))
+               (payload (and tag (ngit-fast-export--tag-payload repo tag)))
+               (target (if payload (cdr payload) (cadr ref)))
+               (target-object (ngit-read-object repo (ngit-unhex target))))
+          (when (eq (car target-object) 'commit)
+            (setq branch-tips (append branch-tips (list (cons (car ref) target)))))))
       (dolist (entry branch-tips)
         (let ((pending (list (cons (cdr entry) 0)))
               (seen (make-hash-table :test 'equal)))
@@ -636,6 +646,7 @@
         (when (or (null pathspecs) path-changed)
         (setq destination (ngit-fast-export--map-ref destination refspecs))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
+        (puthash hex mark marks)
         (puthash hex mark commit-mark)
         (when path-items (puthash hex mark path-commit-mark))
         (puthash destination t emitted-refs)
@@ -675,18 +686,30 @@
                (object (ngit-read-object repo (ngit-unhex oid)))
                (outer-tag (and (eq (car object) 'tag)
                                (ngit-parse-commit (cdr object))))
+               (direct-target (and outer-tag (ngit-header outer-tag "object")))
+               (nested-tag (and direct-target
+                                (eq (car (ngit-read-object repo (ngit-unhex direct-target))) 'tag)))
                (payload (and outer-tag
                              (ngit-fast-export--tag-payload repo outer-tag)))
                (tag (car payload))
                (target (if payload (cdr payload) oid))
-               (exact-mark (gethash target commit-mark))
+               (exact-mark (gethash target marks))
                (mark (or exact-mark
                          (and path-items
                               (ngit-fast-export--parent-mark repo path-commit-mark target)))))
-          (when (and tag path-items (not exact-mark)
+          (when (and outer-tag (equal signed-tags "abort")
+                     (string-match-p
+                      "-----BEGIN PGP SIGNATURE-----"
+                      (ngit-fast-export--message outer-tag reencode oid)))
+            (setq all-signed-tag-error (or all-signed-tag-error (cons oid outer-tag))))
+          (when (and (or nested-tag (and path-items (not exact-mark)))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (setq all-tag-error (cons oid tag)))
-          (cond ((and tag (or exact-mark (equal tag-filter-mode "rewrite")))
+          (cond ((and tag
+                      (or nested-tag
+                          (and (eq (car (ngit-read-object repo (ngit-unhex target))) 'commit)
+                               (not (equal (gethash target branch-destination) name))))
+                      (or exact-mark (equal tag-filter-mode "rewrite")))
                  (push (list tag oid target (if (equal tag-filter-mode "rewrite")
                                                 (or mark target) exact-mark)
                              (and outer-tag (ngit-header outer-tag "tag")))
@@ -698,23 +721,19 @@
                  (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
                              "\nfrom " ngit-hash-null "\n\n")))))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
-        (let ((ref (car entry)) (hex (cdr entry))
+        (let* ((ref (car entry)) (hex (cdr entry))
               (mapped-ref (ngit-fast-export--map-ref (car entry) refspecs))
+              (tag-ref-p (string-prefix-p "refs/tags/" ref))
               (mark (or (gethash (cdr entry) commit-mark)
                         (and path-items
                              (ngit-fast-export--parent-mark repo path-commit-mark (cdr entry))))))
-          (when (if path-items
-                    (not (gethash mapped-ref emitted-refs))
-                  (or (null mark) (not (gethash hex new-commit-ids))
-                      (not (equal ref (gethash hex branch-destination)))))
+          (when (and (not tag-ref-p)
+                     (if path-items
+                         (not (gethash mapped-ref emitted-refs))
+                       (or (null mark) (not (gethash hex new-commit-ids))
+                           (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
-      (when all-tag-error
-        (ngit-fast-export--tag-message
-         (ngit-fast-export--message (cdr all-tag-error) reencode (car all-tag-error))
-         signed-tags (car all-tag-error))
-        (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
-                   (car all-tag-error)))
       (dolist (record (nreverse all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (message (ngit-fast-export--tag-message
@@ -736,11 +755,32 @@
           (ngit--emit (ngit-fast-export--data-text message)
                      (when (and (> (length message) 0)
                                 (= (aref message (1- (length message))) ?\n)) "\n")))))
+      (when all-tag-error
+        (ngit-fast-export--tag-message
+         (ngit-fast-export--message (cdr all-tag-error) reencode (car all-tag-error))
+         signed-tags (car all-tag-error))
+        (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
+                   (car all-tag-error)))
+      (when all-signed-tag-error
+        (ngit-fast-export--tag-message
+         (ngit-fast-export--message (cdr all-signed-tag-error) reencode
+                                   (car all-signed-tag-error))
+         signed-tags (car all-signed-tag-error)))
     (unless all-refs
     (when tag-info
       (let* ((tag (cdr tag-info))
+             (outer-object (ngit-read-object repo (ngit-unhex (car tag-info))))
+             (outer-parsed (and (eq (car outer-object) 'tag)
+                                (ngit-parse-commit (cdr outer-object))))
+             (direct-target (and outer-parsed (ngit-header outer-parsed "object")))
+             (nested-tag (and direct-target
+                              (eq (car (ngit-read-object repo
+                                                        (ngit-unhex direct-target))) 'tag)))
              (target (ngit-header tag "object"))
-             (target-mark (gethash target commit-mark))
+             (target-mark (or (gethash target commit-mark)
+                              (and path-items (equal tag-filter-mode "rewrite")
+                                   (ngit-fast-export--parent-mark
+                                    repo path-commit-mark tag-target))))
              (message (ngit-fast-export--tag-message
                        (ngit-fast-export--anon-message
                         (ngit-fast-export--message tag reencode (car tag-info)) "tag")
@@ -749,25 +789,30 @@
                    (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
           (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
                      (car tag-info)))
-        (when (or target-mark (and pathspecs (equal tag-filter-mode "rewrite")))
-          (unless (and pathspecs (equal tag-filter-mode "drop"))
+        (when target-mark
           (ngit-fast-export--progress-object)
           (ngit--emit "tag " (ngit-fast-export--map-tag-name tag-name refspecs) "\n")
           (when mark-tags
             (ngit--emit "mark :" (number-to-string
                                    (cl-incf ngit-fast-export--next-mark)) "\n"))
-          (ngit--emit "from " (if (and pathspecs (equal tag-filter-mode "rewrite"))
-                                   target (or target-mark target)) "\n")
+          (ngit--emit "from " target-mark "\n")
           (when ngit-fast-export--show-original-ids
             (ngit--emit "original-oid " (car tag-info) "\n"))
           (when (ngit-header tag "tagger")
-          (ngit--emit "tagger " (ngit-fast-export--anon-ident
-                                  (ngit-header tag "tagger")) "\n"))
+            (ngit--emit "tagger " (ngit-fast-export--anon-ident
+                                    (ngit-header tag "tagger")) "\n"))
           (ngit-fast-export--data message)
           (when (and (> (length message) 0)
                      (= (aref message (1- (length message))) ?\n))
             (ngit--emit "\n"))
-          )))))
+          )
+        (when (and nested-tag
+                   (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
+          (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
+                     (car tag-info)))
+        (when (and pathspecs (not target-mark) (equal tag-filter-mode "rewrite"))
+          (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
+                      "\nfrom " ngit-hash-null "\n\n")))))
     (let ((tag-mark (and tag-target
                          (or (and path-items
                                   (ngit-fast-export--parent-mark
