@@ -3125,7 +3125,8 @@
 (defconst ngit-cli--completion-options
   '(
     ("fast-export" "--no-data" "--data" "--full-tree" "--no-full-tree"
-     "--show-original-ids" "--no-show-original-ids" "--export-marks="
+     "--show-original-ids" "--no-show-original-ids" "--use-done-feature"
+     "--no-use-done-feature" "--export-marks="
      "--no-export-marks" "--import-marks=" "--import-marks-if-exists="
      "--no-import-marks" "--all")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")

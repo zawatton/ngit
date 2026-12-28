@@ -88,7 +88,8 @@
   "Export the commit objects selected by ARGS to a basic fast-import stream."
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
-  (let ((no-data nil) (full-tree nil) (show-original-ids nil)
+    (let ((no-data nil) (full-tree nil) (show-original-ids nil)
+        (use-done-feature nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil))
     (while args
@@ -99,6 +100,8 @@
             ((equal arg "--no-full-tree") (setq full-tree nil))
             ((equal arg "--show-original-ids") (setq show-original-ids t))
             ((equal arg "--no-show-original-ids") (setq show-original-ids nil))
+            ((equal arg "--use-done-feature") (setq use-done-feature t))
+            ((equal arg "--no-use-done-feature") (setq use-done-feature nil))
             ((equal arg "--export-marks")
              (setq marks-file (or (pop args) (ngit--option-missing "fast-export" arg))))
             ((string-prefix-p "--export-marks=" arg)
@@ -135,6 +138,7 @@
          (tag-name (caddr ref-info))
          (tag-target (nth 3 ref-info))
          (all-refs (member "--all" args))
+         (use-done-feature use-done-feature)
          (branch-tips nil)
          (branch-destination (make-hash-table :test 'equal))
          (branch-distance (make-hash-table :test 'equal))
@@ -146,6 +150,7 @@
          (all-tag-records nil)
          (commits nil))
     (setq ngit-fast-export--next-mark 0)
+    (when use-done-feature (ngit--emit "feature done\n"))
     (when all-refs
       (dolist (prefix '("refs/heads/" "refs/remotes/"))
         (dolist (ref (ngit-list-refs repo prefix))
@@ -295,6 +300,7 @@
     (when (and marks-file new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
                        (apply #'concat (nreverse exported-commit-marks))))
+    (when use-done-feature (ngit--emit "done\n"))
     0)))
 
 (provide 'ngit-fast-export)
