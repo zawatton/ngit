@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Randomly compare the mailsplit command with git 2.47.3."""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat")
+
+
+def run(argv, cwd):
+    p = subprocess.run(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60)
+    return p.returncode, p.stdout, p.stderr
+
+
+def fresh():
+    p = subprocess.run(["sh", "-c", 'cd "$(mktemp -d)" || exit 1; pwd'],
+                       env=ENV, capture_output=True, check=True)
+    return p.stdout.decode().strip()
+
+
+def make_mail(rng, number):
+    senders = [b"alice", b"bob", b"x+tag", "é".encode()]
+    body = [b"ordinary body", b">From escaped", b"From body text",
+            b"Subject: looks like header", b"", b"patch +line"]
+    eol = rng.choice([b"\n", b"\r\n"])
+    head = (b"From " + rng.choice(senders) + b" Tue Feb  1 12:00:00 2022" + eol
+            + b"Subject: message " + str(number).encode() + eol
+            + b"From: Person <p@example.test>" + eol + eol)
+    return head + eol.join(rng.choice(body) for _ in range(rng.randrange(1, 7))) + eol
+
+
+def options(rng):
+    out = []
+    if rng.random() < .35:
+        out.append("-d" + str(rng.choice([3, 4, 5, 6, 7, 8, 9])))
+    if rng.random() < .3:
+        out.append("-f" + str(rng.randrange(1, 4)))
+    out.append("-oout")
+    if rng.random() < .4:
+        out.append("--keep-cr")
+    if rng.random() < .3:
+        out.append("-b")
+    return out
+
+
+def snapshot(path):
+    result = []
+    for root, dirs, files in os.walk(path):
+        dirs.sort()
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            result.append((os.path.relpath(full, path), open(full, "rb").read()))
+    return result
+
+
+def one(seed, case, ngit, git, keep):
+    rng = random.Random("%s:%d" % (seed, case))
+    top = fresh()
+    try:
+        data = b"".join(make_mail(rng, i) for i in range(rng.randrange(1, 6)))
+        args = options(rng) + ["box"]
+        results = []
+        states = []
+        for tool, label in ((git, "git"), (ngit, "ngit")):
+            folder = os.path.join(top, label)
+            os.mkdir(folder)
+            os.mkdir(os.path.join(folder, "out"))
+            with open(os.path.join(folder, "box"), "wb") as f:
+                f.write(data)
+            code, out, err = run([tool, "mailsplit"] + args, folder)
+            results.append((code, out, err))
+            states.append(snapshot(folder))
+        if results[0] == results[1] and states[0] == states[1]:
+            return True, top, args, results, states
+        print("seed %s case %d: %r" % (seed, case, args))
+        for label, x, y in zip(("status", "stdout", "stderr", "files"),
+                               (*results[0], states[0]), (*results[1], states[1])):
+            if x != y:
+                if label == "files":
+                    x = [(n, len(b)) for n, b in x]
+                    y = [(n, len(b)) for n, b in y]
+                elif label in ("stdout", "stderr"):
+                    x, y = x[:300], y[:300]
+                print("  %s git=%r ngit=%r" % (label, x, y))
+        if keep:
+            print("  kept %s" % top)
+        else:
+            shutil.rmtree(top)
+        return False, top, args, results, states
+    except Exception:
+        if not keep:
+            shutil.rmtree(top, ignore_errors=True)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", default="1")
+    parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--cases", type=int, default=100)
+    parser.add_argument("--keep", action="store_true")
+    a = parser.parse_args()
+    seeds = []
+    for part in a.seeds.split(","):
+        lo, _, hi = part.partition("-")
+        seeds.extend(range(int(lo), int(hi or lo) + 1))
+    ngit = os.path.abspath(a.ngit)
+    git = os.environ.get("GIT_REF", "/tmp/git-ref/bin/git")
+    start = time.time()
+    total = failed = 0
+    seed_index = 0
+    case = 0
+    while (seed_index < len(seeds) or a.seconds) and (not a.seconds or time.time() - start < a.seconds):
+        seed = seeds[seed_index] if seed_index < len(seeds) else seeds[-1] + seed_index - len(seeds) + 1
+        if case >= a.cases and not a.seconds:
+            seed_index += 1
+            case = 0
+            continue
+        ok, *_ = one(seed, case, ngit, git, a.keep)
+        total += 1
+        failed += not ok
+        case += 1
+        if not a.seconds and case >= a.cases:
+            seed_index += 1
+            case = 0
+    print("cases %d differences %d" % (total, failed))
+    return 1 if total == 0 or failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
