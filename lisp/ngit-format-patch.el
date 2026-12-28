@@ -368,7 +368,7 @@ means that many columns of the first line are already used."
     (let ((ngit--out nil)
           (ngit--out-externals nil))
       (ngit-cmd-diff repo (list "--no-color" "--no-ext-diff" "--no-textconv"
-                                "--line-prefix=  " old-id new-id))
+                                old-id new-id))
       (concat "Interdiff:\n" (apply #'concat (nreverse ngit--out))))))
 
 (defun ngit-format-patch--append-range-diff (mail text)
