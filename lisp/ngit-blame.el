@@ -23,6 +23,8 @@
   "Non-nil under --root: root commits are not marked as boundaries.")
 (defvar ngit-blame--report nil
   "Function called by --incremental with an origin and its settled ranges.")
+(defvar ngit-blame--move-score nil
+  "Minimum alphanumeric score for same-file moved lines, or nil.")
 
 (defvar ngit-diff--textconv)
 (defvar ngit--attr-skip-index)
@@ -174,7 +176,18 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (setq passed lines)
                   (let ((split (ngit-blame-diff-pass
                                 lines (ngit-blame--script repo po origin))))
-                    (setq passed (car split) remain (cdr split))))
+                    (setq passed (car split) remain (cdr split))
+                    (when ngit-blame--move-score
+                      (require 'ngit-blame-move)
+                      (let ((moved (ngit-blame-move-pass
+                                    (ngit-blame--lines
+                                     (ngit-blame--blob repo (aref po 2) (aref po 1)))
+                                    (ngit-blame--lines
+                                     (ngit-blame--blob repo (aref origin 2) (aref origin 1)))
+                                    (ngit-blame--script repo po origin)
+                                    remain ngit-blame--move-score)))
+                        (setq passed (append passed (car moved))
+                              remain (cdr moved))))))
                 (setq lines remain)
                 (when passed
                   (let* ((pk (concat (ngit--c-hex (aref po 0)) ":" (aref po 1)))
@@ -343,7 +356,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
   (let ((short nil) (email 'unset) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
-        (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil))
+        (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
+        (move-score nil))
     (while args
       (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
       (let ((a (pop args)))
@@ -403,6 +417,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--line-porcelain") (setq porcelain t line-porcelain t))
               ((member a '("--porcelain" "-p")) (setq porcelain t))
               ((string= a "-w") (setq space t))
+              ((string= a "-M") (setq move-score 20))
+              ((and (string-prefix-p "-M" a) (> (length a) 2)
+                    (string-match-p "\\`[0-9]+\\'" (substring a 2)))
+               (setq move-score (string-to-number (substring a 2))))
               ((string= a "--textconv") (setq textconv t))
               ((string= a "--no-textconv") (setq textconv nil))
               ((string= a "-L")
@@ -452,6 +470,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
            (ngit-blame--recent nil)
            (ngit-blame--diff-state (ngit-blame-diff-state space))
            (ngit-blame--convert textconv)
+           (ngit-blame--move-score move-score)
            ;; With a revision Git never reads the index.
            (ngit--attr-skip-index (and (cdr positional) t))
            (start (ngit-blame--origin repo c path)))
