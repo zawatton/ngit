@@ -3,6 +3,7 @@
 import argparse
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,8 @@ def one_case(ngit, seed, keep):
         if p.returncode: raise RuntimeError(p.stderr.decode())
         exported = run(["git", "-C", source, "fast-export", "--all"], root)
         if exported.returncode: raise RuntimeError(exported.stderr.decode())
+        mark_ids = re.findall(rb"^mark (:[0-9]+)$", exported.stdout, re.M)
+        stream = exported.stdout + (b"get-mark " + mark_ids[-1] + b"\n" if mark_ids else b"")
         results = []
         marks = []
         for name, command in (("git", ["git", "fast-import", "--quiet"]),
@@ -60,7 +63,7 @@ def one_case(ngit, seed, keep):
             p = run(["git", "init", "-q", target], root)
             marks_file = os.path.join(root, name + "-marks")
             command = command + ["--export-marks=" + marks_file]
-            p = run(command, target, exported.stdout)
+            p = run(command, target, stream)
             results.append((p.returncode, p.stdout, p.stderr))
             with open(marks_file, "rb") as f: marks.append(f.read())
             if p.returncode: raise RuntimeError(name + ": " + p.stderr.decode())
