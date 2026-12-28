@@ -58,6 +58,8 @@ def one_case(ngit, seed, keep):
         stream = exported.stdout
         if mark_ids: stream += b"get-mark " + mark_ids[-1] + b"\n"
         if blob_ids: stream += b"cat-blob " + blob_ids[0] + b"\n"
+        if mark_ids and os.path.exists(os.path.join(source, "dir", "file")):
+            stream += b"ls " + mark_ids[-1] + b" dir/file\n"
         results = []
         marks = []
         for name, command in (("git", ["git", "fast-import", "--quiet"]),
