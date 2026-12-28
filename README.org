@@ -492,9 +492,9 @@ seed 473 cases 13, 20, 110, 139, 159, 194, 222, 306, 334, 404, 412, 419,
 run had zero differences.
 
 The manual-derived [[file:docs/mail-hand-cases.tsv][hand-case table]] has 194
-cases and compares output plus repository state. Ten cases still differ:
+cases and compares output plus repository state. Nine cases still differ:
 50–55 exercise binary =patch-id= (unstable, stable, and verbatim, each with
 and without =--binary=); 57 checks empty input to =get-tar-commit-id= (ngit
 uses the requested =No such file or directory= message while Git 2.47.3
-prints =Success=); 121 checks =apply --summary=; 177 is =format-patch
---range-diff= (deferred); and 192 is =format-patch --interdiff=.
+prints =Success=); 177 is =format-patch --range-diff= (deferred); and 192 is
+=format-patch --interdiff=.

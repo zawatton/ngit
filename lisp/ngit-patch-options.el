@@ -122,8 +122,7 @@ and numbers of removed leading and trailing context lines."
         (ngit--emit " " kind " " (substring old 0 slash) "{"
                     (substring old slash) " => " (substring new slash) "} ("
                     (number-to-string score) "%)\n")
-      (ngit--emit " " kind " " (ngit-quote-path old) " => "
-                  (ngit-quote-path new) " (" (number-to-string score) "%)\n"))))
+      (ngit--emit " " kind " " old " => " new " (" (number-to-string score) "%)\n"))))
 
 (defun ngit-patch--apply-summary (patches reverse checked)
   "Emit the file summary for PATCHES.
@@ -140,12 +139,12 @@ that comes back in REVERSE a mode."
                           (checked #o100644))))
       (cond ((null old)
              (if (and new-mode (/= new-mode 0))
-                 (ngit--emit " create mode " (ngit--octal6 new-mode) " " (ngit-quote-path new) "\n")
-               (ngit--emit " create " (ngit-quote-path new) "\n")))
+                 (ngit--emit " create mode " (ngit--octal6 new-mode) " " new "\n")
+               (ngit--emit " create " new "\n")))
             ((null new)
              (if (and old-mode (/= old-mode 0))
-                 (ngit--emit " delete mode " (ngit--octal6 old-mode) " " (ngit-quote-path old) "\n")
-               (ngit--emit " delete " (ngit-quote-path old) "\n")))
+                 (ngit--emit " delete mode " (ngit--octal6 old-mode) " " old "\n")
+               (ngit--emit " delete " old "\n")))
             ((plist-get patch :copy)
              (ngit-patch--apply-summary-rename-copy
               "copy" old new (or (plist-get patch :score) 0))
@@ -159,14 +158,14 @@ that comes back in REVERSE a mode."
                (ngit--emit " mode change " (ngit--octal6 old-mode) " => "
                            (ngit--octal6 new-mode) "\n")))
             ((and (plist-get patch :score) (> (plist-get patch :score) 0))
-             (ngit--emit " rewrite " (ngit-quote-path new) " ("
+             (ngit--emit " rewrite " new " ("
                          (number-to-string (plist-get patch :score)) "%)\n")
              (when (plist-get patch :mode-change)
                (ngit--emit " mode change " (ngit--octal6 old-mode) " => "
                            (ngit--octal6 new-mode) "\n")))
             ((plist-get patch :mode-change)
              (ngit--emit " mode change " (ngit--octal6 old-mode) " => "
-                         (ngit--octal6 new-mode) " " (ngit-quote-path new) "\n"))))))
+                         (ngit--octal6 new-mode) " " new "\n"))))))
 
 (provide 'ngit-patch-options)
 ;;; ngit-patch-options.el ends here
