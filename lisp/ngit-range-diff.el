@@ -432,7 +432,14 @@
                                              creation-factor suppress-patch context)))
       (2 (unless (and (string-match-p "\\.\\." (car ranges))
                       (string-match-p "\\.\\." (cadr ranges)))
-           (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n"))
+           (let ((bad (seq-find
+                       (lambda (spec)
+                         (and (not (string-match-p "\\.\\." spec))
+                              (not (ngit-rev-try repo spec))))
+                       ranges)))
+             (if bad
+                 (ngit--die-with 128 "fatal: bad revision '%s'" bad)
+               (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n"))))
          (ngit-range-diff--emit-comparison
           repo (ngit-range-diff--range repo (car ranges))
           (ngit-range-diff--range repo (cadr ranges)) paths color left-only right-only dual-color
