@@ -39,7 +39,7 @@
 (defun ngit-cmd-mailinfo (repo args)
   "Extract mail metadata, message and patch from stdin using ARGS."
   (require 'ngit-mailinfo)
-  (let ((scissors nil) (quoted-cr nil) (keep nil) (message-id nil) (raw nil)
+  (let ((scissors nil) (scissors-explicit nil) (quoted-cr nil) (keep nil) (message-id nil) (raw nil)
         (operands nil) (rest args) (encoding nil))
     (while rest
       (let ((arg (pop rest)))
@@ -58,8 +58,8 @@
          ((equal arg "-b") (setq keep 'brackets))
          ((or (equal arg "-m") (equal long "--message-id")) (setq message-id t))
          ((equal long "--no-message-id") (setq message-id nil))
-         ((equal long "--scissors") (setq scissors t))
-         ((equal long "--no-scissors") (setq scissors nil))
+         ((equal long "--scissors") (setq scissors t scissors-explicit t))
+         ((equal long "--no-scissors") (setq scissors nil scissors-explicit t))
          ((equal arg "-n") (setq raw t))
          ((equal arg "-u") (setq raw nil))
          ((equal long "--quoted-cr")
@@ -79,7 +79,7 @@
     (when encoding (setq raw t))
     (let ((ngit-mailinfo--target (or encoding "UTF-8")))
      (let* ((mail (ngit-native-read-stdin))
-           (info (ngit-mailinfo mail (if (null scissors) (ngit-config-bool repo "mailinfo.scissors" nil) scissors) (and quoted-cr (intern quoted-cr)) keep message-id raw))
+           (info (ngit-mailinfo mail (if scissors-explicit scissors (ngit-config-bool repo "mailinfo.scissors" nil)) (and quoted-cr (intern quoted-cr)) keep message-id raw))
            (name (aref info 0)) (email (aref info 1)) (subject (aref info 2))
            (date (aref info 3)) (log (aref info 4)) (patch (aref info 5))
            (metadata nil))
