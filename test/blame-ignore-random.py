@@ -101,7 +101,7 @@ def main():
     a = p.parse_args()
     end = time.monotonic() + a.seconds
     n = 0; failures = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
       while time.monotonic() < end or n < a.cases:
         batch = max(1, min(64, max(a.cases - n, 0)))
         futures = [pool.submit(case, a.seeds + n + i, n + i, a.ngit, a.keep)

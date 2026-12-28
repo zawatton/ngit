@@ -62,6 +62,13 @@ COMMAND-VALUES contains (rev . VALUE), (file . VALUE), or (clear)."
                (setq score (+ score (min count (gethash key b 0))))) a)
     score))
 
+(defun ngit-blame-ignore--subtract (from used)
+  "Subtract multiset USED from FROM, retaining only positive counts."
+  (maphash (lambda (key count)
+             (let ((left (- (gethash key from 0) count)))
+               (if (> left 0) (puthash key left from) (remhash key from))))
+           used))
+
 (defun ngit-blame-ignore--match-hunk (new-lines old-lines new-start old-start tn pn)
   "Return a vector mapping TN hunk lines to parent-local lines, or -1."
   (let ((new-keys (make-vector tn nil)) (old-keys (make-vector pn nil))
@@ -99,16 +106,17 @@ COMMAND-VALUES contains (rev . VALUE), (file . VALUE), or (clear)."
             (setq done t)
           (aset matches chosen-i chosen-j)
           (aset pending chosen-i nil)
-          ;; The parent-key table is retained for subsequent candidates.
-          )))
+          (ngit-blame-ignore--subtract (aref old-keys chosen-j)
+                                       (aref new-keys chosen-i)))))
     matches))
 
-(defun ngit-blame-ignore--hunks (script new-count old-count)
-  "Return the whole small-file hunk when SCRIPT has a paired edit."
-  (let ((paired nil))
+(defun ngit-blame-ignore--hunks (script)
+  "Return paired edit hunks from SCRIPT in new/old coordinate order."
+  (let (hunks)
     (dolist (edit script)
-      (when (and (> (aref edit 2) 0) (> (aref edit 3) 0)) (setq paired t)))
-    (when paired (list (vector 0 0 new-count old-count)))) )
+      (when (and (> (aref edit 2) 0) (> (aref edit 3) 0))
+        (push (vector (aref edit 1) (aref edit 0) (aref edit 3) (aref edit 2)) hunks)))
+    (nreverse hunks)))
 
 (defun ngit-blame-ignore-pass (ranges current parent script)
   "Map remaining RANGES through ignored hunks in SCRIPT.
@@ -120,7 +128,7 @@ CURRENT and PARENT are line vectors; every new line in each hunk participates."
         (while (> count 0)
           (aset requested src final)
           (setq final (1+ final) src (1+ src) count (1- count)))))
-    (dolist (hunk (ngit-blame-ignore--hunks script (length current) (length parent)))
+    (dolist (hunk (ngit-blame-ignore--hunks script))
       (let ((new-start (aref hunk 0)) (old-start (aref hunk 1))
             (tn (aref hunk 2)) (pn (aref hunk 3)))
         (when (and (> tn 0) (> pn 0) (>= new-start 0) (>= old-start 0)
