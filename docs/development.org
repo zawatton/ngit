@@ -129,8 +129,9 @@ networking disabled and image pulls disabled.
   three-way merge, and conflicts keep the stash as in git.
 - =lisp/ngit-profile.el= — with =NGIT_PROFILE=1=, prints per-phase times
   to stderr.
-- =lisp/ngit-fast-export.el= — initial fast-export full-tree stream writer;
-  only its one-commit baseline is currently checked.
+- =lisp/ngit-fast-export.el= — fast-export stream writer for commits, ranges,
+  trees, rename and copy records, marks, selected refs and =--all= refs; see
+  README compatibility limits for remaining options and round trips.
 - =ngit-main.el= loads the larger command modules only when an argument
   names their command (=ngit-main--lazy-modules=).
 - =lisp/ngit-commit.el= — commit: index refresh, -a, COMMIT_EDITMSG,

@@ -86,17 +86,20 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--import-marks=marks"],
                       ["--import-marks=marks", "--export-marks=next"],
                       ["--import-marks-if-exists=missing"]])
+if "--all" in options:
+    branch_target = "HEAD~1" if commit_count > 1 else "HEAD"
+    for folder in ("source", "git-copy", "ngit-copy"):
+        check(call(["git", "branch", "side", branch_target], folder), "side branch")
 tags = []
-if "--all" not in options:
-    if rng.randrange(2):
-        for folder in ("source", "git-copy", "ngit-copy"):
-            check(call(["git", "tag", "light"], folder), "lightweight tag")
-        tags.append("light")
-    if rng.randrange(2):
-        for folder in ("source", "git-copy", "ngit-copy"):
-            check(call(["git", "tag", "-a", "v1", "-m", "annotated"], folder), "annotated tag")
-        tags.append("v1")
-revision = (rng.choice(tags) if tags and rng.randrange(3) == 0 else
+if rng.randrange(2):
+    for folder in ("source", "git-copy", "ngit-copy"):
+        check(call(["git", "tag", "light"], folder), "lightweight tag")
+    tags.append("light")
+if rng.randrange(2):
+    for folder in ("source", "git-copy", "ngit-copy"):
+        check(call(["git", "tag", "-a", "v1", "-m", "annotated"], folder), "annotated tag")
+    tags.append("v1")
+revision = (rng.choice(tags) if tags and "--all" not in options and rng.randrange(3) == 0 else
             "HEAD~1..HEAD" if commit_count > 1 and rng.randrange(2) else "HEAD")
 if any(arg.startswith("--import-marks=") for arg in options):
     for folder, exporter in (("git-copy", "git"), ("ngit-copy", ngit)):
@@ -131,9 +134,19 @@ else:
 if (git_result.returncode, git_result.stdout, git_result.stderr) != \
    (ngit_result.returncode, ngit_result.stdout, ngit_result.stderr) or \
    mark_results[0] != mark_results[1]:
-    sys.stderr.write("seed=%d options=%r revision=%s\ngit: %d %r %r\nngit: %d %r %r\n" %
-        (seed, options, revision, git_result.returncode, git_result.stdout, git_result.stderr,
-         ngit_result.returncode, ngit_result.stdout, ngit_result.stderr))
+    left, right = git_result.stdout, ngit_result.stdout
+    first = next((i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]),
+                 min(len(left), len(right)))
+    sys.stderr.write("seed=%d options=%r revision=%s statuses=%d/%d\n"
+                     "stdout lengths=%d/%d first-difference=%d tails=%r/%r\n"
+                     "heads=%r/%r\n"
+                     "around=%r/%r\n"
+                     "stderr=%r/%r\n" %
+        (seed, options, revision, git_result.returncode, ngit_result.returncode,
+         len(left), len(right), first, left[-120:], right[-120:],
+         left[:140], right[:140],
+         left[max(0, first - 80):first + 160], right[max(0, first - 80):first + 160],
+         git_result.stderr, ngit_result.stderr))
     sys.exit(1)
 PY
 result=$?
