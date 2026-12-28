@@ -27,3 +27,11 @@ cmp git-refs ngit-refs
 git -C git-commits cat-file -p HEAD >git-commit
 git -C ngit-commits cat-file -p HEAD >ngit-commit
 cmp git-commit ngit-commit
+
+mkdir git-delimited ngit-delimited
+git -C git-delimited init -q
+git -C ngit-delimited init -q
+printf 'blob\nmark :1\ndata <<END\nhello\nEND\nget-mark :1\n' >delimited-stream
+(cd git-delimited && git fast-import --quiet <../delimited-stream >../git-mark)
+(cd ngit-delimited && "$ngit" fast-import --quiet <../delimited-stream >../ngit-mark)
+cmp git-mark ngit-mark
