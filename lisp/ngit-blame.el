@@ -153,14 +153,15 @@ As in Git, a file does not come from a symbolic link or the reverse."
     (while queue
       (let* ((origin (pop queue)) (c (aref origin 0))
              (key (concat (ngit--c-hex c) ":" (aref origin 1)))
+             (raw-lines (copy-sequence (gethash key pending)))
              (lines (if ngit-blame--report
                         ;; --incremental shows Git's entries as they were split.
-                        (sort (copy-sequence (gethash key pending))
+                        (sort (copy-sequence raw-lines)
                               (lambda (x y)
                                 (or (< (nth 1 x) (nth 1 y))
                                     (and (= (nth 1 x) (nth 1 y))
                                          (< (car x) (car y))))))
-                      (ngit-blame-diff-normalize (gethash key pending))))
+                      (ngit-blame-diff-normalize raw-lines)))
              (parents nil) (whole nil))
         (puthash key nil pending)
         ;; Git tests all same-path parents before looking for renames.
@@ -203,7 +204,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
                  (move (and ngit-blame--move-score
                             (ngit-blame-move-search
                              repo origin (delq nil (mapcar #'cdr parents)) new lines
-                             ngit-blame--move-score))))
+                             ngit-blame--move-score)))
+                 )
             (when move
               (setq lines (cdr move))
               (dolist (assignment (car move))
@@ -225,10 +227,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                        pending queue source (nth 2 group))))))))))))
         (when (and ngit-blame--report lines)
           (funcall ngit-blame--report
-           origin (if (and ngit-blame--move-score
-                          (string= (ngit--c-hex c)
-                                   (ngit--c-hex (aref start 0))))
-                      (reverse lines) lines)))
+           origin (ngit-blame--incremental-ranges
+                   (if (and ngit-blame--move-score
+                            (string= (ngit--c-hex c) (ngit--c-hex (aref start 0))))
+                       (reverse lines) lines))))
         (dolist (range lines)
           (let ((i (car range)) (src (nth 1 range)) (n (nth 2 range)))
             (while (> n 0)
@@ -368,7 +370,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
     (lambda (origin lines)
       (let ((h (ngit--c-hex (aref origin 0))))
         (ngit-parse-commit-object repo (aref origin 0))
-        (dolist (range lines)
+        (dolist (range (ngit-blame--incremental-ranges lines))
           (ngit--emit h " " (number-to-string (1+ (nth 1 range))) " "
                       (number-to-string (1+ (car range))) " "
                       (number-to-string (nth 2 range)) "\n")
@@ -379,6 +381,24 @@ As in Git, a file does not come from a symbolic link or the reverse."
             (ngit--emit "previous " (ngit--c-hex (aref (aref origin 4) 0)) " "
                         (ngit-quote-path (aref (aref origin 4) 1)) "\n"))
           (ngit--emit "filename " (ngit-quote-path (aref origin 1)) "\n"))))))
+
+(defun ngit-blame--incremental-ranges (ranges)
+  "Split RANGES where an earlier entry already owns the same source line.
+Git keeps those neighboring pieces as separate incremental entries."
+  (let ((seen (make-hash-table :test 'eql)) (out nil))
+    (dolist (range ranges)
+      (let ((i 0) (start 0) (previous nil) (have nil)
+            (final (car range)) (source (nth 1 range)) (count (nth 2 range)))
+        (while (< i count)
+          (let ((used (gethash (+ source i) seen)))
+            (when (and have (not (eq used previous)))
+              (push (list (+ final start) (+ source start) (- i start)) out)
+              (setq start i))
+            (puthash (+ source i) t seen)
+            (setq previous used have t i (1+ i))))
+        (when (> count start)
+          (push (list (+ final start) (+ source start) (- count start)) out))))
+    (nreverse out)))
 
 (defun ngit-cmd-blame (repo args)
   (let ((short nil) (email 'unset) (porcelain nil) (porcelain-explicit nil)

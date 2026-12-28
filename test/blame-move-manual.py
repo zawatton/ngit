@@ -146,7 +146,43 @@ def main():
                       (expected[0], actual[0], expected[1] == actual[1], expected[2] == actual[2]))
                 print("   git out=%r err=%r" % (expected[1][:160], expected[2][:180]))
                 print("   ngit out=%r err=%r" % (actual[1][:160], actual[2][:180]))
-    print("manual cases %d, failures %d" % (len(cases), failures))
+    mini = tempfile.mkdtemp(prefix="ngit-blame-incremental-piece-")
+
+    def mini_git(*args):
+        result = run(["git", *args], mini)
+        if result[0]:
+            raise RuntimeError(result[2].decode("utf-8", "replace"))
+
+    mini_git("init", "-q")
+    mini_git("config", "user.name", "Manual")
+    mini_git("config", "user.email", "manual@example.com")
+    base_lines = ["long-line-%02d-abcdefghijklmnopqrstuvwxyz0123456789\n" % i for i in range(4)]
+    pathlib.Path(mini, "f").write_text("".join(base_lines))
+    pathlib.Path(mini, "src").write_text("copied-long-line-abcdefghijklmnopqrstuvwxyz0123456789\n")
+    mini_git("add", "f", "src")
+    mini_git("commit", "-qm", "base")
+    moved_lines = base_lines[2:] + [base_lines[0]] + base_lines[:2]
+    pathlib.Path(mini, "f").write_text("".join(moved_lines))
+    pathlib.Path(mini, "src").write_text("changed\n" + pathlib.Path(mini, "src").read_text())
+    mini_git("add", "f", "src")
+    mini_git("commit", "-qm", "move")
+    pathlib.Path(mini, "renamed").write_text(
+        "".join(moved_lines) + "novel-final-line-abcdefghijklmnopqrstuvwxyz0123456789\n")
+    mini_git("rm", "-q", "f")
+    mini_git("add", "renamed")
+    mini_git("commit", "-qm", "rename and copy")
+    mini_before = snapshot(mini)
+    mini_expected = run(["git", "blame", "-M", "--incremental", "renamed"], mini)
+    mini_actual = run([ngit, "blame", "-M", "--incremental", "renamed"], mini)
+    mini_ok = mini_expected == mini_actual and snapshot(mini) == mini_before
+    print("%02d %-24s %s" % (len(cases) + 1, "incremental-piece-join",
+                             "equal" if mini_ok else "DIFF"))
+    if not mini_ok:
+        failures += 1
+        print("   status git/ngit %d/%d; stdout/stderr equal %s/%s" %
+              (mini_expected[0], mini_actual[0], mini_expected[1] == mini_actual[1],
+               mini_expected[2] == mini_actual[2]))
+    print("manual cases %d, failures %d" % (len(cases) + 1, failures))
     return 1 if failures else 0
 
 
