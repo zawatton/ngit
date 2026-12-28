@@ -220,6 +220,7 @@ def command_case(rng, root, number, commands, forced=None):
                         f.write("child %s\n" % name)
                 run(["git", "config", "maintenance.repo", "../r1"], base)
                 run(["git", "config", "--add", "maintenance.repo", "../r2"], base)
+                run(["git", "config", "--add", "maintenance.repo", "../missing"], base)
         if command == "hook":
             for base in (ref, ng):
                 hook_dir = os.path.join(base, ".git", "hooks")
@@ -259,6 +260,11 @@ def command_case(rng, root, number, commands, forced=None):
         choices = [["--config=maintenance.repo", "--", "status", "--short"],
                    ["--keep-going", "--config=maintenance.repo", "--",
                     "status", "--short"],
+                   ["--keep-going", "--config=maintenance.repo", "--",
+                    "symbolic-ref", "HEAD"],
+                   ["--config=maintenance.repo", "--", "status", "--short"],
+                   ["--config=missing.key", "--", "status", "--short"],
+                   ["--config=bad", "--", "status"],
                    ["--config=maintenance.repo", "status", "--short"],
                    ["--config=maintenance.repo", "status", "--short",
                     "--untracked-files=all"], ["-h"]]
