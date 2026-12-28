@@ -50,17 +50,21 @@ def main():
     git("config", "user.email", "manual@example.com")
     lines = ["alpha-line-%02d-longidentifier\n" % i for i in range(1, 31)]
     lines[9] = "needle-function-line-10-longidentifier\n"
+    sixty = ["sixty-line-%02d-longidentifier-abcdefghijklmnopqrstuvwxyz0123456789\n" % i
+             for i in range(60)]
     pathlib.Path("f").write_text("".join(lines))
-    pathlib.Path("source").write_text("".join(lines[4:16]))
+    pathlib.Path("source").write_text("".join(lines))
+    pathlib.Path("sixty").write_text("".join(sixty))
     pathlib.Path("-dash").write_text("dash line\n")
-    git("add", "--", "f", "source", "-dash")
+    git("add", "--", "f", "source", "sixty", "-dash")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD").decode().strip()
     moved = lines[15:25] + lines[:15] + ["novel-current-line\n"] + lines[25:]
     pathlib.Path("f").write_text("".join(moved))
+    pathlib.Path("sixty").write_text("".join(sixty[30:] + sixty[:30]))
     pathlib.Path("source").write_text("changed-source\n" + "".join(lines[4:16]))
-    pathlib.Path("h").write_text("".join(lines[4:16]))
-    git("add", "f", "source", "h")
+    pathlib.Path("h").write_text("".join(lines))
+    git("add", "f", "source", "sixty", "h")
     git("commit", "-qm", "move and copy")
     git("mv", "source", "renamed-source")
     git("commit", "-qm", "rename source")
@@ -81,6 +85,7 @@ def main():
         ("email-short", ["blame", "-e", "f"]), ("email-long", ["blame", "--show-email", "f"]),
         ("no-email", ["blame", "--no-show-email", "f"]), ("whitespace", ["blame", "-w", "f"]),
         ("move-default", ["blame", "-M", "f"]), ("move-score-1", ["blame", "-M1", "f"]),
+        ("move-swapped-halves", ["blame", "-M", "sixty"]),
         ("move-score-60", ["blame", "-M60", "f"]), ("copy-default", ["blame", "-C", "h"]),
         ("copy-score-5", ["blame", "-C5", "h"]), ("copy-level-2", ["blame", "-C", "-C", "h"]),
         ("copy-level-3", ["blame", "-C", "-C", "-C", "h"]),
