@@ -222,12 +222,33 @@ def one_case(ngit, seed, number, keep):
             print("kept=" + root, file=sys.stderr)
             return False
         ref_graph, ngit_graph = os.path.join(root, "ref-graph"), os.path.join(root, "ngit-graph")
-        shutil.copytree(source, ref_graph)
-        shutil.copytree(source, ngit_graph)
         graph_mode = rng.choice(["--reachable", "--rea", "--stdin-commits",
                                  "--stdin-c", "--stdin-packs", "--stdin-p"])
         split_graph = rng.randrange(2)
+        split_base = split_tip = None
+        if split_graph:
+            split_base = run(["git", "rev-list", "--max-parents=0", "HEAD"], source).stdout.splitlines()[0]
+            tree = run(["git", "mktree"], source).stdout.strip()
+            dates = dict(ENV, GIT_AUTHOR_DATE="@946684800 +0000",
+                         GIT_COMMITTER_DATE="@946684800 +0000")
+            created = subprocess.run(["git", "commit-tree", tree.decode(), "-m", "split layer"],
+                                     cwd=source, env=dates, input=b"", capture_output=True, timeout=60)
+            if created.returncode:
+                raise RuntimeError("could not create split graph commit: %r" % created.stderr)
+            split_tip = created.stdout.strip()
+            graph_mode = "--stdin-commits"
+        shutil.copytree(source, ref_graph)
+        shutil.copytree(source, ngit_graph)
         append_graph = rng.randrange(2) if not split_graph else 0
+        if split_graph:
+            for repo, program in ((ref_graph, ["git"]), (ngit_graph, [ngit])):
+                initial_options = ["commit-graph", "write", "--object-dir=" +
+                                   os.path.join(repo, ".git", "objects"), "--split=no-merge",
+                                   "--stdin-commits"]
+                initial = subprocess.run(program + initial_options, cwd=repo, env=ENV,
+                                         input=split_base + b"\n", capture_output=True, timeout=60)
+                if initial.returncode:
+                    raise RuntimeError("could not create base split graph: %r" % initial.stderr)
         if append_graph:
             run(["git", "commit-graph", "write", "--reachable"], ref_graph)
             run([ngit, "commit-graph", "write", "--reachable"], ngit_graph)
@@ -241,7 +262,9 @@ def one_case(ngit, seed, number, keep):
             ngit_graph_options.append("--append")
         graph_input = None
         if graph_mode.startswith("--stdin-"):
-            if "packs" in graph_mode:
+            if split_graph:
+                graph_input = split_tip + b"\n"
+            elif "packs" in graph_mode:
                 graph_input = (os.path.basename(packfile[:-5] + ".idx").encode() + b"\n")
             else:
                 graph_input = run(["git", "rev-parse", "HEAD"], source).stdout.strip() + b"\n"
@@ -290,6 +313,27 @@ def one_case(ngit, seed, number, keep):
                                env=ENV, capture_output=True, timeout=60)
             if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
                 print("seed=%d case=%d damaged-commit-graph-verify" % (seed, number), file=sys.stderr)
+                print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+                print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+        if split_graph:
+            for repo in (ref_graph, ngit_graph):
+                split_dir = os.path.join(repo, ".git", "objects", "info", "commit-graphs")
+                chain = open(os.path.join(split_dir, "commit-graph-chain"), encoding="ascii").read().splitlines()
+                graph_path = os.path.join(split_dir, "graph-" + chain[-1] + ".graph")
+                os.chmod(graph_path, 0o644)
+                damaged = bytearray(open(graph_path, "rb").read())
+                damaged[-1] ^= 1
+                with open(graph_path, "wb") as stream:
+                    stream.write(damaged)
+            a = subprocess.run(["git", "commit-graph", "verify"] + ref_verify_options,
+                               cwd=ref_graph, env=ENV, capture_output=True, timeout=60)
+            b = subprocess.run([ngit, "commit-graph", "verify"] + ngit_verify_options,
+                               cwd=ngit_graph, env=ENV, capture_output=True, timeout=60)
+            if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+                print("seed=%d case=%d damaged-split-commit-graph-verify" %
+                      (seed, number), file=sys.stderr)
                 print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
                 print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
