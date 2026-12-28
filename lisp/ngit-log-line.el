@@ -89,6 +89,30 @@
         (setq ranges (nreverse next) current parent)))
     (nreverse result)))
 
+(defun ngit-log-line--patch-output (text)
+  "Adjust ordinary diff TEXT to the metadata and hunk form used by log -L."
+  (let ((lines (split-string text "\n" nil)) (out nil))
+    (when (and lines (string-empty-p (car (last lines))))
+      (setq lines (butlast lines)))
+    (dolist (line lines)
+      (unless (or (string-prefix-p "new file mode " line)
+                  (string-prefix-p "deleted file mode " line)
+                  (string-prefix-p "index " line))
+        (when (string-prefix-p "diff --git " line)
+          (when (and out (not (string-empty-p (car out)))) (push "" out)))
+        (when (string-match
+               "\\`@@ -\\([0-9]+\\)\\(,[0-9]+\\)? +\\+\\([0-9]+\\)\\(,[0-9]+\\)? @@"
+               line)
+          (let ((old-start (match-string 1 line))
+                (old-count (or (match-string 2 line) ",1"))
+                (new-start (match-string 3 line))
+                (new-count (or (match-string 4 line) ",1"))
+                (tail (substring line (match-end 0))))
+            (setq line (format "@@ -%s%s +%s%s @@%s" old-start old-count
+                               new-start new-count tail))))
+        (push line out)))
+    (concat (mapconcat #'identity (nreverse out) "\n") "\n")))
+
 (defun ngit-log-line--run (repo args)
   "Run line-history output for log -L in REPO."
   (let ((rest args) (specs nil) (rev "HEAD") (options nil)
@@ -155,7 +179,7 @@
           (if graph
               (dolist (line (split-string text "\n" t))
                 (ngit--emit "* " line "\n"))
-            (ngit--emit text)))))))
+            (ngit--emit (if suppress text (ngit-log-line--patch-output text)))))))))
 
 (provide 'ngit-log-line)
 
