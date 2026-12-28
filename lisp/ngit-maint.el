@@ -1035,7 +1035,7 @@ have to cross objects that were only promised."
               (when (ngit-hex-p name (- ngit-hash-hex 2)) (setq count (1+ count)))))
           (and (> count limit) 'loose)))))))
 
-(defun ngit-maint--parse-cruft-size (value)
+(defun ngit-maint--parse-cruft-size (value &optional warn)
   "Parse Git's non-negative integer size VALUE for cruft pack limits."
   (unless (string-match "\\`\\([0-9]+\\)\\([kKmMgG]?\\)\\'" value)
     (ngit--die-with
@@ -1047,7 +1047,8 @@ have to cross objects that were only promised."
          (size (* number factor)))
     (if (< size (* 1024 1024))
         (progn
-          (ngit-native-write-stderr "warning: minimum pack size limit is 1 MiB\n")
+          (when warn
+            (ngit-native-write-stderr "warning: minimum pack size limit is 1 MiB\n"))
           (* 1024 1024))
       size)))
 
@@ -1074,9 +1075,9 @@ have to cross objects that were only promised."
             ((string= a "--max-cruft-size")
              (unless args
                (ngit--die-with 129 "error: option `max-cruft-size' requires a value"))
-             (setq max-cruft-size (ngit-maint--parse-cruft-size (pop args))))
+             (setq max-cruft-size (ngit-maint--parse-cruft-size (pop args) t)))
             ((string-prefix-p "--max-cruft-size=" a)
-             (setq max-cruft-size (ngit-maint--parse-cruft-size (substring a 17))))
+             (setq max-cruft-size (ngit-maint--parse-cruft-size (substring a 17) t)))
             (t (ngit--die-with 129 "error: unsupported gc option %s" a))))
     (let ((need (and auto (not (ngit--partial-p repo)) (ngit-maint--auto-needed repo))))
       ;; Automatic collection is optional; a partial clone skips it.
@@ -1093,9 +1094,9 @@ have to cross objects that were only promised."
                         "2.weeks.ago"))
         (setq max-cruft-size
               (or max-cruft-size
-                  (and cruft
+                  (and cruft (< (ngit-maint--expiry prune now) now)
                        (let ((value (ngit-config-get repo "gc.maxCruftSize")))
-                         (and value (ngit-maint--parse-cruft-size value))))))
+                         (and value (ngit-maint--parse-cruft-size value t))))))
         (setq ngit-maint--kept-pack
               (let ((pack (and keep-largest (ngit-maint--largest-pack repo))))
                 (and pack (file-name-sans-extension (aref pack 1)))))
