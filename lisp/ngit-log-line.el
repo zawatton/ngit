@@ -136,7 +136,13 @@
          ((member arg '("-p" "--patch"))
           (setq options (append options (list arg))))
          ((string= arg "--graph") (setq graph t))
-         ((member arg '("--oneline" "--color" "--no-color"))
+         ((member arg '("--oneline" "--color" "--no-color" "--reverse"
+                        "-M" "-C" "--find-renames" "--no-renames"
+                        "--stat" "--name-only" "--name-status" "--word-diff"))
+          (setq options (append options (list arg))))
+         ((string-prefix-p "-U" arg)
+          (setq options (append options (list arg))))
+         ((string-match-p "\\`-[0-9]+\\'" arg)
           (setq options (append options (list arg))))
          ((or (string-prefix-p "--format=" arg) (string-prefix-p "--pretty=" arg))
           (setq options (append options (list arg))))

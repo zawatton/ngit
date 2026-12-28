@@ -111,7 +111,22 @@
          (all-lines (split-string left "\n" t))
          (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ path: " line))
                                  all-lines))
-         (path-labels (mapcar (lambda (line) (substring line 9)) path-lines))
+         (context-lines
+          (seq-filter (lambda (line)
+                        (or (string-prefix-p "@@ context:" line)
+                            (string-prefix-p "@@ CONTEXT: " line)))
+                      all-lines))
+         (path-labels
+          (let ((index 0))
+            (mapcar
+             (lambda (line)
+               (let* ((context (nth index context-lines))
+                      (start (if (and context (string-prefix-p "@@ CONTEXT: " context)) 12 11)))
+                 (setq index (1+ index))
+                 (concat (substring line 9)
+                         (if (and (not header-changed) context (> (length context) start))
+                             (concat ":" (substring context start)) ""))))
+             path-lines)))
          (path-prefix (if message-changed
                           (concat
                            "    @@ Metadata\n"
