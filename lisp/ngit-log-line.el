@@ -98,9 +98,10 @@
     (when (and lines (string-empty-p (car (last lines))))
       (setq lines (butlast lines)))
     (dolist (line lines)
-      (unless (or (string-prefix-p "new file mode " line)
-                  (string-prefix-p "deleted file mode " line)
-                  (string-prefix-p "index " line))
+      (let ((plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" line)))
+      (unless (or (string-prefix-p "new file mode " plain)
+                  (string-prefix-p "deleted file mode " plain)
+                  (string-prefix-p "index " plain))
         (when (string-prefix-p "diff --git " line)
           (when (and out (not (string-empty-p (car out)))) (push "" out)))
         (when (string-match
@@ -113,7 +114,7 @@
                 (tail (substring line (match-end 0))))
             (setq line (format "@@ -%s%s +%s%s @@%s" old-start old-count
                                new-start new-count tail))))
-        (push line out)))
+        (push line out))))
     (concat (mapconcat #'identity (nreverse out) "\n") "\n")))
 
 (defun ngit-log-line--run (repo args)
