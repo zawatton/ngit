@@ -24,18 +24,19 @@ def one_case(ngit, seed, keep):
     try:
         source = os.path.join(root, "source")
         os.mkdir(source)
+        os.mkdir(os.path.join(source, "dir"))
         for args in (["git", "init", "-q", source],):
             p = run(args, root)
             if p.returncode: raise RuntimeError(p.stderr.decode())
         for i in range(rng.randrange(1, 8)):
-            if os.path.exists(os.path.join(source, "file")) and rng.randrange(5) == 0:
-                os.unlink(os.path.join(source, "file"))
+            if os.path.exists(os.path.join(source, "dir", "file")) and rng.randrange(5) == 0:
+                os.unlink(os.path.join(source, "dir", "file"))
                 p = run(["git", "-C", source, "add", "-A"], root)
                 if p.returncode: raise RuntimeError(p.stderr.decode())
             elif rng.randrange(3):
-                with open(os.path.join(source, "file"), "wb") as f:
+                with open(os.path.join(source, "dir", "file"), "wb") as f:
                     f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(1, 40))))
-                p = run(["git", "-C", source, "add", "file"], root)
+                p = run(["git", "-C", source, "add", "dir/file"], root)
                 if p.returncode: raise RuntimeError(p.stderr.decode())
             p = run(["git", "-C", source, "-c", "user.name=A", "-c",
                      "user.email=a@example.com", "commit", "--allow-empty", "-qm",

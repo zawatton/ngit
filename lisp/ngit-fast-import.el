@@ -43,6 +43,36 @@
       (when mark (puthash mark hex ngit-fast-import--marks))
       pos)))
 
+(defun ngit-fast-import--tree-write-flat (repo entries prefix)
+  (let (names items)
+    (maphash
+     (lambda (path _value)
+       (when (string-prefix-p prefix path)
+         (let* ((rest (substring path (length prefix)))
+                (slash (string-match "/" rest))
+                (name (if slash (substring rest 0 slash) rest)))
+           (unless (member name names) (push name names)))))
+     entries)
+    (setq items
+          (mapcar
+           (lambda (name)
+             (let* ((full (concat prefix name)) (value (gethash full entries)))
+               (if value (list name (car value) (cdr value))
+                 (list name #o40000
+                       (ngit-fast-import--tree-write-flat repo entries (concat full "/"))))))
+           names))
+    (setq items
+          (sort items
+                (lambda (a b)
+                  (let ((left (if (= (cadr a) #o40000) (concat (car a) "/") (car a)))
+                        (right (if (= (cadr b) #o40000) (concat (car b) "/") (car b))))
+                    (string< left right)))))
+    (ngit-write-object
+     repo "tree"
+     (mapconcat (lambda (item)
+                  (concat (format "%o %s\0" (cadr item) (car item)) (caddr item)))
+                items ""))))
+
 (defun ngit-fast-import--store-commit (repo input pos ref)
   (let (mark author committer message from done commands)
     (while (and (< pos (length input)) (not done))
@@ -87,23 +117,16 @@
               ((string-prefix-p "D " line)
                (remhash (substring line 2) entries))
               ((string-prefix-p "M " line)
-               (let ((parts (split-string line " " t)))
-                 (unless (= (length parts) 4) (ngit--die "fatal: malformed M command"))
-                 (let* ((mode (string-to-number (nth 1 parts) 8))
-                        (value (nth 2 parts))
+               (unless (string-match "\\`M \\([0-7]+\\) \\([^ ]+\\) \\(.+\\)\\'" line)
+                 (ngit--die "fatal: malformed M command"))
+               (let* ((mode (string-to-number (match-string 1 line) 8))
+                        (value (match-string 2 line))
+                        (path (match-string 3 line))
                         (oid (if (string-prefix-p ":" value)
                                  (or (gethash value ngit-fast-import--marks)
                                      (ngit--die "fatal: mark %s not declared" value)) value)))
-                   (puthash (nth 3 parts) (cons mode (ngit-unhex oid)) entries))))))
-      (setq tree
-            (ngit-hex
-             (ngit-write-object
-              repo "tree"
-              (mapconcat
-               (lambda (entry)
-                 (concat (format "%o %s\0" (car (cdr entry)) (car entry)) (cdr (cdr entry))))
-               (sort (let (items) (maphash (lambda (k v) (push (cons k v) items)) entries) items)
-                     (lambda (a b) (string< (car a) (car b)))) ""))))
+                   (puthash path (cons mode (ngit-unhex oid)) entries)))))
+      (setq tree (ngit-hex (ngit-fast-import--tree-write-flat repo entries "")))
       (let* ((data (concat "tree " tree "\n"
                          (if parent (concat "parent " parent "\n") "")
                          "author " author "\ncommitter " committer "\n\n" message))
