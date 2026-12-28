@@ -391,9 +391,11 @@ def one_case(ngit, seed, number, keep):
                 print("kept=" + root, file=sys.stderr)
                 return False
         for name in os.listdir(os.path.join(path_ref, ".git/objects/pack")):
-            if name.endswith((".idx", ".pack")):
-                shutil.copy2(os.path.join(path_ref, ".git/objects/pack", name),
-                             os.path.join(path_ngit, ".git/objects/pack", name))
+            if name.endswith((".idx", ".pack", ".rev")):
+                destination = os.path.join(path_ngit, ".git/objects/pack", name)
+                if os.path.exists(destination):
+                    os.chmod(destination, 0o644)
+                shutil.copy2(os.path.join(path_ref, ".git/objects/pack", name), destination)
         a = subprocess.run(["git", "multi-pack-index", "write"], cwd=path_ref,
                            env=ENV, capture_output=True, timeout=60)
         b = subprocess.run([ngit, "multi-pack-index", "write"], cwd=path_ngit,
@@ -413,6 +415,47 @@ def one_case(ngit, seed, number, keep):
                            env=ENV, capture_output=True, timeout=60)
         if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
             print("seed=%d case=%d multi-pack-index-verify" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        loose_oids = []
+        for contents in (b"alpha\n", b"beta\n"):
+            made = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=path_ref,
+                                  env=ENV, input=contents, capture_output=True, timeout=60)
+            if made.returncode:
+                return False
+            loose_oids.append(made.stdout.strip())
+        for ordered in (loose_oids, list(reversed(loose_oids))):
+            packed = subprocess.run(["git", "pack-objects", ".git/objects/pack/pack"],
+                                    cwd=path_ref, env=ENV,
+                                    input=b"\n".join(ordered) + b"\n",
+                                    capture_output=True, timeout=60)
+            if packed.returncode:
+                return False
+        for name in os.listdir(os.path.join(path_ref, ".git/objects/pack")):
+            if name.endswith((".idx", ".pack", ".rev")):
+                destination = os.path.join(path_ngit, ".git/objects/pack", name)
+                if os.path.exists(destination):
+                    os.chmod(destination, 0o644)
+                shutil.copy2(os.path.join(path_ref, ".git/objects/pack", name), destination)
+        for repo, program in ((path_ref, "git"), (path_ngit, ngit)):
+            written = subprocess.run([program, "multi-pack-index", "write"], cwd=repo,
+                                     env=ENV, capture_output=True, timeout=60)
+            if written.returncode:
+                return False
+            expired = subprocess.run([program, "multi-pack-index", "expire"], cwd=repo,
+                                     env=ENV, capture_output=True, timeout=60)
+            if expired.returncode:
+                print("seed=%d case=%d multi-pack-index-expire" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+        ref_pack_dir = os.path.join(path_ref, ".git/objects/pack")
+        ngit_pack_dir = os.path.join(path_ngit, ".git/objects/pack")
+        ref_pack_state = sorted((name, open(os.path.join(ref_pack_dir, name), "rb").read())
+                                for name in os.listdir(ref_pack_dir))
+        ngit_pack_state = sorted((name, open(os.path.join(ngit_pack_dir, name), "rb").read())
+                                 for name in os.listdir(ngit_pack_dir))
+        if ref_pack_state != ngit_pack_state:
+            print("seed=%d case=%d multi-pack-index-expire-state" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
         graph_paths = [os.path.join(repo, ".git", "objects", "info", "commit-graph")
