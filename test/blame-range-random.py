@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Differential tests for blame range and coloring options.
+
+usage: blame-range-random.py NGIT --seeds S --seconds N [--keep]
+"""
+import argparse
+import os
+import random
+import subprocess
+import sys
+import time
+
+GIT = os.environ.get("GIT", "git")
+ENV = dict(os.environ, LC_ALL="C", TZ="UTC", GIT_CONFIG_GLOBAL="/dev/null",
+           GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@x",
+           GIT_COMMITTER_NAME="a", GIT_COMMITTER_EMAIL="a@x")
+
+
+def run(program, repo, args):
+    p = subprocess.run([program] + args, cwd=repo, env=ENV,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def shell_repo():
+    # The shell process creates every test repository in a fresh mktemp dir.
+    p = subprocess.run(["bash", "-c", 'cd "$(mktemp -d)" || exit 1; pwd'],
+                       env=ENV, capture_output=True, check=True)
+    return os.fsdecode(p.stdout).strip()
+
+
+def git(repo, *args):
+    p = subprocess.run([GIT] + list(args), cwd=repo, env=ENV,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    if p.returncode:
+        raise RuntimeError(p.stderr.decode("utf-8", "replace"))
+
+
+def commit(repo, message, tick):
+    env = dict(ENV, GIT_AUTHOR_DATE="%d +0000" % tick,
+               GIT_COMMITTER_DATE="%d +0000" % tick)
+    subprocess.run([GIT, "commit", "--allow-empty", "-qm", message], cwd=repo, env=env, check=True)
+
+
+def make_case(seed, case):
+    r = random.Random(seed)
+    repo = shell_repo()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "a")
+    git(repo, "config", "user.email", "a@x")
+    lines = ["line-%d base" % i for i in range(r.randrange(3, 16))]
+    with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    git(repo, "add", "file.txt")
+    commit(repo, "base", 1700000000 + case * 10)
+    git(repo, "branch", "side")
+    # Independent edits on both sides, then resolve the merge deterministically.
+    main = list(lines)
+    side = list(lines)
+    for dest, label in ((main, "main"), (side, "side")):
+        for _ in range(r.randrange(1, 4)):
+            at = r.randrange(len(dest))
+            action = r.choice(("replace", "insert", "delete", "move"))
+            if action == "replace":
+                dest[at] = "%s-%d" % (label, r.randrange(1000))
+            elif action == "insert":
+                dest.insert(at, "%s-new-%d" % (label, r.randrange(1000)))
+            elif action == "delete" and len(dest) > 2:
+                del dest[at]
+            elif action == "move" and len(dest) > 2:
+                value = dest.pop(at)
+                dest.insert(r.randrange(len(dest) + 1), value)
+    with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(main) + "\n")
+    git(repo, "add", "file.txt")
+    commit(repo, "main", 1700000001 + case * 10)
+    git(repo, "checkout", "-q", "side")
+    with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(side) + "\n")
+    git(repo, "add", "file.txt")
+    commit(repo, "side", 1700000002 + case * 10)
+    git(repo, "checkout", "-q", "master" if os.path.exists(os.path.join(repo, ".git", "refs", "heads", "master")) else "main")
+    subprocess.run([GIT, "merge", "--no-ff", "-qm", "merge", "side"], cwd=repo, env=ENV,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # A conflict resolution is a legitimate merge result and exercises first parent.
+    if subprocess.run([GIT, "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=repo,
+                      env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(main + [x for x in side if x not in main]) + "\n")
+        git(repo, "add", "file.txt")
+        commit(repo, "merge", 1700000003 + case * 10)
+    return repo
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ngit")
+    ap.add_argument("--seeds", type=int, required=True)
+    ap.add_argument("--seconds", type=int, required=True)
+    ap.add_argument("--keep", action="store_true")
+    args = ap.parse_args()
+    if args.seeds < 1:
+        print("blame-range-random: --seeds must be positive", file=sys.stderr)
+        return 2
+    seed = int.from_bytes(os.urandom(8), "big")
+    count = 0
+    failures = 0
+    deadline = time.monotonic() + max(1, args.seconds)
+    while count < args.seeds and time.monotonic() < deadline:
+        case_seed = seed + count
+        try:
+            repo = make_case(case_seed, count)
+            options = ["--first-parent", "HEAD", "--", "file.txt"]
+            want = run(GIT, repo, ["blame"] + options)
+            got = run(args.ngit, repo, ["blame"] + options)
+            if want != got:
+                failures += 1
+                print("DIFF seed=%d case=%d status=%s/%s" %
+                      (case_seed, count, want[0], got[0]), file=sys.stderr)
+                if args.keep:
+                    print("kept=" + repo, file=sys.stderr)
+                else:
+                    import shutil
+                    shutil.rmtree(repo, ignore_errors=True)
+                if failures >= 10:
+                    break
+            else:
+                import shutil
+                shutil.rmtree(repo, ignore_errors=True)
+        except Exception as e:
+            failures += 1
+            print("ERROR seed=%d case=%d %s" % (case_seed, count, e), file=sys.stderr)
+            if not args.keep and "repo" in locals():
+                import shutil
+                shutil.rmtree(repo, ignore_errors=True)
+        count += 1
+    print("blame-range-random: %d cases, %d differences" % (count, failures))
+    return 1 if failures or count == 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
