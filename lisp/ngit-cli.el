@@ -960,6 +960,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-commit-graph)
   (ngit-cmd-commit-graph repo args))
 
+(defun ngit-cli-multi-pack-index (repo args)
+  "Load multi-pack-index support on demand."
+  (require 'ngit-multi-pack-index)
+  (ngit-cmd-multi-pack-index repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -981,6 +986,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("pack-redundant" . ngit-cli-pack-redundant)
     ("update-server-info" . ngit-cli-update-server-info)
     ("commit-graph" . ngit-cli-commit-graph)
+    ("multi-pack-index" . ngit-cli-multi-pack-index)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)

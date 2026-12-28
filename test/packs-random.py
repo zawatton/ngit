@@ -379,6 +379,42 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d changed-paths-state" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        old_commit = run(["git", "rev-parse", "HEAD~1"], path_ref).stdout.strip()
+        head_commit = run(["git", "rev-parse", "HEAD"], path_ref).stdout.strip()
+        for revision_input in (old_commit + b"\n",
+                               head_commit + b"\n^" + old_commit + b"\n"):
+            packed = subprocess.run(["git", "pack-objects", "--revs",
+                                     ".git/objects/pack/pack"], cwd=path_ref, env=ENV,
+                                    input=revision_input, capture_output=True, timeout=60)
+            if packed.returncode:
+                print("seed=%d case=%d midx-pack-seed" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+        for name in os.listdir(os.path.join(path_ref, ".git/objects/pack")):
+            if name.endswith((".idx", ".pack")):
+                shutil.copy2(os.path.join(path_ref, ".git/objects/pack", name),
+                             os.path.join(path_ngit, ".git/objects/pack", name))
+        a = subprocess.run(["git", "multi-pack-index", "write"], cwd=path_ref,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "multi-pack-index", "write"], cwd=path_ngit,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d multi-pack-index-write" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        midx = ".git/objects/pack/multi-pack-index"
+        if open(os.path.join(path_ref, midx), "rb").read() != open(os.path.join(path_ngit, midx), "rb").read():
+            print("seed=%d case=%d multi-pack-index-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        a = subprocess.run(["git", "multi-pack-index", "verify"], cwd=path_ref,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "multi-pack-index", "verify"], cwd=path_ngit,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d multi-pack-index-verify" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         graph_paths = [os.path.join(repo, ".git", "objects", "info", "commit-graph")
                        for repo in (ref_graph, ngit_graph)]
         if all(os.path.exists(path) for path in graph_paths):
