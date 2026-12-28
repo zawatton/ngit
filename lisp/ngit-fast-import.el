@@ -247,6 +247,8 @@
 
 (defun ngit-fast-import--marks-read (file marks optional)
   (when (or (file-exists-p file) (not optional))
+    (unless (file-exists-p file)
+      (ngit--die-with 128 "fatal: cannot read '%s': No such file or directory" file))
     (with-temp-buffer
       (insert-file-contents file)
       (dolist (line (split-string (buffer-string) "\n" t))
@@ -257,10 +259,12 @@
 (defun ngit-fast-import--marks-write (file marks)
   (let (keys)
     (maphash (lambda (key _value) (push key keys)) marks)
-    (with-temp-file file
-      (dolist (key (sort keys (lambda (a b) (< (string-to-number (substring a 1))
+    (let ((parent (file-name-directory (expand-file-name file))))
+      (make-directory parent t)
+      (with-temp-file file
+        (dolist (key (sort keys (lambda (a b) (< (string-to-number (substring a 1))
                                                 (string-to-number (substring b 1))))))
-        (insert key " " (gethash key marks) "\n")))))
+          (insert key " " (gethash key marks) "\n"))))))
 
 (defun ngit-cmd-fast-import (repo args)
   "Import the supported fast-import stream records into REPO."
@@ -286,13 +290,16 @@
               ((member arg '("--force" "--allow-unsafe-features")))
               (t (ngit--die-with 128 "fatal: unknown option %s" arg)))))
     (let* ((input (ngit-native-read-stdin))
-           (pos 0)
+           (pos 0) (seen-command nil)
            (ngit-fast-import--marks (make-hash-table :test 'equal)))
       (when import-marks (ngit-fast-import--marks-read import-marks ngit-fast-import--marks optional-marks))
       (while (< pos (length input))
         (let* ((item (ngit-fast-import--line input pos)) (line (car item)))
           (setq pos (cdr item))
-          (cond ((equal line "blob") (setq pos (ngit-fast-import--store-blob repo input pos)))
+          (unless (string-empty-p line) (setq seen-command t))
+          (cond ((string-empty-p line)
+                 (unless seen-command (ngit--die-with 128 "fatal: Unsupported command: %s" line)))
+                ((equal line "blob") (setq pos (ngit-fast-import--store-blob repo input pos)))
                 ((string-prefix-p "commit " line)
                  (setq pos (ngit-fast-import--store-commit repo input pos (substring line 7))))
                 ((string-prefix-p "reset " line)
