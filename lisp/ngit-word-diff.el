@@ -21,11 +21,15 @@
   "Whitespace separated words of TEXT as (START END TEXT) records."
   (let ((pos 0) (n (length text)) out)
     (while (< pos n)
-      (let ((found (string-match "[^[:space:]]+" text pos)))
-        (if (not found) (setq pos n)
-          (let ((end (match-end 0)))
-            (push (list found end (substring text found end)) out)
-            (setq pos end)))))
+      (while (and (< pos n)
+                  (memq (aref text pos) '(9 10 11 12 13 32)))
+        (setq pos (1+ pos)))
+      (let ((start pos))
+        (while (and (< pos n)
+                    (not (memq (aref text pos) '(9 10 11 12 13 32))))
+          (setq pos (1+ pos)))
+        (when (> pos start)
+          (push (list start pos (substring text start pos)) out))))
     (nreverse out)))
 
 (defun ngit-word-diff--char-offsets (subject)
@@ -110,16 +114,23 @@ disabled."
     (while (< pos n)
       (let* ((newline (string-search "\n" text pos))
              (end (or newline n))
-             (chunk (substring text pos end)))
+             (line (substring text pos end))
+             (cr (if (and (string-suffix-p "\r" line)
+                          (> (length line) 1)
+                          (not (memq (aref line (- (length line) 2)) '(?\s ?\t))))
+                     "\r" ""))
+             (chunk (substring line 0 (- (length line) (length cr)))))
         (when (> (length chunk) 0)
           (push (concat (or color "")
                         (cond ((memq mode '(plain plain-color))
                                (concat (if (eq side 'old) "[-" "{+") chunk
-                                       (if (eq side 'old) "-]" "+}")))
+                                       (if (eq side 'old) "-]" "+}") cr))
                               ((memq mode '(porcelain porcelain-color))
-                               (concat (if (eq side 'old) "-" "+") chunk "\n"))
-                              (t chunk))
-                        (if (member color '(nil "")) "" "\e[m")) out))
+                               (concat (if (eq side 'old) "-" "+") chunk "\n"
+                                       (if (string= cr "") "" (concat " " cr "\n"))))
+                              (t (concat chunk (if (member color '(nil "")) "" "\e[m") cr)))
+                        (if (and (memq mode '(plain plain-color))
+                                 (not (member color '(nil "")))) "\e[m" "")) out))
         (when newline
           (push (if (memq mode '(porcelain porcelain-color)) "~\n" "\n") out))
         (setq pos (if newline (1+ newline) n))))
@@ -174,9 +185,22 @@ tokenize each deletion/addition run as Git diff.c:diff_words_show does."
                                                    (nreverse additions) "\n")
                                         "\n")
                               "")))
-                  (if (and (not (string-empty-p old)) (string-empty-p new))
-                      ;; Git's diff_words special-cases a deletion-only run.
-                      (push (ngit-word-diff--emit-chunk old 'old mode) out)
+                  (cond
+                   ((and old new
+                         (equal (mapcar #'caddr
+                                        (ngit-word-diff--tokens old effective-regex))
+                                (mapcar #'caddr
+                                        (ngit-word-diff--tokens new effective-regex))))
+                    ;; Word mode leaves whitespace-only changes as ordinary
+                    ;; context from the new side; there is no word range to
+                    ;; decorate.
+                    (push (ngit-word-diff--emit-context new mode) out))
+                   ((string-empty-p old)
+                    (push (ngit-word-diff--emit-chunk new 'new mode) out))
+                   ((string-empty-p new)
+                    ;; Git's diff_words special-cases a deletion-only run.
+                    (push (ngit-word-diff--emit-chunk old 'old mode) out))
+                   (t
                     (let ((ranges (ngit-word-diff--ranges old new effective-regex))
                           (new-pos 0))
                       (dolist (range ranges)
@@ -194,7 +218,7 @@ tokenize each deletion/addition run as Git diff.c:diff_words_show does."
                           (setq new-pos ne)))
                       (when (< new-pos (length new))
                         (push (ngit-word-diff--emit-context
-                               (substring new new-pos) mode) out)))))
+                               (substring new new-pos) mode) out))))))
                 (setq deletions nil additions nil))))
         (dolist (line lines)
           (cond ((string= line "\\ No newline at end of file")
