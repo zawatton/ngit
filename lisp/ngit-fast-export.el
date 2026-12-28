@@ -435,7 +435,8 @@
                                 (ngit-parse-commit
                                  (cdr (ngit-read-object repo (ngit-unhex (ngit--c-hex parent)))))
                                 "tree")))
-             (initial-range (and parent (not path-items) (not parent-mark)))
+             (initial-range (and parent (not path-items) (not parent-mark)
+                                 (not ngit-fast-export--reference-excluded-parents)))
              (path-changed (and path-items
                                 (ngit-fast-export--path-change-p repo hex path-items)))
              (tree-lines nil))
