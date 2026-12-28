@@ -373,6 +373,9 @@ def one_quiltimport(seed, case, ngit, git, keep):
 def one_am(seed, case, ngit, git, keep):
     top = fresh()
     try:
+        mode = random.Random("%s:am:%d" % (seed, case)).choice(
+            ("mail", "maildir", "mime", "mboxrd", "message-id", "scissors", "quoted-cr",
+             "stgit", "hg", "show-current"))
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
@@ -388,17 +391,61 @@ def one_am(seed, case, ngit, git, keep):
                 f.write("patch %d\n" % case)
             run([git, "commit", "-qam", "change %d" % case], folder)
             _, patch, _ = run([git, "format-patch", "--stdout", "-1"], folder)
-            with open(os.path.join(folder, "patch.mail"), "wb") as f:
+            args = ["am", "--quiet"]
+            if mode == "maildir":
+                patch_dir = os.path.join(folder, "Maildir", "cur")
+                os.makedirs(patch_dir)
+                patch_path = os.path.join(patch_dir, "1")
+                args.append("Maildir")
+            else:
+                patch_path = os.path.join(folder, "patch.mail")
+                args.append("patch.mail")
+            if mode == "mime":
+                first, rest = patch.split(b"\n", 1)
+                patch = (first + b"\nMIME-Version: 1.0\n"
+                         b"Content-Type: text/plain; charset=UTF-8\n"
+                         b"Content-Transfer-Encoding: 8bit\n" + rest)
+            if mode == "mboxrd":
+                args.append("--patch-format=mboxrd")
+            if mode == "message-id":
+                patch = patch.replace(b"Subject:", b"Message-ID: <random@example.test>\nSubject:", 1)
+                args.append("--message-id")
+            if mode == "scissors":
+                marker = b"---\n f | "
+                patch = patch.replace(marker,
+                                      b"discard this text\n--------------------- >8 ---------------------\n---\n f | ", 1)
+                args.append("--scissors")
+            if mode == "quoted-cr":
+                marker = b"---\n f | "
+                patch = patch.replace(marker, b">quoted text\r\n---\n f | ", 1)
+                action = random.Random("%s:am-cr:%d" % (seed, case)).choice(("strip", "warn", "nowarn"))
+                args.append("--quoted-cr=" + action)
+            if mode in ("stgit", "hg"):
+                diff = patch[patch.index(b"diff --git "):]
+                if mode == "stgit":
+                    patch = (b"Author: A <a@example.test>\n"
+                             b"Date: Sat, 3 Feb 2001 04:05:06 +0000\n"
+                             b"change\n\n" + diff)
+                else:
+                    patch = (b"# HG changeset patch\n# User A <a@example.test>\n"
+                             b"# Date 981173106 0\nchange\n\n" + diff)
+                args = ["am", "--quiet", "--patch-format=" + mode, "patch.mail"]
+                patch_path = os.path.join(folder, "patch.mail")
+            if mode == "show-current":
+                patch = patch.replace(("-base %d" % case).encode(), b"-mismatch", 1)
+                args = ["am", "--quiet", "patch.mail"]
+            with open(patch_path, "wb") as f:
                 f.write(patch)
             run([git, "reset", "--hard", "-q", "HEAD~1"], folder)
-            args = ["am", "--quiet", "patch.mail"]
-            code, out, err = run([tool] + args, folder)
-            results.append((code, out, err))
+            tool_results = [run([tool] + args, folder)]
+            if mode == "show-current":
+                tool_results.append(run([tool, "am", "--show-current-patch=diff"], folder))
+            results.append(tool_results)
             states.append(repo_state(git, folder))
         if results[0] == results[1] and states[0] == states[1]:
             return True, top, args, results, states
         print("seed %s case %d am" % (seed, case))
-        for label, x, y in zip(("status", "stdout", "stderr", "repo"),
+        for label, x, y in zip(("am", "show-current", "repo"),
                                (*results[0], states[0]), (*results[1], states[1])):
             if x != y:
                 print("  %s git=%r ngit=%r" % (label, x if label != "repo" else str(x)[:500],
