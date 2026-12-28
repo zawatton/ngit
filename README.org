@@ -426,7 +426,9 @@ installed manuals instead of reproducing Git's catalog descriptions;
 fails clearly because ngit stores files refs; and =bugreport= and =diagnose=
 write ngit's own report text. The hand matrix also records that reference
 Git 2.47.3 crashes for =diagnose --mode=all --no-suffix=; ngit does not copy
-that crash.
+that crash. Two hand cases still expose usage-text byte differences: missing
+hook name (case 78, trailing line indentation) and =replace -d= (case 126,
+final newline).
 
 Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 --git-dir, --work-tree and --bare (the last three only set GIT_DIR and
