@@ -22,11 +22,15 @@
 
 (defun ngit-fast-export--tag-message (message mode oid)
   (if (not (string-match "-----BEGIN PGP SIGNATURE-----" message)) message
-    (cond ((equal mode "verbatim") message)
-          ((member mode '("strip" "warn" "warn-strip"))
-           (when (member mode '("warn" "warn-strip"))
+    (cond ((member mode '("verbatim" "warn"))
+           (when (equal mode "warn")
              (ngit-native-write-stderr
-              (format "warning: signed tag %s: stripped signature\n" oid)))
+              (format "warning: exporting signed tag %s\n" oid)))
+           message)
+          ((member mode '("strip" "warn-strip"))
+           (when (equal mode "warn-strip")
+             (ngit-native-write-stderr
+              (format "warning: stripping signature from tag %s\n" oid)))
            (let ((at (string-match "\n-----BEGIN PGP SIGNATURE-----" message)))
              (substring message 0 (if at (1+ at) (length message)))))
           (t (ngit--die "fatal: encountered signed tag %s; use --signed-tags=<mode> to handle it" oid)))))
@@ -190,6 +194,9 @@
   (when (null args)
     (ngit-fast-export--usage-error))
   (unless (or (null reencode) (member reencode '("yes" "no" "abort")))
+    (ngit-fast-export--usage-error))
+  (unless (or (null signed-tags)
+              (member signed-tags '("abort" "verbatim" "warn" "warn-strip" "strip")))
     (ngit-fast-export--usage-error))
   (unless (or (null tag-filter-mode) (member tag-filter-mode '("abort" "drop" "rewrite")))
     (ngit-fast-export--usage-error))
