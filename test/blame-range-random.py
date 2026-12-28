@@ -139,7 +139,8 @@ def main():
         case_seed = seed + count
         try:
             repo, name, renamed = make_case(case_seed, count)
-            commands = ([["range-base..HEAD", "--", name]] if args.range_only else
+            commands = ([ ["range-base..HEAD", "--", name],
+                          ["^range-base", "HEAD", "--", name] ] if args.range_only else
                         [["--first-parent", "HEAD", "--", name],
                         ["-p", "range-base..HEAD", "--", name],
                         ["--first-parent", "range-base..HEAD", "--", name],
@@ -177,7 +178,8 @@ def main():
                                  ["--reverse", "range-base", "--", name],
                                  ["annotate", "--reverse", "range-base..HEAD", "--", name]])
             # Spread option coverage across cases while keeping 1,000-case runs practical.
-            selected = random.Random(case_seed ^ 0xB1A6E).sample(commands, min(1, len(commands)))
+            selected = (commands if args.range_only else
+                        random.Random(case_seed ^ 0xB1A6E).sample(commands, min(1, len(commands))))
             mismatches = []
             # Keep the first revision-range form in every full random case.
             if not args.range_only:
