@@ -102,7 +102,7 @@ already written what precedes the failure."
   "Return the option parser label for COMMAND and ARGS."
   (unless (member command '("add" "commit" "rm" "mv" "status" "reset"
                             "restore" "switch" "checkout" "branch" "tag"
-                            "clean" "column" "check-mailmap" "grep" "blame" "describe" "for-each-ref" "cat-file"
+                            "clean" "column" "check-mailmap" "for-each-repo" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
                             "stash" "diff" "symbolic-ref"))
@@ -938,10 +938,15 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-check-mailmap)
   (ngit-cmd-check-mailmap repo args))
 
+(defun ngit-cli-for-each-repo (repo args)
+  (require 'ngit-for-each-repo)
+  (ngit-cmd-for-each-repo repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("column" . ngit-cli-column)
     ("check-mailmap" . ngit-cli-check-mailmap)
+    ("for-each-repo" . ngit-cli-for-each-repo)
     ("init-db" . ngit-cmd-init)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)

@@ -103,6 +103,16 @@ def command_case(rng, root, number, commands):
         shutil.rmtree(ng)
         shutil.copytree(setup, ref, symlinks=True)
         shutil.copytree(setup, ng, symlinks=True)
+        if command == "for-each-repo":
+            for base, label in ((ref, "ref"), (ng, "ngit")):
+                for name in ("r1", "r2"):
+                    child = os.path.join(root, label, name)
+                    os.makedirs(child)
+                    run(["git", "init", "-q", child], root)
+                    with open(os.path.join(child, "marker"), "w", encoding="utf-8") as f:
+                        f.write("child %s\n" % name)
+                run(["git", "config", "maintenance.repo", "../r1"], base)
+                run(["git", "config", "--add", "maintenance.repo", "../r2"], base)
     if command == "init-db":
         choices = [[], ["-q"], ["--bare"], ["--object-format=sha256"],
                    ["--initial-branch=topic"], ["--bad-option"], ["one", "two"], ["-h"]]
@@ -119,6 +129,11 @@ def command_case(rng, root, number, commands):
         choices = [[], ["--mode=auto"], ["--mode=column"], ["--mode=row"],
                    ["--mode=plain"], ["--mode=column", "--width=12"],
                    ["--mode=plain", "--indent=>", "--nl=:"], ["--bad-option"], ["-h"]]
+        args = rng.choice(choices)
+    elif command == "for-each-repo":
+        choices = [["--config=maintenance.repo", "--", "status", "--short"],
+                   ["--keep-going", "--config=maintenance.repo", "--",
+                    "status", "--short"], ["-h"]]
         args = rng.choice(choices)
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
@@ -168,7 +183,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

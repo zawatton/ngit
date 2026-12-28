@@ -1288,6 +1288,13 @@
      "    -x                    remove ignored files, too\n"
      "    -X                    remove only ignored files\n"
      "\n")
+    ("for-each-repo"
+     "usage: git for-each-repo --config=<config> [--] <arguments>\n"
+     "\n"
+     "    --[no-]config <config>\n"
+     "                          config key storing a list of repository paths\n"
+     "    --[no-]keep-going     keep going even if command fails in a repository\n"
+     "\n")
     ("check-mailmap"
      "usage: git check-mailmap [<options>] <contact>...\n"
      "\n"
@@ -3129,6 +3136,7 @@
     ("init" . stdout)
     ("column" . stdout)
     ("check-mailmap" . stdout)
+    ("for-each-repo" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3137,6 +3145,7 @@
 (defconst ngit-cli--completion-options
   '(
     ("check-mailmap" "--stdin" "--mailmap-file=" "--mailmap-blob=" "--no-stdin" "--no-mailmap-file" "--no-mailmap-blob")
+    ("for-each-repo" "--config=" "--keep-going" "--no-keep-going")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
