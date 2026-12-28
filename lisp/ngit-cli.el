@@ -952,6 +952,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("cherry" . ngit-cmd-cherry)
     ("show-branch" . ngit-cmd-show-branch)
     ("blame" . ngit-cmd-blame)
+    ("annotate" . ngit-cmd-annotate)
     ("grep" . ngit-cmd-grep)
     ("describe" . ngit-cmd-describe)
     ("name-rev" . ngit-cmd-name-rev)
@@ -1267,7 +1268,7 @@ before status prints anything."
                                        "notes" "stripspace" "symbolic-ref")
                                    '("log" "show" "whatchanged" "cherry" "show-branch"
                                    "rev-list" "describe" "ls-files"
-                                   "blame" "grep" "rev-parse" "cat-file" "ls-tree"
+                                   "blame" "annotate" "grep" "rev-parse" "cat-file" "ls-tree"
                                    "diff-tree" "diff-index" "diff-files"
                                    "status" "commit" "add" "rm" "mv" "restore"
                                    "reset" "switch" "checkout" "branch" "tag" "clean"

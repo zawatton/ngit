@@ -3651,13 +3651,17 @@
 
 (defun ngit-cli--usage-text (command)
   "Return static Git usage text for COMMAND, or nil when Git emits none."
-  (let ((entry (or (assoc command ngit-cli--captured-usage-texts)
-                   (assoc command ngit-cli--usage-texts))))
-    (when entry (apply #'concat (cdr entry)))))
+  (if (equal command "annotate")
+      (replace-regexp-in-string "^usage: git blame" "usage: git annotate"
+                                (ngit-cli--usage-text "blame") t t)
+    (let ((entry (or (assoc command ngit-cli--captured-usage-texts)
+                     (assoc command ngit-cli--usage-texts))))
+      (when entry (apply #'concat (cdr entry))))))
 
 (defun ngit-cli--usage-stream (command)
   "Return `stdout' or `stderr' for COMMAND's Git -h output."
-  (cdr (assoc command ngit-cli--captured-usage-streams)))
+  (cdr (assoc (if (equal command "annotate") "blame" command)
+              ngit-cli--captured-usage-streams)))
 
 (defun ngit-cli--completion-option-names (command)
   "Return Git's static long-option completion names for COMMAND."
@@ -3688,17 +3692,22 @@
 
 (defun ngit-cli--option-error-usage (command)
   "Return the usage text Git appends to an unknown-option error."
-  (let ((entry (assoc command ngit-cli--option-error-usages)))
+  (if (equal command "annotate")
+      (replace-regexp-in-string "^usage: git blame" "usage: git annotate"
+                                (ngit-cli--option-error-usage "blame") t t)
+    (let ((entry (assoc command ngit-cli--option-error-usages)))
     (if entry (apply #'concat (cdr entry))
-      (ngit-cli--usage-text command))))
+      (ngit-cli--usage-text command)))))
 
 (defun ngit-cli--option-catalogue-text (command)
   "Return static option synopsis text used to recognize Git-known options."
-  (if (equal command "stash list")
+  (if (equal command "annotate")
+      (ngit-cli--option-error-usage "annotate")
+    (if (equal command "stash list")
       (ngit-cli--usage-text "log")
     (let ((entry (assoc command ngit-cli--option-error-usages)))
       (if entry (apply #'concat (cdr entry))
-        (ngit-cli--usage-text command)))))
+        (ngit-cli--usage-text command))))))
 
 (provide 'ngit-cli-usage)
 
