@@ -132,6 +132,8 @@ def main():
                     help="test blame option prefixes and diagnostics only")
     ap.add_argument("--repo-only", action="store_true",
                     help="test repository formats and path encodings only")
+    ap.add_argument("--reverse-only", action="store_true",
+                    help="test reverse blame cases only")
     args = ap.parse_args()
     if args.seeds < 1:
         print("blame-range-random: --seeds must be positive", file=sys.stderr)
@@ -149,6 +151,11 @@ def main():
                 commands = [["HEAD", "--", name],
                             ["range-base..HEAD", "--", name],
                             ["--first-parent", "HEAD", "--", name]]
+            elif args.reverse_only:
+                commands = [["--reverse", "range-base..HEAD", "--", name],
+                            ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
+                            ["--reverse", "range-base", "--", name],
+                            ["annotate", "--reverse", "range-base..HEAD", "--", name]]
             elif args.prefix_only:
                 commands = [["--first-p", "HEAD", "--", name],
                             ["--si=2023-11-14T22:13:22Z", "HEAD", "--", name],
@@ -219,13 +226,13 @@ def main():
                         ["--color-by-age", "--porcelain", "HEAD", "--", name],
                         ["annotate", "--color-lines", "HEAD", "--", name],
                         ["annotate", "--first-parent", "HEAD", "--", name]]
-            if not args.color_only and not args.prefix_only and not args.repo_only and not renamed:
+            if not args.color_only and not args.prefix_only and not args.repo_only and not args.reverse_only and not renamed:
                 commands.extend([["--reverse", "range-base..HEAD", "--", name],
                                  ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
                                  ["--reverse", "range-base", "--", name],
                                  ["annotate", "--reverse", "range-base..HEAD", "--", name]])
             # Spread option coverage across cases while keeping 1,000-case runs practical.
-            selected = (commands if args.range_only or args.color_only or args.prefix_only or args.repo_only else
+            selected = (commands if args.range_only or args.color_only or args.prefix_only or args.repo_only or args.reverse_only else
                         random.Random(case_seed ^ 0xB1A6E).sample(commands, min(1, len(commands))))
             mismatches = []
             # Keep the first revision-range form in every full random case.
@@ -269,7 +276,7 @@ def main():
                             mismatches.append([kind] + options)
                     import shutil
                     shutil.rmtree(clone, ignore_errors=True)
-            if args.range_only or args.color_only or args.prefix_only or args.repo_only:
+            if args.range_only or args.color_only or args.prefix_only or args.repo_only or args.reverse_only:
                 if mismatches:
                     failures += 1
                     print("DIFF seed=%d case=%d args=%r" %

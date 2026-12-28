@@ -400,7 +400,13 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                                  (list (nth 1 args)))))))
                  (_ (ngit--blame-usage)))
                (setq args nil))
-              ((equal a "--") (setq positional (append positional args) args nil))
+              ((equal a "--")
+               ;; With no preceding revision, extra words after the file are
+               ;; parsed by Git as revision arguments before the final file.
+               (if (and (null positional) (= (length args) 2))
+                   (setq positional (list (cadr args) (car args)))
+                 (setq positional (append positional args)))
+               (setq args nil))
               ((string= a "-s") (setq short t))
               ((member a '("-e" "--show-email")) (setq email t))
               ((string= a "--no-show-email") (setq email nil))
@@ -491,6 +497,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     "blame" a "error: unknown option `%s'" a)
                    (ngit--die "unsupported blame option %s" a)))
               (t (setq positional (append positional (list a)))))))
+    ;; Git's legacy -c format is annotate output and does not use blame colors.
+    (when (and annotate (not ngit-blame--annotate-command))
+      (setq color-mode nil color-option-mode nil))
     (when (and reverse (= (length positional) 2))
       (let ((spec (car positional)))
         (if (string-match "\\.\\." spec)
