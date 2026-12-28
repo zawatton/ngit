@@ -550,6 +550,34 @@ def one_case(ngit, seed, number, keep):
                 print("seed=%d case=%d multi-pack-index-repack-verify" % (seed, number), file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
                 return False
+        # A regular repack must invalidate the MIDX and bitmap after pack
+        # removal. Exercise it on copies so the MIDX-specific cases below
+        # retain their prepared inputs.
+        repack_ref, repack_ngit = (os.path.join(root, "repack-ref"),
+                                   os.path.join(root, "repack-ngit"))
+        shutil.copytree(path_ref, repack_ref)
+        shutil.copytree(path_ngit, repack_ngit)
+        a = subprocess.run(["git", "repack", "-adq"], cwd=repack_ref,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "repack", "-adq"], cwd=repack_ngit,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d repack-after-midx" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        for repo, program in ((repack_ref, "git"), (repack_ngit, ngit)):
+            if os.path.exists(os.path.join(repo, midx)):
+                print("seed=%d case=%d repack-after-midx-stale" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+            checked = subprocess.run([program, "multi-pack-index", "verify"], cwd=repo,
+                                     env=ENV, capture_output=True, timeout=60)
+            if checked.returncode:
+                print("seed=%d case=%d repack-after-midx-verify" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
         object_listing = ["git", "cat-file", "--batch-all-objects",
                           "--batch-check=%(objectname) %(objecttype) %(objectsize)"]
         if run(object_listing, path_ref).stdout != run(object_listing, path_ngit).stdout:

@@ -102,6 +102,15 @@
 (defun ngit-maint--invalidate-packs (repo)
   (aset repo 3 nil)
   (ngit--midx-forget repo)
+  (let* ((packdir (expand-file-name "pack" (ngit--objects-dir repo)))
+         (midx (expand-file-name "multi-pack-index" packdir)))
+    ;; Pack replacement makes the old MIDX and any bitmap sidecar stale.
+    ;; Git removes both before publishing the changed pack set.
+    (when (file-exists-p midx) (ngit-delete-file midx))
+    (when (file-directory-p packdir)
+      (dolist (path (directory-files packdir t
+                                     "\\`multi-pack-index-[0-9a-f]+\\.bitmap\\'"))
+        (ngit-delete-file path))))
   (setq ngit--pack-order nil)
   (clrhash ngit-native--sizes)
   (ngit-abbrev-forget))
