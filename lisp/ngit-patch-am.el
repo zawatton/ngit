@@ -312,6 +312,9 @@
                                  ((string-suffix-p "\n\n" text) "") (t "\n"))
                       line "\n"))))))
 
+(defvar ngit-am--quiltimport-author nil)
+(defvar ngit-am--quiltimport-subject nil)
+
 (defun ngit-am--parse (repo mail)
   "Set the state up from MAIL; return nil when it is to be skipped (parse_mail)."
   (let* ((info (ngit-patch--am-mailinfo repo mail)) (name (or (aref info 0) ""))
@@ -320,6 +323,9 @@
                  (if value (mapconcat (lambda (one) (concat label (substring one 0 (ngit--byte-pos one 0 0)) "\n"))
                                       (split-string value "\n") "")
                    ""))))
+    (when (and ngit-am--quiltimport-author (string-empty-p name))
+      (setq name (car ngit-am--quiltimport-author)
+            email (cadr ngit-am--quiltimport-author)))
     (ngit-patch--am-write repo "msg" (aref info 4))
     (ngit-patch--am-write repo "patch" (aref info 5))
     (ngit-patch--am-write
@@ -330,7 +336,7 @@
     ;; Pine keeps its own data in a mail of this name.
     (unless (string= name "Mail System Internal Data")
       (ngit-am--set :author (vector name email nil date))
-      (ngit-am--set :msg (ngit-stripspace (concat (or (aref info 2) "") "\n\n" (aref info 4))))
+      (ngit-am--set :msg (ngit-stripspace (concat (or (aref info 2) ngit-am--quiltimport-subject "") "\n\n" (aref info 4))))
       (when (ngit-am--get :signoff) (ngit-am--signoff repo))
       (ngit-patch--am-write
        repo "author-script"

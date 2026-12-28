@@ -4,6 +4,8 @@
 
 (declare-function ngit-cmd-am "ngit-patch-am" (repo args))
 (defvar ngit-am--quiltimport)
+(defvar ngit-am--quiltimport-author)
+(defvar ngit-am--quiltimport-subject)
 
 (defconst ngit-quiltimport--usage
   (concat "usage: git quiltimport [options]\n\n"
@@ -34,6 +36,16 @@
     (if (= (length matches) 1)
         (concat (car matches) (if equal-pos (substring arg equal-pos) ""))
       arg)))
+
+(defun ngit-quiltimport--series-entry (line)
+  "Parse one quilt series LINE into (NAME PATCH-LEVEL), or nil."
+  (setq line (string-trim line))
+  (setq line (car (split-string line "[ \t]+#")))
+  (let ((parts (split-string (or line "") "[ \t]+" t)))
+    (when parts
+      (list (car parts)
+            (if (and (cadr parts) (string-match-p "\\`-p[0-9]+\\'" (cadr parts)))
+                (cadr parts) "-p1")))))
 
 (defun ngit-cmd-quiltimport (repo args)
   "Import the patches named in a quilt series using ngit's am command."
@@ -71,24 +83,24 @@
       (ngit--die "fatal: cannot find series file '%s'" series))
     (let ((files (with-temp-buffer
                    (insert-file-contents series)
-                   (delq nil
-                         (mapcar (lambda (line)
-                                   (let ((name (string-trim line)))
-                                     (and (not (string-empty-p name))
-                                          (not (string-prefix-p "#" name)) name)))
-                                 (split-string (buffer-string) "\n")))))
-          (patch-dir (file-name-directory (expand-file-name series))))
-      (let ((paths (mapcar (lambda (name) (expand-file-name name patch-dir)) files)))
-        (dolist (path paths)
-          (unless (file-readable-p path) (ngit--die "fatal: cannot open patch '%s'" path)))
-        (dolist (path paths)
-          (unless dry
-            (let ((ngit-am--quiltimport t))
-              (ngit-cmd-am repo (append (list "--quiet")
-                                        (and author (list (concat "--author=" author)))
-                                        (and keep (list "--keep-non-patch"))
-                                        (list path)))))
-          (princ (concat (file-name-nondirectory path) "\n"))))
+                   (delq nil (mapcar #'ngit-quiltimport--series-entry
+                                     (split-string (buffer-string) "\n")))))
+          (patch-dir (expand-file-name patches)))
+      (dolist (entry files)
+        (let* ((name (car entry)) (level (cadr entry))
+               (path (expand-file-name name patch-dir)))
+          (if (not (file-readable-p path))
+              (princ (format "%s doesn't exist. Skipping.\n" name))
+            (unless dry
+              (let* ((ngit-am--quiltimport t)
+                     (ngit-am--quiltimport-author
+                      (and author (string-match "\\`\(.*?\) *<\([^<>]+\)>\'" author)
+                           (list (match-string 1 author) (match-string 2 author))))
+                     (ngit-am--quiltimport-subject (file-name-sans-extension (file-name-nondirectory path))))
+                (ngit-cmd-am repo (append (list "--quiet" level)
+                                          (and keep (list "--keep-non-patch"))
+                                          (list path)))))
+            (princ (concat (file-name-nondirectory path) "\n")))))
       0)))
 
 (provide 'ngit-quiltimport)
