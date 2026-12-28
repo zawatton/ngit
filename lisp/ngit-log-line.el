@@ -169,10 +169,10 @@
          ((and range (string-match-p "\\`@@ -" plain))
           (let ((body nil))
             (while (and lines
-                        (not (string-match-p "\\`@@ -" (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines))))
-                        (not (string-prefix-p "diff --git " (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines))))
-                        (not (string-prefix-p "commit " (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines))))
-                        (not (string-empty-p (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines)))))
+                        (let ((next (replace-regexp-in-string
+                                     "\033\\[[0-9;]*m" "" (car lines))))
+                          (and (> (length next) 0)
+                               (memq (aref next 0) '(?\s ?+ ?- ?\\)))))
               (push (pop lines) body))
             (let ((trimmed (ngit-log-line--trim-hunk line (nreverse body) range)))
               (when trimmed

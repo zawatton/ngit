@@ -301,13 +301,15 @@
                                   (ngit-range-diff--patch-comparison
                                    repo left right paths color dual-color)))))
           (let ((colored-line
-                 (if color
-                     (format "\033[31m%d:  %s \033[m\033[33m%s\033[m\033[32m %d:  %s\033[m\033[33m %s\033[m\n"
-                             (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
-                             (if same-patch "=" "!")
-                             (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
-                             (aref old-subjects i))
-                   (concat line "\n"))))
+                 (if (and color same-patch)
+                     (concat "\033[33m" line "\033[m\n")
+                   (if color
+                       (format "\033[31m%d:  %s \033[m\033[33m%s\033[m\033[32m %d:  %s\033[m\033[33m %s\033[m\n"
+                               (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
+                               (if same-patch "=" "!")
+                               (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
+                               (aref old-subjects i))
+                     (concat line "\n")))))
           (cond
            (same-patch
             (push colored-line out))
