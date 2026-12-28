@@ -161,7 +161,31 @@
              path-prefix)))
     (concat path-prefix (apply #'concat (nreverse out)))))
 
-(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only dual-color)
+(defun ngit-range-diff--patch-similarity (repo old new paths)
+  "Return the line similarity score from 0 through 100 for OLD and NEW."
+  (let* ((left (split-string (ngit-range-diff--patch-text repo old paths) "\n" t))
+         (right (split-string (ngit-range-diff--patch-text repo new paths) "\n" t))
+         (m (length left)) (n (length right))
+         (table (make-vector (1+ m) nil)))
+    (dotimes (i (1+ m)) (aset table i (make-vector (1+ n) 0)))
+    (let ((i (1- m)))
+      (while (>= i 0)
+        (let ((j (1- n)))
+          (while (>= j 0)
+            (aset (aref table i) j
+                  (if (equal (nth i left) (nth j right))
+                      (1+ (aref (aref table (1+ i)) (1+ j)))
+                    (max (aref (aref table (1+ i)) j)
+                         (aref (aref table i) (1+ j)))))
+            (setq j (1- j))))
+        (setq i (1- i))))
+    (let* ((base (if (= (max m n) 0) 100
+                     (/ (* 100 (aref (aref table 0) 0)) (max m n))))
+           (has-removal (seq-some (lambda (line) (string-prefix-p "-" line))
+                                  (append left right))))
+      (max 0 (- (/ (* 4 base) 5) (if has-removal 0 6))))))
+
+(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only dual-color creation-factor suppress-patch)
   "Emit patch-equivalent matches and unmatched commits for two ranges."
   (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range)) paths))
          (new (ngit-cherry--walk repo (cadr new-range) (list (car new-range)) paths))
@@ -192,8 +216,11 @@
       (setq j (1- new-count))
       (while (>= j 0)
         (aset (aref table i) j
-              (if (or (equal (aref old-subjects i) (aref new-subjects j))
-                      (equal (aref old-keys i) (aref new-keys j)))
+              (if (or (equal (aref old-keys i) (aref new-keys j))
+                      (and (equal (aref old-subjects i) (aref new-subjects j))
+                           (<= (ngit-range-diff--patch-similarity
+                                repo (nth i old) (nth j new) paths)
+                               creation-factor)))
                   (1+ (aref (aref table (1+ i)) (1+ j)))
                 (max (aref (aref table (1+ i)) j)
                      (aref (aref table i) (1+ j)))))
@@ -203,8 +230,11 @@
     (while (or (< i old-count) (< j new-count))
       (cond
        ((and (< i old-count) (< j new-count)
-             (or (equal (aref old-subjects i) (aref new-subjects j))
-                 (equal (aref old-keys i) (aref new-keys j))))
+             (or (equal (aref old-keys i) (aref new-keys j))
+                 (and (equal (aref old-subjects i) (aref new-subjects j))
+                      (<= (ngit-range-diff--patch-similarity
+                           repo (nth i old) (nth j new) paths)
+                          creation-factor))))
         (let* ((left (nth i old)) (right (nth j new))
                (same-patch (and (equal (aref old-keys i) (aref new-keys j))
                                 (equal (aref old-subjects i)
@@ -214,7 +244,7 @@
                              (if same-patch "=" "!")
                              (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
                              (aref old-subjects i)))
-               (patch-diff (and (not same-patch)
+               (patch-diff (and (not suppress-patch) (not same-patch)
                                 (ngit-range-diff--patch-comparison
                                  repo left right paths color dual-color))))
           (let ((colored-line
@@ -276,11 +306,13 @@
          (ranges nil) (args (copy-sequence all-args))
         (paths nil)
         (creation-factor 60) (dual-color t) (left-only nil) (right-only nil)
-        (notes nil))
+        (notes nil) (suppress-patch nil))
     (while args
       (let ((arg (pop args)))
         (cond
          ((equal arg "-h") (ngit-range-diff--usage t))
+         ((member arg '("-s" "--no-patch")) (setq suppress-patch t))
+         ((member arg '("-p" "--patch")) (setq suppress-patch nil))
          ((equal arg "--")
           (setq paths args args nil))
          ((and (> (length arg) 1) (= (aref arg 0) ?-))
@@ -322,21 +354,23 @@
          (t (push arg ranges)))))
     (setq ranges (nreverse ranges))
     (when paths (setq paths (ngit--log-pathspec repo paths)))
-    (ignore creation-factor notes)
+    (ignore notes)
     (let ((color (ngit--diff-color repo all-args)))
     (pcase (length ranges)
       (1 (let ((pair (ngit-range-diff--symmetric-ranges repo (car ranges))))
            (ngit-range-diff--emit-comparison repo (car pair) (cadr pair)
-                                             paths color left-only right-only dual-color)))
+                                             paths color left-only right-only dual-color
+                                             creation-factor suppress-patch)))
       (2 (ngit-range-diff--emit-comparison
           repo (ngit-range-diff--range repo (car ranges))
-          (ngit-range-diff--range repo (cadr ranges)) paths color left-only right-only dual-color))
+          (ngit-range-diff--range repo (cadr ranges)) paths color left-only right-only dual-color
+          creation-factor suppress-patch))
       (3 (ngit-range-diff--emit-comparison
           repo (list (ngit-range-diff--resolve repo (car ranges))
                      (ngit-range-diff--resolve repo (cadr ranges)))
           (list (ngit-range-diff--resolve repo (car ranges))
                 (ngit-range-diff--resolve repo (caddr ranges)))
-          paths color left-only right-only dual-color))
+          paths color left-only right-only dual-color creation-factor suppress-patch))
       (_ (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n")))
     0)))
 

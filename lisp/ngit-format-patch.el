@@ -354,7 +354,7 @@ means that many columns of the first line are already used."
   "Render the range-diff from PREVIOUS to CURRENT."
   (require 'ngit-range-diff)
   (let ((ngit--out nil))
-    (ngit-cmd-range-diff repo (list previous current))
+    (ngit-cmd-range-diff repo (list "--creation-factor=100" previous current))
     (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
 
 (defun ngit-format-patch--interdiff-text (repo previous commits &optional indent)

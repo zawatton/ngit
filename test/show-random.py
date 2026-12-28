@@ -201,10 +201,37 @@ def one_case(seed, case, ngit, keep):
         run(["git", "add", "message-file"], path)
         subprocess.run(["git", "commit", "-qm", subject], cwd=path, env=BASE_ENV,
                        stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    run(["git", "checkout", "-q", "-b", "series-base", base_oid], path)
+    series_path = os.path.join(path, "series.txt")
+    with open(series_path, "w", encoding="utf-8") as f:
+        f.writelines("line %d\n" % i for i in range(1, 31))
+    run(["git", "add", "series.txt"], path)
+    subprocess.run(["git", "commit", "-qm", "series base"], cwd=path, env=BASE_ENV,
+                   stdin=subprocess.DEVNULL, check=True, capture_output=True)
+    series_base = run(["git", "rev-parse", "HEAD"], path)[1].decode().strip()
+    for branch, steps in (("series-left", ((8, "T1", "topic 1"),
+                                             (17, "T2", "topic 2"),
+                                             (24, "T3", "topic 3"))),
+                          ("series-right", ((2, "prep", "prep"),
+                                              (8, "T11", "topic 1"),
+                                              (24, "T33", "topic 3"),
+                                              (30, "new one", "new one")))):
+        run(["git", "checkout", "-q", "-b", branch, series_base], path)
+        for line_number, value, subject in steps:
+            with open(series_path, "r", encoding="utf-8") as f:
+                series_lines = f.readlines()
+            series_lines[line_number - 1] = value + "\n"
+            with open(series_path, "w", encoding="utf-8") as f:
+                f.writelines(series_lines)
+            run(["git", "add", "series.txt"], path)
+            subprocess.run(["git", "commit", "-qm", subject], cwd=path, env=BASE_ENV,
+                           stdin=subprocess.DEVNULL, check=True, capture_output=True)
     run(["git", "checkout", "-q", "right"], path)
     message_args = ["range-diff", base_oid + "..message-left",
                     base_oid + "..message-right"]
     branch_range_args = ["range-diff", base_oid + "..left", base_oid + "..right"]
+    series_args = ["range-diff", series_base + "..series-left",
+                   series_base + "..series-right"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
@@ -212,6 +239,8 @@ def one_case(seed, case, ngit, keep):
     message_got = run([ngit] + message_args, path)
     branch_range_want = run(["git"] + branch_range_args, path)
     branch_range_got = run([ngit] + branch_range_args, path)
+    series_want = run(["git"] + series_args, path)
+    series_got = run([ngit] + series_args, path)
     patch_tip = "left" if case == 0 else "right"
     patch_args = ["format-patch", "--stdout", "--cover-letter",
                   "--range-diff=" + base_oid + "..left", base_oid + ".." + patch_tip]
@@ -314,6 +343,7 @@ def one_case(seed, case, ngit, keep):
         comparisons = (("range-diff", want, got),
                        ("range-diff message diff", message_want, message_got),
                        ("range-diff changed branches", branch_range_want, branch_range_got),
+                       ("range-diff series pairing", series_want, series_got),
                        ("format-patch cover", patch_want, patch_got),
                        ("format-patch", multi_want, multi_got), ("word-diff", word_want, word_got),
                        ("log -L", line_want, line_got), ("log -L graph", graph_line_want, graph_line_got),
