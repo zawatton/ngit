@@ -46,9 +46,9 @@ def one_case(seed, case, ngit, keep):
                    GIT_COMMITTER_DATE="170000000%d +0000" % (i % 10))
         subprocess.run(["git", "commit", "-qm", "case %d" % i], cwd=path, env=env,
                        stdin=subprocess.DEVNULL, check=True, capture_output=True)
-    refs = ["HEAD"] + ["HEAD~%d" % i for i in range(min(4, i + 1))]
-    rev = rng.choice(refs)
-    args = ["range-diff", rev, rev, rev]
+    refs = ["HEAD"] + ["HEAD~%d" % i for i in range(1, min(5, i + 1))]
+    base = rng.choice(refs)
+    args = ["range-diff", base, "HEAD", "HEAD"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)

@@ -8,6 +8,7 @@
 ;;; Code:
 
 (require 'ngit-diff)
+(require 'ngit-cherry)
 
 (defun ngit-range-diff--usage (&optional stdout)
   "Print range-diff usage and stop with status 129."
@@ -31,16 +32,28 @@
          (t (push arg ranges)))))
     (setq ranges (nreverse ranges))
     (unless (= (length ranges) 3) (ngit-range-diff--usage))
-    (let ((commits
-           (mapcar (lambda (name)
-                     (let* ((hex (ngit-rev-try repo name))
-                            (commit (and hex (ngit-rev-lookup-commit repo hex t))))
-                       (unless commit (ngit--die "fatal: unknown commit %s" name))
-                       (ngit--c-hex commit)))
-                   ranges)))
-      (unless (and (equal (car commits) (cadr commits))
-                   (equal (cadr commits) (caddr commits)))
-        (ngit--die-with 129 "fatal: non-empty range-diff ranges are not supported yet")))
+    (let* ((commits
+            (mapcar (lambda (name)
+                      (let* ((hex (ngit-rev-try repo name))
+                             (commit (and hex (ngit-rev-lookup-commit repo hex t))))
+                        (unless commit (ngit--die "fatal: unknown commit %s" name))
+                        commit))
+                    ranges))
+           (base (car commits))
+           (old-tip (cadr commits))
+           (new-tip (caddr commits)))
+      (unless (equal old-tip new-tip)
+        (ngit--die-with 129 "fatal: different ranges are not supported yet"))
+      (let ((series (ngit-cherry--walk repo old-tip (list base)))
+            (number 0)
+            (abbrev (ngit-default-abbrev repo)))
+        (dolist (commit series)
+          (setq number (1+ number))
+          (ngit-parse-commit-object repo commit)
+          (let ((id (ngit-abbrev repo (ngit--c-hex commit) abbrev)))
+            (ngit--emit (format "%d:  %s = %d:  %s %s\n"
+                               number id number id
+                               (ngit-pretty-builtin commit 'oneline nil)))))))
     0))
 
 (provide 'ngit-range-diff)
