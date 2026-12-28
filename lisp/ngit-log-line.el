@@ -20,18 +20,18 @@
   (let ((origin (ngit-blame--origin repo commit path)))
     (when origin (ngit-blame--lines (ngit-blame--blob repo (aref origin 2) path)))))
 
-(defun ngit-log-line--history (repo commit path range)
-  "Return commits that changed selected lines in RANGE along first parents."
+(defun ngit-log-line--history (repo commit ranges)
+  "Return commits that changed any PATH/RANGE pair in RANGES along first parents."
   (let ((current commit) (result nil))
     (while current
       (ngit-parse-commit-object repo current)
-      (let* ((lines (ngit-log-line--file-lines repo current path))
-             (parent (car (ngit--c-orig-parents current)))
-             (old-lines (and parent (ngit-log-line--file-lines repo parent path)))
-             (changed nil))
-        (when lines
-          (let ((i (car range)))
-            (while (and (< i (cdr range)) (not changed))
+      (let ((parent (car (ngit--c-orig-parents current))) (changed nil))
+        (dolist (item ranges)
+          (let* ((path (car item)) (range (cdr item))
+                 (lines (ngit-log-line--file-lines repo current path))
+                 (old-lines (and parent (ngit-log-line--file-lines repo parent path)))
+                 (i (car range)))
+            (while (and lines (< i (cdr range)) (not changed))
               (when (or (not old-lines) (>= i (length old-lines))
                         (not (equal (aref lines i) (aref old-lines i))))
                 (setq changed t))
@@ -42,7 +42,7 @@
 
 (defun ngit-log-line--run (repo args)
   "Run the supported suppressed-patch subset of log -L in REPO."
-  (let ((rest args) (range-spec nil) (path nil) (rev "HEAD") (options nil)
+  (let ((rest args) (specs nil) (rev "HEAD") (options nil)
         (suppress nil) (literal nil))
     (while rest
       (let ((arg (pop rest)))
@@ -51,10 +51,10 @@
          ((and (not literal) (string= arg "-L"))
           (unless rest (ngit--option-missing "log" arg))
           (let ((parts (ngit-log-line--split-spec (pop rest))))
-            (setq range-spec (car parts) path (cdr parts))))
+            (push parts specs)))
          ((and (not literal) (string-prefix-p "-L" arg))
           (let ((parts (ngit-log-line--split-spec (substring arg 2))))
-            (setq range-spec (car parts) path (cdr parts))))
+            (push parts specs)))
          ((member arg '("-s" "--no-patch"))
           (setq suppress t options (append options (list arg))))
          ((member arg '("--oneline" "--graph" "--color" "--no-color"))
@@ -65,7 +65,7 @@
           (ngit--die "fatal: unsupported log -L option %s" arg))
          ((not literal) (setq rev arg))
          (t (ngit--die "fatal: unsupported log -L path %s" arg)))))
-    (unless (and range-spec path)
+    (unless specs
       (ngit--die-with 129 "fatal: -L requires a range and file"))
     (unless suppress
       (ngit--die "fatal: log -L currently requires -s or --no-patch"))
@@ -80,21 +80,20 @@
            (ngit-blame--recent nil)
            (ngit-blame--diff-state (ngit-blame-diff-state nil))
            (ngit-blame--convert nil)
-           (start (ngit-blame--origin repo commit path))
+           (ranges nil)
            (found nil))
-      (unless start (ngit--die "fatal: no such path %s in %s" path rev))
-      (let* ((lines (ngit-blame--lines (ngit-blame--blob repo (aref start 2) path)))
-             (range (car (ngit-blame--ranges (list range-spec) lines path)))
-             (selected nil))
-        (unless range (ngit--die "fatal: invalid line range %s" range-spec))
-        (let ((i (car range)))
-          (while (< i (cdr range))
-            (push (cons i i) selected)
-            (setq i (1+ i))))
-        (setq found (ngit-log-line--history repo commit path range))
-        (when found
-          (ngit--cmd-log-impl
-           repo (append options (list "--no-walk=unsorted") found)))))))
+      (dolist (spec (nreverse specs))
+        (let* ((range-spec (car spec)) (path (cdr spec))
+               (start (ngit-blame--origin repo commit path)))
+          (unless start (ngit--die "fatal: no such path %s in %s" path rev))
+          (let* ((lines (ngit-blame--lines (ngit-blame--blob repo (aref start 2) path)))
+                 (range (car (ngit-blame--ranges (list range-spec) lines path))))
+            (unless range (ngit--die "fatal: invalid line range %s" range-spec))
+            (push (cons path range) ranges))))
+      (setq found (ngit-log-line--history repo commit (nreverse ranges)))
+      (when found
+        (ngit--cmd-log-impl
+         repo (append options (list "--no-walk=unsorted") found))))))
 
 (provide 'ngit-log-line)
 
