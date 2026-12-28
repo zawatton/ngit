@@ -1302,6 +1302,11 @@
      "    --[no-]to-stdin <path>\n"
      "                          file to read into hooks' stdin\n"
      "\n")
+    ("request-pull"
+     "usage: git request-pull [options] start url [end]\n"
+     "\n"
+     "    -p                    show patch text as well\n"
+     "\n")
     ("check-mailmap"
      "usage: git check-mailmap [<options>] <contact>...\n"
      "\n"
@@ -3145,6 +3150,7 @@
     ("check-mailmap" . stdout)
     ("for-each-repo" . stdout)
     ("hook run" . stdout)
+    ("request-pull" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3155,6 +3161,7 @@
     ("check-mailmap" "--stdin" "--mailmap-file=" "--mailmap-blob=" "--no-stdin" "--no-mailmap-file" "--no-mailmap-blob")
     ("for-each-repo" "--config=" "--keep-going" "--no-keep-going")
     ("hook run" "--ignore-missing" "--no-ignore-missing" "--to-stdin=")
+    ("request-pull" "-p")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")

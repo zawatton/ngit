@@ -99,6 +99,15 @@ def command_case(rng, root, number, commands):
             blob_oid = run(["git", "hash-object", "-w", "extra.map"], setup)[1].decode().strip()
         if command == "fsck-objects":
             run(["git", "-C", setup, "hash-object", "-w", "--stdin"], root)
+        if command == "request-pull":
+            run(["git", "config", "user.name", "A"], setup)
+            run(["git", "config", "user.email", "a@x"], setup)
+            run(["git", "add", "plain", "space name"], setup)
+            run(["git", "commit", "-m", "first"], setup)
+            run(["git", "branch", "-M", "main"], setup)
+            run(["git", "branch", "topic"], setup)
+            run(["git", "init", "--bare", "local.git"], setup)
+            run(["git", "push", "local.git", "main", "topic"], setup)
         shutil.rmtree(ref)
         shutil.rmtree(ng)
         shutil.copytree(setup, ref, symlinks=True)
@@ -151,6 +160,8 @@ def command_case(rng, root, number, commands):
                    ["run", "--to-stdin=input", "post-checkout"],
                    ["run", "absent"], ["run", "-h"], ["run", "--bad-option"]]
         args = rng.choice(choices)
+    elif command == "request-pull":
+        args = rng.choice([[], ["-h"], ["main", "local.git", "topic"]])
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
@@ -199,7 +210,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []
