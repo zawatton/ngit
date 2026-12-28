@@ -17,6 +17,12 @@
      "\n")
     ("unpack-objects"
      "usage: git unpack-objects [-n] [-q] [-r] [--strict]\n")
+    ("prune-packed"
+     "usage: git prune-packed [-n | --dry-run] [-q | --quiet]\n"
+     "\n"
+     "    -n, --[no-]dry-run    dry run\n"
+     "    -q, --[no-]quiet      be quiet\n"
+     "\n")
     ("commit-tree"
      "usage: git commit-tree <tree> [(-p <parent>)...]\n"
      "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
@@ -3100,6 +3106,7 @@
 (defconst ngit-cli--completion-options
   '(
     ("show-index" "--object-format=")
+    ("prune-packed" "--dry-run" "--no-dry-run" "--quiet" "--no-quiet")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
@@ -3185,6 +3192,12 @@
 
 (defconst ngit-cli--option-error-usages
   '(
+    ("prune-packed"
+     "usage: git prune-packed [-n | --dry-run] [-q | --quiet]\n"
+     "\n"
+     "    -n, --[no-]dry-run    dry run\n"
+     "    -q, --[no-]quiet      be quiet\n"
+     "\n")
     ("show-index"
      "usage: git show-index [--object-format=<hash-algorithm>]\n"
      "\n"

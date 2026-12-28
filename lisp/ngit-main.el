@@ -39,6 +39,7 @@
     ("repack" "ngit-objects" "ngit-pack" "ngit-maint")
     ("gc" "ngit-objects" "ngit-pack" "ngit-maint")
     ("prune" "ngit-objects" "ngit-pack" "ngit-maint")
+    ("prune-packed" "ngit-objects" "ngit-maint" "ngit-prune-packed")
     ("pack-refs" "ngit-objects" "ngit-maint")
     ("count-objects" "ngit-objects" "ngit-maint")
     ("reflog" "ngit-objects" "ngit-maint")

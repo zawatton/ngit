@@ -80,7 +80,7 @@ def one_case(ngit, seed, number, keep):
                 stream.write(rng.randbytes(rng.randrange(1, 200)))
             run(["git", "add", "-A"], source)
             run(["git", "commit", "-qm", "unpack case %d" % i], source)
-        run(["git", "repack", "-ad"], source)
+        run(["git", "repack", "-a"], source)
         packdir = os.path.join(source, ".git", "objects", "pack")
         packfile = next(os.path.join(packdir, f) for f in os.listdir(packdir)
                         if f.endswith(".pack"))
@@ -110,7 +110,9 @@ def one_case(ngit, seed, number, keep):
             refs = run(["git", "for-each-ref", "--format=%(refname) %(objectname)"], repo)
             index = run(["git", "ls-files", "--stage", "-z"], repo)
             work = run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], repo)
-            return tuple((p.returncode, p.stdout, p.stderr) for p in (objects, refs, index, work))
+            count = run(["git", "count-objects", "-v"], repo)
+            return tuple((p.returncode, p.stdout, p.stderr)
+                         for p in (objects, refs, index, work, count))
         if state(ref_repo) != state(ngit_repo):
             print("seed=%d case=%d unpack-state options=%r" %
                   (seed, number, unpack_options), file=sys.stderr)
@@ -139,6 +141,28 @@ def one_case(ngit, seed, number, keep):
                       (seed, number, recover_options), file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
                 return False
+        import shutil
+        prune_options = [[], ["-n"], ["--dry"], ["-nq"], ["--q"],
+                         ["--no-dry-run"], ["--no-quiet"], ["--bad"], ["-h"], ["operand"]][rng.randrange(10)]
+        ref_prune, ngit_prune = os.path.join(root, "ref-prune"), os.path.join(root, "ngit-prune")
+        shutil.copytree(source, ref_prune)
+        shutil.copytree(source, ngit_prune)
+        a = subprocess.run(["git", "prune-packed"] + prune_options, cwd=ref_prune,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "prune-packed"] + prune_options, cwd=ngit_prune,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d prune-packed options=%r" %
+                  (seed, number, prune_options), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if state(ref_prune) != state(ngit_prune):
+            print("seed=%d case=%d prune-packed-state options=%r" %
+                  (seed, number, prune_options), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         if keep:
             print("kept=" + root)
         else:

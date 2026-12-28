@@ -940,6 +940,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-unpack-objects)
   (ngit-cmd-unpack-objects repo args))
 
+(defun ngit-cli-prune-packed (repo args)
+  "Load the packed-object pruning command on demand."
+  (require 'ngit-prune-packed)
+  (ngit-cmd-prune-packed repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -957,6 +962,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("show-ref" . ngit-cli-show-ref)
     ("show-index" . ngit-cli-show-index)
     ("unpack-objects" . ngit-cli-unpack-objects)
+    ("prune-packed" . ngit-cli-prune-packed)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)
