@@ -396,9 +396,11 @@ def one_case(ngit, seed, number, keep):
                 if os.path.exists(destination):
                     os.chmod(destination, 0o644)
                 shutil.copy2(os.path.join(path_ref, ".git/objects/pack", name), destination)
-        a = subprocess.run(["git", "multi-pack-index", "write"], cwd=path_ref,
+        a = subprocess.run(["git", "multi-pack-index", "--object-dir",
+                            os.path.join(path_ref, ".git", "objects"), "write"], cwd=path_ref,
                            env=ENV, capture_output=True, timeout=60)
-        b = subprocess.run([ngit, "multi-pack-index", "write"], cwd=path_ngit,
+        b = subprocess.run([ngit, "multi-pack-index", "--object-dir=" +
+                            os.path.join(path_ngit, ".git", "objects"), "write"], cwd=path_ngit,
                            env=ENV, capture_output=True, timeout=60)
         if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
             print("seed=%d case=%d multi-pack-index-write" % (seed, number), file=sys.stderr)

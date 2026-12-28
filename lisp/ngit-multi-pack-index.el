@@ -170,9 +170,33 @@
         (ngit-unlock lock)))
     0))
 
+(defun ngit-multi-pack-index--global-options (repo args)
+  "Return REPO and ARGS after extracting multi-pack-index global options."
+  (let ((object-dir nil) (rest nil))
+    (while args
+      (let ((arg (pop args)))
+        (cond
+         ((equal arg "--object-dir")
+          (unless args (ngit--die-with 129 "error: option `--object-dir' requires a value"))
+          (setq object-dir (pop args)))
+         ((string-prefix-p "--object-dir=" arg)
+          (setq object-dir (substring arg 13)))
+         ((equal arg "--no-object-dir") (setq object-dir nil))
+         ((or (equal arg "--progress") (equal arg "--no-progress")) nil)
+         (t (push arg rest)))))
+    (when (and object-dir (string= object-dir ""))
+      (ngit--die-with 129 "error: option `--object-dir' requires a value"))
+    (when object-dir
+      (setq repo (copy-sequence repo))
+      (aset repo 3 nil)
+      (aset repo 5 (file-name-as-directory (expand-file-name object-dir))))
+    (cons repo (nreverse rest))))
+
 (defun ngit-cmd-multi-pack-index (repo args)
   "Handle multi-pack-index operations in REPO."
-  (let ((sub (pop args)))
+  (let* ((prepared (ngit-multi-pack-index--global-options repo args))
+         (repo (car prepared)) (args (cdr prepared))
+         (sub (pop args)))
     (when (equal sub "-h")
       (ngit--emit ngit-multi-pack-index--usage)
       (ngit--die-with 129 ""))
