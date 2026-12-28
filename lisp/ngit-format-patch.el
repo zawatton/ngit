@@ -359,12 +359,11 @@ means that many columns of the first line are already used."
 
 (defun ngit-format-patch--interdiff-text (repo previous commits)
   "Return the interdiff between PREVIOUS and one patch in COMMITS."
-  (unless (= (length commits) 1)
-    (ngit--die-with 129 "fatal: interdiff requires a single patch"))
+  (unless commits (ngit--die-with 129 "fatal: interdiff requires a patch"))
   (require 'ngit-diff)
   (let* ((old-hex (ngit-rev-try repo previous))
          (old-id (and old-hex (ngit-rev-lookup-commit repo old-hex t)))
-         (new-id (ngit-rev-lookup-commit repo (car commits) t)))
+         (new-id (ngit-rev-lookup-commit repo (car (last commits)) t)))
     (unless (and old-id new-id) (ngit--die "fatal: unknown commit %s" previous))
     (let ((ngit--out nil)
           (ngit--out-externals nil))
@@ -930,7 +929,7 @@ so the walk reports it under its own name."""
                           mail (ngit-format-patch--range-diff-text
                                 repo range-diff (ngit-format-patch--range-spec repo commits)))
                        mail))
-               (mail (if (and interdiff (not cover) (= total 1))
+               (mail (if (and interdiff (not cover) (= num 1))
                          (ngit-format-patch--append-range-diff
                           mail (ngit-format-patch--interdiff-text repo interdiff commits))
                        mail))
