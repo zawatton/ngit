@@ -30,10 +30,11 @@ def main():
     git("config", "color.blame.repeatedLines", "red bold")
     git("config", "color.blame.highlightRecent",
         "red,2027-01-01T00:00:00Z,green,2028-01-01T00:00:00Z,blue")
-    for path, content in (("f", "alpha\nbeta\ngamma\ndelta\n"), ("other", "other\n")):
+    for path, content in (("f", "alpha\nbeta\ngamma\ndelta\n"),
+                          ("other", "other\n"), ("empty", "")):
         with open(os.path.join(repo, path), "w") as f:
             f.write(content)
-    git("add", "f", "other")
+    git("add", "f", "other", "empty")
     git("commit", "-qm", "base")
     git("tag", "range-base")
     for content, msg in (("alpha\nbeta changed\ngamma\ndelta\n", "edit"),
@@ -49,7 +50,9 @@ def main():
         ["--show-email"], ["--no-show-email"], ["--show-name"], ["--no-show-name"],
         ["--show-number"], ["--no-show-number"], ["--porcelain"], ["--no-porcelain"],
         ["--line-porcelain"], ["--incremental"], ["--no-incremental"], ["--root"], ["--no-root"],
-        ["--minimal"], ["--no-minimal"], ["--first-parent"], ["--color-lines"],
+        ["--minimal"], ["--no-minimal"], ["--first-parent"], ["--progress"],
+        ["--no-progress"], ["--color"],
+        ["--color-lines"],
         ["--no-color-lines"], ["--color-by-age"], ["--no-color-by-age"],
         ["--date=iso"], ["--date", "unix"], ["--abbrev=12"], ["--no-abbrev"],
         ["--since=2023-11-14T22:13:21Z"], ["--after", "2023-11-14T22:13:21Z"],
@@ -63,7 +66,7 @@ def main():
         ["--no-color-l"], ["--no-color-b"], ["--col"], ["--since"], ["--until"],
         ["--reverse"], ["--reverse", "missing..HEAD"], ["--", "f"],
         ["--not-a-blame-option"], ["--col", "HEAD"], ["--no-color"],
-        ["HEAD", "--", "missing"], ["--", "f", "other"], ["HEAD", "--", "f"],
+        ["HEAD", "--", "missing"], ["--", "f", "other"], ["--", "empty"], ["HEAD", "--", "f"],
         ["range-base..HEAD", "--", "f"], ["--reverse", "range-base..HEAD", "--", "f"],
     ]
     cases = []
