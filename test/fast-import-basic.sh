@@ -46,3 +46,16 @@ git -C ngit-options init -q
   --active-branches=3 --big-file-threshold=10 --date-format=raw \
   --export-pack-edges=../ngit-edges <../stream)
 cmp git-edges ngit-edges
+
+mkdir note-source git-notes ngit-notes
+git -C note-source init -q
+git -C note-source -c user.name=A -c user.email=a@x commit --allow-empty -qm base
+git -C note-source fast-export HEAD >note-stream
+printf 'blob\nmark :2\ndata 4\nnote\ncommit refs/notes/commits\nmark :3\nauthor A <a@x> 1700000000 +0000\ncommitter A <a@x> 1700000000 +0000\ndata 4\nnote\nN :2 :1\n\n' >>note-stream
+git -C git-notes init -q
+git -C ngit-notes init -q
+(cd git-notes && git fast-import --quiet <../note-stream)
+(cd ngit-notes && "$ngit" fast-import --quiet <../note-stream)
+git -C git-notes show-ref >git-note-refs
+git -C ngit-notes show-ref >ngit-note-refs
+cmp git-note-refs ngit-note-refs
