@@ -386,7 +386,7 @@
                    (old (gethash hex branch-distance)))
               (unless (gethash hex seen)
                 (puthash hex t seen)
-                (when (or (null old) (< distance old))
+                (when (null old)
                   (puthash hex distance branch-distance)
                   (puthash hex (car entry) branch-destination))
                 (dolist (parent (ngit-commit-parents repo hex))
@@ -440,6 +440,7 @@
                                 (ngit-fast-export--path-change-p repo hex path-items)))
              (tree-lines nil))
         ;; Emit unique blobs first, as required by fast-import.
+        (when (or (null path-items) path-changed)
         (if (or full-tree initial-range)
             (ngit--flatten-tree
              repo (ngit-unhex tree) ""
@@ -477,7 +478,7 @@
                            tree-lines))
                     (t (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
-                             tree-lines))))))
+                             tree-lines)))))))
         (when (or (null pathspecs) path-changed)
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark commit-mark)
