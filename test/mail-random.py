@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import time
+import tarfile
+import io
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
@@ -303,7 +305,18 @@ def one_get_tar(seed, case, ngit, git, keep):
                 f.write(os.urandom(rng.randrange(1, 32)))
             run([git, "add", "-A"], source)
             run([git, "commit", "-qm", "archive"], source)
-            _, data, _ = run([git, "archive", "--format=tar", "HEAD"], source)
+            if case % 3 == 0:
+                _, data, _ = run([git, "archive", "--format=tar", "--prefix=tree/", "HEAD^{tree}"], source)
+            elif case % 3 == 1:
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                    info = tarfile.TarInfo("member")
+                    body = b"comment=" + b"a" * (40 if fmt == "sha1" else 64) + b"\n"
+                    info.size = len(body)
+                    tf.addfile(info, io.BytesIO(body))
+                data = buf.getvalue()
+            else:
+                _, data, _ = run([git, "archive", "--format=tar", "HEAD"], source)
         results = []
         args = [rng.choice(["-h", "--bad"])] if rng.random() < .04 else []
         for tool, label in ((git, "git"), (ngit, "ngit")):
