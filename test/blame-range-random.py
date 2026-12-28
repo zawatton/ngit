@@ -179,7 +179,7 @@ def main():
                         ["--color-by-age", "--porcelain", "HEAD", "--", name],
                         ["annotate", "--color-lines", "HEAD", "--", name],
                         ["annotate", "--first-parent", "HEAD", "--", name]])
-            if not args.range_only and not renamed:
+            if not renamed:
                 commands.extend([["--reverse", "range-base..HEAD", "--", name],
                                  ["--reverse", "--first-parent", "range-base..HEAD", "--", name],
                                  ["--reverse", "range-base", "--", name],
