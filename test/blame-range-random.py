@@ -48,6 +48,11 @@ def make_case(seed, case):
     git(repo, "init", "-q")
     git(repo, "config", "user.name", "a")
     git(repo, "config", "user.email", "a@x")
+    git(repo, "config", "color.ui", "always")
+    git(repo, "config", "blame.coloring", "repeatedLines")
+    git(repo, "config", "color.blame.repeatedLines", "red bold")
+    git(repo, "config", "color.blame.highlightRecent",
+        "red,2023-11-14T22:13:20Z,green,2023-11-14T22:13:22Z,blue")
     lines = ["line-%d base" % i for i in range(r.randrange(3, 16))]
     with open(os.path.join(repo, "file.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -120,13 +125,22 @@ def main():
                         ["--reverse", "range-base..HEAD", "--", "file.txt"],
                         ["--reverse", "range-base", "--", "file.txt"],
                         ["--after", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
-                        ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"]]
+                        ["--before", "2023-11-14T22:13:22Z", "HEAD", "--", "file.txt"],
+                        ["--no-color-lines", "HEAD", "--", "file.txt"],
+                        ["--color-lines", "HEAD", "--", "file.txt"],
+                        ["--color-by-age", "HEAD", "--", "file.txt"],
+                        ["--no-color-by-age", "HEAD", "--", "file.txt"],
+                        ["--porcelain", "HEAD", "--", "file.txt"]]
             mismatches = []
             for options in commands:
                 want = run(GIT, repo, ["blame"] + options)
                 got = run(args.ngit, repo, ["blame"] + options)
                 if want != got:
                     mismatches.append(options)
+            git(repo, "config", "blame.coloring", "highlightRecent")
+            if run(GIT, repo, ["blame", "HEAD", "--", "file.txt"]) != run(
+                    args.ngit, repo, ["blame", "HEAD", "--", "file.txt"]):
+                mismatches.append(["blame.coloring=highlightRecent"])
             if mismatches:
                 failures += 1
                 print("DIFF seed=%d case=%d args=%r" %

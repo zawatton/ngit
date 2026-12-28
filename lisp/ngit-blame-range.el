@@ -7,7 +7,10 @@
   (and (string-prefix-p argument option)
        (> (length argument) 2)
        (= 1 (length (seq-filter (lambda (name) (string-prefix-p argument name))
-                                '("--first-parent" "--reverse" "--root" "--range"))))))
+                                '("--first-parent" "--reverse" "--root"
+                                  "--color-lines" "--color-by-age"
+                                  "--no-color-lines" "--no-color-by-age"
+                                  "--since" "--after" "--until" "--before"))))))
 
 (defvar ngit-blame--range-boundaries nil)
 (defvar ngit-blame--range-since nil)
@@ -16,6 +19,47 @@
   "Parse blame's revision date limit TEXT to epoch seconds."
   (require 'ngit-date)
   (ngit--parse-approxidate text))
+
+(defun ngit-blame-range-color (repo slot)
+  "Return (START . RESET) for color SLOT when REPO's blame output is forced."
+  (let ((when-color (or (ngit-config-get repo "color.blame")
+                        (ngit-config-get repo "color.ui"))))
+    (when (equal when-color "always")
+      (require 'ngit-diff-palette)
+      (let ((start (ngit-diff-palette-parse
+                    (or (ngit-config-get repo (concat "color.blame." slot))
+                        (if (string= slot "repeatedLines") "cyan" "")))))
+        (when (and start (not (eq start 'normal)))
+          (cons start "\e[m"))))))
+
+(defun ngit-blame-range-age-buckets (repo)
+  "Return (THRESHOLD . STYLE) buckets for highlightRecent in REPO."
+  (require 'ngit-diff-palette)
+  (require 'ngit-date)
+  (let* ((setting (or (ngit-config-get repo "color.blame.highlightRecent")
+                      "blue,12 months ago,white"))
+         (parts (mapcar #'string-trim (split-string setting "," nil)))
+         (buckets nil))
+    (when (or (< (length parts) 1) (= (% (length parts) 2) 0))
+      (ngit--die "fatal: invalid color.blame.highlightRecent"))
+    (while (cdr parts)
+      (let ((style (ngit-diff-palette-parse (car parts)))
+            (date (ngit--parse-approxidate (cadr parts))))
+        (unless style (ngit--die "fatal: invalid color in color.blame.highlightRecent"))
+        (push (cons date (cons style "\e[m")) buckets))
+      (setq parts (cddr parts)))
+    (setq buckets (nreverse buckets))
+    (setq buckets (append buckets
+                          (list (cons most-positive-fixnum
+                                      (cons (ngit-diff-palette-parse (car parts)) "\e[m")))))
+    buckets))
+
+(defun ngit-blame-range-age-style (buckets timestamp)
+  "Select the highlightRecent color in BUCKETS for TIMESTAMP."
+  (let ((rest buckets))
+    (while (and (cdr rest) (> timestamp (caar rest)))
+      (setq rest (cdr rest)))
+    (cdar rest)))
 
 (defun ngit-blame-range-excluded (repo revision)
   "Return the commits reachable from REVISION, including REVISION itself."
