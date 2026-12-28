@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare same-file blame move detection with Git on fresh histories.
 
-usage: blame-move-random.py NGIT --seeds COUNT --seconds SECONDS [--keep] [--moves-only] [--copy-basic-only]
+usage: blame-move-random.py NGIT --seeds COUNT --seconds SECONDS [--keep] [--moves-only] [--copy-basic-only] [--copy-deep-only]
 """
 import os
 import random
@@ -29,7 +29,7 @@ def temp_repo():
     return p.stdout.decode().strip()
 
 
-def case(seed, ngit, moves_only=False, copy_basic_only=False):
+def case(seed, ngit, moves_only=False, copy_basic_only=False, mode=""):
     r = random.Random(seed)
     repo = temp_repo()
     try:
@@ -82,16 +82,20 @@ def case(seed, ngit, moves_only=False, copy_basic_only=False):
                     ["blame", "-M1", "f"], ["blame", "-M60", "f"],
                     ["blame", "-w", "-M", "f"],
                     ["blame", "-C", "f"], ["blame", "-C40", "f"],
-                    ["blame", "-CC", "f"], ["blame", "-CCC", "f"],
+                    ["blame", "-C", "-C", "f"], ["blame", "-C", "-C", "-C", "f"],
                     ["blame", "-C", "--show-name", "f"],
                     ["blame", "-wM", "f"], ["annotate", "f"],
                     ["annotate", "-M", "f"], ["annotate", "-C", "f"],
                     ["blame", "-M", "-L", span, "HEAD", "--", "f"],
-                    ["blame", "-M", "-p", "HEAD", "--", "f"]]
+                    ["blame", "-M", "-p", "HEAD", "--", "f"],
+                    ["blame", "-M5", "f"], ["blame", "-C5", "f"],
+                    ["blame", "-C", "-C5", "f"], ["blame", "-C", "-C", "-C5", "f"]]
         if moves_only:
             commands = [commands[i] for i in (0, 1, 2, 3, 4, 10, 14, 15)]
         elif copy_basic_only:
-            commands = [commands[i] for i in (5, 6, 7, 9, 13)]
+            commands = [commands[i] for i in (5, 6, 7, 9, 13, 17, 18)]
+        elif "deep" in mode:
+            commands = [commands[i] for i in (8, 19)]
         for number, args in enumerate(commands):
             expected = run(["git", *args], repo)
             actual = run([ngit, *args], repo)
@@ -131,7 +135,9 @@ def main(argv):
     keep = "--keep" in argv
     moves_only = "--moves-only" in argv
     copy_basic_only = "--copy-basic-only" in argv
-    comparisons_per_seed = 8 if moves_only else (5 if copy_basic_only else 16)
+    copy_deep_only = "--copy-deep-only" in argv
+    mode = "deep" if copy_deep_only else ""
+    comparisons_per_seed = 9 if moves_only else (7 if copy_basic_only else (2 if copy_deep_only else 20))
     if n < 0 or seconds < 0:
         print("seed and time counts must be nonnegative", file=sys.stderr)
         return 2
@@ -140,7 +146,7 @@ def main(argv):
     failures = []
     while completed < n and time.monotonic() < deadline:
         seed = random.SystemRandom().randrange(1, 2**63)
-        failure, repo = case(seed, ngit, moves_only, copy_basic_only)
+        failure, repo = case(seed, ngit, moves_only, copy_basic_only, mode)
         completed += 1
         if failure:
             failures.append(failure)
