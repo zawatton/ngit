@@ -250,13 +250,32 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
             (aref entry 4) (aref entry 5) (and (> (length entry) 6) (aref entry 6))
             tag)))
 
+(defun ngit-ls-files--format-entry (repo spec path entry)
+  "Expand supported ls-files SPEC atoms for PATH and ENTRY."
+  (let ((start 0) (out "") match atom value)
+    (while (string-match "%([^)]+)" spec start)
+      (setq out (concat out (substring spec start (match-beginning 0)))
+            atom (substring spec (+ 2 (match-beginning 0)) (1- (match-end 0)))
+            start (match-end 0)
+            value
+            (cond ((string= atom "path") path)
+                  ((string= atom "stage") (number-to-string (if entry (aref entry 3) 0)))
+                  ((string= atom "objectmode") (if entry (ngit--octal6 (aref entry 2)) "000000"))
+                  ((string= atom "objectname") (if (and entry (aref entry 1))
+                                                     (ngit-hex (aref entry 1))
+                                                   (make-string (* 2 ngit-hash-raw) ?0)))
+                  ((string= atom "objecttype") (if entry (if (= (aref entry 2) ngit-mode-gitlink) "commit" "blob") "missing"))
+                  (t (ngit--die "fatal: bad ls-files format: %%(%s)" atom))))
+      (setq out (concat out value)))
+    (concat out (substring spec start))))
+
 (defun ngit-cmd-list-files (repo args)
   "Implement ls-files selection and invocation-relative display."
   (let ((stage nil) (unmerged nil) (modified nil) (deleted nil) (others nil)
         (eol nil) (directory nil) (noempty nil) (cached nil) (standard nil) (ignored nil) (full nil) (nul nil) (paths nil)
         (recurse nil) (tags nil) (killed nil) (undo nil) (dedup nil) (debug nil)
         (abbrev nil) (with-tree nil) (asked-cached nil) (error-unmatch nil) (cmdline nil) (per-directory nil)
-        (global nil))
+        (global nil) (format-spec nil))
     (when (and (member "--recurse-submodules" args) (member "--error-unmatch" args))
       (ngit--die "fatal: ls-files --recurse-submodules does not support --error-unmatch"))
     (while args
@@ -324,6 +343,10 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                        ((equal name "with-tree") (setq with-tree value))
                        (t (setq per-directory value)))))
               ((string= arg "--full-name") (setq full t))
+              ((string= arg "--format")
+               (unless args (ngit--die-with 129 "error: option `format' requires a value\n"))
+               (setq format-spec (pop args)))
+              ((string-prefix-p "--format=" arg) (setq format-spec (substring arg 9)))
               ((string= arg "-z") (setq nul t))
               ((string= arg "--recurse-submodules") (setq recurse t))
               ((string= arg "--no-recurse-submodules") (setq recurse nil))
@@ -515,7 +538,11 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                                                     (if (eq abbrev t) (ngit-default-abbrev repo) abbrev))))
                               (format " %d\t" (aref entry 3)))))
               (when eol (ngit-ls-files--eol repo top entries (car pair) entry))
-              (ngit--emit (aref quoted i) (if nul (string 0) "\n"))
+              (if format-spec
+                  (ngit--emit (ngit-ls-files--format-entry repo format-spec
+                                                           (aref display i) entry)
+                              (if nul (string 0) "\n"))
+                (ngit--emit (aref quoted i) (if nul (string 0) "\n")))
               (when (and debug entry (aref entry 1) (not (nthcdr 8 (append entry nil))))
                 (ngit-ls-files--debug index entry)))
             (setq i (1+ i))))
