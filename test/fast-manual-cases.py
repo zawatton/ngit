@@ -106,6 +106,8 @@ imports = [
     ("I27", ["--quiet", "--force"], force_update_stream),
     ("I28", ["--quiet", "--import-marks-if-exists=absent"], stream),
     ("I29", ["--quiet", "--date-format=rfc2822"], rfc_stream),
+    ("I30", ["--quiet", "--import-marks"], stream),
+    ("I31", ["--quiet", "--export-pack-edges"], stream),
 ]
 
 failures = []
