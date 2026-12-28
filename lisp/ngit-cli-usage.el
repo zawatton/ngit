@@ -1288,6 +1288,15 @@
      "    -x                    remove ignored files, too\n"
      "    -X                    remove only ignored files\n"
      "\n")
+    ("check-mailmap"
+     "usage: git check-mailmap [<options>] <contact>...\n"
+     "\n"
+     "    --[no-]stdin          also read contacts from stdin\n"
+     "    --[no-]mailmap-file <file>\n"
+     "                          read additional mailmap entries from file\n"
+     "    --[no-]mailmap-blob <blob>\n"
+     "                          read additional mailmap entries from blob\n"
+     "\n")
     ("column"
      "usage: git column [<options>]\n"
      "\n"
@@ -3119,6 +3128,7 @@
     ("clone" . stdout)
     ("init" . stdout)
     ("column" . stdout)
+    ("check-mailmap" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3126,6 +3136,7 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("check-mailmap" "--stdin" "--mailmap-file=" "--mailmap-blob=" "--no-stdin" "--no-mailmap-file" "--no-mailmap-blob")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")

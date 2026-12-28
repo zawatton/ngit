@@ -76,13 +76,14 @@ def state(path):
     return result, index
 
 
-def command_case(rng, root, number):
-    command = rng.choice(("init-db", "stage", "fsck-objects", "column"))
+def command_case(rng, root, number, commands):
+    command = rng.choice(commands)
     ref = os.path.join(root, "ref", "repo")
     ng = os.path.join(root, "ngit", "repo")
     os.makedirs(ref)
     os.makedirs(ng)
     if command != "init-db":
+        blob_oid = None
         setup = os.path.join(root, "setup", "repo")
         os.makedirs(setup)
         run(["git", "init", "-q", setup], root)
@@ -90,6 +91,12 @@ def command_case(rng, root, number):
             f.write(("case %d\n" % number).encode())
         with open(os.path.join(setup, "space name"), "wb") as f:
             f.write(b"utf8 \xe2\x98\x83\n")
+        if command == "check-mailmap":
+            with open(os.path.join(setup, ".mailmap"), "wb") as f:
+                f.write(b"New Person <new@x> Old Person <old@x>\nDefault <default@x> <only@x>\n")
+            with open(os.path.join(setup, "extra.map"), "wb") as f:
+                f.write(b"Extra <extra@x> Other <other@x>\n")
+            blob_oid = run(["git", "hash-object", "-w", "extra.map"], setup)[1].decode().strip()
         if command == "fsck-objects":
             run(["git", "-C", setup, "hash-object", "-w", "--stdin"], root)
         shutil.rmtree(ref)
@@ -108,12 +115,21 @@ def command_case(rng, root, number):
         choices = [[], ["--full"], ["--no-dangling"], ["--connectivity-only"],
                    ["--no-progress"], ["--bad-option"], ["-h"]]
         args = rng.choice(choices)
-    else:
+    elif command == "column":
         choices = [[], ["--mode=auto"], ["--mode=column"], ["--mode=row"],
                    ["--mode=plain"], ["--mode=column", "--width=12"],
                    ["--mode=plain", "--indent=>", "--nl=:"], ["--bad-option"], ["-h"]]
         args = rng.choice(choices)
-    input_data = (b"alpha\nbeta\ngamma\n" if command == "column" else None)
+    else:
+        choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
+                   ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
+        choices.extend([["--mailmap-file=extra.map", "Other <other@x>"],
+                        ["--mailmap-blob=" + blob_oid, "Other <other@x>"],
+                        ["--no-stdin", "Old Person <old@x>"],
+                        ["--no-mailmap-file", "Old Person <old@x>"]])
+        args = rng.choice(choices)
+    input_data = (b"alpha\nbeta\ngamma\n" if command == "column" else
+                  b"Old Person <old@x>\n<only@x>\n" if "--stdin" in args else None)
     argv = [command] + args
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
     actual = normalize(run([NGIT] + argv, ng, input_data), ng)
@@ -121,14 +137,14 @@ def command_case(rng, root, number):
     return argv, expected, actual, same_tree, root
 
 
-def one_seed(seed, ngit, cases, keep):
+def one_seed(seed, ngit, cases, keep, commands):
     global NGIT
     NGIT = ngit
     rng = random.Random(seed)
     failed = 0
     for case in range(cases):
         root = tempfile.mkdtemp(prefix="ngit-small-")
-        argv, want, got, same_tree, root = command_case(rng, root, case)
+        argv, want, got, same_tree, root = command_case(rng, root, case, commands)
         if want != got or not same_tree:
             failed += 1
             print("seed %d case %d: %s" % (seed, case, " ".join(map(repr, argv))))
@@ -152,6 +168,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []
@@ -162,13 +179,14 @@ def main():
         print("small-random: 0 cases requested", file=sys.stderr)
         return 2
     ngit = os.path.abspath(a.ngit)
+    commands = a.commands.split(",")
     start = time.time()
     seed_count = total = failed = 0
     while seed_count < len(seeds) or a.seconds:
         if a.seconds and time.time() - start >= a.seconds:
             break
         seed = seeds[seed_count] if seed_count < len(seeds) else seeds[-1] + seed_count - len(seeds) + 1
-        cases, bad = one_seed(seed, ngit, a.cases, a.keep)
+        cases, bad = one_seed(seed, ngit, a.cases, a.keep, commands)
         seed_count += 1
         total += cases
         failed += bad
