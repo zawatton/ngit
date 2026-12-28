@@ -222,6 +222,8 @@ networking disabled and image pulls disabled.
   =tools/transport-memory.py= remains a standalone measurement harness.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
+- =lisp/ngit-blame-move.el= (blame only): lazy moved-line and cross-file copy
+  candidate scans, loaded only when =-M= or =-C= is active.
 - =lisp/ngit-blame-diff.el= (blame only): the diffs between successive
   versions of one file.  It cuts the common tail as git does for diffs
   without context and compares bytes to find the common head and tail.

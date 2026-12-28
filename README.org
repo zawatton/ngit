@@ -453,7 +453,9 @@ The listing commands take the options of git that people use: =branch= and
 =tag= with =--sort=, =--abbrev= and =--create-reflog=; =ls-files= with
 =--killed=, the =--exclude= family, =--resolve-undo=, =--with-tree= and
 =--deduplicate=; =blame= with =-l -t -b -c -e -f -n=, =--date=, =--root=,
-=--incremental=, =--contents= and =--minimal=; =name-rev= with =--refs=,
+=--incremental=, =--contents= and =--minimal=; =blame= with =-M[N]= and
+=-C[N]=, including repeated =-C= for broader copy searches, and the =annotate=
+alias; =name-rev= with =--refs=,
 =--exclude= and =--peel-tag=; =status --column= and =--find-renames=; and the
 =gc= packing options.  Refused: =blame --ignore-rev=, =--ignore-revs-file=,
 =--show-stats=, =--score-debug= and the color options, =tag --verify=
