@@ -12,3 +12,18 @@ oid=$(printf hello | git -C git-copy hash-object --stdin)
 git -C git-copy cat-file blob "$oid" >git.blob
 git -C ngit-copy cat-file blob "$oid" >ngit.blob
 cmp git.blob ngit.blob
+
+mkdir source git-commits ngit-commits
+git -C source init -q
+git -C source -c user.name=Tester -c user.email=t@example.com commit --allow-empty -qm first
+git -C source fast-export HEAD >commit-stream
+git -C git-commits init -q
+git -C ngit-commits init -q
+(cd git-commits && git fast-import <../commit-stream >/dev/null 2>../git-commit.err)
+(cd ngit-commits && "$ngit" fast-import <../commit-stream >/dev/null 2>../ngit-commit.err)
+git -C git-commits show-ref >git-refs
+git -C ngit-commits show-ref >ngit-refs
+cmp git-refs ngit-refs
+git -C git-commits cat-file -p HEAD >git-commit
+git -C ngit-commits cat-file -p HEAD >ngit-commit
+cmp git-commit ngit-commit
