@@ -56,9 +56,10 @@
       (setq path (ngit-seq-without-space path)
             old (if (or (null old) (equal old "/dev/null")) old (ngit-seq-without-space old))
             new (if (or (null new) (equal new "/dev/null")) new (ngit-seq-without-space new))))
-    (let ((head (concat "diff--gita/" path "b/" (or new path)))
-          (file-header (concat (if (equal old "/dev/null") "---/dev/null" (concat "---a/" (or old path)))
-                               (if (equal new "/dev/null") "+++/dev/null" (concat "+++b/" (or new path)))))
+    (let ((head (if diff-line (ngit-seq-without-space diff-line)
+                  (concat "diff--gita/" path "b/" (or new path))))
+          (file-header (concat (and old-line (ngit-seq-without-space old-line))
+                               (and new-line (ngit-seq-without-space new-line))))
           (body-lines (nreverse chunks)))
       (if verbatim
           (concat diff-line "\n" (mapconcat #'identity mode-lines "\n")
@@ -67,8 +68,9 @@
                   (if new-line (concat new-line "\n") "")
                   (mapconcat #'identity body-lines "\n")
                   (if body-lines "\n" ""))
-        (concat head (if (and binary old-oid new-oid) (concat old-oid new-oid) "")
-                (or mode "") (if (or old-line new-line) file-header "")
+        (concat head (or mode "")
+                (if (and binary old-oid new-oid) (concat old-oid new-oid) "")
+                (if (or old-line new-line) file-header "")
                 (ngit-seq-without-space (apply #'concat body-lines)))))))
 
 (defconst ngit-patch-id--usage-text

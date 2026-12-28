@@ -95,6 +95,11 @@ def cases():
         ("patch-id abbreviated", ["patch-id", "--sta"], ()),
     ]:
         add(label, args, "multi-patch", [cfg] if cfg else ())
+    for mode, option in (("unstable", "--unstable"), ("stable", "--stable"),
+                         ("verbatim", "--verbatim")):
+        add("patch-id binary " + mode, ["patch-id", option], "binary-patch")
+        add("patch-id binary git patch " + mode, ["patch-id", option], "git-binary-patch")
+    add("patch-id sha256", ["patch-id", "--stable"], "sha256-patch")
     add("tar empty", ["get-tar-commit-id"], "none")
     add("tar non archive", ["get-tar-commit-id"], "plain")
     for label, args in [
@@ -199,8 +204,11 @@ def main():
     ap.add_argument("ngit")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--only", help="run cases whose label starts with this text")
     a = ap.parse_args()
     table = cases()
+    if a.only:
+        table = [case for case in table if case[0].startswith(a.only)]
     if a.list:
         for i, (label, argv, feed, cfg) in enumerate(table, 1):
             print(f"{i:03d}\t{label}\t{' '.join(argv)}\t{feed}")
@@ -221,23 +229,59 @@ def main():
         f.write(b"base\nchanged\n")
     with open(os.path.join(template, "g"), "wb") as f:
         f.write(b"new file\n")
+    with open(os.path.join(template, "caf\u00e9\tfile"), "wb") as f:
+        f.write(b"quoted UTF-8 path\n")
     run([GIT, "add", "-A"], template)
     run([GIT, "commit", "-qm", "change"], template)
     _, delta, _ = run([GIT, "diff", "--binary", "HEAD~1", "HEAD"], template)
     _, mail_patch, _ = run([GIT, "format-patch", "--stdout", "-1", "HEAD"], template)
     _, multi_patch, _ = run([GIT, "log", "-p", "--format=fuller", "-2"], template)
+    binary_template = os.path.join(top, "template-binary")
+    os.mkdir(binary_template)
+    run([GIT, "init", "-q"], binary_template)
+    run([GIT, "config", "user.name", "A"], binary_template)
+    run([GIT, "config", "user.email", "a@example.test"], binary_template)
+    with open(os.path.join(binary_template, "bin"), "wb") as f:
+        f.write(b"base\x00one\n")
+    run([GIT, "add", "-A"], binary_template)
+    run([GIT, "commit", "-qm", "binary base"], binary_template)
+    with open(os.path.join(binary_template, "bin"), "wb") as f:
+        f.write(b"changed\x00two\n")
+    with open(os.path.join(binary_template, "new-bin"), "wb") as f:
+        f.write(b"added\x00three\n")
+    run([GIT, "add", "-A"], binary_template)
+    run([GIT, "commit", "-qm", "binary change"], binary_template)
+    _, binary_patch, _ = run([GIT, "log", "-p", "--format=fuller", "-2"], binary_template)
+    _, git_binary_patch, _ = run([GIT, "log", "--binary", "-p", "--format=fuller", "-2"], binary_template)
+    sha_template = os.path.join(top, "template-sha256")
+    os.mkdir(sha_template)
+    run([GIT, "init", "-q", "--object-format=sha256"], sha_template)
+    run([GIT, "config", "user.name", "A"], sha_template)
+    run([GIT, "config", "user.email", "a@example.test"], sha_template)
+    with open(os.path.join(sha_template, "f"), "wb") as f:
+        f.write(b"base\nkeep\n")
+    run([GIT, "add", "-A"], sha_template)
+    run([GIT, "commit", "-qm", "base"], sha_template)
+    with open(os.path.join(sha_template, "f"), "wb") as f:
+        f.write(b"base\nchanged\n")
+    run([GIT, "add", "-A"], sha_template)
+    run([GIT, "commit", "-qm", "change"], sha_template)
+    _, sha256_patch, _ = run([GIT, "log", "-p", "--format=fuller", "-2"], sha_template)
     mbox = (b"From sender Tue Feb  1 12:00:00 2022\nSubject: first\n\nbody\n"
             b"From sender Tue Feb  1 12:00:01 2022\nSubject: second\n\n>From quoted\n")
     sources = {"none": None, "mbox": mbox, "single": b"Subject: one\n\nbody\n",
                "file": None, "mail": b"From: A <a@example.test>\nSubject: test\n\nbody\n",
                "multi-patch": multi_patch, "plain": b"not a tar archive\n",
-               "mail-patch": mail_patch}
+               "binary-patch": binary_patch, "git-binary-patch": git_binary_patch,
+               "sha256-patch": sha256_patch, "mail-patch": mail_patch}
     failures = 0
     for i, (label, argv, feed, cfg) in enumerate(table, 1):
         results, states = [], []
         for tool, short in ((GIT, "g"), (ngit, "n")):
             folder = os.path.join(top, f"{i:03d}-{short}")
-            shutil.copytree(template, folder)
+            fixture = (sha_template if feed == "sha256-patch" else
+                       binary_template if feed in ("binary-patch", "git-binary-patch") else template)
+            shutil.copytree(fixture, folder)
             os.mkdir(os.path.join(folder, "out"))
             with open(os.path.join(folder, "delta.diff"), "wb") as f:
                 f.write(delta)
@@ -265,10 +309,8 @@ def main():
                 print("  git:", tuple(x[:220] if isinstance(x, bytes) else x for x in results[0]))
                 print("  ngit:", tuple(x[:220] if isinstance(x, bytes) else x for x in results[1]))
             if a.keep:
-                left, right = dict(states[0]), dict(states[1])
-                paths = sorted(set(left) | set(right))
-                changed = [p for p in paths if left.get(p) != right.get(p)]
-                print("  files differ:", ", ".join(changed[:4]))
+                print("  repo records equal:", states[0][0] == states[1][0],
+                      "worktree equal:", states[0][1] == states[1][1])
     print(f"hand cases {len(table)} differences {failures}")
     if a.keep:
         print("kept", top)

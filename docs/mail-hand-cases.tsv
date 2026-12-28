@@ -47,142 +47,149 @@
 047	patch-id stable config	patch-id	multi-patch
 048	patch-id verbatim config	patch-id	multi-patch
 049	patch-id abbreviated	patch-id --sta	multi-patch
-050	tar empty	get-tar-commit-id	none
-051	tar non archive	get-tar-commit-id	plain
-052	quilt dry run	quiltimport -n --patches=patches --series=series	none
-053	quilt author	quiltimport --author=Person <p@example.test> --patches=patches --series=series	none
-054	quilt keep non patch	quiltimport --keep-non-patch --patches=patches --series=series	none
-055	quilt no dry run	quiltimport --no-dry-run --patches=patches --series=series	none
-056	quilt no keep non patch	quiltimport --no-keep-non-patch --patches=patches --series=series	none
-057	quilt missing series	quiltimport --series=gone	none
-058	quilt missing patch	quiltimport --patches=patches --series=series	none
-059	am 3way	am --3way	mail-patch
-060	am no 3way	am --no-3way	mail-patch
-061	am interactive	am -i	mail-patch
-062	am no verify	am --no-verify	mail-patch
-063	am verify	am --verify	mail-patch
-064	am signoff	am --signoff	mail-patch
-065	am utf8	am --utf8	mail-patch
-066	am no utf8	am --no-utf8	mail-patch
-067	am keep	am --keep	mail-patch
-068	am ignore date	am --ignore-date	mail-patch
-069	am committer date	am --committer-date-is-author-date	mail-patch
-070	am quoted cr	am --quoted-cr=strip	mail-patch
-071	am scissors	am --scissors	mail-patch
-072	am message id	am --message-id	mail-patch
-073	am show patch	am --show-current-patch=diff	mail-patch
-074	am directory	am --directory=sub	mail-patch
-075	am exclude	am --exclude=f	mail-patch
-076	am include	am --include=f	mail-patch
-077	am continue	am --continue	mail-patch
-078	am skip	am --skip	mail-patch
-079	am abort	am --abort	mail-patch
-080	am quit	am --quit	mail-patch
-081	am keep non patch	am --keep-non-patch	mail-patch
-082	am no keep non patch	am --no-keep-non-patch	mail-patch
-083	am keep cr	am --keep-cr	mail-patch
-084	am no keep cr	am --no-keep-cr	mail-patch
-085	am whitespace	am --whitespace=nowarn	mail-patch
-086	am ignore space change	am --ignore-space-change	mail-patch
-087	am ignore whitespace	am --ignore-whitespace	mail-patch
-088	am patch format	am --patch-format=mbox	mail-patch
-089	am reject	am --reject	mail-patch
-090	am resolve	am --resolved	mail-patch
-091	am retry	am --retry	mail-patch
-092	am allow empty	am --allow-empty	mail-patch
-093	am empty keep	am --empty=keep	mail-patch
-094	am rerere	am --rerere-autoupdate	mail-patch
-095	am no rerere	am --no-rerere-autoupdate	mail-patch
-096	am gpg sign	am --no-gpg-sign	mail-patch
-097	am resolve message	am --resolvemsg=resolved	mail-patch
-098	am context	am -C1	mail-patch
-099	am strip one	am -p1	mail-patch
-100	apply check	apply --check delta.diff	none
-101	apply index	apply --index delta.diff	none
-102	apply cached	apply --cached delta.diff	none
-103	apply reverse	apply --reverse delta.diff	none
-104	apply recount	apply --recount delta.diff	none
-105	apply inaccurate eof	apply --inaccurate-eof delta.diff	none
-106	apply zero context	apply --unidiff-zero delta.diff	none
-107	apply directory	apply --directory=sub delta.diff	none
-108	apply exclude	apply --exclude=g delta.diff	none
-109	apply include	apply --include=f delta.diff	none
-110	apply no add	apply --no-add delta.diff	none
-111	apply reject	apply --reject delta.diff	none
-112	apply stat	apply --stat delta.diff	none
-113	apply numstat	apply --numstat delta.diff	none
-114	apply summary	apply --summary delta.diff	none
-115	apply binary	apply --binary delta.diff	none
-116	apply threeway	apply --3way delta.diff	none
-117	apply whitespace	apply --whitespace=fix delta.diff	none
-118	apply prefix value	apply --excl g delta.diff	none
-119	apply ambiguous	apply --no-a delta.diff	none
-120	apply add	apply --add delta.diff	none
-121	apply intent to add	apply --intent-to-add delta.diff	none
-122	apply unsafe paths	apply --unsafe-paths delta.diff	none
-123	apply no unsafe paths	apply --no-unsafe-paths delta.diff	none
-124	apply no apply	apply --no-apply --stat delta.diff	none
-125	apply ours	apply --3way --ours delta.diff	none
-126	apply theirs	apply --3way --theirs delta.diff	none
-127	apply union	apply --3way --union delta.diff	none
-128	apply fake ancestor	apply --3way --build-fake-ancestor=ancestor delta.diff	none
-129	apply nul numstat	apply --numstat -z delta.diff	none
-130	apply context	apply -C1 delta.diff	none
-131	apply p0	apply -p0 delta.diff	none
-132	apply p1	apply -p1 delta.diff	none
-133	apply ignore space change	apply --ignore-space-change delta.diff	none
-134	apply ignore whitespace	apply --ignore-whitespace delta.diff	none
-135	apply no overlap	apply --no-allow-overlap delta.diff	none
-136	apply overlap	apply --allow-overlap delta.diff	none
-137	apply verbose	apply --verbose delta.diff	none
-138	apply quiet	apply --quiet delta.diff	none
-139	apply no empty	apply --no-allow-empty delta.diff	none
-140	apply allow empty	apply --allow-empty delta.diff	none
-141	apply no check	apply --no-check delta.diff	none
-142	apply short prefix ambiguity	apply --i delta.diff	none
-143	apply terminator	apply -- delta.diff	none
-144	format stdout	format-patch --stdout HEAD~1..HEAD	none
-145	format cover	format-patch --cover-letter HEAD~1..HEAD	none
-146	format no cover	format-patch --no-cover-letter HEAD~1..HEAD	none
-147	format numbered	format-patch --numbered HEAD~1..HEAD	none
-148	format no numbered	format-patch --no-numbered HEAD~1..HEAD	none
-149	format signoff	format-patch --signoff HEAD~1..HEAD	none
-150	format reroll	format-patch --reroll-count=2 HEAD~1..HEAD	none
-151	format from	format-patch --from HEAD~1..HEAD	none
-152	format to	format-patch --to=p@example.test HEAD~1..HEAD	none
-153	format cc	format-patch --cc=q@example.test HEAD~1..HEAD	none
-154	format subject	format-patch --subject-prefix=CHANGE HEAD~1..HEAD	none
-155	format start number	format-patch --start-number=4 HEAD~1..HEAD	none
-156	format suffix	format-patch --suffix=.mail HEAD~1..HEAD	none
-157	format numbered files	format-patch --numbered-files HEAD~1..HEAD	none
-158	format thread	format-patch --thread HEAD~1..HEAD	none
-159	format no thread	format-patch --no-thread HEAD~1..HEAD	none
-160	format attach	format-patch --attach HEAD~1..HEAD	none
-161	format inline	format-patch --inline HEAD~1..HEAD	none
-162	format binary	format-patch --binary HEAD~1..HEAD	none
-163	format full index	format-patch --full-index HEAD~1..HEAD	none
-164	format zero commit	format-patch --zero-commit HEAD~1..HEAD	none
-165	format signature	format-patch --signature=SIG HEAD~1..HEAD	none
-166	format no signature	format-patch --no-signature HEAD~1..HEAD	none
-167	format keep subject	format-patch --keep-subject HEAD~1..HEAD	none
-168	format quiet	format-patch --quiet HEAD~1..HEAD	none
-169	format output directory	format-patch --output-directory=out HEAD~1..HEAD	none
-170	format range diff	format-patch --range-diff=HEAD~1..HEAD HEAD~1..HEAD	none
-171	format filename length	format-patch --filename-max-length=80 HEAD~1..HEAD	none
-172	format rfc	format-patch --rfc HEAD~1..HEAD	none
-173	format cover description	format-patch --cover-from-description=auto HEAD~1..HEAD	none
-174	format description file	format-patch --description-file=description HEAD~1..HEAD	none
-175	format no stat	format-patch -p HEAD~1..HEAD	none
-176	format header	format-patch --add-header=X-Test: yes HEAD~1..HEAD	none
-177	format in reply to	format-patch --in-reply-to=<m@example.test> HEAD~1..HEAD	none
-178	format from identity	format-patch --from=A <a@example.test> HEAD~1..HEAD	none
-179	format attach boundary	format-patch --attach=BOUNDARY HEAD~1..HEAD	none
-180	format inline boundary	format-patch --inline=BOUNDARY HEAD~1..HEAD	none
-181	format thread style	format-patch --thread=shallow HEAD~1..HEAD	none
-182	format base	format-patch --base=HEAD~1 HEAD~1..HEAD	none
-183	format signature file	format-patch --signature-file=description HEAD~1..HEAD	none
-184	format progress	format-patch --progress HEAD~1..HEAD	none
-185	format interdiff	format-patch --interdiff=HEAD~1 HEAD~1..HEAD	none
-186	format creation factor	format-patch --creation-factor=80 HEAD~1..HEAD	none
-187	format in body from	format-patch --force-in-body-from HEAD~1..HEAD	none
-hand cases: 187
+050	patch-id binary unstable	patch-id --unstable	binary-patch
+051	patch-id binary git patch unstable	patch-id --unstable	git-binary-patch
+052	patch-id binary stable	patch-id --stable	binary-patch
+053	patch-id binary git patch stable	patch-id --stable	git-binary-patch
+054	patch-id binary verbatim	patch-id --verbatim	binary-patch
+055	patch-id binary git patch verbatim	patch-id --verbatim	git-binary-patch
+056	patch-id sha256	patch-id --stable	sha256-patch
+057	tar empty	get-tar-commit-id	none
+058	tar non archive	get-tar-commit-id	plain
+059	quilt dry run	quiltimport -n --patches=patches --series=series	none
+060	quilt author	quiltimport --author=Person <p@example.test> --patches=patches --series=series	none
+061	quilt keep non patch	quiltimport --keep-non-patch --patches=patches --series=series	none
+062	quilt no dry run	quiltimport --no-dry-run --patches=patches --series=series	none
+063	quilt no keep non patch	quiltimport --no-keep-non-patch --patches=patches --series=series	none
+064	quilt missing series	quiltimport --series=gone	none
+065	quilt missing patch	quiltimport --patches=patches --series=series	none
+066	am 3way	am --3way	mail-patch
+067	am no 3way	am --no-3way	mail-patch
+068	am interactive	am -i	mail-patch
+069	am no verify	am --no-verify	mail-patch
+070	am verify	am --verify	mail-patch
+071	am signoff	am --signoff	mail-patch
+072	am utf8	am --utf8	mail-patch
+073	am no utf8	am --no-utf8	mail-patch
+074	am keep	am --keep	mail-patch
+075	am ignore date	am --ignore-date	mail-patch
+076	am committer date	am --committer-date-is-author-date	mail-patch
+077	am quoted cr	am --quoted-cr=strip	mail-patch
+078	am scissors	am --scissors	mail-patch
+079	am message id	am --message-id	mail-patch
+080	am show patch	am --show-current-patch=diff	mail-patch
+081	am directory	am --directory=sub	mail-patch
+082	am exclude	am --exclude=f	mail-patch
+083	am include	am --include=f	mail-patch
+084	am continue	am --continue	mail-patch
+085	am skip	am --skip	mail-patch
+086	am abort	am --abort	mail-patch
+087	am quit	am --quit	mail-patch
+088	am keep non patch	am --keep-non-patch	mail-patch
+089	am no keep non patch	am --no-keep-non-patch	mail-patch
+090	am keep cr	am --keep-cr	mail-patch
+091	am no keep cr	am --no-keep-cr	mail-patch
+092	am whitespace	am --whitespace=nowarn	mail-patch
+093	am ignore space change	am --ignore-space-change	mail-patch
+094	am ignore whitespace	am --ignore-whitespace	mail-patch
+095	am patch format	am --patch-format=mbox	mail-patch
+096	am reject	am --reject	mail-patch
+097	am resolve	am --resolved	mail-patch
+098	am retry	am --retry	mail-patch
+099	am allow empty	am --allow-empty	mail-patch
+100	am empty keep	am --empty=keep	mail-patch
+101	am rerere	am --rerere-autoupdate	mail-patch
+102	am no rerere	am --no-rerere-autoupdate	mail-patch
+103	am gpg sign	am --no-gpg-sign	mail-patch
+104	am resolve message	am --resolvemsg=resolved	mail-patch
+105	am context	am -C1	mail-patch
+106	am strip one	am -p1	mail-patch
+107	apply check	apply --check delta.diff	none
+108	apply index	apply --index delta.diff	none
+109	apply cached	apply --cached delta.diff	none
+110	apply reverse	apply --reverse delta.diff	none
+111	apply recount	apply --recount delta.diff	none
+112	apply inaccurate eof	apply --inaccurate-eof delta.diff	none
+113	apply zero context	apply --unidiff-zero delta.diff	none
+114	apply directory	apply --directory=sub delta.diff	none
+115	apply exclude	apply --exclude=g delta.diff	none
+116	apply include	apply --include=f delta.diff	none
+117	apply no add	apply --no-add delta.diff	none
+118	apply reject	apply --reject delta.diff	none
+119	apply stat	apply --stat delta.diff	none
+120	apply numstat	apply --numstat delta.diff	none
+121	apply summary	apply --summary delta.diff	none
+122	apply binary	apply --binary delta.diff	none
+123	apply threeway	apply --3way delta.diff	none
+124	apply whitespace	apply --whitespace=fix delta.diff	none
+125	apply prefix value	apply --excl g delta.diff	none
+126	apply ambiguous	apply --no-a delta.diff	none
+127	apply add	apply --add delta.diff	none
+128	apply intent to add	apply --intent-to-add delta.diff	none
+129	apply unsafe paths	apply --unsafe-paths delta.diff	none
+130	apply no unsafe paths	apply --no-unsafe-paths delta.diff	none
+131	apply no apply	apply --no-apply --stat delta.diff	none
+132	apply ours	apply --3way --ours delta.diff	none
+133	apply theirs	apply --3way --theirs delta.diff	none
+134	apply union	apply --3way --union delta.diff	none
+135	apply fake ancestor	apply --3way --build-fake-ancestor=ancestor delta.diff	none
+136	apply nul numstat	apply --numstat -z delta.diff	none
+137	apply context	apply -C1 delta.diff	none
+138	apply p0	apply -p0 delta.diff	none
+139	apply p1	apply -p1 delta.diff	none
+140	apply ignore space change	apply --ignore-space-change delta.diff	none
+141	apply ignore whitespace	apply --ignore-whitespace delta.diff	none
+142	apply no overlap	apply --no-allow-overlap delta.diff	none
+143	apply overlap	apply --allow-overlap delta.diff	none
+144	apply verbose	apply --verbose delta.diff	none
+145	apply quiet	apply --quiet delta.diff	none
+146	apply no empty	apply --no-allow-empty delta.diff	none
+147	apply allow empty	apply --allow-empty delta.diff	none
+148	apply no check	apply --no-check delta.diff	none
+149	apply short prefix ambiguity	apply --i delta.diff	none
+150	apply terminator	apply -- delta.diff	none
+151	format stdout	format-patch --stdout HEAD~1..HEAD	none
+152	format cover	format-patch --cover-letter HEAD~1..HEAD	none
+153	format no cover	format-patch --no-cover-letter HEAD~1..HEAD	none
+154	format numbered	format-patch --numbered HEAD~1..HEAD	none
+155	format no numbered	format-patch --no-numbered HEAD~1..HEAD	none
+156	format signoff	format-patch --signoff HEAD~1..HEAD	none
+157	format reroll	format-patch --reroll-count=2 HEAD~1..HEAD	none
+158	format from	format-patch --from HEAD~1..HEAD	none
+159	format to	format-patch --to=p@example.test HEAD~1..HEAD	none
+160	format cc	format-patch --cc=q@example.test HEAD~1..HEAD	none
+161	format subject	format-patch --subject-prefix=CHANGE HEAD~1..HEAD	none
+162	format start number	format-patch --start-number=4 HEAD~1..HEAD	none
+163	format suffix	format-patch --suffix=.mail HEAD~1..HEAD	none
+164	format numbered files	format-patch --numbered-files HEAD~1..HEAD	none
+165	format thread	format-patch --thread HEAD~1..HEAD	none
+166	format no thread	format-patch --no-thread HEAD~1..HEAD	none
+167	format attach	format-patch --attach HEAD~1..HEAD	none
+168	format inline	format-patch --inline HEAD~1..HEAD	none
+169	format binary	format-patch --binary HEAD~1..HEAD	none
+170	format full index	format-patch --full-index HEAD~1..HEAD	none
+171	format zero commit	format-patch --zero-commit HEAD~1..HEAD	none
+172	format signature	format-patch --signature=SIG HEAD~1..HEAD	none
+173	format no signature	format-patch --no-signature HEAD~1..HEAD	none
+174	format keep subject	format-patch --keep-subject HEAD~1..HEAD	none
+175	format quiet	format-patch --quiet HEAD~1..HEAD	none
+176	format output directory	format-patch --output-directory=out HEAD~1..HEAD	none
+177	format range diff	format-patch --range-diff=HEAD~1..HEAD HEAD~1..HEAD	none
+178	format filename length	format-patch --filename-max-length=80 HEAD~1..HEAD	none
+179	format rfc	format-patch --rfc HEAD~1..HEAD	none
+180	format cover description	format-patch --cover-from-description=auto HEAD~1..HEAD	none
+181	format description file	format-patch --description-file=description HEAD~1..HEAD	none
+182	format no stat	format-patch -p HEAD~1..HEAD	none
+183	format header	format-patch --add-header=X-Test: yes HEAD~1..HEAD	none
+184	format in reply to	format-patch --in-reply-to=<m@example.test> HEAD~1..HEAD	none
+185	format from identity	format-patch --from=A <a@example.test> HEAD~1..HEAD	none
+186	format attach boundary	format-patch --attach=BOUNDARY HEAD~1..HEAD	none
+187	format inline boundary	format-patch --inline=BOUNDARY HEAD~1..HEAD	none
+188	format thread style	format-patch --thread=shallow HEAD~1..HEAD	none
+189	format base	format-patch --base=HEAD~1 HEAD~1..HEAD	none
+190	format signature file	format-patch --signature-file=description HEAD~1..HEAD	none
+191	format progress	format-patch --progress HEAD~1..HEAD	none
+192	format interdiff	format-patch --interdiff=HEAD~1 HEAD~1..HEAD	none
+193	format creation factor	format-patch --creation-factor=80 HEAD~1..HEAD	none
+194	format in body from	format-patch --force-in-body-from HEAD~1..HEAD	none
+hand cases: 194
