@@ -66,7 +66,8 @@ for name in ("git-copy", "ngit-copy"):
 options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--show-original-ids"], ["--no-data", "--full-tree"],
                       ["--no-data", "--show-original-ids"],
-                      ["--no-show-original-ids"]])
+                      ["--no-show-original-ids"], ["--all"],
+                      ["--all", "--no-data"]])
 git_result = call(["git", "fast-export"] + options + ["HEAD"], "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + ["HEAD"], "ngit-copy")
 if (git_result.returncode, git_result.stdout, git_result.stderr) != \
