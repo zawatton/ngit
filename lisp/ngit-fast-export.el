@@ -455,13 +455,16 @@
               (require 'ngit-rename)
               (setq changes (ngit-diffcore-rename repo changes nil rename-score copy-detection)))
             (when path-items
-              (setq changes
-                    (seq-filter
-                     (lambda (change)
-                       (or (ngit-pathspec-match-p path-items (aref change 0))
-                           (and (memq (aref change 1) '(?R ?C))
-                                (ngit-pathspec-match-p path-items (aref change 8)))))
-                     changes)))
+              (let (selected)
+                (dolist (change changes)
+                  (let* ((destination-match (ngit-pathspec-match-p path-items (aref change 0)))
+                         (source-match (and (memq (aref change 1) '(?R ?C))
+                                            (ngit-pathspec-match-p path-items (aref change 8)))))
+                    (cond (destination-match (push change selected))
+                          ((and source-match (= (aref change 1) ?R))
+                           (push (vector (aref change 8) ?D (aref change 2)
+                                         (aref change 3) 0 nil nil nil nil) selected)))))
+                (setq changes (nreverse selected))))
             (dolist (change changes)
               (cond ((= (aref change 1) ?D)
                      (push (concat "D " (ngit-quote-path
