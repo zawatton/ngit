@@ -47,6 +47,18 @@
             (if (and (cadr parts) (string-match-p "\\`-p[0-9]+\\'" (cadr parts)))
                 (cadr parts) "-p1")))))
 
+(defun ngit-quiltimport--author (value)
+  "Parse quilt author VALUE as (NAME EMAIL), or report its format error."
+  (unless (and value (string-match "\\`\\(.*?\\) *<\\([^<>]+\\)>\\'" value))
+    (ngit--die-with 129 "error: --author expects 'Name <email>'"))
+  (list (string-trim (match-string 1 value)) (match-string 2 value)))
+
+(defun ngit-quiltimport--has-author-p (path)
+  "Return non-nil when PATH contains an author mail header."
+  (with-temp-buffer
+    (insert-file-contents-literally path)
+    (re-search-forward "^From: .+<[^<>]+>" nil t)))
+
 (defun ngit-cmd-quiltimport (repo args)
   "Import the patches named in a quilt series using ngit's am command."
   (require 'ngit-patch-am)
@@ -93,9 +105,7 @@
               (princ (format "%s doesn't exist. Skipping.\n" name))
             (unless dry
               (let* ((ngit-am--quiltimport t)
-                     (ngit-am--quiltimport-author
-                      (and author (string-match "\\`\(.*?\) *<\([^<>]+\)>\'" author)
-                           (list (match-string 1 author) (match-string 2 author))))
+                     (ngit-am--quiltimport-author (and author (ngit-quiltimport--author author)))
                      (ngit-am--quiltimport-subject (file-name-sans-extension (file-name-nondirectory path))))
                 (ngit-cmd-am repo (append (list "--quiet" level)
                                           (and keep (list "--keep-non-patch"))

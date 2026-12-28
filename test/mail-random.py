@@ -387,6 +387,8 @@ def one_quiltimport(seed, case, ngit, git, keep):
                     f.write("patch %d %d\n" % (case, i))
                 run([git, "commit", "-qam", "change %d" % i], folder)
                 _, patch, _ = run([git, "format-patch", "--stdout", "-1"], folder)
+                if case % 3 == 0:
+                    patch = b"\n".join(line for line in patch.splitlines() if not line.startswith(b"From: ")) + b"\n"
                 name = "p%d.patch" % i
                 with open(os.path.join(patch_dir, name), "wb") as f:
                     f.write(patch)
@@ -399,6 +401,8 @@ def one_quiltimport(seed, case, ngit, git, keep):
                 if case % 2:
                     f.write("missing.patch -p0 # skip\n")
             args = ["quiltimport", "--patches", "patches", "--series", "series-meta/series"]
+            if case % 3 == 0:
+                args += ["--author", "Specified <specified@example.test>"]
             code, out, err = run([tool] + args, folder)
             results.append((code, out, err))
             states.append(repo_state(git, folder))
