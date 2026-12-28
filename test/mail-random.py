@@ -566,7 +566,7 @@ def one_apply(seed, case, ngit, git, keep):
     try:
         rng = random.Random("%s:apply:%d" % (seed, case))
         mode = rng.choice(("traditional", "zero", "recount", "directory", "eof", "strip-two",
-                           "subdir", "bare", "quoted", "linked"))
+                           "subdir", "bare", "quoted", "linked", "directory-subdir"))
         object_format = random.Random("%s:apply-format:%d" % (seed, case)).choice(("sha1", "sha256"))
         results, states = [], []
         if mode == "zero":
@@ -582,6 +582,11 @@ def one_apply(seed, case, ngit, git, keep):
             patch = b"--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n"
             patch += b" alpha\n+++ body line\n omega\n"
             args = ["apply", "--direc=nest", "patch.diff"]
+        elif mode == "directory-subdir":
+            base = b"alpha\nomega\n"
+            patch = (b"--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n"
+                     b" alpha\n+middle\n omega\n")
+            args = ["apply", "--directory=d/e", "../patch.diff"]
         elif mode == "eof":
             base = b"alpha"
             patch = (b"--- a/f\n+++ b/f\n@@ -1 +1 @@\n-alpha\n"
@@ -622,7 +627,7 @@ def one_apply(seed, case, ngit, git, keep):
                 os.makedirs(os.path.dirname(target))
             with open(target, "wb") as f:
                 f.write(base)
-            if mode in ("quoted", "linked"):
+            if mode in ("quoted", "linked", "directory-subdir"):
                 run([git, "config", "user.name", "A"], folder)
                 run([git, "config", "user.email", "a@example.test"], folder)
                 run([git, "add", file_name], folder)
@@ -637,10 +642,13 @@ def one_apply(seed, case, ngit, git, keep):
                     f.write(base)
             with open(os.path.join(folder, "patch.diff"), "wb") as f:
                 f.write(patch)
-            work_folder = os.path.join(folder, "subdir") if mode == "subdir" else folder
+            work_folder = os.path.join(folder, "subdir") if mode in ("subdir", "directory-subdir") else folder
             state_folder = folder
-            if mode == "subdir":
-                args = ["apply", "../patch.diff"]
+            if mode in ("subdir", "directory-subdir"):
+                if mode == "directory-subdir":
+                    os.mkdir(work_folder)
+                else:
+                    args = ["apply", "../patch.diff"]
             elif mode == "linked":
                 worktree_result = run([git, "worktree", "add", "-q", "--detach", "linked", "HEAD"], folder)
                 if worktree_result[0]:
