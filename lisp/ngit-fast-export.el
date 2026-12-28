@@ -260,7 +260,7 @@
          (tag-object (and tag-oid (ngit-read-object repo (ngit-unhex tag-oid))))
          (tag (and tag-object (eq (car tag-object) 'tag)
                    (ngit-parse-commit (cdr tag-object)))))
-    (list (cond (tag-ref (if (and tag-oid (ngit-ref-read-object repo tag-oid)) tag-ref head-ref))
+    (list (cond ((and tag-ref tag-oid (ngit-ref-read-object repo tag-oid)) tag-ref)
                 ((and branch-ref (ngit-read-ref repo branch-ref)) branch-ref)
                 (head-ref head-ref)
                 (t "refs/heads/master"))
@@ -365,10 +365,10 @@
   (when (null args)
     (ngit-fast-export--usage-error))
   (unless (or (null reencode) (member reencode '("yes" "no" "abort")))
-    (ngit-fast-export--usage-error))
+    (ngit--die-with 129 "error: Unknown reencoding mode: %s" reencode))
   (unless (or (null signed-tags)
               (member signed-tags '("abort" "verbatim" "warn" "warn-strip" "strip")))
-    (ngit-fast-export--usage-error))
+    (ngit--die "error: Unknown signed-tags mode: %s" signed-tags))
   (unless (or (null tag-filter-mode) (member tag-filter-mode '("abort" "drop" "rewrite")))
     (ngit-fast-export--usage-error))
   (let ((bad (seq-find (lambda (a) (and (string-prefix-p "-" a)
@@ -404,7 +404,7 @@
          (commit-mark (make-hash-table :test 'equal))
          (path-commit-mark (make-hash-table :test 'equal))
          (imported-commits nil)
-         (exported-commit-marks nil)
+         (imported-commit-marks nil)
          (ngit-fast-export--new-commit-marks nil)
          (new-commit-ids (make-hash-table :test 'equal))
          (all-tag-records nil)
@@ -437,7 +437,8 @@
       (let ((path (expand-file-name (car entry))))
         (if (not (file-exists-p path))
             (unless (cdr entry)
-              (ngit--die "fatal: could not read marks file '%s'" (car entry)))
+              (ngit--die "fatal: could not open '%s' for reading: No such file or directory"
+                         (car entry)))
           (dolist (line (split-string (ngit--read-file path) "\n" t))
             (unless (string-match "\\`:\\([0-9]+\\) \\([[:xdigit:]]+\\)\\'" line)
               (ngit--die "fatal: marks file '%s' contains invalid line" (car entry)))
@@ -448,7 +449,7 @@
               (when (eq (car obj) 'commit)
                 (puthash hex mark commit-mark)
                 (push hex imported-commits)
-                (push (concat mark " " hex "\n") exported-commit-marks))
+                (push (concat mark " " hex "\n") imported-commit-marks))
               (setq ngit-fast-export--next-mark
                     (max ngit-fast-export--next-mark (string-to-number (substring mark 1)))))))))
     (when path-items
@@ -548,6 +549,9 @@
                     (t (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
                              tree-lines)))))))
+        ;; Validate commit-specific encodings after its blobs, before writing
+        ;; the commit header; Git may already have emitted those blobs on error.
+        (ngit-fast-export--message parsed reencode hex)
         (when (or (null pathspecs) path-changed)
         (setq destination (ngit-fast-export--map-ref destination refspecs))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
@@ -555,7 +559,6 @@
         (when path-items (puthash hex mark path-commit-mark))
         (puthash destination t emitted-refs)
         (puthash hex t new-commit-ids)
-        (push (concat mark " " hex "\n") exported-commit-marks)
         (push (concat mark " " hex "\n") ngit-fast-export--new-commit-marks)
         (when (or (null parent)
                   (and path-items (null parent-mark)
@@ -704,7 +707,13 @@
                     "\nfrom " (or tip-mark ngit-hash-null) "\n\n")))
     (when (and marks-file ngit-fast-export--new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
-                       (apply #'concat exported-commit-marks)))
+                       (apply #'concat
+                              (if imported-commit-marks
+                                  (let ((existing (nreverse imported-commit-marks)))
+                                    (append (list (car existing))
+                                            ngit-fast-export--new-commit-marks
+                                            (cdr existing)))
+                                ngit-fast-export--new-commit-marks))))
     (when use-done-feature (ngit--emit "done\n"))
     0)))
 
