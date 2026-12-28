@@ -136,10 +136,13 @@
          ((member arg '("-p" "--patch"))
           (setq options (append options (list arg))))
          ((string= arg "--graph") (setq graph t))
-         ((member arg '("--oneline" "--color" "--no-color" "--reverse"
+         ((member arg '("--oneline" "--color" "--color=always" "--color=never"
+                        "--color=auto" "--no-color" "--reverse"
                         "-M" "-C" "--find-renames" "--no-renames"
                         "--stat" "--name-only" "--name-status" "--word-diff"))
-          (setq options (append options (list arg))))
+          (if (member arg '("--stat" "--name-only" "--name-status" "--word-diff"))
+              (ngit--die "fatal: -L does not yet support diff formats besides -p and -s")
+            (setq options (append options (list arg)))))
          ((string-prefix-p "-U" arg)
           (setq options (append options (list arg))))
          ((string-match-p "\\`-[0-9]+\\'" arg)
