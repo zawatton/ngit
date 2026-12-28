@@ -377,7 +377,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
 (defun ngit-cmd-blame (repo args)
   (let ((short nil) (email 'unset) (porcelain nil) (line-porcelain nil) (ranges nil) (space nil)
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
-        (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
+        (root 'unset) (name-mode 'auto) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
         (score-debug nil)
         (move-score nil) (copy-score 40) (copy-level nil))
@@ -409,8 +409,8 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "-s") (setq short t))
               ((member a '("-e" "--show-email")) (setq email t))
               ((string= a "--no-show-email") (setq email nil))
-              ((member a '("-f" "--show-name")) (setq names t))
-              ((string= a "--no-show-name") (setq names nil))
+              ((member a '("-f" "--show-name")) (setq name-mode t))
+              ((string= a "--no-show-name") (setq name-mode nil))
               ((member a '("-n" "--show-number")) (setq numbers t))
               ((string= a "-l") (setq long t))
               ((string= a "-t") (setq stamp t))
@@ -580,8 +580,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                   file-width (max file-width (length (aref origin 1)))
                   line-width (max line-width (length (number-to-string (1+ i))))
                   number-width (max number-width (length (number-to-string (1+ (cdr (aref owners i)))))))
-            (unless (string= path (aref origin 1)) (setq show-path t))))
-        (when names (setq show-path t))
+            (when (and (eq name-mode 'auto) (not (string= path (aref origin 1))))
+              (setq show-path t))))
+        (when (eq name-mode t) (setq show-path t))
         (let ((remaining selected))
           (while remaining
             (let* ((i (caar remaining)) (owner (aref owners i)) (origin (car owner))
@@ -626,7 +627,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                       (car m) "\t"
                                       (make-string (max 0 (- 10 (ngit-blame--width (cdr m)))) ?\s)
                                       (cdr m) "\t" (number-to-string (1+ ln)) ")"))
-                      (when show-path
+                      (when (and show-path
+                                 (or (eq name-mode t)
+                                     (and (eq name-mode 'auto)
+                                          (not (string= path (aref origin 1))))))
                         (ngit--emit " " (aref origin 1) (make-string (- file-width (length (aref origin 1))) ?\s)))
                       (when numbers
                         (let ((n (number-to-string (1+ (cdr (aref owners ln))))))
