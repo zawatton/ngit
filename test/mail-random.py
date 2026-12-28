@@ -87,7 +87,7 @@ def one(seed, case, ngit, git, keep):
             opts = [x for x in opts if x != "-b"]
         input_name = "Maildir" if mode == 2 else "box"
         collision = rng.random() < .12
-        syntax = case % 5
+        syntax = case % 6
         stdin_data = None
         if mode == 2:
             syntax = 4
@@ -99,8 +99,10 @@ def one(seed, case, ngit, git, keep):
             args, stdin_data = ["out"], data
         elif syntax == 3:
             args = list(opts) + ["--", input_name]
-        else:
+        elif syntax == 4:
             args = list(opts) + [input_name]
+        else:
+            args = list(opts) + ["--", "-"]
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)

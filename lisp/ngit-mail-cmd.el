@@ -35,7 +35,7 @@
   (require 'ngit-mailinfo)
   (catch 'done
     (let ((prefix 4) (first 1) (outdir nil) (keep-cr nil) (allow-single nil)
-          (mboxrd nil) (inputs nil) (rest args) (options t))
+          (mboxrd nil) (inputs nil) (rest args) (options t) (old-style nil))
       (while rest
         (let ((arg (pop rest)))
           (cond
@@ -59,11 +59,14 @@
                 (ngit-mailsplit--usage-error))))
            ((and options (string-prefix-p "-o" arg) (> (length arg) 2))
             (setq outdir (substring arg 2)))
+           ((and options (equal arg "-") outdir)
+            (ngit-mailsplit--usage-error arg))
            ((and options (string-prefix-p "-" arg) (not (equal arg "-")))
             (ngit-mailsplit--usage-error arg))
            (t (push arg inputs)))))
       (setq inputs (nreverse inputs))
-      (when (and (null outdir) inputs) (setq outdir (pop inputs)))
+      (when (and (null outdir) inputs)
+        (setq outdir (pop inputs) old-style t))
       (unless outdir (ngit-mailsplit--usage-error))
       (when (null inputs) (setq inputs (list nil)))
       (let ((number first))
@@ -71,14 +74,17 @@
                            (list (cons nil nil))
                          (ngit-mailsplit--input-files inputs)))
           (let* ((file (car input)) (maildir (cdr input))
-                 (data (if (or (null file) (equal file "-")) (ngit-native-read-stdin)
-                         (condition-case nil
-                             (with-temp-buffer
-                               (set-buffer-multibyte nil)
-                               (insert-file-contents-literally file)
-                               (buffer-string))
-                           (file-missing
-                            (ngit--die-with 1 "error: cannot stat %s: No such file or directory" file)))))
+                 (data (cond ((null file) (ngit-native-read-stdin))
+                             ((equal file "-")
+                              (if old-style "" (ngit-native-read-stdin)))
+                             (t
+                              (condition-case nil
+                                  (with-temp-buffer
+                                    (set-buffer-multibyte nil)
+                                    (insert-file-contents-literally file)
+                                    (buffer-string))
+                                (file-missing
+                                 (ngit--die-with 1 "error: cannot stat %s: No such file or directory" file))))))
                  (first-line-end (or (ngit--byte-pos data ?\n 0) (length data)))
                  (messages (ngit-mailsplit data keep-cr mboxrd maildir)))
             (when (and (not allow-single) (not maildir) (not (equal file "-")) (> (length data) 0)
