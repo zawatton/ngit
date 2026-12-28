@@ -104,29 +104,11 @@ COMMAND-VALUES contains (rev . VALUE), (file . VALUE), or (clear)."
     matches))
 
 (defun ngit-blame-ignore--hunks (script new-count old-count)
-  "Group nearby SCRIPT edits, then add ten lines of context to paired hunks."
-  (let ((groups nil) (last nil) (hunks nil))
+  "Return the whole small-file hunk when SCRIPT has a paired edit."
+  (let ((paired nil))
     (dolist (edit script)
-      (let ((new-start (aref edit 0)) (old-start (aref edit 1))
-            (tn (aref edit 2)) (pn (aref edit 3)))
-        (let ((ne (+ new-start tn)) (oe (+ old-start pn)))
-          (if (and last (<= 0 (- new-start (aref last 2)) 20)
-                   (<= 0 (- old-start (aref last 3)) 20))
-              (progn (aset last 2 (max (aref last 2) ne))
-                     (aset last 3 (max (aref last 3) oe)))
-            (when last (push last groups))
-            (setq last (vector new-start old-start ne oe))))))
-    (when last (push last groups))
-    (dolist (group (nreverse groups))
-      (let* ((ns (aref group 0)) (os (aref group 1))
-             (ne (aref group 2)) (oe (aref group 3))
-             (tn (- ne ns)) (pn (- oe os)))
-        (when (and (> tn 0) (> pn 0))
-          (let* ((before (min 10 ns os))
-                 (after (max 0 (min 10 (- new-count ne) (- old-count oe)))))
-            (push (vector (- ns before) (- os before)
-                          (+ tn before after) (+ pn before after)) hunks)))))
-    (nreverse hunks)))
+      (when (and (> (aref edit 2) 0) (> (aref edit 3) 0)) (setq paired t)))
+    (when paired (list (vector 0 0 new-count old-count)))) )
 
 (defun ngit-blame-ignore-pass (ranges current parent script)
   "Map remaining RANGES through ignored hunks in SCRIPT.
