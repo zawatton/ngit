@@ -243,6 +243,12 @@ def command_case(rng, root, number, commands, forced=None):
                    ["--mode=plain"], ["--mode=column", "--width=12"],
                    ["--mode=plain", "--indent=>", "--nl=:"],
                    ["--mode=always,row,dense"], ["--mode=nodense"],
+                   ["--mode=row", "--width=40"],
+                   ["--mode=row,nodense", "--width=40", "--indent=  ", "--nl=|"],
+                   ["--mode=column,dense", "--width=50", "--padding=3"],
+                   ["--mode=dense,always", "--width=40"],
+                   ["--mode=always", "--width=20"],
+                   ["--raw-mode=17", "--width=30"],
                    ["--command=case"], ["--bad-option"], ["-h"]]
         args = rng.choice(choices)
     elif command == "for-each-repo":
@@ -340,7 +346,13 @@ def command_case(rng, root, number, commands, forced=None):
         if command.startswith("replace") and replace_oids:
             args = [arg.replace("$OLD", replace_oids[0]).replace("$NEW", replace_oids[1])
                     for arg in args]
-    input_data = (b"alpha\nbeta\ngamma\n" if command == "column" else
+    input_data = (rng.choice([b"alpha\nbeta\ngamma\n",
+                              b"short\na much longer entry here\nmid size\nx\n",
+                              "日本語\nab\nc\n漢字\n".encode("utf-8"),
+                              b"\033[31mred\033[m\nab\nc\n",
+                              b"".join((str(i) + "\n").encode() for i in range(1, 26)),
+                              b"".join((str(i) + "\n").encode() for i in range(90, 126))])
+                  if command == "column" else
                   b"Old Person <old@x>\n<only@x>\n" if "--stdin" in args else None)
     if forced is not None and len(forced) > 2:
         input_data = forced[2]
@@ -382,6 +394,8 @@ def command_case(rng, root, number, commands, forced=None):
         ENV["GIT_COMMITTER_DATE"] = "@1700000000 +0000"
     if command == "add-options":
         ENV["GIT_EDITOR"] = editor
+    if command == "column":
+        ENV["COLUMNS"] = "30"
     if command == "bugreport":
         ENV["GIT_EDITOR"] = "true"
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
@@ -425,6 +439,8 @@ def command_case(rng, root, number, commands, forced=None):
         ENV.pop("GIT_COMMITTER_DATE", None)
     if command == "add-options":
         ENV.pop("GIT_EDITOR", None)
+    if command == "column":
+        ENV.pop("COLUMNS", None)
     if command == "bugreport":
         ENV.pop("GIT_EDITOR", None)
     return argv, expected, actual, same_tree, root

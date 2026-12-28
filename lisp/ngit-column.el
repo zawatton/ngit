@@ -21,7 +21,45 @@
     (string-to-number value)))
 
 (defun ngit-column--pad (text width)
-  (concat text (make-string (max 0 (- width (string-width text))) ?\s)))
+  (concat text (make-string (max 0 (- width (ngit-column--display-width text))) ?\s)))
+
+(defun ngit-column--display-width (text)
+  "Return terminal cells used by UTF-8 TEXT, ignoring ANSI CSI sequences."
+  (let* ((decoded (decode-coding-string text 'utf-8))
+         (plain (replace-regexp-in-string "\x1b\\[[0-?]*[ -/]*[@-~]" "" decoded)))
+    (string-width plain)))
+
+(defun ngit-column--layout-widths (items columns row-major dense)
+  "Return column widths for ITEMS in the requested layout."
+  (let* ((n (length items))
+         (rows (if (= columns 0) 0 (/ (+ n columns -1) columns)))
+         (global (if items (apply #'max (mapcar #'ngit-column--display-width items)) 0))
+         (widths nil))
+    (dotimes (col columns)
+      (let ((width (if dense 0 global)))
+        (when dense
+          (dotimes (row rows)
+            (let ((index (if row-major (+ (* row columns) col) (+ row (* col rows)))))
+              (when (< index n)
+                (setq width (max width (ngit-column--display-width (nth index items))))))))
+        (push width widths)))
+    (nreverse widths)))
+
+(defun ngit-column--columns (items width padding indent row-major dense &optional raw)
+  "Choose the most columns whose formatted cells fit in WIDTH."
+  (let* ((n (length items))
+         (available (- width (ngit-column--display-width indent)))
+         (columns (max 1 n))
+         (done nil))
+    (while (and (> columns 1) (not done))
+      (let* ((widths (ngit-column--layout-widths items columns row-major dense))
+             ;; Git includes one padding cell per candidate column when
+             ;; deciding whether the layout fits, including the last one.
+             (used (+ (apply #'+ widths) (* padding columns))))
+        (if (<= used available)
+            (setq done t)
+          (setq columns (1- columns)))))
+    (min n columns)))
 
 (defun ngit-column--prefix-p (prefix text)
   "Return non-nil when TEXT starts with PREFIX."
@@ -56,34 +94,25 @@
                    (cons name (substring arg (1+ eqpos))))))))
          args)))
 
-(defun ngit-column--render (items mode width padding indent nl &optional dense)
+(defun ngit-column--render (items mode width padding indent nl &optional dense raw)
   "Lay out ITEMS according to MODE and return the formatted string."
   (let* ((n (length items))
-         (maxwidth (if items (apply #'max (mapcar #'string-width items)) 0))
-         (columns (max 1 (min n (if (= width 0) 1
-                                 (max 1 (/ (+ width padding)
-                                           (max 1 (+ maxwidth padding))))))))
-         (rows (if (= columns 0) 0 (/ (+ n columns -1) columns)))
-         (dense (or dense (equal mode "dense")))
          (row-major (equal mode "row"))
+         (columns (ngit-column--columns items width padding indent row-major dense raw))
+         (widths (ngit-column--layout-widths items columns row-major dense))
+         (rows (if (= columns 0) 0 (/ (+ n columns -1) columns)))
          (out ""))
     (dotimes (row rows)
       (let ((line indent))
         (dotimes (col columns)
           (let* ((idx (if row-major (+ (* row columns) col) (+ row (* col rows))))
                  (text (and (< idx n) (nth idx items)))
-                 (colwidth maxwidth))
-            (when dense
-              (setq colwidth 0)
-              (dotimes (r rows)
-                (let ((i (if row-major (+ (* r columns) col) (+ r (* col rows)))))
-                  (when (< i n)
-                    (setq colwidth (max colwidth (string-width (nth i items))))))))
+                 (colwidth (nth col widths)))
             (when text
               (let ((next-index (if row-major
                                     (1+ idx)
                                   (+ row (* (1+ col) rows)))))
-                (setq line (concat line (if (< next-index n)
+                (setq line (concat line (if (and (< col (1- columns)) (< next-index n))
                                           (concat (ngit-column--pad text colwidth)
                                                   (make-string padding ?\s))
                                         text)))))
@@ -112,7 +141,12 @@
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes
               "column" args))
-  (let ((mode "auto") (mode-specified nil) (width 80) (padding 1) (indent "") (nl "\n") (raw nil)
+  (let ((mode "auto") (mode-specified nil)
+        (width (let ((columns (getenv "COLUMNS")))
+                 (if (and columns (string-match-p "\\`[0-9]+\\'" columns)
+                          (> (string-to-number columns) 0))
+                     (max 1 (1- (string-to-number columns))) 80)))
+        (padding 1) (indent "") (nl "\n") (raw nil)
         (command nil) (i 0) (argc (length args)))
     (while (< i argc)
       (let* ((arg (nth i args))
@@ -178,7 +212,10 @@
           (require 'ngit-cli-usage)
           (ngit-native-write-stderr (ngit-cli--usage-text "column"))
           (ngit--die-with 129 ""))
-         (t (ngit--option-help "column")))))
+         (t
+          (require 'ngit-cli-usage)
+          (ngit-native-write-stderr (ngit-cli--usage-text "column"))
+          (ngit--die-with 129 "")))))
     (dolist (item cli-overrides)
       (pcase (car item)
         ("--mode" (setq mode (cdr item) mode-specified t))
@@ -188,6 +225,13 @@
         ("--indent" (setq indent (cdr item)))
         ("--nl" (setq nl (cdr item)))
         ("--raw-mode" (setq raw (ngit-column--number "raw-mode" (cdr item))))))
+    (when raw
+      (let ((layout (logand raw 15)))
+        (if (/= (logand raw 16) 0)
+            (cond ((= layout 0) (setq mode "always,column" mode-specified t))
+                  ((= layout 1) (setq mode "always,row" mode-specified t))
+                  (t (ngit--die-with 129 "error: invalid raw column layout mode %s" layout)))
+          (setq mode "never" mode-specified t))))
     (when (< padding 0) (ngit--die "fatal: --padding must be non-negative"))
     (let* ((config (and command
                         (require 'ngit-config)
@@ -209,7 +253,7 @@
        ((equal style "plain")
         (ngit--emit (mapconcat (lambda (item) (concat indent item nl)) items "")))
        ((member style '("column" "row" "dense"))
-        (ngit--emit (ngit-column--render items style width padding indent nl dense)))
+        (ngit--emit (ngit-column--render items style width padding indent nl dense raw)))
        (t (ngit--emit input))))
     0))
 
