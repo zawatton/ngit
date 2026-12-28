@@ -643,10 +643,14 @@
                      (= (aref message (1- (length message))) ?\n))
             (ngit--emit "\n"))
           )))))
-    (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
-               (not (gethash tag-target new-commit-ids)))
-      (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
-                  (gethash tag-target commit-mark) "\n\n"))
+    (let ((tag-mark (and tag-target
+                         (or (and path-items
+                                  (ngit-fast-export--parent-mark
+                                   repo path-commit-mark tag-target))
+                             (gethash tag-target commit-mark)))))
+      (when (and tag-mark (not tag-info) (not (gethash tag-target new-commit-ids)))
+        (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
+                    tag-mark "\n\n")))
     (when (and pathspecs (not all-refs) (not tag-info) (not tag-target) destination-ref
                (null ngit-fast-export--new-commit-marks))
       (let* ((tip (ngit-read-ref repo destination-ref))
