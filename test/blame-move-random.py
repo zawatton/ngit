@@ -144,7 +144,7 @@ def main(argv):
                 shutil.rmtree(repo, ignore_errors=True)
         else:
             shutil.rmtree(repo, ignore_errors=True)
-    print("cases %d, comparisons %d, failures %d" % (completed, completed * 7, len(failures)))
+    print("cases %d, comparisons %d, failures %d" % (completed, completed * 16, len(failures)))
     return 1 if completed != n or failures else 0
 
 
