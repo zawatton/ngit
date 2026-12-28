@@ -62,6 +62,7 @@
     ("mailsplit" "ngit-mail-cmd")
     ("mailinfo" "ngit-mailinfo-cmd" "ngit-mailinfo")
     ("patch-id" "ngit-patch-id-cmd" "ngit-sequencer")
+    ("get-tar-commit-id" "ngit-get-tar-commit-id")
     ("format-patch" "ngit-rename" "ngit-log" "ngit-patch-common" "ngit-format-patch")
     ("apply" "ngit-rename" "ngit-log" "ngit-checkout" "ngit-patch-common" "ngit-patch")
     ("am" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer" "ngit-patch" "ngit-patch-am")

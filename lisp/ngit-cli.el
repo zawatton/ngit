@@ -895,6 +895,7 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-mailsplit "ngit-mail-cmd")
 (autoload 'ngit-cmd-mailinfo "ngit-mailinfo-cmd")
 (autoload 'ngit-cmd-patch-id "ngit-patch-id-cmd")
+(autoload 'ngit-cmd-get-tar-commit-id "ngit-get-tar-commit-id")
 (autoload 'ngit-cmd-interpret-trailers "ngit-trailers")
 (autoload 'ngit-cmd-notes "ngit-notes-command")
 (autoload 'ngit-cmd-archive "ngit-archive")
@@ -964,6 +965,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("mailsplit" . ngit-cmd-mailsplit)
     ("mailinfo" . ngit-cmd-mailinfo)
     ("patch-id" . ngit-cmd-patch-id)
+    ("get-tar-commit-id" . ngit-cmd-get-tar-commit-id)
     ("format-patch" . ngit-cmd-format-patch)
     ("apply" . ngit-cmd-apply)
     ("am" . ngit-cmd-am)
@@ -1302,7 +1304,7 @@ before status prints anything."
                                         '("ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
-                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit" "mailinfo" "patch-id"))
+                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
                                   (error
