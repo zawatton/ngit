@@ -481,6 +481,14 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d multi-pack-index-repack-objects" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        a = subprocess.run(["git", "multi-pack-index", "repack", "--batch-size=1"],
+                           cwd=path_ref, env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "multi-pack-index", "repack", "--batch-size=1"],
+                           cwd=path_ngit, env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d multi-pack-index-repack-small-batch" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         single_source = os.path.join(root, "single-pack-source")
         os.mkdir(single_source)
         run(["git", "init", "-q", "-b", "main", single_source], single_source)
