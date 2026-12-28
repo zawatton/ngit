@@ -211,6 +211,26 @@
                             (setq found t))))
     found))
 
+(defun ngit-fast-export--empty-commit-p (repo hex)
+  (let* ((parsed (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex)))))
+         (tree (ngit-header parsed "tree"))
+         (parent (car (ngit-commit-parents repo hex)))
+         (parent-tree (and parent
+                           (ngit-header
+                            (ngit-parse-commit
+                             (cdr (ngit-read-object repo (ngit-unhex parent))))
+                            "tree")))
+         (changes (ngit-diff-trees repo (and parent-tree (ngit-unhex parent-tree))
+                                   (ngit-unhex tree))))
+    (null changes)))
+
+(defun ngit-fast-export--range-start (repo args)
+  (let ((arg (seq-find (lambda (value) (string-match-p "\\.\\." value)) args)))
+    (when arg
+      (let* ((dots (string-match "\\.\\.?" arg))
+             (start (if (or (null dots) (= dots 0)) "HEAD" (substring arg 0 dots))))
+        (condition-case nil (ngit-rev-parse repo start) (error nil))))))
+
 (defun ngit-fast-export--ref-info (repo args)
   "Return (DESTINATION-REF TAG-OBJECT TAG-NAME) for ARGS."
   (let* ((head (ngit-read-ref repo "HEAD"))
@@ -636,10 +656,11 @@
     (when (and pathspecs (not all-refs) (not tag-info) (not tag-target) destination-ref
                (null ngit-fast-export--new-commit-marks))
       (let* ((tip (ngit-read-ref repo destination-ref))
+             (range-start (and range-request (ngit-fast-export--range-start repo args)))
              (tip-mark
               (and tip
-                   (if (and range-request
-                            (not (ngit-fast-export--path-present-p repo tip path-items)))
+                   (if (and range-start
+                            (not (ngit-fast-export--empty-commit-p repo range-start)))
                        (ngit-fast-export--parent-mark repo commit-mark tip)
                      (ngit-fast-export--parent-mark repo path-commit-mark tip)))))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
