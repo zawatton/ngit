@@ -403,6 +403,8 @@ gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
 compression defaults to level 1), blame -M/-C, grep -P, name-rev --all,
+range-diff similarity pairing (creation-factor is parsed but exact matches only),
+format-patch --interdiff for changed or multiple patches,
 general MIME mail in am/apply, traditional (non-git) patches
 whose body lines look like a =+++= header line,
 delta-encoded binary hunks in output (format-patch always writes
