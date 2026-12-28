@@ -36,7 +36,7 @@
      (format "error: unknown %s `%s'\n" (if long "option" "switch") name))
     (ngit-mailinfo--usage)))
 
-(defun ngit-cmd-mailinfo (_repo args)
+(defun ngit-cmd-mailinfo (repo args)
   "Extract mail metadata, message and patch from stdin using ARGS."
   (require 'ngit-mailinfo)
   (let ((scissors nil) (quoted-cr nil) (keep nil) (message-id nil) (raw nil)
@@ -79,16 +79,20 @@
     (when encoding (setq raw t))
     (let ((ngit-mailinfo--target (or encoding "UTF-8")))
      (let* ((mail (ngit-native-read-stdin))
-           (info (ngit-mailinfo mail scissors (and quoted-cr (intern quoted-cr)) keep message-id raw))
+           (info (ngit-mailinfo mail (if (null scissors) (ngit-config-bool repo "mailinfo.scissors" nil) scissors) (and quoted-cr (intern quoted-cr)) keep message-id raw))
            (name (aref info 0)) (email (aref info 1)) (subject (aref info 2))
            (date (aref info 3)) (log (aref info 4)) (patch (aref info 5))
            (metadata nil))
       (dolist (item (list (cons "Author" name) (cons "Email" email)
                           (cons "Subject" subject) (cons "Date" date)))
         (when (cdr item) (push (concat (car item) ": " (cdr item) "\n") metadata)))
+      (condition-case err
+          (progn
+            (write-region log nil (car operands) nil 'silent)
+            (write-region patch nil (cadr operands) nil 'silent))
+        (error (ngit--die-with 1 "error: cannot write mailinfo output: %s"
+                               (error-message-string err))))
       (when metadata (princ (concat (apply #'concat (nreverse metadata)) "\n")))
-      (write-region log nil (car operands) nil 'silent)
-      (write-region patch nil (cadr operands) nil 'silent)
       (if (or (aref info 7)
               (and (not name) (not email) (not subject) (not date)
                    (string-empty-p log) (string-empty-p patch)))
