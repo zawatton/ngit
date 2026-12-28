@@ -359,7 +359,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
         (move-score nil))
     (while args
-      (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" nil))
+      (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" '((?M))))
       (let ((a (pop args)))
         (cond ((ngit--end-of-options-p a)
                ;; Blame records parse-options' stopping position even when
