@@ -105,11 +105,11 @@ already written what precedes the failure."
                             "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "help" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
-                            "stash" "diff" "symbolic-ref"))
+                            "stash" "diff" "symbolic-ref" "refs"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
     (setq command "diff --no-index"))
-  (let* ((sub (and (member command '("stash" "config" "remote" "worktree"))
+  (let* ((sub (and (member command '("stash" "config" "remote" "worktree" "refs"))
                    (car args)))
          (label (and sub (concat command " " sub))))
     (cond
@@ -120,7 +120,8 @@ already written what precedes the failure."
                              "config remove-section" "config edit" "remote add"
                              "remote remove" "remote rename" "remote get-url"
                              "remote set-url" "worktree add" "worktree list"
-                             "worktree remove" "worktree prune" "diff --no-index")))
+                             "worktree remove" "worktree prune" "refs verify" "refs migrate"
+                             "diff --no-index")))
       label)
      ((and (equal command "stash") (member sub '("show" "list"))) nil)
      ((equal command "stash") "stash push")
@@ -954,6 +955,10 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-help)
   (ngit-cmd-help repo args))
 
+(defun ngit-cli-refs (repo args)
+  (require 'ngit-refs-command)
+  (ngit-cmd-refs repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("column" . ngit-cli-column)
@@ -962,6 +967,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("hook" . ngit-cli-hook)
     ("request-pull" . ngit-cli-request-pull)
     ("help" . ngit-cli-help)
+    ("refs" . ngit-cli-refs)
     ("init-db" . ngit-cmd-init)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)

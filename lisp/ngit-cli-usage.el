@@ -1329,6 +1329,21 @@
      "                          print list of file formats, protocols and other developer interfaces\n"
      "    -c, --config          print all configuration variable names\n"
      "\n")
+    ("refs"
+     "usage: git refs migrate --ref-format=<format> [--dry-run]\n"
+     "   or: git refs verify [--strict] [--verbose]\n")
+    ("refs verify"
+     "usage: git refs verify [--strict] [--verbose]\n"
+     "\n"
+     "    --[no-]verbose        be verbose\n"
+     "    --[no-]strict         enable strict checking\n"
+     "\n")
+    ("refs migrate"
+     "usage: git refs migrate --ref-format=<format> [--dry-run]\n"
+     "\n"
+     "    --ref-format <format> specify the reference format to convert to\n"
+     "    --[no-]dry-run        perform a non-destructive dry-run\n"
+     "\n")
     ("check-mailmap"
      "usage: git check-mailmap [<options>] <contact>...\n"
      "\n"
@@ -3174,6 +3189,9 @@
     ("hook run" . stdout)
     ("request-pull" . stdout)
     ("help" . stdout)
+    ("refs" . stderr)
+    ("refs verify" . stdout)
+    ("refs migrate" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3186,6 +3204,8 @@
     ("hook run" "--ignore-missing" "--no-ignore-missing" "--to-stdin=")
     ("request-pull" "-p")
     ("help" "-a" "--all" "--verbose" "--no-verbose" "--external-commands" "--no-external-commands" "--aliases" "--no-aliases" "-m" "--man" "--no-man" "-w" "--web" "--no-web" "-i" "--info" "--no-info" "-v" "-g" "--guides" "-c" "--config" "--user-interfaces" "--developer-interfaces")
+    ("refs verify" "--verbose" "--no-verbose" "--strict" "--no-strict")
+    ("refs migrate" "--ref-format=" "--dry-run" "--no-dry-run")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
