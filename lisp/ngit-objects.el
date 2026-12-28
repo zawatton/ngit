@@ -91,7 +91,9 @@ Gitlinks point into another repository and are not graph edges here."
     ;; leaves order within each directory to readdir.
     (when unordered (setq subs (sort subs #'string<)))
     (dolist (sub subs)
-      (dolist (name (directory-files (concat dir sub) nil nil unordered))
+      (dolist (name (if unordered
+                        (nreverse (directory-files (concat dir sub) nil nil t))
+                      (directory-files (concat dir sub) nil nil nil)))
         (when (ngit-hex-p name (- ngit-hash-hex 2)) (push (concat sub name) out))))
     (if unordered (nreverse out) (sort out #'string<))))
 

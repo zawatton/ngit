@@ -36,6 +36,7 @@
     ("pack-objects" "ngit-objects" "ngit-pack")
     ("pack-redundant" "ngit-objects" "ngit-pack" "ngit-pack-redundant")
     ("update-server-info" "ngit-objects" "ngit-pack" "ngit-pack-server" "ngit-transport-process" "ngit-clone-local" "ngit-update-server-info")
+    ("commit-graph" "ngit-objects" "ngit-pack" "ngit-commit-graph")
     ("index-pack" "ngit-objects" "ngit-pack")
     ("verify-pack" "ngit-objects" "ngit-pack")
     ("repack" "ngit-objects" "ngit-pack" "ngit-maint")

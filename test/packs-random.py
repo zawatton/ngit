@@ -114,7 +114,8 @@ def one_case(ngit, seed, number, keep):
             metadata = tuple((os.path.relpath(path, repo),
                               open(os.path.join(repo, path), "rb").read()
                               if os.path.exists(os.path.join(repo, path)) else None)
-                             for path in (".git/info/refs", ".git/objects/info/packs"))
+                             for path in (".git/info/refs", ".git/objects/info/packs",
+                                          ".git/objects/info/commit-graph"))
             return tuple((p.returncode, p.stdout, p.stderr)
                          for p in (objects, refs, index, work, count)) + metadata
         if state(ref_repo) != state(ngit_repo):
@@ -214,6 +215,26 @@ def one_case(ngit, seed, number, keep):
         if state(ref_update) != state(ngit_update):
             print("seed=%d case=%d update-server-info-state options=%r" %
                   (seed, number, update_options), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        ref_graph, ngit_graph = os.path.join(root, "ref-graph"), os.path.join(root, "ngit-graph")
+        shutil.copytree(source, ref_graph)
+        shutil.copytree(source, ngit_graph)
+        graph_options = ["--reachable"]
+        a = subprocess.run(["git", "commit-graph", "write"] + graph_options,
+                           cwd=ref_graph, env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "commit-graph", "write"] + graph_options,
+                           cwd=ngit_graph, env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d commit-graph-write options=%r" %
+                  (seed, number, graph_options), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if state(ref_graph) != state(ngit_graph):
+            print("seed=%d case=%d commit-graph-state options=%r" %
+                  (seed, number, graph_options), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
         if keep:

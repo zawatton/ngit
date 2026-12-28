@@ -955,6 +955,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-update-server-info)
   (ngit-cmd-update-server-info repo args))
 
+(defun ngit-cli-commit-graph (repo args)
+  "Load commit graph support on demand."
+  (require 'ngit-commit-graph)
+  (ngit-cmd-commit-graph repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -975,6 +980,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("prune-packed" . ngit-cli-prune-packed)
     ("pack-redundant" . ngit-cli-pack-redundant)
     ("update-server-info" . ngit-cli-update-server-info)
+    ("commit-graph" . ngit-cli-commit-graph)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)

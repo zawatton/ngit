@@ -145,7 +145,7 @@
   "Remove loose objects already present in a pack.
 KNOWN is a membership table for a pack successfully written by this command."
   (let (dirs)
-    (dolist (hex (ngit-pack-loose-oids repo))
+    (dolist (hex (ngit-pack-loose-oids repo t))
       (when (or (and known (gethash hex known))
                 (ngit--find-packed repo (ngit-unhex hex)))
         (let ((path (ngit-maint--loose-path repo hex)))
