@@ -222,8 +222,15 @@ def one_case(ngit, seed, number, keep):
         shutil.copytree(source, ngit_graph)
         graph_mode = rng.choice(["--reachable", "--rea", "--stdin-commits",
                                  "--stdin-c", "--stdin-packs", "--stdin-p"])
+        append_graph = rng.randrange(2)
+        if append_graph:
+            run(["git", "commit-graph", "write", "--reachable"], ref_graph)
+            run([ngit, "commit-graph", "write", "--reachable"], ngit_graph)
         ref_graph_options = ["--object-dir=" + os.path.join(ref_graph, ".git", "objects"), graph_mode]
         ngit_graph_options = ["--object-dir=" + os.path.join(ngit_graph, ".git", "objects"), graph_mode]
+        if append_graph:
+            ref_graph_options.append("--append")
+            ngit_graph_options.append("--append")
         graph_input = None
         if graph_mode.startswith("--stdin-"):
             if "packs" in graph_mode:

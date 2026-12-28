@@ -114,13 +114,32 @@
                     (bad-parent "error: commit-graph parent position is invalid\n")
                     (t nil))))))))))))
 
+(defun ngit-commit-graph--file-oids (path)
+  "Return OIDs in a valid graph at PATH, or nil when it is absent or damaged."
+  (when (null (ngit-commit-graph--verify-file path))
+    (when (file-exists-p path)
+      (let* ((data (ngit-native-read-file path (ngit-native-file-size path)))
+             (chunks (aref data 6)) (oid-at nil) (fanout-at nil))
+        (dotimes (i chunks)
+          (let ((at (+ 8 (* i 12)))
+                (id (substring data (+ 8 (* i 12)) (+ 12 (* i 12)))))
+            (cond ((equal id "OIDL") (setq oid-at (ngit-commit-graph--read-u64 data (+ at 4))))
+                  ((equal id "OIDF") (setq fanout-at (ngit-commit-graph--read-u64 data (+ at 4)))))))
+        (let ((count (ngit-commit-graph--read-u32 data (+ fanout-at 1020))) out)
+          (dotimes (i count)
+            (push (ngit-hex (substring data (+ oid-at (* i ngit-hash-raw))
+                                      (+ oid-at (* (1+ i) ngit-hash-raw)))) out))
+          (nreverse out))))))
+
 (defun ngit-commit-graph--commits (repo &optional roots use-roots direct)
   (let ((roots (if use-roots roots
                  (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo)))))
-        commits)
+        (seen (make-hash-table :test 'equal)) commits)
     (dolist (oid (if direct roots (ngit-pack-reachable repo roots)))
-      (let ((obj (ngit-read-object repo (ngit-unhex oid))))
-        (when (eq (car obj) 'commit) (push (cons oid (cdr obj)) commits))))
+      (unless (gethash oid seen)
+        (puthash oid t seen)
+        (let ((obj (ngit-read-object repo (ngit-unhex oid))))
+          (when (eq (car obj) 'commit) (push (cons oid (cdr obj)) commits)))))
     (sort commits (lambda (a b) (string< (car a) (car b))))))
 
 (defun ngit-commit-graph--make (repo commits)
@@ -197,7 +216,7 @@
       (ngit--die-with 129 ""))
     (cond
      ((equal sub "write")
-      (let ((source nil) (roots nil)
+      (let ((source nil) (roots nil) (append-graph nil)
             (object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil))
         (while args
@@ -216,6 +235,11 @@
                   ((or (equal arg "--no-reachable") (equal arg "--no-stdin-commits")
                        (equal arg "--no-stdin-packs"))
                    (setq source nil))
+                  ((or (equal arg "--append")
+                       (and (string-prefix-p "--" arg) (> (length arg) 2)
+                            (string-prefix-p (substring arg 2) "append")))
+                   (setq append-graph t))
+                  ((equal arg "--no-append") (setq append-graph nil))
                   ((string-prefix-p "--object-dir=" arg)
                    (setq object-dir-name (substring arg 13)
                          object-dir (expand-file-name object-dir-name)))
@@ -241,6 +265,11 @@
                   (t
                    (ngit-native-write-stderr ngit-commit-graph--write-usage)
                    (ngit--die-with 129 "")))))
+        (let* ((graph-path (expand-file-name "info/commit-graph" object-dir))
+               (old-oids (and append-graph (ngit-commit-graph--file-oids graph-path))))
+        (when old-oids
+          (setq roots (append old-oids roots))
+          (unless source (setq source 'append)))
         (when source
           (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
             (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
@@ -269,11 +298,14 @@
               (setq roots (nreverse roots))))
           (let* ((commits (ngit-commit-graph--commits repo roots
                                                        (memq source '(stdin-commits stdin-packs))
-                                                       (eq source 'stdin-packs)))
-                 (path (expand-file-name "info/commit-graph" object-dir)))
+                                                       (memq source '(stdin-packs append))))
+                 (path graph-path))
             (ngit-create-directory (file-name-directory path) t)
-            (ngit-write-file path (ngit-commit-graph--make repo commits) nil nil #o444)))
-        0))
+            (let ((lock (ngit-repo-lock repo path)))
+              (unwind-protect
+                  (ngit-commit-lock lock (ngit-commit-graph--make repo commits) #o444)
+                (ngit-unlock lock)))))
+        0)))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil)
