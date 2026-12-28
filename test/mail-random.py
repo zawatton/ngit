@@ -347,7 +347,7 @@ def one_quiltimport(seed, case, ngit, git, keep):
             run([git, "reset", "--hard", "-q", "HEAD~%d" % len(patch_names)], folder)
             with open(os.path.join(patch_dir, "series"), "w") as f:
                 f.write("\n".join(patch_names) + "\n")
-            args = ["quiltimport", "--patches", "patches"]
+            args = ["quiltimport", "--patch", "patches"]
             code, out, err = run([tool] + args, folder)
             results.append((code, out, err))
             states.append(repo_state(git, folder))
@@ -409,12 +409,12 @@ def one_am(seed, case, ngit, git, keep):
                 args.append("--patch-format=mboxrd")
             if mode == "message-id":
                 patch = patch.replace(b"Subject:", b"Message-ID: <random@example.test>\nSubject:", 1)
-                args.append("--message-id")
+                args.append("--message")
             if mode == "scissors":
                 marker = b"---\n f | "
                 patch = patch.replace(marker,
                                       b"discard this text\n--------------------- >8 ---------------------\n---\n f | ", 1)
-                args.append("--scissors")
+                args.append("--scis")
             if mode == "quoted-cr":
                 marker = b"---\n f | "
                 patch = patch.replace(marker, b">quoted text\r\n---\n f | ", 1)
@@ -429,7 +429,7 @@ def one_am(seed, case, ngit, git, keep):
                 else:
                     patch = (b"# HG changeset patch\n# User A <a@example.test>\n"
                              b"# Date 981173106 0\nchange\n\n" + diff)
-                args = ["am", "--quiet", "--patch-format=" + mode, "patch.mail"]
+                args = ["am", "--quiet", "--patch-f=" + mode, "patch.mail"]
                 patch_path = os.path.join(folder, "patch.mail")
             if mode == "show-current":
                 patch = patch.replace(("-base %d" % case).encode(), b"-mismatch", 1)
@@ -557,7 +557,7 @@ def one_format_patch(seed, case, ngit, git, keep):
                 f.write("second change\n")
             run([git, "commit", "-qam", "text change"], folder)
             args = (["format-patch", "--stdout", "--cover-letter", "HEAD~2..HEAD"]
-                    if cover else ["format-patch", "--stdout", "--binary", "-1"])
+                    if cover else ["format-patch", "--stdout", "--bin", "-1"])
             code, out, err = run([tool] + args, folder)
             results.append((code, out, err))
             states.append(repo_state(git, folder))

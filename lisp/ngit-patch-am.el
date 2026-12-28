@@ -753,6 +753,7 @@ RESUME takes the current one's message, author and patch from the session."
 
 (defun ngit-am--options (args)
   "Read ARGS into the state; return the files among them."
+  (require 'ngit-cli-options)
   (let ((files nil)
         (choice (lambda (option value choices)
                   (or (cdr (assoc value choices))
@@ -797,7 +798,8 @@ RESUME takes the current one's message, author and patch from the session."
          ((string= long "--allow-empty") (ngit-am--mode 'allow-empty arg))
          ((and (string-prefix-p "--" long) (ngit-am--boolean (substring long 2) t)))
          ((and (string-prefix-p "--no-" long) (ngit-am--boolean (substring long 5) nil)))
-         (t (ngit--die "ngit: am: unsupported argument %s" arg)))))
+         (t (ngit-cli-options--usage-error
+             "am" "error: unknown option `%s'" (string-trim-left arg "-+"))))))
     (nreverse files)))
 
 (defun ngit-am--start (repo files)
@@ -814,6 +816,11 @@ RESUME takes the current one's message, author and patch from the session."
 
 ;;;###autoload
 (defun ngit-cmd-am (repo args)
+  (when (member "-h" args)
+    (require 'ngit-cli-usage)
+    (ngit-cli-usage--exit "am"))
+  (require 'ngit-cli-options)
+  (setq args (ngit-cli-options--normalize-long-prefixes "am" args))
   (let* ((ngit-am--state (list :utf8 t :threeway (ngit-config-bool repo "am.threeway" nil)
                                :message-id (ngit-config-bool repo "am.messageid" nil)))
          (dir (ngit-patch--am-dir repo))

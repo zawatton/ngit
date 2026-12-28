@@ -3003,11 +3003,131 @@
      "   or: git config edit [<file-option>]\n"
      "   or: git config [<file-option>] --get-colorbool <name> [<stdout-is-tty>]\n"
      "\n")
+    ("am"
+     "usage: git am [<options>] [(<mbox> | <Maildir>)...]\n"
+     "   or: git am [<options>] (--continue | --skip | --abort)\n"
+     "\n"
+     "    -i, --[no-]interactive\n"
+     "                          run interactively\n"
+     "    -n, --no-verify       bypass pre-applypatch and applypatch-msg hooks\n"
+     "    --verify              opposite of --no-verify\n"
+     "    -3, --[no-]3way       allow fall back on 3way merging if needed\n"
+     "    -q, --[no-]quiet      be quiet\n"
+     "    -s, --[no-]signoff    add a Signed-off-by trailer to the commit message\n"
+     "    -u, --[no-]utf8       recode into utf8 (default)\n"
+     "    -k, --[no-]keep       pass -k flag to git-mailinfo\n"
+     "    --[no-]keep-non-patch pass -b flag to git-mailinfo\n"
+     "    -m, --[no-]message-id pass -m flag to git-mailinfo\n"
+     "    --[no-]keep-cr        pass --keep-cr flag to git-mailsplit for mbox format\n"
+     "    -c, --[no-]scissors   strip everything before a scissors line\n"
+     "    --quoted-cr <action>  pass it through git-mailinfo\n"
+     "    --[no-]whitespace <action>\n"
+     "                          pass it through git-apply\n"
+     "    --[no-]ignore-space-change\n"
+     "                          pass it through git-apply\n"
+     "    --[no-]ignore-whitespace\n"
+     "                          pass it through git-apply\n"
+     "    --[no-]directory <root>\n"
+     "                          pass it through git-apply\n"
+     "    --[no-]exclude <path> pass it through git-apply\n"
+     "    --[no-]include <path> pass it through git-apply\n"
+     "    -C <n>                pass it through git-apply\n"
+     "    -p <num>              pass it through git-apply\n"
+     "    --[no-]patch-format <format>\n"
+     "                          format the patch(es) are in\n"
+     "    --[no-]reject         pass it through git-apply\n"
+     "    --[no-]resolvemsg ... override error message when patch failure occurs\n"
+     "    --continue            continue applying patches after resolving a conflict\n"
+     "    -r, --resolved        synonyms for --continue\n"
+     "    --skip                skip the current patch\n"
+     "    --abort               restore the original branch and abort the patching operation\n"
+     "    --quit                abort the patching operation but keep HEAD where it is\n"
+     "    --show-current-patch[=(diff|raw)]\n"
+     "                          show the patch being applied\n"
+     "    --retry               try to apply current patch again\n"
+     "    --allow-empty         record the empty patch as an empty commit\n"
+     "    --[no-]committer-date-is-author-date\n"
+     "                          lie about committer date\n"
+     "    --[no-]ignore-date    use current timestamp for author date\n"
+     "    --[no-]rerere-autoupdate\n"
+     "                          update the index with reused conflict resolution if possible\n"
+     "    -S, --[no-]gpg-sign[=<key-id>]\n"
+     "                          GPG-sign commits\n"
+     "    --empty (stop|drop|keep)\n"
+     "                          how to handle empty patches\n"
+     "\n")
+
+    ("format-patch"
+     "usage: git format-patch [<options>] [<since> | <revision-range>]\n"
+     "\n"
+     "    -n, --[no-]numbered   use [PATCH n/m] even with a single patch\n"
+     "    -N, --no-numbered     use [PATCH] even with multiple patches\n"
+     "    -s, --[no-]signoff    add a Signed-off-by trailer\n"
+     "    --[no-]stdout         print patches to standard out\n"
+     "    --[no-]cover-letter   generate a cover letter\n"
+     "    --[no-]numbered-files use simple number sequence for output file names\n"
+     "    --[no-]suffix <sfx>   use <sfx> instead of '.patch'\n"
+     "    --[no-]start-number <n>\n"
+     "                          start numbering patches at <n> instead of 1\n"
+     "    -v, --[no-]reroll-count <reroll-count>\n"
+     "                          mark the series as Nth re-roll\n"
+     "    --[no-]filename-max-length <n>\n"
+     "                          max length of output filename\n"
+     "    --[no-]rfc[=<rfc>]    add <rfc> (default 'RFC') before 'PATCH'\n"
+     "    --[no-]cover-from-description <cover-from-description-mode>\n"
+     "                          generate parts of a cover letter based on a branch's description\n"
+     "    --[no-]description-file <file>\n"
+     "                          use branch description from file\n"
+     "    --subject-prefix <prefix>\n"
+     "                          use [<prefix>] instead of [PATCH]\n"
+     "    -o, --output-directory <dir>\n"
+     "                          store resulting files in <dir>\n"
+     "    -k, --keep-subject    don't strip/add [PATCH]\n"
+     "    --no-binary           don't output binary diffs\n"
+     "    --binary              opposite of --no-binary\n"
+     "    --[no-]zero-commit    output all-zero hash in From header\n"
+     "    --[no-]ignore-if-in-upstream\n"
+     "                          don't include a patch matching a commit upstream\n"
+     "    -p, --no-stat         show patch format instead of default (patch + stat)\n"
+     "\n"
+     "Messaging\n"
+     "    --[no-]add-header <header>\n"
+     "                          add email header\n"
+     "    --[no-]to <email>     add To: header\n"
+     "    --[no-]cc <email>     add Cc: header\n"
+     "    --[no-]from[=<ident>] set From address to <ident> (or committer ident if absent)\n"
+     "    --[no-]in-reply-to <message-id>\n"
+     "                          make first mail a reply to <message-id>\n"
+     "    --[no-]attach[=<boundary>]\n"
+     "                          attach the patch\n"
+     "    --inline[=<boundary>] inline the patch\n"
+     "    --[no-]thread[=<style>]\n"
+     "                          enable message threading, styles: shallow, deep\n"
+     "    --[no-]signature <signature>\n"
+     "                          add a signature\n"
+     "    --[no-]base <base-commit>\n"
+     "                          add prerequisite tree info to the patch series\n"
+     "    --[no-]signature-file <file>\n"
+     "                          add a signature from a file\n"
+     "    -q, --[no-]quiet      don't print the patch filenames\n"
+     "    --[no-]progress       show progress while generating patches\n"
+     "    --[no-]interdiff <rev>\n"
+     "                          show changes against <rev> in cover letter or single patch\n"
+     "    --[no-]range-diff <refspec>\n"
+     "                          show changes against <refspec> in cover letter or single patch\n"
+     "    --[no-]creation-factor <n>\n"
+     "                          percentage by which creation is weighted\n"
+     "    --[no-]force-in-body-from\n"
+     "                          show in-body From: even if identical to the e-mail header\n"
+     "\n")
     )
   "Git 2.47.3 -h output captured in C locale, keyed by parser command.")
 
 (defconst ngit-cli--captured-usage-streams
   '(
+    ("am" . stderr)
+    ("apply" . stdout)
+    ("format-patch" . stdout)
     ("commit-tree" . stderr)
     ("write-tree" . stdout)
     ("mktree" . stdout)
@@ -3658,6 +3778,15 @@
 (defun ngit-cli--usage-stream (command)
   "Return `stdout' or `stderr' for COMMAND's Git -h output."
   (cdr (assoc command ngit-cli--captured-usage-streams)))
+
+(defun ngit-cli-usage--exit (command)
+  "Print COMMAND usage to Git's stream and exit with usage status."
+  (let ((usage (ngit-cli--usage-text command)))
+    (when usage
+      (if (eq (ngit-cli--usage-stream command) 'stdout)
+          (princ usage)
+        (ngit-native-write-stderr usage)))
+    (ngit--die-with 129 "")))
 
 (defun ngit-cli--completion-option-names (command)
   "Return Git's static long-option completion names for COMMAND."

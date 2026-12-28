@@ -307,6 +307,9 @@ means that many columns of the first line are already used."
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
   "Run format-patch; load its diff state only when such options are present."
+  (when (member "-h" args)
+    (require 'ngit-cli-usage)
+    (ngit-cli-usage--exit "format-patch"))
   (let ((remaining nil) (diff-option nil)
         ;; format-patch does not read diff.submodule.
         (ngit-diff--submodule-format "short")

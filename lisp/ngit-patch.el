@@ -1431,6 +1431,9 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
 
 ;;;###autoload
 (defun ngit-cmd-apply (repo args &optional input)
+  (when (member "-h" args)
+    (require 'ngit-cli-usage)
+    (ngit-cli-usage--exit "apply"))
   (let ((option-names '("--exclude" "--include" "--no-add" "--add" "--stat" "--no-stat"
                         "--numstat" "--no-numstat" "--summary" "--no-summary" "--check" "--no-check"
                         "--index" "--no-index" "--intent-to-add" "--cached" "--no-cached"
@@ -1541,7 +1544,9 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((string-prefix-p "--exclude=" arg) (push (cons nil (substring arg 10)) filters))
               ((string-prefix-p "--directory=" arg) (setq directory (substring arg 12)))
               ((string= arg "--directory")
-               (unless args (ngit--die "ngit: apply: --directory requires a value"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "apply" arg))
                (setq directory (pop args)))
               ((string= arg "--no-stat") (setq stat nil))
               ((string= arg "--no-summary") (setq summary nil))
@@ -1557,7 +1562,10 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((and (string= arg "-p") args)
                (setq p-value (string-to-number (pop args))))
               ((string= arg "--") (setq files (append files args) args nil))
-              ((string-prefix-p "-" arg) (ngit--die "ngit: apply: unsupported argument %s" arg))
+              ((string-prefix-p "-" arg)
+               (require 'ngit-cli-options)
+               (ngit-cli-options--usage-error
+                "apply" "error: unknown option `%s'" (string-trim-left arg "-+")))
               (t (setq files (append files (list arg)))))))
     (setq filters (nreverse filters))
     (when (and favor (not threeway))
