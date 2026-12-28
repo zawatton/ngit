@@ -27,7 +27,8 @@ def case(seed, number, ngit, keep):
         def git(*args):
             code, out, err = run("git", repo, list(args))
             if code:
-                raise RuntimeError(err.decode("utf-8", "replace"))
+                raise RuntimeError("git %r exited %d: %r" %
+                                   (args, code, err.decode("utf-8", "replace")))
             return out
         git("init", "-q", "-b", "main")
         lines = ["item-%02d value-%d;" % (i, r.randrange(30)) for i in range(r.randrange(1, 16))]
@@ -52,6 +53,8 @@ def case(seed, number, ngit, keep):
                 i = r.randrange(len(changed)-1); changed[i:i+2] = [changed[i] + " " + changed[i+1]]
             elif kind == "copy" and changed:
                 i = r.randrange(len(changed)); changed.insert(r.randrange(len(changed)+1), changed[i])
+        if changed == lines:
+            changed[0] += " touched"
         save(changed, r.choice([True, True, False]))
         git("add", "-A"); git("commit", "-qm", "ignored edits")
         rev = git("rev-parse", "HEAD").decode().strip()
@@ -84,7 +87,8 @@ def case(seed, number, ngit, keep):
         return None, None
     except Exception as exc:
         failed = True
-        return repo, "case %d seed %d setup: %s" % (number, seed, str(exc)[:160])
+        return repo, "case %d seed %d setup: %s: %s" % (
+            number, seed, type(exc).__name__, repr(exc)[:160])
     finally:
         if not (keep and failed):
             import shutil; shutil.rmtree(repo, ignore_errors=True)
