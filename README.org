@@ -461,6 +461,11 @@ alias; =name-rev= with =--refs=,
 =--show-stats=, =--score-debug= and the color options, =tag --verify=
 and abbreviated long options of =apply=.
 
+Blame's moved-line and copy scores are one plus the ASCII letter and digit
+count in a piece.  The default limits are 20 for =-M= and 40 for =-C=;
+=-C= also enables moved-line detection.  Each option accepts its own numeric
+limit, as in =-M5= or =-C5=.
+
 =cherry=, =whatchanged= and =show-branch= are supported.  =whatchanged=
 takes the options of ngit's =log= and refuses what =log= refuses.
 

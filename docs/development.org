@@ -776,6 +776,8 @@ python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-random.py --negative          # the same must fail on broken copies
+python3 test/blame-move-random.py NGIT --seeds S --seconds N  # Git vs ngit moved/copy blame histories
+python3 test/blame-move-manual.py NGIT                         # manual blame options, output and errors
 python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories
 python3 test/refs-random.py --negative           # the same must fail on broken copies
 python3 test/ahead-behind-random.py [SEED] [--count N]  # branch -v counts against git where clocks disagree
