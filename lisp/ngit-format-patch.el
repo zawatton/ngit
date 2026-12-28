@@ -377,8 +377,9 @@ means that many columns of the first line are already used."
     (if signature
         (let ((prefix (substring mail 0 signature)))
           (concat prefix
-                  (cond ((or (string-suffix-p "Interdiff:\n" prefix)
-                             (string-suffix-p "Interdiff:" prefix)) "\n")
+                  (cond ((string-prefix-p "Interdiff:\n" text) "\n")
+                        ((string-match-p "Interdiff:\n" prefix)
+                         (if (string-suffix-p "\n" prefix) "" "\n"))
                         ((string-suffix-p "\n" prefix) "\n")
                         (t "\n\n"))
                   text (substring mail (1+ signature))))
@@ -761,7 +762,7 @@ so the walk reports it under its own name."""
                  (setq series (ngit-patch-series-config (or series (ngit-patch-series-new))
                                                         key (cdr (car entries)))))))
         (setq entries (cdr entries)))
-      (when (or config-cover config-mode cover cover-mode)
+      (when (or config-cover config-mode cover cover-mode range-diff interdiff)
         (require 'ngit-format-patch-cover)
         (when (and config-mode (not cover-mode))
           (setq cover-mode (ngit-patch-cover-mode config-mode)))
@@ -877,7 +878,9 @@ so the walk reports it under its own name."""
                             (or max-count (aref mail-options 7)))))
                 (seq-remove known commits))))
            (total (length commits)) (num 0) (quiet (and mail-options (aref mail-options 6)))
-           (cover (and commits (if (eq cover 'auto) (> total 1) (eq cover t))))
+           (cover (and commits
+                       (or range-diff interdiff
+                           (if (eq cover 'auto) (> total 1) (eq cover t)))))
            (numbered (and (not (eq numbered 'never)) (or numbered (> total 1) cover)))
            (start (if series (aref series 3) 1))
            (directory (file-name-as-directory (expand-file-name (or outdir default-directory)))))

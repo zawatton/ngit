@@ -336,6 +336,8 @@ def one_case(seed, case, ngit, keep):
         if patch_want != patch_got:
             print("format-patch args=%r git=%d ngit=%d" %
                   (patch_args, patch_want[0], patch_got[0]))
+            print("format-patch stdout: %s" %
+                  first_difference(patch_want[1], patch_got[1]))
             print("git stdout=%s stderr=%s" %
                   (clipped(patch_want[1]), clipped(patch_want[2])))
             print("ngit stdout=%s stderr=%s" %
@@ -345,6 +347,17 @@ def one_case(seed, case, ngit, keep):
                   (interdiff_args, interdiff_want[0], interdiff_got[0]))
             print("interdiff stdout: %s" %
                   first_difference(interdiff_want[1], interdiff_got[1]))
+        if multi_want != multi_got:
+            print("format-patch multi stdout: %s" %
+                  first_difference(multi_want[1], multi_got[1]))
+            print("format-patch multi status/stderr: %d/%r vs %d/%r" %
+                  (multi_want[0], multi_want[2], multi_got[0], multi_got[2]))
+        if only_want != only_got:
+            print("interdiff-only stdout: %s" %
+                  first_difference(only_want[1], only_got[1]))
+        if multi_inter_want != multi_inter_got:
+            print("multi interdiff stdout: %s" %
+                  first_difference(multi_inter_want[1], multi_inter_got[1]))
             print("git stdout=%s stderr=%s" %
                   (clipped(interdiff_want[1]), clipped(interdiff_want[2])))
             print("ngit stdout=%s stderr=%s" %
