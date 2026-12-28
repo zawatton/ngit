@@ -44,7 +44,7 @@
       pos)))
 
 (defun ngit-fast-import--store-commit (repo input pos ref)
-  (let (mark author committer message from done)
+  (let (mark author committer message from done commands)
     (while (and (< pos (length input)) (not done))
       (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
         (setq pos (cdr item))
@@ -65,21 +65,47 @@
               (setq pos (cdr item) end t)
             (if (string-prefix-p "from " line)
                 (setq from (substring line 5) pos (cdr item))
-              (setq pos start end t))))))
+              (if (string-prefix-p "M " line)
+                  (setq commands (append commands (list line)) pos (cdr item))
+                (setq pos start end t)))))))
     (unless (and author committer message)
       (ngit--die "fatal: commit is missing author, committer, or data"))
     (let* ((parent (and from (if (string-prefix-p ":" from)
                                  (or (gethash from ngit-fast-import--marks)
                                      (ngit--die "fatal: mark %s not declared" from))
                                from)))
-           (tree (ngit-hex (ngit-write-object repo "tree" "")))
-           (data (concat "tree " tree "\n"
+           (entries (make-hash-table :test 'equal))
+           (parent-object (and parent (ngit-read-object repo (ngit-unhex parent))))
+           (parent-tree (and parent-object (ngit-header (ngit-parse-commit (cdr parent-object)) "tree")))
+           tree)
+      (when parent-tree
+        (ngit--flatten-tree repo (ngit-unhex parent-tree) ""
+                            (lambda (path mode oid) (puthash path (cons mode oid) entries))))
+      (dolist (line commands)
+        (let ((parts (split-string line " " t)))
+          (unless (= (length parts) 4) (ngit--die "fatal: malformed M command"))
+          (let* ((mode (string-to-number (nth 1 parts) 8))
+                 (value (nth 2 parts))
+                 (oid (if (string-prefix-p ":" value)
+                          (or (gethash value ngit-fast-import--marks)
+                              (ngit--die "fatal: mark %s not declared" value)) value)))
+            (puthash (nth 3 parts) (cons mode (ngit-unhex oid)) entries))))
+      (setq tree
+            (ngit-hex
+             (ngit-write-object
+              repo "tree"
+              (mapconcat
+               (lambda (entry)
+                 (concat (format "%o %s\0" (car (cdr entry)) (car entry)) (cdr (cdr entry))))
+               (sort (let (items) (maphash (lambda (k v) (push (cons k v) items)) entries) items)
+                     (lambda (a b) (string< (car a) (car b)))) ""))))
+      (let* ((data (concat "tree " tree "\n"
                          (if parent (concat "parent " parent "\n") "")
                          "author " author "\ncommitter " committer "\n\n" message))
-           (hex (ngit-hex (ngit-write-object repo "commit" data))))
+             (hex (ngit-hex (ngit-write-object repo "commit" data))))
       (when mark (puthash mark hex ngit-fast-import--marks))
       (ngit-cmd-update-ref repo (list ref hex))
-      pos)))
+      pos))))
 
 (defun ngit-fast-import--reset (repo input pos ref)
   (let ((item (ngit-fast-import--line input pos)))
