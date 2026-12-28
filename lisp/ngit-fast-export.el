@@ -42,8 +42,10 @@
 
 (defun ngit-cmd-fast-export (repo args)
   "Export the commit objects selected by ARGS to a basic fast-import stream."
-  (let ((no-data (member "--no-data" args)))
-    (setq args (delete "--no-data" (delete "--data" args)))
+  (let ((no-data (member "--no-data" args))
+        (full-tree (member "--full-tree" args)))
+    (dolist (option '("--no-data" "--data" "--full-tree" "--no-full-tree"))
+      (setq args (delete option args)))
   (when (null args)
     (ngit--usage-error "fast-export"))
   (when (seq-some (lambda (a) (string-prefix-p "-" a)) args)
@@ -77,6 +79,7 @@
         (ngit-fast-export--data (plist-get parsed :message))
         (when (ngit--c-parents c)
           (ngit--emit "from " (gethash (ngit--c-hex (car (ngit--c-parents c))) commit-mark) "\n"))
+        (when full-tree (ngit--emit "deleteall\n"))
         (apply #'ngit--emit (nreverse tree-lines))
         (ngit--emit "\n")))
     0)))

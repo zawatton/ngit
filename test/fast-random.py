@@ -63,7 +63,8 @@ p = subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "subject-%d" %
 check(p, "commit")
 for name in ("git-copy", "ngit-copy"):
     shutil.copytree(source, name)
-options = ["--no-data"] if rng.randrange(2) else []
+options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
+                      ["--no-data", "--full-tree"]])
 git_result = call(["git", "fast-export"] + options + ["HEAD"], "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + ["HEAD"], "ngit-copy")
 if (git_result.returncode, git_result.stdout, git_result.stderr) != \
