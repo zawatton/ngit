@@ -104,6 +104,8 @@
           (if (not (file-readable-p path))
               (princ (format "%s doesn't exist. Skipping.\n" name))
             (unless dry
+              (unless (or author (ngit-quiltimport--has-author-p path))
+                (ngit--die-with 128 "fatal: patch '%s' has no author; use --author" name))
               (let* ((ngit-am--quiltimport t)
                      (ngit-am--quiltimport-author (and author (ngit-quiltimport--author author)))
                      (ngit-am--quiltimport-subject (file-name-sans-extension (file-name-nondirectory path))))
