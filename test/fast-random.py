@@ -122,7 +122,7 @@ options = rng.choice([[], ["--no-data"], ["--full-tree"], ["--no-full-tree"],
                       ["--anonymize"], ["--all", "--anonymize"],
                       ["--anonymize", "--no-data"], ["--all", "--anonymize", "--no-data"],
                       ["--anonymize", "--anonymize-map=f0:pathX"],
-                      ["--all", "--no-data"], ["-M"], ["-M50%"],
+                      ["--all", "--no-data"], ["--reverse"], ["-M"], ["-M50%"],
                       ["-M", "--no-data"], ["-C"], ["-C", "-C"],
                       ["--export-marks=marks"], ["--no-data", "--export-marks=marks"],
                       ["--import-marks=marks"],
@@ -174,7 +174,8 @@ if any(arg.startswith("--import-marks=") for arg in options):
 tail = ["--"] + pathspecs if pathspecs else []
 git_result = call(["git", "fast-export"] + options + [revision] + tail, "git-copy")
 ngit_result = call([ngit, "fast-export"] + options + [revision] + tail, "ngit-copy")
-for probe in (["-C", "HEAD"], ["-C", "-C", "--no-data", "HEAD"], ["-M", "HEAD"]):
+for probe in (["-C", "HEAD"], ["-C", "-C", "--no-data", "HEAD"],
+              ["-M", "HEAD"], ["--reverse", "HEAD"]):
     git_probe = call(["git", "fast-export"] + probe, "git-copy")
     ngit_probe = call([ngit, "fast-export"] + probe, "ngit-copy")
     if (git_probe.returncode, git_probe.stdout, git_probe.stderr) != \
