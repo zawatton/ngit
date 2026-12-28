@@ -10,6 +10,8 @@
 (require 'ngit-diff)
 (require 'ngit-cherry)
 
+(defvar ngit-range-diff--context 3)
+
 (defun ngit-range-diff--usage (&optional stdout message)
   "Print range-diff usage and stop with status 129."
   (require 'ngit-cli-usage)
@@ -29,6 +31,8 @@
 (defun ngit-range-diff--range (repo spec)
   "Resolve two-dot range SPEC to a pair of commit object names."
   (let ((range (ngit-diff--range repo spec)))
+    (when (eq range 'unknown)
+      (ngit--die-with 128 "fatal: bad revision '%s'" spec))
     (unless (and (consp range) (= (length range) 2))
       (ngit--die-with 129 "fatal: range-diff requires two <base>..<tip> ranges"))
     range))
@@ -56,16 +60,20 @@
         (when (and (or (null paths) (ngit-paths-match-p paths path))
                    (not (string-match-p "\0" old))
                    (not (string-match-p "\0" new)))
-          (let* ((attr (ngit--diff-attr repo path))
-                 (ngit-diff--driver-attrs (list attr attr))
-                 (ngit-xdiff-find-func (ngit--pair-find-func repo))
-                 (hunks (ngit-xdiff-unified old new 3 t)))
+          (let ((hunks (ngit-xdiff-unified old new 3 t)))
             (when (not (string-empty-p hunks))
               (setq hunks
-                    (replace-regexp-in-string
-                     "^@@ -[0-9]+\\(?:,[0-9]+\\)? +\\+[0-9]+\\(?:,[0-9]+\\)? @@\\(.*\\)$"
-                     "@@ context:\\1" hunks))
-              (push (concat "@@ path: " (ngit-quote-path path) "\n" hunks) out))))))
+                    (let ((case-fold-search nil) (case-replace nil))
+                      (replace-regexp-in-string
+                       "^@@ -[0-9]+\\(?:,[0-9]+\\)? +[+][0-9]+\\(?:,[0-9]+\\)? @@\\(.*\\)$"
+                       "@@ context:\\1"
+                       (replace-regexp-in-string
+                        "^@@ CONTEXT: " "@@ context: " hunks))))
+              (push (concat "@@ path: " (ngit-quote-path path)
+                            (cond ((zerop (aref change 2)) " (new)")
+                                  ((zerop (aref change 4)) " (gone)")
+                                  (t ""))
+                            "\n" hunks) out))))))
     (apply #'concat (nreverse out))))
 
 (defun ngit-range-diff--comparison-body (patch)
@@ -79,6 +87,8 @@
         (let ((context (substring line 11)))
           (push (if (string-empty-p (string-trim context)) "@@"
                   (concat "@@ " path ":" context)) out)))
+       ((string-prefix-p "@@ CONTEXT: " line)
+        (push (concat "@@ " path ":" (substring line 11)) out))
        (t (push line out))))
     (concat (mapconcat #'identity (nreverse out) "\n") "\n")))
 
@@ -89,11 +99,15 @@
          (left-body (ngit-range-diff--comparison-body left))
          (right-body (ngit-range-diff--comparison-body right))
          (diff (let ((ngit-xdiff-find-func (lambda (_line) nil)))
-                 (ngit-xdiff-unified left-body right-body 3 t)))
+                 (ngit-xdiff-unified left-body right-body ngit-range-diff--context t)))
          (old-subject (ngit-pretty-builtin old 'oneline nil))
          (new-subject (ngit-pretty-builtin new 'oneline nil))
          (message-changed (not (equal old-subject new-subject)))
          (lines (split-string diff "\n" nil))
+         (header-changed (seq-some (lambda (line)
+                                     (or (string-prefix-p "-@@" line)
+                                         (string-prefix-p "+@@" line)))
+                                   lines))
          (all-lines (split-string left "\n" t))
          (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ path: " line))
                                  all-lines))
@@ -112,27 +126,29 @@
                                                 "     @@\n"))
                                       path-labels ""))
                         (if path-labels
-                          (if (<= (length (seq-filter
-                                           (lambda (line) (string-prefix-p " " line))
-                                           (split-string left-body "\n" t))) 1)
-                              (concat "    @@ Commit message\n"
-                                      (mapconcat
-                                       (lambda (label)
-                                         (concat "      ## "
-                                                 label " ##\n"
-                                                 (if (string-match-p ": " label)
-                                                     "" "     @@\n")))
-                                       path-labels ""))
-                            (mapconcat (lambda (label)
-                                         (concat "    @@ " label "\n"
-                                                 (if (= (length
-                                                         (seq-filter
-                                                          (lambda (line)
-                                                            (string-prefix-p " " line))
-                                                          (split-string left-body "\n" t)))
-                                                        2)
-                                                     "     @@\n" "")))
-                                       path-labels ""))
+                            (let ((context-count
+                                   (length (seq-filter
+                                            (lambda (line)
+                                              (string-prefix-p " " line))
+                                            (split-string left-body "\n" t)))))
+                              (cond
+                               (header-changed
+                                (concat "    @@ Commit message\n"
+                                        "         " old-subject "\n"
+                                        "     \n"
+                                        (mapconcat (lambda (label)
+                                                     (concat "      ## " label " ##\n"))
+                                                   path-labels "")))
+                               ((<= context-count 1)
+                                (concat "    @@ Commit message\n"
+                                        (mapconcat
+                                         (lambda (label)
+                                           (concat "      ## " label " ##\n"))
+                                         path-labels "")))
+                               (t
+                                (mapconcat (lambda (label)
+                                             (concat "    @@ " label "\n"))
+                                           path-labels ""))))
                           "")))
          (seen-hunk nil) (out nil))
     (when (and lines (string-empty-p (car (last lines))))
@@ -171,7 +187,9 @@
   "Return the line similarity score from 0 through 100 for OLD and NEW."
   (let* ((left (split-string (ngit-range-diff--patch-text repo old paths) "\n" t))
          (right (split-string (ngit-range-diff--patch-text repo new paths) "\n" t))
-         (m (length left)) (n (length right))
+         (left-context (seq-filter (lambda (line) (string-prefix-p " " line)) left))
+         (right-context (seq-filter (lambda (line) (string-prefix-p " " line)) right))
+         (m (length left-context)) (n (length right-context))
          (table (make-vector (1+ m) nil)))
     (dotimes (i (1+ m)) (aset table i (make-vector (1+ n) 0)))
     (let ((i (1- m)))
@@ -179,22 +197,35 @@
         (let ((j (1- n)))
           (while (>= j 0)
             (aset (aref table i) j
-                  (if (equal (nth i left) (nth j right))
+                  (if (equal (nth i left-context) (nth j right-context))
                       (1+ (aref (aref table (1+ i)) (1+ j)))
                     (max (aref (aref table (1+ i)) j)
                          (aref (aref table i) (1+ j)))))
             (setq j (1- j))))
         (setq i (1- i))))
-    (let* ((base (if (= (max m n) 0) 100
-                     (/ (* 100 (aref (aref table 0) 0)) (max m n))))
-           (has-removal (seq-some (lambda (line) (string-prefix-p "-" line))
-                                  (append left right))))
-      (max 0 (- (/ (* 4 base) 5) (if has-removal 0 6))))))
+    (let ((shared (aref (aref table 0) 0))
+          (replacement (or (seq-some (lambda (line) (string-prefix-p "-" line)) left)
+                           (seq-some (lambda (line) (string-prefix-p "-" line)) right))))
+      (max 0 (- 100 (* (if replacement 5 25) shared))))))
 
-(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only dual-color creation-factor suppress-patch)
+(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only dual-color creation-factor suppress-patch context require-both)
   "Emit patch-equivalent matches and unmatched commits for two ranges."
-  (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range)) paths))
-         (new (ngit-cherry--walk repo (cadr new-range) (list (car new-range)) paths))
+  (let* ((old (let ((commits (ngit-cherry--walk repo (cadr old-range)
+                                                (list (car old-range)))))
+                (if paths
+                    (seq-filter (lambda (commit)
+                                  (not (string-empty-p
+                                        (ngit-range-diff--patch-text repo commit paths))))
+                                commits)
+                  commits)))
+         (new (let ((commits (ngit-cherry--walk repo (cadr new-range)
+                                                (list (car new-range)))))
+                (if paths
+                    (seq-filter (lambda (commit)
+                                  (not (string-empty-p
+                                        (ngit-range-diff--patch-text repo commit paths))))
+                                commits)
+                  commits)))
          (old-count (length old)) (new-count (length new))
          (old-keys (make-vector old-count nil)) (new-keys (make-vector new-count nil))
          (old-subjects (make-vector old-count nil)) (new-subjects (make-vector new-count nil))
@@ -202,8 +233,8 @@
          (abbrev (ngit-default-abbrev repo))
          (i 0) (j 0)
          (out nil))
-    (unless (and old new)
-      (ngit--die-with 129 "fatal: need two commit ranges"))
+    (when (and require-both (or (null old) (null new)))
+      (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n"))
     (dolist (commit old)
       (ngit-parse-commit-object repo commit)
       (aset old-keys i (ngit-commit-patch-key repo commit))
@@ -251,8 +282,9 @@
                              (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
                              (aref old-subjects i)))
                (patch-diff (and (not suppress-patch) (not same-patch)
-                                (ngit-range-diff--patch-comparison
-                                 repo left right paths color dual-color))))
+                                (let ((ngit-range-diff--context (or context 3)))
+                                  (ngit-range-diff--patch-comparison
+                                   repo left right paths color dual-color)))))
           (let ((colored-line
                  (if color
                      (format "\033[31m%d:  %s \033[m\033[33m%s\033[m\033[32m %d:  %s\033[m\033[33m %s\033[m\n"
@@ -312,20 +344,25 @@
          (ranges nil) (args (copy-sequence all-args))
         (paths nil)
         (creation-factor 60) (dual-color t) (left-only nil) (right-only nil)
-        (notes nil) (suppress-patch nil))
+        (notes nil) (suppress-patch nil) (context 3))
     (while args
       (let ((arg (pop args)))
         (cond
          ((equal arg "-h") (ngit-range-diff--usage t))
          ((member arg '("-s" "--no-patch")) (setq suppress-patch t))
          ((member arg '("-p" "--patch")) (setq suppress-patch nil))
+         ((equal arg "-U")
+          (unless args (ngit--option-error "range-diff" arg ""))
+          (setq context (string-to-number (pop args))))
+         ((string-match "\\`-U\\([0-9]+\\)\\'" arg)
+          (setq context (string-to-number (match-string 1 arg))))
          ((equal arg "--")
           (setq paths args args nil))
          ((and (> (length arg) 1) (= (aref arg 0) ?-))
           (let* ((eq (string-search "=" arg))
                  (name (substring arg 0 eq))
                  (value (and eq (substring arg (1+ eq))))
-                 (all '("--creation-factor" "--no-creation-factor"
+                 (all '("--creation-factor" "--no-creation-factor" "--unified"
                         "--no-dual-color" "--dual-color" "--color" "--no-color"
                         "--notes" "--no-notes"
                         "--left-only" "--no-left-only" "--right-only"
@@ -337,7 +374,10 @@
             (when (and (equal name "--creation-factor") (not value))
               (unless args (ngit--option-error "range-diff" arg ""))
               (setq value (pop args)))
-            (when (and value (not (member name '("--creation-factor" "--notes" "--color"))))
+            (when (and (equal name "--unified") (not value))
+              (unless args (ngit--option-error "range-diff" arg ""))
+              (setq value (pop args)))
+            (when (and value (not (member name '("--creation-factor" "--unified" "--notes" "--color"))))
               (ngit--option-error "range-diff" arg ""))
             (pcase name
               ("--creation-factor"
@@ -345,6 +385,10 @@
                             (<= 1 (string-to-number value) 999))
                  (ngit--die-with 129 "fatal: invalid creation factor: %s" value))
                (setq creation-factor (string-to-number value)))
+              ("--unified"
+               (unless (string-match-p "\\`[0-9]+\\'" value)
+                 (ngit--option-error "range-diff" arg ""))
+               (setq context (string-to-number value)))
               ("--no-creation-factor" (setq creation-factor 60))
               ("--no-dual-color" (setq dual-color nil))
               ("--dual-color" (setq dual-color t))
@@ -362,24 +406,30 @@
     (when (and left-only right-only)
       (ngit--die-with 255
                       "error: options '--left-only' and '--right-only' cannot be used together"))
-    (when paths (setq paths (ngit--log-pathspec repo paths)))
+    (when paths
+      (setq paths (ngit-pathspec-items repo (if (stringp paths) (list paths) paths))))
     (ignore notes)
     (let ((color (ngit--diff-color repo all-args)))
     (pcase (length ranges)
-      (1 (let ((pair (ngit-range-diff--symmetric-ranges repo (car ranges))))
+      (1 (unless (string-match-p "\\.\\.\\." (car ranges))
+           (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n"))
+         (let ((pair (ngit-range-diff--symmetric-ranges repo (car ranges))))
            (ngit-range-diff--emit-comparison repo (car pair) (cadr pair)
                                              paths color left-only right-only dual-color
-                                             creation-factor suppress-patch)))
-      (2 (ngit-range-diff--emit-comparison
+                                             creation-factor suppress-patch context)))
+      (2 (unless (and (string-match-p "\\.\\." (car ranges))
+                      (string-match-p "\\.\\." (cadr ranges)))
+           (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n"))
+         (ngit-range-diff--emit-comparison
           repo (ngit-range-diff--range repo (car ranges))
           (ngit-range-diff--range repo (cadr ranges)) paths color left-only right-only dual-color
-          creation-factor suppress-patch))
+          creation-factor suppress-patch context t))
       (3 (ngit-range-diff--emit-comparison
           repo (list (ngit-range-diff--resolve repo (car ranges))
                      (ngit-range-diff--resolve repo (cadr ranges)))
           (list (ngit-range-diff--resolve repo (car ranges))
                 (ngit-range-diff--resolve repo (caddr ranges)))
-          paths color left-only right-only dual-color creation-factor suppress-patch))
+          paths color left-only right-only dual-color creation-factor suppress-patch context))
       (_ (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n")))
     0)))
 

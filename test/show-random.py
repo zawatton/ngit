@@ -169,6 +169,7 @@ def one_case(seed, case, ngit, keep):
     else:
         args = ["range-diff", base_oid + "..left", base_oid + "..left"]
     option = rng.choice([[], ["--creation-factor=65"], ["--creation-factor", "45"],
+                         ["-U0"], ["-U", "1"], ["--unified=0"],
                          ["--no-dual-color"], ["--left-only"], ["--right-only"],
                          ["--cre=60"], ["--left"], ["--right"],
                          ["--no-creation-factor"], ["--notes"], ["--no-notes"],
@@ -230,6 +231,8 @@ def one_case(seed, case, ngit, keep):
     message_args = ["range-diff", base_oid + "..message-left",
                     base_oid + "..message-right"]
     branch_range_args = ["range-diff", base_oid + "..left", base_oid + "..right"]
+    path_range_args = ["range-diff", "--no-patch", base_oid + "..left",
+                       base_oid + "..right", "--", "file"]
     conflicting_range_args = ["range-diff", "--left-only", "--right-only",
                               base_oid + "..left", base_oid + "..right"]
     series_args = ["range-diff", series_base + "..series-left",
@@ -241,6 +244,8 @@ def one_case(seed, case, ngit, keep):
     message_got = run([ngit] + message_args, path)
     branch_range_want = run(["git"] + branch_range_args, path)
     branch_range_got = run([ngit] + branch_range_args, path)
+    path_range_want = run(["git"] + path_range_args, path)
+    path_range_got = run([ngit] + path_range_args, path)
     conflicting_range_want = run(["git"] + conflicting_range_args, path)
     conflicting_range_got = run([ngit] + conflicting_range_args, path)
     series_want = run(["git"] + series_args, path)
@@ -329,6 +334,7 @@ def one_case(seed, case, ngit, keep):
     if (want != got or patch_want != patch_got or multi_want != multi_got
             or word_want != word_got or line_want != line_got
             or conflicting_range_want != conflicting_range_got
+            or path_range_want != path_range_got
             or patch_line_want != patch_line_got
             or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
@@ -350,6 +356,7 @@ def one_case(seed, case, ngit, keep):
                        ("range-diff changed branches", branch_range_want, branch_range_got),
                        ("range-diff conflicting filters", conflicting_range_want,
                         conflicting_range_got),
+                       ("range-diff paths", path_range_want, path_range_got),
                        ("range-diff series pairing", series_want, series_got),
                        ("format-patch cover", patch_want, patch_got),
                        ("format-patch", multi_want, multi_got), ("word-diff", word_want, word_got),
@@ -369,6 +376,11 @@ def one_case(seed, case, ngit, keep):
                        ("output file", output_want, output_got))
         print("different checks: %s" % ", ".join(name for name, left, right in comparisons
                                                   if left != right))
+        for name, left, right in comparisons:
+            if left != right:
+                print("%s status=%d/%d stdout=%s stderr=%s" %
+                      (name, left[0], right[0], first_difference(left[1], right[1]),
+                       first_difference(left[2], right[2])))
         if want != got:
             print("git stdout=%s stderr=%s" % (clipped(want[1]), clipped(want[2])))
             print("ngit stdout=%s stderr=%s" % (clipped(got[1]), clipped(got[2])))
