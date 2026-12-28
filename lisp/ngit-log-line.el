@@ -68,7 +68,7 @@
 (defun ngit-log-line--run (repo args)
   "Run the supported suppressed-patch subset of log -L in REPO."
   (let ((rest args) (specs nil) (rev "HEAD") (options nil)
-        (suppress nil) (literal nil))
+        (suppress nil) (graph nil) (literal nil))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -82,7 +82,8 @@
             (push parts specs)))
          ((member arg '("-s" "--no-patch"))
           (setq suppress t options (append options (list arg))))
-         ((member arg '("--oneline" "--graph" "--color" "--no-color"))
+         ((string= arg "--graph") (setq graph t))
+         ((member arg '("--oneline" "--color" "--no-color"))
           (setq options (append options (list arg))))
          ((or (string-prefix-p "--format=" arg) (string-prefix-p "--pretty=" arg))
           (setq options (append options (list arg))))
@@ -117,8 +118,17 @@
             (push (cons path range) ranges))))
       (setq found (ngit-log-line--history repo commit (nreverse ranges)))
       (when found
-        (ngit--cmd-log-impl
-         repo (append options (list "--no-walk=unsorted") found))))))
+        (when (and graph (not (member "--oneline" options)))
+          (ngit--die "fatal: log -L --graph currently requires --oneline"))
+        (let ((text
+               (let ((ngit--out nil))
+                 (ngit--cmd-log-impl
+                  repo (append options (list "--no-walk=unsorted") found))
+                 (apply #'concat (nreverse ngit--out)))))
+          (if graph
+              (dolist (line (split-string text "\n" t))
+                (ngit--emit "* " line "\n"))
+            (ngit--emit text)))))))
 
 (provide 'ngit-log-line)
 

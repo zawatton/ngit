@@ -131,6 +131,9 @@ def one_case(seed, case, ngit, keep):
     line_args = ["log", "-L1,1:file", "-s", "--oneline", "right"]
     line_want = run(["git"] + line_args, path)
     line_got = run([ngit] + line_args, path)
+    graph_line_args = ["log", "-L1,1:file", "-s", "--graph", "--oneline", "right"]
+    graph_line_want = run(["git"] + graph_line_args, path)
+    graph_line_got = run([ngit] + graph_line_args, path)
     multi_line_args = ["log", "-L1,1:file", "-L2,2:file", "-s", "--oneline", "right"]
     multi_line_want = run(["git"] + multi_line_args, path)
     multi_line_got = run([ngit] + multi_line_args, path)
@@ -158,6 +161,7 @@ def one_case(seed, case, ngit, keep):
     after = snapshot(path)
     if (want != got or patch_want != patch_got or multi_want != multi_got
             or word_want != word_got or line_want != line_got
+            or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
             or regexp_want != regexp_got or interdiff_want != interdiff_got
             or only_want != only_got
