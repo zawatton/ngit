@@ -237,6 +237,33 @@ def one_case(ngit, seed, number, keep):
                   (seed, number, graph_options), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        a = subprocess.run(["git", "commit-graph", "verify"], cwd=ref_graph,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "commit-graph", "verify"], cwd=ngit_graph,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d commit-graph-verify" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        for repo in (ref_graph, ngit_graph):
+            graph_path = os.path.join(repo, ".git", "objects", "info", "commit-graph")
+            os.chmod(graph_path, 0o644)
+            damaged = bytearray(open(graph_path, "rb").read())
+            damaged[-1] ^= 1
+            with open(graph_path, "wb") as stream:
+                stream.write(damaged)
+        a = subprocess.run(["git", "commit-graph", "verify"], cwd=ref_graph,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "commit-graph", "verify"], cwd=ngit_graph,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d damaged-commit-graph-verify" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         if keep:
             print("kept=" + root)
         else:
