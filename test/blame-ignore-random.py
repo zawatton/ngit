@@ -2,6 +2,7 @@
 """Differential tests for blame ignore-revision options."""
 import argparse, os, random, subprocess, tempfile, time
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ENV = dict(os.environ, LC_ALL="C", TZ="UTC", GIT_CONFIG_GLOBAL="/dev/null",
            GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@x",
@@ -70,8 +71,20 @@ def case(seed, number, ngit, keep):
         a, b = run("git", repo, args), run(ngit, repo, args)
         if a != b:
             failed = True
-            return repo, "case %d seed %d: %s" % (number, seed, " ".join(args))
+            if a[0] != b[0]: detail = "exit %d vs %d" % (a[0], b[0])
+            elif a[2] != b[2]: detail = "stderr differs"
+            else:
+                al, bl = a[1].splitlines(), b[1].splitlines()
+                at = next((i for i, pair in enumerate(zip(al, bl)) if pair[0] != pair[1]),
+                          min(len(al), len(bl)))
+                x = al[at].decode("utf-8", "replace") if at < len(al) else "<EOF>"
+                y = bl[at].decode("utf-8", "replace") if at < len(bl) else "<EOF>"
+                detail = "stdout line %d git=%r ngit=%r" % (at + 1, x[:90], y[:90])
+            return repo, "case %d seed %d: %s (%s)" % (number, seed, " ".join(args), detail)
         return None, None
+    except Exception as exc:
+        failed = True
+        return repo, "case %d seed %d setup: %s" % (number, seed, str(exc)[:160])
     finally:
         if not (keep and failed):
             import shutil; shutil.rmtree(repo, ignore_errors=True)
@@ -83,17 +96,26 @@ def main():
     p.add_argument("--seeds", type=int, required=True, help="first random seed")
     p.add_argument("--seconds", type=float, required=True)
     p.add_argument("--cases", type=int, default=1000)
+    p.add_argument("--report", help="write every differential failure to this file")
     p.add_argument("--keep", action="store_true")
     a = p.parse_args()
     end = time.monotonic() + a.seconds
     n = 0; failures = []
-    while time.monotonic() < end or n < a.cases:
-        repo, failure = case(a.seeds + n, n, a.ngit, a.keep)
-        if failure:
-            failures.append(failure + (" [" + repo + "]" if a.keep else ""))
-            print(failures[-1], flush=True)
-        n += 1
+    with ThreadPoolExecutor(max_workers=8) as pool:
+      while time.monotonic() < end or n < a.cases:
+        batch = max(1, min(64, max(a.cases - n, 0)))
+        futures = [pool.submit(case, a.seeds + n + i, n + i, a.ngit, a.keep)
+                   for i in range(batch)]
+        for future in as_completed(futures):
+            repo, failure = future.result()
+            if failure:
+                failures.append(failure + (" [" + repo + "]" if a.keep else ""))
+                if len(failures) <= 25: print(failures[-1], flush=True)
+        n += batch
     print("blame-ignore-random: %d cases, %d failures" % (n, len(failures)))
+    if a.report:
+        with open(a.report, "w", encoding="utf-8") as f:
+            f.write("\n".join(failures) + ("\n" if failures else ""))
     return 1 if not n or failures else 0
 
 
