@@ -5,6 +5,8 @@
 (declare-function ngit-cmd-am "ngit-patch-am" (repo args))
 (defvar ngit-am--quiltimport)
 (defvar ngit-am--quiltimport-author)
+(defvar ngit-am--quiltimport-name)
+(defvar ngit-am--quiltimport-name)
 (defvar ngit-am--quiltimport-subject)
 
 (defconst ngit-quiltimport--usage
@@ -107,6 +109,7 @@
               (unless (or author (ngit-quiltimport--has-author-p path))
                 (ngit--die-with 128 "fatal: patch '%s' has no author; use --author" name))
               (let* ((ngit-am--quiltimport t)
+                     (ngit-am--quiltimport-name (file-name-nondirectory path))
                      (ngit-am--quiltimport-author (and author (ngit-quiltimport--author author)))
                      (ngit-am--quiltimport-subject (file-name-sans-extension (file-name-nondirectory path))))
                 (ngit-cmd-am repo (append (list "--quiet" level)

@@ -313,6 +313,7 @@
                       line "\n"))))))
 
 (defvar ngit-am--quiltimport-author nil)
+(defvar ngit-am--quiltimport-name nil)
 (defvar ngit-am--quiltimport-subject nil)
 
 (defun ngit-am--parse (repo mail)
@@ -587,11 +588,17 @@ QUIET drops what it has to say."
          ((eq applied 'already) (ngit-am--say "No changes -- Patch already applied.\n"))
          (applied (ngit-am--commit repo))
          (t
-          (ngit--emit (format "Patch failed at %04d " (ngit-am--get :cur)) (ngit-am--subject) "\n")
-          (when (ngit-config-bool repo "advice.amWorkDir" t)
-            (ngit-native-write-stderr
-             "hint: Use 'git am --show-current-patch=diff' to see the failed patch\n"))
-          (ngit-am--stop repo))))))))
+          (if ngit-am--quiltimport
+              (progn
+                (ngit--emit (concat ngit-am--quiltimport-name "\n"))
+                (ngit-am--destroy repo)
+                (ngit-ref-delete-state repo "REBASE_HEAD")
+                (ngit--die-with 4 ""))
+            (ngit--emit (format "Patch failed at %04d " (ngit-am--get :cur)) (ngit-am--subject) "\n")
+            (when (ngit-config-bool repo "advice.amWorkDir" t)
+              (ngit-native-write-stderr
+               "hint: Use 'git am --show-current-patch=diff' to see the failed patch\n"))
+            (ngit-am--stop repo)))))))))
 
 (defun ngit-patch--am-run (repo &optional resume)
   "Apply the mails from the current one on (am_run).

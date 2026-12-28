@@ -407,6 +407,10 @@ def one_quiltimport(seed, case, ngit, git, keep):
                     f.write(patch)
                 patch_names.append(name)
             run([git, "reset", "--hard", "-q", "HEAD~%d" % len(patch_names)], folder)
+            if case % 5 == 0:
+                with open(os.path.join(folder, file_name), "a") as f:
+                    f.write("conflict %d\n" % case)
+                run([git, "commit", "-qam", "conflicting base"], folder)
             series_dir = os.path.join(folder, "series-meta")
             os.mkdir(series_dir)
             with open(os.path.join(series_dir, "series"), "w") as f:
