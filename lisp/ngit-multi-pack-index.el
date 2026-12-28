@@ -43,8 +43,13 @@
 (defun ngit-multi-pack-index--u64 (n)
   (concat (ngit-pack--u32 (ash n -32)) (ngit-pack--u32 (logand n #xffffffff))))
 
-(defun ngit-multi-pack-index--write-data (repo)
+(defun ngit-multi-pack-index--write-data (repo &optional selected)
   (let* ((packs (ngit-repo-packs repo))
+         (packs (if selected
+                    (seq-filter (lambda (pack)
+                                  (member (file-name-nondirectory (aref pack 1)) selected))
+                                packs)
+                  packs))
          (pack-names (mapcar (lambda (pack)
                                (file-name-nondirectory (aref pack 1))) packs))
          (rows nil) (fanout (make-string 1024 0))
@@ -208,12 +213,23 @@
                         (t ngit-multi-pack-index--usage)))
       (ngit--die-with 129 ""))
     (cond
-     ((and (equal sub "write") (null args))
-      (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
-             (data (ngit-multi-pack-index--write-data repo))
-             (lock (ngit-repo-lock repo path)))
-        (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))
-        0))
+     ((equal sub "write")
+      (let ((stdin-packs nil) (selected nil))
+        (while args
+          (let ((arg (pop args)))
+            (cond ((equal arg "--stdin-packs") (setq stdin-packs t))
+                  ((equal arg "--no-stdin-packs") (setq stdin-packs nil))
+                  ((or (equal arg "--progress") (equal arg "--no-progress")))
+                  (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
+        (when stdin-packs
+          (setq selected
+                (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
+                              "\n" t)))
+        (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
+               (data (ngit-multi-pack-index--write-data repo selected))
+               (lock (ngit-repo-lock repo path)))
+          (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))
+          0)))
      ((and (equal sub "verify") (null args))
       (let ((failure (ngit-multi-pack-index--verify-file
                       (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))))

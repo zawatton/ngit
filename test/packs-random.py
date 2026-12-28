@@ -411,6 +411,29 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d multi-pack-index-state" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        pack_names = sorted(name for name in os.listdir(os.path.join(path_ref, ".git/objects/pack"))
+                            if name.endswith(".idx"))
+        if len(pack_names) > 1:
+            selected = pack_names[0] + "\n"
+            a = subprocess.run(["git", "multi-pack-index", "write", "--stdin-packs"],
+                               cwd=path_ref, env=ENV, input=selected.encode(),
+                               capture_output=True, timeout=60)
+            b = subprocess.run([ngit, "multi-pack-index", "write", "--stdin-packs"],
+                               cwd=path_ngit, env=ENV, input=selected.encode(),
+                               capture_output=True, timeout=60)
+            if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+                print("seed=%d case=%d multi-pack-index-stdin-packs" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+            if open(os.path.join(path_ref, midx), "rb").read() != open(os.path.join(path_ngit, midx), "rb").read():
+                print("seed=%d case=%d multi-pack-index-stdin-packs-state" % (seed, number), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+            for repo, program in ((path_ref, "git"), (path_ngit, ngit)):
+                restored = subprocess.run([program, "multi-pack-index", "write"], cwd=repo,
+                                          env=ENV, capture_output=True, timeout=60)
+                if restored.returncode:
+                    return False
         a = subprocess.run(["git", "multi-pack-index", "verify"], cwd=path_ref,
                            env=ENV, capture_output=True, timeout=60)
         b = subprocess.run([ngit, "multi-pack-index", "verify"], cwd=path_ngit,
