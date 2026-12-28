@@ -138,7 +138,7 @@
   (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
         (use-done-feature nil) (mark-tags nil) (signed-tags nil) (refspecs nil)
-        (reencode nil)
+        (reencode nil) (tag-filter-mode nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil))
     (while args
@@ -159,6 +159,8 @@
              (push (match-string 1 arg) refspecs))
             ((string-match "\\`--reencode=\\(.+\\)\\'" arg)
              (setq reencode (match-string 1 arg)))
+            ((string-match "\\`--tag-of-filtered-object=\\(.+\\)\\'" arg)
+             (setq tag-filter-mode (match-string 1 arg)))
             ((equal arg "--refspec")
              (push (or (pop args) (ngit--option-missing "fast-export" arg)) refspecs))
             ((equal arg "--no-refspec") (setq refspecs nil))
@@ -188,6 +190,8 @@
   (when (null args)
     (ngit-fast-export--usage-error))
   (unless (or (null reencode) (member reencode '("yes" "no" "abort")))
+    (ngit-fast-export--usage-error))
+  (unless (or (null tag-filter-mode) (member tag-filter-mode '("abort" "drop" "rewrite")))
     (ngit-fast-export--usage-error))
   (let ((bad (seq-find (lambda (a) (and (string-prefix-p "-" a)
                                         (not (equal a "--all")))) args)))
@@ -327,7 +331,9 @@
                          (ngit-parse-commit (cdr object))))
                (target (if tag (ngit-header tag "object") oid))
                (mark (gethash target commit-mark)))
-          (cond ((and tag mark)
+          (when (and tag (not mark) (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
+            (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it" oid))
+          (cond ((and tag (or mark (equal tag-filter-mode "rewrite")))
                  (let ((message (ngit-fast-export--tag-message
                                  (ngit-fast-export--message tag reencode oid) signed-tags oid)))
                  (push (concat "tag " (ngit-fast-export--map-tag-name
@@ -335,7 +341,7 @@
                                (if mark-tags
                                    (concat "mark :" (number-to-string
                                                      (cl-incf ngit-fast-export--next-mark)) "\n") "")
-                               "from " mark "\n"
+                               "from " (or mark target) "\n"
                                  (if ngit-fast-export--show-original-ids
                                      (concat "original-oid " oid "\n") "")
                                  (if (ngit-header tag "tagger")
