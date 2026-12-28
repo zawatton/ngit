@@ -48,13 +48,18 @@ def one_case(ngit, seed, keep):
         exported = run(["git", "-C", source, "fast-export", "--all"], root)
         if exported.returncode: raise RuntimeError(exported.stderr.decode())
         results = []
+        marks = []
         for name, command in (("git", ["git", "fast-import", "--quiet"]),
                               ("ngit", [ngit, "fast-import", "--quiet"])):
             target = os.path.join(root, name)
             p = run(["git", "init", "-q", target], root)
+            marks_file = os.path.join(root, name + "-marks")
+            command = command + ["--export-marks=" + marks_file]
             p = run(command, target, exported.stdout)
             results.append((p.returncode, p.stdout, p.stderr))
+            with open(marks_file, "rb") as f: marks.append(f.read())
             if p.returncode: raise RuntimeError(name + ": " + p.stderr.decode())
+        if marks[0] != marks[1]: raise RuntimeError("marks differ")
         if results[0] != results[1]: raise RuntimeError("import command result differs")
         refs = []
         for name in ("git", "ngit"):

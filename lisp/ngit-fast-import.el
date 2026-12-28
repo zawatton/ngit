@@ -177,19 +177,42 @@
       (ngit-cmd-update-ref repo (list (concat "refs/tags/" name) hex))
       pos)))
 
+(defun ngit-fast-import--marks-read (file marks optional)
+  (when (or (file-exists-p file) (not optional))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (dolist (line (split-string (buffer-string) "\n" t))
+        (unless (string-match "\\`\\(:[0-9]+\\) \\([0-9a-fA-F]+\\)\\'" line)
+          (ngit--die "fatal: malformed marks file"))
+        (puthash (match-string 1 line) (downcase (match-string 2 line)) marks)))))
+
+(defun ngit-fast-import--marks-write (file marks)
+  (let (keys)
+    (maphash (lambda (key _value) (push key keys)) marks)
+    (with-temp-file file
+      (dolist (key (sort keys (lambda (a b) (< (string-to-number (substring a 1))
+                                                (string-to-number (substring b 1))))))
+        (insert key " " (gethash key marks) "\n")))))
+
 (defun ngit-cmd-fast-import (repo args)
   "Import the supported fast-import stream records into REPO."
-  (let ((quiet nil) (stats nil))
+  (let ((quiet nil) (stats nil) import-marks export-marks optional-marks)
     (while args
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "fast-import"))
               ((member arg '("--quiet" "-q")) (setq quiet t))
               ((equal arg "--stats") (setq stats t))
+              ((equal arg "--import-marks") (setq import-marks (pop args)))
+              ((equal arg "--export-marks") (setq export-marks (pop args)))
+              ((equal arg "--import-marks-if-exists") (setq optional-marks t import-marks (pop args)))
+              ((string-prefix-p "--import-marks=" arg) (setq import-marks (substring arg 15)))
+              ((string-prefix-p "--export-marks=" arg) (setq export-marks (substring arg 15)))
               ((member arg '("--force" "--allow-unsafe-features")))
               (t (ngit--die-with 129 "fatal: unknown option: %s" arg)))))
     (let* ((input (ngit-native-read-stdin))
            (pos 0)
            (ngit-fast-import--marks (make-hash-table :test 'equal)))
+      (when import-marks (ngit-fast-import--marks-read import-marks ngit-fast-import--marks optional-marks))
       (while (< pos (length input))
         (let* ((item (ngit-fast-import--line input pos)) (line (car item)))
           (setq pos (cdr item))
@@ -208,6 +231,7 @@
                  (ngit--die "fatal: unsupported feature '%s'" (substring line 8)))
                 ((string-prefix-p "option " line))
                 (t (ngit--die "fatal: unsupported fast-import command '%s'" line)))))
+      (when export-marks (ngit-fast-import--marks-write export-marks ngit-fast-import--marks))
       (when stats (ngit-native-write-stderr "fast-import: 0 commits, 0 objects\n"))
       0)))
 
