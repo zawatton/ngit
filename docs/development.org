@@ -56,6 +56,12 @@ networking disabled and image pulls disabled.
   (object-name.c get_oid_oneline), with the POSIX matcher of =ngit-ere=.
 - =lisp/ngit-cli.el= — commands and git-compatible formatting (C-style path
   quoting, default date format, automatic abbreviation length).
+- =lisp/ngit-check-attr.el= — attribute lookup, including =--source= tree
+  reads through the shared attribute stack in =ngit-match.el=.
+- =lisp/ngit-ls-files.el= — index and work-tree listing, including the
+  =--format= path, mode, object and stage atoms.
+- =lisp/ngit-describe.el= — =describe= and =name-rev=; =name-rev --all=
+  prints names for refs, preferring tags for a shared object.
 - =lisp/ngit-paths.el= — invocation-relative literal path selection and
   human status display, keeping index/tree paths relative to the root.
 - =lisp/ngit-config.el= — system/global/repository config, last one wins.
@@ -772,6 +778,7 @@ python3 test/option-table-worktree.py [WORD]   # options of add, reset, rm, chec
 python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random option mixes of the same work-tree commands, SHA-1 and SHA-256
 python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files, blame, name-rev, status, clean, gc and apply --reject
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
+python3 test/small-random.py bin/ngit --seeds S --seconds N  # small command aliases and compatibility options, comparing output and repository state to Git
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-random.py --negative          # the same must fail on broken copies
 python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories
