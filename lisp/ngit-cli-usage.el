@@ -1388,6 +1388,70 @@
 
 (defconst ngit-cli--captured-usage-texts
   '(
+    ("format-patch"
+     "usage: git format-patch [<options>] [<since> | <revision-range>]\n"
+     "\n"
+     "    -n, --[no-]numbered   use [PATCH n/m] even with a single patch\n"
+     "    -N, --no-numbered     use [PATCH] even with multiple patches\n"
+     "    -s, --[no-]signoff    add a Signed-off-by trailer\n"
+     "    --[no-]stdout         print patches to standard out\n"
+     "    --[no-]cover-letter   generate a cover letter\n"
+     "    --[no-]numbered-files use simple number sequence for output file names\n"
+     "    --[no-]suffix <sfx>   use <sfx> instead of '.patch'\n"
+     "    --[no-]start-number <n>\n"
+     "                          start numbering patches at <n> instead of 1\n"
+     "    -v, --[no-]reroll-count <reroll-count>\n"
+     "                          mark the series as Nth re-roll\n"
+     "    --[no-]filename-max-length <n>\n"
+     "                          max length of output filename\n"
+     "    --[no-]rfc[=<rfc>]    add <rfc> (default 'RFC') before 'PATCH'\n"
+     "    --[no-]cover-from-description <cover-from-description-mode>\n"
+     "                          generate parts of a cover letter based on a branch's description\n"
+     "    --[no-]description-file <file>\n"
+     "                          use branch description from file\n"
+     "    --subject-prefix <prefix>\n"
+     "                          use [<prefix>] instead of [PATCH]\n"
+     "    -o, --output-directory <dir>\n"
+     "                          store resulting files in <dir>\n"
+     "    -k, --keep-subject    don't strip/add [PATCH]\n"
+     "    --no-binary           don't output binary diffs\n"
+     "    --binary              opposite of --no-binary\n"
+     "    --[no-]zero-commit    output all-zero hash in From header\n"
+     "    --[no-]ignore-if-in-upstream\n"
+     "                          don't include a patch matching a commit upstream\n"
+     "    -p, --no-stat         show patch format instead of default (patch + stat)\n"
+     "\n"
+     "Messaging\n"
+     "    --[no-]add-header <header>\n"
+     "                          add email header\n"
+     "    --[no-]to <email>     add To: header\n"
+     "    --[no-]cc <email>     add Cc: header\n"
+     "    --[no-]from[=<ident>] set From address to <ident> (or committer ident if absent)\n"
+     "    --[no-]in-reply-to <message-id>\n"
+     "                          make first mail a reply to <message-id>\n"
+     "    --[no-]attach[=<boundary>]\n"
+     "                          attach the patch\n"
+     "    --inline[=<boundary>] inline the patch\n"
+     "    --[no-]thread[=<style>]\n"
+     "                          enable message threading, styles: shallow, deep\n"
+     "    --[no-]signature <signature>\n"
+     "                          add a signature\n"
+     "    --[no-]base <base-commit>\n"
+     "                          add prerequisite tree info to the patch series\n"
+     "    --[no-]signature-file <file>\n"
+     "                          add a signature from a file\n"
+     "    -q, --[no-]quiet      don't print the patch filenames\n"
+     "    --[no-]progress       show progress while generating patches\n"
+     "    --[no-]interdiff <rev>\n"
+     "                          show changes against <rev> in cover letter or single patch\n"
+     "    --[no-]range-diff <refspec>\n"
+     "                          show changes against <refspec> in cover letter or single patch\n"
+     "    --[no-]creation-factor <n>\n"
+     "                          percentage by which creation is weighted\n"
+     "    --[no-]force-in-body-from\n"
+     "                          show in-body From: even if identical to the e-mail header\n"
+     "\n"
+    )
     ("range-diff"
      "usage: git range-diff [<options>] <old-base>..<old-tip> <new-base>..<new-tip>\n"
      "   or: git range-diff [<options>] <old-tip>...<new-tip>\n"
@@ -3164,6 +3228,7 @@
 
 (defconst ngit-cli--captured-usage-streams
   '(
+    ("format-patch" . stdout)
     ("range-diff" . stdout)
     ("commit-tree" . stderr)
     ("write-tree" . stdout)
@@ -3248,6 +3313,7 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("format-patch" "--range-diff=" "--no-range-diff" "--interdiff=" "--no-interdiff")
     ("range-diff" "--creation-factor=" "--no-creation-factor" "--no-dual-color" "--dual-color" "--color" "--notes" "--no-notes" "--left-only" "--no-left-only" "--right-only" "--no-right-only")
     ("range-diff" "--creation-factor=" "--no-dual-color" "--dual-color" "--notes" "--left-only" "--right-only")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")

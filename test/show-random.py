@@ -11,7 +11,9 @@ import time
 BASE_ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                 LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
                 GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@x",
-                GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x")
+                GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x",
+                GIT_AUTHOR_DATE="1700000999 +0000",
+                GIT_COMMITTER_DATE="1700000999 +0000")
 
 
 def run(argv, cwd):
@@ -111,14 +113,49 @@ def one_case(seed, case, ngit, keep):
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)
+    patch_args = ["format-patch", "--stdout", "--cover-letter",
+                  "--range-diff=" + base_oid + "..left", base_oid + "..right"]
+    patch_want = run(["git"] + patch_args, path)
+    patch_got = run([ngit] + patch_args, path)
+    old_patch = "left~1" if extra_branch == "left" else "left"
+    new_patch = "right~1" if extra_branch == "right" else "right"
+    interdiff_args = ["format-patch", "--stdout", "--cover-letter",
+                      "--range-diff=" + base_oid + ".." + old_patch,
+                      "--interdiff=" + old_patch, base_oid + ".." + new_patch]
+    interdiff_want = run(["git"] + interdiff_args, path)
+    interdiff_got = run([ngit] + interdiff_args, path)
+    interdiff_only_args = ["format-patch", "--stdout", "--interdiff=" + old_patch,
+                           base_oid + ".." + new_patch]
+    only_want = run(["git"] + interdiff_only_args, path)
+    only_got = run([ngit] + interdiff_only_args, path)
     after = snapshot(path)
-    if want != got or before != after:
+    if (want != got or patch_want != patch_got or interdiff_want != interdiff_got
+            or only_want != only_got or before != after):
         print("seed %d case %d: %r" % (seed, case, args))
         print("git status=%d ngit status=%d state_unchanged=%s" %
               (want[0], got[0], before == after))
         if want != got:
             print("git stdout=%s stderr=%s" % (clipped(want[1]), clipped(want[2])))
             print("ngit stdout=%s stderr=%s" % (clipped(got[1]), clipped(got[2])))
+        if patch_want != patch_got:
+            print("format-patch args=%r git=%d ngit=%d" %
+                  (patch_args, patch_want[0], patch_got[0]))
+            print("git stdout=%s stderr=%s" %
+                  (clipped(patch_want[1]), clipped(patch_want[2])))
+            print("ngit stdout=%s stderr=%s" %
+                  (clipped(patch_got[1]), clipped(patch_got[2])))
+        if interdiff_want != interdiff_got:
+            print("interdiff args=%r git=%d ngit=%d" %
+                  (interdiff_args, interdiff_want[0], interdiff_got[0]))
+            print("git stdout=%s stderr=%s" %
+                  (clipped(interdiff_want[1]), clipped(interdiff_want[2])))
+            print("ngit stdout=%s stderr=%s" %
+                  (clipped(interdiff_got[1]), clipped(interdiff_got[2])))
+        if only_want != only_got:
+            print("interdiff-only args=%r git=%d ngit=%d" %
+                  (interdiff_only_args, only_want[0], only_got[0]))
+            print("git stdout=%s stderr=%s" % (clipped(only_want[1]), clipped(only_want[2])))
+            print("ngit stdout=%s stderr=%s" % (clipped(only_got[1]), clipped(only_got[2])))
         if keep:
             print("kept %s" % path)
         else:

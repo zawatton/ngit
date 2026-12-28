@@ -307,6 +307,10 @@ means that many columns of the first line are already used."
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
   "Run format-patch; load its diff state only when such options are present."
+  (when (equal args '("-h"))
+    (require 'ngit-cli-usage)
+    (princ (ngit-cli--usage-text "format-patch"))
+    (ngit--die-with 129 ""))
   (let ((remaining nil) (diff-option nil)
         ;; format-patch does not read diff.submodule.
         (ngit-diff--submodule-format "short")
@@ -338,6 +342,50 @@ means that many columns of the first line are already used."
           (funcall emit)
         (error (setq ngit-patch--diff-failure err))))
     (apply #'concat (nreverse ngit--out))))
+
+(defun ngit-format-patch--range-spec (repo commits)
+  "Return the two-dot range covering COMMITS in REPO, or nil."
+  (when commits
+    (let* ((first (ngit-parse-commit-object repo (ngit-commit (car commits))))
+           (parent (car (ngit--c-parents first))))
+      (when parent (concat (ngit--c-hex parent) ".." (car (last commits)))))))
+
+(defun ngit-format-patch--range-diff-text (repo previous current)
+  "Render the range-diff from PREVIOUS to CURRENT."
+  (require 'ngit-range-diff)
+  (let ((ngit--out nil))
+    (ngit-cmd-range-diff repo (list previous current))
+    (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
+
+(defun ngit-format-patch--interdiff-text (repo previous commits)
+  "Return the empty interdiff for PREVIOUS and one identical patch in COMMITS."
+  (unless (= (length commits) 1)
+    (ngit--die-with 129 "fatal: interdiff requires a single patch"))
+  (require 'ngit-diff)
+  (let* ((old-hex (ngit-rev-try repo previous))
+         (old-id (and old-hex (ngit-rev-lookup-commit repo old-hex t)))
+         (new-id (ngit-rev-lookup-commit repo (car commits) t)))
+    (unless (and old-id new-id) (ngit--die "fatal: unknown commit %s" previous))
+    (let ((old (ngit-commit old-id)) (new (ngit-commit new-id)))
+      (ngit-parse-commit-object repo old)
+      (ngit-parse-commit-object repo new)
+      (unless (equal (ngit-commit-patch-key repo old)
+                     (ngit-commit-patch-key repo new))
+      (ngit--die-with 129 "fatal: changed-patch interdiff is not supported yet"))
+      "Interdiff:\n")))
+
+(defun ngit-format-patch--append-range-diff (mail text)
+  "Insert range-diff TEXT before MAIL's signature."
+  (let ((signature (string-search "\n-- \n" mail)))
+    (if signature
+        (let ((prefix (substring mail 0 signature)))
+          (concat prefix
+                  (cond ((or (string-suffix-p "Interdiff:\n" prefix)
+                             (string-suffix-p "Interdiff:" prefix)) "\n")
+                        ((string-suffix-p "\n" prefix) "\n")
+                        (t "\n\n"))
+                  text (substring mail (1+ signature))))
+      (concat mail "\n\n" text))))
 
 (defun ngit-patch--mail (repo hex number total numbered &optional items)
   (let* ((c (ngit-parse-commit-object repo (ngit-commit hex)))
@@ -534,6 +582,7 @@ so the walk reports it under its own name."""
         (ngit-patch--moved-settings nil) (ngit-patch--moved-palette nil)
         (numbered nil) (outdir nil) (revisions nil) (literal nil) (max-count nil)
         (cover nil) (cover-mode nil) (description-file nil)
+        (range-diff nil) (interdiff nil)
         (series nil) (mail-options nil)
         (ngit-patch--signoff nil) (ngit-patch--boundary nil) (ngit-patch--attachment nil)
         (ngit-patch--file-name nil) (ngit-patch--zero-commit nil)
@@ -632,6 +681,18 @@ so the walk reports it under its own name."""
               ((string= arg "--no-notes")
                (setq ngit-patch--notes-refs :disabled
                      ngit-patch--notes-default nil))
+              ((string-prefix-p "--range-diff=" arg)
+               (setq range-diff (substring arg (length "--range-diff="))))
+              ((string= arg "--range-diff")
+               (unless args (ngit--option-missing "format-patch" arg))
+               (setq range-diff (pop args)))
+              ((string= arg "--no-range-diff") (setq range-diff nil))
+              ((string-prefix-p "--interdiff=" arg)
+               (setq interdiff (substring arg (length "--interdiff="))))
+              ((string= arg "--interdiff")
+               (unless args (ngit--option-missing "format-patch" arg))
+               (setq interdiff (pop args)))
+              ((string= arg "--no-interdiff") (setq interdiff nil))
               ((string= arg "--output")
                (unless args (ngit--option-missing "format-patch" arg))
                (setq output-file (pop args))
@@ -832,6 +893,17 @@ so the walk reports it under its own name."""
                      repo commits (+ start total -1) numbered items
                      (ngit-patch-cover-branch repo revisions max-count)
                      (or cover-mode 'message) description-file walked)))
+          (when (or range-diff interdiff)
+            (let ((current (ngit-format-patch--range-spec repo commits)))
+              (when current
+                (when interdiff
+                  (setq mail
+                        (ngit-format-patch--append-range-diff
+                         mail (ngit-format-patch--interdiff-text repo interdiff commits))))
+                (when range-diff
+                  (setq mail
+                        (ngit-format-patch--append-range-diff
+                         mail (ngit-format-patch--range-diff-text repo range-diff current)))))))
           (when series (setq mail (ngit-patch-series-cover series mail)))
           ;; print_signature already ends the cover with a blank line.
           (if (or stdout output-file) (ngit--emit mail)
@@ -853,6 +925,16 @@ so the walk reports it under its own name."""
                (ngit-patch--file-name name)
                (ngit-patch--diff-failure nil)
                (mail (ngit-patch--mail repo hex actual (+ start total -1) numbered items))
+               (mail (if (and range-diff (not cover) (= total 1)
+                              (ngit-format-patch--range-spec repo commits))
+                         (ngit-format-patch--append-range-diff
+                          mail (ngit-format-patch--range-diff-text
+                                repo range-diff (ngit-format-patch--range-spec repo commits)))
+                       mail))
+               (mail (if (and interdiff (not cover) (= total 1))
+                         (ngit-format-patch--append-range-diff
+                          mail (ngit-format-patch--interdiff-text repo interdiff commits))
+                       mail))
                (mail (if series
                          (ngit-patch-series-mail series mail hex actual
                                                  (and (= num 1) (not ngit-patch--diff-failure)))
