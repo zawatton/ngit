@@ -207,6 +207,19 @@ As in Git, a file does not come from a symbolic link or the reverse."
             (dolist (item (car search))
               (setq queue (ngit-blame--queue-ranges
                            (car item) (list (cadr item)) pending queue)))))
+        (when (and lines ngit-blame--copy-level)
+          (require 'ngit-blame-move)
+          (let* ((new-lines (ngit-blame--lines
+                             (ngit-blame--blob repo (aref origin 2) (aref origin 1))))
+                 (candidates (ngit-blame-move-copy-candidates
+                              repo c (aref origin 1) (delq nil (mapcar #'cdr parents))
+                              ngit-blame--copy-level))
+                 (search (ngit-blame-move-search
+                          repo origin candidates new-lines lines ngit-blame--copy-score)))
+            (setq lines (cdr search))
+            (dolist (item (car search))
+              (setq queue (ngit-blame--queue-ranges
+                           (car item) (list (cadr item)) pending queue)))))
         (when (and ngit-blame--report lines)
           (funcall ngit-blame--report origin lines))
         (dolist (range lines)
@@ -399,8 +412,13 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "-c") (setq annotate t))
               ((or (string= a "-M") (and (> (length a) 2) (string-prefix-p "-M" a)))
                (setq move-score (if (= (length a) 2) 20 (string-to-number (substring a 2)))))
-              ((member a '("-CC" "-CCC"))
-               (setq copy-level (if (string= a "-CC") 2 3) copy-score 40 move-score (or move-score 20)))
+              ((or (member a '("-CC" "-CCC"))
+                   (string-match-p "\\`-CC[0-9]+\\'" a)
+                   (string-match-p "\\`-CCC[0-9]+\\'" a))
+               (setq copy-level (if (string-prefix-p "-CCC" a) 3 2)
+                     copy-score (if (string= a (if (= copy-level 3) "-CCC" "-CC"))
+                                    40 (string-to-number (substring a (if (= copy-level 3) 4 3))))
+                     move-score (or move-score 20)))
               ((or (string= a "-C") (and (> (length a) 2) (string-prefix-p "-C" a)))
                (setq copy-level 1 copy-score (if (= (length a) 2) 40 (string-to-number (substring a 2)))
                      move-score (or move-score 20)))
@@ -554,7 +572,12 @@ As in Git, a file does not come from a symbolic link or the reverse."
                   file-width (max file-width (length (aref origin 1)))
                   line-width (max line-width (length (number-to-string (1+ i))))
                   number-width (max number-width (length (number-to-string (1+ (cdr (aref owners i)))))))
-            (unless (string= path (aref origin 1)) (setq show-path t))))
+            (when (and (not (string= path (aref origin 1)))
+                       (or names (not copy-level)
+                           (and (aref origin 4)
+                                (not (string= (aref origin 1)
+                                              (aref (aref origin 4) 1))))))
+              (setq show-path t))))
         (when names (setq show-path t))
         (let ((remaining selected))
           (while remaining
@@ -595,7 +618,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                       (car m) "\t"
                                       (make-string (max 0 (- 10 (ngit-blame--width (cdr m)))) ?\s)
                                       (cdr m) "\t" (number-to-string (1+ ln)) ")"))
-                      (when show-path
+                      (when (and show-path
+                                 (or names (not copy-level)
+                                     (and (aref origin 4)
+                                          (not (string= (aref origin 1)
+                                                        (aref (aref origin 4) 1))))))
                         (ngit--emit " " (aref origin 1) (make-string (- file-width (length (aref origin 1))) ?\s)))
                       (when numbers
                         (let ((n (number-to-string (1+ (cdr (aref owners ln))))))

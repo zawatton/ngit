@@ -5,6 +5,8 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+
 (defun ngit-blame-move--score (line)
   "Return Git's alphanumeric score for LINE."
   (let ((i 0) (n (length line)) (score 0))
@@ -137,6 +139,49 @@ Return (PASSED . REMAIN) in blame range format."
             (setq out (nconc out (ngit-blame-move--tree-files repo bin path)))
           (when (member mode '("100644" "100755" "120000"))
             (push (cons path bin) out)))))
+    (nreverse out)))
+
+(defun ngit-blame-move--regular-origin (repo commit path)
+  "Return COMMIT's regular-file origin at PATH, or nil."
+  (let ((entry (ngit-blame--entry repo (ngit--tree-bin commit) path)))
+    (when (and entry (= (logand (car entry) #o170000) #o100000))
+      (ngit-blame--origin repo commit path))))
+
+(defun ngit-blame-move-copy-candidates (repo child current-path parents level)
+  "Return candidate file origins for copy detection at LEVEL.
+PARENTS are the origins of CHILD's parents."
+  (let ((out nil) (seen (make-hash-table :test 'equal)))
+    (cl-labels ((add-path (commit path)
+                  (when (and path (not (string= path current-path)))
+                    (let ((key (concat (ngit--c-hex commit) ":" path)))
+                      (unless (gethash key seen)
+                        (puthash key t seen)
+                        (let ((origin (ngit-blame-move--regular-origin repo commit path)))
+                          (when origin (push origin out)))))))
+                (add-tree (commit)
+                  (dolist (file (ngit-blame-move--tree-files repo (ngit--tree-bin commit)))
+                    (add-path commit (car file)))))
+      (if (>= level 3)
+          (let ((commits (mapcar (lambda (p) (aref p 0)) parents)))
+            (while commits
+              (let ((commit (pop commits)))
+                (unless (gethash (concat "tree:" (ngit--c-hex commit)) seen)
+                  (puthash (concat "tree:" (ngit--c-hex commit)) t seen)
+                  (add-tree commit)
+                  (ngit-parse-commit-object repo commit)
+                  (setq commits (append commits (ngit--c-orig-parents commit)))))))
+        (dolist (parent parents)
+          (let* ((commit (aref parent 0))
+                 (new-file (not (ngit-blame--entry repo (ngit--tree-bin commit) current-path)))
+                 (all-files (and (>= level 2) new-file)))
+            (if all-files
+                (add-tree commit)
+              (dolist (change (ngit-diff-trees repo (ngit--tree-bin commit)
+                                               (ngit--tree-bin child)))
+                (when (and (/= (aref change 2) 0)
+                           (memq (aref change 1) '(?M ?D ?T ?R)))
+                  (add-path commit (if (= (aref change 1) ?R)
+                                       (aref change 8) (aref change 0))))))))))
     (nreverse out)))
 
 (defun ngit-blame-move-copy-pass (repo parent child current-path new remain minimum level)
