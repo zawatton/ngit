@@ -378,10 +378,10 @@ malformed known flags signal Git's parse-options diagnostic and status."
            (known nil)
            ((equal command "cherry-pick") "")
            ((null format) "")
-           ((member command '("diff" "diff --no-index" "blame"))
+           ((member command '("diff" "diff --no-index" "blame" "annotate"))
             (apply #'format format args))
            (cluster-letter
-            (if (equal command "blame")
+            (if (member command '("blame" "annotate"))
                 (format "error: unknown option `-%c'" cluster-letter)
               (format "error: unknown switch `%c'" cluster-letter)))
            ((and long arg) (format "error: unknown option `%s'" (substring arg 2)))

@@ -23,6 +23,8 @@
   "Non-nil under --root: root commits are not marked as boundaries.")
 (defvar ngit-blame--report nil
   "Function called by --incremental with an origin and its settled ranges.")
+(defvar ngit-blame--command "blame"
+  "Command name used for blame-family diagnostics.")
 (defvar ngit-blame--move-score nil
   "Minimum alphanumeric score for same-file moved lines, or nil.")
 (defvar ngit-blame--copy-level nil
@@ -212,11 +214,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                           (push (pop tail) before))
                         (setq queue (append (nreverse before) (cons po tail)))))))
                 (dolist (group copied)
-                  (let* ((co (ngit-blame--origin repo (car pair) (car group)))
+                  (let* ((co (ngit-blame--origin repo (car group) (cadr group)))
                          (ck (and co (concat (ngit--c-hex (aref co 0)) ":" (aref co 1))))
                          (prior (and ck (gethash ck pending))))
                     (when co
-                      (puthash ck (append (cdr group) prior) pending)
+                      (puthash ck (append (nth 2 group) prior) pending)
                       (unless prior
                         (setq queue (append queue (list co))))))))))))
         (when (and ngit-blame--report lines)
@@ -309,7 +311,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
 
 (defun ngit--blame-usage ()
   (require 'ngit-cli-options)
-  (ngit-cli-options--usage-error "blame" ""))
+  (ngit-cli-options--usage-error ngit-blame--command ""))
 
 (defun ngit-blame--merge-heads (repo)
   "Return the commits of an unfinished merge."
@@ -377,12 +379,13 @@ As in Git, a file does not come from a symbolic link or the reverse."
         (abbrev nil) (positional nil) (explicit nil) (textconv t)
         (root 'unset) (names nil) (numbers nil) (incremental nil) (progress nil) (contents nil)
         (long nil) (stamp nil) (blank nil) (annotate nil) (date-spec nil) (minimal nil)
+        (score-debug nil)
         (move-score nil) (copy-score 40) (copy-level nil))
     (while args
       (when (member (car args) '("-CC" "-CCC"))
-        (let ((count (length (car args))))
+        (let ((count (if (string= (car args) "-CC") 2 3)))
           (setq args (append (make-list count "-C") (cdr args)))))
-      (setq args (ngit--short-options args "blame" "sewefnltbcp" "L" '((?M) (?C))))
+      (setq args (ngit--short-options args ngit-blame--command "sewefnltbcp" "L" '((?M) (?C))))
       (let ((a (pop args)))
         (cond ((ngit--end-of-options-p a)
                ;; Blame records parse-options' stopping position even when
@@ -407,6 +410,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((member a '("-e" "--show-email")) (setq email t))
               ((string= a "--no-show-email") (setq email nil))
               ((member a '("-f" "--show-name")) (setq names t))
+              ((string= a "--no-show-name") (setq names nil))
               ((member a '("-n" "--show-number")) (setq numbers t))
               ((string= a "-l") (setq long t))
               ((string= a "-t") (setq stamp t))
@@ -435,35 +439,40 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--contents")
                (unless args
                  (require 'ngit-cli-options)
-                 (ngit-cli-options--missing-option-value "blame" a))
+                 (ngit-cli-options--missing-option-value ngit-blame--command a))
                (setq contents (pop args)))
               ((string= a "--line-porcelain") (setq porcelain t line-porcelain t))
               ((member a '("--porcelain" "-p")) (setq porcelain t))
               ((string= a "-w") (setq space t))
+              ((string= a "--score-debug") (setq score-debug t))
+              ((string= a "--no-score-debug") (setq score-debug nil))
               ((string= a "-M") (setq move-score 20))
               ((and (string-prefix-p "-M" a) (> (length a) 2)
                     (string-match-p "\\`[0-9]+\\'" (substring a 2)))
                (setq move-score (string-to-number (substring a 2))))
-              ((string= a "-C") (setq copy-level (1+ (or copy-level 0)) copy-score 40))
+              ((string= a "-C")
+               (setq copy-level (min 3 (1+ (or copy-level 0))) copy-score 40)
+               (unless move-score (setq move-score 20)))
               ((and (string-prefix-p "-C" a) (> (length a) 2)
                     (string-match-p "\\`[0-9]+\\'" (substring a 2)))
-               (setq copy-level (1+ (or copy-level 0))
-                     copy-score (string-to-number (substring a 2))))
+               (setq copy-level (min 3 (1+ (or copy-level 0)))
+                     copy-score (string-to-number (substring a 2)))
+               (unless move-score (setq move-score 20)))
               ((string= a "--textconv") (setq textconv t))
               ((string= a "--no-textconv") (setq textconv nil))
               ((string= a "-L")
                (unless args
                  (require 'ngit-cli-options)
-                 (ngit-cli-options--missing-option-value "blame" a))
+                 (ngit-cli-options--missing-option-value ngit-blame--command a))
                (push (pop args) ranges))
               ((string-prefix-p "-L" a) (push (substring a 2) ranges))
               ((string-prefix-p "--abbrev=" a) (setq abbrev (string-to-number (substring a 9))))
               ((string= a "-"))
               ((string-prefix-p "-" a)
                (require 'ngit-cli-options)
-               (ngit-cli-options--missing-if-required "blame" a args)
+               (ngit-cli-options--missing-if-required ngit-blame--command a args)
                (or (ngit-cli-options--option-error
-                    "blame" a "error: unknown option `%s'" a)
+                    ngit-blame--command a "error: unknown option `%s'" a)
                    (ngit--die "unsupported blame option %s" a)))
               (t (setq positional (append positional (list a)))))))
     (when date-spec (ngit-parse-date-mode date-spec))
@@ -605,6 +614,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                         ((and (aref origin 5) (not annotate))
                                          (concat "^" (substring h 0 (1- width))))
                                         (t (substring h 0 width)))))
+                    (when score-debug
+                      (let ((score 0))
+                        (dolist (line-index group)
+                          (setq score (+ score (length (aref lines line-index)))))
+                        (ngit--emit " " (number-to-string score))))
                     (if annotate
                         (let ((m (gethash h metadata)))
                           (ngit--emit "\t("
@@ -628,6 +642,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (when (or (= (length text) 0) (/= (aref text (1- (length text))) ?\n)) (ngit--emit "\n")))
                   (setq first nil)))))))
       0)))
+
+(defun ngit-cmd-annotate (repo args)
+  "Run blame options ARGS with git-annotate's default output style."
+  (let ((ngit-blame--command "annotate"))
+    (ngit-cmd-blame repo (cons "-c" args))))
 
 (provide 'ngit-blame)
 ;;; ngit-blame.el ends here

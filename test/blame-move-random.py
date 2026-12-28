@@ -84,6 +84,8 @@ def case(seed, ngit):
                     ["blame", "-C", "f"], ["blame", "-C40", "f"],
                     ["blame", "-CC", "f"], ["blame", "-CCC", "f"],
                     ["blame", "-C", "--show-name", "f"],
+                    ["blame", "-wM", "f"], ["annotate", "f"],
+                    ["annotate", "-M", "f"], ["annotate", "-C", "f"],
                     ["blame", "-M", "-L", span, "HEAD", "--", "f"],
                     ["blame", "-M", "-p", "HEAD", "--", "f"]]
         for number, args in enumerate(commands):

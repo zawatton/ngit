@@ -3651,16 +3651,22 @@
 
 (defun ngit-cli--usage-text (command)
   "Return static Git usage text for COMMAND, or nil when Git emits none."
-  (let ((entry (or (assoc command ngit-cli--captured-usage-texts)
-                   (assoc command ngit-cli--usage-texts))))
-    (when entry (apply #'concat (cdr entry)))))
+  (let* ((source (if (equal command "annotate") "blame" command))
+         (entry (or (assoc source ngit-cli--captured-usage-texts)
+                    (assoc source ngit-cli--usage-texts)))
+         (usage (and entry (apply #'concat (cdr entry)))))
+    (if (and usage (equal command "annotate"))
+        (replace-regexp-in-string "usage: git blame" "usage: git annotate" usage t t)
+      usage)))
 
 (defun ngit-cli--usage-stream (command)
   "Return `stdout' or `stderr' for COMMAND's Git -h output."
-  (cdr (assoc command ngit-cli--captured-usage-streams)))
+  (cdr (assoc (if (equal command "annotate") "blame" command)
+              ngit-cli--captured-usage-streams)))
 
 (defun ngit-cli--completion-option-names (command)
   "Return Git's static long-option completion names for COMMAND."
+  (setq command (if (equal command "annotate") "blame" command))
   (append (if (equal command "rev-parse")
               (delete "--git-completion-helper-all"
                       (copy-sequence (cdr (assoc command ngit-cli--completion-options))))
