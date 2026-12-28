@@ -144,9 +144,12 @@ run_diff_files, run_diff_index, and builtin_diff_tree entry points."
          (status (car captured))
          (text (cdr captured)))
     (when ngit-diff-format--line-prefix
-      (ngit-diff-format--check-nul-prefix text ngit-diff-format--line-prefix)
-      (setq text (ngit-diff-format--line-prefix-text
-                  text ngit-diff-format--line-prefix)))
+      (setq text
+            (if (string-search "\0" text)
+                (ngit-diff-format--line-prefix-zero-text
+                 text ngit-diff-format--line-prefix args)
+              (ngit-diff-format--line-prefix-text
+               text ngit-diff-format--line-prefix))))
     (if output
         (progn
           (require 'ngit-write)
@@ -324,12 +327,44 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
     )
     text))
 
-(defun ngit-diff-format--check-nul-prefix (text prefix)
-  "Die when PREFIX would be applied to TEXT holding NUL-terminated records.
-diff.c and log-tree.c emit the line prefix around -z records, which a
-newline-based prefixer cannot place."
-  (when (and (not (string-empty-p prefix)) (string-search "\0" text))
-    (ngit--die "ngit: unsupported argument --line-prefix with -z")))
+(defun ngit-diff-format--line-prefix-zero-text (text prefix args)
+  "Prefix each -z output record in TEXT with PREFIX, following ARGS format.
+Names following a name-status, raw, or numstat record are fields of that
+record and do not receive a separate line prefix."
+  (let* ((format (cond ((member "--name-status" args) 'name-status)
+                       ((member "--name-only" args) 'name-only)
+                       ((member "--numstat" args) 'numstat)
+                       ((member "--raw" args) 'raw)
+                       (t 'name-only)))
+         (size (length text)) (pos 0) (parts nil))
+    (cl-labels ((field ()
+                  (let ((end (or (string-search "\0" text pos) size)))
+                    (prog1 (substring text pos (min size (1+ end)))
+                      (setq pos (min size (1+ end)))))))
+      (while (< pos size)
+        (let ((record (field)))
+          (push prefix parts)
+          (push record parts)
+          (pcase format
+            ('name-only nil)
+            ('name-status
+             (let ((status (string-remove-suffix "\0" record)))
+               (setq record (field)) (push record parts)
+               (when (and (> (length status) 0)
+                          (memq (aref status 0) '(?R ?C)))
+                 (setq record (field)) (push record parts))))
+            ('raw
+             (let* ((header (string-remove-suffix "\0" record))
+                    (status (car (last (split-string header " ")))))
+               (setq record (field)) (push record parts)
+               (when (and status (> (length status) 0)
+                          (memq (aref status 0) '(?R ?C)))
+                 (setq record (field)) (push record parts))))
+            ('numstat
+             (when (string-suffix-p "\t\0" record)
+               (setq record (field)) (push record parts)
+               (setq record (field)) (push record parts))))))
+      (apply #'concat (nreverse parts)))))
 
 (defun ngit-diff-format--line-prefix-text (text prefix)
   "Prepend PREFIX to every newline-terminated or unterminated TEXT line."
