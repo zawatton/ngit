@@ -208,6 +208,59 @@ def one_mailinfo(seed, case, ngit, git, keep):
         raise
 
 
+def one_patch_id(seed, case, ngit, git, keep):
+    rng = random.Random("%s:patch-id:%d" % (seed, case))
+    top = fresh()
+    try:
+        source = os.path.join(top, "source")
+        os.mkdir(source)
+        object_format = rng.choice(["sha1", "sha256"])
+        run(["git", "init", "-q", "--object-format=" + object_format], source)
+        run(["git", "config", "user.name", "A"], source)
+        run(["git", "config", "user.email", "a@example.test"], source)
+        paths = ["f", "g", "space name", "café", "tab\tname"]
+        for name in paths[:rng.randrange(1, 4)]:
+            with open(os.path.join(source, name), "w", encoding="utf-8") as f:
+                f.write("base %d\nkeep %d\nend\n" % (case, rng.randrange(8)))
+        run(["git", "add", "-A"], source)
+        run(["git", "commit", "-qm", "base"], source)
+        for name in paths:
+            full = os.path.join(source, name)
+            if os.path.exists(full) and rng.random() < .7:
+                with open(full, "a", encoding="utf-8") as f:
+                    f.write("new %d\n" % rng.randrange(9))
+        if rng.random() < .3:
+            with open(os.path.join(source, paths[0]), "a", encoding="utf-8") as f:
+                f.write("mail-format %d\n" % case)
+            run(["git", "add", "-A"], source)
+            run(["git", "commit", "-qm", "change"], source)
+            _, patch, _ = run(["git", "format-patch", "--stdout", "-1"], source)
+        else:
+            _, patch, _ = run(["git", "diff"], source)
+        opts = [rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else []
+        results = []
+        for tool, label in ((git, "git"), (ngit, "ngit")):
+            folder = os.path.join(top, label)
+            os.mkdir(folder)
+            run(["git", "init", "-q", "--object-format=" + object_format], folder)
+            results.append(run([tool, "patch-id"] + opts, folder, patch))
+        if results[0] == results[1]:
+            return True, top, ["patch-id"] + opts, results, []
+        print("seed %s case %d patch-id args=%r input=%r" % (seed, case, opts, patch[:700]))
+        for label, x, y in zip(("status", "stdout", "stderr"), results[0], results[1]):
+            if x != y:
+                print("  %s git=%r ngit=%r" % (label, x if isinstance(x, int) else x[:300], y if isinstance(y, int) else y[:300]))
+        if keep:
+            print("  kept %s" % top)
+        else:
+            shutil.rmtree(top)
+        return False, top, ["patch-id"] + opts, results, []
+    except Exception:
+        if not keep:
+            shutil.rmtree(top, ignore_errors=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
@@ -215,7 +268,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=100)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--commands", default="mailsplit,mailinfo")
+    parser.add_argument("--commands", default="mailsplit,mailinfo,patch-id")
     a = parser.parse_args()
     seeds = []
     for part in a.seeds.split(","):
@@ -234,7 +287,8 @@ def main():
             case = 0
             continue
         command = random.Random("%s:%d:command" % (seed, case)).choice(a.commands.split(","))
-        ok, *_ = (one_mailinfo if command == "mailinfo" else one)(seed, case, ngit, git, a.keep)
+        runner = {"mailinfo": one_mailinfo, "patch-id": one_patch_id}.get(command, one)
+        ok, *_ = runner(seed, case, ngit, git, a.keep)
         total += 1
         failed += not ok
         case += 1
