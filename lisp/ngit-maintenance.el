@@ -68,7 +68,7 @@
          0
        (require 'ngit-transport)
        (ngit-cmd-fetch repo '("--all" "--prefetch" "--quiet"))))
-    ("loose-objects" (ngit-cmd-repack repo '("-d" "-q")))
+    ("loose-objects" (ngit-cmd-repack repo '("-d" "-q" "-n")))
     ("incremental-repack"
      (require 'ngit-multi-pack-index)
      (ngit-cmd-multi-pack-index repo '("write"))
@@ -151,6 +151,10 @@
 (defun ngit-maintenance--register (repo path)
   (require 'ngit-config-cmd)
   (let ((target (ngit-maintenance--repo-path repo)))
+    ;; Git makes the repository opt in to scheduled maintenance before adding
+    ;; its path to the global registry.
+    (ngit-cmd-config-write repo '("--local" "maintenance.auto" "false"))
+    (ngit-cmd-config-write repo '("--local" "maintenance.strategy" "incremental"))
     (unless (seq-some (lambda (entry)
                         (and (string= (car entry) "maintenance.repo")
                              (equal (string-trim (or (cdr entry) "")) target)))

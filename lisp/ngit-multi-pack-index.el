@@ -236,13 +236,32 @@
       (ngit--die-with 129 ""))
     (cond
      ((equal sub "write")
-      (let ((stdin-packs nil) (selected nil))
+      (let ((stdin-packs nil) (selected nil) (preferred-pack nil) (bitmap nil))
         (while args
           (let ((arg (pop args)))
             (cond ((equal arg "--stdin-packs") (setq stdin-packs t))
                   ((equal arg "--no-stdin-packs") (setq stdin-packs nil))
+                  ((equal arg "--bitmap") (setq bitmap t))
+                  ((equal arg "--no-bitmap") (setq bitmap nil))
+                  ((string-prefix-p "--preferred-pack=" arg)
+                   (setq preferred-pack (substring arg 17)))
+                  ((equal arg "--preferred-pack")
+                   (unless args
+                     (ngit--die-with 129 "error: option `--preferred-pack' requires a value"))
+                   (setq preferred-pack (pop args)))
                   ((or (equal arg "--progress") (equal arg "--no-progress")))
                   (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
+        (when (and preferred-pack
+                   (not (member preferred-pack
+                                (mapcar (lambda (pack)
+                                          (let ((base (file-name-sans-extension
+                                                       (file-name-nondirectory (aref pack 1)))))
+                                            (if (string-prefix-p "pack-" base)
+                                                (substring base 5) base)))
+                                        (ngit-repo-packs repo)))))
+          (ngit-native-write-stderr
+           (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
+        (ignore bitmap)
         (when stdin-packs
           (setq selected
                 (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
@@ -253,7 +272,15 @@
           (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))
           (ngit--midx-forget repo)
           0)))
-     ((and (equal sub "verify") (null args))
+     ((equal sub "verify")
+      (while args
+        (let ((arg (pop args)))
+          (unless (member arg '("--progress" "--no-progress"))
+            (ngit-native-write-stderr
+             (concat (format "error: unknown option `%s'\n"
+                             (if (string-prefix-p "--" arg) (substring arg 2) arg))
+                     ngit-multi-pack-index--verify-usage "\n"))
+            (ngit--die-with 129 ""))))
       (let ((failure (ngit-multi-pack-index--verify-file
                       (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))))
         (when failure
@@ -261,7 +288,15 @@
           (ngit--die-with 1 ""))
         0))
      ((and (equal sub "expire") (null args))
-      (ngit-multi-pack-index--expire repo))
+        (let ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo))))
+        (if (file-exists-p path)
+            (ngit-multi-pack-index--expire repo)
+          0)))
+     ((equal sub "expire")
+      (ngit-native-write-stderr
+       (concat (format "error: unknown option `%s'\n" (car args))
+               ngit-multi-pack-index--expire-usage))
+      (ngit--die-with 129 ""))
      ((equal sub "repack")
       (let ((batch-size nil))
         (while args
@@ -279,8 +314,16 @@
                 (unless (and value (string-match-p "\\`[0-9]+\\'" value))
                   (ngit--die-with 129 "fatal: option '--batch-size' requires a value"))
                 (setq batch-size (string-to-number value))))
-             (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
-      (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
+             (t
+              (ngit-native-write-stderr
+               (concat (format "error: unknown option `%s'\n"
+                               (if (string-prefix-p "--" arg) (substring arg 2) arg))
+                       ngit-multi-pack-index--repack-usage "\n"))
+              (ngit--die-with 129 "")))))
+      (let ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo))))
+        (if (not (file-exists-p path))
+            0
+          (let* ((path path)
              (failure (ngit-multi-pack-index--verify-file path))
              (data (ngit-native-read-file path (ngit-native-file-size path)))
              (chunks (aref data 6)) (entries (make-hash-table :test 'equal))
@@ -328,7 +371,7 @@
                   (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
                 (ngit-unlock lock))
               (ngit--midx-forget repo)))
-          0))))
+          0))))))
      (t (ngit--emit ngit-multi-pack-index--usage)
         (ngit--die-with 129 "")))))
 

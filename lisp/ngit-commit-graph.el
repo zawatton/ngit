@@ -55,8 +55,11 @@
   "Return the 32-bit Murmur3 hash of BYTES with SEED."
   (let ((h seed) (i 0) (n (length bytes)))
     (while (<= (+ i 4) n)
-      (let ((k (logior (aref bytes i) (ash (aref bytes (+ i 1)) 8)
-                       (ash (aref bytes (+ i 2)) 16) (ash (aref bytes (+ i 3)) 24))))
+      (let ((k 0))
+        (dotimes (j 4)
+          (let ((byte (aref bytes (+ i j))))
+            (when (> byte 127) (setq byte (- byte 256)))
+            (setq k (logior k (ash byte (* j 8))))))
         (setq k (logand #xffffffff (* k #xcc9e2d51)))
         (setq k (logand #xffffffff (logior (ash k 15) (ash k -17)))
               k (logand #xffffffff (* k #x1b873593))
@@ -420,8 +423,10 @@
                             (string-prefix-p (substring arg 2) "changed-paths")))
                    (setq changed-paths t))
                   ((equal arg "--no-changed-paths") (setq changed-paths nil))
-                  ((or (equal arg "--split") (equal arg "--split=no-merge"))
+                  ((or (equal arg "--split")
+                       (member arg '("--split=no-merge" "--split=replace")))
                    (setq split t))
+                  ((member arg '("--progress" "--no-progress")) nil)
                   ((equal arg "--no-split") (setq split nil))
                   ((string-prefix-p "--object-dir=" arg)
                    (setq object-dir-name (substring arg 13)
@@ -453,6 +458,7 @@
         (when old-oids
           (setq roots (append old-oids roots))
           (unless source (setq source 'append)))
+        (unless source (setq source 'reachable))
         (when source
           (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
             (ngit--die "fatal: could not find object directory matching %s" object-dir-name))

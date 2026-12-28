@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Run the hand-authored pack and maintenance option matrix against Git."""
+import os
+import shutil
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+GIT = "/tmp/git-ref/bin/git"
+NGIT = str(ROOT / "bin/ngit")
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           GIT_AUTHOR_NAME="Hand Case", GIT_AUTHOR_EMAIL="hand@example.test",
+           GIT_COMMITTER_NAME="Hand Case", GIT_COMMITTER_EMAIL="hand@example.test",
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat")
+
+
+def run(program, cwd, args, data=b"", env=ENV):
+    return subprocess.run([program] + args, cwd=cwd, env=env, input=data,
+                          capture_output=True, timeout=60)
+
+
+def state(repo):
+    found = []
+    for parent, dirs, files in os.walk(repo):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(parent, name)
+            rel = os.path.relpath(path, repo)
+            if (rel.replace(os.sep, "/").startswith(".git/objects/pack/") and
+                    name.endswith((".pack", ".idx", ".rev"))):
+                continue
+            if os.path.islink(path):
+                found.append((rel, "link", os.readlink(path)))
+            else:
+                with open(path, "rb") as stream:
+                    content = stream.read()
+                if rel == "global-config":
+                    content = content.replace(repo.encode(), b"<repo>")
+                if rel.replace(os.sep, "/").endswith("objects/info/packs"):
+                    # Pack checksums depend on compression and repack options.
+                    # Compare the advertised pack count; object identity and
+                    # types are compared independently below.
+                    content = (b"P <pack>.pack\n" *
+                               sum(line.startswith(b"P ")
+                                   for line in content.splitlines()))
+                found.append((rel, "file", content))
+    objects = run(GIT, repo, ["cat-file", "--batch-all-objects",
+                              "--batch-check=%(objectname) %(objecttype)"]).stdout.splitlines()
+    return found, sorted(objects)
+
+
+def make_fixture(base):
+    os.mkdir(base)
+    run(GIT, base, ["init", "-q", "-b", "main"])
+    run(GIT, base, ["config", "gc.auto", "0"])
+    for i, name in enumerate(("one file", "é_日本", "line\nname")):
+        with open(os.path.join(base, name), "wb") as stream:
+            stream.write(("file %d\n" % i).encode())
+        run(GIT, base, ["add", "-A"])
+        made = run(GIT, base, ["commit", "-qm", "hand %d" % i])
+        if made.returncode:
+            raise RuntimeError(made.stderr.decode(errors="replace"))
+    run(GIT, base, ["repack", "-ad"])
+    packdir = os.path.join(base, ".git", "objects", "pack")
+    commit_pack = next(n for n in sorted(os.listdir(packdir)) if n.endswith(".pack"))
+    oid = run(GIT, base, ["hash-object", "-w", "--stdin"], b"manual loose object\n").stdout.strip()
+    run(GIT, base, ["pack-objects", ".git/objects/pack/pack"], oid + b"\n")
+    return commit_pack
+
+
+def main():
+    outer = os.getcwd()
+    base = os.path.join(outer, "base")
+    commit_pack = make_fixture(base)
+    sha256 = os.path.join(outer, "sha256")
+    os.mkdir(sha256)
+    run(GIT, sha256, ["init", "-q", "--object-format=sha256"])
+    with open(os.path.join(sha256, "sha256-file"), "wb") as stream:
+        stream.write(b"sha256 hand case\n")
+    run(GIT, sha256, ["add", "sha256-file"])
+    run(GIT, sha256, ["commit", "-qm", "sha256 fixture"])
+    run(GIT, sha256, ["repack", "-ad"])
+    sha_packdir = os.path.join(sha256, ".git", "objects", "pack")
+    sha_idx = next(n for n in os.listdir(sha_packdir) if n.endswith(".idx"))
+    with open(os.path.join(sha_packdir, sha_idx), "rb") as stream:
+        sha_index = stream.read()
+    packdir = os.path.join(base, ".git", "objects", "pack")
+    packname = commit_pack
+    idxname = packname[:-5] + ".idx"
+    with open(os.path.join(packdir, packname), "rb") as stream:
+        pack = stream.read()
+    with open(os.path.join(packdir, idxname), "rb") as stream:
+        index = stream.read()
+    head = run(GIT, base, ["rev-parse", "HEAD"]).stdout.strip()
+    rows = []
+    table = ROOT / "test/packs-manual-cases.tsv"
+    for line in table.read_text(encoding="utf-8").splitlines()[1:]:
+        case, invocation, condition = line.split("\t", 2)
+        command = shlex.split(invocation)
+        rows.append((case, command, condition))
+    failures = 0
+    executed = 0
+    for case, command, condition in rows:
+        wanted = os.environ.get("PACKS_HAND_ONLY")
+        if wanted and case not in wanted.split(","):
+            continue
+        ref = os.path.join(outer, "git-" + case)
+        ngit = os.path.join(outer, "ngit-" + case)
+        shutil.copytree(base, ref)
+        shutil.copytree(base, ngit)
+        args = command[1:]
+        args = [a.replace("<pack-size>", str(len(pack)))
+                 .replace("<dir>", "no-such-objects")
+                 .replace("<missing-dir>", "missing-output-folder")
+                 .replace("<pack>", packname[:-5])
+                 .replace("<pack-id>", "missing-pack")
+                 .replace("<index-file>", "manual.idx")
+                 .replace("<pack-file>", os.path.join(".git", "objects", "pack", packname))
+                 for a in args]
+        args = [a.replace("--object-dir=no-such-objects",
+                          "--object-dir=" + os.path.join(ref, ".git", "objects"))
+                if a == "--object-dir=no-such-objects" else a for a in args]
+        ngit_args = [a.replace("--object-dir=" + os.path.join(ref, ".git", "objects"),
+                               "--object-dir=" + os.path.join(ngit, ".git", "objects"))
+                     for a in args]
+        if command[0] == "multi-pack-index" and args and args[0].startswith("--object-dir="):
+            args = ["--object-dir=" + os.path.join(ref, ".git", "objects")] + args[1:]
+            ngit_args = ["--object-dir=" + os.path.join(ngit, ".git", "objects")] + args[1:]
+        if command[0] == "maintenance" and command[1] in ("start", "stop"):
+            continue
+        executed += 1
+        if "--stdin-packs" in args:
+            data = (idxname + "\n").encode()
+        elif "--stdin-commits" in args:
+            data = head + b"\n"
+        elif command[0] in ("show-index", "unpack-objects"):
+            data = (sha_index if command[0] == "show-index" and
+                    any("sha256" in arg for arg in args) else index) if command[0] == "show-index" else pack
+        elif command[0] == "index-pack" and "--stdin" in args:
+            data = pack
+        else:
+            data = b""
+        ref_env = dict(ENV, GIT_CONFIG_GLOBAL=os.path.join(ref, "global-config"))
+        ngit_env = dict(ENV, GIT_CONFIG_GLOBAL=os.path.join(ngit, "global-config"))
+        if case == "maintenance-07":
+            run(GIT, ref, ["maintenance", "register"], env=ref_env)
+            run(NGIT, ngit, ["maintenance", "register"], env=ngit_env)
+        a = run(GIT, ref, [command[0]] + args, data, ref_env)
+        b = run(NGIT, ngit, [command[0]] + ngit_args, data, ngit_env)
+        ref_state = state(ref)
+        ngit_state = state(ngit)
+        same = ((a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr)
+                and ref_state == ngit_state)
+        if not same:
+            failures += 1
+            print("FAIL " + case + " " + repr(command[1:]), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:500], a.stderr[:500]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:500], b.stderr[:500]), file=sys.stderr)
+            if ref_state != ngit_state:
+                print("state files differ: " + repr([x[0] for x in ref_state[0]
+                                                       if x not in ngit_state[0]][:8]),
+                      file=sys.stderr)
+                for item in ref_state[0]:
+                    if item[0].endswith("objects/info/packs") and item not in ngit_state[0]:
+                        print("git info/packs " + repr(item[2]), file=sys.stderr)
+                for item in ngit_state[0]:
+                    if item[0].endswith("objects/info/packs") and item not in ref_state[0]:
+                        print("ngit info/packs " + repr(item[2]), file=sys.stderr)
+                print("object ids: git=%d ngit=%d" %
+                      (len(ref_state[1]), len(ngit_state[1])), file=sys.stderr)
+    scheduler = subprocess.run(["python3", "/tmp/reap.py", "sh",
+                                str(ROOT / "test/maintenance-scheduler.sh")],
+                               env=ENV, capture_output=True, timeout=60)
+    if scheduler.returncode:
+        failures += 1
+        print("FAIL maintenance-start-stop-fake-scheduler", file=sys.stderr)
+        print(scheduler.stdout.decode(errors="replace")[:180], file=sys.stderr)
+        print(scheduler.stderr.decode(errors="replace")[:180], file=sys.stderr)
+    print("packs-manual-cases: %d hand cases, %d differences" % (executed + 2, failures))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

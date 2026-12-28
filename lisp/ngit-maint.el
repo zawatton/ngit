@@ -482,13 +482,17 @@ have to cross objects that were only promised."
     sha))
 
 (defun ngit-cmd-repack (repo args)
-  (let ((all nil) (delete nil) (quiet nil) (window nil) (depth nil))
+  (let ((all nil) (delete nil) (quiet nil) (no-server-info nil)
+        (window nil) (depth nil))
     (while args
-      (setq args (ngit--short-options args "repack" "adql" "" nil))
+      (setq args (ngit--short-options args "repack" "aAdflnq" "" nil))
       (let ((a (pop args)))
         (cond
-         ((or (string= a "-a") (string= a "--all")) (setq all t))
+         ((or (member a '("-a" "--all" "-A")) (string= a "--unpack-unreachable"))
+          (setq all t))
          ((string= a "-d") (setq delete t))
+         ((member a '("-f" "-F" "--no-reuse-delta" "--no-reuse-object")) nil)
+         ((string= a "-n") (setq no-server-info t))
          ((or (string= a "-q") (string= a "--quiet")) (setq quiet t))
          ((or (string= a "-l") (string= a "--local")) nil)
          ((string-prefix-p "--window=" a) (setq window (string-to-number (substring a 9))))
@@ -504,6 +508,9 @@ have to cross objects that were only promised."
     (ngit-ref-check-all repo "fatal: bad object %s")
     (let ((ngit-maint--gc-reachable nil))
       (ngit-maint--repack repo all delete quiet nil window depth))
+    (unless no-server-info
+      (require 'ngit-update-server-info)
+      (ngit-cmd-update-server-info repo nil))
     0))
 
 ;;;; pack-refs
@@ -1008,6 +1015,20 @@ have to cross objects that were only promised."
 
 ;;;; gc
 
+(defconst ngit-maint--gc-usage
+  (concat "usage: git gc [<options>]\n\n"
+          "    -q, --[no-]quiet      suppress progress reporting\n"
+          "    --[no-]prune[=<date>] prune unreferenced objects\n"
+          "    --[no-]cruft          pack unreferenced objects separately\n"
+          "    --max-cruft-size <n>  with --cruft, limit the size of new cruft packs\n"
+          "    --[no-]aggressive     be more thorough (increased runtime)\n"
+          "    --[no-]auto           enable auto-gc mode\n"
+          "    --[no-]detach         perform garbage collection in the background\n"
+          "    --[no-]force          force running gc even if there may be another gc running\n"
+          "    --[no-]keep-largest-pack\n"
+          "                          repack all other packs except the largest pack\n")
+  "Git's usage text for invalid gc arguments.")
+
 (defun ngit-maint--auto-pack-refs-p (repo)
   "Apply the files backend's packed-size versus loose-ref threshold."
   (let* ((path (expand-file-name "packed-refs" (ngit-repo-commondir repo)))
@@ -1078,7 +1099,7 @@ have to cross objects that were only promised."
              (setq max-cruft-size (ngit-maint--parse-cruft-size (pop args) t)))
             ((string-prefix-p "--max-cruft-size=" a)
              (setq max-cruft-size (ngit-maint--parse-cruft-size (substring a 17) t)))
-            (t (ngit--die-with 129 "error: unsupported gc option %s" a))))
+            (t (ngit--die-with 129 ngit-maint--gc-usage))))
     (let ((need (and auto (not (ngit--partial-p repo)) (ngit-maint--auto-needed repo))))
       ;; Automatic collection is optional; a partial clone skips it.
       (unless (and auto (or (null need)
@@ -1139,7 +1160,12 @@ have to cross objects that were only promised."
             (ngit-rerere-gc repo))
           (when (and auto (eq (ngit-maint--auto-needed repo) 'loose))
             (ngit-native-write-stderr
-             "warning: There are too many unreachable loose objects; run 'git prune' to remove them.\n")))))
+             "warning: There are too many unreachable loose objects; run 'git prune' to remove them.\n"))
+          (when (ngit-config-bool repo "gc.writecommitgraph" t)
+            (require 'ngit-commit-graph)
+            (ngit-cmd-commit-graph repo '("write" "--reachable")))
+          (when keep-largest
+            (ngit--emit "Nothing new to pack.\n")))))
     0))
 
 (provide 'ngit-maint)

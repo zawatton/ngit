@@ -155,7 +155,8 @@
             (ngit-repo-adjust-shared-permissions repo reverse-file)))))))
 
 (defun ngit-clone-local--server-info (repo)
-  (let ((info (expand-file-name "info/" (ngit-repo-commondir repo))) refs)
+  (let ((info (expand-file-name "info/" (ngit-repo-commondir repo)))
+        (packdir (expand-file-name "pack" (ngit--objects-dir repo))) refs)
     (dolist (ref (ngit-list-refs repo))
       (let ((name (car ref)) (oid (nth 1 ref)))
         (when oid
@@ -167,8 +168,8 @@
     (ngit-write-file (expand-file-name "refs" info) (apply #'concat (nreverse refs)))
     (ngit-write-file
      (expand-file-name "info/packs" (ngit--objects-dir repo))
-     (concat (mapconcat (lambda (pack) (concat "P " (file-name-nondirectory (aref pack 0)) "\n"))
-                        (ngit-repo-packs repo) "")
+     (concat (mapconcat (lambda (path) (concat "P " (file-name-nondirectory path) "\n"))
+                        (directory-files packdir t "\\.pack\\'" t) "")
              "\n"))))
 
 (defun ngit-clone-local-dissociate (repo roots)

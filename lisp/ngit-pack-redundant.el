@@ -140,6 +140,8 @@
          ((string= arg "--verbose") (setq verbose t))
          ((string= arg "--alt-odb") (setq alt-odb t))
          ((string= arg "--all") (setq all t))
+         ((string= arg "--")
+          (while args (push (pop args) files)))
          ((and (string-prefix-p "-" arg) (not (string= arg "-")))
           (ngit-native-write-stderr ngit-pack-redundant--usage)
           (ngit--die-with 129 ""))
