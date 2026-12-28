@@ -28,7 +28,11 @@ def one_case(ngit, seed, keep):
             p = run(args, root)
             if p.returncode: raise RuntimeError(p.stderr.decode())
         for i in range(rng.randrange(1, 8)):
-            if rng.randrange(3):
+            if os.path.exists(os.path.join(source, "file")) and rng.randrange(5) == 0:
+                os.unlink(os.path.join(source, "file"))
+                p = run(["git", "-C", source, "add", "-A"], root)
+                if p.returncode: raise RuntimeError(p.stderr.decode())
+            elif rng.randrange(3):
                 with open(os.path.join(source, "file"), "wb") as f:
                     f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(1, 40))))
                 p = run(["git", "-C", source, "add", "file"], root)
