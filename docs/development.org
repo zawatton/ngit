@@ -234,6 +234,11 @@ networking disabled and image pulls disabled.
   comes near its edge.  Its scripts must equal those of
   =ngit-xdiff--diff-script= on the whole files; =test/blame-random.py=
   checks that.
+- =lisp/ngit-blame-range.el= — cold blame options for revision boundaries,
+  first-parent and reverse traversal, date limits, and line or age colors.
+  The blame command loads it only when one of those options or the coloring
+  setting is requested. =test/blame-range-random.py= compares these modes
+  with Git on random histories.
 - Refs and config listing: a single name is searched in the packed-refs text
   before the file is parsed; listing reads files only for loose and
   per-worktree names; packed object types come from entry headers; sort keys
@@ -773,6 +778,7 @@ python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random opti
 python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files, blame, name-rev, status, clean, gc and apply --reject
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
+python3 test/blame-range-random.py NGIT --seeds S --seconds N [--keep]  # blame range and color options
 python3 test/blame-random.py --negative          # the same must fail on broken copies
 python3 test/refs-random.py [SEED] [--count N]   # git vs ngit ref listing, config reading and writes on random repositories
 python3 test/refs-random.py --negative           # the same must fail on broken copies
