@@ -201,6 +201,16 @@
             (ngit-fast-export--blob repo bin marks))
           (ngit-quote-path (ngit-fast-export--anon-path path))))
 
+(defun ngit-fast-export--path-present-p (repo hex path-items)
+  (let* ((parsed (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex)))))
+         (tree (ngit-header parsed "tree"))
+         (found nil))
+    (ngit--flatten-tree repo (ngit-unhex tree) ""
+                        (lambda (path _mode _bin)
+                          (when (ngit-pathspec-match-p path-items path)
+                            (setq found t))))
+    found))
+
 (defun ngit-fast-export--ref-info (repo args)
   "Return (DESTINATION-REF TAG-OBJECT TAG-NAME) for ARGS."
   (let* ((head (ngit-read-ref repo "HEAD"))
@@ -535,7 +545,7 @@
                (exact-mark (gethash target commit-mark))
                (mark (or exact-mark
                          (and path-items
-                              (ngit-fast-export--parent-mark repo commit-mark target)))))
+                              (ngit-fast-export--parent-mark repo path-commit-mark target)))))
           (when (and tag path-items (not exact-mark)
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (setq all-tag-error (cons oid tag)))
@@ -553,7 +563,7 @@
               (mapped-ref (ngit-fast-export--map-ref (car entry) refspecs))
               (mark (or (gethash (cdr entry) commit-mark)
                         (and path-items
-                             (ngit-fast-export--parent-mark repo commit-mark (cdr entry))))))
+                             (ngit-fast-export--parent-mark repo path-commit-mark (cdr entry))))))
           (when (if path-items
                     (not (gethash mapped-ref emitted-refs))
                   (or (null mark) (not (gethash hex new-commit-ids))
@@ -626,8 +636,12 @@
     (when (and pathspecs (not all-refs) (not tag-info) (not tag-target) destination-ref
                (null ngit-fast-export--new-commit-marks))
       (let* ((tip (ngit-read-ref repo destination-ref))
-             (tip-mark (and tip (ngit-fast-export--parent-mark repo
-                                                              commit-mark tip))))
+             (tip-mark
+              (and tip
+                   (if (and range-request
+                            (not (ngit-fast-export--path-present-p repo tip path-items)))
+                       (ngit-fast-export--parent-mark repo commit-mark tip)
+                     (ngit-fast-export--parent-mark repo path-commit-mark tip)))))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
                     "\nfrom " (or tip-mark ngit-hash-null) "\n\n")))
     (when (and marks-file ngit-fast-export--new-commit-marks)
