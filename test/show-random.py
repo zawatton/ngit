@@ -230,6 +230,8 @@ def one_case(seed, case, ngit, keep):
     message_args = ["range-diff", base_oid + "..message-left",
                     base_oid + "..message-right"]
     branch_range_args = ["range-diff", base_oid + "..left", base_oid + "..right"]
+    conflicting_range_args = ["range-diff", "--left-only", "--right-only",
+                              base_oid + "..left", base_oid + "..right"]
     series_args = ["range-diff", series_base + "..series-left",
                    series_base + "..series-right"]
     before = snapshot(path)
@@ -239,6 +241,8 @@ def one_case(seed, case, ngit, keep):
     message_got = run([ngit] + message_args, path)
     branch_range_want = run(["git"] + branch_range_args, path)
     branch_range_got = run([ngit] + branch_range_args, path)
+    conflicting_range_want = run(["git"] + conflicting_range_args, path)
+    conflicting_range_got = run([ngit] + conflicting_range_args, path)
     series_want = run(["git"] + series_args, path)
     series_got = run([ngit] + series_args, path)
     patch_tip = "left" if case == 0 else "right"
@@ -324,6 +328,7 @@ def one_case(seed, case, ngit, keep):
     after = snapshot(path)
     if (want != got or patch_want != patch_got or multi_want != multi_got
             or word_want != word_got or line_want != line_got
+            or conflicting_range_want != conflicting_range_got
             or patch_line_want != patch_line_got
             or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
@@ -343,6 +348,8 @@ def one_case(seed, case, ngit, keep):
         comparisons = (("range-diff", want, got),
                        ("range-diff message diff", message_want, message_got),
                        ("range-diff changed branches", branch_range_want, branch_range_got),
+                       ("range-diff conflicting filters", conflicting_range_want,
+                        conflicting_range_got),
                        ("range-diff series pairing", series_want, series_got),
                        ("format-patch cover", patch_want, patch_got),
                        ("format-patch", multi_want, multi_got), ("word-diff", word_want, word_got),

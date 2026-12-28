@@ -56,7 +56,10 @@
         (when (and (or (null paths) (ngit-paths-match-p paths path))
                    (not (string-match-p "\0" old))
                    (not (string-match-p "\0" new)))
-          (let ((hunks (ngit-xdiff-unified old new 3 t)))
+          (let* ((attr (ngit--diff-attr repo path))
+                 (ngit-diff--driver-attrs (list attr attr))
+                 (ngit-xdiff-find-func (ngit--pair-find-func repo))
+                 (hunks (ngit-xdiff-unified old new 3 t)))
             (when (not (string-empty-p hunks))
               (setq hunks
                     (replace-regexp-in-string
@@ -65,13 +68,28 @@
               (push (concat "@@ path: " (ngit-quote-path path) "\n" hunks) out))))))
     (apply #'concat (nreverse out))))
 
+(defun ngit-range-diff--comparison-body (patch)
+  "Convert normalized PATCH headers to body lines for the nested diff."
+  (let ((path nil) (out nil))
+    (dolist (line (split-string patch "\n" t))
+      (cond
+       ((string-prefix-p "@@ path: " line)
+        (setq path (substring line 9)))
+       ((string-prefix-p "@@ context:" line)
+        (let ((context (substring line 11)))
+          (push (if (string-empty-p (string-trim context)) "@@"
+                  (concat "@@ " path ":" context)) out)))
+       (t (push line out))))
+    (concat (mapconcat #'identity (nreverse out) "\n") "\n")))
+
 (defun ngit-range-diff--patch-comparison (repo old new paths &optional color dual-color)
   "Return the nested patch comparison for OLD and NEW commits."
   (let* ((left (ngit-range-diff--patch-text repo old paths))
          (right (ngit-range-diff--patch-text repo new paths))
-         (left-body (replace-regexp-in-string "^@@ .*\n" "" left))
-         (right-body (replace-regexp-in-string "^@@ .*\n" "" right))
-         (diff (ngit-xdiff-unified left-body right-body 3 t))
+         (left-body (ngit-range-diff--comparison-body left))
+         (right-body (ngit-range-diff--comparison-body right))
+         (diff (let ((ngit-xdiff-find-func (lambda (_line) nil)))
+                 (ngit-xdiff-unified left-body right-body 3 t)))
          (old-subject (ngit-pretty-builtin old 'oneline nil))
          (new-subject (ngit-pretty-builtin new 'oneline nil))
          (message-changed (not (equal old-subject new-subject)))
@@ -79,19 +97,7 @@
          (all-lines (split-string left "\n" t))
          (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ path: " line))
                                  all-lines))
-         (context-lines (seq-filter (lambda (line)
-                                      (string-prefix-p "@@ context:" line))
-                                    all-lines))
-         (path-labels
-          (let ((index 0))
-            (mapcar
-             (lambda (line)
-               (let ((context (nth index context-lines)))
-                 (setq index (1+ index))
-                 (concat (substring line 9)
-                         (if (and context (> (length context) 11))
-                             (concat ":" (substring context 11)) ""))))
-             path-lines)))
+         (path-labels (mapcar (lambda (line) (substring line 9)) path-lines))
          (path-prefix (if message-changed
                           (concat
                            "    @@ Metadata\n"
@@ -346,13 +352,16 @@
               ("--no-color")
               ("--notes" (setq notes value))
               ("--no-notes" (setq notes nil))
-              ("--left-only" (setq left-only t right-only nil))
+              ("--left-only" (setq left-only t))
               ("--no-left-only" (setq left-only nil))
-              ("--right-only" (setq right-only t left-only nil))
+              ("--right-only" (setq right-only t))
               ("--no-right-only" (setq right-only nil))
               )))
          (t (push arg ranges)))))
     (setq ranges (nreverse ranges))
+    (when (and left-only right-only)
+      (ngit--die-with 255
+                      "error: options '--left-only' and '--right-only' cannot be used together"))
     (when paths (setq paths (ngit--log-pathspec repo paths)))
     (ignore notes)
     (let ((color (ngit--diff-color repo all-args)))
