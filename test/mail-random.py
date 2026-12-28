@@ -233,7 +233,7 @@ def one_patch_id(seed, case, ngit, git, keep):
             if os.path.exists(full) and rng.random() < .7:
                 with open(full, "a", encoding="utf-8") as f:
                     f.write("new %d\n" % rng.randrange(9))
-        stream_kind = case % 6
+        stream_kind = case % 7
         if stream_kind in (0, 1, 2, 3, 4):
             for n in range(3):
                 with open(os.path.join(source, paths[0]), "a", encoding="utf-8") as f:
@@ -259,7 +259,8 @@ def one_patch_id(seed, case, ngit, git, keep):
                 f.write(b"binary\x00\xff\x01\n")
             run(["git", "add", "-A"], source)
             run(["git", "commit", "-qm", "binary"], source)
-            _, patch, _ = run(["git", "show", "--binary", "--format=fuller", "HEAD"], source)
+            binary_args = [] if stream_kind == 5 else ["--binary"]
+            _, patch, _ = run(["git", "show"] + binary_args + ["--format=fuller", "HEAD"], source)
         config_mode = case % 3
         opts = [] if config_mode else ([rng.choice(["--stable", "--unstable", "--verbatim"])] if rng.random() < .7 else [])
         results = []
