@@ -657,6 +657,50 @@ def one_format_patch(seed, case, ngit, git, keep):
         raise
 
 
+def one_cli_options(seed, case, ngit, git, keep):
+    cases = [(name, ["-h"]) for name in
+             ("mailsplit", "mailinfo", "patch-id", "get-tar-commit-id",
+              "quiltimport", "am", "apply", "format-patch")]
+    cases += [("mailsplit", ["-o"]), ("mailinfo", ["--encoding"]),
+             ("patch-id", ["--stable=bad"]), ("get-tar-commit-id", ["--bad-option"]),
+             ("quiltimport", ["--bad-option"]), ("quiltimport", ["--patches"]),
+             ("am", ["--bad-option"]), ("am", ["--quoted-cr"]), ("am", ["-Z"]),
+             ("apply", ["--bad-option"]), ("apply", ["--directory"]), ("apply", ["-p"]),
+             ("apply", ["-Z"]), ("format-patch", ["--bad-option"]),
+             ("format-patch", ["--to"])]
+    rng = random.Random("%s:cli-options:%d" % (seed, case))
+    command, option_args = rng.choice(cases)
+    top = fresh()
+    try:
+        results, states = [], []
+        for tool, label in ((git, "git"), (ngit, "ngit")):
+            folder = os.path.join(top, label)
+            os.mkdir(folder)
+            run([git, "init", "-q"], folder)
+            run([git, "config", "user.name", "A"], folder)
+            run([git, "config", "user.email", "a@example.test"], folder)
+            with open(os.path.join(folder, "f"), "w") as f:
+                f.write("base\n")
+            run([git, "add", "f"], folder)
+            run([git, "commit", "-qm", "base"], folder)
+            args = [command] + option_args
+            results.append(run([tool] + args, folder))
+            states.append(repo_state(git, folder))
+        if results[0] == results[1] and states[0] == states[1]:
+            return True, top, [command] + option_args, results, states
+        print("seed %s case %d cli-options %s" % (seed, case, command))
+        print("  git=%r ngit=%r" % (results[0], results[1]))
+        if keep:
+            print("  kept %s" % top)
+        else:
+            shutil.rmtree(top)
+        return False, top, [command] + option_args, results, states
+    except Exception:
+        if not keep:
+            shutil.rmtree(top, ignore_errors=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
@@ -664,7 +708,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=100)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--commands", default="mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport,am,apply,format-patch")
+    parser.add_argument("--commands", default="mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport,am,apply,format-patch,cli-options")
     a = parser.parse_args()
     seeds = []
     for part in a.seeds.split(","):
@@ -686,7 +730,7 @@ def main():
         runner = {"mailinfo": one_mailinfo, "patch-id": one_patch_id,
                    "get-tar-commit-id": one_get_tar, "quiltimport": one_quiltimport,
                    "am": one_am, "apply": one_apply,
-                   "format-patch": one_format_patch}.get(command, one)
+                   "format-patch": one_format_patch, "cli-options": one_cli_options}.get(command, one)
         ok, *_ = runner(seed, case, ngit, git, a.keep)
         total += 1
         failed += not ok

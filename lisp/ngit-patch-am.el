@@ -799,7 +799,9 @@ RESUME takes the current one's message, author and patch from the session."
          ((and (string-prefix-p "--" long) (ngit-am--boolean (substring long 2) t)))
          ((and (string-prefix-p "--no-" long) (ngit-am--boolean (substring long 5) nil)))
          (t (ngit-cli-options--usage-error
-             "am" "error: unknown option `%s'" (string-trim-left arg "-+"))))))
+             "am" (if (string-prefix-p "--" arg) "error: unknown option `%s'"
+                    "error: unknown switch `%s'")
+             (string-trim-left arg "-+"))))))
     (nreverse files)))
 
 (defun ngit-am--start (repo files)

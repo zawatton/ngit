@@ -1506,8 +1506,13 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((string-match "\\`-C\\([0-9]+\\)\\'" arg)
                (setq ngit-patch--context-min (string-to-number (match-string 1 arg))))
               ((string= arg "-C")
-               (unless args (ngit--die "ngit: apply: -C requires a value"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "apply" arg))
                (setq ngit-patch--context-min (string-to-number (pop args))))
+              ((string= arg "-p")
+               (require 'ngit-cli-options)
+               (ngit-cli-options--missing-option-value "apply" arg))
               ((string= arg "--unidiff-zero") (setq ngit-patch--unidiff-zero t))
               ((string= arg "--no-unidiff-zero") (setq ngit-patch--unidiff-zero nil))
               ((string= arg "--inaccurate-eof") (setq ngit-patch--inaccurate-eof t))
@@ -1578,7 +1583,9 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((string-prefix-p "-" arg)
                (require 'ngit-cli-options)
                (ngit-cli-options--usage-error
-                "apply" "error: unknown option `%s'" (string-trim-left arg "-+")))
+                "apply" (if (string-prefix-p "--" arg) "error: unknown option `%s'"
+                          "error: unknown switch `%s'")
+                (string-trim-left arg "-+")))
               (t (setq files (append files (list arg)))))))
     (setq filters (nreverse filters))
     (when (and favor (not threeway))
