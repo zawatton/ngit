@@ -60,9 +60,9 @@
             (when (not (string-empty-p hunks))
               (setq hunks
                     (replace-regexp-in-string
-                     "^@@ -[0-9]+\\(?:,[0-9]+\\)? +\\+[0-9]+\\(?:,[0-9]+\\)? @@.*$"
-                     "@@" hunks))
-              (push (concat "@@ " (ngit-quote-path path) "\n" hunks) out))))))
+                     "^@@ -[0-9]+\\(?:,[0-9]+\\)? +\\+[0-9]+\\(?:,[0-9]+\\)? @@\\(.*\\)$"
+                     "@@ context:\\1" hunks))
+              (push (concat "@@ path: " (ngit-quote-path path) "\n" hunks) out))))))
     (apply #'concat (nreverse out))))
 
 (defun ngit-range-diff--patch-comparison (repo old new paths)
@@ -76,8 +76,22 @@
          (new-subject (ngit-pretty-builtin new 'oneline nil))
          (message-changed (not (equal old-subject new-subject)))
          (lines (split-string diff "\n" nil))
-         (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ " line))
-                                 (split-string left "\n" t)))
+         (all-lines (split-string left "\n" t))
+         (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ path: " line))
+                                 all-lines))
+         (context-lines (seq-filter (lambda (line)
+                                      (string-prefix-p "@@ context:" line))
+                                    all-lines))
+         (path-labels
+          (let ((index 0))
+            (mapcar
+             (lambda (line)
+               (let ((context (nth index context-lines)))
+                 (setq index (1+ index))
+                 (concat (substring line 9)
+                         (if (and context (> (length context) 11))
+                             (concat ":" (substring context 11)) ""))))
+             path-lines)))
          (path-prefix (if message-changed
                           (concat
                            "    @@ Metadata\n"
@@ -87,20 +101,32 @@
                            "    -    " old-subject "\n"
                            "    +    " new-subject "\n"
                            "     \n"
-                           "      ## file ##\n"
-                           "     @@\n")
-                        (if path-lines
+                           (mapconcat (lambda (label)
+                                        (concat "      ## " label " ##\n"
+                                                "     @@\n"))
+                                      path-labels ""))
+                        (if path-labels
                           (if (<= (length (seq-filter
                                            (lambda (line) (string-prefix-p " " line))
                                            (split-string left-body "\n" t))) 1)
                               (concat "    @@ Commit message\n"
                                       (mapconcat
-                                       (lambda (line)
+                                       (lambda (label)
                                          (concat "      ## "
-                                                 (substring line 3) " ##\n"))
-                                       path-lines ""))
-                            (mapconcat (lambda (line) (concat "    " line "\n"))
-                                       path-lines ""))
+                                                 label " ##\n"
+                                                 (if (string-match-p ": " label)
+                                                     "" "     @@\n")))
+                                       path-labels ""))
+                            (mapconcat (lambda (label)
+                                         (concat "    @@ " label "\n"
+                                                 (if (= (length
+                                                         (seq-filter
+                                                          (lambda (line)
+                                                            (string-prefix-p " " line))
+                                                          (split-string left-body "\n" t)))
+                                                        2)
+                                                     "     @@\n" "")))
+                                       path-labels ""))
                           "")))
          (seen-hunk nil) (out nil))
     (when (and lines (string-empty-p (car (last lines))))
