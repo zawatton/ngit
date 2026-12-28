@@ -575,7 +575,7 @@
                                     (ngit-header tag "tagger")) "\n"))
           (ngit--emit (ngit-fast-export--data-text message)
                      (when (and (> (length message) 0)
-                                (= (aref message (1- (length message))) ?\n)) "\n"))))
+                                (= (aref message (1- (length message))) ?\n)) "\n")))))
     (unless all-refs
     (when tag-info
       (let* ((tag (cdr tag-info))
@@ -607,7 +607,7 @@
           (when (and (> (length message) 0)
                      (= (aref message (1- (length message))) ?\n))
             (ngit--emit "\n"))
-          ))))))
+          )))))
     (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
                (not (gethash tag-target new-commit-ids)))
       (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
