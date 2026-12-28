@@ -123,6 +123,7 @@ def command_case(rng, root, number, commands):
             run(["git", "config", "user.email", "a@x"], setup)
             run(["git", "add", "plain"], setup)
             run(["git", "commit", "-m", "first"], setup)
+            run(["git", "tag", "v1"], setup)
         if command == "add-options":
             nested = os.path.join(setup, "nested")
             os.makedirs(nested)

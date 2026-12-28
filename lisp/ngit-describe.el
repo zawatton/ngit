@@ -509,6 +509,18 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
                   (lambda (a b) (if (not (eq (nth 1 a) (nth 1 b))) (nth 1 a)
                                   (< (nth 2 a) (nth 2 b))))))))
 
+(defun ngit-inspect--name-all-ref (repo hex)
+  "Return the best direct reference name for object HEX in name-rev --all."
+  (let (best)
+    (dolist (r (ngit-list-refs repo))
+      (when (string= (nth 1 r) hex)
+        (let ((name (cond ((string-prefix-p "refs/tags/" (car r)) (substring (car r) 5))
+                          ((string-prefix-p "refs/heads/" (car r)) (substring (car r) 11))
+                          (t (substring (car r) 5)))))
+          (when (or (null best) (string-prefix-p "tags/" name))
+            (setq best name)))))
+    best))
+
 (defun ngit-inspect--subpath-match (ref pattern)
   "Git's subpath_matches: `full' when PATTERN matches all of REF, `suffix'
 when it matches only what follows one of REF's slashes, else nil."
@@ -630,7 +642,8 @@ ignore the date cutoff."
                       (ngit-peel repo raw 'commit) raw))
              (n (gethash hex names)))
         (unless name-only (ngit--emit rev " "))
-        (let ((name (or (and n (ngit-inspect--name-string n)) (gethash hex exact))))
+        (let ((name (or (and all-refs (null revs) (ngit-inspect--name-all-ref repo hex))
+                        (and n (ngit-inspect--name-string n)) (gethash hex exact))))
           (unless name
             (setq name (cond ((not no-undefined) "undefined")
                              (always (ngit-abbrev repo hex nil))
