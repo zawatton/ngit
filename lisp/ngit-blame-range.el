@@ -162,7 +162,10 @@
                (next (ngit-blame--origin repo ready path))
                (next-positions (make-vector (length lines) nil)))
           (when next
-            (dolist (parent (ngit--c-orig-parents ready))
+            (dolist (parent (if first-parent
+                                (and (ngit--c-orig-parents ready)
+                                     (list (car (ngit--c-orig-parents ready))))
+                              (ngit--c-orig-parents ready)))
               (let* ((ph (ngit--c-hex parent))
                      (parent-positions (gethash ph positions-by-commit))
                      (parent-origin (if (string= ph start-hex) start
