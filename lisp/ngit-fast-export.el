@@ -378,9 +378,14 @@
             (when (eq (car object) 'commit)
               (push (cons name hex) branch-tips)))))
       (setq branch-tips (nreverse branch-tips))
-      (dolist (entry branch-tips)
-        (when (or (null path-items)
-                  (ngit-fast-export--path-change-p repo (cdr entry) path-items))
+      (let ((destination-tips
+             (or (and path-items
+                      (seq-filter (lambda (entry)
+                                    (ngit-fast-export--path-change-p
+                                     repo (cdr entry) path-items))
+                                  branch-tips))
+                 branch-tips)))
+        (dolist (entry destination-tips)
           (let ((pending (list (cons (cdr entry) 0)))
                 (seen (make-hash-table :test 'equal)))
             (while pending
