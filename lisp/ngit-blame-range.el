@@ -89,11 +89,11 @@
           (ngit--die "fatal: bad revision '%s'" revision))
         (cons right (ngit-blame-range-excluded repo left))))))
 
-(defun ngit-blame-range-map-line (line script &optional old-lines new-lines)
-  "Map old LINE through SCRIPT, recognizing a uniquely moved equal line."
+(defun ngit-blame-range-map-line (line script)
+  "Map old LINE through SCRIPT, returning nil when it was deleted or moved."
   (let ((delta 0) (edits script) (answer nil) (done nil))
     (while (and edits (not done))
-      (let* ((edit (car edits)) (old (aref edit 0)) (new (aref edit 1))
+      (let* ((edit (car edits)) (old (aref edit 0))
              (old-count (aref edit 2)) (new-count (aref edit 3)))
         (cond
          ((< line old) (setq answer (+ line delta) done t))
@@ -101,14 +101,7 @@
           (setq answer nil done t))
          (t (setq delta (+ delta (- new-count old-count)) edits (cdr edits))))))
     (unless done (setq answer (+ line delta)))
-    (or answer
-        (when (and old-lines new-lines (< line (length old-lines)))
-          (let ((i 0) (found nil) (matches 0) (text (aref old-lines line)))
-            (while (< i (length new-lines))
-              (when (string= text (aref new-lines i))
-                (setq found i matches (1+ matches)))
-              (setq i (1+ i)))
-            (and (= matches 1) found))))))
+    answer))
 
 (defun ngit-blame-range-reverse-owners (repo start target path first-parent)
   "Return reverse blame owners for lines in START up to TARGET."
