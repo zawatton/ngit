@@ -38,6 +38,7 @@
   "Whether diff.<driver>.textconv and ngit's own conversions apply.")
 (defvar ngit-blame--ignored nil)
 (defvar ngit-blame--line-marks nil)
+(defvar ngit-blame--line-ignored nil)
 (defvar ngit-blame--mark-ignored nil)
 (defvar ngit-blame--mark-unblamable nil)
 
@@ -205,6 +206,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
                      (passed (car split)) (pk (concat (ngit--c-hex (aref po 0)) ":" (aref po 1))))
                 (setq lines (cdr split))
                 (when passed
+                  (dolist (r passed)
+                    (dotimes (i (nth 2 r))
+                      (when ngit-blame--line-ignored
+                        (aset ngit-blame--line-ignored (+ (car r) i) t))))
                   (when ngit-blame--mark-ignored
                     (dolist (r passed)
                       (dotimes (i (nth 2 r)) (aset ngit-blame--line-marks (+ (car r) i) ??))))
@@ -357,9 +362,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
       (let ((h (ngit--c-hex (aref origin 0))))
         (ngit-parse-commit-object repo (aref origin 0))
         (dolist (range (sort (copy-sequence lines) (lambda (a b) (< (nth 1 a) (nth 1 b)))))
-          (ngit--emit (if (and ngit-blame--line-marks (aref ngit-blame--line-marks (car range)))
-                          (concat (string (aref ngit-blame--line-marks (car range))) h) h)
-                      " " (number-to-string (1+ (nth 1 range))) " "
+          (ngit--emit h " " (number-to-string (1+ (nth 1 range))) " "
                       (number-to-string (1+ (car range))) " "
                       (number-to-string (nth 2 range)) "\n")
           (unless (gethash h shown)
@@ -542,7 +545,12 @@ As in Git, a file does not come from a symbolic link or the reverse."
       (unless start (ngit--die "fatal: no such path %s" path))
       (let* ((lines (ngit-blame--lines
                      (ngit-blame--blob repo (aref start 2) (aref start 1))))
-             (ngit-blame--line-marks (make-vector (length lines) nil))
+             (ngit-blame--line-marks
+              (and (or (hash-table-p ngit-blame--ignored)
+                       ngit-blame--mark-ignored ngit-blame--mark-unblamable)
+                   (make-vector (length lines) nil)))
+             (ngit-blame--line-ignored
+              (and (hash-table-p ngit-blame--ignored) (make-vector (length lines) nil)))
              (owners (make-vector (length lines) nil)) (selected nil)
              (chosen (make-vector (length lines) nil)) (author-width 0) (file-width 0)
              (line-width 1) (number-width 1) (hash-width (if abbrev (if (= abbrev 0) ngit-hash-hex (1+ abbrev))
@@ -581,16 +589,16 @@ As in Git, a file does not come from a symbolic link or the reverse."
                    (c (aref origin 0)) (h (ngit--c-hex c)) (source (cdr owner))
                    (group (list i)) (tail (cdr remaining)) (next (1+ i)) (src (1+ source)))
               (while (and tail (= (caar tail) next)
-                          (eq (car (aref owners next)) origin) (= (cdr (aref owners next)) src))
+                          (eq (car (aref owners next)) origin) (= (cdr (aref owners next)) src)
+                          (eq (and ngit-blame--line-ignored (aref ngit-blame--line-ignored i))
+                              (and ngit-blame--line-ignored (aref ngit-blame--line-ignored next))))
                 (push next group) (setq tail (cdr tail) next (1+ next) src (1+ src)))
               (setq group (nreverse group) remaining tail)
               (let ((first t))
                 (dolist (ln group)
                   (if porcelain
                       (progn
-                        (ngit--emit (if (aref ngit-blame--line-marks ln)
-                                        (concat (string (aref ngit-blame--line-marks ln)) h) h)
-                                    " " (number-to-string (1+ (cdr (aref owners ln)))) " "
+                        (ngit--emit h " " (number-to-string (1+ (cdr (aref owners ln)))) " "
                                     (number-to-string (1+ ln))
                                     (if first (concat " " (number-to-string (length group))) "") "\n")
                         ;; Git's emit_one_suspect_detail() repeats metadata
@@ -605,7 +613,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                           (unless line-porcelain (puthash h t seen)))
                         (ngit--emit "\t"))
                     (let ((width (if long ngit-hash-hex (min ngit-hash-hex hash-width))))
-                      (let ((mark (aref ngit-blame--line-marks ln)))
+                      (let ((mark (and ngit-blame--line-marks (aref ngit-blame--line-marks ln))))
                         (ngit--emit
                          (cond ((and blank (aref origin 5)) (make-string width ?\s))
                                ((and (aref origin 5) (not annotate))
