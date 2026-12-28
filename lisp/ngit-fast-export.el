@@ -225,6 +225,17 @@
                                    (ngit-unhex tree))))
     (null changes)))
 
+(defun ngit-fast-export--tag-points-to-p (repo hex)
+  (seq-some
+   (lambda (ref)
+     (let* ((oid (cadr ref))
+            (object (ngit-read-object repo (ngit-unhex oid)))
+            (tag (and (eq (car object) 'tag)
+                      (ngit-parse-commit (cdr object))))
+            (target (if tag (ngit-header tag "object") oid)))
+       (equal target hex)))
+   (ngit-list-refs repo "refs/tags/")))
+
 (defun ngit-fast-export--range-start (repo args)
   (let ((arg (seq-find (lambda (value) (string-match-p "\\.\\." value)) args)))
     (when arg
@@ -660,7 +671,8 @@
              (tip-mark
               (and tip
                    (if (and range-start
-                            (not (ngit-fast-export--empty-commit-p repo range-start)))
+                            (or (not (ngit-fast-export--empty-commit-p repo range-start))
+                                (ngit-fast-export--tag-points-to-p repo range-start)))
                        (ngit-fast-export--parent-mark repo commit-mark tip)
                      (ngit-fast-export--parent-mark repo path-commit-mark tip)))))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
