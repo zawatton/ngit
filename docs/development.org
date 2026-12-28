@@ -150,10 +150,33 @@ networking disabled and image pulls disabled.
   =test/option-table-rebase-interactive.py=);
   =lisp/ngit-patch-mode.el= is the cold module of patch mode (=add -p= and
   its relatives): it parses the plumbing diff into hunks, asks, edits and
-  splits them, and applies the chosen patch through =ngit-apply=; =add -i=,
-  =commit --interactive= and =clean -i= are refused
+  splits them, and applies the chosen patch through =ngit-apply=
   (=test/patch-mode-random.py=, =test/option-table-patch-mode.py=,
   =test/patch-mode-terminal.py=);
+  =lisp/ngit-interactive-menu.el= is the cold module of the menus of
+  =add -i=, =commit --interactive= (which pairs renames, as git's does) and
+  =clean -i=; its patch and diff commands call patch mode
+  (=test/interactive-menu-random.py=,
+  =test/option-table-interactive-menu.py=, the =menu-= and =edge-= cases of
+  =test/patch-mode-terminal.py=).  Decided differences from git 2.47, which
+  the random test counts as =KNOWN=:
+  - =ask-each-eof=: at the end of input during "ask each" git repeats the
+    last reply for the remaining paths and deletes them; ngit stops.
+  - =git-loops-at-eof=: in some states git repeats a prompt for ever at the
+    end of input; ngit ends.
+  - =vanished-file=: a chosen file which leaves while a prompt waits makes
+    git die; ngit reports it and returns to the menu.
+  - =git-after-failed-add=: after adding a repository without a commit
+    fails, git keeps the paths taken before it in memory (they leave its
+    "add untracked" list) and, in =commit --interactive=, a lock which makes
+    later adds fail; ngit keeps them untracked and can add later.  The
+    random test accepts differing text only: where ngit then stages a chosen
+    path and git cannot, it reports a =STATE= difference.
+  - A chosen folder which becomes a symbolic link while =clean -i= waits:
+    git follows the link and deletes what is below; ngit removes the link.
+  Not specific to the menus: =clean -X= without =-d= misses ignored files in
+  untracked folders, and =clean= dies (status 128) on a file in a read-only
+  folder where git warns and goes on.
   =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
   merge, pull and rebase refuse the apply backend,

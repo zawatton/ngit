@@ -66,6 +66,9 @@
 (defvar ngit-patch-mode--single-key nil
   "Non-nil with interactive.singleKey: `echo' once git's warning was given.")
 
+(defvar ngit-patch-mode--shared nil
+  "(INPUT . EOF) of a caller, such as the menu of `add -i', or nil.")
+
 ;;;; Input and output
 
 (defun ngit-patch-mode--read-line (&optional crlf)
@@ -517,6 +520,13 @@ Return the result, or nil after naming the lines that do not overlap."
 Only `add' and `commit' read it; the diff colors follow it alone."
   (and (eq (car ngit-patch-mode--mode) 'add)
        (equal (ngit-config-get ngit-patch-mode--repo "color.ui") "always")))
+
+(defun ngit-patch-mode--configured-colors (repo)
+  "The colors of prompts and messages in REPO, or nil."
+  (let ((value (ngit-config-get repo "color.interactive")))
+    (and (if value (equal value "always") (ngit-patch-mode--ui-color-p))
+         (list :prompt "\e[1;34m" :header "\e[1m"
+               :help "\e[1;31m" :error "\e[1;31m"))))
 
 (defun ngit-patch-mode--files (revision paths)
   (let* ((repo ngit-patch-mode--repo)
@@ -995,14 +1005,15 @@ Return non-nil when the hunk was replaced."
        (ngit--die-with (+ 128 (cadr err)) "")))))
 
 ;;;###autoload
-(defun ngit-patch-mode-commit (repo args paths dry-run)
+(defun ngit-patch-mode-commit (repo args paths dry-run &optional selector)
   "Run `commit -p' with ARGS: select hunks of PATHS, then commit them.
 The selection goes into a copy of the index held in the index lock, which
-replaces the index only when the commit succeeds."
+replaces the index only when the commit succeeds.
+SELECTOR, if given, is called with REPO and PATHS instead of patch mode."
   (ngit-patch-mode-interruptible
-   (lambda () (ngit-patch-mode--commit repo args paths dry-run))))
+   (lambda () (ngit-patch-mode--commit repo args paths dry-run selector))))
 
-(defun ngit-patch-mode--commit (repo args paths dry-run)
+(defun ngit-patch-mode--commit (repo args paths dry-run selector)
   (require 'ngit-write)
   (let* ((index (ngit-index-file repo))
          (lock (concat index ".lock"))
@@ -1026,7 +1037,9 @@ replaces the index only when the commit succeeds."
           (setenv "GIT_INDEX_FILE" selection)
           (aset repo 6 nil)
           (condition-case err
-              (ngit-patch-mode-run repo 'add nil paths)
+              (if selector
+                  (funcall selector repo paths)
+                (ngit-patch-mode-run repo 'add nil paths))
             ;; git commit turns a failed selection into its own death.
             (ngit-fatal
              (unless (eql (nth 2 err) 1)
@@ -1094,16 +1107,12 @@ of that index and its changes from BASE, or nil when nothing was chosen."
 (defun ngit-patch-mode--select-hunks (repo mode revision paths)
   (let* ((ngit-patch-mode--repo repo)
          (ngit-patch-mode--mode (assq mode ngit-patch-mode--modes))
-         (ngit-patch-mode--input "")
+         (ngit-patch-mode--input (or (car ngit-patch-mode--shared) ""))
          (ngit-patch-mode--edited (make-hash-table :test 'eq))
-         (ngit-patch-mode--eof nil)
+         (ngit-patch-mode--eof (cdr ngit-patch-mode--shared))
          (ngit-patch-mode--single-key
           (ngit-config-bool repo "interactive.singlekey" nil))
-         (ngit-patch-mode--colors
-          (let ((value (ngit-config-get repo "color.interactive")))
-            (and (if value (equal value "always") (ngit-patch-mode--ui-color-p))
-                 (list :prompt "\e[1;34m" :header "\e[1m"
-                       :help "\e[1;31m" :error "\e[1;31m")))))
+         (ngit-patch-mode--colors (ngit-patch-mode--configured-colors repo)))
     ;; `reset -p' starts without naming the unmerged paths.
     (ngit-patch-mode--refresh
      (memq (car ngit-patch-mode--mode) '(reset-head reset-other)))
@@ -1124,6 +1133,9 @@ of that index and its changes from BASE, or nil when nothing was chosen."
                (ngit-patch-mode--error "No changes.")))
             ((= binary (length files))
              (ngit-patch-mode--error "Only binary files changed."))))
+    (when ngit-patch-mode--shared
+      (setcar ngit-patch-mode--shared ngit-patch-mode--input)
+      (setcdr ngit-patch-mode--shared ngit-patch-mode--eof))
     0))
 
 (provide 'ngit-patch-mode)

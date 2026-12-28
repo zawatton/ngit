@@ -379,9 +379,7 @@ def final_pull(repo, env):
                 for quiet in (False, True):
                     compare('final-pull-' + shape + '-' + form + '-' + word +
                             ('-quiet' if quiet else '-normal'),
-                            [*args, *(['-q'] if quiet else [])], repo, env, mutate=True,
-                            refusal='interactive' if shape == 'ahead' and word in ('interactive', 'i') else None,
-                            editor_exit=1 if shape == 'ahead' and word in ('interactive', 'i') else 0)
+                            [*args, *(['-q'] if quiet else [])], repo, env, mutate=True)
 
     no_replay('equal')
     write(repo, 'ahead.txt', 'local ahead\n')
@@ -409,14 +407,13 @@ def final_pull(repo, env):
             compare('round3-pull-multiple-' + word + '-' + specs[-1],
                     ['pull', '-q', '--rebase=' + word, 'origin', *specs], repo, env, mutate=True)
     env = env | dict(GIT_SEQUENCE_EDITOR='true', GIT_EDITOR='true')
-    for word, mode in (('merges', None), ('m', None),
-                       ('interactive', 'interactive'), ('i', 'interactive')):
+    for word in ('merges', 'm', 'interactive', 'i'):
         for key in ('pull.rebase', 'branch.main.rebase'):
             compare('final-pull-divergent-' + key + '-' + word,
                     ['-c', key + '=' + word, 'pull', '-q'], repo, env,
-                    mutate=True, refusal=mode)
+                    mutate=True)
         compare('final-pull-divergent-cli-' + word, ['pull', '-q', '--rebase=' + word],
-                repo, env, mutate=True, refusal=mode)
+                repo, env, mutate=True)
 
 
 def final_attrs(repo, env):
@@ -898,13 +895,9 @@ def round4_pull(repo, env):
                 ('last-ff', [], ['--rebase=' + word, '--ff-only', '--ff']),
             ]
             for name, config, opts in forms:
-                special = name in ('config-ff-cli-rebase', 'last-ff')
-                refusal = word if (special and word == 'interactive' and
-                                   shape in ('divergent', 'ahead')) else None
                 argv = [a for value in config for a in ('-c', value)] + ['pull', '-q', *opts]
                 compare('round4-pull-' + shape + '-' + word + '-' + name,
-                        argv, repo, env, mutate=True, refusal=refusal,
-                        editor_exit=1 if refusal == 'interactive' else 0)
+                        argv, repo, env, mutate=True)
 
     matrix('equal')
     write(repo, 'ahead', 'local\n')

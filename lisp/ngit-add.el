@@ -74,7 +74,7 @@ item costs ~3 us an entry in NeLisp."
                 (found (ngit-with-other-repo
                          (cons (ngit-resolve-ref (ngit-discover dir) "HEAD")
                                ngit-hash-name))))
-           (unless (equal (cdr found) ours)
+           (when (and (car found) (not (equal (cdr found) ours)))
              (ngit--die "error: cannot add a submodule of a different hash algorithm"))
            (and (car found) (ngit-unhex (car found)))))))
 
@@ -439,26 +439,32 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
 (autoload 'ngit-add-renormalize "ngit-add-formats")
 (autoload 'ngit-add--try-entry "ngit-add-formats")
 
-(defun ngit-add--patch (repo paths dry-run spec)
-  "Run `add -p' on PATHS; DRY-RUN and the pathspec file of SPEC are refused."
+(defun ngit-add--patch (repo paths dry-run spec &optional menu)
+  "Run `add -p' on PATHS; DRY-RUN and the pathspec file of SPEC are refused.
+With MENU, run the menu of `add -i' instead."
   (when dry-run
     (ngit--die "fatal: options '--dry-run' and '--interactive/--patch' cannot be used together"))
   (when (car spec)
     (ngit--die "fatal: options '--pathspec-from-file' and '--interactive/--patch' cannot be used together"))
-  (require 'ngit-patch-mode)
-  (ngit-patch-mode-run repo 'add nil paths))
+  (if (not menu)
+      (progn (require 'ngit-patch-mode)
+             (ngit-patch-mode-run repo 'add nil paths))
+    (require 'ngit-interactive-menu)
+    (ngit-interactive-menu-run repo paths)))
 
 (defun ngit-cmd-add (repo args)
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (chmod nil) (renormalize nil) (ignore-errors nil)
         (warn-embedded t) (paths nil) (allow-sparse nil)
         (removal t) (refresh nil) (ignore-missing nil) (spec (list nil nil))
-        (patch nil))
+        (patch nil) (interactive nil))
     (while args
-      (setq args (ngit--short-options args "add" "AuvnfNp" "" nil))
+      (setq args (ngit--short-options args "add" "AuvnfNpi" "" nil))
       (let ((a (pop args)))
         (cond ((member a '("-p" "--patch")) (setq patch t))
               ((string= a "--no-patch") (setq patch nil))
+              ((member a '("-i" "--interactive")) (setq interactive t))
+              ((string= a "--no-interactive") (setq interactive nil))
               ((member a '("-A" "--all" "--no-ignore-removal")) (setq all t removal t))
               ((member a '("--no-all" "--ignore-removal")) (setq all nil removal nil))
               ((member a '("-u" "--update")) (setq update t))
@@ -496,8 +502,8 @@ This mirrors builtin/add.c's `chmod_pathspec' pass, which runs after
                     "add" a "ngit: add: unsupported option %s" a)
                    (ngit--die "ngit: add: unsupported option %s" a)))
               (t (push a paths)))))
-    (if patch
-        (ngit-add--patch repo (nreverse paths) dry-run spec)
+    (if (or patch interactive)
+        (ngit-add--patch repo (nreverse paths) dry-run spec (not patch))
     (let ((configured nil))
       (dolist (entry (ngit-config-entries repo))
         (when (member (car entry) '("add.ignoreerrors" "add.ignore-errors"))

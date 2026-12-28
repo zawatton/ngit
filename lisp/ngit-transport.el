@@ -1849,18 +1849,6 @@ A tag that is only the source of a refspec is still followed, as in git."
         (push (nth 1 item) incoming)))
     (nreverse incoming)))
 
-(defun ngit-tr--check-pull-rebase (repo mapping explicit merge mode)
-  "Refuse unsupported replay before publishing any fetched object or ref."
-  (let ((head (ngit-resolve-ref repo "HEAD"))
-        (incoming (ngit-tr--merge-candidates mapping explicit merge)))
-    ;; pull.c rejects multiple FETCH_HEAD lines after fetch, even when two
-    ;; refspecs name the same source. Preserve that ordinary failure below.
-    (when (and (not (cdr (ngit-tr--merge-candidates mapping explicit merge t)))
-               (= (length incoming) 1)
-               (not (ngit-tr--ff-p repo head (car incoming)))
-               (eq mode 'interactive))
-      (ngit--die-with 128 "fatal: pull with rebase=%s is not supported" mode))))
-
 (defun ngit-tr--display-fetch (url rows &optional width)
   (when rows
     (ngit-native-write-stderr (concat "From " (ngit-tr--display-url (if (string-suffix-p ".git" url) (substring url 0 -4) url)) "\n"))
@@ -2267,10 +2255,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
                        (seq-some (lambda (item) (and (nth 2 item) (not (nth 5 item)))) mapping)))
-                 (check (when ngit-tr--pull-rebase-mode
-                          (lambda (checked)
-                            (ngit-tr--check-pull-rebase
-                             checked mapping explicit merge ngit-tr--pull-rebase-mode)))) wants)
+                 wants)
             (unless (or update-head-ok (ngit-config-bool repo "core.bare" nil))
               (dolist (item mapping)
                 (when (and (nth 2 item) (string-prefix-p "refs/heads/" (nth 2 item)))
@@ -2317,7 +2302,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                       (seq-remove (lambda (oid)
                                     (or (null oid) (ngit-object-exists-p repo (ngit-unhex oid))))
                                   wants)))
-              (ngit-tr--receive repo conn adv wants check mapping)
+              (ngit-tr--receive repo conn adv wants nil mapping)
               (when (and new-filter (not dry-run)
                          (ngit-config-get repo (concat remote-key "url")))
                 (require 'ngit-promisor)
@@ -2515,26 +2500,13 @@ A tag that is only the source of a refspec is still followed, as in git."
                    (concat "error: " value ": 'preserve' superseded by 'merges'\n")))
                 (ngit--die "fatal: invalid value for '%s': '%s'" key value)))))))
 
-(defun ngit-tr--pull-up-to-date (repo head incoming mode quiet action)
-  "Finish a special-mode pull whose existing linear commits need no replay."
-  (let* ((branch (ngit-tr--branch repo))
-         (ref (and branch (concat "refs/heads/" branch))))
-    (if (eq mode 'interactive)
-        (progn
-          ;; Git skips every unnecessary pick, then checks out that same
-          ;; tip and finishes. Only HEAD's start/finish reflogs are added.
-          (ngit--write-ref repo "ORIG_HEAD" head (ngit-resolve-ref repo "ORIG_HEAD") nil)
-          (ngit--switch-write-head repo nil head head (concat action " (start): checkout " incoming))
-          (when ref
-            (ngit--switch-write-head repo ref head head
-                                     (concat action " (finish): returning to " ref)))
-          (unless quiet
-            (ngit-native-write-stderr
-             (concat "Successfully rebased and updated " (or ref "detached HEAD") ".\n"))))
-      (unless quiet
-        (ngit--emit (if branch (concat "Current branch " branch " is up to date.\n")
-                      "HEAD is up to date.\n"))))
-    0))
+(defun ngit-tr--pull-up-to-date (repo quiet)
+  "Finish a merges pull whose existing linear commits need no replay."
+  (unless quiet
+    (let ((branch (ngit-tr--branch repo)))
+      (ngit--emit (if branch (concat "Current branch " branch " is up to date.\n")
+                    "HEAD is up to date.\n"))))
+  0)
 
 (autoload 'ngit-autostash-changes "ngit-autostash")
 
@@ -2745,13 +2717,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                    (member "-q" merge-args)
                   (if (and rebase (not (member "--ff-only" merge-args))
                            (not (ngit-tr--ff-p repo head incoming)))
-                      (if (and ngit-tr--pull-rebase-mode
-                               (or (eq rebase 'interactive)
-                                   (ngit-tr--ff-p repo incoming head)))
-                          (ngit-tr--pull-up-to-date repo head incoming rebase
-                                                   (or (member "-q" merge-args) (member "--quiet" merge-args)) action)
+                      (if (and (eq ngit-tr--pull-rebase-mode 'merges)
+                               (ngit-tr--ff-p repo incoming head))
+                          (ngit-tr--pull-up-to-date repo (or (member "-q" merge-args) (member "--quiet" merge-args)))
                         (ngit-cmd-rebase repo (append (reverse rebase-args)
-                                                      (and (eq rebase 'merges) '("--rebase-merges"))
+                                                      (cond ((eq rebase 'merges) '("--rebase-merges"))
+                                                            ((eq rebase 'interactive) '("--interactive")))
                                                       (list "--onto" incoming
                                                             (if autostash "--autostash" "--no-autostash")
                                                             incoming))))

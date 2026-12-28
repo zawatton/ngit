@@ -272,13 +272,15 @@ remove_dirs does."
   "Implement clean -n/-f/-d/-x/-X/-e with pathspecs."
   (ngit-require-worktree repo)
   (let ((dry-run nil) (force 0) (remove-dirs nil) (ignored-all nil)
-        (ignored-only nil) (quiet nil) (excludes nil) (paths nil)
+        (ignored-only nil) (quiet nil) (excludes nil) (paths nil) (interactive nil)
         (ngit-clean--display-prefix (ngit-paths-prefix repo)))
     (while args
       (let ((arg (pop args)))
         (cond
          ((ngit--option-stop-p arg) (setq paths (append (reverse args) paths) args nil))
          ((member arg '("--dry-run")) (setq dry-run t))
+         ((string= arg "--interactive") (setq interactive t))
+         ((string= arg "--no-interactive") (setq interactive nil))
          ((string= arg "--quiet") (setq quiet t))
          ((string= arg "--no-quiet") (setq quiet nil))
          ((member arg '("--force")) (setq force (1+ force)))
@@ -302,6 +304,7 @@ remove_dirs does."
                 (?x (setq ignored-all t))
                 (?X (setq ignored-only t))
                 (?q (setq quiet t))
+                (?i (setq interactive t))
                 (?e
                  (let ((value (if (< (1+ i) (length arg))
                                   (substring arg (1+ i))
@@ -322,7 +325,7 @@ remove_dirs does."
     (setq paths (nreverse paths) excludes (nreverse excludes))
     (when (and ignored-all ignored-only)
       (ngit--die "fatal: options '-x' and '-X' cannot be used together"))
-    (when (and (not dry-run) (= force 0)
+    (when (and (not dry-run) (not interactive) (= force 0)
                (ngit-config-bool repo "clean.requireforce" t))
       (ngit--die
        "fatal: clean.requireForce is true and -f not given: refusing to clean"))
@@ -348,24 +351,48 @@ remove_dirs does."
       (setq scan (ngit-clean--scan repo entries top "" standard cmd specs
                                    remove-dirs ignored-all ignored-only force)
             candidates (sort (delete-dups (car scan)) #'string<))
+      (when (and interactive candidates)
+        ;; Nothing is deleted before the menu has returned.
+        (require 'ngit-interactive-menu)
+        (setq candidates
+              (ngit-interactive-menu-clean
+               repo (mapcar (lambda (path)
+                              (cons (ngit-paths-relative ngit-clean--display-prefix path)
+                                    path))
+                            candidates))))
       (dolist (path candidates)
+        ;; A path which left while the menu waited is passed over, as git
+        ;; looks at each one again.
         (let* ((dirp (string-suffix-p "/" path))
                (rel (if dirp (substring path 0 -1) path))
                (abs (expand-file-name (decode-coding-string rel 'utf-8) top))
+               ;; git takes the kind from what is there now, not from the list.
+               (folder (and (file-directory-p abs) (not (file-symlink-p abs))))
                (ngit-clean--removal-prefix
-                (and dirp (cons path (ngit-paths-relative ngit-clean--display-prefix path)))))
-          (if (and dirp (file-directory-p abs) (not (file-symlink-p abs)))
-              (when (ngit-clean--delete-directory
-                     abs rel force dry-run quiet)
-                (unless quiet
-                  (ngit--emit (if dry-run "Would remove " "Removing ")
-                              (ngit-clean--display path) "\n")))
+                (and folder
+                     (cons (concat rel "/")
+                           (ngit-paths-relative ngit-clean--display-prefix
+                                                (concat rel "/"))))))
+          (cond
+           ((and interactive (not (file-exists-p abs)) (not (file-symlink-p abs))))
+           ;; A folder which became a repository while the menu waited.
+           ((and folder (< force 2)
+                 (file-exists-p (expand-file-name ".git" (file-name-as-directory abs))))
+            (unless quiet
+              (ngit--emit (if dry-run "Would skip repository " "Skipping repository ")
+                          (ngit-clean--display path) "\n")))
+           (folder
+            (when (ngit-clean--delete-directory abs rel force dry-run quiet)
+              (unless quiet
+                (ngit--emit (if dry-run "Would remove " "Removing ")
+                            (ngit-clean--display path) "\n"))))
+           (t
             (unless quiet
               (ngit--emit (if dry-run "Would remove " "Removing ")
                           (ngit-clean--display path) "\n"))
             (unless dry-run
               (when (or (file-exists-p abs) (file-symlink-p abs))
-                (ngit-delete-file abs))))))
+                (ngit-delete-file abs)))))))
       0)))
 
 (provide 'ngit-clean)

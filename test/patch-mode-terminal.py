@@ -33,7 +33,8 @@ SEED = ("git init -q -b main; seq 1 40 >f; seq 1 40 >h; echo x >k; git add .;"
 STATE = ("git status --porcelain; git diff --cached; echo ==; git diff; echo ==;"
          " git stash list; git stash show -p 2>/dev/null; git log --format=%s; ls -A;"
          # git itself leaves its temporary stash index behind on a signal.
-         " ls .git | grep -v -e '^COMMIT_EDITMSG$' -e '^index\\.stash\\.'; cat ../mask 2>/dev/null; md5sum f h k")
+         " ls .git | grep -v -e '^COMMIT_EDITMSG$' -e '^index\\.stash\\.'; cat ../mask 2>/dev/null; md5sum f h k; ls -R d 2>/dev/null;"
+         " find . ../outside -name .git -prune -o -print 2>/dev/null | sort")
 
 # What a slow hook, filter or editor does: say it runs, record its signal
 # mask, then wait.  The mask is that of grep: a shell blocks its signals for
@@ -81,6 +82,46 @@ for number, group in ((INT, True), (TERM, False), (HUP, False)):
     CASES["editor-e-" + tag] = (["commit", "-p", "-mc"], ["e\n", "~", (number, False), "n\n", "n\n", "n\n"], EDIT)
     CASES["editor-msg-" + tag] = (["commit", "-p"], ["y\n", "n\n", "n\n", "n\n", "~", (number, False)], EDIT)
 
+# The interactive menus: end of input (Ctrl-D) and Ctrl-C at each prompt.
+UNTRACKED = "echo 1 >u1; echo 2 >u2; mkdir d; echo 3 >d/u3; git add h"
+CTRL_D = "\x04"
+ADD_PROMPTS = {"main": [], "update": ["u\n"], "update-chosen": ["u\n", "1\n"],
+               "revert": ["r\n"], "untracked": ["a\n"], "untracked-chosen": ["a\n", "*\n"],
+               "patch-list": ["p\n"], "hunk": ["p\n", "*\n"], "hunk-chosen": ["p\n", "1\n", "\n", "y\n"],
+               "diff-list": ["d\n"]}
+CLEAN_PROMPTS = {"main": [], "filter": ["f\n"], "filtered": ["f\n", "u1\n"],
+                 "select": ["s\n"], "selected": ["s\n", "1\n"], "ask": ["a\n"],
+                 "ask-answered": ["a\n", "y\n"]}
+for command, argv, prompts in (("menu-add", ["add", "-i"], ADD_PROMPTS),
+                               ("menu-commit", ["commit", "--interactive", "-mc"], ADD_PROMPTS),
+                               ("menu-clean", ["clean", "-i", "-d"], CLEAN_PROMPTS)):
+    for prompt, keys in prompts.items():
+        CASES["%s-%s-INT" % (command, prompt)] = (argv, keys + [(INT, True)], UNTRACKED)
+        CASES["%s-%s-EOF" % (command, prompt)] = (argv, keys + [CTRL_D], UNTRACKED)
+CASES["menu-clean-ask-TERM"] = (["clean", "-i"], ["a\n", "y\n", (TERM, True)], UNTRACKED)
+CASES["menu-commit-main-TERM"] = (["commit", "--interactive", "-mc"], ["u\n", "1\n", "\n", (TERM, True)],
+                                  UNTRACKED)
+# Ctrl-D at the menu leaves git asking again; a second one ends the command.
+for name in list(CASES):
+    if name.startswith("menu-") and name.endswith("-EOF"):
+        argv, steps, setup = CASES[name]
+        CASES[name] = (argv, steps + [CTRL_D, CTRL_D], setup)
+
+# clean -i over things it must not reach into, and names that change kind
+# while a prompt waits.  ../outside must keep what it has.
+EDGES = ("mkdir ../outside; echo s >../outside/keep; ln -s ../outside out; git init -q sub; echo n >sub/n;"
+         " echo 'ig/' >.git/info/exclude; mkdir ig d; echo i >ig/f; echo 3 >d/u3;"
+         " echo 1 >u1")
+for tag, extra in (("d", ["-d"]), ("dx", ["-d", "-x"]), ("dxff", ["-d", "-x", "-ff"]), ("X", ["-d", "-X"])):
+    CASES["edge-clean-" + tag] = (["clean", "-i"] + extra, ["c\n"], EDGES)
+    CASES["edge-ask-" + tag] = (["clean", "-i"] + extra, ["a\n"] + ["y\n"] * 8, EDGES)
+for tag, change in (("folder", "rm u1; mkdir u1; echo MINE >u1/keep"),
+                    ("link", "rm -r d; ln -s ../outside d"),
+                    ("linkfile", "rm u1; ln -s ../outside u1"),
+                    ("repo", "git init -q d; echo MINE >d/keep")):
+    CASES["edge-select-" + tag] = (["clean", "-i", "-d"], ["s\n", "*\n", "!" + change, "\n", "c\n"], EDGES)
+    CASES["edge-asked-" + tag] = (["clean", "-i", "-d"], ["a\n", "!" + change] + ["y\n"] * 6, EDGES)
+
 
 def sh(command, cwd):
     return subprocess.run(command, shell=True, cwd=cwd, env=ENV, capture_output=True,
@@ -113,7 +154,7 @@ def run(program, top, argv, steps, setup=""):
                 if not block:
                     return
                 out.extend(block)
-            if prompt and len(out) > start and re.search(rb"\? (\x1b\[m)?$", out):
+            if prompt and len(out) > start and re.search(rb"(\?|>|>>) (\x1b\[m)?$", out):
                 return
 
     waiting = True
@@ -164,8 +205,13 @@ def one(name):
         want = run("git", os.path.join(top, "git"), *case)
         got = run(NGIT, os.path.join(top, "ngit"), *case)
     finally:
+        subprocess.run(["chmod", "-R", "u+w", top])
         shutil.rmtree(top, ignore_errors=True)
     wrong = [what for what, i in (("status", 0), ("state", 1)) if want[i] != got[i]]
+    # A chosen folder became a link out of the tree: git follows it and
+    # deletes there (docs/development.org); ngit removes the link only.
+    if name in ("edge-select-link", "edge-asked-link") and b"../outside/keep" in got[1]:
+        wrong = []
     return name, wrong, want, got
 
 

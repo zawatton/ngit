@@ -746,7 +746,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (pathspec-file nil) (pathspec-file-nul nil)
         (paths nil) (only nil) (include nil) (forward nil)
         (reset-author nil) (ahead-behind nil) (status-option 'default)
-        (patch nil) (given args))
+        (patch nil) (interactive nil) (given args))
     (while args
       (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
                  (member (substring (car args) 2) '("all" "normal" "no")))
@@ -845,6 +845,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
               ((member a '("-a" "--all")) (setq all t))
               ((member a '("-p" "--patch")) (setq patch t))
               ((string= a "--no-patch") (setq patch nil))
+              ((string= a "--interactive") (setq interactive t))
+              ((string= a "--no-interactive") (setq interactive nil))
               ((member a '("-q" "--quiet")) (setq quiet t))
               ((string= a "--allow-empty") (setq allow-empty t))
               ((string= a "--allow-empty-message") (setq allow-empty-message t))
@@ -914,7 +916,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                    (car paths)))
       (when (or all include only)
         (ngit--die "fatal: reword option of '--fixup' and '--patch/--interactive/--all/--include/--only' cannot be used together")))
-    (when patch
+    (when (or patch interactive)
       (when all
         (ngit--die "fatal: options '-a/--all' and '--interactive/-p/--patch' cannot be used together"))
       (when (or include only)
@@ -926,7 +928,12 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
           (setq paths nil)
         (require 'ngit-patch-mode)
         (throw 'ngit-commit-patch
-               (ngit-patch-mode-commit repo given paths dry-run))))
+               (ngit-patch-mode-commit
+                repo given paths dry-run
+                (and (not patch)
+                     (progn (require 'ngit-interactive-menu)
+                            (lambda (repo paths)
+                              (ngit-interactive-menu-run repo paths t))))))))
     ;; These come before the checks of the path options, as in git.
     (when amend
       (let ((gitdir (ngit-repo-gitdir repo)))

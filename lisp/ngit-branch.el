@@ -1040,7 +1040,9 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
     (and enabled (list row dense))))
 
 (defun ngit--column-width (s)
-  (ngit--display-width (replace-regexp-in-string "\e\\[[0-9;]*m" "" s)))
+  ;; As git, colors and control characters (a tab in a name) take no room.
+  (ngit--display-width
+   (replace-regexp-in-string "\e\\[[0-9;]*m\\|[\001-\037\177]" "" s)))
 
 (defun ngit--print-columns (lines options padding &optional indent)
   "Print LINES using Git's column geometry, including dense layouts.
