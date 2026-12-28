@@ -1474,6 +1474,11 @@
      "    -s, --strip-comments  skip and remove all lines starting with comment character\n"
      "    -c, --comment-lines   prepend comment character and space to each line\n"
      "\n")
+    ("fast-export"
+     "usage: git fast-export [<options>] <revision-range>\n\n"
+     "    --all                 export all refs\n"
+     "    --signed-tags=<mode>  how to handle signed tags\n"
+     "    -M, -C                detect renames and copies\n\n")
     ("var"
      "usage: git var (-l | <variable>)\n")
     ("for-each-ref"

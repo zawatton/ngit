@@ -1022,7 +1022,8 @@ Each object is also verified against its SHA-1 before it is printed."
     ("stash" . ngit-cmd-stash)
     ("branch" . ngit-cmd-branch)
     ("tag" . ngit-cmd-tag)
-    ("for-each-ref" . ngit-cmd-for-each-ref)))
+    ("for-each-ref" . ngit-cmd-for-each-ref)
+    ("fast-export" . ngit-cmd-fast-export)))
 
 (defun ngit-cli-list-files (repo args)
   "Load the index listing implementation only for ls-files."
@@ -1273,7 +1274,7 @@ before status prints anything."
                                    "reset" "switch" "checkout" "branch" "tag" "clean"
                                    "stash" "merge" "rebase" "cherry-pick" "fetch"
                                    "push" "clone" "remote" "config" "init" "worktree"
-                                   "for-each-ref" "commit-tree" "write-tree" "mktree"
+                                   "for-each-ref" "fast-export" "commit-tree" "write-tree" "mktree"
                                    "mktag" "unpack-file" "read-tree" "update-ref"
                                    "merge-tree" "archive" "check-ignore" "check-ref-format"
                                    "interpret-trailers" "notes" "stripspace" "symbolic-ref" "var"))))

@@ -53,6 +53,7 @@
     ("name-rev" "ngit-rename" "ngit-log" "ngit-describe")
     ("shortlog" "ngit-rename" "ngit-log" "ngit-describe")
     ("rev-list" "ngit-rename" "ngit-log" "ngit-describe")
+    ("fast-export" "ngit-fast-export")
     ("merge-file" "ngit-merge-file")
     ("merge" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge")
     ("cherry-pick" "ngit-rename" "ngit-log" "ngit-branch" "ngit-checkout" "ngit-reset" "ngit-switch" "ngit-merge-file" "ngit-merge-rename" "ngit-merge-tree" "ngit-merge" "ngit-sequencer")
