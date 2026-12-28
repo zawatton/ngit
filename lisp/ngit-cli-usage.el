@@ -3688,17 +3688,22 @@
 
 (defun ngit-cli--option-error-usage (command)
   "Return the usage text Git appends to an unknown-option error."
-  (let ((entry (assoc command ngit-cli--option-error-usages)))
+  (if (equal command "annotate")
+      (replace-regexp-in-string "^usage: git blame" "usage: git annotate"
+                                (ngit-cli--option-error-usage "blame") t t)
+    (let ((entry (assoc command ngit-cli--option-error-usages)))
     (if entry (apply #'concat (cdr entry))
-      (ngit-cli--usage-text command))))
+      (ngit-cli--usage-text command)))))
 
 (defun ngit-cli--option-catalogue-text (command)
   "Return static option synopsis text used to recognize Git-known options."
-  (if (equal command "stash list")
+  (if (equal command "annotate")
+      (ngit-cli--option-error-usage "annotate")
+    (if (equal command "stash list")
       (ngit-cli--usage-text "log")
     (let ((entry (assoc command ngit-cli--option-error-usages)))
       (if entry (apply #'concat (cdr entry))
-        (ngit-cli--usage-text command)))))
+        (ngit-cli--usage-text command))))))
 
 (provide 'ngit-cli-usage)
 

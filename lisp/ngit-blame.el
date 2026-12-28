@@ -23,6 +23,7 @@
   "Non-nil under --root: root commits are not marked as boundaries.")
 (defvar ngit-blame--report nil
   "Function called by --incremental with an origin and its settled ranges.")
+(defvar ngit-blame--command "blame")
 
 (defvar ngit-diff--textconv)
 (defvar ngit--attr-skip-index)
@@ -149,7 +150,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                         (sort (copy-sequence (gethash key pending))
                               (lambda (x y) (< (nth 1 x) (nth 1 y))))
                       (ngit-blame-diff-normalize (gethash key pending))))
-             (parents nil) (whole nil))
+             (parents nil) (whole nil) (scripts nil))
         (puthash key nil pending)
         ;; Git tests all same-path parents before looking for renames.
         (dolist (p (ngit--c-orig-parents c))
@@ -177,8 +178,9 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     ;; The same blob keeps every source index: hand the
                     ;; ranges over unchanged.
                     (setq passed lines)
-                  (let ((split (ngit-blame-diff-pass
-                                lines (ngit-blame--script repo po origin))))
+                  (let* ((script (ngit-blame--script repo po origin))
+                         (split (ngit-blame-diff-pass lines script)))
+                    (push (cons po script) scripts)
                     (setq passed (car split) remain (cdr split))))
                 (setq lines remain)
                 (when passed
@@ -202,9 +204,10 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                                                    (aref origin 1))))
                      (parent-lines (ngit-blame--lines (ngit-blame--blob repo (aref po 2)
                                                                         (aref po 1))))
-                     (split (ngit-blame-ignore-pass lines current parent-lines))
+                     (script (cdr (assq po scripts)))
+                     (split (and script (ngit-blame-ignore-pass lines current parent-lines script)))
                      (passed (car split)) (pk (concat (ngit--c-hex (aref po 0)) ":" (aref po 1))))
-                (setq lines (cdr split))
+                (when split (setq lines (cdr split)))
                 (when passed
                   (dolist (r passed)
                     (dotimes (i (nth 2 r))
@@ -310,7 +313,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
 
 (defun ngit--blame-usage ()
   (require 'ngit-cli-options)
-  (ngit-cli-options--usage-error "blame" ""))
+  (ngit-cli-options--usage-error ngit-blame--command ""))
 
 (defun ngit-blame--merge-heads (repo)
   "Return the commits of an unfinished merge."
@@ -435,7 +438,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((member a '("--ignore-rev" "--ignore-revs-file"))
                (unless args
                  (require 'ngit-cli-options)
-                 (ngit-cli-options--missing-option-value "blame" a))
+                 (ngit-cli-options--missing-option-value ngit-blame--command a))
                (push (cons (if (equal a "--ignore-rev") 'rev 'file) (pop args))
                      ignore-values))
               ((member a '("--no-color-lines" "--no-color-by-age")))
@@ -445,7 +448,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "--contents")
                (unless args
                  (require 'ngit-cli-options)
-                 (ngit-cli-options--missing-option-value "blame" a))
+                 (ngit-cli-options--missing-option-value ngit-blame--command a))
                (setq contents (pop args)))
               ((string= a "--line-porcelain") (setq porcelain t line-porcelain t))
               ((member a '("--porcelain" "-p")) (setq porcelain t))
@@ -455,23 +458,29 @@ As in Git, a file does not come from a symbolic link or the reverse."
               ((string= a "-L")
                (unless args
                  (require 'ngit-cli-options)
-                 (ngit-cli-options--missing-option-value "blame" a))
+                 (ngit-cli-options--missing-option-value ngit-blame--command a))
                (push (pop args) ranges))
               ((string-prefix-p "-L" a) (push (substring a 2) ranges))
               ((string-prefix-p "--abbrev=" a) (setq abbrev (string-to-number (substring a 9))))
               ((string= a "-"))
               ((string-prefix-p "-" a)
                (require 'ngit-cli-options)
-               (ngit-cli-options--missing-if-required "blame" a args)
-               (or (ngit-cli-options--option-error
-                    "blame" a "error: unknown option `%s'" a)
-                   (ngit--die "unsupported blame option %s" a)))
+               (ngit-cli-options--missing-if-required ngit-blame--command a args)
+               (if (string= ngit-blame--command "annotate")
+                   (ngit-cli-options--usage-error "annotate" "error: unknown option `%s'" a)
+                 (or (ngit-cli-options--option-error
+                      ngit-blame--command a "error: unknown option `%s'" a)
+                     (ngit--die "unsupported blame option %s" a))))
               (t (setq positional (append positional (list a)))))))
     (when date-spec (ngit-parse-date-mode date-spec))
     (when (or ignore-values (ngit-config-get-all repo "blame.ignoreRevsFile"))
       (require 'ngit-blame-ignore)
       (setq ignore-values (ngit-blame-ignore-revisions repo (nreverse ignore-values))))
-    (unless (and positional (<= (length positional) 2)) (ngit--die "usage: git blame [rev] -- file"))
+    (unless (and positional (<= (length positional) 2))
+      (if (string= ngit-blame--command "annotate")
+          (progn (require 'ngit-cli-options)
+                 (ngit-cli-options--usage-error "annotate" ""))
+        (ngit--die "usage: git blame [rev] -- file")))
     (when (and progress (or porcelain incremental))
       (ngit--die "fatal: --progress can't be used with --incremental or porcelain formats"))
     (let* ((email (if (eq email 'unset) (ngit-config-bool repo "blame.showemail" nil) email))
@@ -648,6 +657,11 @@ As in Git, a file does not come from a symbolic link or the reverse."
                     (when (or (= (length text) 0) (/= (aref text (1- (length text))) ?\n)) (ngit--emit "\n")))
                   (setq first nil)))))))
       0)))
+
+(defun ngit-cmd-annotate (repo args)
+  "Run the annotate spelling of blame, whose default format is `-c'."
+  (let ((ngit-blame--command "annotate"))
+    (ngit-cmd-blame repo (cons "-c" args))))
 
 (provide 'ngit-blame)
 ;;; ngit-blame.el ends here
