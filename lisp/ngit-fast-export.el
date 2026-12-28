@@ -9,9 +9,11 @@
   "usage: git fast-export [<options>] <revision-range>\n\n"
   "Short usage for fast-export.")
 
-(defun ngit-fast-export--data (data)
+(defun ngit-fast-export--data (data &optional delimiter)
   (ngit--emit (format "data %d\n" (string-bytes data)) data
-              (unless (and (> (length data) 0) (= (aref data (1- (length data))) ?\n))
+              (when (or delimiter
+                        (not (and (> (length data) 0)
+                                  (= (aref data (1- (length data))) ?\n))))
                 "\n")))
 
 (defvar ngit-fast-export--next-mark 0)
@@ -25,7 +27,7 @@
             (ngit--die "fatal: expected blob object %s" hex))
           (puthash hex mark marks)
           (ngit--emit "blob\nmark " mark "\n")
-          (ngit-fast-export--data (cdr obj))
+          (ngit-fast-export--data (cdr obj) t)
           mark))))
 
 (defun ngit-fast-export--tree (repo tree marks)

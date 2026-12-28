@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Differential random tests for fast-export's checked one-commit baseline."""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
+           GIT_AUTHOR_NAME="Fast Export", GIT_AUTHOR_EMAIL="fast@example.com",
+           GIT_COMMITTER_NAME="Fast Import", GIT_COMMITTER_EMAIL="import@example.com",
+           NGIT_NO_IMAGE="1")
+
+
+def run(argv, cwd, env=ENV):
+    return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=30)
+
+
+def seeds_arg(text):
+    out = []
+    for part in text.split(","):
+        if "-" in part:
+            first, last = map(int, part.split("-", 1))
+            out.extend(range(first, last + 1))
+        else:
+            out.append(int(part))
+    return out
+
+
+def one_case(ngit, seed, keep):
+    # The shell creates every test repository inside a fresh temporary folder.
+    script = r'''cd "$(mktemp -d)" || exit 1
+test_dir=$PWD
+python3 - "$NGIT_ARG" "$SEED_ARG" <<'PY'
+import os, random, shutil, subprocess, sys
+ngit, seed = sys.argv[1], int(sys.argv[2])
+rng = random.Random(seed)
+def call(args, cwd):
+    return subprocess.run(args, cwd=cwd, env=os.environ.copy(), stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=30)
+def check(p, label):
+    if p.returncode:
+        raise RuntimeError(label + " failed: " + p.stderr.decode("utf-8", "replace"))
+os.mkdir("source")
+source = os.path.abspath("source")
+check(call(["git", "init", "-q", "--initial-branch=master"], source), "init")
+check(call(["git", "config", "user.name", "Fast Export"], source), "name")
+check(call(["git", "config", "user.email", "fast@example.com"], source), "email")
+count = rng.randrange(0, 7)
+names = ["f%d" % i for i in range(count)]
+for name in names:
+    with open(os.path.join(source, name), "wb") as f:
+        f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(0, 90))))
+check(call(["git", "add", "-A"], source), "add")
+env = os.environ.copy()
+env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % (1700000000 + seed)
+p = subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "subject-%d" % seed],
+                   cwd=source, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+check(p, "commit")
+for name in ("git-copy", "ngit-copy"):
+    shutil.copytree(source, name)
+git_result = call(["git", "fast-export", "HEAD"], "git-copy")
+ngit_result = call([ngit, "fast-export", "HEAD"], "ngit-copy")
+if (git_result.returncode, git_result.stdout, git_result.stderr) != \
+   (ngit_result.returncode, ngit_result.stdout, ngit_result.stderr):
+    sys.stderr.write("seed=%d\ngit: %d %r %r\nngit: %d %r %r\n" %
+        (seed, git_result.returncode, git_result.stdout, git_result.stderr,
+         ngit_result.returncode, ngit_result.stdout, ngit_result.stderr))
+    sys.exit(1)
+PY
+result=$?
+if test "$result" -ne 0 && test "${KEEP_ARG-0}" = 1; then
+  printf 'kept=%s\n' "$test_dir" >&2
+else
+  rm -rf "$test_dir"
+fi
+exit "$result"'''
+    env = dict(ENV, NGIT_ARG=os.path.abspath(ngit), SEED_ARG=str(seed),
+               KEEP_ARG="1" if keep else "0")
+    p = subprocess.run(["sh", "-c", script], env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60)
+    return p
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", default="1")
+    parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    seed_list = seeds_arg(args.seeds)
+    if not seed_list:
+        seed_list = [random.SystemRandom().randrange(1, 2**31)]
+    start = time.monotonic()
+    case = 0
+    while True:
+        seed = seed_list[case % len(seed_list)] + case
+        result = one_case(args.ngit, seed, args.keep)
+        if result.returncode:
+            sys.stderr.write("fast-random: seed %d case %d failed\n" % (seed, case + 1))
+            sys.stderr.buffer.write(result.stderr[:1500])
+            return 1
+        case += 1
+        if args.seconds <= 0 or time.monotonic() - start >= args.seconds:
+            break
+    if case == 0:
+        print("fast-random: 0 cases", file=sys.stderr)
+        return 1
+    print("fast-random: %d cases" % case)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
