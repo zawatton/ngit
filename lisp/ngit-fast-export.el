@@ -89,7 +89,7 @@
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
-        (use-done-feature nil)
+        (use-done-feature nil) (mark-tags nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil))
     (while args
@@ -102,6 +102,8 @@
             ((equal arg "--no-show-original-ids") (setq show-original-ids nil))
             ((equal arg "--use-done-feature") (setq use-done-feature t))
             ((equal arg "--no-use-done-feature") (setq use-done-feature nil))
+            ((equal arg "--mark-tags") (setq mark-tags t))
+            ((equal arg "--no-mark-tags") (setq mark-tags nil))
             ((equal arg "--export-marks")
              (setq marks-file (or (pop args) (ngit--option-missing "fast-export" arg))))
             ((string-prefix-p "--export-marks=" arg)
@@ -263,7 +265,11 @@
                (mark (gethash target commit-mark)))
           (cond ((and tag mark)
                  (let ((message (plist-get tag :message)))
-                   (push (concat "tag " (ngit-header tag "tag") "\nfrom " mark "\n"
+                 (push (concat "tag " (ngit-header tag "tag") "\n"
+                               (if mark-tags
+                                   (concat "mark :" (number-to-string
+                                                     (cl-incf ngit-fast-export--next-mark)) "\n") "")
+                               "from " mark "\n"
                                  (if ngit-fast-export--show-original-ids
                                      (concat "original-oid " oid "\n") "")
                                  (if (ngit-header tag "tagger")
@@ -286,7 +292,11 @@
              (target (ngit-header tag "object"))
              (target-mark (gethash target commit-mark)))
         (when target-mark
-          (ngit--emit "tag " tag-name "\nfrom " target-mark "\n")
+          (ngit--emit "tag " tag-name "\n")
+          (when mark-tags
+            (ngit--emit "mark :" (number-to-string
+                                   (cl-incf ngit-fast-export--next-mark)) "\n"))
+          (ngit--emit "from " target-mark "\n")
           (when ngit-fast-export--show-original-ids
             (ngit--emit "original-oid " (car tag-info) "\n"))
           (when (ngit-header tag "tagger")
