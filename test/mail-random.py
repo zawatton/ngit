@@ -236,6 +236,7 @@ def one_patch_id(seed, case, ngit, git, keep):
         run(["git", "config", "user.name", "A"], source)
         run(["git", "config", "user.email", "a@example.test"], source)
         paths = ["f", "g", "space name", "café", "tab\tname"]
+        stream_kind = case % 7
         for name in paths[:rng.randrange(1, 4)]:
             with open(os.path.join(source, name), "w", encoding="utf-8") as f:
                 f.write("base %d\nkeep %d\nend\n" % (case, rng.randrange(8)))
@@ -243,10 +244,9 @@ def one_patch_id(seed, case, ngit, git, keep):
         run(["git", "commit", "-qm", "base"], source)
         for name in paths:
             full = os.path.join(source, name)
-            if os.path.exists(full) and rng.random() < .7:
+            if stream_kind <= 4 and os.path.exists(full) and rng.random() < .7:
                 with open(full, "a", encoding="utf-8") as f:
                     f.write("new %d\n" % rng.randrange(9))
-        stream_kind = case % 7
         if stream_kind in (0, 1, 2, 3, 4):
             for n in range(3):
                 with open(os.path.join(source, paths[0]), "a", encoding="utf-8") as f:
