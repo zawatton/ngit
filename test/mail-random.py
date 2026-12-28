@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Randomly compare the mailsplit command with git 2.47.3."""
 import argparse
+import base64
 import os
 import random
 import shutil
@@ -134,22 +135,59 @@ def one_mailinfo(seed, case, ngit, git, keep):
     top = fresh()
     try:
         names = [b"Alice <a@example.test>", b"Bob <b@example.test>", "Zoë <z@example.test>".encode()]
-        subjects = [b"hello", b"[PATCH] update", "héllo 日本".encode()]
+        subjects = [b"hello", b"[PATCH] update", "héllo 日本".encode(), b"=?iso-8859-1?Q?caf=E9?="]
         body = [b"message text", b"", b"---", b"diff --git a/f b/f", b"+new line", b"-old line"]
         eol = rng.choice([b"\n", b"\r\n"])
-        mail = (b"From: " + rng.choice(names) + eol + b"Subject: " + rng.choice(subjects) + eol
-                + b"Date: Tue, 1 Feb 2022 12:00:00 +0000" + eol + eol
-                + eol.join(rng.choice(body) for _ in range(rng.randrange(2, 8))) + eol)
+        headers = (b"From: " + rng.choice(names) + eol + b"Subject: " + rng.choice(subjects) + eol
+                   + b"Date: Tue, 1 Feb 2022 12:00:00 +0000" + eol)
+        mime = rng.randrange(4)
+        if mime == 1:
+            headers += b"Content-Type: text/plain; charset=iso-8859-1" + eol
+            headers += b"Content-Transfer-Encoding: quoted-printable" + eol
+            content = b"R=E9sum=E9 line\n\n---\n+patch\n"
+        elif mime == 2:
+            headers += b"Content-Type: text/plain; charset=utf-8" + eol
+            headers += b"Content-Transfer-Encoding: base64" + eol
+            content = base64.b64encode("héllo\n\n---\n+patch\n".encode()) + eol
+        elif mime == 3:
+            boundary = b"mix-%d" % case
+            headers += b"Content-Type: multipart/mixed; boundary=\"" + boundary + b"\"" + eol
+            content = (b"--" + boundary + eol + b"Content-Type: text/plain; charset=utf-8" + eol + eol
+                       + "body héllo\n\n".encode() + b"--" + boundary + eol
+                       + b"Content-Type: text/x-patch" + eol + b"Content-Transfer-Encoding: base64" + eol + eol
+                       + base64.b64encode(b"---\n+patch\n") + eol + b"--" + boundary + b"--" + eol)
+        else:
+            content = eol.join(rng.choice(body) for _ in range(rng.randrange(2, 8))) + eol
+        if rng.random() < .3:
+            headers += b"Message-ID: <m%d@example.test>" % case + eol
+        mail = headers + eol + content
+        opts = []
+        action = rng.choice([None, "strip", "warn", "nowarn"])
+        if action:
+            opts.append("--quoted-cr=" + action)
+            if b"quoted-printable" in headers and rng.random() < .8:
+                mail += b"quoted=0D=0Aline" + eol
+        if rng.random() < .25:
+            opts.append(rng.choice(["-k", "-b"]))
+        if rng.random() < .25:
+            opts.append(rng.choice(["-m", "--no-message-id"]))
+        if rng.random() < .2:
+            opts.append(rng.choice(["--scissors", "--no-scissors"]))
+            mail += b"------------------------ >8 ------------------------" + eol + b"discarded text" + eol
+        if rng.random() < .15:
+            opts.append(rng.choice(["-n", "-u"]))
+        if rng.random() < .15:
+            opts.extend(["--encoding", rng.choice(["UTF-8", "ISO-8859-1"])])
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
             os.mkdir(folder)
-            code, out, err = run([tool, "mailinfo", "msg", "patch"], folder, mail)
+            code, out, err = run([tool, "mailinfo"] + opts + ["msg", "patch"], folder, mail)
             results.append((code, out, err))
             states.append(snapshot(folder))
         if results[0] == results[1] and states[0] == states[1]:
             return True, top, ["mailinfo", "msg", "patch"], results, states
-        print("seed %s case %d mailinfo" % (seed, case))
+        print("seed %s case %d mailinfo args=%r" % (seed, case, opts))
         for label, x, y in zip(("status", "stdout", "stderr", "files"),
                                (*results[0], states[0]), (*results[1], states[1])):
             if x != y:
