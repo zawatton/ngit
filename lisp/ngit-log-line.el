@@ -140,10 +140,12 @@
          ((member arg '("--oneline" "--color" "--color=always" "--color=never"
                         "--color=auto" "--no-color" "--reverse"
                         "-M" "-C" "--find-renames" "--no-renames"
-                        "--stat" "--name-only" "--name-status" "--word-diff"))
-          (if (member arg '("--stat" "--name-only" "--name-status" "--word-diff"))
+                        "--stat" "--name-only" "--name-status"))
+          (if (member arg '("--stat" "--name-only" "--name-status"))
               (ngit--die "fatal: -L does not yet support diff formats besides -p and -s")
             (setq options (append options (list arg)))))
+         ((string-prefix-p "--word-diff" arg)
+          (setq options (append options (list arg))))
          ((string-prefix-p "-U" arg)
           (setq options (append options (list arg))))
          ((string-match-p "\\`-[0-9]+\\'" arg)
