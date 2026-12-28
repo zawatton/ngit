@@ -92,29 +92,99 @@
         (setq ranges (nreverse next) current parent)))
     (nreverse result)))
 
-(defun ngit-log-line--patch-output (text)
-  "Adjust ordinary diff TEXT to the metadata and hunk form used by log -L."
-  (let ((lines (split-string text "\n" nil)) (out nil))
+(defun ngit-log-line--format-count (start count)
+  "Format a hunk START and COUNT pair."
+  (format "%d,%d" start count))
+
+(defun ngit-log-line--trim-hunk (header body range)
+  "Trim HEADER and BODY to the zero based half-open RANGE."
+  (let* ((plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" header))
+         (start (and (string-match
+                      "\\`@@ -\\([0-9]+\\)\\(,[0-9]+\\)? +\\+\\([0-9]+\\)\\(,[0-9]+\\)? @@"
+                      plain)
+                     (match-beginning 0)))
+         (old-start (and start (string-to-number (match-string 1 plain))))
+         (old-count (and start (string-to-number (or (match-string 2 plain) ",1"))))
+         (new-start (and start (string-to-number (match-string 3 plain))))
+         (new-count (and start (string-to-number (or (match-string 4 plain) ",1"))))
+         (tail (and start (substring plain (match-end 0))))
+         (lo (1+ (car range))) (hi (cdr range))
+         (old-pos old-start) (new-pos new-start)
+         (first-old nil) (first-new nil) (first-old-cursor nil) (first-new-cursor nil)
+         (kept-old 0) (kept-new 0) (kept nil))
+    (when start
+      (dolist (line body)
+        (let* ((plain-line (replace-regexp-in-string "\033\\[[0-9;]*m" "" line))
+               (kind (and (> (length plain-line) 0) (aref plain-line 0)))
+               (keep nil))
+          (cond
+           ((= kind ?\s )
+            (setq keep (or (and (<= lo old-pos) (<= old-pos hi))
+                           (and (<= lo new-pos) (<= new-pos hi))))
+            (when keep
+              (unless first-old (setq first-old old-pos first-old-cursor old-pos))
+              (unless first-new (setq first-new new-pos first-new-cursor new-pos))
+              (setq kept-old (1+ kept-old) kept-new (1+ kept-new)))
+            (setq old-pos (1+ old-pos) new-pos (1+ new-pos)))
+           ((= kind ?-)
+            (setq keep (and (<= lo old-pos) (<= old-pos hi)))
+            (when keep
+              (unless first-old (setq first-old old-pos first-old-cursor old-pos))
+              (unless first-new-cursor (setq first-new-cursor new-pos))
+              (setq kept-old (1+ kept-old)))
+            (setq old-pos (1+ old-pos)))
+           ((= kind ?+)
+            (setq keep (and (<= lo new-pos) (<= new-pos hi)))
+            (when keep
+              (unless first-new (setq first-new new-pos first-new-cursor new-pos))
+              (unless first-old-cursor (setq first-old-cursor old-pos))
+              (setq kept-new (1+ kept-new)))
+            (setq new-pos (1+ new-pos)))
+           ((= kind ?\\) (setq keep (or (> kept-old 0) (> kept-new 0)))))
+          (when keep (push line kept))))
+      (when (or (> kept-old 0) (> kept-new 0))
+        (let* ((old-hstart (max 0 (or first-old (1- first-old-cursor))))
+               (new-hstart (max 0 (or first-new (1- first-new-cursor))))
+               (body-lines (nreverse kept))
+               (colored (string-match-p "\033\\[" header))
+               (new-header
+                (concat (if colored "\033[36m" "")
+                        (format "@@ -%s +%s @@%s"
+                                (ngit-log-line--format-count old-hstart kept-old)
+                                (ngit-log-line--format-count new-hstart kept-new)
+                                tail)
+                        (if colored "\033[m" ""))))
+          (cons new-header body-lines))))))
+
+(defun ngit-log-line--patch-output (text ranges)
+  "Adjust ordinary diff TEXT to the metadata and line ranges in RANGES."
+  (let ((lines (split-string text "\n" nil)) (out nil)
+        (range (and (= (length ranges) 1) (cdar ranges))))
     (when (and lines (string-empty-p (car (last lines))))
       (setq lines (butlast lines)))
-    (dolist (line lines)
-      (let ((plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" line)))
-      (unless (or (string-prefix-p "new file mode " plain)
-                  (string-prefix-p "deleted file mode " plain)
-                  (string-prefix-p "index " plain))
-        (when (string-prefix-p "diff --git " line)
-          (when (and out (not (string-empty-p (car out)))) (push "" out)))
-        (when (string-match
-               "\\`@@ -\\([0-9]+\\)\\(,[0-9]+\\)? +\\+\\([0-9]+\\)\\(,[0-9]+\\)? @@"
-               line)
-          (let ((old-start (match-string 1 line))
-                (old-count (or (match-string 2 line) ",1"))
-                (new-start (match-string 3 line))
-                (new-count (or (match-string 4 line) ",1"))
-                (tail (substring line (match-end 0))))
-            (setq line (format "@@ -%s%s +%s%s @@%s" old-start old-count
-                               new-start new-count tail))))
-        (push line out))))
+    (while lines
+      (let* ((line (pop lines))
+             (plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" line)))
+        (cond
+         ((and range (string-match-p "\\`@@ -" plain))
+          (let ((body nil))
+            (while (and lines
+                        (not (string-match-p "\\`@@ -" (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines))))
+                        (not (string-prefix-p "diff --git " (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines))))
+                        (not (string-prefix-p "commit " (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines))))
+                        (not (string-empty-p (replace-regexp-in-string "\033\\[[0-9;]*m" "" (car lines)))))
+              (push (pop lines) body))
+            (let ((trimmed (ngit-log-line--trim-hunk line (nreverse body) range)))
+              (when trimmed
+                (push (car trimmed) out)
+                (dolist (body-line (cdr trimmed)) (push body-line out))))))
+         ((or (string-prefix-p "new file mode " plain)
+              (string-prefix-p "deleted file mode " plain)
+              (string-prefix-p "index " plain)))
+         (t
+          (when (string-prefix-p "diff --git " plain)
+            (when (and out (not (string-empty-p (car out)))) (push "" out)))
+          (push line out)))))
     (concat (mapconcat #'identity (nreverse out) "\n") "\n")))
 
 (defun ngit-log-line--run (repo args)
@@ -179,7 +249,8 @@
                  (range (ngit-log-line--range repo range-spec path lines)))
             (unless range (ngit--die "fatal: invalid line range %s" range-spec))
             (push (cons path range) ranges))))
-      (setq found (ngit-log-line--history repo commit (nreverse ranges)))
+      (setq ranges (nreverse ranges)
+            found (ngit-log-line--history repo commit ranges))
       (when found
         (when (and graph (not (member "--oneline" options)))
           (ngit--die "fatal: log -L --graph currently requires --oneline"))
@@ -194,7 +265,7 @@
           (if graph
               (dolist (line (split-string text "\n" t))
                 (ngit--emit "* " line "\n"))
-            (ngit--emit (if suppress text (ngit-log-line--patch-output text)))))))))
+            (ngit--emit (if suppress text (ngit-log-line--patch-output text ranges)))))))))
 
 (provide 'ngit-log-line)
 
