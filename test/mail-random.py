@@ -606,6 +606,7 @@ def one_format_patch(seed, case, ngit, git, keep):
     top = fresh()
     try:
         cover = bool(random.Random("%s:format-patch:%d" % (seed, case)).randrange(2))
+        file_outputs = bool(random.Random("%s:format-output:%d" % (seed, case)).randrange(2))
         object_format = random.Random("%s:format-format:%d" % (seed, case)).choice(("sha1", "sha256"))
         context = random.Random("%s:format-context:%d" % (seed, case)).choice(("root", "subdir", "bare"))
         results, states = [], []
@@ -650,13 +651,17 @@ def one_format_patch(seed, case, ngit, git, keep):
                 include_worktree = False
             args = (["format-patch", "--stdout", "--cover-letter", "HEAD~2..HEAD"]
                     if cover else ["format-patch", "--stdout", "--bin", "-1"])
-            code, out, err = run([tool] + args, work_folder)
-            results.append((code, out, err))
+            if file_outputs:
+                args[1] = "--output-directory=out"
+            tool_results = [run([tool] + args, work_folder)]
+            if file_outputs:
+                tool_results.append(run([tool] + args, work_folder))
+            results.append(tool_results)
             states.append(repo_state(git, state_folder, include_worktree))
         if results[0] == results[1] and states[0] == states[1]:
             return True, top, args, results, states
         print("seed %s case %d format-patch" % (seed, case))
-        for label, x, y in zip(("status", "stdout", "stderr", "repo"),
+        for label, x, y in zip(("format-patch", "repeat", "repo"),
                                (*results[0], states[0]), (*results[1], states[1])):
             if x != y:
                 print("  %s git=%r ngit=%r" % (label, x if label != "repo" else str(x)[:500],
