@@ -79,7 +79,10 @@ NO_SELECTOR = {
                      'for-each-ref', 'merge-base', 'upload-pack', 'receive-pack',
                      'commit-tree', 'mktree', 'mktag', 'read-tree', 'merge-tree', 'update-ref',
                      'unpack-file', 'check-ref-format', 'interpret-trailers', 'notes',
-                     'stripspace', 'var', 'bundle'), 'no file-selection pathspec in the implemented CLI'),
+                     'stripspace', 'var', 'bundle', 'init-db', 'stage', 'fsck-objects',
+                     'column', 'check-mailmap', 'for-each-repo', 'hook', 'request-pull',
+                     'help', 'refs', 'bugreport', 'diagnose', 'replace'),
+                    'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
 SOURCE_POLICY['unimplemented_path_form'] = {
