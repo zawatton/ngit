@@ -530,7 +530,8 @@ Do not replace a file already present there."
 
 (defun ngit-cmd-fsck (repo args)
   "Check REPO's object database using git-fsck-compatible ARGS."
-  (let* ((opts (ngit-fsck--parse-options args))
+  (let* ((ngit--replace-disabled t)
+         (opts (ngit-fsck--parse-options args))
          (show-unreachable (aref opts 0))
          (show-dangling (aref opts 1))
          (connectivity-only (aref opts 2))

@@ -324,10 +324,32 @@ have to cross objects that were only promised."
 
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
   "Perform a supported repack and return its new pack checksum, or nil."
-  (if (ngit--partial-p repo)
-      (if all (ngit-maint--repack-promisor repo delete window depth)
-        (ngit--die "ngit: repack without -a in a partial clone is not supported"))
-    (ngit-maint--repack-full repo all delete quiet objects window depth)))
+  (let ((result
+         (if (ngit--partial-p repo)
+             (if all (ngit-maint--repack-promisor repo delete window depth)
+               (ngit--die "ngit: repack without -a in a partial clone is not supported"))
+           (ngit-maint--repack-full repo all delete quiet objects window depth))))
+    (ngit-maint--update-server-info repo)
+    result))
+
+(defun ngit-maint--update-server-info (repo)
+  "Write the dumb-transport indexes Git refreshes after repacking REPO."
+  (let* ((common (ngit-repo-commondir repo))
+         (objects (ngit--objects-dir repo))
+         (pack-dir (expand-file-name "pack" objects))
+         (pack-list (expand-file-name "info/packs" objects))
+         (refs-file (expand-file-name "info/refs" common))
+         (pack-names (and (file-directory-p pack-dir)
+                          (directory-files pack-dir nil "\\`pack-.*\\.pack\\'")))
+         (refs (ngit-list-refs repo "refs/"))
+         (pack-data (mapconcat (lambda (name) (concat "P " name "\n"))
+                               (sort pack-names #'string<) ""))
+         (ref-data (mapconcat (lambda (ref) (concat (nth 1 ref) "\t" (car ref) "\n"))
+                              refs "")))
+    (ngit-repo-make-directory repo (file-name-directory pack-list))
+    (ngit-repo-make-directory repo (file-name-directory refs-file))
+    (ngit-write-file pack-list pack-data)
+    (ngit-write-file refs-file ref-data)))
 
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."

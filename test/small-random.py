@@ -30,7 +30,8 @@ def normalize(result, cwd):
             result[2].replace(prefix, b"<repo>"))
 
 
-def state(path, ignore_report_wording=False):
+def state(path, ignore_report_wording=False, ignore_pack_files=False,
+          ignore_clone_metadata=False):
     result = []
     for root, dirs, files in os.walk(path, followlinks=False):
         dirs.sort()
@@ -38,8 +39,16 @@ def state(path, ignore_report_wording=False):
         for name in dirs + files:
             full = os.path.join(root, name)
             rel = os.path.relpath(full, path)
+            if ignore_pack_files and (rel == ".git/objects/pack" or
+                                      rel.startswith(".git/objects/pack/")):
+                continue
+            if ignore_clone_metadata and (rel == ".git/config" or
+                                          rel.startswith(".git/logs/")):
+                continue
             mode = os.lstat(full).st_mode & 0o777
-            if ignore_report_wording and name.startswith(("git-bugreport", "git-diagnostics")):
+            if ignore_pack_files and rel == ".git/objects/info/packs":
+                data = b"<Git and ngit use different valid pack names>"
+            elif ignore_report_wording and name.startswith(("git-bugreport", "git-diagnostics")):
                 data = b"<ngit and git use their own report wording>"
             elif os.path.islink(full):
                 data = os.readlink(full).encode()
@@ -149,7 +158,8 @@ def command_case(rng, root, number, commands, forced=None):
             run(["git", "commit", "-m", "attributes"], setup)
             with open(os.path.join(setup, ".gitattributes"), "w", encoding="utf-8") as f:
                 f.write("plain source=worktree\n")
-        if command in ("replace", "replace-read", "replace-read-disabled", "replace-convert", "replace-edit"):
+        if command in ("replace", "replace-read", "replace-read-disabled", "replace-convert", "replace-edit",
+                       "replace-fsck", "replace-repack", "replace-clone"):
             run(["git", "config", "user.name", "A"], setup)
             run(["git", "config", "user.email", "a@x"], setup)
             run(["git", "add", "plain"], setup)
@@ -174,7 +184,7 @@ def command_case(rng, root, number, commands, forced=None):
         shutil.rmtree(ng)
         shutil.copytree(setup, ref, symlinks=True)
         shutil.copytree(setup, ng, symlinks=True)
-        if command in ("replace", "replace-read", "replace-read-disabled"):
+        if command in ("replace", "replace-read", "replace-read-disabled", "replace-fsck", "replace-repack", "replace-clone"):
             for base in (ref, ng):
                 run(["git", "replace", replace_oids[0], replace_oids[1]], base)
         if command == "for-each-repo":
@@ -217,7 +227,10 @@ def command_case(rng, root, number, commands, forced=None):
     elif command == "for-each-repo":
         choices = [["--config=maintenance.repo", "--", "status", "--short"],
                    ["--keep-going", "--config=maintenance.repo", "--",
-                    "status", "--short"], ["-h"]]
+                    "status", "--short"],
+                   ["--config=maintenance.repo", "status", "--short"],
+                   ["--config=maintenance.repo", "status", "--short",
+                    "--untracked-files=all"], ["-h"]]
         args = rng.choice(choices)
     elif command == "hook":
         choices = [["run", "post-checkout", "--", "arg"],
@@ -245,6 +258,12 @@ def command_case(rng, root, number, commands, forced=None):
                            ["cat-file", "-t", oid],
                            ["log", "-1", "--format=%s", oid],
                            ["rev-list", "--count", oid]])
+    elif command == "replace-fsck":
+        args = ["--full"]
+    elif command == "replace-repack":
+        args = ["-ad"]
+    elif command == "replace-clone":
+        args = ["--no-hardlinks", ".", "../clone"]
     elif command == "replace-convert":
         args = ["--convert-graft-file"]
     elif command == "replace-edit":
@@ -304,6 +323,12 @@ def command_case(rng, root, number, commands, forced=None):
         argv = args
     elif command == "replace-read-disabled":
         argv = ["--no-replace-objects"] + args
+    elif command == "replace-fsck":
+        argv = ["fsck"] + args
+    elif command == "replace-repack":
+        argv = ["repack"] + args
+    elif command == "replace-clone":
+        argv = ["clone"] + args
     elif command == "replace-convert":
         argv = ["replace"] + args
     elif command == "replace-edit":
@@ -332,8 +357,39 @@ def command_case(rng, root, number, commands, forced=None):
         ENV["GIT_EDITOR"] = "true"
     expected = normalize(run(["git"] + argv, ref, input_data), ref)
     actual = normalize(run([NGIT] + argv, ng, input_data), ng)
-    same_tree = state(ref, command in ("bugreport", "diagnose")) == state(
-        ng, command in ("bugreport", "diagnose"))
+    if command == "replace-repack":
+        old = replace_oids[0]
+        original_ref = normalize(run(["git", "--no-replace-objects", "cat-file", "-p", old], ref), ref)
+        original_ng = normalize(run([NGIT, "--no-replace-objects", "cat-file", "-p", old], ng), ng)
+        check_ref = normalize(run(["git", "fsck", "--full"], ref), ref)
+        check_ng = normalize(run([NGIT, "fsck", "--full"], ng), ng)
+        expected = (expected[0] or original_ref[0] or check_ref[0],
+                    expected[1] + original_ref[1] + check_ref[1],
+                    expected[2] + original_ref[2] + check_ref[2])
+        actual = (actual[0] or original_ng[0] or check_ng[0],
+                  actual[1] + original_ng[1] + check_ng[1],
+                  actual[2] + original_ng[2] + check_ng[2])
+    if command == "replace-clone":
+        old = replace_oids[0]
+        clone_ref = os.path.join(root, "ref", "clone")
+        clone_ng = os.path.join(root, "ngit", "clone")
+        original_ref = normalize(run(["git", "--no-replace-objects", "cat-file", "-p", old], clone_ref), clone_ref)
+        original_ng = normalize(run([NGIT, "--no-replace-objects", "cat-file", "-p", old], clone_ng), clone_ng)
+        check_ref = normalize(run(["git", "fsck", "--full"], clone_ref), clone_ref)
+        check_ng = normalize(run([NGIT, "fsck", "--full"], clone_ng), clone_ng)
+        expected = (expected[0] or original_ref[0] or check_ref[0],
+                    expected[1] + original_ref[1] + check_ref[1],
+                    expected[2] + original_ref[2] + check_ref[2])
+        actual = (actual[0] or original_ng[0] or check_ng[0],
+                  actual[1] + original_ng[1] + check_ng[1],
+                  actual[2] + original_ng[2] + check_ng[2])
+    same_tree = state(ref, command in ("bugreport", "diagnose"),
+                      command == "replace-repack") == state(
+        ng, command in ("bugreport", "diagnose"), command == "replace-repack")
+    if command == "replace-clone":
+        same_tree = (same_tree and
+                     state(os.path.join(root, "ref", "clone"), False, True, True) ==
+                     state(os.path.join(root, "ngit", "clone"), False, True, True))
     if command == "replace-edit":
         ENV.pop("GIT_EDITOR", None)
     if command == "tag-trailer":
@@ -376,7 +432,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format,name-rev-all")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose,replace,replace-read,replace-read-disabled,replace-convert,replace-edit,replace-fsck,replace-repack,replace-clone,tag-trailer,commit-options,add-options,check-attr-source,ls-files-format,name-rev-all")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

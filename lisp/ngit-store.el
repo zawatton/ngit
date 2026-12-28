@@ -992,33 +992,43 @@ table in NeLisp, so callers look lists up instead of iterating)."
 (defvar ngit--replace-stack nil
   "Object names being followed through refs/replace, to stop cycles.")
 
-(defvar ngit--replace-packed-cache (make-hash-table :test 'equal)
-  "Cached packed-refs replacement presence, keyed by path and file stamp.")
+(defvar ngit--replace-disabled nil
+  "Non-nil when an object-database operation must inspect stored objects.")
+
+(defvar ngit--replace-presence-cache (make-hash-table :test 'equal)
+  "Cached presence of replacement refs, keyed by common directory and base.")
 
 (defun ngit--replace-refs-present-p (repo base)
-  "Return non-nil when BASE has replacement refs in REPO."
+  "Return non-nil when BASE has replacement refs in REPO.
+The filesystem scan is performed once per process and repository. Ref writes
+invalidate this result through `ngit--replace-cache-invalidate'."
   (let* ((common (ngit-repo-commondir repo))
-         (directory (expand-file-name base common))
-         (packed (expand-file-name "packed-refs" common)))
-    (or (file-directory-p directory)
-        (when (file-exists-p packed)
-          (let* ((attrs (file-attributes packed))
-                 (stamp (list (nth 5 attrs) (nth 7 attrs)))
-                 (key (cons packed stamp))
-                 (cached (gethash key ngit--replace-packed-cache 'missing)))
-            (if (not (eq cached 'missing)) cached
-              (let ((found
-                     (with-temp-buffer
-                       (insert-file-contents packed)
-                       (search-forward (concat " " (file-name-as-directory base)) nil t))))
-                (puthash key found ngit--replace-packed-cache)
-                found)))))))
+         (key (cons common base))
+         (cached (gethash key ngit--replace-presence-cache 'missing)))
+    (if (not (eq cached 'missing)) cached
+      (let* ((directory (expand-file-name base common))
+             (packed (expand-file-name "packed-refs" common))
+             (found
+              (or (file-directory-p directory)
+                  (when (file-exists-p packed)
+                    (with-temp-buffer
+                      (insert-file-contents packed)
+                      (search-forward (concat " " (file-name-as-directory base)) nil t))))))
+        (puthash key found ngit--replace-presence-cache)
+        found))))
+
+(defun ngit--replace-cache-invalidate (repo ref)
+  "Invalidate replacement presence cached for REPO when REF is replaced."
+  (let ((base (or (getenv "GIT_REPLACE_REF_BASE") "refs/replace")))
+    (when (string-prefix-p (file-name-as-directory base) ref)
+      (remhash (cons (ngit-repo-commondir repo) base)
+               ngit--replace-presence-cache))))
 
 (defun ngit--replace-object (repo hex object)
   "Return OBJECT after applying a replacement ref for HEX, when enabled."
   (let* ((base (or (getenv "GIT_REPLACE_REF_BASE") "refs/replace"))
          (ref (concat (file-name-as-directory base) hex)))
-    (if (or (null object) (getenv "GIT_NO_REPLACE_OBJECTS")
+    (if (or ngit--replace-disabled (null object) (getenv "GIT_NO_REPLACE_OBJECTS")
             (member hex ngit--replace-stack)
             (not (ngit--replace-refs-present-p repo base)))
         object

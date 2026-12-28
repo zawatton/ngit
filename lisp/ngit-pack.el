@@ -872,7 +872,8 @@ for one whose index is not needed either."
                               (when raw-start
                                 (ngit-pack--copy-range path fd raw-start (- raw-end raw-start))
                                 (setq raw-start nil raw-end nil))
-                              (let ((r (ngit-pack--emit-materialized fd repo hex position recent
+                              (let ((ngit--replace-disabled t)
+                                    (r (ngit-pack--emit-materialized fd repo hex position recent
                                                                      window depth level)))
                                 (push (car r) records) (push (cadr r) recent)
                                 (when (> (length recent) window)

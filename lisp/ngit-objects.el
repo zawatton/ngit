@@ -218,7 +218,8 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
 
 (defun ngit-pack-reachable (repo roots)
   "Return the object closure of ROOTS in REPO, failing on broken edges."
-  (let ((ngit--pack-cache-limit 32768)
+  (let ((ngit--replace-disabled t)
+        (ngit--pack-cache-limit 32768)
         (ngit-object--chunk-cache-clears 0)
         (pending (mapcar (lambda (hex)
                            (unless (or (and ngit-object--roots-valid
