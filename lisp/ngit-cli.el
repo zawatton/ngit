@@ -1023,7 +1023,8 @@ Each object is also verified against its SHA-1 before it is printed."
     ("branch" . ngit-cmd-branch)
     ("tag" . ngit-cmd-tag)
     ("for-each-ref" . ngit-cmd-for-each-ref)
-    ("fast-export" . ngit-cmd-fast-export)))
+    ("fast-export" . ngit-cmd-fast-export)
+    ("fast-import" . ngit-cmd-fast-import)))
 
 (defun ngit-cli-list-files (repo args)
   "Load the index listing implementation only for ls-files."

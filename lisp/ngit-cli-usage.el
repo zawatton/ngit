@@ -1506,6 +1506,8 @@
      "    --[no-]show-original-ids\n"
      "                          show original object ids of blobs/commits\n"
      "    --[no-]mark-tags      label tags with mark ids\n\n")
+    ("fast-import"
+     "usage: git fast-import [--date-format=<f>] [--max-pack-size=<n>] [--big-file-threshold=<n>] [--depth=<n>] [--active-branches=<n>] [--export-marks=<marks.file>]\n")
     ("var"
      "usage: git var (-l | <variable>)\n")
     ("for-each-ref"
@@ -3132,6 +3134,7 @@
      "--export-marks="
      "--no-export-marks" "--import-marks=" "--import-marks-if-exists="
      "--no-import-marks" "--all")
+    ("fast-import" "--quiet" "--stats" "--force" "--allow-unsafe-features")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
