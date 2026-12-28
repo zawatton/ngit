@@ -221,10 +221,14 @@ def one_case(ngit, seed, number, keep):
         shutil.copytree(source, ref_graph)
         shutil.copytree(source, ngit_graph)
         graph_options = rng.choice([["--reachable"], ["--rea"],
-                                    ["--stdin-commits"], ["--stdin-c"]])
+                                    ["--stdin-commits"], ["--stdin-c"],
+                                    ["--stdin-packs"], ["--stdin-p"]])
         graph_input = None
         if graph_options[0].startswith("--stdin-"):
-            graph_input = run(["git", "rev-parse", "HEAD"], source).stdout.strip() + b"\n"
+            if "packs" in graph_options[0]:
+                graph_input = (os.path.basename(packfile[:-5] + ".idx").encode() + b"\n")
+            else:
+                graph_input = run(["git", "rev-parse", "HEAD"], source).stdout.strip() + b"\n"
         a = subprocess.run(["git", "commit-graph", "write"] + graph_options,
                            cwd=ref_graph, env=ENV, input=graph_input,
                            capture_output=True, timeout=60)
@@ -253,23 +257,25 @@ def one_case(ngit, seed, number, keep):
             print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
-        for repo in (ref_graph, ngit_graph):
-            graph_path = os.path.join(repo, ".git", "objects", "info", "commit-graph")
-            os.chmod(graph_path, 0o644)
-            damaged = bytearray(open(graph_path, "rb").read())
-            damaged[-1] ^= 1
-            with open(graph_path, "wb") as stream:
-                stream.write(damaged)
-        a = subprocess.run(["git", "commit-graph", "verify"], cwd=ref_graph,
-                           env=ENV, capture_output=True, timeout=60)
-        b = subprocess.run([ngit, "commit-graph", "verify"], cwd=ngit_graph,
-                           env=ENV, capture_output=True, timeout=60)
-        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
-            print("seed=%d case=%d damaged-commit-graph-verify" % (seed, number), file=sys.stderr)
-            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
-            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
-            print("kept=" + root, file=sys.stderr)
-            return False
+        graph_paths = [os.path.join(repo, ".git", "objects", "info", "commit-graph")
+                       for repo in (ref_graph, ngit_graph)]
+        if all(os.path.exists(path) for path in graph_paths):
+            for graph_path in graph_paths:
+                os.chmod(graph_path, 0o644)
+                damaged = bytearray(open(graph_path, "rb").read())
+                damaged[-1] ^= 1
+                with open(graph_path, "wb") as stream:
+                    stream.write(damaged)
+            a = subprocess.run(["git", "commit-graph", "verify"], cwd=ref_graph,
+                               env=ENV, capture_output=True, timeout=60)
+            b = subprocess.run([ngit, "commit-graph", "verify"], cwd=ngit_graph,
+                               env=ENV, capture_output=True, timeout=60)
+            if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+                print("seed=%d case=%d damaged-commit-graph-verify" % (seed, number), file=sys.stderr)
+                print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+                print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
         if keep:
             print("kept=" + root)
         else:
