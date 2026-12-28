@@ -19,8 +19,14 @@ ENV = dict(os.environ, LC_ALL="C", TZ="UTC", GIT_CONFIG_GLOBAL="/dev/null",
 
 
 def run(argv, cwd):
-    return subprocess.run(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    command = [sys.executable, "/tmp/reap.py"] + argv
+    p = subprocess.run(command, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    # Keep the reference program's stderr byte-for-byte comparable while the
+    # reaper reports its own maintenance-child count outside that output.
+    p.stderr = b"\n".join(line for line in p.stderr.splitlines()
+                           if not line.startswith(b"reap.py: collected "))
+    return p
 
 
 def temp_repo():
