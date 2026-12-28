@@ -319,6 +319,8 @@
               ((equal arg "--quiet") (setq quiet t))
               ((equal arg "--stats") (setq stats t))
               ((equal arg "--import-marks") (setq import-marks (pop args)))
+              ((string-prefix-p "--import-marks-if-exists=" arg)
+               (setq import-marks (substring arg 25) optional-marks t))
               ((string-prefix-p "--import-marks=" arg) (setq import-marks (substring arg 15)))
               ((string-prefix-p "--export-marks=" arg) (setq export-marks (substring arg 15)))
               ((equal arg "--export-pack-edges")

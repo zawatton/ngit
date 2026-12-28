@@ -101,6 +101,7 @@ imports = [
     ("I24", ["--quiet"], b"\n"), ("I25", ["--quiet"], b"unknown-record\n"),
     ("I26", ["--quiet"], force_update_stream),
     ("I27", ["--quiet", "--force"], force_update_stream),
+    ("I28", ["--quiet", "--import-marks-if-exists=absent"], stream),
 ]
 
 failures = []
