@@ -237,6 +237,18 @@ def one_case(seed, case, ngit, keep):
                    base_oid, "right"]
     prefix_want = run(["git"] + prefix_args, path)
     prefix_got = run([ngit] + prefix_args, path)
+    git_output = os.path.join(path, "git-diff-output")
+    ngit_output = os.path.join(path, "ngit-diff-output")
+    output_args = ["diff", "--summary", "--relative", base_oid, "right"]
+    output_want = run(["git", "--no-pager", "diff", "--summary", "--relative",
+                       "--output=" + git_output, base_oid, "right"], path)
+    output_got = run([ngit, "diff", "--summary", "--relative",
+                      "--output=" + ngit_output, base_oid, "right"], path)
+    output_want_file = open(git_output, "rb").read() if os.path.exists(git_output) else None
+    output_got_file = open(ngit_output, "rb").read() if os.path.exists(ngit_output) else None
+    for output_path in (git_output, ngit_output):
+        if os.path.exists(output_path):
+            os.unlink(output_path)
     after = snapshot(path)
     if (want != got or patch_want != patch_got or multi_want != multi_got
             or word_want != word_got or line_want != line_got
@@ -248,6 +260,7 @@ def one_case(seed, case, ngit, keep):
             or only_want != only_got
             or multi_inter_want != multi_inter_got or follow_want != follow_got
             or prefix_want != prefix_got
+            or output_want != output_got or output_want_file != output_got_file
             or before != after):
         print("seed %d case %d: %r" % (seed, case, args))
         print("git status=%d ngit status=%d state_unchanged=%s" %
@@ -284,6 +297,12 @@ def one_case(seed, case, ngit, keep):
                   (prefix_args, prefix_want[0], prefix_got[0]))
             print("git stdout=%s stderr=%s" % (clipped(prefix_want[1]), clipped(prefix_want[2])))
             print("ngit stdout=%s stderr=%s" % (clipped(prefix_got[1]), clipped(prefix_got[2])))
+        if output_want != output_got or output_want_file != output_got_file:
+            print("diff output args=%r git=%d ngit=%d file_equal=%s" %
+                  (output_args, output_want[0], output_got[0],
+                   output_want_file == output_got_file))
+            print("git stdout=%s stderr=%s" % (clipped(output_want[1]), clipped(output_want[2])))
+            print("ngit stdout=%s stderr=%s" % (clipped(output_got[1]), clipped(output_got[2])))
         if keep:
             print("kept %s" % path)
         else:
