@@ -13,9 +13,7 @@
 
 (defun ngit-blame-ignore--file (repo name set)
   "Read ignore revisions from NAME into SET, accepting Git's comment syntax."
-  (let* ((optional (string-prefix-p ":(optional)" name))
-         (path (if optional (substring name 11) name))
-         (path (expand-file-name path (or (ngit-repo-toplevel repo) default-directory))))
+  (let ((path (expand-file-name name (or (ngit-repo-toplevel repo) default-directory))))
     (when (file-readable-p path)
       (with-temp-buffer
         (set-buffer-multibyte nil)
@@ -26,8 +24,8 @@
               (let ((hex (ngit-blame-ignore--resolve repo id)))
                 (unless hex (ngit--die "fatal: invalid object name: %s" id))
                 (puthash hex t set)))))))
-    (when (and (not optional) (not (file-readable-p path)))
-      (ngit--die "fatal: cannot open '%s': No such file or directory" name))))
+    (when (not (file-readable-p path))
+      (ngit--die "fatal: could not open object name list: %s" name))))
 
 (defun ngit-blame-ignore-revisions (repo command-values)
   "Return ignored commit ids from REPO config and COMMAND-VALUES.

@@ -487,8 +487,12 @@ As in Git, a file does not come from a symbolic link or the reverse."
                              (t (length (ngit-show-date 0 "+0000" date-mode)))))
            (ngit-xdiff-algorithm (if minimal 'minimal ngit-xdiff-algorithm))
            (ngit-blame--ignored (if (hash-table-p ignore-values) ignore-values nil))
-           (ngit-blame--mark-ignored (ngit-config-bool repo "blame.markIgnoredLines" nil))
-           (ngit-blame--mark-unblamable (ngit-config-bool repo "blame.markUnblamableLines" nil))
+           (ngit-blame--mark-ignored
+            (and (hash-table-p ignore-values)
+                 (ngit-config-bool repo "blame.markIgnoredLines" nil)))
+           (ngit-blame--mark-unblamable
+            (and (hash-table-p ignore-values)
+                 (ngit-config-bool repo "blame.markUnblamableLines" nil)))
            (ngit-blame--root (if (eq root 'unset) (ngit-config-bool repo "blame.showroot" nil) root))
            (path (car (ngit-paths-items repo (last positional))))
            (rev (if (cdr positional) (car positional) "HEAD"))
