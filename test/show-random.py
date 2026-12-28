@@ -49,6 +49,8 @@ def one_case(seed, case, ngit, keep):
         init.append("--object-format=sha256")
     init.append(path)
     run(init, os.getcwd())
+    with open(os.path.join(path, "src.c"), "w", encoding="utf-8") as f:
+        f.write("int foo(void) {\n return 1;\n}\nint bar(void) {\n return 2;\n}\n")
     for i in range(rng.randrange(2, 8)):
         with open(os.path.join(path, "file"), "a", encoding="utf-8") as f:
             f.write("line %d %d\n" % (i, rng.randrange(1000)))
@@ -132,6 +134,12 @@ def one_case(seed, case, ngit, keep):
     multi_line_args = ["log", "-L1,1:file", "-L2,2:file", "-s", "--oneline", "right"]
     multi_line_want = run(["git"] + multi_line_args, path)
     multi_line_got = run([ngit] + multi_line_args, path)
+    function_args = ["log", "-L:foo:src.c", "-s", "--oneline", "right"]
+    function_want = run(["git"] + function_args, path)
+    function_got = run([ngit] + function_args, path)
+    regexp_args = ["log", "-L/return 1;/,/return 2;/:src.c", "-s", "--oneline", "right"]
+    regexp_want = run(["git"] + regexp_args, path)
+    regexp_got = run([ngit] + regexp_args, path)
     old_patch = "left~1" if extra_branch == "left" else "left"
     new_patch = "right~1" if extra_branch == "right" else "right"
     interdiff_args = ["format-patch", "--stdout", "--cover-letter",
@@ -150,8 +158,8 @@ def one_case(seed, case, ngit, keep):
     after = snapshot(path)
     if (want != got or patch_want != patch_got or multi_want != multi_got
             or word_want != word_got or line_want != line_got
-            or multi_line_want != multi_line_got
-            or interdiff_want != interdiff_got
+            or multi_line_want != multi_line_got or function_want != function_got
+            or regexp_want != regexp_got or interdiff_want != interdiff_got
             or only_want != only_got
             or multi_inter_want != multi_inter_got or before != after):
         print("seed %d case %d: %r" % (seed, case, args))
