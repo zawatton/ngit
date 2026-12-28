@@ -2952,12 +2952,18 @@ NUL path fields remain grouped in their record."
     (ngit-diffcore-rename repo changes nil ngit--ld-minimum))
    (t changes)))
 
+(defun ngit--log-first-parent-diff-p ()
+  "Non-nil when --first-parent also limits merge diffs to the first parent.
+Only log does that (diff_merges_default_to_first_parent); whatchanged
+keeps the merge diff mode it was given."
+  (and ngit--rv-first-parent (not ngit--whatchanged)))
+
 (defun ngit--log-changes (repo c)
   "The changes log shows for commit C, or nil when it shows no diff."
   (progn
    (let* ((parents (ngit--c-parents c))
          (base (cond (ngit--ld-parent ngit--ld-parent) ((null parents) (if ngit--ld-show-root 'root 'none))
-                     ((and (cdr parents) (not ngit--rv-first-parent)) 'none)
+                     ((and (cdr parents) (not (ngit--log-first-parent-diff-p))) 'none)
                      (t (car parents)))))
     (unless (eq base 'none)
       (unless (eq base 'root) (ngit--parse base))
@@ -3331,6 +3337,16 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
              (and (memq short '(?S ?G)) t)
              (and (memq short '(?W ?D ?a)) (= (length arg) 2))))))
 
+(defvar ngit--whatchanged nil
+  "Non-nil while `git whatchanged' runs the log code: raw output by default,
+no history simplification and no commits without a diff (builtin/log.c
+cmd_whatchanged).")
+
+(defun ngit-cmd-whatchanged (repo args)
+  "Run `git whatchanged': log with raw output and without empty entries."
+  (let ((ngit--whatchanged t))
+    (ngit-cmd-log repo args)))
+
 (defun ngit-cmd-log (repo args)
   "Run log, loading shared diff-format support only when requested."
   ;; Bare --stat has always been handled by the common log path.  Do not
@@ -3471,7 +3487,8 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
     (setq ngit--rv-repo repo
           ngit--rv-no-walk (and ngit--log-show-state (aref ngit--log-show-state 1))
           ngit--rv-commits nil ngit--rv-limited nil ngit--rv-first-parent nil
-          ngit--rv-paths nil ngit--rv-dense t ngit--rv-simplify-history t
+          ngit--rv-paths nil ngit--rv-dense t
+          ngit--rv-simplify-history (not ngit--whatchanged)
           ngit--rv-rewrite-parents nil ngit--rv-topo nil ngit--rv-max-age nil
           ngit--rv-min-age nil ngit--rv-min-parents 0 ngit--rv-max-parents -1
           ngit--rv-grep nil ngit--rv-max-count -1 ngit--rv-skip 0 ngit--rv-reverse nil
@@ -3893,6 +3910,9 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
       (when no-abbrev-requested (setq ngit--merge-abbrev 'full)))
     (when (and (memq ngit--ld-merge '(dense combined)) (not ngit--ld-formats) (not no-output))
       (push 'patch ngit--ld-formats))
+    (when (and ngit--whatchanged (not ngit--ld-formats) (not no-output))
+      (setq raw-requested t)
+      (push 'raw ngit--ld-formats))
     (when (or (memq 'name-only ngit--ld-formats) (memq 'name-status ngit--ld-formats))
       (when (or no-output (and (memq 'name-only ngit--ld-formats) (memq 'name-status ngit--ld-formats)))
         (ngit--die "fatal: options '--name-only', '--name-status', '--check', and '-s' cannot be used together"))
@@ -4023,24 +4043,31 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                       (ngit--log-next repo))))
           (while c
             (let ((entries (if (and (eq ngit--ld-merge 'separate)
-                                          (or ngit--ld-formats ngit--ld-selection-only)
-                                          (not ngit--rv-first-parent)
+                                          (or ngit--ld-formats ngit--ld-selection-only
+                                              ngit--whatchanged)
+                                          (not (ngit--log-first-parent-diff-p))
                                           (cdr (ngit--c-parents c)))
-                                     (ngit--c-parents c) (list nil))))
+                                     (ngit--c-parents c) (list nil)))
+                  (shown nil))
              ;; get_revision updates the graph once per commit; -m shows the
              ;; commit once per parent behind padding lines.
              (when ngit--graph (ngit-graph-update c))
              (dolist (parent entries)
             (let* ((ngit--ld-parent parent)
                    (hex (ngit--c-hex c))
-                   (combined (and (memq ngit--ld-merge '(dense combined)) ngit--ld-formats
-                                  (cdr (ngit--c-parents c)) (not ngit--rv-first-parent)))
+                   (combined (and (memq ngit--ld-merge '(dense combined))
+                                  (or ngit--ld-formats ngit--whatchanged)
+                                  (cdr (ngit--c-parents c))
+                                  (not (ngit--log-first-parent-diff-p))))
                    (pre (and ngit--log-pre (null parent) (gethash c ngit--log-pre)))
                    (changes (if pre (car pre)
-                              (and (or ngit--ld-formats ngit--ld-selection-only)
+                              (and (or ngit--ld-formats ngit--ld-selection-only
+                                       ngit--whatchanged)
                                    (ngit--log-changes repo c)))))
               (when (and (or (null parent) changes)
-                         (or (not ngit--ld-selection-only) changes combined))
+                         (or (not ngit--ld-selection-only) changes combined)
+                         (or (not ngit--whatchanged) changes combined))
+              (setq shown t)
               ;; show_log
               (when (and shown-one (not terminator))
                 (unless (and ngit-diff--zero (not terminator))
@@ -4126,7 +4153,12 @@ after diff.c:diff_flush_patch_all_file_pairs has collected its file pairs."
                              ((cdr pre) (ngit--emit (cdr pre)))
                              (t (ngit--emit-log-diff repo changes)))))
                    show)))
-              )))
+              ))
+             ;; cmd_log_walk: a commit that was not shown does not count
+             ;; against -n (--reverse limits before showing).
+             (when (and ngit--whatchanged (not shown) (not ngit--rv-reverse)
+                        (>= ngit--rv-max-count 0))
+               (setq ngit--rv-max-count (1+ ngit--rv-max-count))))
             (setq c (cond (reflog (ngit-reflog--next repo logs reflog-grep))
                           (ngit--rv-reverse (pop commits))
                           (t (ngit--log-next repo))))))))
@@ -4150,7 +4182,7 @@ signal again once the commits before it are shown.")
 (defun ngit--log-single-entry-p (c)
   "Non-nil when log shows commit C once, diffed against its first parent
 or nothing (no per-parent or combined merge diff)."
-  (or (null (cdr (ngit--c-parents c))) ngit--rv-first-parent
+  (or (null (cdr (ngit--c-parents c))) (ngit--log-first-parent-diff-p)
       (not (memq ngit--ld-merge '(separate dense combined)))))
 
 (defun ngit--log-parallel-setup ()
@@ -4170,6 +4202,8 @@ the walk's state as each commit is shown)."
              (not ngit-diff--check) (not ngit-diff--filter)
              (not ngit-diff--pickaxe) (not ngit-diff--rotate-to)
              (not ngit-diff--skip-to)
+             ;; Walking ahead would spend -n on commits not shown.
+             (not (and ngit--whatchanged (>= ngit--rv-max-count 0)))
              (eq system-type 'gnu/linux)
              (not (eq (ngit-diff--parallel-mode) 'off))
              (make-hash-table :test 'eq))))

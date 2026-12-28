@@ -883,6 +883,8 @@ Each object is also verified against its SHA-1 before it is printed."
 
 (autoload 'ngit-cmd-rerere "ngit-rerere")
 (autoload 'ngit-cmd-merge-base "ngit-merge-base")
+(autoload 'ngit-cmd-cherry "ngit-cherry")
+(autoload 'ngit-cmd-show-branch "ngit-show-branch")
 
 (autoload 'ngit-cmd-check-attr "ngit-check-attr")
 (autoload 'ngit-cmd-check-ignore "ngit-check-ignore")
@@ -946,6 +948,9 @@ Each object is also verified against its SHA-1 before it is printed."
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)
+    ("whatchanged" . ngit-cmd-whatchanged)
+    ("cherry" . ngit-cmd-cherry)
+    ("show-branch" . ngit-cmd-show-branch)
     ("blame" . ngit-cmd-blame)
     ("grep" . ngit-cmd-grep)
     ("describe" . ngit-cmd-describe)
@@ -1260,7 +1265,8 @@ before status prints anything."
                                  (if (equal (cadr args) "--git-completion-helper")
                                      '("archive" "check-ignore" "interpret-trailers"
                                        "notes" "stripspace" "symbolic-ref")
-                                   '("log" "show" "rev-list" "describe" "ls-files"
+                                   '("log" "show" "whatchanged" "cherry" "show-branch"
+                                   "rev-list" "describe" "ls-files"
                                    "blame" "grep" "rev-parse" "cat-file" "ls-tree"
                                    "diff-tree" "diff-index" "diff-files"
                                    "status" "commit" "add" "rm" "mv" "restore"

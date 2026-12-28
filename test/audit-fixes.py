@@ -68,7 +68,23 @@ def state(repo, env):
                 index=run(['git', 'ls-files', '--stage'], repo, env), files=files)
 
 
-def compare(name, args, repo, env, sub='', mutate=False, outside=False, retain=()):
+def keep_excluded(expected, expected_state, before, sub, folder):
+    """What git answers, but with the excluded FOLDER of SUB left alone.
+    git clean -X deletes an ignored folder which an exclusion names; ngit keeps
+    it on purpose (docs/development.org).  Nothing else may differ."""
+    lines = base64.b64decode(expected['stdout_b64']).decode().splitlines(True)
+    kept = [line for line in lines
+            if line not in (f'Would remove {folder}/\n', f'Removing {folder}/\n')]
+    assert len(kept) == len(lines) - 1, 'git no longer deletes the excluded folder'
+    root = f'{sub}/{folder}'
+    files = dict(expected_state['files'])
+    files.update((path, value) for path, value in before['files'].items()
+                 if path == root or path.startswith(root + '/'))
+    return (dict(expected, stdout_b64=base64.b64encode(''.join(kept).encode()).decode()),
+            dict(expected_state, files=files))
+
+
+def compare(name, args, repo, env, sub='', mutate=False, outside=False, retain=(), excluded=None):
     if MATCH and MATCH not in name:
         return
     before = state(repo, env)
@@ -81,6 +97,8 @@ def compare(name, args, repo, env, sub='', mutate=False, outside=False, retain=(
         shutil.rmtree(repo)
         shutil.copytree(backup, repo, symlinks=True)
         shutil.rmtree(backup)
+    if excluded:
+        expected, expected_state = keep_excluded(expected, expected_state, before, sub, excluded)
     actual = run([*COMMAND, *args], repo / sub, env)
     actual_state = state(repo, env)
     unexpected = actual['exit'] < 0 or bool(BAD.search(base64.b64decode(actual['stdout_b64']) +
@@ -164,12 +182,14 @@ def clean_cases(repo, env):
         for label, paths in forms:
             for flags in (['-n', '-nd', '-nfdx', '-ndX'] if sub == 'docs' else ['-ndX']):
                 compare(f'clean-{sub}-{label}-{flags}', ['clean', flags, '--', *paths],
-                        repo, env, sub=sub)
+                        repo, env, sub=sub,
+                        excluded='cache' if 'exclude' in label and 'X' in flags else None)
         for label, paths in forms:
             if label in ('explicit-parent', 'top', 'top-icase-attr'):
                 continue
             compare(f'clean-{sub}-{label}-destructive', ['clean', '-fdX', '--', *paths],
-                    repo, env, sub=sub, mutate=True, outside=True)
+                    repo, env, sub=sub, mutate=True, outside=True,
+                    excluded='cache' if 'exclude' in label else None)
     for flags in ['-nd', '-ndx', '-ndX', '-fdX']:
         compare(f'clean-default-docs-{flags}', ['clean', flags], repo, env, sub='docs',
                 mutate='n' not in flags, outside=True)

@@ -34,6 +34,7 @@ SOURCE_POLICY = {
         "grep": "builtin/grep.c: mask 0",
         "log": "revision.c: mask 0",
         "rev-list": "revision.c: mask 0",
+        "whatchanged": "revision.c: mask 0",
         "shortlog": "revision.c: mask 0",
         "format-patch": "builtin/log.c through revision.c: mask 0",
         "show": "revision.c: mask 0",
@@ -58,6 +59,8 @@ SOURCE_POLICY = {
 # command must receive an explicit classification rather than disappearing
 # from the acceptance ledger.
 NO_SELECTOR = {
+    'cherry': 'commits only, no paths',
+    'show-branch': 'revisions and ref globs, no paths',
     'blame': 'one literal filename, not a pathspec',
     'sparse-checkout': 'directories or sparse patterns, not pathspecs',
     'mv': 'literal source/destination names, not pathspecs',

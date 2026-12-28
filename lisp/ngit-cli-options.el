@@ -286,7 +286,7 @@ shown as `[=<value>]' in the command synopsis."
   (let ((completion (and (require 'ngit-cli-usage nil t)
                          (ngit-cli--completion-option-names command)))
         (description (ngit-cli-options--option-description command option)))
-    (or (and (member command '("log" "show" "stash list"))
+    (or (and (member command '("log" "show" "whatchanged" "stash list"))
              (member option '("--max-count" "--skip" "--since" "--since-as-filter"
                               "--until" "--after" "--before" "--author"
                               "--committer" "--grep" "--format" "--pretty"
@@ -345,7 +345,7 @@ parse_options_step() and parse_short_opt() in parse-options.c."
                         (or (and (string-prefix-p "=" tail)
                                  (or (member (concat option "=")
                                              (ngit-cli--completion-option-names command))
-                                     (and (member command '("log" "show" "stash list"))
+                                     (and (member command '("log" "show" "whatchanged" "stash list"))
                                           (member option '("--max-count" "--skip" "--since"
                                                            "--until" "--after" "--before"
                                                            "--author" "--committer" "--grep"
@@ -581,7 +581,8 @@ and may be C-quoted."
     ("ls-tree" "" ("full-name") ("full-tree") ("abbrev" nil optional))
     ("for-each-ref" "" ("format" nil t))
     ("log" "SGLnOlIUMCBX" ("quiet" ?q) ("decorate-refs" nil t) ("decorate-refs-exclude" nil t))
-    ("show" "SGLnOlIUMCBX" ("quiet" ?q) ("decorate-refs" nil t) ("decorate-refs-exclude" nil t))))
+    ("show" "SGLnOlIUMCBX" ("quiet" ?q) ("decorate-refs" nil t) ("decorate-refs-exclude" nil t))
+    ("whatchanged" "SGLnOlIUMCBX" ("quiet" ?q) ("decorate-refs" nil t) ("decorate-refs-exclude" nil t))))
 
 (defun ngit-cli-options--drop (group option stops)
   "Return GROUP, the tokens of one argument, without OPTION.
@@ -624,7 +625,7 @@ STOPS are the short letters after which a cluster is a value."
                 out))
          ((and (= (length a) 2) (= (aref a 0) ?-) (seq-contains-p stops (aref a 1))
                ;; The values of these are attached only.
-               (not (and (member command '("log" "show" "blame"))
+               (not (and (member command '("log" "show" "whatchanged" "blame"))
                          (seq-contains-p "UMCBX" (aref a 1)))))
           (push (if args (list a (pop args)) (list a)) out))
          ((seq-find (lambda (o) (and (eq (nth 2 o) t)

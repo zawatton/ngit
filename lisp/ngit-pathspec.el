@@ -324,7 +324,8 @@ later ones.  So `[z].c' leaves z.c alone when a file is really named [z].c."
       (unless (and (vectorp item) (aref item 4))
         (let ((text (cond ((stringp item) item)
                           ((aref item 3) (substring (aref item 0) 0 (aref item 7)))
-                          ((and (aref item 5) (string= (aref item 9) (aref item 0)))
+                          ((and (aref item 5) (> (length (aref item 0)) 0)
+                               (string= (aref item 9) (aref item 0)))
                            (concat (aref item 0) "/"))
                           (t (aref item 9))))
               (n 0))
@@ -335,10 +336,11 @@ later ones.  So `[z].c' leaves z.c alone when a file is really named [z].c."
             (setq common (substring common 0 n))))))
     (or (file-name-directory (or common "")) "")))
 
-(defun ngit-pathspec-directory-warning (repo items standard)
+(defun ngit-pathspec-directory-warning (repo items standard &optional entries)
   "Warn as Git's untracked walk does when the directory ITEMS share is missing.
 Git is silent when the first component is missing, when a component is a
-symbolic link and, with STANDARD excludes, below an ignored directory."
+symbolic link and, with STANDARD excludes, below an ignored directory, unless
+ENTRIES, when given, has something tracked there."
   (let ((prefix (ngit-pathspec--walk-prefix items)) (parent "") (reason nil))
     (unless (string= prefix "")
       (ngit-wt-setup (ngit-repo-toplevel repo))
@@ -352,7 +354,8 @@ symbolic link and, with STANDARD excludes, below an ignored directory."
               (throw 'done nil))
             (setq parent (concat parent part "/")))))
       (when (and reason
-                 (not (and standard (cdr (ngit--ignore-context repo parent)))))
+                 (not (and standard (cdr (ngit--ignore-context repo parent))
+                           (not (and entries (ngit-index-dir-p entries parent))))))
         (ngit-native-write-stderr
          (format "warning: could not open directory '%s': %s\n"
                  (decode-coding-string prefix 'utf-8) reason))))))

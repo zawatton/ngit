@@ -174,9 +174,6 @@ networking disabled and image pulls disabled.
     path and git cannot, it reports a =STATE= difference.
   - A chosen folder which becomes a symbolic link while =clean -i= waits:
     git follows the link and deletes what is below; ngit removes the link.
-  Not specific to the menus: =clean -X= without =-d= misses ignored files in
-  untracked folders, and =clean= dies (status 128) on a file in a read-only
-  folder where git warns and goes on.
   =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
   merge, pull and rebase refuse the apply backend,
@@ -942,3 +939,51 @@ bin/progress-meter.sh --ledger tools/ai/git-read-core-progress.org   # from Note
 - Known difference of =test/inspect-random.py=: =ls-files --directory -o=
   with several pathspecs collapses a folder git lists file by file when a
   later pattern could match inside it (=. '*.ig'=).
+
+** cherry, whatchanged and show-branch
+
+=cherry= (=ngit-cherry.el=) and =show-branch= (=ngit-show-branch.el=) are cold
+modules loaded by need; =whatchanged= is =ngit--whatchanged= in =ngit-log.el=.
+
+- =show-branch -g= reads a reflog twice, as git does: once while listing the
+  entries and once while looking each name up.  After an entry which records
+  no old value (orphan checkout) both reads warn and keep the value they
+  started from; see =ngit-show-branch--entry=.
+- =test/show-branch-random.py NGIT --seeds S --seconds N= compares the three
+  commands with git on random histories; =test/option-table-show-branch.py=
+  holds their fixed cases and those of =clean=.
+- Differences left in the random test are =whatchanged= cases where ngit's
+  =log= differs from git's in the same way.
+- =clean -X= without =-d= scans an untracked folder as =-d= would, to tell a
+  wholly ignored folder from a mixed one.  A nested repository is one opaque
+  entry and is never searched.  What cannot be removed is warned about and
+  the exit status is 1.
+- Rules =clean= takes from git's =dir.c=, checked by
+  =test/clean-random.py NGIT --seeds S --seconds N=:
+  - A folder is a repository only when its =.git= is a valid git directory or
+    a gitfile leading to one (an unreadable gitfile counts).
+  - With a single =-f= a repository, ignored or not, does not keep its parent
+    from being taken whole; the removal skips it.
+  - A folder is walked into, not taken whole, when a pathspec may lead into
+    it and none names it exactly or by a wildcard.
+  - Under =-X= everything inside an ignored folder is ignored.
+- Known difference: a pathspec which names a missing path inside an
+  unreadable tracked folder (=-- k/nope/=) gives other warnings than git.
+- =clean= takes a second look at what its walk collected, as git does
+  (=ngit-clean--final-p=):
+  - Nothing outside the literal folder shared by the positive pathspec items
+    stays a candidate, apart from an ancestor of that folder which is reached
+    without a symbolic link.
+  - Every candidate is matched again against the whole pathspec.  Ignored
+    folders under =-X= are the exception (=ngit-clean--ignored-class=).  There
+    git goes by the literal start of any item, so =clean -X docs= also deletes
+    =docsa/build/=, and =:!docs= does not protect =docs/build/=.  ngit keeps
+    both on purpose; =clean-random.py= counts such cases as known.
+  - An untracked folder which an exclusion names is not walked into, and a
+    folder with subfolders is taken whole only when something below it matches.
+    A nested repository is not searched for that match.
+- Where ngit is not sure it keeps the file.  Differences left against git,
+  none of which deletes more (=clean= pathspec-magic random runs):
+  =could not open directory= and other warnings differ; git takes a folder
+  whole, excluded content included, where ngit lists part of it or keeps it;
+  the same files are reported by different lines.

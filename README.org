@@ -459,6 +459,9 @@ The listing commands take the options of git that people use: =branch= and
 =--show-stats=, =--score-debug= and the color options, =tag --verify=
 and abbreviated long options of =apply=.
 
+=cherry=, =whatchanged= and =show-branch= are supported.  =whatchanged=
+takes the options of ngit's =log= and refuses what =log= refuses.
+
 SHA-256 repositories (=extensions.objectFormat=sha256=) work with every
 command except the internal =status-server=, over local paths and smart
 HTTP, and with version 3 bundles.  A command outside that list stops with

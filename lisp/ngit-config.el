@@ -590,16 +590,16 @@ Git's repository setup reads the local primary config without following includes
 
 (defconst ngit--config-default-commands
   '("add" "am" "apply" "blame" "branch" "cat-file" "check-attr" "checkout" "cherry-pick"
-    "clean" "clone" "commit" "count-objects" "describe" "diff" "diff-files" "diff-index" "fetch" "for-each-ref" "format-patch" "fsck"
+    "cherry" "clean" "clone" "commit" "count-objects" "describe" "diff" "diff-files" "diff-index" "fetch" "for-each-ref" "format-patch" "fsck"
     "gc" "grep" "hash-object" "index-pack" "init" "log" "ls-files" "ls-tree" "merge"
     "merge-file" "mv" "name-rev" "pack-objects" "pack-refs" "pull" "push" "rebase" "reflog" "repack"
-    "reset" "restore" "rev-list" "rev-parse" "revert" "rm" "shortlog" "show" "show-ref" "stash" "status"
-    "switch" "symbolic-ref" "tag" "update-index" "verify-pack" "worktree" "write-tree")
+    "reset" "restore" "rev-list" "rev-parse" "revert" "rm" "shortlog" "show" "show-branch" "show-ref" "stash" "status"
+    "switch" "symbolic-ref" "tag" "update-index" "verify-pack" "whatchanged" "worktree" "write-tree")
   "Commands proven to consume Git's default configuration callback.")
 
 (defconst ngit--config-diff-commands
   '("cherry-pick" "commit" "diff" "format-patch" "log" "merge" "reflog" "revert" "show"
-    "stash" "status")
+    "stash" "status" "whatchanged")
   "Commands proven to consume diff.renameLimit through a config callback.")
 
 (defvar ngit--config-validation-command nil)

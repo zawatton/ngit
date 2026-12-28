@@ -857,6 +857,38 @@
      "    -i, --[no-]ignore-case\n"
      "                          sorting and filtering are case insensitive\n"
      "\n")
+    ("cherry"
+     "usage: git cherry [-v] [<upstream> [<head> [<limit>]]]\n"
+     "\n"
+     "    --[no-]abbrev[=<n>]   use <n> digits to display object names\n"
+     "    -v, --[no-]verbose    be verbose\n"
+     "\n")
+    ("show-branch"
+     "usage: git show-branch [-a | --all] [-r | --remotes] [--topo-order | --date-order]\n"
+     "                       [--current] [--color[=<when>] | --no-color] [--sparse]\n"
+     "                       [--more=<n> | --list | --independent | --merge-base]\n"
+     "                       [--no-name | --sha1-name] [--topics]\n"
+     "                       [(<rev> | <glob>)...]\n"
+     "   or: git show-branch (-g | --reflog)[=<n>[,<base>]] [--list] [<ref>]\n"
+     "\n"
+     "    -a, --[no-]all        show remote-tracking and local branches\n"
+     "    -r, --[no-]remotes    show remote-tracking branches\n"
+     "    --[no-]color[=<when>] color '*!+-' corresponding to the branch\n"
+     "    --[no-]more[=<n>]     show <n> more commits after the common ancestor\n"
+     "    --[no-]list           synonym to more=-1\n"
+     "    --no-name             suppress naming strings\n"
+     "    --name                opposite of --no-name\n"
+     "    --[no-]current        include the current branch\n"
+     "    --[no-]sha1-name      name commits with their object names\n"
+     "    --[no-]merge-base     show possible merge bases\n"
+     "    --[no-]independent    show refs unreachable from any other ref\n"
+     "    --topo-order          show commits in topological order\n"
+     "    --[no-]topics         show only commits not on the first branch\n"
+     "    --[no-]sparse         show merges reachable from only one tip\n"
+     "    --date-order          topologically sort, maintaining date order where possible\n"
+     "    -g, --reflog[=<n>[,<base>]]\n"
+     "                          show <n> most recent ref-log entries starting at base\n"
+     "\n")
     ("merge-base"
      "usage: git merge-base [-a | --all] <commit> <commit>...\n"
      "   or: git merge-base [-a | --all] --octopus <commit>...\n"
@@ -3006,6 +3038,8 @@
     ("tag" . stdout)
     ("rerere" . stdout)
     ("merge-base" . stdout)
+    ("cherry" . stdout)
+    ("show-branch" . stdout)
     ("clean" . stdout)
     ("diff" . stderr)
     ("diff --no-index" . stdout)
