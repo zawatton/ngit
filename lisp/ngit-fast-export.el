@@ -20,6 +20,17 @@
   (concat (format "data %d\n" (string-bytes data)) data
           (unless (and (> (length data) 0) (= (aref data (1- (length data))) ?\n)) "\n")))
 
+(defun ngit-fast-export--tag-message (message mode oid)
+  (if (not (string-match "-----BEGIN PGP SIGNATURE-----" message)) message
+    (cond ((equal mode "verbatim") message)
+          ((member mode '("strip" "warn" "warn-strip"))
+           (when (member mode '("warn" "warn-strip"))
+             (ngit-native-write-stderr
+              (format "warning: signed tag %s: stripped signature\n" oid)))
+           (let ((at (string-match "\n-----BEGIN PGP SIGNATURE-----" message)))
+             (substring message 0 (if at (1+ at) (length message)))))
+          (t (ngit--die "fatal: encountered signed tag %s; use --signed-tags=<mode> to handle it" oid)))))
+
 (defun ngit-fast-export--usage-error ()
   (require 'ngit-cli-usage)
   (ngit-native-write-stderr (ngit-cli--usage-text "fast-export"))
@@ -89,7 +100,7 @@
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
-        (use-done-feature nil) (mark-tags nil)
+        (use-done-feature nil) (mark-tags nil) (signed-tags nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil))
     (while args
@@ -104,6 +115,8 @@
             ((equal arg "--no-use-done-feature") (setq use-done-feature nil))
             ((equal arg "--mark-tags") (setq mark-tags t))
             ((equal arg "--no-mark-tags") (setq mark-tags nil))
+            ((string-match "\\`--signed-tags=\\(.+\\)\\'" arg)
+             (setq signed-tags (match-string 1 arg)))
             ((equal arg "--export-marks")
              (setq marks-file (or (pop args) (ngit--option-missing "fast-export" arg))))
             ((string-prefix-p "--export-marks=" arg)
@@ -264,7 +277,8 @@
                (target (if tag (ngit-header tag "object") oid))
                (mark (gethash target commit-mark)))
           (cond ((and tag mark)
-                 (let ((message (plist-get tag :message)))
+                 (let ((message (ngit-fast-export--tag-message
+                                 (plist-get tag :message) signed-tags oid)))
                  (push (concat "tag " (ngit-header tag "tag") "\n"
                                (if mark-tags
                                    (concat "mark :" (number-to-string
@@ -301,7 +315,9 @@
             (ngit--emit "original-oid " (car tag-info) "\n"))
           (when (ngit-header tag "tagger")
             (ngit--emit "tagger " (ngit-header tag "tagger") "\n"))
-          (ngit-fast-export--data (plist-get tag :message))
+          (ngit-fast-export--data
+           (ngit-fast-export--tag-message (plist-get tag :message) signed-tags
+                                          (car tag-info)))
           (ngit--emit "\n"))))
     (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
                (not (gethash tag-target new-commit-ids)))
