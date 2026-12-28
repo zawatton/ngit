@@ -1952,7 +1952,7 @@ a path outside the work tree, two paths are compared
                     (ngit-dp--commit-id nil)
                     (ngit-dp--pretty nil) (ngit-dp--abbrev-commit nil)
                     (ngit-dp--shown nil)
-                    (ngit-dp--renames nil) (ngit-dp--minimum nil)
+                    (ngit-dp--renames t) (ngit-dp--minimum nil)
                     (ngit-dp--copies nil) (ngit-dp--harder nil)
                     (ngit-dp--break nil) (ngit-dp--rename-limit nil)
                     (ngit-dp--order nil) (ngit-dp--relative nil)
