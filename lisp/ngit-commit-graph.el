@@ -110,8 +110,9 @@
                     (bad-parent "error: commit-graph parent position is invalid\n")
                     (t nil))))))))))))
 
-(defun ngit-commit-graph--commits (repo)
-  (let ((roots (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo))))
+(defun ngit-commit-graph--commits (repo &optional roots use-roots)
+  (let ((roots (if use-roots roots
+                 (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo)))))
         commits)
     (dolist (oid (ngit-pack-reachable repo roots))
       (let ((obj (ngit-read-object repo (ngit-unhex oid))))
@@ -192,10 +193,20 @@
       (ngit--die-with 129 ""))
     (cond
      ((equal sub "write")
-      (let ((reachable nil))
+      (let ((source nil) (roots nil))
         (while args
           (let ((arg (pop args)))
-            (cond ((equal arg "--reachable") (setq reachable t))
+            (cond ((or (member arg '("--reachable" "--stdin-commits"))
+                       (and (string-prefix-p "--" arg) (> (length arg) 2)
+                            (or (string-prefix-p (substring arg 2) "reachable")
+                                (string-prefix-p (substring arg 2) "stdin-commits"))))
+                   (let ((mode (if (string-prefix-p (substring arg 2) "reachable")
+                                   'reachable 'stdin-commits)))
+                     (when (and source (not (eq source mode)))
+                       (ngit--die-with 128 "fatal: use at most one of --reachable, --stdin-commits, or --stdin-packs"))
+                     (setq source mode)))
+                  ((or (equal arg "--no-reachable") (equal arg "--no-stdin-commits"))
+                   (setq source nil))
                   ((equal arg "-h")
                    (ngit--emit ngit-commit-graph--write-usage)
                    (ngit--die-with 129 ""))
@@ -207,8 +218,16 @@
                   (t
                    (ngit-native-write-stderr ngit-commit-graph--write-usage)
                    (ngit--die-with 129 "")))))
-        (when reachable
-          (let* ((commits (ngit-commit-graph--commits repo))
+        (when source
+          (when (eq source 'stdin-commits)
+            (let ((input (ngit-native-read-stdin)))
+              (dolist (line (split-string input "\n" t))
+                (let ((oid (string-trim line)))
+                  (unless (ngit-hex-p oid ngit-hash-hex)
+                    (ngit--die-with 1 "error: unexpected non-hex object ID: %s" oid))
+                  (push (downcase oid) roots)))
+              (setq roots (nreverse roots))))
+          (let* ((commits (ngit-commit-graph--commits repo roots (eq source 'stdin-commits)))
                  (path (expand-file-name "objects/info/commit-graph" (ngit-repo-commondir repo))))
             (ngit-create-directory (file-name-directory path) t)
             (ngit-write-file path (ngit-commit-graph--make repo commits) nil nil #o444)))

@@ -220,11 +220,17 @@ def one_case(ngit, seed, number, keep):
         ref_graph, ngit_graph = os.path.join(root, "ref-graph"), os.path.join(root, "ngit-graph")
         shutil.copytree(source, ref_graph)
         shutil.copytree(source, ngit_graph)
-        graph_options = ["--reachable"]
+        graph_options = rng.choice([["--reachable"], ["--rea"],
+                                    ["--stdin-commits"], ["--stdin-c"]])
+        graph_input = None
+        if graph_options[0].startswith("--stdin-"):
+            graph_input = run(["git", "rev-parse", "HEAD"], source).stdout.strip() + b"\n"
         a = subprocess.run(["git", "commit-graph", "write"] + graph_options,
-                           cwd=ref_graph, env=ENV, capture_output=True, timeout=60)
+                           cwd=ref_graph, env=ENV, input=graph_input,
+                           capture_output=True, timeout=60)
         b = subprocess.run([ngit, "commit-graph", "write"] + graph_options,
-                           cwd=ngit_graph, env=ENV, capture_output=True, timeout=60)
+                           cwd=ngit_graph, env=ENV, input=graph_input,
+                           capture_output=True, timeout=60)
         if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
             print("seed=%d case=%d commit-graph-write options=%r" %
                   (seed, number, graph_options), file=sys.stderr)
