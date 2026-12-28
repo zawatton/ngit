@@ -933,7 +933,8 @@ Each object is also verified against its SHA-1 before it is printed."
 
 (defun ngit-cli-column (_repo args)
   (require 'ngit-column)
-  (ngit-cmd-column nil (or args '("--mode=auto"))))
+  (let ((ngit-cli--option-dispatch-command nil))
+    (ngit-cmd-column nil (or args '("--mode=auto")))))
 
 (defun ngit-cli-check-mailmap (repo args)
   (require 'ngit-check-mailmap)

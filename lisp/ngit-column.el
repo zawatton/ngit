@@ -66,6 +66,15 @@
         (setq i (1+ i))
         (cond
          ((equal arg "-h") (ngit--option-help "column"))
+         ((string-prefix-p "--width=" arg)
+          (setq width (ngit-column--number "width" (substring arg 8))))
+         ((string-prefix-p "--indent=" arg) (setq indent (substring arg 9)))
+         ((string-prefix-p "--nl=" arg) (setq nl (substring arg 5)))
+         ((string-prefix-p "--padding=" arg)
+          (setq padding (ngit-column--number "padding" (substring arg 10))))
+         ((string-prefix-p "--raw-mode=" arg)
+          (setq raw (ngit-column--number "raw-mode" (substring arg 11))))
+         ((string-prefix-p "--command=" arg) (setq command (substring arg 10)))
          ((equal name "--mode")
           (setq mode (if eqpos (substring arg (1+ eqpos)) "column")))
          ((equal name "--no-mode") (setq mode nil))
@@ -79,7 +88,8 @@
                                        (substring name 2))))))
             (cond
              ((equal name "--command") (setq command v))
-             ((equal name "--width") (setq width (ngit-column--number "width" v)))
+             ((equal name "--width")
+              (setq width (ngit-column--number "width" v)))
              ((equal name "--padding")
               (setq padding (ngit-column--number "padding" v)))
              ((equal name "--indent") (setq indent v))
@@ -89,7 +99,8 @@
          ((string-prefix-p "-" arg)
           (ngit--option-error "column" arg "error: unknown option `%s'"
                               (if (string-prefix-p "--" arg) (substring arg 2)
-                                (substring arg 1))))
+                                (substring arg 1)) )
+          (ngit--die-with 129 ""))
          (t (ngit--option-help "column")))))
     (when (< padding 0) (ngit--die "fatal: --padding must be non-negative"))
     (when (and mode (not (member mode '("column" "row" "plain" "dense"
