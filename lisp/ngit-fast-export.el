@@ -425,9 +425,8 @@
              (mark nil)
              (tree (ngit-header parsed "tree"))
              (parent (car (ngit--c-parents c)))
-             (destination (ngit-fast-export--map-ref
-                           (or (and all-refs (gethash (ngit--c-hex c) branch-destination))
-                               destination-ref) refspecs))
+             (destination (or (and all-refs (gethash (ngit--c-hex c) branch-destination))
+                              destination-ref))
              (parent-mark (ngit-fast-export--parent-mark
                            repo (if path-items path-commit-mark commit-mark)
                            (and parent (ngit--c-hex parent))))
@@ -482,6 +481,7 @@
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
                              tree-lines)))))))
         (when (or (null pathspecs) path-changed)
+        (setq destination (ngit-fast-export--map-ref destination refspecs))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark commit-mark)
         (when path-items (puthash hex mark path-commit-mark))
