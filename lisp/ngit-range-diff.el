@@ -314,19 +314,7 @@
           (cond
            (same-patch
             (push colored-line out))
-           ((and left-only (not same-patch))
-            (let ((single (format "%d:  %s < -:  ------- %s"
-                                  (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
-                                  (aref old-subjects i))))
-              (push (if color (concat "\033[31m" single "\033[m\n")
-                      (concat single "\n")) out)))
-           ((and right-only (not same-patch))
-            (let ((single (format "-:  ------- > %d:  %s %s"
-                                  (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
-                                  (aref new-subjects j))))
-              (push (if color (concat "\033[32m" single "\033[m\n")
-                      (concat single "\n")) out)))
-           ((not (or left-only right-only))
+           (t
             (push colored-line out)
             (when (and patch-diff (not (string-empty-p patch-diff)))
               (push patch-diff out)))))
