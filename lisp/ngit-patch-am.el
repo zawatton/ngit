@@ -828,6 +828,8 @@ RESUME takes the current one's message, author and patch from the session."
          files mode)
     (when active (ngit-am--load repo))
     (setq files (ngit-am--options args) mode (ngit-am--get :mode))
+    (unless (ngit-repo-toplevel repo)
+      (ngit--die "fatal: this operation must be run in a work tree"))
     (when (ngit-am--get :binary)
       (ngit-native-write-stderr
        (concat "The -b/--binary option has been a no-op for long time, and\n"

@@ -1127,6 +1127,19 @@ APPLIED tells whether the patches were applied."
     (when (and errors (not reject)) (ngit--die-with 1 ""))
     (nreverse prepared)))
 
+(defun ngit-patch--apply-invocation-prefix (repo input)
+  "Return the repository-relative invocation prefix for an apply command."
+  (let ((top (ngit-repo-toplevel repo))
+        (cwd (expand-file-name (or (and (boundp 'ngit--invocation-directory)
+                                        ngit--invocation-directory)
+                                   default-directory))))
+    (when (and top (not input))
+      (let ((relative (file-relative-name cwd top)))
+        (unless (or (equal (directory-file-name relative) ".")
+                    (string-prefix-p "../" relative)
+                    (file-name-absolute-p relative))
+          (file-name-as-directory relative))))))
+
 (defun ngit-patch--quiet-fatal (quiet function)
   "Call FUNCTION, suppressing only `ngit-fatal' diagnostics when QUIET."
   (condition-case err
@@ -1600,6 +1613,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                        (aset view 2 default-directory)
                        view)
                    repo))
+           (invocation-prefix (ngit-patch--apply-invocation-prefix repo input))
            (ws-candidate
             (and (not (equal ngit-patch--whitespace-mode "nowarn"))
                  (ngit-patch--whitespace-candidate-p
@@ -1608,17 +1622,20 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
             (and ws-candidate (vector (if (= (length files) 1) (car files) "<stdin>") quiet 0 0)))
            (ngit-patch--parsed nil)
            (enter (lambda (patch)
-                    (when directory
-                      (dolist (key '(:old :new))
-                        (when (plist-get patch key)
-                          (plist-put patch key (concat (file-name-as-directory directory) (plist-get patch key))))))
+                    (dolist (key '(:old :new))
+                      (when (plist-get patch key)
+                        (plist-put patch key
+                                   (concat (and directory (file-name-as-directory directory))
+                                           invocation-prefix
+                                           (plist-get patch key)))))
                     patch))
            (selected
             (lambda (path)
               (or (null filters)
                   (progn (require 'ngit-patch-options)
                          (ngit-patch--apply-filter
-                          (list (list :new (if directory (concat (file-name-as-directory directory) path) path)))
+                          (list (list :new (concat (and directory (file-name-as-directory directory))
+                                                   invocation-prefix path)))
                           filters)))))
            ;; Go through the parsed PATCHES and their part of the text as
            ;; apply_patch does: whitespace errors, and patches left out.
@@ -1661,6 +1678,12 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
         (setq apply nil))
       (when threeway (require 'ngit-patch-3way))
       (when reverse (setq patches (reverse patches)))
+      (when (and (or apply check) (not cached) repo (not (ngit-repo-toplevel repo)))
+        (dolist (patch patches)
+          (ngit-native-write-stderr
+           (format "error: %s: No such file or directory\n"
+                   (or (plist-get patch :old) (plist-get patch :new)))))
+        (ngit--die-with 1 ""))
       (when (or check apply)
         (when (equal ngit-patch--whitespace-mode "fix")
           (require 'ngit-patch-whitespace))

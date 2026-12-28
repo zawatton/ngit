@@ -303,16 +303,20 @@ def one_get_tar(seed, case, ngit, git, keep):
         raise
 
 
-def repo_state(git, cwd):
+def repo_state(git, cwd, include_worktree=True):
     records = []
     for args in (["rev-parse", "HEAD"], ["show-ref"], ["ls-files", "--stage"],
                  ["cat-file", "--batch-all-objects", "--batch-check"]):
         records.append(run([git] + args, cwd))
     work = []
+    if not include_worktree:
+        return records, work
     for root, dirs, files in os.walk(cwd):
         dirs[:] = sorted(d for d in dirs if d != ".git")
         for name in sorted(files):
             full = os.path.join(root, name)
+            if name == ".git":
+                continue
             work.append((os.path.relpath(full, cwd), open(full, "rb").read()))
     return records, work
 
@@ -320,12 +324,16 @@ def repo_state(git, cwd):
 def one_quiltimport(seed, case, ngit, git, keep):
     top = fresh()
     try:
+        object_format = random.Random("%s:quiltformat:%d" % (seed, case)).choice(("sha1", "sha256"))
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             rng = random.Random("%s:quiltimport:%d" % (seed, case))
             folder = os.path.join(top, label)
             os.mkdir(folder)
-            run([git, "init", "-q"], folder)
+            init_args = [git, "init", "-q"]
+            if object_format == "sha256":
+                init_args.append("--object-format=sha256")
+            run(init_args, folder)
             run([git, "config", "user.name", "A"], folder)
             run([git, "config", "user.email", "a@example.test"], folder)
             with open(os.path.join(folder, "f"), "w") as f:
@@ -375,12 +383,16 @@ def one_am(seed, case, ngit, git, keep):
     try:
         mode = random.Random("%s:am:%d" % (seed, case)).choice(
             ("mail", "maildir", "mime", "mboxrd", "message-id", "scissors", "quoted-cr",
-             "stgit", "hg", "show-current"))
+             "stgit", "hg", "show-current", "linked", "subdir", "bare"))
+        object_format = random.Random("%s:am-format:%d" % (seed, case)).choice(("sha1", "sha256"))
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
             os.mkdir(folder)
-            run([git, "init", "-q"], folder)
+            init_args = [git, "init", "-q"]
+            if object_format == "sha256":
+                init_args.append("--object-format=sha256")
+            run(init_args, folder)
             run([git, "config", "user.name", "A"], folder)
             run([git, "config", "user.email", "a@example.test"], folder)
             with open(os.path.join(folder, "f"), "w") as f:
@@ -437,11 +449,29 @@ def one_am(seed, case, ngit, git, keep):
             with open(patch_path, "wb") as f:
                 f.write(patch)
             run([git, "reset", "--hard", "-q", "HEAD~1"], folder)
-            tool_results = [run([tool] + args, folder)]
+            work_folder = folder
+            state_folder = folder
+            include_worktree = True
+            if mode == "linked":
+                run([git, "worktree", "add", "-q", "--detach", "linked", "HEAD"], folder)
+                work_folder = os.path.join(folder, "linked")
+                state_folder = work_folder
+                args = ["am", "--quiet", "../patch.mail"]
+            elif mode == "subdir":
+                work_folder = os.path.join(folder, "subdir")
+                os.mkdir(work_folder)
+                args = ["am", "--quiet", "../patch.mail"]
+            elif mode == "bare":
+                work_folder = os.path.join(folder, "bare")
+                run([git, "clone", "-q", "--bare", folder, work_folder], folder)
+                state_folder = work_folder
+                include_worktree = False
+                args = ["am", "--quiet", "../patch.mail"]
+            tool_results = [run([tool] + args, work_folder)]
             if mode == "show-current":
-                tool_results.append(run([tool, "am", "--show-current-patch=diff"], folder))
+                tool_results.append(run([tool, "am", "--show-current-patch=diff"], work_folder))
             results.append(tool_results)
-            states.append(repo_state(git, folder))
+            states.append(repo_state(git, state_folder, include_worktree))
         if results[0] == results[1] and states[0] == states[1]:
             return True, top, args, results, states
         print("seed %s case %d am" % (seed, case))
@@ -465,7 +495,9 @@ def one_apply(seed, case, ngit, git, keep):
     top = fresh()
     try:
         rng = random.Random("%s:apply:%d" % (seed, case))
-        mode = rng.choice(("traditional", "zero", "recount", "directory", "eof", "strip-two"))
+        mode = rng.choice(("traditional", "zero", "recount", "directory", "eof", "strip-two",
+                           "subdir", "bare"))
+        object_format = random.Random("%s:apply-format:%d" % (seed, case)).choice(("sha1", "sha256"))
         results, states = [], []
         if mode == "zero":
             base = b"alpha\nomega\n"
@@ -497,9 +529,26 @@ def one_apply(seed, case, ngit, git, keep):
             args = ["apply", "patch.diff"]
         for tool, label in ((git, "git"), (ngit, "ngit")):
             folder = os.path.join(top, label)
+            if mode == "bare":
+                init_args = [git, "init", "-q", "--bare"]
+                if object_format == "sha256":
+                    init_args.append("--object-format=sha256")
+                run(init_args + [folder], top)
+                with open(os.path.join(top, "patch.diff"), "wb") as f:
+                    f.write(patch)
+                code, out, err = run([tool, "apply", "../patch.diff"], folder)
+                results.append((code, out, err))
+                states.append(repo_state(git, folder, False))
+                continue
             os.mkdir(folder)
-            run([git, "init", "-q"], folder)
-            with open(os.path.join(folder, "f"), "wb") as f:
+            init_args = [git, "init", "-q"]
+            if object_format == "sha256":
+                init_args.append("--object-format=sha256")
+            run(init_args, folder)
+            target = os.path.join(folder, "subdir", "f") if mode == "subdir" else os.path.join(folder, "f")
+            if mode == "subdir":
+                os.makedirs(os.path.dirname(target))
+            with open(target, "wb") as f:
                 f.write(base)
             if mode == "directory":
                 os.mkdir(os.path.join(folder, "nest"))
@@ -507,7 +556,10 @@ def one_apply(seed, case, ngit, git, keep):
                     f.write(base)
             with open(os.path.join(folder, "patch.diff"), "wb") as f:
                 f.write(patch)
-            code, out, err = run([tool] + args, folder)
+            work_folder = os.path.join(folder, "subdir") if mode == "subdir" else folder
+            if mode == "subdir":
+                args = ["apply", "../patch.diff"]
+            code, out, err = run([tool] + args, work_folder)
             results.append((code, out, err))
             states.append(repo_state(git, folder))
         if results[0] == results[1] and states[0] == states[1]:
@@ -533,12 +585,16 @@ def one_format_patch(seed, case, ngit, git, keep):
     top = fresh()
     try:
         cover = bool(random.Random("%s:format-patch:%d" % (seed, case)).randrange(2))
+        object_format = random.Random("%s:format-format:%d" % (seed, case)).choice(("sha1", "sha256"))
         results, states = [], []
         for tool, label in ((git, "git"), (ngit, "ngit")):
             rng = random.Random("%s:format-patch:%d" % (seed, case))
             folder = os.path.join(top, label)
             os.mkdir(folder)
-            run([git, "init", "-q"], folder)
+            init_args = [git, "init", "-q"]
+            if object_format == "sha256":
+                init_args.append("--object-format=sha256")
+            run(init_args, folder)
             run([git, "config", "user.name", "A"], folder)
             run([git, "config", "user.email", "a@example.test"], folder)
             data = bytes(rng.getrandbits(8) for _ in range(12000))
