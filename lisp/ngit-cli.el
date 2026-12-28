@@ -98,6 +98,7 @@ already written what precedes the failure."
 (defvar ngit-cli--option-dispatch-command nil
   "Name of the command whose parser may request a prefix retry.")
 
+
 (defun ngit-cli--option-retry-label (command args)
   "Return the option parser label for COMMAND and ARGS."
   (unless (member command '("add" "commit" "rm" "mv" "status" "reset"
@@ -933,8 +934,8 @@ Each object is also verified against its SHA-1 before it is printed."
 
 (defun ngit-cli-column (_repo args)
   (require 'ngit-column)
-  (let ((ngit-cli--option-dispatch-command nil))
-    (ngit-cmd-column nil (or args '("--mode=auto")))))
+  (ngit-cmd-column nil (or args '("--mode=auto"))
+                   (ngit-column--option-overrides args)))
 
 (defun ngit-cli-check-mailmap (repo args)
   (require 'ngit-check-mailmap)
