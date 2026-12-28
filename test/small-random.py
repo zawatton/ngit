@@ -109,6 +109,9 @@ def command_case(rng, root, number, commands, forced=None):
             with open(os.path.join(setup, "extra.map"), "wb") as f:
                 f.write(b"Extra <extra@x> Other <other@x>\n")
             blob_oid = run(["git", "hash-object", "-w", "extra.map"], setup)[1].decode().strip()
+        if command == "column":
+            run(["git", "config", "column.ui", "never"], setup)
+            run(["git", "config", "column.case", "always,row,dense"], setup)
         if command == "fsck-objects":
             run(["git", "-C", setup, "hash-object", "-w", "--stdin"], root)
         if command == "request-pull":
@@ -227,7 +230,9 @@ def command_case(rng, root, number, commands, forced=None):
     elif command == "column":
         choices = [[], ["--mode=auto"], ["--mode=column"], ["--mode=row"],
                    ["--mode=plain"], ["--mode=column", "--width=12"],
-                   ["--mode=plain", "--indent=>", "--nl=:"], ["--bad-option"], ["-h"]]
+                   ["--mode=plain", "--indent=>", "--nl=:"],
+                   ["--mode=always,row,dense"], ["--mode=nodense"],
+                   ["--command=case"], ["--bad-option"], ["-h"]]
         args = rng.choice(choices)
     elif command == "for-each-repo":
         choices = [["--config=maintenance.repo", "--", "status", "--short"],

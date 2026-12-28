@@ -44,6 +44,8 @@ CASES = [
     ("column", ["--padding=2"]), ("column", ["--indent", ">"]),
     ("column", ["--nl", ":"]), ("column", ["--raw-mode", "1"]),
     ("column", ["--command=column"]),
+    ("column", ["--command=case"]),
+    ("column", ["--mode=always,row,dense"]),
     ("column", ["--mode=column", "--width=12"]),
     ("column", ["--mode=plain", "--indent=>", "--nl=:"]),
     ("column", ["--wid=12"]), ("column", ["--width"]),
