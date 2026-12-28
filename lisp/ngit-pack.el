@@ -414,9 +414,13 @@ a large Lisp-string-to-native copy for blobs."
             (cons crc (+ (length header) zlen))))
       (when (and own-temp tmp (file-exists-p tmp)) (ngit-delete-file tmp)))))
 
+(defvar ngit-pack--compression-level-override nil
+  "Dynamic compression level selected by maintenance's pack writer.")
+
 (defun ngit-pack--compression-level (repo)
+  (or ngit-pack--compression-level-override
   (ngit-config-compression-level repo "pack.compression"
-                   (ngit-config-compression-level repo "core.compression" 1)))
+                   (ngit-config-compression-level repo "core.compression" 1))))
 
 ;;;; Delta creation (diff-delta.c)
 

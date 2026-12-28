@@ -292,6 +292,8 @@
      "    -L <range>            process only line range <start>,<end> or function :<funcname>\n"
      "    --[no-]abbrev[=<n>]   use <n> digits to display object names\n"
      "\n")
+    ("maintenance"
+     "usage: git maintenance <subcommand> [<options>]\n")
     ("merge"
      "usage: git merge [<options>] [<commit>...]\n"
      "   or: git merge --abort\n"
@@ -3073,6 +3075,7 @@
     ("rev-list" . stderr)
     ("whatchanged" . stdout)
     ("rebase" . stderr)
+    ("maintenance" . stdout)
     ("describe" . stdout)
     ("stash" . stdout)
     ("stash list" . stdout)
@@ -3120,6 +3123,10 @@
     ("prune-packed" "--dry-run" "--no-dry-run" "--quiet" "--no-quiet")
     ("pack-redundant" "--verbose" "--alt-odb" "--all")
     ("update-server-info" "--force" "--no-force")
+    ("maintenance run" "--auto" "--no-auto" "--detach" "--no-detach"
+     "--quiet" "--no-quiet" "--task=" "--schedule=" "--no-schedule")
+    ("maintenance register" "--config-file=")
+    ("maintenance unregister" "--config-file=")
     ("commit-graph" "--reachable" "--stdin-packs" "--stdin-commits" "--object-dir=" "--shallow" "--progress")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
@@ -3206,6 +3213,17 @@
 
 (defconst ngit-cli--option-error-usages
   '(
+    ("maintenance" "usage: git maintenance <subcommand> [<options>]\n")
+    ("maintenance run"
+     "usage: git maintenance run [--auto] [--[no-]quiet] [--task=<task>] [--schedule]\n\n"
+     "    --[no-]auto           run tasks based on the state of the repository\n"
+     "    --[no-]detach         perform maintenance in the background\n"
+     "    --[no-]schedule <frequency>\n"
+     "                          run tasks based on frequency\n"
+     "    --[no-]quiet          do not report progress or other information over stderr\n"
+     "    --task <task>         run a specific task\n\n")
+    ("maintenance register" "usage: git maintenance register [--config-file <path>]\n")
+    ("maintenance unregister" "usage: git maintenance unregister [--config-file <path>]\n")
     ("pack-redundant"
      "usage: git pack-redundant [--verbose] [--alt-odb] (--all | <pack-filename>...)\n")
     ("update-server-info"

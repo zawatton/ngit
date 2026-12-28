@@ -800,6 +800,35 @@ def one_case(ngit, seed, number, keep):
                   (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        for task in ("commit-graph", "prefetch", "loose-objects",
+                     "incremental-repack", "pack-refs", "gc"):
+            task_ref = os.path.join(root, "maintenance-" + task + "-ref.git")
+            task_ngit = os.path.join(root, "maintenance-" + task + "-ngit.git")
+            shutil.copytree(os.path.join(root, ".git"), task_ref)
+            shutil.copytree(os.path.join(root, ".git"), task_ngit)
+            for repo in (task_ref, task_ngit):
+                subprocess.run(["git", "--git-dir=" + repo, "config", "pack.indexVersion", "2"],
+                               env=ENV, capture_output=True, timeout=60)
+                subprocess.run(["git", "--git-dir=" + repo, "repack", "-ad"],
+                               env=ENV, capture_output=True, timeout=60)
+            a = subprocess.run(["git", "--git-dir=" + task_ref, "maintenance", "run",
+                                "--task=" + task], env=ENV, capture_output=True, timeout=60)
+            b = subprocess.run([ngit, "--git-dir=" + task_ngit, "maintenance", "run",
+                                "--task=" + task], env=ENV, capture_output=True, timeout=60)
+            if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+                print("seed=%d case=%d maintenance-task=%s" % (seed, number, task),
+                      file=sys.stderr)
+                print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]),
+                      file=sys.stderr)
+                print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]),
+                      file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
+            if partial_state(task_ref) != partial_state(task_ngit):
+                print("seed=%d case=%d maintenance-task-state=%s" % (seed, number, task),
+                      file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
         a = subprocess.run(["git", "index-pack", "-h"], cwd=root, env=ENV,
                            capture_output=True, timeout=60)
         b = subprocess.run([ngit, "index-pack", "-h"], cwd=root, env=ENV,

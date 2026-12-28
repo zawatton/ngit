@@ -105,11 +105,11 @@ already written what precedes the failure."
                             "clean" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
-                            "stash" "diff" "symbolic-ref"))
+                            "stash" "diff" "symbolic-ref" "maintenance"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
     (setq command "diff --no-index"))
-  (let* ((sub (and (member command '("stash" "config" "remote" "worktree"))
+  (let* ((sub (and (member command '("stash" "config" "remote" "worktree" "maintenance"))
                    (car args)))
          (label (and sub (concat command " " sub))))
     (cond
@@ -120,7 +120,9 @@ already written what precedes the failure."
                              "config remove-section" "config edit" "remote add"
                              "remote remove" "remote rename" "remote get-url"
                              "remote set-url" "worktree add" "worktree list"
-                             "worktree remove" "worktree prune" "diff --no-index")))
+                             "worktree remove" "worktree prune" "maintenance run"
+                             "maintenance register" "maintenance unregister"
+                             "diff --no-index")))
       label)
      ((and (equal command "stash") (member sub '("show" "list"))) nil)
      ((equal command "stash") "stash push")
@@ -1039,6 +1041,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("verify-pack" . ngit-cmd-verify-pack)
     ("repack" . ngit-cmd-repack)
     ("gc" . ngit-cmd-gc)
+    ("maintenance" . ngit-cmd-maintenance)
     ("prune" . ngit-cmd-prune)
     ("pack-refs" . ngit-cmd-pack-refs)
     ("count-objects" . ngit-cmd-count-objects)

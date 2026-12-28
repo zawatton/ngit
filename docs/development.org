@@ -782,6 +782,7 @@ python3 test/broken-refs.py [WORD]           # git vs ngit on broken refs, a bro
 python3 test/blame-worktree.py                 # git vs ngit blame without a revision: missing, untracked, links, unfinished merge, -L past the end
 python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tail git drops first
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
+sh test/maintenance-scheduler.sh  # start/stop compared with fake systemd and crontab
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
 sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
 python3 test/xdiff-trim-random.py  # trimmed diffs against git, seed printed

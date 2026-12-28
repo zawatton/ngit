@@ -350,14 +350,18 @@ have to cross objects that were only promised."
 
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
   "Perform a supported repack and return its new pack checksum, or nil."
-  (if (ngit--partial-p repo)
-      (if all
-          (ngit-maint--repack-promisor repo delete window depth)
-        ;; Without -a, repack only loose objects reachable from local roots.
-        ;; In particular, keep unreachable loose objects and leave existing
-        ;; promisor packs alone; --delete can then prune packed duplicates.
-        (ngit-maint--repack-full repo nil delete quiet objects window depth))
-    (ngit-maint--repack-full repo all delete quiet objects window depth)))
+  (let ((ngit-pack--compression-level-override
+         (ngit-config-compression-level
+          repo "pack.compression"
+          (ngit-config-compression-level repo "core.compression" -1))))
+    (if (ngit--partial-p repo)
+        (if all
+            (ngit-maint--repack-promisor repo delete window depth)
+          ;; Without -a, repack only loose objects reachable from local roots.
+          ;; In particular, keep unreachable loose objects and leave existing
+          ;; promisor packs alone; --delete can then prune packed duplicates.
+          (ngit-maint--repack-full repo nil delete quiet objects window depth))
+      (ngit-maint--repack-full repo all delete quiet objects window depth))))
 
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
@@ -396,6 +400,7 @@ have to cross objects that were only promised."
       (ngit-repo-make-directory repo (file-name-directory base))
       (setq sha (ngit-pack-write repo oids base window depth t))
       (when mtimes (ngit-maint--write-pack-mtimes repo base sha mtimes))
+      (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
       (ngit-maint--invalidate-packs repo)
       (when (and delete all)
         (let ((new (concat base "-" sha)))
@@ -964,7 +969,8 @@ have to cross objects that were only promised."
           (and (> count limit) 'loose)))))))
 
 (defun ngit-cmd-gc (repo args)
-  (let ((auto nil) (quiet nil) (prune nil) (keep-largest nil) (now (floor (float-time))))
+  (let ((auto nil) (quiet nil) (prune nil) (keep-largest nil) (cruft nil)
+        (now (floor (float-time))))
     (dolist (a args)
       (cond ((string= a "--auto") (setq auto t))
             ((member a '("-q" "--quiet")) (setq quiet t))
@@ -973,11 +979,13 @@ have to cross objects that were only promised."
             ((string= a "--no-prune") (setq prune "never"))
             ((string= a "--no-quiet") (setq quiet nil))
             ((string= a "--no-auto") (setq auto nil))
+            ((string= a "--cruft") (setq cruft t))
+            ((string= a "--no-cruft") (setq cruft nil))
             ((string= a "--keep-largest-pack") (setq keep-largest t))
             ((string= a "--no-keep-largest-pack") (setq keep-largest nil))
             ;; These choose how objects are stored and whether --auto goes
             ;; to the background, not which objects there are.
-            ((member a '("--aggressive" "--no-aggressive" "--cruft" "--no-cruft"
+            ((member a '("--aggressive" "--no-aggressive"
                          "--detach" "--no-detach" "--force" "--no-force"
                          "--no-max-cruft-size")))
             ((string-prefix-p "--max-cruft-size=" a)
@@ -1016,10 +1024,13 @@ have to cross objects that were only promised."
                   (if (and (not incremental) (< cutoff now))
                       (ngit-maint--include-packed repo protected cutoff)
                     protected))
-                 (ngit-maint--record-mtimes (and (not incremental) (< cutoff now) now))
+                 (ngit-maint--record-mtimes
+                  (and cruft (not incremental) (< cutoff now) now))
                  (all (or (not auto) (eq need 'packs))))
             (ngit-maint--repack repo all t quiet ngit-maint--gc-reachable)
             (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable)))
+          (require 'ngit-update-server-info)
+          (ngit-cmd-update-server-info repo nil)
           (when (ngit-rerere-enabled-p repo)
             (require 'ngit-rerere)
             (ngit-rerere-gc repo))
