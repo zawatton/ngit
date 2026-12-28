@@ -54,7 +54,10 @@ def one_case(ngit, seed, keep):
         exported = run(["git", "-C", source, "fast-export", "--all"], root)
         if exported.returncode: raise RuntimeError(exported.stderr.decode())
         mark_ids = re.findall(rb"^mark (:[0-9]+)$", exported.stdout, re.M)
-        stream = exported.stdout + (b"get-mark " + mark_ids[-1] + b"\n" if mark_ids else b"")
+        blob_ids = re.findall(rb"^blob\nmark (:[0-9]+)$", exported.stdout, re.M)
+        stream = exported.stdout
+        if mark_ids: stream += b"get-mark " + mark_ids[-1] + b"\n"
+        if blob_ids: stream += b"cat-blob " + blob_ids[0] + b"\n"
         results = []
         marks = []
         for name, command in (("git", ["git", "fast-import", "--quiet"]),
