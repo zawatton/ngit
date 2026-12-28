@@ -2,6 +2,8 @@
 
 ;;; Code:
 
+(require 'ngit-cli-options)
+
 (declare-function ngit--emit "ngit-cli" (fmt &rest args))
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--die-with "ngit-cli" (status fmt &rest args))

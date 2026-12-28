@@ -950,6 +950,11 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-pack-redundant)
   (ngit-cmd-pack-redundant repo args))
 
+(defun ngit-cli-update-server-info (repo args)
+  "Load the server metadata command on demand."
+  (require 'ngit-update-server-info)
+  (ngit-cmd-update-server-info repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("init" . ngit-cmd-init)
@@ -969,6 +974,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("unpack-objects" . ngit-cli-unpack-objects)
     ("prune-packed" . ngit-cli-prune-packed)
     ("pack-redundant" . ngit-cli-pack-redundant)
+    ("update-server-info" . ngit-cli-update-server-info)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)

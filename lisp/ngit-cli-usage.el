@@ -25,6 +25,8 @@
      "\n")
     ("pack-redundant"
      "usage: git pack-redundant [--verbose] [--alt-odb] (--all | <pack-filename>...)\n")
+    ("update-server-info"
+     "usage: git update-server-info [-f | --force]\n\n    -f, --[no-]force      update the info files from scratch\n\n")
     ("commit-tree"
      "usage: git commit-tree <tree> [(-p <parent>)...]\n"
      "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
@@ -3110,6 +3112,7 @@
     ("show-index" "--object-format=")
     ("prune-packed" "--dry-run" "--no-dry-run" "--quiet" "--no-quiet")
     ("pack-redundant" "--verbose" "--alt-odb" "--all")
+    ("update-server-info" "--force" "--no-force")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
@@ -3197,6 +3200,8 @@
   '(
     ("pack-redundant"
      "usage: git pack-redundant [--verbose] [--alt-odb] (--all | <pack-filename>...)\n")
+    ("update-server-info"
+     "usage: git update-server-info [-f | --force]\n\n    -f, --[no-]force      update the info files from scratch\n\n")
     ("prune-packed"
      "usage: git prune-packed [-n | --dry-run] [-q | --quiet]\n"
      "\n"

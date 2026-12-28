@@ -111,8 +111,12 @@ def one_case(ngit, seed, number, keep):
             index = run(["git", "ls-files", "--stage", "-z"], repo)
             work = run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], repo)
             count = run(["git", "count-objects", "-v"], repo)
+            metadata = tuple((os.path.relpath(path, repo),
+                              open(os.path.join(repo, path), "rb").read()
+                              if os.path.exists(os.path.join(repo, path)) else None)
+                             for path in (".git/info/refs", ".git/objects/info/packs"))
             return tuple((p.returncode, p.stdout, p.stderr)
-                         for p in (objects, refs, index, work, count))
+                         for p in (objects, refs, index, work, count)) + metadata
         if state(ref_repo) != state(ngit_repo):
             print("seed=%d case=%d unpack-state options=%r" %
                   (seed, number, unpack_options), file=sys.stderr)
@@ -190,6 +194,26 @@ def one_case(ngit, seed, number, keep):
         if state(ref_redundant) != state(ngit_redundant):
             print("seed=%d case=%d pack-redundant-state options=%r" %
                   (seed, number, redundant_options), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        update_options = [[], ["-f"], ["--fo"], ["--no-force"], ["--bad"], ["operand"]][rng.randrange(6)]
+        ref_update, ngit_update = os.path.join(root, "ref-update"), os.path.join(root, "ngit-update")
+        shutil.copytree(source, ref_update)
+        shutil.copytree(source, ngit_update)
+        a = subprocess.run(["git", "update-server-info"] + update_options, cwd=ref_update,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "update-server-info"] + update_options, cwd=ngit_update,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d update-server-info options=%r" %
+                  (seed, number, update_options), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if state(ref_update) != state(ngit_update):
+            print("seed=%d case=%d update-server-info-state options=%r" %
+                  (seed, number, update_options), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
         if keep:
