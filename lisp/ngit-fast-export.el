@@ -31,6 +31,28 @@
              (substring message 0 (if at (1+ at) (length message)))))
           (t (ngit--die "fatal: encountered signed tag %s; use --signed-tags=<mode> to handle it" oid)))))
 
+(defun ngit-fast-export--map-ref (ref refspecs)
+  (or (seq-some
+       (lambda (spec)
+         (let* ((split (string-match ":" spec))
+                (from (substring spec 0 split)) (to (substring spec (1+ split)))
+                (star (string-match "\\*" from))
+                (prefix (if star (substring from 0 star) from))
+                (suffix (if star (substring from (1+ star)) "")))
+           (when (and split (string-prefix-p prefix ref)
+                      (string-suffix-p suffix ref)
+                      (>= (length ref) (+ (length prefix) (length suffix))))
+             (concat (if star (substring to 0 (or (string-match "\\*" to) (length to))) to)
+                     (if star (substring ref (length prefix) (- (length ref) (length suffix))) "")
+                     (if (and star (string-match "\\*" to))
+                         (substring to (1+ (string-match "\\*" to))) "")))))
+       refspecs)
+      ref))
+
+(defun ngit-fast-export--map-tag-name (name refspecs)
+  (let ((ref (ngit-fast-export--map-ref (concat "refs/tags/" name) refspecs)))
+    (if (string-prefix-p "refs/tags/" ref) (substring ref 10) name)))
+
 (defun ngit-fast-export--usage-error ()
   (require 'ngit-cli-usage)
   (ngit-native-write-stderr (ngit-cli--usage-text "fast-export"))
@@ -100,7 +122,7 @@
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes "fast-export" args))
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
-        (use-done-feature nil) (mark-tags nil) (signed-tags nil)
+        (use-done-feature nil) (mark-tags nil) (signed-tags nil) (refspecs nil)
         (rename-score nil) (copy-detection nil) (marks-file nil)
         (import-marks-files nil) (rest nil))
     (while args
@@ -117,6 +139,11 @@
             ((equal arg "--no-mark-tags") (setq mark-tags nil))
             ((string-match "\\`--signed-tags=\\(.+\\)\\'" arg)
              (setq signed-tags (match-string 1 arg)))
+            ((string-match "\\`--refspec=\\(.+\\)\\'" arg)
+             (push (match-string 1 arg) refspecs))
+            ((equal arg "--refspec")
+             (push (or (pop args) (ngit--option-missing "fast-export" arg)) refspecs))
+            ((equal arg "--no-refspec") (setq refspecs nil))
             ((equal arg "--export-marks")
              (setq marks-file (or (pop args) (ngit--option-missing "fast-export" arg))))
             ((string-prefix-p "--export-marks=" arg)
@@ -213,8 +240,9 @@
              (mark nil)
              (tree (ngit-header parsed "tree"))
              (parent (car (ngit--c-parents c)))
-             (destination (or (and all-refs (gethash (ngit--c-hex c) branch-destination))
-                              destination-ref))
+             (destination (ngit-fast-export--map-ref
+                           (or (and all-refs (gethash (ngit--c-hex c) branch-destination))
+                               destination-ref) refspecs))
              (parent-tree (and parent
                                (ngit-header
                                 (ngit-parse-commit
@@ -279,7 +307,8 @@
           (cond ((and tag mark)
                  (let ((message (ngit-fast-export--tag-message
                                  (plist-get tag :message) signed-tags oid)))
-                 (push (concat "tag " (ngit-header tag "tag") "\n"
+                 (push (concat "tag " (ngit-fast-export--map-tag-name
+                                        (ngit-header tag "tag") refspecs) "\n"
                                (if mark-tags
                                    (concat "mark :" (number-to-string
                                                      (cl-incf ngit-fast-export--next-mark)) "\n") "")
@@ -290,15 +319,18 @@
                                      (concat "tagger " (ngit-header tag "tagger") "\n") "")
                                  (ngit-fast-export--data-text message) "\n")
                          all-tag-records)))
-                ((and (not tag) mark)
-                 (ngit--emit "reset " name "\nfrom " mark "\n\n"))
+                 ((and (not tag) mark)
+                 (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
+                             "\nfrom " mark "\n\n"))
                 ((not tag)
-                 (ngit--emit "reset " name "\nfrom " ngit-hash-null "\n\n")))))
+                 (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
+                             "\nfrom " ngit-hash-null "\n\n")))))
       (dolist (entry branch-tips)
         (let ((ref (car entry)) (hex (cdr entry))
               (mark (gethash (cdr entry) commit-mark)))
           (when (or (null mark) (not (equal ref (gethash hex branch-destination))))
-            (ngit--emit "reset " ref "\nfrom " (or mark ngit-hash-null) "\n\n"))))
+            (ngit--emit "reset " (ngit-fast-export--map-ref ref refspecs)
+                        "\nfrom " (or mark ngit-hash-null) "\n\n"))))
       (dolist (record (nreverse all-tag-records)) (ngit--emit record)))
     (unless all-refs
     (when tag-info
@@ -306,7 +338,7 @@
              (target (ngit-header tag "object"))
              (target-mark (gethash target commit-mark)))
         (when target-mark
-          (ngit--emit "tag " tag-name "\n")
+          (ngit--emit "tag " (ngit-fast-export--map-tag-name tag-name refspecs) "\n")
           (when mark-tags
             (ngit--emit "mark :" (number-to-string
                                    (cl-incf ngit-fast-export--next-mark)) "\n"))
@@ -321,7 +353,7 @@
           (ngit--emit "\n"))))
     (when (and tag-target (not tag-info) (gethash tag-target commit-mark)
                (not (gethash tag-target new-commit-ids)))
-      (ngit--emit "reset " destination-ref "\nfrom "
+      (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
                   (gethash tag-target commit-mark) "\n\n")))
     (when (and marks-file new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
