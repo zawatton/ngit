@@ -387,7 +387,7 @@ Resolve core.quotePath only when a path actually contains a high byte."
   (let ((n (length path)) (i 0) (found nil))
     (while (and (< i n) (not found))
       (let ((c (aref path i)))
-        (setq found (or (< c 32) (= c 127)
+        (setq found (or (<= c 32) (= c 127)
                         (and (> c 127) (ngit--quote-high-bytes-p))
                         (= c ?\") (= c ?\\))
               i (1+ i))))

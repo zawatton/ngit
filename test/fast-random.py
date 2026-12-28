@@ -56,14 +56,16 @@ check(call(["git", "config", "user.name", "Fast Export"], source), "name")
 check(call(["git", "config", "user.email", "fast@example.com"], source), "email")
 commit_count = rng.randrange(1, 5)
 for index in range(commit_count):
-    tracked = call(["git", "ls-files"], source).stdout.decode().splitlines()
+    tracked = [p.decode("utf-8") for p in
+               call(["git", "ls-files", "-z"], source).stdout.split(b"\0") if p]
     if index and tracked and rng.randrange(4) == 0:
         old = rng.choice(tracked)
         new = "renamed-%d-%d" % (index, seed)
         check(call(["git", "mv", old, new], source), "rename")
     else:
         for path_index in range(rng.randrange(0, 5)):
-            name = "f%d" % rng.randrange(0, 7)
+            name = rng.choice(["f%d" % rng.randrange(0, 7), "with space",
+                               'quote"name', "caf\u00e9"])
             full = os.path.join(source, name)
             if os.path.exists(full) and rng.randrange(5) == 0:
                 os.unlink(full)
