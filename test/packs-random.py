@@ -127,6 +127,22 @@ def one_case(ngit, seed, number, keep):
                   (seed, number, unpack_options), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        for label, payload in (("empty", b""), ("truncated", pack[:min(100, len(pack))])):
+            ref_bad = os.path.join(root, "ref-" + label)
+            ngit_bad = os.path.join(root, "ngit-" + label)
+            run(["git", "init", "-q", ref_bad], root)
+            run(["git", "init", "-q", ngit_bad], root)
+            a = subprocess.run(["git", "unpack-objects", "-r"], cwd=ref_bad,
+                               env=ENV, input=payload, capture_output=True, timeout=60)
+            b = subprocess.run([ngit, "unpack-objects", "-r"], cwd=ngit_bad,
+                               env=ENV, input=payload, capture_output=True, timeout=60)
+            if ((a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr)
+                    or state(ref_bad) != state(ngit_bad)):
+                print("seed=%d case=%d unpack-%s" % (seed, number, label), file=sys.stderr)
+                print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+                print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+                print("kept=" + root, file=sys.stderr)
+                return False
         damaged = bytearray(pack)
         damaged[-1] ^= 1
         for recover_options in ([], ["-r"]):

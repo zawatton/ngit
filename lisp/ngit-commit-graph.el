@@ -96,7 +96,10 @@
              (h1 (ngit-commit-graph--murmur3 bytes #x293ae76f))
              (h2 (ngit-commit-graph--murmur3 bytes #x7e646e2c)))
         (dotimes (i 7)
-          (let ((bit (% (+ h1 (* i h2)) bits)))
+          ;; Git's double hashing uses uint32 arithmetic before reducing to
+          ;; the filter size.  Keeping the unbounded product changes filters
+          ;; when a commit touches more than one path.
+          (let ((bit (% (logand (+ h1 (* i h2)) #xffffffff) bits)))
             (aset filter (/ bit 8)
                   (logior (aref filter (/ bit 8)) (ash 1 (% bit 8))))))))
     (string-as-unibyte filter)))

@@ -22,6 +22,38 @@
            (matches (member name '("--strict" "--max-input-size"))))
       (and matches (cons (car matches) value)))))
 
+(defun ngit-unpack-objects--check-object (repo hex expected seen)
+  "Check that HEX has EXPECTED type and that its references resolve.
+SEEN prevents revisiting shared tree and commit objects."
+  (let* ((obj (condition-case nil
+                  (ngit-read-object repo (ngit-unhex hex))
+                (error nil)))
+         (type (car-safe obj)))
+    (unless (and obj (or (null expected) (eq type (intern expected))))
+      (ngit--die "fatal: object of unexpected type"))
+    (unless (gethash hex seen)
+      (puthash hex t seen)
+      (pcase type
+        ('commit
+         (let ((parsed (ngit-parse-commit (cdr obj))))
+           (ngit-unpack-objects--check-object
+            repo (ngit-header parsed "tree") "tree" seen)
+           (dolist (parent (ngit-header-all parsed "parent"))
+             (ngit-unpack-objects--check-object repo parent "commit" seen))))
+        ('tree
+         (dolist (entry (ngit-parse-tree (cdr obj)))
+           ;; Gitlinks name commits in another repository and need not be
+           ;; available in this object database.
+           (unless (string= (car entry) "160000")
+             (ngit-unpack-objects--check-object
+              repo (ngit-hex (nth 2 entry)) (ngit-mode-type (car entry)) seen))))
+        ('tag
+         (let* ((parsed (ngit-parse-commit (cdr obj)))
+                (target (ngit-header parsed "object"))
+                (target-type (ngit-header parsed "type")))
+           (when (and target target-type)
+             (ngit-unpack-objects--check-object repo target target-type seen))))))))
+
 (defun ngit-cmd-unpack-objects (repo args)
   "Read a pack from stdin and write its objects as loose objects."
   (let ((dry-run nil) (quiet nil) (recover nil) (strict nil)
@@ -91,13 +123,26 @@
                         (ngit-pack--write-bytes repair-fd actual))
                     (ngit-native-fd-close repair-fd)))
                 (setq scan-path repair))
-              (let ((records (ngit-pack--scan scan-path)))
+              (let ((records
+                     (condition-case failure
+                         (ngit-pack--scan scan-path)
+                       (error
+                        (let ((message (error-message-string failure)))
+                          (if (or (string-match-p "inflate of .* failed" message)
+                                  (string-match-p "pack is not a version 2 pack file" message))
+                              (ngit--die "fatal: early EOF")
+                            (signal (car failure) (cdr failure))))))))
               (dolist (record records)
                 (ngit-write-object repo (symbol-name (aref record 6))
                                    (string-as-unibyte (aref record 7)) dry-run))
+              (when strict
+                (let ((seen (make-hash-table :test 'equal)))
+                  (dolist (record records)
+                    (ngit-unpack-objects--check-object
+                     repo (ngit-hex (aref record 8)) (symbol-name (aref record 6)) seen))))
               (when bad-checksum
                 (ngit--die "fatal: final %s did not match" ngit-hash-name))))
-            (ignore quiet recover strict)
+            (ignore quiet recover)
             0)
         (when fd (ngit-native-fd-close fd))
         (when (file-exists-p tmp) (ngit-delete-file tmp))

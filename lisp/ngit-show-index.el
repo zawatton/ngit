@@ -71,7 +71,9 @@
         (when (or (< count 0) (and v2 (/= (ngit-show-index--u32 data 4) 2))
                   (and (not v2) (> (+ offset-at (* count (+ 4 hash-size))
                                    (* hash-size 2)) len)))
-          (ngit--die "fatal: corrupt pack index"))
+          (if (< count 0)
+              (ngit--die "fatal: unable to read header")
+            (ngit--die "fatal: corrupt pack index")))
         (when v2
           (while (< i count)
             (when (>= (ngit-show-index--u32 data (+ offset-at (* i 4))) #x80000000)
