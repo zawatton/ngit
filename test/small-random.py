@@ -168,6 +168,8 @@ def command_case(rng, root, number, commands):
         args = rng.choice([["verify"], ["verify", "--strict"],
                            ["verify", "--verbose"], ["verify", "-h"],
                            ["migrate", "-h"], ["migrate", "--ref-format=files"]])
+    elif command in ("diagnose", "bugreport"):
+        args = ["-h"]
     else:
         choices = [["Old Person <old@x>"], ["<only@x>"], ["--stdin"],
                    ["Old Person <old@x>", "--stdin"], ["--bad-option"], ["-h"]]
@@ -216,7 +218,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=20)
-    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs")
+    parser.add_argument("--commands", default="init-db,stage,fsck-objects,column,check-mailmap,for-each-repo,hook,request-pull,help,refs,bugreport,diagnose")
     parser.add_argument("--keep", action="store_true")
     a = parser.parse_args()
     seeds = []

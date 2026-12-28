@@ -1344,6 +1344,28 @@
      "    --ref-format <format> specify the reference format to convert to\n"
      "    --[no-]dry-run        perform a non-destructive dry-run\n"
      "\n")
+    ("bugreport"
+     "usage: git bugreport [(-o | --output-directory) <path>]\n"
+     "                     [(-s | --suffix) <format> | --no-suffix]\n"
+     "                     [--diagnose[=<mode>]]\n"
+     "\n"
+     "    --[no-]diagnose[=<mode>]\n"
+     "                          create an additional zip archive of detailed diagnostics (default 'stats')\n"
+     "    -o, --[no-]output-directory <path>\n"
+     "                          specify a destination for the bugreport file(s)\n"
+     "    -s, --[no-]suffix <format>\n"
+     "                          specify a strftime format suffix for the filename(s)\n"
+     "\n")
+    ("diagnose"
+     "usage: git diagnose [(-o | --output-directory) <path>] [(-s | --suffix) <format>]\n"
+     "                    [--mode=<mode>]\n"
+     "\n"
+     "    -o, --[no-]output-directory <path>\n"
+     "                          specify a destination for the diagnostics archive\n"
+     "    -s, --[no-]suffix <format>\n"
+     "                          specify a strftime format suffix for the filename\n"
+     "    --mode (stats|all)    specify the content of the diagnostic archive\n"
+     "\n")
     ("check-mailmap"
      "usage: git check-mailmap [<options>] <contact>...\n"
      "\n"
@@ -3192,6 +3214,8 @@
     ("refs" . stderr)
     ("refs verify" . stdout)
     ("refs migrate" . stdout)
+    ("bugreport" . stdout)
+    ("diagnose" . stdout)
     ("fsck" . stdout)
     ("config" . stdout)
     )
@@ -3206,6 +3230,8 @@
     ("help" "-a" "--all" "--verbose" "--no-verbose" "--external-commands" "--no-external-commands" "--aliases" "--no-aliases" "-m" "--man" "--no-man" "-w" "--web" "--no-web" "-i" "--info" "--no-info" "-v" "-g" "--guides" "-c" "--config" "--user-interfaces" "--developer-interfaces")
     ("refs verify" "--verbose" "--no-verbose" "--strict" "--no-strict")
     ("refs migrate" "--ref-format=" "--dry-run" "--no-dry-run")
+    ("bugreport" "-o" "--output-directory=" "-s" "--suffix=" "--no-suffix" "--diagnose" "--diagnose=")
+    ("diagnose" "-o" "--output-directory=" "-s" "--suffix=" "--no-suffix" "--mode=")
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
