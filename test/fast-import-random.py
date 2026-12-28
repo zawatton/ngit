@@ -44,6 +44,11 @@ def one_case(ngit, seed, keep):
                     f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(1, 20))))
                 p = run(["git", "-C", source, "add", "-A"], root)
                 if p.returncode: raise RuntimeError(p.stderr.decode())
+            if rng.randrange(5) == 0:
+                with open(os.path.join(source, "dir", "café"), "wb") as f:
+                    f.write(bytes(rng.randrange(256) for _ in range(rng.randrange(1, 20))))
+                p = run(["git", "-C", source, "add", "-A"], root)
+                if p.returncode: raise RuntimeError(p.stderr.decode())
             p = run(["git", "-C", source, "-c", "user.name=A", "-c",
                      "user.email=a@example.com", "commit", "--allow-empty", "-qm",
                      "subject-%d-%d" % (seed, i)], root)
