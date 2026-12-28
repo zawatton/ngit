@@ -252,6 +252,11 @@ def one_case(seed, case, ngit, keep):
     follow_args = ["diff", "--follow", "right~1", "right", "--", "file"]
     follow_want = run(["git"] + follow_args, path)
     follow_got = run([ngit] + follow_args, path)
+    combined_formats = [[], ["--stat"], ["--name-status", "-z"], ["--raw"], ["--summary"]]
+    combined_args = ["diff"] + combined_formats[case % len(combined_formats)] + [
+        base_oid, "left", "right"]
+    combined_want = run(["git"] + combined_args, path)
+    combined_got = run([ngit] + combined_args, path)
     prefix_args = ["diff", "--name-status", "-z", "--line-prefix=@",
                    base_oid, "right"]
     prefix_want = run(["git"] + prefix_args, path)
@@ -279,6 +284,7 @@ def one_case(seed, case, ngit, keep):
             or interdiff_want != interdiff_got
             or only_want != only_got
             or multi_inter_want != multi_inter_got or follow_want != follow_got
+            or combined_want != combined_got
             or prefix_want != prefix_got
             or output_want != output_got or output_want_file != output_got_file
             or before != after):
@@ -298,6 +304,7 @@ def one_case(seed, case, ngit, keep):
                        ("interdiff only", only_want, only_got),
                        ("multi interdiff", multi_inter_want, multi_inter_got),
                        ("diff follow", follow_want, follow_got), ("line prefix", prefix_want, prefix_got),
+                       ("combined diff", combined_want, combined_got),
                        ("output file", output_want, output_got))
         print("different checks: %s" % ", ".join(name for name, left, right in comparisons
                                                   if left != right))
