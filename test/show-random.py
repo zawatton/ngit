@@ -64,7 +64,8 @@ def one_case(seed, case, ngit, keep):
     for branch, stamp in (("left", 1700100001), ("right", 1700100002)):
         run(["git", "checkout", "-q", "-b", branch, base_oid], path)
         with open(os.path.join(path, "file"), "a", encoding="utf-8") as f:
-            f.write("paired patch\n")
+            changed = branch == "right" and case % 3 == 0
+            f.write("changed patch\n" if changed else "paired patch\n")
         env = dict(BASE_ENV, GIT_AUTHOR_DATE="@%d +0000" % stamp,
                    GIT_COMMITTER_DATE="@%d +0000" % stamp)
         subprocess.run(["git", "commit", "-qam", "paired subject"], cwd=path, env=env,

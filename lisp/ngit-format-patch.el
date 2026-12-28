@@ -358,7 +358,7 @@ means that many columns of the first line are already used."
     (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
 
 (defun ngit-format-patch--interdiff-text (repo previous commits)
-  "Return the empty interdiff for PREVIOUS and one identical patch in COMMITS."
+  "Return the interdiff between PREVIOUS and one patch in COMMITS."
   (unless (= (length commits) 1)
     (ngit--die-with 129 "fatal: interdiff requires a single patch"))
   (require 'ngit-diff)
@@ -366,13 +366,12 @@ means that many columns of the first line are already used."
          (old-id (and old-hex (ngit-rev-lookup-commit repo old-hex t)))
          (new-id (ngit-rev-lookup-commit repo (car commits) t)))
     (unless (and old-id new-id) (ngit--die "fatal: unknown commit %s" previous))
-    (let ((old (ngit-commit old-id)) (new (ngit-commit new-id)))
-      (ngit-parse-commit-object repo old)
-      (ngit-parse-commit-object repo new)
-      (unless (equal (ngit-commit-patch-key repo old)
-                     (ngit-commit-patch-key repo new))
-      (ngit--die-with 129 "fatal: changed-patch interdiff is not supported yet"))
-      "Interdiff:\n")))
+    (let ((ngit--out nil)
+          (ngit--out-externals nil))
+      (ngit-cmd-diff repo (list "--no-color" "--no-ext-diff" "--no-textconv"
+                                "--line-prefix=  " (ngit--c-hex old-id)
+                                (ngit--c-hex new-id)))
+      (concat "Interdiff:\n" (apply #'concat (nreverse ngit--out))))))
 
 (defun ngit-format-patch--append-range-diff (mail text)
   "Insert range-diff TEXT before MAIL's signature."
