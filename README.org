@@ -431,10 +431,11 @@ outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/
 blame/ls-tree/ls-files/clean/rm/mv/checkout/reset/stash/check-ignore/archive,
 log -L, tag signing, diff-index -c/--cc.
 
-=fast-export= currently supports checked commits, ranges, trees, rename and
-copy records, marks, selected refs and =--all= branch and tag resets. The
-remaining options, complete stream compatibility and fast-import round trips
-are still in progress.
+=fast-export= supports checked commits and ranges, tree deltas, rename and
+copy records, marks, selected refs and =--all= branch and tag refs, signed tag
+handling, refspecs, message re-encoding and the done feature. Anonymization and
+path filtering are not implemented. =fast-import= and fast-export/import
+round trips are not implemented yet.
 
 The menus of =add -i= (=--interactive=), =commit --interactive= and
 =clean -i= read one answer per line, as patch mode does.  =clean -i= never
