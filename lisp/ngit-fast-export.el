@@ -221,9 +221,9 @@
                             (ngit-parse-commit
                              (cdr (ngit-read-object repo (ngit-unhex parent))))
                             "tree")))
-         (changes (ngit-diff-trees repo (and parent-tree (ngit-unhex parent-tree))
-                                   (ngit-unhex tree))))
-    (null changes)))
+         (empty-tree (ngit-hex (ngit-write-object repo "tree" ""))))
+    (or (equal tree parent-tree)
+        (and (null parent) (equal tree empty-tree)))))
 
 (defun ngit-fast-export--tag-points-to-p (repo hex)
   (seq-some
@@ -671,7 +671,7 @@
              (tip-mark
               (and tip
                    (if (and range-start
-                            (or (not (ngit-fast-export--empty-commit-p repo range-start))
+                            (or (ngit-fast-export--path-present-p repo range-start path-items)
                                 (ngit-fast-export--tag-points-to-p repo range-start)))
                        (ngit-fast-export--parent-mark repo commit-mark tip)
                      (ngit-fast-export--parent-mark repo path-commit-mark tip)))))
