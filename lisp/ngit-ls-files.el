@@ -344,7 +344,7 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                        (t (setq per-directory value)))))
               ((string= arg "--full-name") (setq full t))
               ((string= arg "--format")
-               (unless args (ngit--die-with 129 "error: option `format' requires a value\n"))
+               (unless args (ngit--die-with 129 "error: option `format' requires a value"))
                (setq format-spec (pop args)))
               ((string-prefix-p "--format=" arg) (setq format-spec (substring arg 9)))
               ((string= arg "-z") (setq nul t))

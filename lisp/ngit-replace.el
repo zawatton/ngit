@@ -119,6 +119,12 @@
                                 (substring arg 1))))
          (t (push arg positionals)))))
     (setq positionals (nreverse positionals))
+    (when (and delete (null positionals))
+      (ngit-native-write-stderr
+       "fatal: -d needs at least one argument\n\nusage: git replace [-f] <object> <replacement>\n   or: git replace [-f] --edit <object>\n   or: git replace [-f] --graft <commit> [<parent>...]\n   or: git replace [-f] --convert-graft-file\n   or: git replace -d <object>...\n   or: git replace [--format=<format>] [-l [<pattern>]]\n\n    -l, --list            list replace refs\n    -d, --delete          delete replace refs\n    -e, --edit            edit existing object\n    -g, --graft           change a commit's parents\n    --convert-graft-file  convert existing graft file\n    -f, --[no-]force      replace the ref if it exists\n    --[no-]raw            do not pretty-print contents for --edit\n    --[no-]format <format>\n                          use this format\n")
+      (ngit--die-with 129 ""))
+    (when (and list-mode (not (member format '("short" "medium" "long"))))
+      (ngit--die-with 255 "error: invalid replace format '%s'\nvalid formats are 'short', 'medium' and 'long'" format))
     (cond
      (convert (ngit-replace--convert-grafts repo force))
      (edit (ngit-replace--edit repo positionals force))

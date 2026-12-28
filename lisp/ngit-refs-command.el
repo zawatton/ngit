@@ -7,6 +7,8 @@
   (let ((sub (pop args)))
     (cond
      ((equal sub "verify")
+      (when (and args (not (member (car args) '("--strict" "--no-strict" "--verbose" "--no-verbose" "-h"))))
+        (ngit--die-with 129 "usage: 'git refs verify' takes no arguments"))
       (let ((verbose nil))
         (dolist (arg args)
           (cond

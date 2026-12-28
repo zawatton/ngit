@@ -48,7 +48,7 @@
          (t (push arg contacts)))))
     (setq contacts (nreverse contacts))
     (when (and (null contacts) (not stdin))
-      (ngit--option-help "check-mailmap"))
+      (ngit--die-with 128 "fatal: no contacts specified"))
     (let ((ngit--mailmap-cache (copy-hash-table (ngit-mailmap-load repo))))
       (when file (ngit-check-mailmap--file repo file))
       (when blob

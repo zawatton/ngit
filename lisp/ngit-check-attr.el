@@ -18,9 +18,9 @@
 ")
 
 (defun ngit-check-attr--usage-error (message)
-  (when message
-    (ngit-native-write-stderr (concat "error: " message "\n")))
-  (princ ngit-check-attr--usage)
+  (if (null message)
+      (princ ngit-check-attr--usage)
+    (ngit-native-write-stderr (concat "error: " message "\n" ngit-check-attr--usage)))
   (ngit--die-with 129 ""))
 
 (defun ngit-cmd-check-attr (repo args)
@@ -49,8 +49,8 @@
             names (if all nil (list (car names)))))
     (when (and all names) (ngit-check-attr--usage-error "Attributes and --all both specified"))
     (when (and stdin paths) (ngit-check-attr--usage-error "Can't specify files with --stdin"))
-    (when (and (not stdin) (null paths)) (ngit-check-attr--usage-error "No file specified"))
     (when (and (not all) (null (car names))) (ngit-check-attr--usage-error "No attribute specified"))
+    (when (and (not stdin) (null paths)) (ngit-check-attr--usage-error "No file specified"))
     (dolist (name names)
       (unless (and (not (equal name "")) (ngit--attr-name-p name))
         (ngit--die "error: %s: not a valid attribute name" name)))
