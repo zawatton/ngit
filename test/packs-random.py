@@ -687,6 +687,119 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d index-pack-no-rev-index-state" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+
+        # Partial clones still repack reachable loose objects and prune local
+        # unreachable loose objects.  Keep all Git traffic local: the promisor
+        # URL below is deliberately unusable and no command contacts it.
+        partial_ref = os.path.join(root, "partial-ref.git")
+        partial_ngit = os.path.join(root, "partial-ngit.git")
+        shutil.copytree(os.path.join(root, ".git"), partial_ref)
+        shutil.copytree(os.path.join(root, ".git"), partial_ngit)
+        partial_unreachable = {}
+        def partial_state(repo):
+            refs = []
+            for walk, dirs, files in os.walk(os.path.join(repo, "refs")):
+                dirs.sort()
+                for name in sorted(files):
+                    path = os.path.join(walk, name)
+                    refs.append((os.path.relpath(path, repo), open(path, "rb").read()))
+            objects = subprocess.run(
+                ["git", "--git-dir=" + repo, "cat-file", "--batch-all-objects",
+                 "--batch-check=%(objectname)"], env=ENV, input=b"", capture_output=True,
+                timeout=60).stdout.splitlines()
+            return refs, sorted(objects)
+        for repo in (partial_ref, partial_ngit):
+            subprocess.run(["git", "--git-dir=" + repo, "config", "pack.indexVersion", "2"],
+                           env=ENV, capture_output=True, timeout=60)
+            subprocess.run(["git", "--git-dir=" + repo, "repack", "-ad"],
+                           env=ENV, capture_output=True, timeout=60)
+            subprocess.run(["git", "--git-dir=" + repo, "config", "core.logallrefupdates", "false"],
+                           env=ENV, capture_output=True, timeout=60)
+            subprocess.run(["git", "--git-dir=" + repo, "config", "extensions.partialclone", "origin"],
+                           env=ENV, capture_output=True, timeout=60)
+            subprocess.run(["git", "--git-dir=" + repo, "config", "remote.origin.promisor", "true"],
+                           env=ENV, capture_output=True, timeout=60)
+            subprocess.run(["git", "--git-dir=" + repo, "config", "remote.origin.url", "/no/network"],
+                           env=ENV, capture_output=True, timeout=60)
+            blob = subprocess.run(["git", "--git-dir=" + repo, "hash-object", "-w", "--stdin"],
+                                  env=ENV, input=b"reachable partial loose\n",
+                                  capture_output=True, timeout=60).stdout.strip()
+            subprocess.run(["git", "--git-dir=" + repo, "update-ref", "refs/tags/partial-blob", blob],
+                           env=ENV, capture_output=True, timeout=60)
+            partial_unreachable[repo] = subprocess.run(
+                ["git", "--git-dir=" + repo, "hash-object", "-w", "--stdin"],
+                env=ENV, input=b"unreachable partial loose\n",
+                capture_output=True, timeout=60).stdout.strip()
+        a = subprocess.run(["git", "--git-dir=" + partial_ref, "repack", "-d"],
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "--git-dir=" + partial_ngit, "repack", "-d"],
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d partial-repack" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        partial_ref_objects = partial_state(partial_ref)
+        partial_ngit_objects = partial_state(partial_ngit)
+        if (partial_ref_objects != partial_ngit_objects or
+                partial_unreachable[partial_ref] not in partial_ref_objects[1] or
+                partial_unreachable[partial_ngit] not in partial_ngit_objects[1]):
+            print("seed=%d case=%d partial-repack-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        a = subprocess.run(["git", "--git-dir=" + partial_ref, "prune", "--expire=now"],
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "--git-dir=" + partial_ngit, "prune", "--expire=now"],
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d partial-prune" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        partial_ref_objects = partial_state(partial_ref)
+        partial_ngit_objects = partial_state(partial_ngit)
+        if (partial_ref_objects != partial_ngit_objects or
+                partial_unreachable[partial_ref] in partial_ref_objects[1] or
+                partial_unreachable[partial_ngit] in partial_ngit_objects[1]):
+            print("seed=%d case=%d partial-prune-state" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        # A partial clone can have a locally present ref object whose tree was
+        # promised and is absent.  Prune must keep the ref and skip traversal
+        # at that missing edge without contacting its promisor.
+        missing_tree = {}
+        for repo in (partial_ref, partial_ngit):
+            tree = subprocess.run(["git", "--git-dir=" + repo, "hash-object", "-w",
+                                   "-t", "tree", "--stdin"], env=ENV, input=b"",
+                                  capture_output=True, timeout=60).stdout.strip()
+            commit_data = (b"tree " + tree + b"\nauthor A <a@x> 1700000000 +0000\n"
+                           b"committer C <c@x> 1700000000 +0000\n\nmissing promised tree\n")
+            commit = subprocess.run(["git", "--git-dir=" + repo, "hash-object", "-w",
+                                     "-t", "commit", "--stdin"], env=ENV,
+                                    input=commit_data, capture_output=True, timeout=60).stdout.strip()
+            subprocess.run(["git", "--git-dir=" + repo, "update-ref",
+                            "refs/heads/missing-promised-tree", commit],
+                           env=ENV, capture_output=True, timeout=60)
+            tree_path = os.path.join(repo, "objects", tree[:2].decode(), tree[2:].decode())
+            os.unlink(tree_path)
+            missing_tree[repo] = commit
+        a = subprocess.run(["git", "--git-dir=" + partial_ref, "prune", "--expire=now"],
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "--git-dir=" + partial_ngit, "prune", "--expire=now"],
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d partial-prune-missing-promisor" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if partial_state(partial_ref) != partial_state(partial_ngit):
+            print("seed=%d case=%d partial-prune-missing-promisor-state" %
+                  (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         a = subprocess.run(["git", "index-pack", "-h"], cwd=root, env=ENV,
                            capture_output=True, timeout=60)
         b = subprocess.run([ngit, "index-pack", "-h"], cwd=root, env=ENV,

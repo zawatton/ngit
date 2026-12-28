@@ -174,10 +174,35 @@ KNOWN is a membership table for a pack successfully written by this command."
 
 ;;;; Repack
 
+(defun ngit-maint--partial-reachable (repo roots)
+  "Return locally knowable reachability from ROOTS in partial clone REPO.
+Missing promised commits, trees, and tags have no local outgoing edges."
+  (let ((pending (mapcar (lambda (hex) (cons nil hex)) roots))
+        (seen (make-hash-table :test 'equal)) out)
+    (while pending
+      (let* ((edge (pop pending)) (hex (downcase (cdr edge))))
+        (unless (gethash hex seen)
+          (puthash hex t seen)
+          (if (eq (car edge) 'blob)
+              (push hex out)
+            (let ((obj (condition-case nil
+                           (ngit-read-object repo (ngit-unhex hex))
+                         (error nil))))
+              ;; An absent object in a partial clone is promised.  It has no
+              ;; locally inspectable outgoing edges to walk.
+              (when obj
+                (push hex out)
+                (dolist (link (ngit-object-links obj))
+                  (push link pending))))))))
+    (nreverse out)))
+
 (defun ngit-maint--reachable (repo reflogs)
   (or ngit-maint--gc-reachable
       (setq ngit-maint--gc-reachable
-            (ngit-pack-reachable repo (ngit-pack-roots repo reflogs t)))))
+            (if (ngit--partial-p repo)
+                (ngit-maint--partial-reachable
+                 repo (ngit-pack-roots repo reflogs t))
+              (ngit-pack-reachable repo (ngit-pack-roots repo reflogs t))))))
 
 (defun ngit-maint--protected-reachable (repo cutoff)
   "Return normal reachability plus recent loose objects and their closure."
@@ -326,8 +351,12 @@ have to cross objects that were only promised."
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
   "Perform a supported repack and return its new pack checksum, or nil."
   (if (ngit--partial-p repo)
-      (if all (ngit-maint--repack-promisor repo delete window depth)
-        (ngit--die "ngit: repack without -a in a partial clone is not supported"))
+      (if all
+          (ngit-maint--repack-promisor repo delete window depth)
+        ;; Without -a, repack only loose objects reachable from local roots.
+        ;; In particular, keep unreachable loose objects and leave existing
+        ;; promisor packs alone; --delete can then prune packed duplicates.
+        (ngit-maint--repack-full repo nil delete quiet objects window depth))
     (ngit-maint--repack-full repo all delete quiet objects window depth)))
 
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
@@ -770,9 +799,8 @@ have to cross objects that were only promised."
 ;;;; Prune
 
 (defun ngit-maint--prune (repo cutoff dry verbose &optional extra-roots reachable)
-  ;; What is unreachable cannot be told without the promised objects.
-  (when (ngit--partial-p repo)
-    (ngit--die "ngit: prune in a partial clone is not supported"))
+  ;; Prune is local-only: a missing promised object is not itself a candidate
+  ;; for deletion, and local loose objects can still be checked against roots.
   (unless dry (ngit-maint--invalidate-commit-graphs repo))
   (let ((loose (ngit-pack-loose-oids repo)))
     ;; A recent unreachable object protects the objects reachable from it.
@@ -781,7 +809,10 @@ have to cross objects that were only promised."
         (dolist (hex loose)
           (let ((stat (ngit-maint--stat (ngit-maint--loose-path repo hex))))
             (when (and stat (> (aref stat 3) cutoff)) (push hex recent))))
-        (setq reachable (ngit-pack-reachable repo (append roots (nreverse recent))))))
+        (setq reachable
+              (if (ngit--partial-p repo)
+                  (ngit-maint--partial-reachable repo (append roots (nreverse recent)))
+                (ngit-pack-reachable repo (append roots (nreverse recent)))))))
     (let* ((cached (and (consp ngit-object--closure)
                         (eq reachable (car ngit-object--closure))
                         (cdr ngit-object--closure)))
