@@ -43,6 +43,12 @@ must(run([GIT, "-C", source, "-c", "user.name=A", "-c", "user.email=a@x",
 marks = run([GIT, "-C", source, "fast-export", "--all", "--export-marks=marks.in"], ROOT)
 must(marks)
 stream = marks.stdout
+force_base_stream = (
+    b"commit refs/heads/main\nmark :1\nauthor A <a@x> 1700000000 +0000\n"
+    b"committer C <c@x> 1700000000 +0000\ndata 1\nA\n\ndone\n")
+force_update_stream = (
+    b"commit refs/heads/main\nmark :2\nauthor A <a@x> 1700000001 +0000\n"
+    b"committer C <c@x> 1700000001 +0000\ndata 1\nB\n\ndone\n")
 
 exports = [
     ("E01", []), ("E02", ["HEAD"]), ("E03", ["--all"]),
@@ -93,6 +99,8 @@ imports = [
     ("I22", ["--quiet"], stream + b"get-mark :1\n"),
     ("I23", ["--quiet"], b"feature alias\n" + stream + b"alias :900 :1\nget-mark :900\n"),
     ("I24", ["--quiet"], b"\n"), ("I25", ["--quiet"], b"unknown-record\n"),
+    ("I26", ["--quiet"], force_update_stream),
+    ("I27", ["--quiet", "--force"], force_update_stream),
 ]
 
 failures = []
@@ -138,6 +146,9 @@ for name, args, data in imports:
     g, n = os.path.join(ROOT, "gi"+name), os.path.join(ROOT, "ni"+name)
     template = source if name == "I11" else empty
     shutil.copytree(template, g); shutil.copytree(template, n)
+    if name in ("I26", "I27"):
+        must(run([GIT, "-C", g, "fast-import", "--quiet"], g, force_base_stream))
+        must(run([NGIT, "-C", n, "fast-import", "--quiet"], n, force_base_stream))
     gp = run([GIT, "-C", g, "fast-import"]+args, g, data)
     np = run([NGIT, "-C", n, "fast-import"]+args, n, data)
     gs = run([GIT, "-C", g, "show-ref"], g)

@@ -6,6 +6,35 @@
 (require 'ngit-update-ref)
 
 (defvar ngit-fast-import--marks nil)
+(defvar ngit-fast-import--force nil)
+(defvar ngit-fast-import--failed nil)
+
+(defun ngit-fast-import--ancestor-p (repo ancestor tip)
+  "Return non-nil when ANCESTOR is reachable from commit TIP."
+  (let ((pending (list tip)) (seen (make-hash-table :test 'equal)) found)
+    (while (and pending (not found))
+      (let ((hex (pop pending)))
+        (unless (gethash hex seen)
+          (puthash hex t seen)
+          (if (equal hex ancestor)
+              (setq found t)
+            (dolist (parent (ngit-commit-parents repo hex))
+              (push parent pending))))))
+    found))
+
+(defun ngit-fast-import--update-commit-ref (repo ref hex)
+  "Update REF to commit HEX subject to fast-import's branch safety rule."
+  (let ((old (ngit-read-ref repo ref)))
+    (if (and (not ngit-fast-import--force)
+             (string-prefix-p "refs/heads/" ref)
+             old
+             (not (ngit-fast-import--ancestor-p repo old hex)))
+        (progn
+          (setq ngit-fast-import--failed t)
+          (ngit-native-write-stderr
+           (format "warning: Not updating %s (new tip %s does not contain %s)\n"
+                   ref hex old)))
+      (ngit-cmd-update-ref repo (list ref hex)))))
 
 (defun ngit-fast-import--line (input pos)
   (let ((end (string-match "\n" input pos)))
@@ -207,7 +236,7 @@
                            "\n" message))
              (hex (ngit-hex (ngit-write-object repo "commit" data))))
       (when mark (puthash mark hex ngit-fast-import--marks))
-      (ngit-cmd-update-ref repo (list ref hex))
+      (ngit-fast-import--update-commit-ref repo ref hex)
       pos))))
 
 (defun ngit-fast-import--reset (repo input pos ref)
@@ -268,7 +297,8 @@
 
 (defun ngit-cmd-fast-import (repo args)
   "Import the supported fast-import stream records into REPO."
-  (let ((quiet nil) (stats nil) import-marks export-marks optional-marks pack-edges alias-feature)
+  (let ((quiet nil) (stats nil) (force nil)
+        import-marks export-marks optional-marks pack-edges alias-feature)
     (while args
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "fast-import"))
@@ -287,11 +317,14 @@
                    (string-prefix-p "--depth=" arg)
                    (string-prefix-p "--active-branches=" arg)
                    (string-prefix-p "--date-format=" arg)))
-              ((member arg '("--force" "--allow-unsafe-features")))
+              ((equal arg "--force") (setq force t))
+              ((equal arg "--allow-unsafe-features"))
               (t (ngit--die-with 128 "fatal: unknown option %s" arg)))))
     (let* ((input (ngit-native-read-stdin))
            (pos 0) (seen-command nil)
-           (ngit-fast-import--marks (make-hash-table :test 'equal)))
+           (ngit-fast-import--marks (make-hash-table :test 'equal))
+           (ngit-fast-import--force force)
+           (ngit-fast-import--failed nil))
       (when import-marks (ngit-fast-import--marks-read import-marks ngit-fast-import--marks optional-marks))
       (while (< pos (length input))
         (let* ((item (ngit-fast-import--line input pos)) (line (car item)))
@@ -353,7 +386,7 @@
       (when export-marks (ngit-fast-import--marks-write export-marks ngit-fast-import--marks))
       (when pack-edges (with-temp-file pack-edges))
       (when stats (ngit-native-write-stderr "fast-import: 0 commits, 0 objects\n"))
-      0)))
+      (if ngit-fast-import--failed 1 0))))
 
 (provide 'ngit-fast-import)
 ;;; ngit-fast-import.el ends here
