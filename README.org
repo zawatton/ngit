@@ -475,8 +475,8 @@ SHA-256 repositories (=extensions.objectFormat=sha256=) work with every
 command except the internal =status-server=, over local paths and smart
 HTTP, and with version 3 bundles.  A command outside that list stops with
 "ngit: COMMAND is not supported in a SHA-256 repository" before it changes
-anything.  =git add= accepts an embedded repository of another object
-format; ngit refuses it.  SHA-256 needs GnuTLS for packs and is not
+anything.  Git stores a cross-format gitlink at the superproject's hash
+width; ngit follows that projection.  SHA-256 needs GnuTLS for packs and is not
 available on Windows.
 
 Sparse checkouts differ from Git in these ways. With a sparse index, =status=

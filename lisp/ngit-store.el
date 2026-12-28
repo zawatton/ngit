@@ -170,20 +170,21 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
   "The command being run, to refuse those not ready for SHA-256.")
 
 (defconst ngit-sha256-commands
-  '("init" "hash-object" "cat-file" "rev-parse" "add" "commit" "status" "log"
+  '("init" "init-db" "hash-object" "cat-file" "rev-parse" "add" "stage" "commit" "status" "log"
     "show" "diff" "ls-files" "ls-tree" "write-tree" "commit-tree" "update-ref"
     "symbolic-ref" "show-ref" "for-each-ref" "rev-list" "branch" "tag" "config"
     "checkout" "switch" "restore" "reset" "rm" "mv" "clean" "merge" "merge-base"
     "cherry-pick" "revert" "rebase" "stash" "notes" "describe" "blame" "grep"
     "mktag" "mktree" "update-index" "read-tree" "apply" "diff-tree" "diff-index"
     "diff-files" "reflog" "name-rev" "shortlog" "format-patch" "am"
-    "gc" "repack" "pack-refs" "pack-objects" "index-pack" "verify-pack" "fsck"
+    "gc" "repack" "pack-refs" "pack-objects" "index-pack" "verify-pack" "fsck" "fsck-objects"
     "count-objects" "prune" "worktree" "submodule" "clone" "fetch" "push" "pull"
     "ls-remote" "remote" "upload-pack" "receive-pack" "bundle" "archive" "bisect"
     "rerere" "check-attr" "check-ignore" "checkout-index" "check-ref-format" "var"
     "stripspace" "interpret-trailers" "merge-file" "merge-tree" "unpack-file"
     "version" "sparse-checkout" "test-cat-all" "whatchanged" "cherry"
-    "show-branch")
+    "show-branch" "column" "check-mailmap" "for-each-repo" "hook"
+    "request-pull" "help" "refs" "bugreport" "diagnose" "replace")
   "Commands that handle every file format of a SHA-256 repository.")
 
 (declare-function ngit--die "ngit-cli" (fmt &rest args))

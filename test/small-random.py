@@ -98,7 +98,8 @@ def command_case(rng, root, number, commands, forced=None):
         replace_oids = None
         setup = os.path.join(root, "setup", "repo")
         os.makedirs(setup)
-        run(["git", "init", "-q", setup], root)
+        object_format = "sha256" if rng.randrange(4) == 0 else "sha1"
+        run(["git", "init", "-q", "--object-format=" + object_format, setup], root)
         with open(os.path.join(setup, "plain"), "wb") as f:
             f.write(("case %d\n" % number).encode())
         with open(os.path.join(setup, "space name"), "wb") as f:

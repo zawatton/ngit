@@ -5,6 +5,29 @@
 (require 'ngit-cli-usage)
 (require 'ngit-log)
 
+(declare-function ngit-cmd-ls-remote "ngit-transport" (repo args))
+
+(defun ngit-request-pull--remote-has-end-p (repo url end end-hex)
+  "Whether local repository URL advertises END as END-HEX.
+Use ngit's ls-remote implementation for non-local URLs."
+  (let ((path (expand-file-name url default-directory)))
+    (if (file-directory-p path)
+      (condition-case nil
+          (ngit-with-other-repo
+            (let ((remote (ngit-discover path)))
+              (equal (ngit-rev-parse remote end) end-hex)))
+        (error nil))
+      (condition-case nil
+          (progn
+            (require 'ngit-transport)
+            (let ((refs (ngit--collect-output
+                         (lambda () (ngit-cmd-ls-remote repo (list "--refs" url)))
+                         (lambda (parts) (apply #'concat parts)))))
+              (seq-some (lambda (line)
+                          (string-prefix-p (concat end-hex "\t") line))
+                        (split-string refs "\n" t))))
+        (error nil)))))
+
 (defun ngit-cmd-request-pull (repo args)
   "Implement request-pull summaries and optional patches for REPO and ARGS."
   (let ((bad nil) (patch nil) (empty (null args)) (original (copy-sequence args)))
@@ -37,7 +60,8 @@
              (start-parsed (ngit-parse-commit (cdr start-obj)))
              (start-author (ngit--split-ident (ngit-header start-parsed "author")))
              (start-subject (car (split-string (plist-get start-parsed :message) "\n")))
-             (start-date (ngit-show-date (nth 1 start-author) (nth 2 start-author) '(iso))))
+             (start-date (ngit-show-date (nth 1 start-author) (nth 2 start-author) '(iso)))
+             (remote-match (ngit-request-pull--remote-has-end-p repo url end end-hex)))
         (let* ((obj (ngit-read-object repo (ngit-unhex end-hex)))
                (parsed (ngit-parse-commit (cdr obj)))
                (author (ngit--split-ident (ngit-header parsed "author")))
@@ -59,7 +83,12 @@
             (when patch
               (ngit--emit "\n")
               (ngit-cmd-diff repo (list start end))))
-          0)))))
+          (unless remote-match
+            (ngit-native-write-stderr
+             (format (concat "warn: No match for commit %s found at %s\n"
+                             "warn: Are you sure you pushed '%s' there?\n")
+                     end-hex url end)))
+          (if remote-match 0 1))))))
 
 (provide 'ngit-request-pull)
 ;;; ngit-request-pull.el ends here

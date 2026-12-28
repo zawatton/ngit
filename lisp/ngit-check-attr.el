@@ -69,7 +69,7 @@
              (let* ((hex (ngit-rev-parse repo source))
                     (tree (ngit-rev-lookup-tree repo hex)))
                (unless tree (ngit--die "error: '%s' does not resolve to a tree" source))
-               (if (= (length tree) 40) (ngit-unhex tree) tree)))))
+               (if (= (length tree) ngit-hash-hex) (ngit-unhex tree) tree)))))
       (dolist (p paths)
         (let* ((bp (encode-coding-string p 'utf-8))
                (path (if top (encode-coding-string (file-relative-name (expand-file-name p) top) 'utf-8)

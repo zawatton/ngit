@@ -70,13 +70,17 @@ item costs ~3 us an entry in NeLisp."
   (let ((dir (concat (file-name-as-directory (ngit-repo-toplevel repo))
                      (decode-coding-string path 'utf-8))))
     (and (file-exists-p (concat dir "/.git"))
-         (let* ((ours ngit-hash-name)
-                (found (ngit-with-other-repo
+         (let* ((found (ngit-with-other-repo
                          (cons (ngit-resolve-ref (ngit-discover dir) "HEAD")
-                               ngit-hash-name))))
-           (when (and (car found) (not (equal (cdr found) ours)))
-             (ngit--die "error: cannot add a submodule of a different hash algorithm"))
-           (and (car found) (ngit-unhex (car found)))))))
+                               ngit-hash-name)))
+                (hex (car found)))
+           (when hex
+             ;; Git stores gitlinks in the superproject's hash width,
+             ;; projecting a differently sized submodule OID by padding or
+             ;; truncating its raw bytes on the right.
+             (let ((raw (ngit-unhex hex)))
+               (substring (concat raw (make-string ngit-hash-raw 0))
+                          0 ngit-hash-raw)))))))
 
 (defun ngit--new-entry (repo path st filemode old-mode dry-run &optional flags)
   "Hash work tree PATH (lstat ST) and return a new entry for it."
