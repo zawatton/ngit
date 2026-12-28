@@ -80,6 +80,8 @@ def one_case(ngit, seed, keep):
         p = run(["git", "-C", source, "-c", "user.name=A", "-c",
                  "user.email=a@example.com", "tag", "-a", "v%d" % seed, "-m", "tag"], root)
         if p.returncode: raise RuntimeError(p.stderr.decode())
+        p = run(["git", "-C", source, "tag", "light-%d" % seed], root)
+        if p.returncode: raise RuntimeError(p.stderr.decode())
         exported = run(["git", "-C", source, "fast-export", "--all"], root)
         if exported.returncode: raise RuntimeError(exported.stderr.decode())
         ngit_exported = run([ngit, "-C", source, "fast-export", "--all"], root)
