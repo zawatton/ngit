@@ -829,6 +829,72 @@ def one_case(ngit, seed, number, keep):
                       file=sys.stderr)
                 print("kept=" + root, file=sys.stderr)
                 return False
+        cruft_options = rng.choice([
+            [],
+            ["--cruft", "--prune=2.weeks.ago"],
+            ["--cruft", "--prune=now"],
+            ["--no-cruft", "--prune=2.weeks.ago"],
+            ["--cruft", "--prune=2.weeks.ago", "--max-cruft-size=1"],
+        ])
+        cruft_config = rng.choice([
+            None, ("gc.cruftPacks", "false"), ("gc.cruftExpire", "now"),
+            ("gc.maxCruftSize", "1"),
+        ])
+        cruft_ref = os.path.join(root, "cruft-ref.git")
+        cruft_ngit = os.path.join(root, "cruft-ngit.git")
+        cruft_payload = rng.randbytes(73)
+        shutil.copytree(os.path.join(root, ".git"), cruft_ref)
+        shutil.copytree(os.path.join(root, ".git"), cruft_ngit)
+        for repo in (cruft_ref, cruft_ngit):
+            subprocess.run(["git", "--git-dir=" + repo, "config", "pack.indexVersion", "2"],
+                           env=ENV, capture_output=True, timeout=60)
+            subprocess.run(["git", "--git-dir=" + repo, "repack", "-ad"],
+                           env=ENV, capture_output=True, timeout=60)
+            if cruft_config:
+                subprocess.run(["git", "--git-dir=" + repo, "config",
+                                cruft_config[0], cruft_config[1]],
+                               env=ENV, capture_output=True, timeout=60)
+            subprocess.run(["git", "--git-dir=" + repo, "hash-object", "-w", "--stdin"],
+                           env=ENV, input=cruft_payload, capture_output=True, timeout=60)
+        a = subprocess.run(["git", "--git-dir=" + cruft_ref, "gc"] + cruft_options,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "--git-dir=" + cruft_ngit, "gc"] + cruft_options,
+                           env=ENV, capture_output=True, timeout=60)
+        if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+            print("seed=%d case=%d gc-cruft options=%r" % (seed, number, cruft_options),
+                  file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]),
+                  file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]),
+                  file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        if partial_state(cruft_ref) != partial_state(cruft_ngit):
+            print("seed=%d case=%d gc-cruft-state options=%r" %
+                  (seed, number, cruft_options), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
+        def cruft_pack_groups(repo):
+            groups = []
+            pack_dir = os.path.join(repo, "objects", "pack")
+            for name in sorted(os.listdir(pack_dir)):
+                if not name.endswith(".idx"):
+                    continue
+                index = os.path.join(pack_dir, name)
+                listing = subprocess.run(["git", "--git-dir=" + repo, "verify-pack", "-v", index],
+                                         env=ENV, capture_output=True, timeout=60)
+                objects = []
+                for line in listing.stdout.splitlines():
+                    oid = line.split(b" ", 1)[0]
+                    if len(oid) in (40, 64):
+                        objects.append(oid)
+                groups.append(tuple(sorted(objects)))
+            return sorted(groups)
+        if cruft_pack_groups(cruft_ref) != cruft_pack_groups(cruft_ngit):
+            print("seed=%d case=%d gc-cruft-pack-groups options=%r" %
+                  (seed, number, cruft_options), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         a = subprocess.run(["git", "index-pack", "-h"], cwd=root, env=ENV,
                            capture_output=True, timeout=60)
         b = subprocess.run([ngit, "index-pack", "-h"], cwd=root, env=ENV,

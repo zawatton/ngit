@@ -317,6 +317,73 @@ Missing promised commits, trees, and tags have no local outgoing edges."
             (ngit-commit-lock lock data))
         (ngit-unlock lock)))))
 
+(defun ngit-maint--cruft-batches (repo oids max-size)
+  "Split OIDS into MAX-SIZE approximate uncompressed object batches."
+  (if (or (null max-size) (<= max-size 0))
+      (list oids)
+    (let ((used 0) (batch nil) out)
+      (dolist (hex oids)
+        (let ((size (length (cdr (ngit-read-object repo (ngit-unhex hex))))))
+          (when (and batch (> (+ used size) max-size))
+            (push (nreverse batch) out)
+            (setq batch nil used 0))
+          (push hex batch)
+          (setq used (+ used size))))
+      (when batch (push (nreverse batch) out))
+      (nreverse out))))
+
+(defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size)
+  "Write reachable and unexpired unreachable objects to separate packs."
+  (let* ((reachable (ngit-maint--reachable repo t))
+         (all (ngit-pack-all-oids repo))
+         (seen (make-hash-table :test 'equal))
+         (old (ngit-maint--pack-files repo))
+         (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
+         new sha)
+    (dolist (hex reachable) (puthash hex t seen))
+    (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex seen))) all))
+           (mtimes (ngit-maint--object-mtimes repo unreachable (floor (float-time))))
+           (cruft (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
+           (batches (ngit-maint--cruft-batches repo cruft max-size)))
+      (ngit-maint--invalidate-commit-graphs repo)
+      (when reachable
+        (setq sha (ngit-pack-write repo reachable base window depth t))
+        (push (concat base "-" sha) new)
+        (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx")))
+      (dolist (batch batches)
+        (when batch
+          (setq sha (ngit-pack-write repo batch base window depth t))
+          (push (concat base "-" sha) new)
+          (ngit-maint--write-pack-mtimes repo base sha mtimes)
+          (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))))
+      (ngit-maint--invalidate-packs repo)
+      (dolist (pack old)
+        (unless (or (member pack new) (equal pack ngit-maint--kept-pack))
+          (ngit-maint--remove-pack pack)))
+      (ngit-maint--invalidate-packs repo)
+      (ngit-maint--prune-packed repo nil)
+      (unless (or quiet reachable cruft) (ngit--emit "Nothing new to pack.\n"))
+      sha)))
+
+(defun ngit-maint--repack-no-cruft (repo cutoff quiet window depth)
+  "Pack reachable objects and leave recent unreachable objects loose."
+  (let* ((reachable (ngit-maint--reachable repo t))
+         (all (ngit-pack-all-oids repo))
+         (seen (make-hash-table :test 'equal))
+         (now (floor (float-time))))
+    (dolist (hex reachable) (puthash hex t seen))
+    (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex seen))) all))
+           (mtimes (ngit-maint--object-mtimes repo unreachable now))
+           (recent (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
+           (objects (mapcar (lambda (hex)
+                              (cons hex (ngit-read-object repo (ngit-unhex hex))))
+                            recent)))
+      (ngit-maint--repack repo t t quiet reachable window depth)
+      (dolist (item objects)
+        (let ((hex (car item)) (object (cdr item)))
+          (unless (ngit-object-exists-p repo (ngit-unhex hex))
+            (ngit-write-object repo (symbol-name (car object)) (cdr object))))))))
+
 (defun ngit-maint--promisor-pack-p (base)
   (file-exists-p (concat base ".promisor")))
 
@@ -968,9 +1035,25 @@ have to cross objects that were only promised."
               (when (ngit-hex-p name (- ngit-hash-hex 2)) (setq count (1+ count)))))
           (and (> count limit) 'loose)))))))
 
+(defun ngit-maint--parse-cruft-size (value)
+  "Parse Git's non-negative integer size VALUE for cruft pack limits."
+  (unless (string-match "\\`\\([0-9]+\\)\\([kKmMgG]?\\)\\'" value)
+    (ngit--die-with
+     129 "error: option `max-cruft-size' expects a non-negative integer value with an optional k/m/g suffix"))
+  (let* ((number (string-to-number (match-string 1 value)))
+         (suffix (downcase (match-string 2 value)))
+         (factor (pcase suffix ("k" 1024) ("m" (* 1024 1024))
+                         ("g" (* 1024 1024 1024)) (_ 1)))
+         (size (* number factor)))
+    (if (< size (* 1024 1024))
+        (progn
+          (ngit-native-write-stderr "warning: minimum pack size limit is 1 MiB\n")
+          (* 1024 1024))
+      size)))
+
 (defun ngit-cmd-gc (repo args)
   (let ((auto nil) (quiet nil) (prune nil) (keep-largest nil) (cruft nil)
-        (now (floor (float-time))))
+        (cruft-set nil) (max-cruft-size nil) (now (floor (float-time))))
     (dolist (a args)
       (cond ((string= a "--auto") (setq auto t))
             ((member a '("-q" "--quiet")) (setq quiet t))
@@ -979,18 +1062,21 @@ have to cross objects that were only promised."
             ((string= a "--no-prune") (setq prune "never"))
             ((string= a "--no-quiet") (setq quiet nil))
             ((string= a "--no-auto") (setq auto nil))
-            ((string= a "--cruft") (setq cruft t))
-            ((string= a "--no-cruft") (setq cruft nil))
+            ((string= a "--cruft") (setq cruft t cruft-set t))
+            ((string= a "--no-cruft") (setq cruft nil cruft-set t))
             ((string= a "--keep-largest-pack") (setq keep-largest t))
             ((string= a "--no-keep-largest-pack") (setq keep-largest nil))
             ;; These choose how objects are stored and whether --auto goes
             ;; to the background, not which objects there are.
             ((member a '("--aggressive" "--no-aggressive"
-                         "--detach" "--no-detach" "--force" "--no-force"
-                         "--no-max-cruft-size")))
+                         "--detach" "--no-detach" "--force" "--no-force")))
+            ((string= a "--no-max-cruft-size") (setq max-cruft-size nil))
+            ((string= a "--max-cruft-size")
+             (unless args
+               (ngit--die-with 129 "error: option `max-cruft-size' requires a value"))
+             (setq max-cruft-size (ngit-maint--parse-cruft-size (pop args))))
             ((string-prefix-p "--max-cruft-size=" a)
-             (unless (string-match-p "\\`[0-9]+[kKmMgG]?\\'" (substring a 17))
-               (ngit--die-with 129 "error: option `max-cruft-size' expects a non-negative integer value with an optional k/m/g suffix")))
+             (setq max-cruft-size (ngit-maint--parse-cruft-size (substring a 17))))
             (t (ngit--die-with 129 "error: unsupported gc option %s" a))))
     (let ((need (and auto (not (ngit--partial-p repo)) (ngit-maint--auto-needed repo))))
       ;; Automatic collection is optional; a partial clone skips it.
@@ -1001,7 +1087,15 @@ have to cross objects that were only promised."
            (concat "Auto packing the repository "
                    (if (ngit-config-bool repo "gc.autodetach" t) "in background " "")
                    "for optimum performance.\nSee \"git help gc\" for manual housekeeping.\n")))
-        (setq prune (or prune (ngit-config-get repo "gc.pruneexpire") "2.weeks.ago"))
+        (setq cruft (if cruft-set cruft (ngit-config-bool repo "gc.cruftPacks" t)))
+        (setq prune (or prune
+                        (ngit-config-get repo (if cruft "gc.cruftExpire" "gc.pruneExpire"))
+                        "2.weeks.ago"))
+        (setq max-cruft-size
+              (or max-cruft-size
+                  (and cruft
+                       (let ((value (ngit-config-get repo "gc.maxCruftSize")))
+                         (and value (ngit-maint--parse-cruft-size value))))))
         (setq ngit-maint--kept-pack
               (let ((pack (and keep-largest (ngit-maint--largest-pack repo))))
                 (and pack (file-name-sans-extension (aref pack 1)))))
@@ -1016,19 +1110,27 @@ have to cross objects that were only promised."
           (if (ngit--partial-p repo)
               ;; Nothing is pruned: see `ngit-maint--repack-promisor'.
               (ngit-maint--repack repo t t quiet)
-          (let* ((cutoff (ngit-maint--expiry prune now))
-                 (incremental (and auto (eq need 'loose)))
-                 (protected (if incremental (ngit-maint--reachable repo t)
-                              (ngit-maint--protected-reachable repo cutoff)))
-                 (ngit-maint--gc-reachable
-                  (if (and (not incremental) (< cutoff now))
-                      (ngit-maint--include-packed repo protected cutoff)
-                    protected))
-                 (ngit-maint--record-mtimes
-                  (and cruft (not incremental) (< cutoff now) now))
-                 (all (or (not auto) (eq need 'packs))))
-            (ngit-maint--repack repo all t quiet ngit-maint--gc-reachable)
-            (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable)))
+            (let ((cutoff (ngit-maint--expiry prune now)))
+              (if (and cruft (not auto))
+                  (progn
+                    (ngit-maint--repack-cruft repo cutoff quiet nil nil max-cruft-size)
+                    (ngit-maint--prune repo cutoff nil nil))
+                (if (not auto)
+                    (progn
+                      (ngit-maint--repack-no-cruft repo cutoff quiet nil nil)
+                      (ngit-maint--prune repo cutoff nil nil))
+                (let* ((incremental (and auto (eq need 'loose)))
+                       (protected (if incremental (ngit-maint--reachable repo t)
+                                    (ngit-maint--protected-reachable repo cutoff)))
+                       (ngit-maint--gc-reachable
+                        (if (and (not incremental) (< cutoff now))
+                            (ngit-maint--include-packed repo protected cutoff)
+                          protected))
+                       (ngit-maint--record-mtimes nil)
+                       (all (or (not auto) (eq need 'packs))))
+                  (ignore max-cruft-size)
+                  (ngit-maint--repack repo all t quiet ngit-maint--gc-reachable)
+                  (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable))))))
           (require 'ngit-update-server-info)
           (ngit-cmd-update-server-info repo nil)
           (when (ngit-rerere-enabled-p repo)
