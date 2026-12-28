@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Compare ngit's small-command aliases with Git on temporary repositories."""
+import argparse
+import hashlib
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
+           GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@x",
+           GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x")
+
+
+def run(argv, cwd):
+    p = subprocess.run(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def normalize(result, cwd):
+    prefix = os.fsencode(cwd)
+    return (result[0], result[1].replace(prefix, b"<repo>"),
+            result[2].replace(prefix, b"<repo>"))
+
+
+def state(path):
+    result = []
+    for root, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        files.sort()
+        for name in dirs + files:
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, path)
+            mode = os.lstat(full).st_mode & 0o777
+            if os.path.islink(full):
+                data = os.readlink(full).encode()
+            elif os.path.isfile(full):
+                with open(full, "rb") as f:
+                    data = f.read()
+            else:
+                data = b""
+            if rel != ".git/index":
+                result.append((rel, mode, hashlib.sha256(data).digest()))
+    index_path = os.path.join(path, ".git", "index")
+    if os.path.isfile(index_path):
+        index = subprocess.run(["git", "ls-files", "--stage", "--debug", "-z"],
+                               cwd=path, env=ENV, capture_output=True, check=True).stdout
+    else:
+        index = b""
+    # The stat cache contains inode and timestamp values that necessarily
+    # differ between the two equal repository copies. Keep all other index
+    # bytes, including staged OIDs, modes, stages, names and entry flags.
+    normalized = []
+    for chunk in index.split(b"\0"):
+        if chunk.lstrip().startswith(b"ctime:"):
+            lines = []
+            for line in chunk.splitlines():
+                if line.lstrip().startswith((b"ctime:", b"mtime:")):
+                    continue
+                if line.lstrip().startswith((b"dev:", b"uid:")):
+                    continue
+                if b"flags:" in line:
+                    lines.append(b"flags:" + line.split(b"flags:", 1)[1])
+                elif not line.lstrip().startswith((b"ino:", b"gid:", b"size:")):
+                    lines.append(line)
+            chunk = b"\n".join(lines)
+        normalized.append(chunk)
+    index = b"\0".join(normalized)
+    return result, index
+
+
+def command_case(rng, root, number):
+    command = rng.choice(("init-db", "stage", "fsck-objects"))
+    ref = os.path.join(root, "ref", "repo")
+    ng = os.path.join(root, "ngit", "repo")
+    os.makedirs(ref)
+    os.makedirs(ng)
+    if command != "init-db":
+        setup = os.path.join(root, "setup", "repo")
+        os.makedirs(setup)
+        run(["git", "init", "-q", setup], root)
+        with open(os.path.join(setup, "plain"), "wb") as f:
+            f.write(("case %d\n" % number).encode())
+        with open(os.path.join(setup, "space name"), "wb") as f:
+            f.write(b"utf8 \xe2\x98\x83\n")
+        if command == "fsck-objects":
+            run(["git", "-C", setup, "hash-object", "-w", "--stdin"], root)
+        shutil.rmtree(ref)
+        shutil.rmtree(ng)
+        shutil.copytree(setup, ref, symlinks=True)
+        shutil.copytree(setup, ng, symlinks=True)
+    if command == "init-db":
+        choices = [[], ["-q"], ["--bare"], ["--object-format=sha256"],
+                   ["--initial-branch=topic"], ["--bad-option"], ["one", "two"], ["-h"]]
+        args = rng.choice(choices)
+    elif command == "stage":
+        choices = [["-A"], ["."], ["plain"], ["--dry-run", "."],
+                   ["--intent-to-add", "plain"], ["--bad-option"], ["-h"], ["--", "space name"]]
+        args = rng.choice(choices)
+    else:
+        choices = [[], ["--full"], ["--no-dangling"], ["--connectivity-only"],
+                   ["--no-progress"], ["--bad-option"], ["-h"]]
+        args = rng.choice(choices)
+    argv = [command] + args
+    expected = normalize(run(["git"] + argv, ref), ref)
+    actual = normalize(run([NGIT] + argv, ng), ng)
+    same_tree = state(ref) == state(ng)
+    return argv, expected, actual, same_tree, root
+
+
+def one_seed(seed, ngit, cases, keep):
+    global NGIT
+    NGIT = ngit
+    rng = random.Random(seed)
+    failed = 0
+    for case in range(cases):
+        root = tempfile.mkdtemp(prefix="ngit-small-")
+        argv, want, got, same_tree, root = command_case(rng, root, case)
+        if want != got or not same_tree:
+            failed += 1
+            print("seed %d case %d: %s" % (seed, case, " ".join(map(repr, argv))))
+            if want != got:
+                print("  git:  status=%d stdout=%r stderr=%r" % (want[0], want[1][:200], want[2][:200]))
+                print("  ngit: status=%d stdout=%r stderr=%r" % (got[0], got[1][:200], got[2][:200]))
+            if not same_tree:
+                print("  repository differs")
+            if keep:
+                print("  kept " + root)
+            else:
+                shutil.rmtree(root)
+        else:
+            shutil.rmtree(root)
+    return cases, failed
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", default="1")
+    parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--cases", type=int, default=20)
+    parser.add_argument("--keep", action="store_true")
+    a = parser.parse_args()
+    seeds = []
+    for part in a.seeds.split(","):
+        lo, _, hi = part.partition("-")
+        seeds.extend(range(int(lo), int(hi or lo) + 1))
+    if not seeds or a.cases < 1:
+        print("small-random: 0 cases requested", file=sys.stderr)
+        return 2
+    ngit = os.path.abspath(a.ngit)
+    start = time.time()
+    seed_count = total = failed = 0
+    while seed_count < len(seeds) or a.seconds:
+        if a.seconds and time.time() - start >= a.seconds:
+            break
+        seed = seeds[seed_count] if seed_count < len(seeds) else seeds[-1] + seed_count - len(seeds) + 1
+        cases, bad = one_seed(seed, ngit, a.cases, a.keep)
+        seed_count += 1
+        total += cases
+        failed += bad
+    print("%d seeds, %d cases, %d differences" % (seed_count, total, failed))
+    return 1 if not total or failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
