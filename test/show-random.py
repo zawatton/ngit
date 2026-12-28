@@ -72,6 +72,8 @@ def one_case(seed, case, ngit, keep):
                          ["--no-dual-color"], ["--left-only"], ["--right-only"],
                          ["--cre=60"], ["--left"], ["--right"]])
     args[1:1] = option
+    if rng.random() < 0.3:
+        args += ["--", "file"]
     before = snapshot(path)
     want = run(["git"] + args, path)
     got = run([ngit] + args, path)

@@ -40,10 +40,10 @@
     (let ((base (ngit-diff--merge-base repo sym)))
       (list (list base (nth 3 sym)) (list base (nth 4 sym))))))
 
-(defun ngit-range-diff--emit-identical (repo old-range new-range)
+(defun ngit-range-diff--emit-identical (repo old-range new-range &optional paths)
   "Emit the identity comparison of OLD-RANGE and NEW-RANGE in REPO."
-  (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range))))
-         (new (ngit-cherry--walk repo (cadr new-range) (list (car new-range))))
+  (let* ((old (ngit-cherry--walk repo (cadr old-range) (list (car old-range)) paths))
+         (new (ngit-cherry--walk repo (cadr new-range) (list (car new-range)) paths))
          (abbrev (ngit-default-abbrev repo))
          (same t)
          (a old) (b new)
@@ -75,6 +75,7 @@
 (defun ngit-cmd-range-diff (repo args)
   "Compare two patch ranges in REPO."
   (let ((ranges nil) (args (copy-sequence args))
+        (paths nil)
         (creation-factor 60) (dual-color t) (left-only nil) (right-only nil)
         (notes nil) (diff-merges nil))
     (while args
@@ -82,7 +83,7 @@
         (cond
          ((equal arg "-h") (ngit-range-diff--usage t))
          ((equal arg "--")
-          (setq ranges (append ranges args) args nil))
+          (setq paths args args nil))
          ((and (> (length arg) 1) (= (aref arg 0) ?-))
           (let* ((eq (string-search "=" arg))
                  (name (substring arg 0 eq))
@@ -118,18 +119,19 @@
               ("--diff-merges" (setq diff-merges value)))))
          (t (push arg ranges)))))
     (setq ranges (nreverse ranges))
+    (when paths (setq paths (ngit--log-pathspec repo paths)))
     (ignore creation-factor dual-color left-only right-only notes diff-merges)
     (pcase (length ranges)
       (1 (let ((pair (ngit-range-diff--symmetric-ranges repo (car ranges))))
-           (ngit-range-diff--emit-identical repo (car pair) (cadr pair))))
+           (ngit-range-diff--emit-identical repo (car pair) (cadr pair) paths)))
       (2 (ngit-range-diff--emit-identical
           repo (ngit-range-diff--range repo (car ranges))
-          (ngit-range-diff--range repo (cadr ranges))))
+          (ngit-range-diff--range repo (cadr ranges)) paths))
       (3 (ngit-range-diff--emit-identical
           repo (list (ngit-range-diff--resolve repo (car ranges))
                      (ngit-range-diff--resolve repo (cadr ranges)))
           (list (ngit-range-diff--resolve repo (car ranges))
-                (ngit-range-diff--resolve repo (caddr ranges)))))
+                (ngit-range-diff--resolve repo (caddr ranges))) paths))
       (_ (ngit-range-diff--usage)))
     0))
 
