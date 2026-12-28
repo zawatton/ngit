@@ -528,9 +528,9 @@
                          (ngit-parse-commit (cdr object))))
                (target (if tag (ngit-header tag "object") oid))
                (exact-mark (gethash target commit-mark))
-               (mark (if path-items
-                         (ngit-fast-export--parent-mark repo path-commit-mark target)
-                       exact-mark)))
+               (mark (or exact-mark
+                         (and path-items
+                              (ngit-fast-export--parent-mark repo commit-mark target)))))
           (when (and tag path-items (not exact-mark)
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (setq all-tag-error (cons oid tag)))
@@ -546,9 +546,9 @@
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let ((ref (car entry)) (hex (cdr entry))
               (mapped-ref (ngit-fast-export--map-ref (car entry) refspecs))
-              (mark (if path-items
-                        (ngit-fast-export--parent-mark repo path-commit-mark (cdr entry))
-                      (gethash (cdr entry) commit-mark))))
+              (mark (or (gethash (cdr entry) commit-mark)
+                        (and path-items
+                             (ngit-fast-export--parent-mark repo commit-mark (cdr entry))))))
           (when (if path-items
                     (not (gethash mapped-ref emitted-refs))
                   (or (null mark) (not (gethash hex new-commit-ids))
@@ -622,7 +622,7 @@
                (null ngit-fast-export--new-commit-marks))
       (let* ((tip (ngit-read-ref repo destination-ref))
              (tip-mark (and tip (ngit-fast-export--parent-mark repo
-                                                              path-commit-mark tip))))
+                                                              commit-mark tip))))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
                     "\nfrom " (or tip-mark ngit-hash-null) "\n\n")))
     (when (and marks-file ngit-fast-export--new-commit-marks)
