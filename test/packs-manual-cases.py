@@ -201,6 +201,9 @@ def main():
             opts = ["--bitmap"] if case == "midx-bitmap-keep" else []
             run(GIT, ref, ["multi-pack-index", "write", *opts]).check_returncode()
             run(GIT, ngit, ["multi-pack-index", "write", *opts]).check_returncode()
+        if case in ("maint-strategy-unscheduled", "maint-schedule-hourly"):
+            for repo in (ref, ngit):
+                run(GIT, repo, ["config", "maintenance.strategy", "incremental"]).check_returncode()
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

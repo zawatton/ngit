@@ -774,6 +774,10 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | multi-pack-index write | Index all local packs or the subset named on stdin. Writing the same pack set without stdin preserves a valid index unless a bitmap was requested and is missing. Remove bitmap companions when writing without bitmap output. |
 | multi-pack-index write | The last preferred pack option wins. Resolve it only when rewriting. A valid preferred pack owns duplicate objects, otherwise choose the newest pack. For a bitmap, the default preferred pack is the oldest. |
 | multi-pack-index write | The bitmap's pseudo-pack lists the preferred pack first, then the remaining pack IDs in order, with objects in pack-offset order within each pack. |
+| maintenance run | Explicit tasks run in reverse option order and bypass enabled flags. Reject duplicate and unknown tasks before running any. Without explicit tasks, use enabled tasks in built-in order, defaulting to GC for unscheduled runs. |
+| maintenance run | Reject simultaneous auto and scheduled runs. A scheduled run selects tasks at its frequency or more often, using configured schedules or the incremental strategy defaults. Automatic runs use per-task thresholds. |
+| maintenance run | Incremental repack writes the MIDX, expires redundant packs, then repacks with a batch limit one byte larger than the second-largest remaining pack. A failed task reports its name and later selected tasks still run. |
+| maintenance run | Loose-object maintenance prunes already-packed copies, then packs the remaining loose objects. It leaves the newly packed loose files for the next run. |
 
 * Tests
 

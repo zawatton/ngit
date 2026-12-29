@@ -108,6 +108,13 @@ maintenance-07	maintenance unregister	global unregistration
 maintenance-08	maintenance start	fake scheduler only
 maintenance-09	maintenance stop	fake scheduler only
 maintenance-10	maintenance run --task=unknown	unknown task
+maint-task-duplicate	maintenance run --task=pack-refs --task=pack-refs	reject duplicate tasks before updating refs
+maint-task-before-error	maintenance run --task=pack-refs --task=nope	reject invalid tasks before running any item
+maint-auto-schedule	maintenance run --auto --schedule=daily	auto and schedule conflict
+maint-schedule-invalid	maintenance run --schedule=monthly	unrecognized scheduling frequency
+maint-strategy-unscheduled	maintenance run --quiet	unscheduled incremental strategy still defaults to GC
+maint-schedule-hourly	maintenance run --schedule=hourly	hourly incremental strategy writes a graph without running GC
+maint-task-order	maintenance run --task=loose-objects --task=incremental-repack	explicit tasks run in reverse argument order
 gc-01	gc	multiple commits and files
 gc-02	gc --auto	automatic mode
 gc-03	gc --no-auto	negated automatic mode

@@ -26,8 +26,7 @@
           "                          use given config file\n\n"))
 
 (defconst ngit-maintenance--tasks
-  '("commit-graph" "prefetch" "loose-objects" "incremental-repack"
-    "pack-refs" "gc"))
+  '("prefetch" "loose-objects" "incremental-repack" "gc" "commit-graph" "pack-refs"))
 
 (defun ngit-maintenance--error (message &optional status)
   (ngit-native-write-stderr message)
@@ -52,102 +51,105 @@
               (string-join candidates " or "))))
           (t (concat (car matches) (or value ""))))))
 
-(defun ngit-maintenance--task (repo task auto quiet)
-  "Run TASK directly in REPO; AUTO and QUIET control applicable tasks."
-  (require 'ngit-maint)
+(defun ngit-maintenance--threshold (repo task default)
+  (let ((value (ngit-config-get repo (concat "maintenance." task ".auto"))))
+    (if value (string-to-number value) default)))
+
+(defun ngit-maintenance--auto-task-p (repo task)
   (pcase task
-    ("commit-graph"
-     (when (not auto)
-       (require 'ngit-commit-graph)
-       (ngit-cmd-commit-graph repo '("write" "--reachable" "--split"))))
-    ("prefetch"
-     ;; A repository without remotes has nothing to prefetch.  The actual
-     ;; fetch path remains ngit's own transport implementation.
-     (if (not (seq-some (lambda (entry)
-                          (string-match-p "\\`remote\\.[^.]+\\.url\\'" (car entry)))
-                        (ngit-config-entries repo)))
-         0
-       (require 'ngit-transport)
-       (ngit-cmd-fetch repo '("--all" "--prefetch" "--quiet"))))
-    ("loose-objects" (ngit-maintenance--loose-objects repo))
+    ("loose-objects"
+     (let ((threshold (ngit-maintenance--threshold repo task 100)))
+       (or (< threshold 0)
+           (and (> threshold 0) (>= (length (ngit-pack-loose-oids repo t)) threshold)))))
     ("incremental-repack"
-     (let* ((packs (ngit-repo-packs repo))
-            (configured (ngit-config-get repo "maintenance.incremental-repack.auto"))
-            (threshold (if configured (string-to-number configured) 10)))
-       (if packs
-           (when (or (not auto) (> (length packs) threshold))
-             (require 'ngit-multi-pack-index)
-             (ngit-cmd-multi-pack-index repo '("write"))
-             (let* ((sizes
-                     (sort (mapcar (lambda (pack)
-                                     (ngit-native-file-size (aref pack 0)))
-                                   packs)
-                           #'<))
-                    (batch (1+ (car (last sizes 2)))))
-               (ngit-cmd-multi-pack-index
-                repo (list "repack" (concat "--batch-size="
-                                            (number-to-string batch))))))
-         (unless auto
-           (let ((loose (ngit-pack-loose-oids repo)))
-             (when loose
-               ;; Git's incremental-repack task doesn't turn loose objects
-               ;; into a pack when there are no existing packs.  It still
-               ;; attempts to write the MIDX, which reports the empty-pack
-               ;; error and leaves the repository untouched.
-               (require 'ngit-multi-pack-index)
-               (condition-case err
-                   (ngit-cmd-multi-pack-index repo '("write"))
-                 (ngit-fatal
-                  (ngit-native-write-stderr
-                   "error: failed to write multi-pack-index\n")
-                  (ngit-native-write-stderr
-                   "error: task 'incremental-repack' failed\n")
-                  (signal (car err) (cdr err))))))))))
-    ("pack-refs"
-     ;; The task's automatic mode leaves repositories with only a small
-     ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
-     (unless auto (ngit-cmd-pack-refs repo '("--all" "--prune"))))
-    ("gc"
-     (prog1
-         (ngit-cmd-gc repo (append (and auto '("--auto"))
-                                  (and quiet '("--quiet"))))
-       ;; A following task in this same maintenance invocation must inspect
-       ;; the pack set left by gc, not the repository's pre-gc cached indexes.
-       (aset repo 3 nil)
-       (ngit--midx-forget repo)
-       (clrhash ngit-native--sizes)))
-    (_ (ngit--die-with 129 "error: '%s' is not a valid task" task))))
+     (let ((threshold (ngit-maintenance--threshold repo task 10)))
+       (or (< threshold 0) (and (> threshold 0) (>= (length (ngit-repo-packs repo)) threshold)))))
+    ("commit-graph"
+     (let ((threshold (ngit-maintenance--threshold repo task 100)))
+       (or (< threshold 0)
+           (and (> threshold 0)
+                (progn
+                  (require 'ngit-commit-graph)
+                  (let ((covered (make-hash-table :test 'equal)))
+                    (dolist (layer (ngit-commit-graph--layers (ngit--objects-dir repo)))
+                      (dolist (oid (nth 2 layer)) (puthash oid t covered)))
+                    (>= (seq-count (lambda (entry) (not (gethash (car entry) covered)))
+                                    (ngit-commit-graph--commits repo))
+                        threshold)))))))
+    ((or "gc" "pack-refs") t)))
 
-(defun ngit-maintenance--enabled-tasks (repo)
-  "Return tasks enabled by repository config and Git's ordinary defaults."
-  (let* ((incremental (equal (ngit-config-get repo "maintenance.strategy")
-                             "incremental"))
-         (defaults (if incremental
-                       '("commit-graph" "prefetch" "incremental-repack")
-                     '("gc"))))
-    (seq-filter
-     (lambda (task)
-       (ngit-config-bool repo (concat "maintenance." task ".enabled")
-                         (member task defaults)))
-     ngit-maintenance--tasks)))
+(defun ngit-maintenance--midx-task (repo command &rest args)
+  (condition-case failure
+      (ngit-cmd-multi-pack-index repo (cons command args))
+    (ngit-fatal
+     (let ((message (nth 1 failure)))
+       (when (and message (not (string-empty-p message)))
+         (ngit-native-write-stderr (concat message "\n"))))
+     (ngit--die-with 1 "error: failed to %s multi-pack-index" command))))
 
-(defun ngit-maintenance--task-schedule (repo task)
-  "Return TASK's configured schedule or Git's task-specific default."
-  (or (ngit-config-get repo (concat "maintenance." task ".schedule"))
-      (let ((incremental (equal (ngit-config-get repo "maintenance.strategy")
-                                "incremental")))
-        (pcase task
-          ("prefetch" "hourly")
-          ("incremental-repack" "daily")
-          ("commit-graph" (if incremental "hourly" "daily"))
-          ("loose-objects" (if incremental "daily" "weekly"))
-          ((or "pack-refs" "gc") "weekly")
-          (_ "never")))))
+(defun ngit-maintenance--incremental-repack (repo)
+  (when (ngit-config-bool repo "core.multipackindex" t)
+    (require 'ngit-multi-pack-index)
+    (ngit-maintenance--midx-task repo "write" "--no-progress")
+    (ngit-maintenance--midx-task repo "expire" "--no-progress")
+    (aset repo 3 nil)
+    (ngit--midx-forget repo)
+    (let* ((sizes (sort (mapcar (lambda (pack) (ngit-native-file-size (aref pack 0)))
+                                (ngit-repo-packs repo))
+                        #'>))
+           (batch (1+ (or (cadr sizes) 0))))
+      (ngit-maintenance--midx-task repo "repack" "--no-progress"
+                                 (format "--batch-size=%d" batch)))))
+
+(defun ngit-maintenance--task (repo task auto quiet)
+  "Run TASK directly in REPO, after applying automatic thresholds."
+  (require 'ngit-maint)
+  (when (or (not auto) (ngit-maintenance--auto-task-p repo task))
+    (pcase task
+      ("commit-graph"
+       (require 'ngit-commit-graph)
+       (ngit-cmd-commit-graph repo '("write" "--reachable" "--split" "--no-progress")))
+      ("prefetch"
+       (when (seq-some (lambda (entry)
+                         (string-match-p "\\`remote\\.[^.]+\\.url\\'" (car entry)))
+                       (ngit-config-entries repo))
+         (require 'ngit-transport)
+         (ngit-cmd-fetch repo '("--all" "--prefetch" "--quiet"))))
+      ("loose-objects" (ngit-maintenance--loose-objects repo))
+      ("incremental-repack" (ngit-maintenance--incremental-repack repo))
+      ("pack-refs"
+       (unless auto (ngit-cmd-pack-refs repo '("--all" "--prune"))))
+      ("gc"
+       (prog1
+           (ngit-cmd-gc repo (append (and auto '("--auto")) (and quiet '("--quiet"))))
+         (aset repo 3 nil)
+         (ngit--midx-forget repo)
+         (clrhash ngit-native--sizes))))))
+
+(defconst ngit-maintenance--incremental-schedules
+  '(("prefetch" . "hourly") ("loose-objects" . "daily")
+    ("incremental-repack" . "daily") ("commit-graph" . "hourly") ("pack-refs" . "weekly")))
 
 (defun ngit-maintenance--schedule-rank (frequency)
-  "Return the ordering of a regular maintenance FREQUENCY, or nil."
-  (cdr (assoc frequency '(("hourly" . 0) ("daily" . 1)
-                          ("weekly" . 2) ("monthly" . 3)))))
+  (cdr (assoc frequency '(("hourly" . 0) ("daily" . 1) ("weekly" . 2)))))
+
+(defun ngit-maintenance--selected (repo tasks schedule)
+  (let* ((incremental (and schedule
+                           (equal (ngit-config-get repo "maintenance.strategy") "incremental")))
+         (defaults (and incremental ngit-maintenance--incremental-schedules))
+         (frequency (ngit-maintenance--schedule-rank schedule)))
+    (seq-filter
+     (lambda (task)
+       (let* ((key (concat "maintenance." task))
+              (default-schedule (cdr (assoc task defaults)))
+              (rank (and schedule
+                         (ngit-maintenance--schedule-rank
+                          (or (ngit-config-get repo (concat key ".schedule")) default-schedule)))))
+         (and (or tasks
+                  (ngit-config-bool repo (concat key ".enabled")
+                                    (or default-schedule (and (not incremental) (equal task "gc")))))
+              (or (null schedule) (and rank (<= rank frequency))))))
+     (or tasks ngit-maintenance--tasks))))
 
 (defun ngit-maintenance--loose-objects (repo)
   "Pack loose objects and remove loose duplicates already in packs."
@@ -161,7 +163,7 @@
     ;; Prune duplicates from existing packs before writing the new loose pack;
     ;; Git leaves those newly packed loose files in place for a later run.
     (ngit-maint--prune-packed repo nil)
-    (let ((loose (ngit-pack-loose-oids repo)))
+    (let ((loose (seq-take (ngit-pack-loose-oids repo t) 50000)))
     (when loose
       (let* ((base (expand-file-name "pack/loose" objects))
              (sha (ngit-pack-write repo loose base))
@@ -170,9 +172,16 @@
         (aset repo 3 nil)
         (ngit--midx-forget repo))))))
 
+(defun ngit-maintenance--parse-task (task selected)
+  (unless (member task ngit-maintenance--tasks)
+    (ngit--die-with 129 "error: '%s' is not a valid task" task))
+  (when (member task selected)
+    (ngit--die-with 129 "error: task '%s' cannot be selected multiple times" task))
+  task)
+
 (defun ngit-maintenance--run (repo args)
   (catch 'ngit-maintenance-help
-    (let ((auto nil) (quiet nil) (detach nil) tasks schedule)
+    (let ((auto nil) (quiet t) (detach nil) tasks schedule)
     (while args
       (let ((arg (ngit-maintenance--expand-option
                   (pop args)
@@ -191,9 +200,10 @@
          ((equal arg "--no-schedule") (setq schedule nil))
          ((equal arg "--task")
           (unless args (ngit--die-with 129 "error: option 'task' requires a value"))
-          (push (pop args) tasks))
+          (setq arg (concat "--task=" (pop args)))
+          (push (ngit-maintenance--parse-task (substring arg 7) tasks) tasks))
          ((string-prefix-p "--task=" arg)
-          (push (substring arg 7) tasks))
+          (push (ngit-maintenance--parse-task (substring arg 7) tasks) tasks))
          ((equal arg "--schedule")
           (unless args (ngit--die-with 129 "error: option 'schedule' requires a value"))
           (setq schedule (pop args)))
@@ -205,33 +215,24 @@
                               (string-remove-prefix "--" arg)))
          (t (ngit-native-write-stderr ngit-maintenance--run-usage)
             (throw 'ngit-maintenance-help 129)))))
-    ;; Running synchronously preserves the exact task result while keeping the
-    ;; detached task implementation out of this cold command's critical path.
     (ignore detach)
+    (when (and schedule (not (ngit-maintenance--schedule-rank schedule)))
+      (ngit--die "fatal: unrecognized --schedule argument '%s'" schedule))
     (when (and auto schedule)
-      (ngit--die-with 128 "fatal: use at most one of --auto and --schedule=<frequency>"))
-    (when schedule
-      (unless (member schedule '("hourly" "daily" "weekly" "monthly" "on-ac" "never"))
-        (ngit--die-with 129 "fatal: invalid schedule: %s" schedule)))
-    (let ((selected (or (seq-uniq tasks #'equal)
-                        (ngit-maintenance--enabled-tasks repo)))
-          ran)
-      (dolist (task selected)
-        (unless (member task ngit-maintenance--tasks)
-          (ngit--die-with 129 "error: '%s' is not a valid task" task))
-        (let* ((task-schedule (ngit-maintenance--task-schedule repo task))
-               (task-rank (ngit-maintenance--schedule-rank task-schedule))
-               (schedule-rank (and schedule
-                                   (ngit-maintenance--schedule-rank schedule))))
-          (when (or (null schedule)
-                    (and task-rank schedule-rank (<= task-rank schedule-rank))
-                    (and (equal schedule "on-ac") (equal task-schedule "on-ac")))
-          (push task ran)
-          (ngit-maintenance--task
-           repo task (or auto (and schedule (equal task "incremental-repack")))
-           quiet)
-          ))
-      0)))))
+      (ngit--die "fatal: use at most one of --auto and --schedule=<frequency>"))
+    (let ((status 0))
+      (dolist (task (ngit-maintenance--selected repo tasks schedule))
+        (let ((result (condition-case failure
+                          (ngit-maintenance--task repo task auto quiet)
+                        (ngit-fatal
+                         (let ((message (nth 1 failure)))
+                           (when (and message (not (string-empty-p message)))
+                             (ngit-native-write-stderr (concat message "\n"))))
+                         1))))
+          (when (and (integerp result) (/= result 0))
+            (ngit-native-write-stderr (format "error: task '%s' failed\n" task))
+            (setq status 1))))
+      status))))
 
 (defun ngit-maintenance--config-env (path function)
   "Call FUNCTION while PATH selects the global config file."
