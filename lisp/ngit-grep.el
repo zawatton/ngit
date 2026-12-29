@@ -264,7 +264,7 @@ Files without them can be searched as bytes."
                                  (assoc "color.ui" entries))
                          (require 'ngit-grep-options)
                          (ngit-grep--read-config entries))))
-        (textconv nil) folded opts)
+        (textconv nil) folded opts (pattern-from-e nil))
     (let ((pattern-type (ngit-config-get repo "grep.patternType")))
       (when pattern-type
         (setq mode
@@ -292,6 +292,7 @@ Files without them can be searched as bytes."
           (push (cond ((string= a "--and") 'and) ((string= a "--not") 'not) ((string= a "(") 'open) (t 'close)) tokens))
          ((or (string= a "-e")
               (and (string-prefix-p "-e" a) (> (length a) 2)))
+          (setq pattern-from-e t)
           (let ((pat (cond ((and (string-prefix-p "-e" a) (> (length a) 2)) (substring a 2))
                            (t (or (pop args)
                                   (progn (require 'ngit-cli-options)
@@ -458,7 +459,8 @@ Files without them can be searched as bytes."
       (setq opts (plist-put opts :pager-pattern (and (= pattern-count 1) (car patterns)))))
     (when (eq mode 'perl)
       (require 'ngit-grep-options)
-      (setq opts (plist-put opts :perl t)))
+      (setq opts (plist-put opts :perl t)
+            opts (plist-put opts :pattern-from-e pattern-from-e)))
     (when (and (not (eq mode 'perl))
                (not (member "" patterns))
                (or (eq mode 'fixed) (seq-every-p #'ngit-grep--plain-p patterns)))
