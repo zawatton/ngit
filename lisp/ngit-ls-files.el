@@ -275,6 +275,10 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
 
 (defun ngit-ls-files--format-entry (repo spec path entry)
   "Expand supported ls-files SPEC atoms for PATH and ENTRY."
+  (let ((open (string-match "%(" spec)))
+    (when (and open (not (string-match ")" spec (+ open 2))))
+      (ngit--die-with 129 "fatal: bad ls-files format: element '%s' does not end in ')'"
+                      (substring spec (1+ open)))))
   (setq spec (ngit-ls-files--format-literals spec))
   (let ((start 0) (out "") match atom value)
     (while (string-match "%([^)]+)" spec start)
@@ -423,6 +427,12 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
       (ngit--die "fatal: options 'ls-files --with-tree' and '-s/-u' cannot be used together"))
     (when (and recurse (or killed undo with-tree))
       (ngit--die "fatal: ls-files --recurse-submodules unsupported mode"))
+    (when (and format-spec (or stage others killed tags undo dedup eol))
+      (require 'ngit-cli-usage)
+      (ngit--die-with 129
+                      (concat "fatal: --format cannot be used with -s, -o, -k, -t, --resolve-undo, --deduplicate, --eol\n\n%s")
+                      (let ((usage (ngit-cli--usage-text "ls-files")))
+                        (substring usage 0 (1- (length usage))))))
     (unless (or others modified deleted unmerged killed undo) (setq cached t))
     (let* ((prefix (if (ngit-repo-toplevel repo) (ngit-paths-prefix repo) ""))
            (items (ngit-pathspec-items repo
