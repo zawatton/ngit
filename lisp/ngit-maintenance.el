@@ -68,11 +68,12 @@
          0
        (require 'ngit-transport)
        (ngit-cmd-fetch repo '("--all" "--prefetch" "--quiet"))))
-    ("loose-objects" (ngit-cmd-repack repo '("-d" "-q" "-n")))
+    ("loose-objects" (ngit-maintenance--loose-objects repo))
     ("incremental-repack"
-     (require 'ngit-multi-pack-index)
-     (ngit-cmd-multi-pack-index repo '("write"))
-     (ngit-cmd-multi-pack-index repo '("repack")))
+     (when (ngit-repo-packs repo)
+       (require 'ngit-multi-pack-index)
+       (ngit-cmd-multi-pack-index repo '("write"))
+       (ngit-cmd-multi-pack-index repo '("repack"))))
     ("pack-refs" (ngit-cmd-pack-refs repo '("--all" "--prune")))
     ("gc"
      (ngit-cmd-gc repo (append (and auto '("--auto"))
@@ -89,6 +90,27 @@
      (ngit-config-bool repo (concat "maintenance." task ".enabled")
                        (member task '("gc"))))
    ngit-maintenance--tasks))
+
+(defun ngit-maintenance--task-schedule (repo task)
+  "Return TASK's configured schedule or Git's task-specific default."
+  (or (ngit-config-get repo (concat "maintenance." task ".schedule"))
+      (pcase task
+        ((or "prefetch" "incremental-repack") "hourly")
+        ((or "commit-graph" "loose-objects") "daily")
+        ((or "pack-refs" "gc") "weekly")
+        (_ "never"))))
+
+(defun ngit-maintenance--loose-objects (repo)
+  "Pack REPO's loose objects under the maintenance-specific loose prefix."
+  (let ((oids (ngit-pack-loose-oids repo))
+        (base (expand-file-name "objects/pack/loose"
+                                (ngit-repo-commondir repo))))
+    (when oids
+      (let ((sha (ngit-pack-write repo oids base nil nil t)))
+        (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
+        (ngit-maint--invalidate-packs repo)
+        (dolist (oid oids) (ngit-maint--delete-loose repo oid))
+        sha))))
 
 (defun ngit-maintenance--run (repo args)
   (catch 'ngit-maintenance-help
@@ -135,7 +157,9 @@
       (dolist (task selected)
         (unless (member task ngit-maintenance--tasks)
           (ngit--die-with 129 "error: '%s' is not a valid task" task))
-        (ngit-maintenance--task repo task auto quiet)))
+        (when (or (null schedule)
+                  (equal schedule (ngit-maintenance--task-schedule repo task)))
+          (ngit-maintenance--task repo task auto quiet))))
       0)))
 
 (defun ngit-maintenance--config-env (path function)
