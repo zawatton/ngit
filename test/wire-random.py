@@ -34,8 +34,10 @@ def seeds(value):
     return result
 
 
-def run(argv, env=ENV, timeout=20, cwd=None):
-    return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+def run(argv, env=ENV, timeout=20, cwd=None, stdin_data=None):
+    return subprocess.run(argv, env=env,
+                          input=stdin_data,
+                          stdin=subprocess.DEVNULL if stdin_data is None else None,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=timeout, cwd=cwd)
 
@@ -233,14 +235,17 @@ def one(seed, case, ngit, git, home, keep):
                 [], ["--quiet"], ["-q"], ["--no-tags"], ["--atomic"],
                 ["--update-shallow"], ["--porcelain"], ["--set-upstream"],
                 ["--prefetch"], ["--jobs=1"], ["--server-option=wire-test"],
+                ["--stdin"],
                 ["--negotiate-only", "--negotiation-tip=HEAD"]]))
             ref_dir = os.path.join(root, "ref-fetch")
             ngit_dir = os.path.join(root, "ngit-fetch")
+            refspec = "+refs/heads/*:refs/remotes/origin/*"
+            input_data = (refspec + "\n").encode() if "--stdin" in options else None
+            cli_refspecs = [] if input_data is not None else [refspec]
             ref = run([sys.executable, REAP, git, "-C", ref_dir, command, *options,
-                       url, "+refs/heads/*:refs/remotes/origin/*"], client_env)
+                       url, *cli_refspecs], client_env, stdin_data=input_data)
             ngit_run = run([ngit, "-C", ngit_dir, command, *options,
-                            url, "+refs/heads/*:refs/remotes/origin/*"],
-                           native_env)
+                            url, *cli_refspecs], native_env, stdin_data=input_data)
             ref_index = run([sys.executable, REAP, git, "-C", ref_dir,
                              "ls-files", "--stage", "-z"], dict(ENV, HOME=home))
             ngit_index = run([ngit, "-C", ngit_dir, "ls-files", "--stage", "-z"],

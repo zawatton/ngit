@@ -2010,7 +2010,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (concat "fetch" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
-        all multiple dry-run prune-tags porcelain upstream no-write refmap
+        all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs
         atomic jobs keep update-head-ok progress
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
@@ -2055,6 +2055,7 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((equal a "--no-porcelain") (setq porcelain nil))
               ((equal a "--set-upstream") (setq upstream t))
               ((equal a "--no-set-upstream") (setq upstream nil))
+              ((equal a "--stdin") (setq stdin-refspecs t))
               ((equal a "--no-write-fetch-head") (setq no-write t))
               ((equal a "--write-fetch-head") (setq no-write nil))
               ((equal a "--atomic") (setq atomic t))
@@ -2113,7 +2114,13 @@ A tag that is only the source of a refspec is still followed, as in git."
                                        (string-remove-prefix "--" (string-remove-prefix "-" a)))
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
-    (setq specs (nreverse specs)
+    (when stdin-refspecs
+      (setq specs
+            (nconc (nreverse specs)
+                   (split-string
+                    (decode-coding-string (ngit-native-read-stdin) 'utf-8-unix)
+                    "[\r\n]+" t))))
+    (setq specs (if stdin-refspecs specs (nreverse specs))
           ngit-tr--pull-names (cons remote specs)
           no-write (or dry-run no-write)
           ngit-tr--server-options (nreverse ngit-tr--server-options))
