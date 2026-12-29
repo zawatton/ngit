@@ -688,14 +688,19 @@ have to cross objects that were only promised."
           (require 'ngit-multi-pack-index)
           (ngit-cmd-multi-pack-index repo '("write")))
          ((and had-midx
-               (not (cl-every (lambda (path) (member path current-pack-files))
-                             old-pack-files)))
-          ;; Git can keep an existing MIDX when repack only adds packs.  It
-          ;; must be discarded once repack removes a pack it indexes.
-          (when (file-exists-p midx-path) (ngit-delete-file midx-path))
-          (dolist (path (directory-files packdir t
-                                         "\\`multi-pack-index-.*\\.bitmap\\'"))
-            (ngit-delete-file path)))))
+               (or (not (file-exists-p midx-path))
+                   (not (cl-every (lambda (path) (member path current-pack-files))
+                                 old-pack-files))))
+          ;; Git keeps an existing MIDX when repack only adds packs, and
+          ;; rewrites it when repack removes an indexed pack.
+          (if current-pack-files
+              (progn
+                (require 'ngit-multi-pack-index)
+                (ngit-cmd-multi-pack-index repo '("write")))
+            (when (file-exists-p midx-path) (ngit-delete-file midx-path))
+            (dolist (path (directory-files packdir t
+                                           "\\`multi-pack-index-.*\\.bitmap\\'"))
+              (ngit-delete-file path))))))
     (unless no-server-info
       (require 'ngit-update-server-info)
       (let* ((objects (ngit--objects-dir repo))
