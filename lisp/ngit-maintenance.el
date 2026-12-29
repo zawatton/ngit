@@ -76,7 +76,7 @@
          (require 'ngit-multi-pack-index)
          (ngit-cmd-multi-pack-index repo '("write"))
          (ngit-cmd-multi-pack-index repo '("repack")))
-       (unless auto
+       (unless (or auto (ngit-config-get repo "maintenance.incremental-repack.auto"))
          (ngit--die-with
           1 "error: no pack files to index.\nerror: failed to write multi-pack-index\nerror: task 'incremental-repack' failed"))))
     ("pack-refs"
@@ -109,16 +109,8 @@
         (_ "never"))))
 
 (defun ngit-maintenance--loose-objects (repo)
-  "Pack REPO's loose objects under the maintenance-specific loose prefix."
-  (let ((oids (ngit-pack-loose-oids repo))
-        (base (expand-file-name "objects/pack/loose"
-                                (ngit-repo-commondir repo))))
-    (when oids
-      (let ((sha (ngit-pack-write repo oids base nil nil t)))
-        (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
-        (ngit-maint--invalidate-packs repo)
-        (dolist (oid oids) (ngit-maint--delete-loose repo oid))
-        sha))))
+  "Remove duplicate loose objects from REPO's packs."
+  (ngit-maint--prune-packed repo nil))
 
 (defun ngit-maintenance--run (repo args)
   (catch 'ngit-maintenance-help
@@ -195,7 +187,7 @@
                       (ngit-config-cmd--entries nil nil nil))
       (ngit-cmd-config-write nil (list "--global" "--add" "maintenance.repo" target)))))
 
-(defun ngit-maintenance--unregister (repo path)
+(defun ngit-maintenance--unregister (repo path &optional force)
   "Remove REPO from the selected global config, preserving other entries."
   (require 'ngit-config-cmd)
   (require 'ngit-config-edit)
@@ -218,7 +210,7 @@
             (push (substring text begin end) out))
           (setq cursor end)))
       (when (< cursor (length text)) (push (substring text cursor) out)))
-    (unless found
+    (unless (or found force)
       (ngit--die-with 128 "fatal: repository '%s' is not registered" target))
     (when found
       (if other
@@ -296,7 +288,7 @@
      ((equal sub "run") (ngit-maintenance--run repo args))
      ((member sub '("register" "unregister"))
       (catch 'ngit-maintenance-help
-       (let ((config-file nil))
+       (let ((config-file nil) (force nil))
         (while args
           (let ((arg (ngit-maintenance--expand-option
                       (pop args) '("--config-file"))))
@@ -306,13 +298,17 @@
                    (setq config-file (pop args)))
                   ((string-prefix-p "--config-file=" arg)
                    (setq config-file (substring arg 14)))
+                  ((and (equal sub "unregister") (equal arg "--force"))
+                   (setq force t))
                   ((equal arg "-h")
                    (ngit--emit ngit-maintenance--register-usage)
                    (throw 'ngit-maintenance-help 129))
                   ((string-prefix-p "-" arg)
-                   (ngit--option-error (concat "maintenance " sub) arg
-                                       "error: unknown option `%s'"
-                                       (string-remove-prefix "--" arg)))
+                   (ngit-native-write-stderr
+                    (concat (format "error: unknown option `%s'\n"
+                                    (string-remove-prefix "--" arg))
+                            ngit-maintenance--register-usage))
+                   (ngit--die-with 129 ""))
                   (t (ngit-native-write-stderr ngit-maintenance--register-usage)
                      (throw 'ngit-maintenance-help 129)))))
         (ngit-maintenance--config-env
@@ -320,7 +316,7 @@
          (lambda ()
            (if (equal sub "register")
                (ngit-maintenance--register repo config-file)
-             (ngit-maintenance--unregister repo config-file))))
+             (ngit-maintenance--unregister repo config-file force))))
         0)))
      ((member sub '("start" "stop"))
       (if args (ngit--die-with 129 "usage: git maintenance %s" sub)
