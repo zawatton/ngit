@@ -752,8 +752,9 @@ branch without a usable upstream dies with git's message."
   (when (string-search "@{" name)
     (let ((case-fold-search nil) (rest name) (ok t))
       (when (string-match "\\`@{-\\([0-9]+\\)}" rest)
-        (let ((prior (ngit-rev-nth-prior repo (string-to-number (match-string 1 rest)))))
-          (if prior (setq rest (concat prior (substring rest (match-end 0))))
+        (let ((end (match-end 0))
+              (prior (ngit-rev-nth-prior repo (string-to-number (match-string 1 rest)))))
+          (if prior (setq rest (concat prior (substring rest end)))
             (setq ok nil))))
       (cond
        ((not ok) nil)
