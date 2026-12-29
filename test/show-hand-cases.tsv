@@ -1,0 +1,81 @@
+# id	manual scope	setup	command
+01	git-range-diff synopsis: two ranges	rdiff	$G range-diff main..topic1 main..topic2
+02	git-range-diff synopsis: three revisions	rdiff	$G range-diff main topic1 topic2
+03	git-range-diff synopsis: three-dot range	rdiff	$G range-diff topic1...topic2
+04	git-range-diff option: suppress patch details	rdiff	$G range-diff -s main topic1 topic2
+05	git-range-diff option: creation factor value	rdiff	$G range-diff --creation-factor=100 main topic1 topic2
+06	git-range-diff option: creation factor separate value	rdiff	$G range-diff --creation-factor 45 main topic1 topic2
+07	git-range-diff option: no dual color	rdiff	$G range-diff --no-dual-color main topic1 topic2
+08	git-range-diff option: left only	rdiff	$G range-diff --left-only main topic1 topic2
+09	git-range-diff option: right only	rdiff	$G range-diff --right-only main topic1 topic2
+10	git-range-diff option: diff merges	rdiff	$G range-diff --diff-merges=off main topic1 topic2
+11	git-range-diff option: pathspec after separator	rdiff	$G range-diff main..topic1 main..topic2 -- f
+12	git-range-diff option: always color	rdiff	$G range-diff --color=always main topic1 topic2
+13	git-range-diff option: never color	rdiff	$G range-diff --color=never main topic1 topic2
+14	git-range-diff option: unified context	rdiff	$G range-diff -U0 main topic1 topic2
+15	git-range-diff argument: missing ranges	rdiff	$G range-diff
+16	git-range-diff argument: empty range	rdiff	$G range-diff main..main main..main
+17	git-range-diff option: end of options	rdiff	$G range-diff -- main..topic1 main..topic2
+18	git-range-diff option: ambiguous prefix	rdiff	$G range-diff --cre=60 main topic1 topic2
+19	git-range-diff option: unknown option	rdiff	$G range-diff --bogus main topic1 topic2
+20	git-format-patch option: range-diff	rdiff	$G format-patch --stdout --range-diff=topic1 main..topic2 --cover-letter
+21	git-format-patch option: interdiff	rdiff	$G format-patch --stdout --interdiff=topic1 main..topic2 --cover-letter
+22	git-format-patch option: range-diff and version	rdiff	$G format-patch --stdout -v2 --range-diff=main..topic1 main..topic2
+23	git-format-patch argument: missing revision	rdiff	$G format-patch --stdout --range-diff=topic1
+24	git-log option: -L numeric single line	funcs	$G log -L3,3:d.c --oneline
+25	git-log option: -L numeric interval	funcs	$G log -L3,4:d.c --oneline
+26	git-log option: -L regexp start/end	funcs	$G log -L '3,/^}/:d.c' --oneline -1
+27	git-log option: -L regexp search range	funcs	$G log -L '/two/,-3:d.c' --oneline -1
+28	git-log option: -L funcname	funcs	$G log -L ':^int:d.c' --oneline
+29	git-log option: multiple line ranges	funcs	$G log -L1,2:d.c -L:three:d.c --oneline
+30	git-log option: suppress patch output	funcs	$G log -s -L3,4:d.c --format=%s
+31	git-log option: patch output	funcs	$G log -p -L3,3:d.c --format=%s
+32	git-log option: graph output	funcs	$G log --graph -L:two:d.c --oneline
+33	git-log option: rename detection	funcs	$G log -L3,4:d.c --format=%s -M side
+34	git-log option: merge history	funcs	$G log -L9,:d.c --oneline
+35	git-log option: reverse order	funcs	$G log --reverse -L3,4:d.c --format=%s -s
+36	git-log option: max count	funcs	$G log -2 -L3,4:d.c --format=%s
+37	git-log argument: missing range	funcs	$G log -L
+38	git-log argument: missing file	funcs	$G log -L3,4:nofile
+39	git-diff option: follow history	funcs	$G diff --follow HEAD~3 -- d.c
+40	git-diff option: output file	funcs	$G diff --output=out.diff HEAD~1; cat out.diff
+41	git-diff option: missing output folder	funcs	$G diff --output=/no-such-dir/out HEAD~1
+42	git-diff option: summary	funcs	$G diff --summary HEAD~1 HEAD
+43	git-diff option: relative path	funcs	$G diff --relative=d.c HEAD~1 HEAD
+44	git-diff option: line prefix and NUL	funcs	$G diff --name-status -z --line-prefix='> ' HEAD~1 HEAD | od -c
+45	git-diff option: line prefix text	funcs	$G diff --line-prefix='> ' HEAD~1 HEAD
+46	git-diff-index option: combined short form	funcs	$G diff-index -c HEAD
+47	git-diff-index option: dense combined form	funcs	$G diff-index --cc HEAD
+48	git-diff-index option: combined patch form	funcs	$G diff-index -c -p HEAD
+49	git-diff option: three revision combined diff	funcs	$G diff HEAD HEAD~1 HEAD~2
+50	git-diff option: four revision combined diff	hist	$G diff A B M C
+51	git-diff option: combined three-dot diff	hist	$G diff --cc A...C
+52	git-diff option: moved whitespace at eol	base	$G diff --color=always --color-moved=zebra --color-moved-ws=ignore-space-at-eol HEAD
+53	git-diff option: moved whitespace change	base	$G diff --color=always --color-moved-ws=ignore-space-change HEAD
+54	git-diff option: moved all whitespace	base	$G diff --color=always --color-moved-ws=ignore-all-space HEAD
+55	git-diff option: moved indentation	base	$G diff --color=always --color-moved-ws=allow-indentation-change HEAD
+56	git-diff option: moved whitespace list	base	$G diff --color=always --color-moved-ws=ignore-all-space,allow-indentation-change HEAD
+57	git-grep option: Perl digit class	words	$G grep -P -n '\d+'
+58	git-grep option: Perl word boundary	words	$G grep -P -n '\bfoo\b'
+59	git-grep option: Perl lookahead	words	$G grep -P -n 'foo(?=bar)'
+60	git-grep option: Perl negative lookahead	words	$G grep -P -n 'foo(?!bar)'
+61	git-grep option: Perl lookbehind	words	$G grep -P -n '(?<=-)foo'
+62	git-grep option: Perl back reference	words	$G grep -P -n '(a)\1'
+63	git-grep option: Perl named capture	words	$G grep -P -n '(?<n>b)\k<n>'
+64	git-grep option: Perl lazy repetition	words	$G grep -P -o 'fo+?'
+65	git-grep option: Perl possessive repetition	words	$G grep -P -n '(?:foo){1,}+b'
+66	git-grep option: Perl reset start	words	$G grep -P -o 'foo\Kbar'
+67	git-grep option: Perl flags	words	$G grep -P -i '(?i)AAA'
+68	git-grep option: disable Perl mode	words	$G grep --no-perl-regexp 'fo\+'
+69	git-grep option: invalid Perl syntax	words	$G grep -P '('
+70	git-log option: Perl message search	words	$G log -P --grep='foo\d+' --format=%s
+71	git-log option: Perl author search	words	$G log -P --author='^A <\w@' --format=%s
+72	git-log option: Perl diff pickaxe	words	$G log -P -G '\bmore$' --format=%s
+73	git-log option: Perl case insensitive	words	$G log -P -i --grep='FIX(?=:)' --format=%s
+74	git-diff argument: literal path after --	base	$G diff HEAD -- 'sp ace'
+75	git-diff argument: no revisions	base	$G diff
+76	git-diff argument: unknown option	base	$G diff --not-an-option
+77	git-grep argument: missing pattern	words	$G grep -P
+78	git-range-diff option: help	rdiff	$G range-diff -h
+79	git-format-patch argument: empty range	rdiff	$G format-patch --stdout main..main
+80	git-log option: line range with zero context	funcs	$G log -L3,4:d.c -U0 --oneline
