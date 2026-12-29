@@ -626,6 +626,8 @@ have to cross objects that were only promised."
              "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together")))
     (when (and geometric write-bitmap)
       (ngit--die-with 128 "fatal: Incremental repacks are incompatible with bitmap indexes.  Use\n--no-write-bitmap-index or disable the pack.writeBitmaps configuration."))
+    (when (and keep-unreachable write-bitmap)
+      (ngit--die-with 128 "fatal: Incremental repacks are incompatible with bitmap indexes.  Use\n--no-write-bitmap-index or disable the pack.writeBitmaps configuration."))
     (when (and keep-unreachable (or (eq all-mode 'unpack) unpack-unreachable))
       (ngit--die-with 128 "fatal: options '-A' and '-k/--keep-unreachable' cannot be used together"))
     (when (and cruft (eq all-mode 'unpack))

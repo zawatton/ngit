@@ -977,6 +977,9 @@ for one whose index is not needed either."
 (defvar ngit-pack--thin-bases nil
   "External base objects discovered while fixing a thin pack.")
 
+(defvar ngit-pack--last-entry-offset nil
+  "Pack entry offset whose payload is being decoded by `ngit-pack--scan'.")
+
 (defun ngit-pack--scan (path &optional object-format repo)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
@@ -995,6 +998,7 @@ DEPTH BASE-OID CRC]."
       (dotimes (_ count)
         (let* ((off position) (h (ngit-pack--parse-header path off hash-width))
                (type (aref h 0)) (stored-size (aref h 1)) (data-at (aref h 2))
+               (_ (setq ngit-pack--last-entry-offset off))
                (inflated (ngit-native-inflate-file path data-at stored-size))
                (payload (car inflated)) (end (+ data-at (cdr inflated)))
                (r (vector off end type stored-size payload (aref h 3)
@@ -1322,7 +1326,22 @@ DEPTH BASE-OID CRC]."
                 (when fix-thin (ngit-pack--fix-thin tmp repo))
                 ;; Validate and build the index entirely under temporary
                 ;; names before publishing either file.
-                (let* ((result (ngit-pack--index-pack tmp tmp-idx))
+                (let* ((result
+                        (condition-case failure
+                            (ngit-pack--index-pack tmp tmp-idx)
+                          (error
+                           (let ((message (error-message-string failure)))
+                             (if (and (string-match-p "inflate of .* failed (zlib -3)"
+                                                      message)
+                                      ngit-native--last-inflate-message)
+                                 (progn
+                                   (ngit-native-write-stderr
+                                    (format "error: inflate: data stream error (%s)\n"
+                                            ngit-native--last-inflate-message))
+                                   (ngit--die
+                                    "fatal: pack has bad object at offset %d: inflate returned -3"
+                                    (or ngit-pack--last-entry-offset 0)))
+                               (signal (car failure) (cdr failure)))))))
                        (hex (car result))
                        (pack (expand-file-name (concat "pack-" hex ".pack") dir))
                        (idx (expand-file-name (concat "pack-" hex ".idx") dir))

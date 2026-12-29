@@ -128,10 +128,19 @@ SEEN prevents revisiting shared tree and commit objects."
                          (ngit-pack--scan scan-path)
                        (error
                         (let ((message (error-message-string failure)))
-                          (if (or (string-match-p "inflate of .* failed" message)
+                          (cond
+                           ((and (string-match-p "inflate of .* failed (zlib -3)" message)
+                                 ngit-native--last-inflate-message)
+                            (ngit-native-write-stderr
+                             (format "error: inflate: data stream error (%s)\nerror: inflate returned -3\n"
+                                     ngit-native--last-inflate-message))
+                            (if bad-checksum
+                                (ngit--die "fatal: final %s did not match" ngit-hash-name)
+                              (ngit--die-with 1 "error: inflate returned -3")))
+                           ((or (string-match-p "inflate of .* failed" message)
                                   (string-match-p "pack is not a version 2 pack file" message))
-                              (ngit--die "fatal: early EOF")
-                            (signal (car failure) (cdr failure))))))))
+                            (ngit--die "fatal: early EOF"))
+                           (t (signal (car failure) (cdr failure)))))))))
               (dolist (record records)
                 (ngit-write-object repo (symbol-name (aref record 6))
                                    (string-as-unibyte (aref record 7)) dry-run))

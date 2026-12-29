@@ -589,6 +589,39 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
   (setq rc (logand rc #xffffffff))
   (if (>= rc #x80000000) (- rc #x100000000) rc))
 
+(defvar ngit-native--last-inflate-message nil
+  "Last diagnostic returned by zlib for a failed inflate operation.")
+
+(defun ngit-native--inflate-error-message (source length destination capacity)
+  "Return zlib's diagnostic for SOURCE inflated into DESTINATION.
+The addresses point to the existing native buffers and are valid for this
+call.  This path is used only after `uncompress2' reports malformed input."
+  (let ((init (ngit-native--codec-address "inflateInit2_"))
+        (inflate (ngit-native--codec-address "inflate"))
+        (end (ngit-native--codec-address "inflateEnd"))
+        (version (ngit-native--codec-address "zlibVersion")))
+    (when (and (> init 0) (> inflate 0) (> end 0) (> version 0))
+      (let ((stream (ngit-native--buffer-address 2 112)))
+        (dotimes (i 14) (ptr-write-u64 stream (* 8 i) 0))
+        (ptr-write-u64 stream 0 source)
+        (ptr-write-u32 stream 8 length)
+        (ptr-write-u64 stream 24 destination)
+        (ptr-write-u32 stream 32 capacity)
+        (let ((rc (ngit-native--signed-status
+                   (ptr-call init stream 15 (ptr-call version 0 0 0 0 0 0)
+                             112 0 0))))
+          (when (= rc 0)
+            (unwind-protect
+                (progn
+                  (ptr-call inflate stream 4 0 0 0 0)
+                  (let ((message (ptr-read-u64 stream 48)))
+                    (when (> message 0)
+                      (let* ((bytes (ptr-read-bytes message 128))
+                             (end (string-search (string 0) bytes)))
+                        (decode-coding-string
+                         (substring bytes 0 (or end (length bytes))) 'us-ascii)))))
+              (ptr-call end stream 0 0 0 0 0))))))))
+
 (defun ngit-native--inflate-once (src-len dst-cap &optional skip)
   "Inflate the read buffer and return (STATUS DATA . CONSUMED) on success."
   (let* ((da (ngit-native--buffer-address 1 dst-cap))
@@ -602,6 +635,9 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
             (if (= rc 0)
                 (cons 0 (cons (ngit-native--read-out da (ptr-read-u64 lens 0))
                               (ptr-read-u64 lens 8)))
+              (setq ngit-native--last-inflate-message
+                    (ngit-native--inflate-error-message
+                     sa src-len da dst-cap))
               (list (ngit-native--signed-status rc)))))
       (let ((r (ngit-native-inflate-pointer sa src-len da dst-cap)))
         (cons (car r)
