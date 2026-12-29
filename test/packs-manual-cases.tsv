@@ -236,3 +236,7 @@ midx-corrupt-fanout-verify	multi-pack-index verify	stop at the first decreasing 
 midx-corrupt-fanout-log	log -1 --oneline	stop commit traversal when the index has decreasing fanout
 midx-corrupt-fanout-status	status --short	stop status when the index has decreasing fanout
 midx-corrupt-fanout-write	multi-pack-index write	refuse to overwrite an index with decreasing fanout
+index-pack-version-3	index-pack .git/objects/pack/truncated.pack	accept a version 3 pack
+index-pack-bad-version	index-pack .git/objects/pack/truncated.pack	name the unsupported pack version
+index-pack-no-entry	index-pack .git/objects/pack/truncated.pack	report early EOF when an object header is missing
+midx-corrupt-fanout-index-pack	index-pack --strict <pack-file>	check the existing multi-pack-index before strict indexing
