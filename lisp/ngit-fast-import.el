@@ -100,6 +100,23 @@
       2048
     (+ 2141 (* 94 (/ (1- atoms) 1000)))))
 
+(defun ngit-fast-import--statistics-pack-size (repo objects)
+  "Return the byte size of a temporary pack containing OBJECTS."
+  (when objects
+    (require 'ngit-pack)
+    (let* ((directory (make-temp-file
+                       (expand-file-name "ngit-fast-import-stats-" temporary-file-directory)
+                       t))
+           (base (expand-file-name "stream" directory))
+           (sha nil) (size 0))
+      (unwind-protect
+          (progn
+            (setq sha (ngit-pack-write repo objects base 10 50 t 'temporary))
+            (when sha
+              (setq size (ngit-native-file-size (concat base "-" sha ".pack"))))
+            size)
+        (delete-directory directory t)))))
+
 (defun ngit-fast-import--write-object (repo type data)
   "Write one imported object and remember it for pack edge export."
   (let ((oid (ngit-write-object repo type data)))
@@ -639,7 +656,17 @@
            (mark-capacity (ngit-fast-import--allocation-capacity marks 1024 1024))
            (pool-kib (ngit-fast-import--pool-kib atoms))
            (object-kib (/ (* object-capacity 72) 1024))
-           (memory-kib (+ pool-kib object-kib (if (> atoms 0) 1 0))))
+           (memory-kib (+ pool-kib object-kib (if (> atoms 0) 1 0)))
+           (lightweight-tag
+            (let (found)
+              (maphash (lambda (ref _oid)
+                         (when (string-prefix-p "refs/tags/" ref) (setq found t)))
+                       ngit-fast-import--pending-refs)
+              found))
+           (pack-size (if lightweight-tag
+                          (ngit-fast-import--statistics-pack-size repo objects)
+                        0))
+           (pack-used (if (> pack-size 0) 1 0)))
       (concat
        "fast-import statistics:\n"
        "---------------------------------------------------------------------\n"
@@ -657,10 +684,10 @@
        "pack_report: getpagesize()            =       4096\n"
        "pack_report: core.packedGitWindowSize = 1073741824\n"
        "pack_report: core.packedGitLimit      = 35184372088832\n"
-       "pack_report: pack_used_ctr            =          0\n"
-       "pack_report: pack_mmap_calls          =          0\n"
-       "pack_report: pack_open_windows        =          0 /          0\n"
-       "pack_report: pack_mapped              =          0 /          0\n"
+       (format "pack_report: pack_used_ctr            = %10d\n" pack-used)
+       (format "pack_report: pack_mmap_calls          = %10d\n" pack-used)
+       (format "pack_report: pack_open_windows        =          0 / %10d\n" pack-used)
+       (format "pack_report: pack_mapped              =          0 / %10d\n" pack-size)
        "---------------------------------------------------------------------\n\n"))))
 
 (defun ngit-fast-import--marks-write (file marks)
