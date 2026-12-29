@@ -712,16 +712,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (remote (unless heads (ngit-merge--resolve-parent repo name)))
              (_ (when (and verify-signatures remote)
                   (require 'ngit-verify-sign)
-                  (let ((grade (ngit-sign--format-field repo remote ??)))
-                    (unless (string= grade "G")
-                      (ngit--die
-                       (if (string= grade "N")
-                           "fatal: Commit %s does not have a GPG signature."
-                         "fatal: Commit %s has an invalid GPG signature.")
-                       (ngit-abbrev repo remote)))
-                    (ngit--emit "Commit " (ngit-abbrev repo remote)
-                                " has a good GPG signature by "
-                                (ngit-sign--format-field repo remote ?S) "\n"))))
+                  (ngit-sign--verify-merge-head repo remote)))
+             (_ (when (and verify-signatures heads)
+                  (require 'ngit-verify-sign)
+                  (dolist (incoming (car heads))
+                    (ngit-sign--verify-merge-head repo (aref incoming 1)))))
              (tag (and (not heads) (ngit--merge-tag repo (or (car fetched) name))))
              (_ (when tag
                   ;; Git records a tag that is not in its own place under

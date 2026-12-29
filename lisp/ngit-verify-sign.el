@@ -197,6 +197,19 @@ When RAW is non-nil, emit the machine status to stderr."
     (when parts
       (nth 2 (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))))
 
+(defun ngit-sign--verify-merge-head (repo hex)
+  "Check and report the signature on incoming commit HEX in REPO."
+  (let ((grade (ngit-sign--format-field repo hex ??)))
+    (unless (string= grade "G")
+      (ngit--die
+       (if (string= grade "N")
+           "fatal: Commit %s does not have a GPG signature."
+         "fatal: Commit %s has an invalid GPG signature.")
+       (ngit-abbrev repo hex)))
+    (ngit--emit "Commit " (ngit-abbrev repo hex)
+                " has a good GPG signature by "
+                (ngit-sign--format-field repo hex ?S) "\n")))
+
 (defun ngit-sign--verify-object (repo name kind verbose raw format)
   "Verify signed object NAME of KIND, optionally printing contents and RAW status."
   (let* ((hex (or (ngit-rev-try repo name)
