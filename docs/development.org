@@ -756,6 +756,14 @@ different-size and same-size tracked edits with Git, including clean/dirty
 transitions; its samples and correctness assertions are separate from warm
 cache-hit measurements. See =docs/status-config-cache.org=.
 
+* Pack management compatibility
+
+| Command | Rule observed with Git 2.47.3 |
+|---------+-------------------------------|
+| show-index | Parse all options before validating the final object format. Negation restores the repository format. |
+| show-index | Check the version and the monotonic fanout before emitting rows. |
+| show-index | Version 1 emits each complete record as it reads it. Version 2 reads the name, CRC and 32-bit offset tables before emitting rows, and reads 64-bit offsets in ordinal order as needed. Both versions ignore the checksum trailer. |
+
 * Tests
 
 #+begin_src sh

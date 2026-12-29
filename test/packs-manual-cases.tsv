@@ -6,6 +6,16 @@ show-index-04	show-index --ob	ambiguous option prefix
 show-index-05	show-index -- missing.idx	missing input path
 show-index-06	show-index --object-format=unknown	bad object format
 show-index-07	show-index	empty stdin
+show-index-08	show-index	v1 streams entries before reporting a truncated entry
+show-index-09	show-index	v1 accepts entries without a checksum trailer
+show-index-10	show-index	unknown version precedes missing fanout
+show-index-11	show-index	fanout counts must be nondecreasing
+show-index-12	show-index	v2 large offsets must be numbered in entry order
+show-index-13	show-index	v2 streams earlier entries before reporting a missing large offset
+show-index-14	show-index --object-format=unknown --ob=sha1	the last format wins
+show-index-15	show-index --object-format=unknown --no-ob	negation restores repository format
+show-index-16	show-index --no-ob=sha1	negated options take no value
+show-index-17	show-index --no-	ambiguous negated option prefix
 unpack-objects-01	unpack-objects	valid pack on stdin
 unpack-objects-02	unpack-objects -n	valid pack, dry run
 unpack-objects-03	unpack-objects -q	valid pack, quiet

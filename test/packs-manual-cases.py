@@ -3,6 +3,7 @@
 import os
 import shutil
 import shlex
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -71,7 +72,24 @@ def make_fixture(base):
     return commit_pack
 
 
+def show_index_inputs():
+    fanout = struct.pack(">256I", *([2] * 256))
+    magic = b"\xfftOc"
+    names = b"\x12" * 20 + b"\x13" * 20
+    entry = struct.pack(">I", 12) + names[:20]
+    v2 = magic + struct.pack(">I", 2) + fanout + names + b"\0" * 8
+    return {
+        "show-index-08": fanout + entry,
+        "show-index-09": fanout + entry * 2,
+        "show-index-10": magic + struct.pack(">I", 3),
+        "show-index-11": struct.pack(">I", 3) + fanout[4:],
+        "show-index-12": v2 + struct.pack(">IIQ", 16, 0x80000001, 1 << 33),
+        "show-index-13": v2 + struct.pack(">II", 16, 0x80000000),
+    }
+
+
 def main():
+    index_inputs = show_index_inputs()
     outer = os.getcwd()
     base = os.path.join(outer, "base")
     commit_pack = make_fixture(base)
@@ -137,6 +155,8 @@ def main():
             data = (idxname + "\n").encode()
         elif "--stdin-commits" in args:
             data = head + b"\n"
+        elif case in index_inputs:
+            data = index_inputs[case]
         elif command[0] in ("show-index", "unpack-objects"):
             data = (sha_index if command[0] == "show-index" and
                     any("sha256" in arg for arg in args) else index) if command[0] == "show-index" else pack
