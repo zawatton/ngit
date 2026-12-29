@@ -1387,8 +1387,7 @@ have to cross objects that were only promised."
           (when (ngit-config-bool repo "gc.writecommitgraph" t)
             (require 'ngit-commit-graph)
             (ngit-cmd-commit-graph repo '("write" "--reachable")))
-          (when (and keep-largest (not quiet))
-            (ngit--emit "Nothing new to pack.\n")))))
+          )))
     0))
 
 (provide 'ngit-maint)
