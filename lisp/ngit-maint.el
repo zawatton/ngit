@@ -625,7 +625,7 @@ have to cross objects that were only promised."
     (when (and keep-unreachable (eq all-mode 'unpack))
       (ngit--die-with 128 "fatal: options '-A' and '-k/--keep-unreachable' cannot be used together"))
     (ngit-ref-check-all repo "fatal: bad object %s")
-    (when (or force-repack all write-bitmap) (setq force-repack t window 0))
+    (when (or force-repack write-bitmap) (setq force-repack t window 0))
     (let ((initial-packdir (expand-file-name "pack" (ngit--objects-dir repo))))
       (setq old-pack-files
             (and (file-directory-p initial-packdir)
