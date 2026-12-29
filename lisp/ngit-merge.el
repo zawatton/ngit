@@ -877,11 +877,18 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                      (plist-get result :messages)))))))
                  (conflicts (plist-get result :conflicts))
                  (conflicted (or conflicts (plist-get result :conflicted))))
+            (when (equal strategy "subtree")
+              (setq result
+                    (plist-put result :messages
+                               (seq-remove (lambda (line)
+                                             (string-prefix-p "Auto-merging " line))
+                                           (plist-get result :messages)))))
             (condition-case err
                 (ngit-merge-apply
                  repo result ours
-                 (if (and (equal strategy "recursive") (< verbosity 2) (not conflicted)
-                          (member "ours" xopts))
+                 (if (or (equal strategy "subtree")
+                         (and (equal strategy "recursive") (< verbosity 2) (not conflicted)
+                              (member "ours" xopts)))
                      'rebase quiet))
               (ngit-fatal
                (if (equal (cadr err) "Aborting")
