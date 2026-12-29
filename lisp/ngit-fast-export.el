@@ -684,10 +684,13 @@
              (ordered-lines nil)
              (copy-source-paths (make-hash-table :test 'equal)))
         (when (and copy-detection parent-parent-tree)
+          (require 'ngit-rename)
           (dolist (previous-change
-                   (ngit-diff-trees repo (ngit-unhex parent-parent-tree)
-                                    (ngit-unhex parent-tree)))
-            (when (memq (aref previous-change 1) '(?A ?R))
+                   (ngit-diffcore-rename
+                    repo (ngit-diff-trees repo (ngit-unhex parent-parent-tree)
+                                          (ngit-unhex parent-tree))))
+            (when (and (= (aref previous-change 1) ?R)
+                       (< (aref previous-change 9) ngit-max-score))
               (puthash (aref previous-change 0) t ignored-copy-sources))))
         ;; Emit unique blobs first, as required by fast-import.
         (when (or (null path-items) path-changed)
@@ -718,7 +721,7 @@
                 (setq changes
                       (ngit-diffcore-rename repo changes nil rename-score copy-detection
                                             copy-sources nil
-                                            (and (<= copy-source-count 1) ignored-copy-sources)))))
+                                            ignored-copy-sources))))
             (when path-items
               (let ((excluded-renames (make-hash-table :test 'equal)) selected)
                 (dolist (change changes)

@@ -178,7 +178,9 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
                     (spec (ngit--spec path (aref c 2) (aref c 3))))
                (aset source 0 path)
                (push (vector spec source 1) copy-sources)))
-            ((and copies (= (aref c 1) ?M))
+            ((and copies (= (aref c 1) ?M)
+                  (not (and ignored-modified-copy-sources
+                            (gethash (aref c 0) ignored-modified-copy-sources))))
              (let* ((path (or (aref c 8) (aref c 0)))
                     (source (copy-sequence c))
                     (spec (ngit--spec path (aref c 2) (aref c 3))))
