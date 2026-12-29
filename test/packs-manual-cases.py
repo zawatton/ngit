@@ -176,6 +176,15 @@ def prepare_graph(repo, case):
         run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
                         "--max-new-filters=1"]).check_returncode()
         return
+    if case in ("graph-split-keep-with-filters", "graph-split-keep-with-filters-corrupt"):
+        run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
+        if case == "graph-split-keep-with-filters-corrupt":
+            path = Path(repo, ".git", "objects", "info", "commit-graph")
+            data = bytearray(path.read_bytes())
+            data[-1] ^= 1
+            path.chmod(0o644)
+            path.write_bytes(data)
+        return
     if case in ("graph-split-keep-corrupt-existing", "graph-split-replace-cached-tree",
                 "graph-pack-missing-tree",
                 "graph-verify-tree", "graph-fsck-tree", "graph-fsck-connectivity",

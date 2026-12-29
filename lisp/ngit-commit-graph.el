@@ -980,10 +980,10 @@ read from their actual packs, and no pack can be retired on this path."
               (let ((selected (make-hash-table :test 'equal)))
                 (dolist (entry commits) (puthash (car entry) t selected))
                 (ngit-commit-graph--verify-file graph-path nil nil nil selected)))
-            (when (and commits split (not (eq split 'replace)) (not changed-paths)
+            (when (and commits split (not (eq split 'replace))
                        (null layers) (null diagnostic))
-              ;; Preserve an existing structurally readable graph when the
-              ;; split write has neither new commits nor new filters.
+              ;; A split write without new commits keeps a structurally readable
+              ;; base, even if the checksum is bad or filters were requested.
               (let ((previous (ngit-commit-graph--file-oids graph-path nil nil nil t)))
                 (when (and previous
                            (seq-every-p (lambda (entry) (member (car entry) previous)) commits))

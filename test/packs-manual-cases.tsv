@@ -63,6 +63,8 @@ commit-graph-04	commit-graph write --stdin-commits	commit names on stdin
 commit-graph-05	commit-graph write --append	existing single graph
 commit-graph-06	commit-graph write --changed-paths	Bloom filters
 commit-graph-07	commit-graph write --split	new split chain
+graph-split-keep-with-filters	commit-graph write --reachable --changed-paths --split	no new commits means no split rewrite to add filters
+graph-split-keep-with-filters-corrupt	commit-graph write --reachable --append --changed-paths --split --max-commits=2	a bad checksum alone does not trigger a split rewrite with no new commits
 graph-split-merge	commit-graph write --reachable --split	split default merges layers at the size threshold
 graph-split-no-merge	commit-graph write --reachable --split=no-merge	monolithic base is migrated as the first layer
 graph-split-max	commit-graph write --reachable --split --size-multiple=0 --max-commits=1	new layer above the maximum merges the tip
