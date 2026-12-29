@@ -87,9 +87,20 @@
 
 (defun ngit-commit-graph--bloom-filter (paths)
   "Build a commit-graph Bloom filter for PATHS."
-  (let* ((size (max 1 (/ (+ (* 10 (length paths)) 7) 8)))
-         (bits (* size 8)) (filter (make-string size 0)))
+  ;; Git hashes each changed pathname and each directory prefix ending in
+  ;; slash.  This lets a query for a directory safely use the same filter as
+  ;; a query for one of its descendants.
+  (let* ((bloom-paths nil)
+         (size nil) (bits nil) (filter nil))
     (dolist (path paths)
+      (let ((at 0))
+        (while (string-match "/" path at)
+          (cl-pushnew (substring path 0 (match-end 0)) bloom-paths :test #'equal)
+          (setq at (match-end 0))))
+      (cl-pushnew path bloom-paths :test #'equal))
+    (setq size (max 1 (/ (+ (* 10 (length bloom-paths)) 7) 8))
+          bits (* size 8) filter (make-string size 0))
+    (dolist (path bloom-paths)
       (let* ((bytes (if (multibyte-string-p path)
                         (encode-coding-string path 'utf-8 t)
                       path))

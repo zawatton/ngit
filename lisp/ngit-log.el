@@ -415,11 +415,28 @@ A split graph (commit-graphs/) or one with base graphs is not used."
               (let ((count (ngit--be32 s (+ fan 1020))))
                 (when (and (<= (+ oidl (* ngit-hash-raw count)) n)
                            (<= (+ cdat (* (+ ngit-hash-raw 16) count)) n))
+                  ;; Parent positions are trusted by the graph walker below.
+                  ;; Reject a damaged position before it can index another
+                  ;; commit slot or silently fall back to a wrong history.
+                  (let ((pos 0) (bad nil))
+                    (while (and (< pos count) (not bad))
+                      (let* ((at (+ cdat (* (+ ngit-hash-raw 16) pos)))
+                             (p1 (ngit--be32 s (+ at ngit-hash-raw)))
+                             (p2 (ngit--be32 s (+ at ngit-hash-raw 4))))
+                        (dolist (parent (list p1 p2))
+                          (when (and (/= parent ngit--cg-no-parent)
+                                     (< parent ngit--cg-extra-edges)
+                                     (>= parent count))
+                            (setq bad parent)))
+                        (setq pos (1+ pos))))
+                    (when bad
+                      (ngit--die-with 128 "fatal: invalid parent position %d" bad)))
                   (vector s fan oidl cdat edge count))))))))))
 
 (defun ngit--cg-graph (repo)
   "REPO's commit-graph once the walk has parsed enough commits, else nil."
-  (when (and (>= ngit--cg-count ngit--cg-threshold)
+  (when (and (or (>= ngit--cg-count ngit--cg-threshold)
+                 ngit--rv-limited ngit--rv-paths)
              (or (not ngit--cg-body) ngit--rv-limited ngit--rv-paths))
     (let ((common (ngit-repo-commondir repo)))
       (unless (equal (car ngit--cg) common)
