@@ -118,6 +118,7 @@
 (defvar ngit-fast-export--anonymize nil)
 (defvar ngit-fast-export--anon-names nil)
 (defvar ngit-fast-export--anon-refs nil)
+(defvar ngit-fast-export--anon-oids nil)
 (defvar ngit-fast-export--anon-paths nil)
 (defvar ngit-fast-export--anon-blobs nil)
 (defvar ngit-fast-export--anon-messages nil)
@@ -165,6 +166,12 @@
       (let ((number (number-to-string (hash-table-count table))))
         (puthash key number table)
         number)))
+
+(defun ngit-fast-export--anon-oid (hex)
+  (if (not ngit-fast-export--anonymize) hex
+    (format (format "%%0%dd" (length hex))
+            (1+ (string-to-number
+                 (ngit-fast-export--anon-number ngit-fast-export--anon-oids hex))))))
 
 (defun ngit-fast-export--anon-ident (ident)
   (if (or (not ngit-fast-export--anonymize)
@@ -501,6 +508,7 @@
          (ngit-fast-export--anonymize anonymize)
          (ngit-fast-export--anon-names (make-hash-table :test 'equal))
          (ngit-fast-export--anon-refs (make-hash-table :test 'equal))
+         (ngit-fast-export--anon-oids (make-hash-table :test 'equal))
          (ngit-fast-export--anon-paths (make-hash-table :test 'equal))
          (ngit-fast-export--anon-blobs (make-hash-table :test 'equal))
          (ngit-fast-export--anon-messages (make-hash-table :test 'equal))
@@ -747,7 +755,8 @@
                        (cl-stable-sort
                         (seq-filter (lambda (change) (= (aref change 1) ?R)) changes)
                         (lambda (left right) (string< (aref left 8) (aref right 8))))))
-              (when (seq-some (lambda (change) (= (aref change 1) ?R)) changes)
+              (when (or (seq-some (lambda (change) (= (aref change 1) ?R)) changes)
+                        (and rename-score (not copy-detection)))
                 (setq changes
                       (cl-stable-sort changes
                                       (lambda (left right)
@@ -836,7 +845,7 @@
         (when parent-mark (ngit--emit "from " parent-mark "\n"))
         (when (and ngit-fast-export--reference-excluded-parents parent
                    (not path-items) (not parent-mark))
-          (ngit--emit "from " (ngit--c-hex parent) "\n"))
+          (ngit--emit "from " (ngit-fast-export--anon-oid (ngit--c-hex parent)) "\n"))
         (dolist (merge-parent (cdr (ngit--c-parents c)))
           (let ((merge-mark (gethash (ngit--c-hex merge-parent) commit-mark)))
             (when merge-mark (ngit--emit "merge " merge-mark "\n"))))
