@@ -22,6 +22,11 @@
 (defun ngit-pack-redundant--pack (path)
   "Return [PATH INDEX OBJECTS SIZE] for pack PATH."
   (let* ((path (expand-file-name path))
+         (_ (unless (file-exists-p path)
+              (ngit--die "fatal: Bad pack filename: %s"
+                        (if (string-suffix-p ".pack" path)
+                            (substring (file-name-nondirectory path) 0 -5)
+                          path))))
          (records (ngit-pack--scan path))
          (objects (make-hash-table :test 'equal)))
     (dolist (record records) (puthash (ngit-hex (aref record 8)) t objects))
@@ -152,8 +157,15 @@
     (let* ((packdir (expand-file-name "objects/pack" (ngit-repo-commondir repo)))
            (paths (if all
                       (directory-files packdir t "\\.pack\\'")
-                    (mapcar (lambda (file) (if (string-suffix-p ".pack" file) file
-                                             (concat file ".pack"))) files))))
+                    (mapcar (lambda (file)
+                              (let ((name (if (string-suffix-p ".pack" file)
+                                              file (concat file ".pack"))))
+                                (if (or (file-name-absolute-p name)
+                                        (file-exists-p name))
+                                    name
+                                  (expand-file-name (file-name-nondirectory name)
+                                                    packdir))))
+                            files))))
       (unless paths (ngit--die "fatal: Zero packs found!"))
       (let* ((packs (mapcar #'ngit-pack-redundant--pack paths))
              (altpaths (and alt-odb
