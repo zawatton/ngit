@@ -169,7 +169,7 @@
     (ngit-write-file
      (expand-file-name "info/packs" (ngit--objects-dir repo))
      (concat (mapconcat (lambda (path) (concat "P " (file-name-nondirectory path) "\n"))
-                        (nreverse (directory-files packdir t "\\.pack\\'" t))
+                        (nreverse (directory-files packdir t "\\`pack-.*\\.pack\\'" t))
                         "")
              "\n"))))
 
