@@ -493,6 +493,7 @@
          (all-tag-resets nil)
          (all-tag-error nil)
          (all-signed-tag-error nil)
+         (walk-commits nil)
          (commits nil))
     (setq ngit-fast-export--next-mark 0)
     (when all-refs
@@ -549,14 +550,23 @@
         (when (ngit-fast-export--path-change-p repo hex path-items)
           (puthash hex (gethash hex commit-mark) path-commit-mark))))
     (setq commits
-          (ngit-inspect--walk
-           repo
-           (if (seq-some (lambda (option)
-                           (member option args))
-                         '("--date-order" "--author-date-order" "--topo-order"
-                           "--first-parent"))
-               args (append args '("--date-order"))) t)
+          (let ((walk-args (copy-sequence args)))
+            (unless (seq-some (lambda (option) (member option walk-args))
+                              '("--date-order" "--author-date-order" "--topo-order"))
+              (setq walk-args (append walk-args '("--topo-order"))))
+            (unless (member "--reverse" walk-args)
+              (setq walk-args (append walk-args '("--reverse"))))
+            (ngit-inspect--walk repo walk-args t))
           commits (seq-remove (lambda (c) (gethash (ngit--c-hex c) commit-mark)) commits))
+    (setq walk-commits
+          (if (or (member "--date-order" args) (member "--author-date-order" args)
+                  (member "--topo-order" args) (member "--first-parent" args)
+                  (member "--reverse" args)
+                  )
+              (reverse (copy-sequence commits))
+            (cl-stable-sort (reverse (copy-sequence commits))
+                            (lambda (left right)
+                              (> (ngit--c-date left) (ngit--c-date right))))))
     (when use-done-feature (ngit--emit "feature done\n"))
     (unless no-data
       (dolist (blob (delete-dups tag-blob-targets))
@@ -565,18 +575,21 @@
       (dolist (entry branch-tips)
         (unless (gethash (cdr entry) branch-destination)
           (puthash (cdr entry) (car entry) branch-destination)))
-      (dolist (commit commits)
+      (setq walk-commits
+            (sort walk-commits
+                  (lambda (left right)
+                    (let ((left-ref (gethash (ngit--c-hex left) branch-destination))
+                          (right-ref (gethash (ngit--c-hex right) branch-destination)))
+                      (and (equal right-ref "refs/heads/main")
+                           (not (equal left-ref "refs/heads/main")))))))
+      (dolist (commit walk-commits)
         (let ((ref (gethash (ngit--c-hex commit) branch-destination)))
           (when ref
             (dolist (parent (ngit--c-parents commit))
               (let ((parent-hex (ngit--c-hex parent)))
                 (unless (gethash parent-hex branch-destination)
                   (puthash parent-hex ref branch-destination))))))))
-    (dolist (c (cond ((member "--reverse" args) commits)
-                     ((seq-some (lambda (commit) (> (length (ngit--c-parents commit)) 1))
-                                commits)
-                      (ngit-fast-export--topological-order commits))
-                     (t (reverse commits))))
+    (dolist (c commits)
       (ngit-parse-commit-object repo c)
       (let* ((hex (ngit--c-hex c))
              (parsed (ngit-parse-commit
