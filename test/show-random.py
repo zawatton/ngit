@@ -291,6 +291,12 @@ def one_case(seed, case, ngit, keep):
     disjoint_line_args = ["log", "-L1,1:file", "-L3,3:file", "-p", "--oneline", "right"]
     disjoint_line_want = run(["git"] + disjoint_line_args, path)
     disjoint_line_got = run([ngit] + disjoint_line_args, path)
+    limited_line_args = ["log", "-L1,1:file", "--oneline", "-1", "right"]
+    limited_line_want = run(["git"] + limited_line_args, path)
+    limited_line_got = run([ngit] + limited_line_args, path)
+    reverse_line_args = ["log", "--reverse", "-L1,1:file", "--format=%s", "-s", "right"]
+    reverse_line_want = run(["git"] + reverse_line_args, path)
+    reverse_line_got = run([ngit] + reverse_line_args, path)
     function_args = ["log", "-L:foo:src.c", "-s", "--oneline", "right"]
     function_want = run(["git"] + function_args, path)
     function_got = run([ngit] + function_args, path)
@@ -362,6 +368,8 @@ def one_case(seed, case, ngit, keep):
             or multi_line_want != multi_line_got or function_want != function_got
             or multi_line_patch_want != multi_line_patch_got
             or disjoint_line_want != disjoint_line_got
+            or limited_line_want != limited_line_got
+            or reverse_line_want != reverse_line_got
             or regexp_want != regexp_got or rename_line_want != rename_line_got
             or rename_line_patch_want != rename_line_patch_got
             or shifted_line_want != shifted_line_got
@@ -391,6 +399,8 @@ def one_case(seed, case, ngit, keep):
                        ("log -L multiple", multi_line_want, multi_line_got),
                        ("log -L disjoint ranges", disjoint_line_want,
                         disjoint_line_got),
+                       ("log -L limit", limited_line_want, limited_line_got),
+                       ("log -L reverse", reverse_line_want, reverse_line_got),
                        ("log -L function", function_want, function_got),
                        ("log -L regexp", regexp_want, regexp_got),
                        ("log -L rename", rename_line_want, rename_line_got),
@@ -427,6 +437,10 @@ def one_case(seed, case, ngit, keep):
                  multi_line_patch_want, multi_line_patch_got),
                 ("log -L disjoint ranges", disjoint_line_args,
                  disjoint_line_want, disjoint_line_got),
+                ("log -L limit", limited_line_args,
+                 limited_line_want, limited_line_got),
+                ("log -L reverse", reverse_line_args,
+                 reverse_line_want, reverse_line_got),
                 ("log -L function", function_args, function_want, function_got),
                 ("log -L regexp", regexp_args, regexp_want, regexp_got),
                 ("log -L rename patch", rename_line_patch_args,
