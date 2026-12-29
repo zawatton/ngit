@@ -95,7 +95,7 @@ def one(seed, case, ngit, keep):
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
     message = rng.choice(messages)
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign"])
     sign_config = rng.choice(["false", "true"])
     merge_sign_config = rng.choice(["false", "true"])
     force_annotated = rng.choice(["false", "true"])
@@ -144,6 +144,23 @@ def one(seed, case, ngit, keep):
             args = ["cherry-pick"] + ([merge_option] if merge_option else []) + ["topic"]
         else:
             args = ["revert", "--no-edit"] + ([merge_option] if merge_option else []) + ["HEAD"]
+    elif command == "am-sign":
+        merge_option = rng.choice(["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign", None])
+        patch_file = os.path.join(top, "topic.mbox")
+        for i, repo in enumerate(repos):
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "base"], top, env)
+            run(["git", "-C", repo, "branch", "-M", "master"], top, env)
+            run(["git", "-C", repo, "checkout", "-qb", "topic"], top, env)
+            with open(os.path.join(repo, "topic"), "w", encoding="utf-8") as f:
+                f.write("topic\n")
+            run(["git", "-C", repo, "add", "topic"], top, env)
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "-qm", "topic"], top, env)
+            if i == 0:
+                patch_bytes = run(["git", "-C", repo, "format-patch", "-1", "--stdout", "topic"], top, env)[1]
+                with open(patch_file, "wb") as f:
+                    f.write(patch_bytes)
+            run(["git", "-C", repo, "checkout", "-q", "master"], top, env)
+        args = ["am"] + ([merge_option] if merge_option else []) + [patch_file]
     elif command == "commit":
         for repo in repos:
             with open(os.path.join(repo, "input"), "w", encoding="utf-8") as f:
