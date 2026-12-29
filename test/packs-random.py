@@ -598,6 +598,24 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d duplicate-multi-pack-index-write" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        a = subprocess.run(["git", "multi-pack-index", "write", "--bitmap"],
+                           cwd=path_ref, env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "multi-pack-index", "write", "--bitmap"],
+                           cwd=path_ngit, env=ENV, capture_output=True, timeout=60)
+        ref_bitmap_state = sorted(
+            (name, open(os.path.join(ref_pack_dir, name), "rb").read())
+            for name in os.listdir(ref_pack_dir) if name.endswith(".bitmap"))
+        ngit_bitmap_state = sorted(
+            (name, open(os.path.join(ngit_pack_dir, name), "rb").read())
+            for name in os.listdir(ngit_pack_dir) if name.endswith(".bitmap"))
+        if ((a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr) or
+                ref_bitmap_state != ngit_bitmap_state or
+                open(os.path.join(ref_pack_dir, "multi-pack-index"), "rb").read() !=
+                open(os.path.join(ngit_pack_dir, "multi-pack-index"), "rb").read()):
+            print("seed=%d case=%d duplicate-multi-pack-index-bitmap" % (seed, number),
+                  file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         for repo, program in ((path_ref, "git"), (path_ngit, ngit)):
             expired = subprocess.run([program, "multi-pack-index", "expire"], cwd=repo,
                                      env=ENV, capture_output=True, timeout=60)

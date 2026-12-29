@@ -74,26 +74,37 @@
         (puthash (cons pack-id (aref record 0)) (aref record 6) types)))
     types))
 
-(defun ngit-multi-pack-index--bitmap-layout (packs objects)
-  "Return (RIDX . BTMP) chunks for PACKS and OID-sorted OBJECTS."
+(defun ngit-multi-pack-index--bitmap-layout (packs objects pack-times preferred-id)
+  "Return (RIDX . BTMP) chunks for PACKS and OID-sorted OBJECTS.
+PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
   (let* ((pseudo (sort (copy-sequence objects)
                        (lambda (a b)
-                         (or (< (cadr a) (cadr b))
-                             (and (= (cadr a) (cadr b)) (< (caddr a) (caddr b)))))))
+                         (let ((pa (cadr a)) (pb (cadr b)))
+                           (cond
+                            ((and preferred-id (= pa preferred-id)) (/= pb preferred-id))
+                            ((and preferred-id (= pb preferred-id)) nil)
+                            ((/= (nth pa pack-times) (nth pb pack-times))
+                             (> (nth pa pack-times) (nth pb pack-times)))
+                            ((/= pa pb) (> pa pb))
+                            (t (< (caddr a) (caddr b))))))))
          (positions (make-hash-table :test 'equal))
          (ridx (make-string 0 0)) (btmp (make-string 0 0))
-         (pack-pos 0) (pack-index 0))
+         (pack-ranges (make-vector (length packs) nil)))
     (let ((i 0))
       (dolist (row objects) (puthash (car row) i positions) (setq i (1+ i))))
-    (dolist (row pseudo)
-      (setq ridx (concat ridx (ngit-pack--u32 (gethash (car row) positions)))))
+    (let ((i 0))
+      (dolist (row pseudo)
+        (let* ((pack-id (cadr row)) (range (aref pack-ranges pack-id)))
+          (if range
+              (setcdr range (1+ (cdr range)))
+            (aset pack-ranges pack-id (cons i 1)))
+          (setq ridx (concat ridx (ngit-pack--u32 (gethash (car row) positions)))
+                i (1+ i)))))
     (dotimes (i (length packs))
-      (let ((first pack-pos) (count 0))
-        (while (and (< pack-index (length pseudo))
-                    (= (cadr (nth pack-index pseudo)) i))
-          (setq count (1+ count) pack-index (1+ pack-index)))
-        (setq btmp (concat btmp (ngit-pack--u32 first) (ngit-pack--u32 count))
-              pack-pos (+ pack-pos count))))
+      (let ((range (aref pack-ranges i)))
+        (setq btmp (concat btmp
+                           (ngit-pack--u32 (if range (car range) 0))
+                           (ngit-pack--u32 (if range (cdr range) 0))))))
     (cons ridx btmp)))
 
 (defun ngit-multi-pack-index--bitmap (repo packs objects midx-data)
@@ -164,11 +175,11 @@
                   packs))
          (pack-names (mapcar (lambda (pack)
                                (file-name-nondirectory (aref pack 1))) packs))
-         ;; Git's pack priority uses st_mtime in whole seconds.
+         ;; Git's pack priority uses the filesystem modification timestamp.
          (pack-times (mapcar (lambda (pack)
-                               (floor (float-time
-                                       (file-attribute-modification-time
-                                        (file-attributes (aref pack 0)))))) packs))
+                               (float-time
+                                (file-attribute-modification-time
+                                 (file-attributes (aref pack 0))))) packs))
          (preferred-id
           (and preferred-pack
                (cl-position preferred-pack packs
@@ -229,7 +240,9 @@
         (setq sum (+ sum (ngit--be32 fanout (* i 4))))
         (store-substring fanout (* i 4) (ngit-pack--u32 sum))))
     (setq objects (nreverse objects))
-    (let* ((bitmap-layout (and bitmap (ngit-multi-pack-index--bitmap-layout packs objects)))
+    (let* ((bitmap-layout (and bitmap
+                               (ngit-multi-pack-index--bitmap-layout
+                                packs objects pack-times preferred-id)))
            (ridx (and bitmap-layout (car bitmap-layout)))
            (btmp (and bitmap-layout (cdr bitmap-layout)))
            (chunk-count (if bitmap 6 4))
