@@ -78,6 +78,14 @@ already written what precedes the failure."
   "Like `ngit--die' but exit with STATUS (e.g. 129 for usage errors)."
   (signal 'ngit-fatal (list (apply #'format fmt args) status)))
 
+(defun ngit--subcommand-error (subcommand usage)
+  "Report a missing or unknown SUBCOMMAND followed by USAGE on stderr."
+  (ngit-native-write-stderr
+   (concat (if subcommand (format "error: unknown subcommand: `%s'\n" subcommand)
+             "error: need a subcommand\n")
+           usage))
+  (ngit--die-with 129 ""))
+
 (declare-function ngit-cli-options--option-error "ngit-cli-options"
                   (command arg fmt &rest args))
 (declare-function ngit-cli-options--missing-option-value "ngit-cli-options"

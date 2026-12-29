@@ -416,11 +416,13 @@
            (concat "git-maintenance@" frequency ".timer"))))))
   0)
 
+(declare-function ngit--subcommand-error "ngit-cli" (subcommand usage))
+
 (defun ngit-cmd-maintenance (repo args)
   "Run a maintenance subcommand using ngit's native implementations."
   (let ((sub (pop args)))
     (cond
-     ((member sub '(nil "-h" "--help"))
+     ((member sub '("-h" "--help"))
       (ngit--emit ngit-maintenance--usage "\n") 129)
      ((equal sub "run") (ngit-maintenance--run repo args))
      ((member sub '("register" "unregister"))
@@ -456,18 +458,20 @@
              (ngit-maintenance--unregister repo config-file force))))
         0)))
      ((member sub '("start" "stop"))
+      (when (and (equal sub "start") args)
+        (let* ((arg (car args))
+               (scheduler (cond ((string-prefix-p "--scheduler=" arg) (substring arg 12))
+                                ((equal arg "--scheduler") (cadr args)))))
+          (when (and scheduler
+                     (not (member scheduler '("auto" "crontab" "systemd-timer" "launchctl" "schtasks"))))
+            (ngit--die-with 129 "error: unrecognized --scheduler argument '%s'" scheduler))))
       (if args (ngit--die-with 129 "usage: git maintenance %s" sub)
         (if (equal sub "start")
             (progn
               (ngit-maintenance--register repo nil)
               (ngit-maintenance--schedule t))
           (ngit-maintenance--schedule nil))))
-     (t
-      (when sub
-        (ngit-native-write-stderr
-         (format "error: unknown subcommand: `%s'\n" sub)))
-      (ngit-native-write-stderr (concat ngit-maintenance--usage "\n"))
-      (ngit--die-with 129 "")))))
+     (t (ngit--subcommand-error sub (concat ngit-maintenance--usage "\n"))))))
 
 (provide 'ngit-maintenance)
 ;;; ngit-maintenance.el ends here

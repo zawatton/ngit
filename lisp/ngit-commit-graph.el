@@ -691,10 +691,11 @@
               ((and checksum (string-empty-p (or trees ""))) 2)
               (t 1))))))
 
+(declare-function ngit--subcommand-error "ngit-cli" (subcommand usage))
+
 (defun ngit-cmd-commit-graph (repo args)
   "Handle the commit-graph subcommands supported by ngit."
   (let ((sub (pop args)))
-    (unless sub (ngit--die-with 129 "usage: git commit-graph <write|verify>\n"))
     (when (equal sub "-h")
       (ngit--emit ngit-commit-graph--usage)
       (ngit--die-with 129 ""))
@@ -889,8 +890,7 @@
         (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
           (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
         (ngit-commit-graph-verify repo object-dir shallow)))
-     (t (ngit--emit ngit-commit-graph--usage)
-        (ngit--die-with 129 "")))))
+     (t (ngit--subcommand-error sub ngit-commit-graph--usage)))))
 
 (provide 'ngit-commit-graph)
 ;;; ngit-commit-graph.el ends here

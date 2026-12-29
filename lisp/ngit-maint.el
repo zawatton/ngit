@@ -1138,7 +1138,7 @@ have to cross objects that were only promised."
 
 ;;;; Expiry dates
 
-(defun ngit-maint--expiry (value now)
+(defun ngit-maint--expiry (value now &optional error-description)
   "Parse the expiry date VALUE, using NOW for relative forms."
   (cond
    ((member value '("never" "false")) 0)
@@ -1161,7 +1161,7 @@ have to cross objects that were only promised."
    (t
     (condition-case nil
         (string-to-number (car (split-string (ngit--parse-date value) " ")))
-      (error (ngit--die "fatal: invalid expiry date '%s'" value))))))
+      (error (ngit--die "fatal: %s '%s'" (or error-description "invalid expiry date") value))))))
 
 ;;;; Reflogs
 
@@ -1448,7 +1448,20 @@ have to cross objects that were only promised."
     (ngit-maint--prune-packed repo dry)
     (unless dry (ngit-forget-loose-names))))
 
+(defconst ngit-prune--usage
+  (concat "usage: git prune [-n] [-v] [--progress] [--expire <time>] [--] [<head>...]\n\n"
+          "    -n, --[no-]dry-run    do not remove, show only\n"
+          "    -v, --[no-]verbose    report pruned objects\n"
+          "    --[no-]progress       show progress\n"
+          "    --[no-]expire <expiry-date>\n"
+          "                          expire objects older than <time>\n"
+          "    --[no-]exclude-promisor-objects\n"
+          "                          limit traversal to objects outside promisor packfiles\n\n"))
+
 (defun ngit-cmd-prune (repo args)
+  (when (member "-h" args)
+    (ngit--emit ngit-prune--usage)
+    (ngit--die-with 129 ""))
   (let ((dry nil) (verbose nil) (cutoff ngit-maint--max-time)
         (now (floor (float-time))) roots)
     (while args
@@ -1457,12 +1470,12 @@ have to cross objects that were only promised."
         (cond ((member a '("-n" "--dry-run")) (setq dry t))
               ((member a '("-v" "--verbose")) (setq verbose t))
               ((string-prefix-p "--expire=" a)
-               (setq cutoff (ngit-maint--expiry (substring a 9) now)))
+               (setq cutoff (ngit-maint--expiry (substring a 9) now "malformed expiration date")))
               ((string= a "--expire")
                (setq cutoff (ngit-maint--expiry
                              (or (pop args)
                                  (ngit--die-with 129 "error: option 'expire' requires a value"))
-                             now)))
+                             now "malformed expiration date")))
               ((member a '("--progress" "--no-progress")) nil)
               ((string-prefix-p "-" a)
                (ngit--die-with 129 "error: unsupported prune option %s" a))

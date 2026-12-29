@@ -619,6 +619,8 @@
                        t nil (file-name-nondirectory idx)))))))))))
     0))
 
+(declare-function ngit--subcommand-error "ngit-cli" (subcommand usage))
+
 (defun ngit-cmd-multi-pack-index (repo args)
   "Handle multi-pack-index operations in REPO."
   (let* ((prepared (ngit-multi-pack-index--global-options repo args))
@@ -662,8 +664,7 @@
                ngit-multi-pack-index--expire-usage))
       (ngit--die-with 129 ""))
      ((equal sub "repack") (ngit-multi-pack-index--repack repo args))
-     (t (ngit--emit ngit-multi-pack-index--usage)
-        (ngit--die-with 129 "")))))
+     (t (ngit--subcommand-error sub (concat ngit-multi-pack-index--usage "\n"))))))
 
 (provide 'ngit-multi-pack-index)
 ;;; ngit-multi-pack-index.el ends here

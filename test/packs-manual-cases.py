@@ -409,8 +409,9 @@ def main():
         if command[0] == "multi-pack-index" and args and args[0].startswith("--object-dir="):
             args = ["--object-dir=" + os.path.join(ref, ".git", "objects")] + args[1:]
             ngit_args = ["--object-dir=" + os.path.join(ngit, ".git", "objects")] + args[1:]
-        if command[0] == "maintenance" and command[1] in ("start", "stop"):
-            continue
+        if command[0] == "maintenance" and len(command) > 1 and command[1] in ("start", "stop"):
+            if case != "maintenance-invalid-scheduler":
+                continue
         executed += 1
         if case == "graph-replace-empty":
             data = b""
@@ -434,6 +435,15 @@ def main():
         if case == "maintenance-07":
             run(GIT, ref, ["maintenance", "register"], env=ref_env)
             run(NGIT, ngit, ["maintenance", "register"], env=ngit_env)
+        if case == "maintenance-invalid-scheduler":
+            fake = Path(outer, "scheduler-block")
+            fake.mkdir()
+            for name in ("systemctl", "crontab", "launchctl", "schtasks"):
+                binary = fake / name
+                binary.write_text("#!/bin/sh\nexit 42\n", encoding="utf-8")
+                binary.chmod(0o755)
+            for env in (ref_env, ngit_env):
+                env["PATH"] = str(fake) + os.pathsep + env["PATH"]
         a = run(GIT, ref, [command[0]] + args, data, ref_env)
         b = run(NGIT, ngit, [command[0]] + ngit_args, data, ngit_env)
         ref_state = state(ref)
