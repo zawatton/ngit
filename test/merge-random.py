@@ -143,7 +143,7 @@ def compare(ngit, template, root, seed, case, rng):
         return None
     if rng.random() < 0.1:
         command = rng.choice(["merge-recursive", "merge-recursive-ours",
-                              "merge-recursive-theirs"])
+                              "merge-recursive-theirs", "merge-resolve"])
         helper_args = rng.choice([["main~1", "--", "main", "side"],
                                   ["-h"], [], ["main~1", "main", "side"],
                                   ["missing", "--", "main", "side"]])
@@ -300,7 +300,7 @@ def main():
                     failures += 1
                     print("FAIL seed=%d case=%d %s args=%r" %
                           (seed, local_case, result[0], result[1]), flush=True)
-                    if result[0] in ("merge command", "merge-index helper", "merge-one-file helper", "merge-one-file fixture", "merge-recursive-ours helper", "merge-recursive helper", "merge-recursive-theirs helper"):
+                    if result[0] in ("merge command", "merge-index helper", "merge-one-file helper", "merge-one-file fixture", "merge-recursive-ours helper", "merge-recursive helper", "merge-recursive-theirs helper", "merge-resolve helper"):
                         for label, value in (("git", result[2]), ("ngit", result[3])):
                             print("  %s rc=%d out=%r err=%r" %
                                   (label, value[0], value[1][:600], value[2][:300]), flush=True)

@@ -20,6 +20,9 @@
   "Paths whose content the script merged and wrote to the work tree.
 In a sparse checkout git leaves them there whatever the patterns say.")
 
+(defvar ngit-octopus-resolve-helper nil
+  "Non-nil when running the standalone merge-resolve strategy helper.")
+
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
 
@@ -514,7 +517,9 @@ in the last head or 2 when the strategy gives up."
          (setq ngit-octopus--written nil))
         (t
          (setq ff nil)
-         (ngit--emit "Trying simple merge with " name "\n")
+             (if ngit-octopus-resolve-helper
+                 (ngit--emit "Trying simple merge.\n")
+               (ngit--emit "Trying simple merge with " name "\n"))
          (let* ((step (ngit-octopus--aggressive
                        table (mapcar tables common) (funcall tables remote))))
            (setq table (car step) unmerged (cdr step))
@@ -523,7 +528,10 @@ in the last head or 2 when the strategy gives up."
            ;; of a sparse checkout again.
            (setq ngit-octopus--written nil)
            (when unmerged
-             (ngit--emit "Simple merge did not work, trying automatic merge.\n")
+             (ngit--emit
+              (if ngit-octopus-resolve-helper
+                  "Simple merge failed, trying Automatic merge.\n"
+                "Simple merge did not work, trying automatic merge.\n"))
              (let (left)
                (setq image nil)
                (dolist (u unmerged)
