@@ -631,9 +631,12 @@ enters it when its literal start agrees with PATH."
             (unless (= status 0)
               (ngit-native--with-memory (memory 256)
                 (let* ((buffer (nl-ffi-memory-address memory))
-                       (size (ngit-grep-pcre--call "regerror" status regex buffer 256)))
-                  (ngit--die "fatal: command line, '%s': %s" pattern
-                             (ptr-read-bytes buffer (max 0 (min 255 (1- size)))))))))
+                       (size (ngit-grep-pcre--call "regerror" status regex buffer 256))
+                       (error-text
+                        (ptr-read-bytes buffer (max 0 (min 255 (1- size))))))
+                  (when (string-match-p "unbalanced ()" error-text)
+                    (setq error-text "missing closing parenthesis"))
+                  (ngit--die "fatal: command line, '%s': %s" pattern error-text)))))
           (setq ok t)
           owner)
       (unless ok (nl-ffi-memory-release owner)))))

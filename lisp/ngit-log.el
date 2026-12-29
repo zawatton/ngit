@@ -1264,6 +1264,18 @@ An excluded commit named after the option turns the walk on again
 ;;;; Grep filter (--author, --committer, --grep)
 
 (defvar ngit--grep-icase nil)
+(defvar ngit--grep-pcre-cache nil
+  "Per-invocation cache of compiled log Perl regular expressions.")
+
+(defun ngit--grep-pcre-pattern (pattern icase)
+  "Return compiled Perl PATTERN with case-folding mode ICASE."
+  (require 'ngit-grep-options)
+  (unless ngit--grep-pcre-cache
+    (setq ngit--grep-pcre-cache (make-hash-table :test 'equal)))
+  (let ((key (cons pattern icase)))
+    (or (gethash key ngit--grep-pcre-cache)
+        (puthash key (ngit-grep-pcre--compile pattern icase)
+                 ngit--grep-pcre-cache))))
 
 (defun ngit--grep-compile (opts)
   "OPTS is a plist (:author LIST :committer LIST :grep LIST :all-match B
@@ -1306,10 +1318,14 @@ Emacs regexp."
                 (let ((any nil))
                   (dolist (p pats)
                     ;; The runtime matches characters, not high bytes.
-                    (when (if (string-match-p "[^\000-\177]" p)
-                              (string-match-p (ngit--grep-re (ngit--grep-chars p) fixed)
-                                              (ngit--grep-chars text))
-                            (string-match-p (ngit--grep-re p fixed) text))
+                    (when (if (eq fixed 'perl)
+                              (ngit-grep-pcre--match
+                               (ngit--grep-pcre-pattern p (plist-get opts :icase))
+                               text 0 nil)
+                            (if (string-match-p "[^\000-\177]" p)
+                                (string-match-p (ngit--grep-re (ngit--grep-chars p) fixed)
+                                                (ngit--grep-chars text))
+                              (string-match-p (ngit--grep-re p fixed) text)))
                       (setq any t)))
                   any)))
          (authors (plist-get opts :author))
@@ -3420,7 +3436,7 @@ cmd_whatchanged).")
                           ((member cfg '("short" "true" "yes" "on" "1")) 'short)
                           (t nil))))
         (decorate-given nil)
-        (grep nil) (grep-mode 'basic)
+        (grep nil) (grep-mode 'basic) (ngit--grep-pcre-cache nil)
         (print-parents nil) (graph nil)
         (ngit--rv-follow nil) (ngit--rv-follow-state nil)
         (ngit--rv-follow-changes nil)
@@ -3792,6 +3808,10 @@ cmd_whatchanged).")
          ((member a '("-E" "--extended-regexp")) (setq grep-mode 'extended))
          ((member a '("-F" "--fixed-strings")) (setq grep-mode 'fixed))
          ((member a '("-G" "--basic-regexp")) (setq grep-mode 'basic))
+         ((member a '("-P" "--perl-regexp"))
+          (setq grep-mode 'perl))
+         ((string= a "--no-perl-regexp")
+          (when (eq grep-mode 'perl) (setq grep-mode 'basic)))
          ((string= a "--topo-order") (setq ngit--rv-author-date-order nil ngit--rv-topo 'graph))
          ((string= a "--date-order") (setq ngit--rv-author-date-order nil ngit--rv-topo 'date))
          ((string= a "--author-date-order") (setq ngit--rv-author-date-order t ngit--rv-topo 'date))
