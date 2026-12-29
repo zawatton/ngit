@@ -239,6 +239,11 @@ midx-corrupt-fanout-write	multi-pack-index write	refuse to overwrite an index wi
 index-pack-version-3	index-pack .git/objects/pack/truncated.pack	accept a version 3 pack
 index-pack-bad-version	index-pack .git/objects/pack/truncated.pack	name the unsupported pack version
 index-pack-no-entry	index-pack .git/objects/pack/truncated.pack	report early EOF when an object header is missing
+midx-corrupt-fanout-repack-cruft	repack -k --cruft -q	reject conflicting unreachable-object modes before preparing the index
+midx-corrupt-fanout-repack	repack -a --geometric=2 -q	validate fanout before rejecting conflicting repack modes
+midx-corrupt-fanout-fsck	fsck --connectivity-only	validate fanout before checking object connectivity
+midx-corrupt-fanout-server-info	update-server-info -f	validate fanout before updating pack advertisements
+midx-corrupt-fanout-graph	commit-graph verify	validate fanout before checking objects named in a valid graph
 midx-corrupt-fanout-index-pack	index-pack --strict <pack-file>	check the existing multi-pack-index before strict indexing
 graph-server-info-fanout	update-server-info	report invalid commit-graph fanout while updating server metadata
 graph-server-info-force-fanout	update-server-info -f	report invalid graph fanout during a forced rebuild

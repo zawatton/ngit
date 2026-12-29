@@ -343,6 +343,8 @@ def main():
             chunk = b"OOFF" if case == "midx-corrupt-pack-id" else b"OIDF"
             for repo in (ref, ngit):
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
+                if case == "midx-corrupt-fanout-graph":
+                    run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
                 path = Path(repo, ".git", "objects", "pack", "multi-pack-index")
                 data = bytearray(path.read_bytes())
                 at = next(int.from_bytes(data[i + 4:i + 12], "big")

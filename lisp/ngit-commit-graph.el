@@ -696,8 +696,11 @@
                       ((not failure)
                        (let ((layers (ngit-commit-graph--layers object-dir)))
                          (mapcar #'cadr (if shallow (last layers) layers))))))
-         (objects (mapconcat (lambda (path) (ngit-commit-graph--verify-trees repo path))
-                             paths "")))
+         (objects (progn
+                    (when (and paths (ngit-config-bool repo "core.multiPackIndex" t))
+                      (ngit--midx-table repo))
+                    (mapconcat (lambda (path) (ngit-commit-graph--verify-trees repo path))
+                               paths ""))))
     (unless (and (null failure) (string-empty-p objects))
       (ngit-native-write-stderr (concat failure objects)))
     (cond ((and (null failure) (string-empty-p objects)) 0)

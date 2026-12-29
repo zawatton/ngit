@@ -526,7 +526,10 @@ before traversing trees."
          (include-index (or (aref opts 4) (aref opts 6)))
          (default-heads (aref opts 6))
          (explicit (aref opts 5))
-         (all (ngit-pack-all-oids repo))
+         (all (progn
+                (when (ngit-config-bool repo "core.multiPackIndex" t)
+                  (ngit--midx-table repo))
+                (ngit-pack-all-oids repo)))
          (good (make-hash-table :test 'equal))
          (types (make-hash-table :test 'equal))
          (links (make-hash-table :test 'equal))

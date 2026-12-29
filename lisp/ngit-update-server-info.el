@@ -32,6 +32,8 @@
          (t
           (ngit-native-write-stderr ngit-update-server-info--usage)
           (ngit--die-with 129 "")))))
+    (when (ngit-config-bool repo "core.multiPackIndex" t)
+      (ngit--midx-table repo))
     (require 'ngit-commit-graph)
     (let* ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
            (graph (expand-file-name "info/commit-graph" object-dir))
