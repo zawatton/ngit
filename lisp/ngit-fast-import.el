@@ -857,7 +857,10 @@
                (format "fast-import: dumping crash report to %s\n" crash-path)))
             (setq ngit-fast-import--failed 128)
             (throw 'ngit-fast-import-abort nil))
-          (unless (string-empty-p line) (setq seen-command t))
+          (unless (or (string-empty-p line)
+                      (string-prefix-p "option " line)
+                      (string-prefix-p "feature " line))
+            (setq seen-command t))
           (cond ((string-empty-p line)
                  (unless (string-match-p "\\`[ \r\n]*\\'" (substring input pos))
                    (ngit-fast-import--fatal-crash
