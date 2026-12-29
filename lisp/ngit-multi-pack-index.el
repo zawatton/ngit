@@ -434,13 +434,13 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
     (cond
      ((equal sub "write")
       (let ((stdin-packs nil) (selected nil) (preferred-pack nil)
-            (bitmap nil) (bitmap-set nil))
+            (bitmap nil))
         (while args
           (let ((arg (pop args)))
             (cond ((equal arg "--stdin-packs") (setq stdin-packs t))
                   ((equal arg "--no-stdin-packs") (setq stdin-packs nil))
-                  ((equal arg "--bitmap") (setq bitmap t bitmap-set t))
-                  ((equal arg "--no-bitmap") (setq bitmap nil bitmap-set t))
+                  ((equal arg "--bitmap") (setq bitmap t))
+                  ((equal arg "--no-bitmap") (setq bitmap nil))
                   ((string-prefix-p "--preferred-pack=" arg)
                    (setq preferred-pack (substring arg 17)))
                   ((equal arg "--preferred-pack")
@@ -449,34 +449,10 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                    (setq preferred-pack (pop args)))
                   ((or (equal arg "--progress") (equal arg "--no-progress")))
                   (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
-        (unless bitmap-set
-          (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
-                 (midx (expand-file-name "multi-pack-index" dir)))
-            (when (file-exists-p midx)
-              (let* ((size (ngit-native-file-size midx))
-                     (data (ngit-native-read-file midx size))
-                     (checksum (and (>= size ngit-hash-raw)
-                                    (ngit-hex (substring data (- size ngit-hash-raw)))))
-                     (bitmap-file (and checksum
-                                       (expand-file-name
-                                        (concat "multi-pack-index-" checksum ".bitmap") dir))))
-                (setq bitmap (and (not stdin-packs) bitmap-file
-                                  (file-exists-p bitmap-file)))))))
         (when stdin-packs
           (setq selected
                 (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
                               "\n" t)))
-        (when (and preferred-pack
-                   (not (if stdin-packs
-                            (member preferred-pack selected)
-                          (seq-some
-                           (lambda (pack)
-                             (member preferred-pack
-                                     (list (file-name-nondirectory (aref pack 0))
-                                           (file-name-nondirectory (aref pack 1)))))
-                           (ngit-repo-packs repo)))))
-          (ngit-native-write-stderr
-           (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
         (when bitmap
           (ngit-multi-pack-index--check-existing-fanout
            (expand-file-name "multi-pack-index"
@@ -594,8 +570,17 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
             (setq rows (sort rows (lambda (a b)
                                     (or (< (car a) (car b))
                                         (and (= (car a) (car b)) (< (cadr a) (cadr b)))))))
-            (ngit-pack-write repo (mapcar #'caddr rows)
-                             (expand-file-name "pack/pack" (ngit--objects-dir repo)) 10 50)
+            (let* ((pack-name
+                    (ngit-pack-write repo (mapcar #'caddr rows)
+                                     (expand-file-name "pack/pack"
+                                                       (ngit--objects-dir repo)) 10 50))
+                   (idx-path (expand-file-name
+                              (concat "pack-" pack-name ".idx")
+                              (expand-file-name "pack" (ngit--objects-dir repo)))))
+              ;; Git's MIDX repack creates a reverse index for the new pack.
+              ;; Keep the generated pack family complete before rewriting the
+              ;; multi-pack-index that advertises it.
+              (ngit-pack--write-reverse-index repo idx-path))
             (let ((lock (ngit-repo-lock repo path)))
               (unwind-protect
                   (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
