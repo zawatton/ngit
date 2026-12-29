@@ -541,7 +541,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
         (abort nil) (continue nil) (explicit-commit nil) (snapshot nil) (names nil)
         (no-verify nil) (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
-        (strategy nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
+        (strategy nil) (strategies nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil))
     (when (equal args '("-h")) (ngit--option-help "merge"))
     (let ((config (ngit-config-get repo "merge.ff")))
@@ -580,9 +580,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                               (t (or (pop args) (ngit--option-missing "merge" a))))))
             (cond ((member flag '("-F" "--file"))
                    (push (ngit--read-file (expand-file-name value)) messages))
-                  ((and strategy (not (equal strategy value)))
-                   (ngit--die "ngit: merge with several strategies is not supported"))
-                  (t (setq strategy value)))))
+                  (t (push value strategies)))))
          ((string= a "--signoff") (setq signoff t))
          ((string= a "--no-signoff") (setq signoff nil))
          ((string= a "--quit") (setq quit t))
@@ -625,7 +623,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                   (string-remove-prefix "--" (string-remove-prefix "-" a)))
               (ngit--die-with 129 "error: merge option '%s' is not supported" a)))
          (t (push a names)))))
-    (setq names (nreverse names) messages (nreverse messages) xopts (nreverse xopts))
+    (setq names (nreverse names) messages (nreverse messages) xopts (nreverse xopts)
+          strategies (nreverse strategies) strategy (car strategies))
     (when quiet (setq stat nil))
     (when squash (setq no-commit t))
     (setq ngit-merge--credit (eq edit t))
@@ -729,7 +728,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
            (list :strategy strategy :ff ff :squash squash :no-commit no-commit
                  :messages messages :log-count log-count :cleanup cleanup :edit edit
                  :into-name into-name :stat stat :quiet quiet :no-verify no-verify
-                 :rerere rerere :action action :name name)))
+                 :rerere rerere :action action :name name :strategies strategies)))
          ((null head)
           (when squash (ngit--die "fatal: Squash commit into empty head not supported yet"))
           (when (eq ff 'no)
@@ -758,6 +757,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                           "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\nhint: \tgit rebase\nhint:\nhint: Disable this message with \"git config advice.diverging false\"\n" "")
                       "fatal: Not possible to fast-forward, aborting.")))
          (t
+          (when (and (cdr strategies) (not quiet))
+            (ngit--emit "Trying merge strategy " strategy "...\n"))
           (ngit-ident repo "COMMITTER")
           (unless no-commit (ngit-ident repo "AUTHOR"))
           (ngit--merge-autostash repo)
@@ -785,9 +786,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                  (result ;; FETCH_HEAD goes by the commit it names (handle_fetch_head).
                   (condition-case err
                       (let ((merge (lambda ()
-                                     (ngit-merge-trees
-                                      repo base ours theirs "HEAD"
-                                      (if (equal name "FETCH_HEAD") remote name)))))
+                                     (let ((ngit-merge-in-memory
+                                            (or ngit-merge-in-memory (cdr strategies))))
+                                       (ngit-merge-trees
+                                        repo base ours theirs "HEAD"
+                                        (if (equal name "FETCH_HEAD") remote name))))))
                         (if xopts
                             (ngit-merge-xopts-call "merge" xopts t merge)
                           (funcall merge)))
@@ -795,6 +798,50 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                      (ngit--die-with
                       2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
                       (cadr err)))))
+                 (_ (when (and (cdr strategies)
+                               (member strategy '("ort" "recursive"))
+                               (or (plist-get result :conflicted)
+                                   (plist-get result :conflicts)))
+                      (let ((remaining (cdr strategies)) lines)
+                        (while remaining
+                          (let ((next (car remaining)))
+                            (setq lines
+                                  (if (equal strategy "recursive")
+                                      (let ((groups (reverse (plist-get result :path-messages))))
+                                        (if groups
+                                            (apply #'append
+                                                   (mapcar (lambda (item)
+                                                             (let ((group-lines (cdr item)))
+                                                               (if (and (car group-lines) (cadr group-lines)
+                                                                        (string-prefix-p "CONFLICT (" (car group-lines))
+                                                                        (string-prefix-p "Auto-merging " (cadr group-lines)))
+                                                                   (list (cadr group-lines) (car group-lines))
+                                                                 group-lines)))
+                                                           groups))
+                                          (plist-get result :messages)))
+                                    (plist-get result :messages)))
+                            (dolist (line (plist-get result :messages))
+                              (when (string-prefix-p "warning:" line)
+                                (if (equal strategy "recursive")
+                                    (ngit-native-write-stderr (concat line "\n"))
+                                  (ngit--emit line "\n"))))
+                            (dolist (line lines)
+                              (unless (string-prefix-p "warning:" line)
+                                (ngit--emit line "\n")))
+                            (ngit--emit "Rewinding the tree to pristine...\n")
+                            (unless quiet
+                              (ngit--emit "Trying merge strategy " next "...\n"))
+                            (cond
+                             ((equal next "ours")
+                              (setq result (ngit-merge-trees repo ours ours ours "HEAD" "HEAD")
+                                    strategy next remaining nil))
+                             ((member next '("ort" "recursive"))
+                              (setq strategy next remaining (cdr remaining)
+                                    result (let ((ngit-merge-in-memory t))
+                                             (ngit-merge-trees
+                                              repo base ours theirs "HEAD"
+                                              (if (equal name "FETCH_HEAD") remote name)))))
+                             (t (setq remaining nil))))))))
                  (conflicts (plist-get result :conflicts))
                  (conflicted (or conflicts (plist-get result :conflicted))))
             (condition-case err
@@ -808,10 +855,10 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                  (signal (car err) (cdr err)))))
             (ngit--merge-conclude
              repo head remote (plist-get result :tree) conflicts conflicted message ours
-             (list :strategy (if (equal strategy "recursive") strategy "ort")
+             (list :strategy (or strategy "ort")
                    :no-ff (eq ff 'no) :squash squash :no-commit no-commit
                    :quiet quiet :stat stat :no-verify no-verify :edit edit :cleanup cleanup
-                   :rerere rerere :name name))))))))))))
+                   :rerere rerere :name name :strategies strategies))))))))))))
 
 (defun ngit--merge-conclude (repo head remotes tree conflicts conflicted message ours options)
   "Finish a merge whose result is in the index: commit it or save its state.

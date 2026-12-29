@@ -248,6 +248,8 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
          (strategy (or (plist-get options :strategy) "octopus"))
          (action (plist-get options :action))
          (ours (ngit--switch-tree repo head)))
+    (when (and (cdr (plist-get options :strategies)) (not quiet))
+      (ngit--emit "Trying merge strategy " strategy "...\n"))
     (ngit-hook-setenv "GIT_REFLOG_ACTION" action)
     (ngit--merge-orig-head repo head)
     (cond

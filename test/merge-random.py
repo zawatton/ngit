@@ -116,15 +116,20 @@ def compare(ngit, template, root, seed, case, rng):
     env = dict(ENV, HOME=home)
     if rng.random() < 0.4:
         rrflag = rng.choice([[], ["--rerere-autoupdate"], ["--no-rerere-autoupdate"]])
-        expected = run(["git", "merge", *rrflag, "side"], gitrepo, env)
-        actual = run([ngit, "merge", *rrflag, "side"], ngitrepo, env)
+        strategies = rng.choice([[], [], ["-s", "ours", "-s", "ort"],
+                                 ["-s", "ort", "-s", "ours"],
+                                 ["--strategy=ort", "--strategy=ort"],
+                                 ["-s", "recursive", "-s", "ort"]])
+        merge_args = ["merge", *rrflag, *strategies, "side"]
+        expected = run(["git", *merge_args], gitrepo, env)
+        actual = run([ngit, *merge_args], ngitrepo, env)
         if expected != actual:
-            return "merge command", ["merge", *rrflag, "side"], expected, actual
+            return "merge command", merge_args, expected, actual
         left, right = snapshot(gitrepo), snapshot(ngitrepo)
         if left != right:
             names = sorted(set(left) | set(right))
             changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
-            return "merge state " + changed, ["merge", *rrflag, "side"], expected, actual
+            return "merge state " + changed, merge_args, expected, actual
         return None
     rc, _, err = run(["git", "merge", "side"], gitrepo, env)
     if rc not in (0, 1):
@@ -196,6 +201,10 @@ def main():
                     failures += 1
                     print("FAIL seed=%d case=%d %s args=%r" %
                           (seed, local_case, result[0], result[1]), flush=True)
+                    if result[0] == "merge command":
+                        for label, value in (("git", result[2]), ("ngit", result[3])):
+                            print("  %s rc=%d out=%r err=%r" %
+                                  (label, value[0], value[1][:300], value[2][:500]), flush=True)
                     if args.keep:
                         print("kept=%s" % root, flush=True)
                         kept = True
