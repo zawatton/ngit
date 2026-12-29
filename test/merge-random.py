@@ -151,8 +151,10 @@ def compare(ngit, template, root, seed, case, rng):
                                   ["-q", "false", "-a"], ["-o", "false", "-a"],
                                   ["true", "--", "f"], ["true", "--", "missing"],
                                   ["-h"]])
-        expected = run(["git", "merge-index", *helper_args], gitrepo, env)
-        actual = run([ngit, "merge-index", *helper_args], ngitrepo, env)
+        expected_args = ["git", "merge-index", *helper_args]
+        actual_args = [ngit, "merge-index", *helper_args]
+        expected = run(expected_args, gitrepo, env)
+        actual = run(actual_args, ngitrepo, env)
         if expected != actual:
             return "merge-index helper", helper_args, expected, actual
         left, right = snapshot(gitrepo), snapshot(ngitrepo)
@@ -160,6 +162,33 @@ def compare(ngit, template, root, seed, case, rng):
             names = sorted(set(left) | set(right))
             changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
             return "merge-index state " + changed, helper_args, expected, actual
+        return None
+    if rng.random() < 0.12:
+        expected_merge = run(["git", "-c", "merge.ff=false", "merge", "side"], gitrepo, env)
+        actual_merge = run([ngit, "-c", "merge.ff=false", "merge", "side"], ngitrepo, env)
+        if expected_merge != actual_merge:
+            return "merge-one-file fixture", ["merge", "side"], expected_merge, actual_merge
+        rc, raw, err = run(["git", "ls-files", "--stage", "-z"], gitrepo, env)
+        records = {}
+        for record in raw.split(b"\0"):
+            if not record:
+                continue
+            metadata, path = record.split(b"\t", 1)
+            mode, oid, stage = metadata.split()
+            records.setdefault(path.decode("utf-8"), {})[int(stage)] = (oid.decode(), mode.decode())
+        path = "f"
+        values = [records.get(path, {}).get(i, ("", "")) for i in (1, 2, 3)]
+        merge_one_args = [values[0][0], values[1][0], values[2][0], path,
+                          values[0][1], values[1][1], values[2][1]]
+        expected = run(["git", "merge-one-file", *merge_one_args], gitrepo, env)
+        actual = run([ngit, "merge-one-file", *merge_one_args], ngitrepo, env)
+        if expected != actual:
+            return "merge-one-file helper", merge_one_args, expected, actual
+        left, right = snapshot(gitrepo), snapshot(ngitrepo)
+        if left != right:
+            names = sorted(set(left) | set(right))
+            changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
+            return "merge-one-file state " + changed, merge_one_args, expected, actual
         return None
     if rng.random() < 0.4:
         rrflag = rng.choice([[], ["--rerere-autoupdate"], ["--no-rerere-autoupdate"]])
@@ -255,7 +284,7 @@ def main():
                     failures += 1
                     print("FAIL seed=%d case=%d %s args=%r" %
                           (seed, local_case, result[0], result[1]), flush=True)
-                    if result[0] in ("merge command", "merge-index helper"):
+                    if result[0] in ("merge command", "merge-index helper", "merge-one-file helper", "merge-one-file fixture"):
                         for label, value in (("git", result[2]), ("ngit", result[3])):
                             print("  %s rc=%d out=%r err=%r" %
                                   (label, value[0], value[1][:600], value[2][:300]), flush=True)

@@ -431,7 +431,8 @@ says that the script fails without writing the file."
                              base-data ours-data theirs-data
                              :labels (list (ngit-octopus--temp-name) our-name their-name)
                              ;; merge-file takes the labels as base, ours, theirs.
-                             :style (ngit-config-get repo "merge.conflictstyle"))))
+                             :style (let ((style (ngit-config-get repo "merge.conflictstyle")))
+                                      (and style (intern style))))))
                 (setq text (car merged) ret (cdr merged))))))
         (when (or (/= ret 0) (not base)) (setq message "content conflict" ret 1))
         (let ((entry (if text
