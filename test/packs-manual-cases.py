@@ -339,6 +339,23 @@ def main():
                 data[at:at + 4] = (400).to_bytes(4, "big")
                 path.chmod(0o644)
                 path.write_bytes(data)
+        if case == "midx-bitmap-date-ties":
+            tied = dict(ENV, GIT_AUTHOR_DATE="@1600000600 +0000",
+                        GIT_COMMITTER_DATE="@1600000600 +0000")
+            later = dict(tied, GIT_AUTHOR_DATE="@1600000700 +0000",
+                         GIT_COMMITTER_DATE="@1600000700 +0000")
+            first = run(GIT, ref, ["commit-tree", "HEAD^{tree}", "-p", "HEAD"], b"first\n", tied)
+            first.check_returncode()
+            side = run(GIT, ref, ["commit-tree", "HEAD^{tree}", "-p", "HEAD"], b"side\n", tied)
+            side.check_returncode()
+            tip = run(GIT, ref, ["commit-tree", "HEAD^{tree}", "-p", first.stdout.decode().strip()],
+                      b"tip\n", later)
+            tip.check_returncode()
+            run(GIT, ref, ["update-ref", "refs/heads/main", tip.stdout.decode().strip()]).check_returncode()
+            run(GIT, ref, ["update-ref", "refs/heads/side", side.stdout.decode().strip()]).check_returncode()
+            run(GIT, ref, ["repack", "-adq"]).check_returncode()
+            shutil.rmtree(ngit)
+            shutil.copytree(ref, ngit)
         if case == "midx-repack-empty-batch":
             shutil.rmtree(Path(ref, ".git"))
             run(GIT, ref, ["init", "-q"]).check_returncode()

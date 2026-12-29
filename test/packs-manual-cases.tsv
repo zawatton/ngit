@@ -259,3 +259,4 @@ repack-cruft-reuse-compressed	repack -F --cruft -q	reuse compressed cruft entrie
 repack-depth-zero	repack -a -d -n --depth=0 -q	replace an existing pack with deltas and discard its obsolete multi-pack-index
 repack-incomplete-pack-bitmap	repack -a --filter=blob:none --write-bitmap-index -q	fail before publishing a pack whose bitmap cannot cover its commits
 repack-cruft-filtered-blobs	repack -a --cruft --pack-kept-objects --filter=blob:none -q	include filtered historical blobs in the cruft pass before the filtered pass
+midx-bitmap-date-ties	multi-pack-index write --bitmap	resolve equal commit timestamps in revision queue order
