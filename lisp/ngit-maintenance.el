@@ -57,8 +57,9 @@
   (require 'ngit-maint)
   (pcase task
     ("commit-graph"
-     (require 'ngit-commit-graph)
-     (ngit-cmd-commit-graph repo '("write" "--reachable" "--split")))
+     (unless auto
+       (require 'ngit-commit-graph)
+       (ngit-cmd-commit-graph repo '("write" "--reachable" "--split"))))
     ("prefetch"
      ;; A repository without remotes has nothing to prefetch.  The actual
      ;; fetch path remains ngit's own transport implementation.
@@ -70,11 +71,18 @@
        (ngit-cmd-fetch repo '("--all" "--prefetch" "--quiet"))))
     ("loose-objects" (ngit-maintenance--loose-objects repo))
     ("incremental-repack"
-     (when (ngit-repo-packs repo)
-       (require 'ngit-multi-pack-index)
-       (ngit-cmd-multi-pack-index repo '("write"))
-       (ngit-cmd-multi-pack-index repo '("repack"))))
-    ("pack-refs" (ngit-cmd-pack-refs repo '("--all" "--prune")))
+     (if (ngit-repo-packs repo)
+       (progn
+         (require 'ngit-multi-pack-index)
+         (ngit-cmd-multi-pack-index repo '("write"))
+         (ngit-cmd-multi-pack-index repo '("repack")))
+       (unless auto
+         (ngit--die-with
+          1 "error: no pack files to index.\nerror: failed to write multi-pack-index\nerror: task 'incremental-repack' failed"))))
+    ("pack-refs"
+     ;; The task's automatic mode leaves repositories with only a small
+     ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
+     (unless auto (ngit-cmd-pack-refs repo '("--all" "--prune"))))
     ("gc"
      (ngit-cmd-gc repo (append (and auto '("--auto"))
                               (and quiet '("--quiet"))))
@@ -150,6 +158,8 @@
     ;; Running synchronously preserves the exact task result while keeping the
     ;; detached task implementation out of this cold command's critical path.
     (ignore detach)
+    (when (and auto schedule)
+      (ngit--die-with 128 "fatal: use at most one of --auto and --schedule=<frequency>"))
     (when schedule
       (unless (member schedule '("hourly" "daily" "weekly" "monthly" "on-ac" "never"))
         (ngit--die-with 129 "fatal: invalid schedule: %s" schedule)))
@@ -208,6 +218,8 @@
             (push (substring text begin end) out))
           (setq cursor end)))
       (when (< cursor (length text)) (push (substring text cursor) out)))
+    (unless found
+      (ngit--die-with 128 "fatal: repository '%s' is not registered" target))
     (when found
       (if other
           (ngit-config-cmd--write-file file (apply #'concat (nreverse out)))
@@ -317,7 +329,12 @@
               (ngit-maintenance--register repo nil)
               (ngit-maintenance--schedule t))
           (ngit-maintenance--schedule nil))))
-     (t (ngit--emit ngit-maintenance--usage "\n") 129))))
+     (t
+      (when sub
+        (ngit-native-write-stderr
+         (format "error: unknown subcommand: `%s'\n" sub)))
+      (ngit-native-write-stderr (concat ngit-maintenance--usage "\n"))
+      (ngit--die-with (if args 128 129) "")))))
 
 (provide 'ngit-maintenance)
 ;;; ngit-maintenance.el ends here
