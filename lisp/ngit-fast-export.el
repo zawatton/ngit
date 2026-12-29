@@ -238,14 +238,7 @@
   (format "M %o %s %s\n" mode
           (if ngit-fast-export--no-data
               (if ngit-fast-export--anonymize
-                  (let* ((number (1+ (string-to-number
-                                      (ngit-fast-export--anon-number
-                                       ngit-fast-export--anon-blobs (ngit-hex bin)))))
-                         (hex (ngit-hex bin))
-                         (number-hex (format "%x" number)))
-                    (concat (make-string (max 0 (- (length hex)
-                                                    (length number-hex))) ?0)
-                            number-hex))
+                  (ngit-fast-export--anon-oid (ngit-hex bin))
                 (ngit-hex bin))
             (ngit-fast-export--blob repo bin marks))
           (ngit-quote-path (ngit-fast-export--anon-path path))))
@@ -667,6 +660,10 @@
                                    (ngit-fast-export--parent-mark
                                     repo path-commit-mark (ngit--c-hex parent))
                                  (gethash (ngit--c-hex parent) commit-mark))))
+             (excluded-parent-oid
+              (and ngit-fast-export--reference-excluded-parents parent
+                   (not path-items) (not parent-mark)
+                   (ngit-fast-export--anon-oid (ngit--c-hex parent))))
              (parent-tree (and parent
                                (ngit-header
                                 (ngit-parse-commit
@@ -703,6 +700,11 @@
           (let ((changes (ngit-diff-trees repo
                                           (and parent-tree (ngit-unhex parent-tree))
                                           (ngit-unhex tree))))
+            (when (and copy-detection (<= copy-source-count 1))
+              (dolist (change changes)
+                (when (and (= (aref change 1) ?M)
+                           (equal (aref change 3) (aref change 5)))
+                  (puthash (aref change 0) t ignored-copy-sources))))
             (when rename-score
               (require 'ngit-rename)
               (let (copy-sources)
@@ -788,6 +790,10 @@
                                           (ngit-fast-export--anon-path (aref change 0))) "\n")
                            ordered-lines))
                     ((= (aref change 1) ?R)
+                     (when (and (not no-data)
+                                (eq (car (ngit-read-object repo
+                                                          (aref change 5))) 'blob))
+                       (ngit-fast-export--blob repo (aref change 5) marks))
                      (push (format "R %s %s\n"
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
@@ -798,6 +804,10 @@
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
                              ordered-lines)))
                     ((= (aref change 1) ?C)
+                     (when (and (not no-data)
+                                (eq (car (ngit-read-object repo
+                                                          (aref change 5))) 'blob))
+                       (ngit-fast-export--blob repo (aref change 5) marks))
                      (push (format "C %s %s\n"
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
@@ -845,7 +855,7 @@
         (when parent-mark (ngit--emit "from " parent-mark "\n"))
         (when (and ngit-fast-export--reference-excluded-parents parent
                    (not path-items) (not parent-mark))
-          (ngit--emit "from " (ngit-fast-export--anon-oid (ngit--c-hex parent)) "\n"))
+          (ngit--emit "from " excluded-parent-oid "\n"))
         (dolist (merge-parent (cdr (ngit--c-parents c)))
           (let ((merge-mark (gethash (ngit--c-hex merge-parent) commit-mark)))
             (when merge-mark (ngit--emit "merge " merge-mark "\n"))))
@@ -929,7 +939,8 @@
       (dolist (reset all-tag-resets)
         (ngit--emit "reset " (ngit-fast-export--map-ref (car reset) refspecs)
                     "\nfrom " (cdr reset) "\n\n")
-        (ngit-fast-export--progress-object))
+        (unless (equal (cdr reset) ngit-hash-null)
+          (ngit-fast-export--progress-object)))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let* ((ref (car entry)) (hex (cdr entry))
               (tag-ref-p (string-prefix-p "refs/tags/" ref))
@@ -947,10 +958,6 @@
                            (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
-      (dolist (reset (nreverse all-tag-empty-resets))
-        (ngit--emit "reset " (ngit-fast-export--map-ref (car reset) refspecs)
-                    "\nfrom " (cdr reset) "\n\n")
-        (ngit-fast-export--progress-object))
       (when export-tags
       (dolist (record
                (seq-remove
@@ -984,11 +991,11 @@
                         (ngit-fast-export--map-ref
                          (concat "refs/tags/" (nth 5 record)) refspecs)
                         "\nfrom " ngit-hash-null "\n\n"))
-          (ngit--emit "tag " (ngit-fast-export--map-tag-name
-                              (or (nth 4 record) (ngit-header tag "tag") (nth 5 record)) refspecs) "\n")
           (when (and (not no-data)
                      (eq (car (ngit-read-object repo (ngit-unhex (nth 2 record)))) 'blob))
             (ngit-fast-export--blob repo (ngit-unhex (nth 2 record)) marks))
+          (ngit--emit "tag " (ngit-fast-export--map-tag-name
+                              (or (nth 4 record) (ngit-header tag "tag") (nth 5 record)) refspecs) "\n")
           (when mark-tags
             (let ((tag-mark (format ":%d" (cl-incf ngit-fast-export--next-mark))))
               (puthash oid tag-mark tag-object-marks)
@@ -1009,6 +1016,11 @@
           (when (and all-tag-error (equal oid (car all-tag-error)))
             (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
                        oid))))))
+      (dolist (reset (nreverse all-tag-empty-resets))
+        (ngit--emit "reset " (ngit-fast-export--map-ref (car reset) refspecs)
+                    "\nfrom " (cdr reset) "\n\n")
+        (unless (equal (cdr reset) ngit-hash-null)
+          (ngit-fast-export--progress-object)))
       (when all-tag-error
         (let ((oid (car all-tag-error)) (tag (cadr all-tag-error))
               (name (caddr all-tag-error)))
