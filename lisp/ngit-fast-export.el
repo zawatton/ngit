@@ -576,9 +576,11 @@
              (parent (car (ngit--c-parents c)))
              (destination (or (and all-refs (gethash (ngit--c-hex c) branch-destination))
                               destination-ref))
-             (parent-mark (ngit-fast-export--parent-mark
-                           repo (if path-items path-commit-mark commit-mark)
-                           (and parent (ngit--c-hex parent))))
+             (parent-mark (and parent
+                               (if path-items
+                                   (ngit-fast-export--parent-mark
+                                    repo path-commit-mark (ngit--c-hex parent))
+                                 (gethash (ngit--c-hex parent) commit-mark))))
              (parent-tree (and parent
                                (ngit-header
                                 (ngit-parse-commit
