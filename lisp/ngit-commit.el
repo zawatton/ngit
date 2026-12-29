@@ -996,10 +996,6 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                        (when dry-branch '("--branch"))
                        (when ahead-behind (list ahead-behind))
                        (when dry-untracked (list (concat "--untracked-files=" dry-untracked))))))
-          ;; Git writes the current index tree before printing a dry-run report.
-          (require 'ngit-write-tree)
-          (unless (seq-some (lambda (entry) (/= (aref entry 3) 0)) (aref (ngit-read-index repo) 0))
-            (let (ngit--out) (ngit-cmd-write-tree repo '("--missing-ok"))))
           ;; The preview keeps the original index and runs without hooks.
           (ngit--commit-dry-status
            repo all paths include

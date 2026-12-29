@@ -31,7 +31,7 @@ def normalize(result, cwd):
 
 
 def state(path, ignore_report_wording=False, ignore_pack_files=False,
-          ignore_clone_metadata=False):
+          ignore_clone_metadata=False, ignore_objects=False):
     result = []
     for root, dirs, files in os.walk(path, followlinks=False):
         dirs.sort()
@@ -39,6 +39,8 @@ def state(path, ignore_report_wording=False, ignore_pack_files=False,
         for name in dirs + files:
             full = os.path.join(root, name)
             rel = os.path.relpath(full, path)
+            if ignore_objects and rel.startswith(".git/objects/"):
+                continue
             if ignore_pack_files and (rel == ".git/objects/pack" or
                                       rel.startswith(".git/objects/pack/")):
                 continue
@@ -445,9 +447,10 @@ def command_case(rng, root, number, commands, forced=None):
         actual = (actual[0] or original_ng[0] or check_ng[0],
                   actual[1] + original_ng[1] + check_ng[1],
                   actual[2] + original_ng[2] + check_ng[2])
-    same_tree = state(ref, command in ("bugreport", "diagnose"),
-                      command in ("replace-gc", "replace-repack")) == state(
-        ng, command in ("bugreport", "diagnose"), command in ("replace-gc", "replace-repack"))
+    # A dry run of git leaves the tree objects of the index; ngit writes nothing.
+    flags = (command in ("bugreport", "diagnose"), command in ("replace-gc", "replace-repack"),
+             False, argv[0] == "commit" and "--dry-run" in argv)
+    same_tree = state(ref, *flags) == state(ng, *flags)
     if command == "replace-clone":
         same_tree = (same_tree and
                      state(os.path.join(root, "ref", "clone"), False, True, True) ==

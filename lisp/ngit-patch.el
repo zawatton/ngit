@@ -201,6 +201,25 @@
             (string-to-number (match-string 3 line))
             (string-to-number (or (match-string 4 line) "1")) nil 0 0 section nil nil))))
 
+(defvar ngit-patch--directory nil
+  "Where apply was started, from the top of the work tree, or nil there.")
+
+(defvar ngit-patch--root nil
+  "The argument of apply --directory with a final slash, or nil.")
+
+(defun ngit-patch--guess-level (name)
+  "How many leading directories to drop from NAME of a plain diff, or -1.
+A name that leads into the directory of the command, with or without a
+first part like a/, tells it."
+  (let* ((name (and name (concat ngit-patch--root name)))
+         (slash (and name (string-search "/" name))) (dir ngit-patch--directory))
+    (cond ((null name) -1)
+          ((null slash) 0)
+          ((null dir) -1)
+          ((string-prefix-p dir name) (cl-count ?/ dir))
+          ((string-prefix-p dir (substring name (1+ slash))) (1+ (cl-count ?/ dir)))
+          (t -1))))
+
 (defun ngit-patch--parse (data &optional p-value retain-hunks)
   "Parse DATA into patch plists, ignoring mail and diffstat headers."
   (let* ((lines (ngit-xdiff--split data)) (n (length lines)) (i 0)
@@ -351,8 +370,8 @@
                    (new-null (and second (ngit-patch--dev-null-p second "+++ ")))
                    (first-name (ngit-patch--traditional-path line "--- " 0))
                    (second-name (and second (ngit-patch--traditional-path second "+++ " 0)))
-                   (p (if (and (not old-null) first-name (not (string-search "/" first-name))) 0 -1))
-                   (q (if (and (not new-null) second-name (not (string-search "/" second-name))) 0 -1)))
+                   (p (if old-null -1 (ngit-patch--guess-level first-name)))
+                   (q (if new-null -1 (ngit-patch--guess-level second-name))))
               (unless (and second (string-prefix-p "+++ " second))
                 (ngit--die-with 128 "error: No valid patches in input"))
               (when (< p 0) (setq p q))
@@ -1647,38 +1666,52 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
            (ngit-patch--ws-seen
             (and ws-candidate (vector (if (= (length files) 1) (car files) "<stdin>") quiet 0 0)))
            (ngit-patch--parsed nil)
+           (ngit-patch--directory invocation-prefix)
+           (ngit-patch--root (and directory (file-name-as-directory directory)))
+           (now nil)
+           (outside (lambda (patch)
+                      ;; What lies outside the command's directory is left out.
+                      (let ((new (plist-get patch :new)))
+                        (and invocation-prefix
+                             (not (string-prefix-p invocation-prefix
+                                                   (if (and new (not (equal new "/dev/null"))) new
+                                                     (or (plist-get patch :old) ""))))))))
            (enter (lambda (patch)
                     (dolist (key '(:old :new))
-                      (when (plist-get patch key)
+                      (when (and (plist-get patch key) (not (equal (plist-get patch key) "/dev/null")))
                         (plist-put patch key
-                                   (concat (if directory
-                                               (file-name-as-directory directory)
-                                             invocation-prefix)
+                                   ;; Names behind "diff --git" start at the top.
+                                   (concat (unless (plist-get patch :git) invocation-prefix)
+                                           (and directory (file-name-as-directory directory))
                                            (plist-get patch key)))))
                     patch))
            (selected
+            ;; The name in the work tree of the patch being read, or nil.
             (lambda (path)
-              (or (null filters)
-                  (progn (require 'ngit-patch-options)
-                         (ngit-patch--apply-filter
-                          (list (list :new (concat (and directory (file-name-as-directory directory))
-                                                   (if directory "" invocation-prefix) path)))
-                          filters)))))
+              (let ((patch (or now (list :new path))))
+                (and (not (funcall outside patch))
+                     (or (null filters)
+                         (progn (require 'ngit-patch-options)
+                                (ngit-patch--apply-filter (list patch) filters)))
+                     (or (plist-get patch (if reverse :old :new)) path)))))
            ;; Go through the parsed PATCHES and their part of the text as
            ;; apply_patch does: whitespace errors, and patches left out.
            (review
             (lambda (patches end)
               (let ((skipped (lambda ()
                                (let ((patch (pop patches)))
-                                 (when (and patch (or verbose reject) (not quiet) filters
-                                            (not (ngit-patch--apply-filter (list patch) filters)))
+                                 (setq now patch)
+                                 (when (and patch (or verbose reject) (not quiet)
+                                            (or (funcall outside patch)
+                                                (and filters
+                                                     (not (ngit-patch--apply-filter (list patch) filters)))))
                                    (ngit-native-write-stderr
                                     (format "Skipped patch '%s'.\n" (ngit-patch--say-name patch reverse))))))))
                 (when filters (require 'ngit-patch-options))
                 (when ws-candidate
                   (require 'ngit-patch-whitespace)
                   (ngit-patch--scan-whitespace repo (substring data 0 end) reverse selected skipped))
-                (while (and patches filters) (funcall skipped))))))
+                (while (and patches (or filters invocation-prefix)) (funcall skipped))))))
       (let* ((patches (condition-case err
                           (ngit-patch--parse
                            (if ngit-patch--recount (ngit-patch--recount-data data) data)
@@ -1698,32 +1731,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
         (ngit--die-with 128 (if quiet "" "error: No valid patches in input (allow with \"--allow-empty\")")))
       (setq patches (mapcar enter patches))
       (funcall review patches nil)
-      ;; From a subdirectory, --directory replaces the invocation prefix.
-      ;; Git silently omits a patch whose transformed target directory is
-      ;; absent. If the directory exists but an update target does not, Git
-      ;; fails the patch without writing an error for this remapped path.
-      (when (and directory invocation-prefix)
-        (let ((missing-update
-               (seq-some
-                (lambda (patch)
-                  (let* ((old (plist-get patch :old))
-                         (old-path (and old (not (equal old "/dev/null"))
-                                        (expand-file-name old (ngit-repo-toplevel repo)))))
-                    (and old-path (file-directory-p (file-name-directory old-path))
-                         (not (file-exists-p old-path)))))
-                patches)))
-          (if missing-update
-              (setq apply-status 1 patches nil)
-            (setq patches
-                  (seq-filter
-                   (lambda (patch)
-                     (let* ((path (or (and (plist-get patch :new)
-                                           (not (equal (plist-get patch :new) "/dev/null"))
-                                           (plist-get patch :new))
-                                      (plist-get patch :old)))
-                            (target (expand-file-name path (ngit-repo-toplevel repo))))
-                       (file-directory-p (file-name-directory target))))
-                   patches)))))
+      (when invocation-prefix (setq patches (seq-remove outside patches)))
       (when filters (setq patches (ngit-patch--apply-filter patches filters)))
       ;; Fatal whitespace errors keep everything from being written.
       (when (and ngit-patch--ws-seen (> (aref ngit-patch--ws-seen 2) 0)

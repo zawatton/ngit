@@ -172,10 +172,10 @@ same "diff.colorMoved in file" diff HEAD~1 HEAD
 same "diff.colorMoved in file, log" log -1 -p
 git config --unset diff.colorMoved
 
-# diff/log put --line-prefix around -z records' NULs; ngit refuses.
+# diff/log put --line-prefix around -z records' NULs; so does ngit.
 for opts in "--raw" "--name-only" "--name-status" "--numstat" "--raw -p"; do
     # shellcheck disable=SC2086
-    reject "diff $opts -z --line-prefix" "unsupported argument --line-prefix with -z" diff HEAD~1 HEAD $opts -z --line-prefix=XX
+    same "diff $opts -z --line-prefix" diff HEAD~1 HEAD $opts -z --line-prefix=XX
 done
 for opts in "-p" "--stat" "--summary"; do
     # shellcheck disable=SC2086
@@ -183,11 +183,11 @@ for opts in "-p" "--stat" "--summary"; do
 done
 for cmd in "log -1 --raw -pz" "log -1 --raw -zp" "show --raw -pz"; do
     # shellcheck disable=SC2086
-    reject "$cmd --line-prefix" "unsupported argument --line-prefix with -z" $cmd --line-prefix=XX
+    same "$cmd --line-prefix" $cmd --line-prefix=XX
 done
 for cmd in "log -1 --raw" "log -1 --name-only" "log -2 -p" "show --raw"; do
     # shellcheck disable=SC2086
-    reject "$cmd -z --line-prefix" "unsupported argument --line-prefix with -z" $cmd -z --line-prefix=XX
+    same "$cmd -z --line-prefix" $cmd -z --line-prefix=XX
     # shellcheck disable=SC2086
     same "$cmd --line-prefix" $cmd --line-prefix=XX
 done

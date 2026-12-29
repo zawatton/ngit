@@ -155,10 +155,10 @@
 (defun ngit-patch--scan-whitespace (repo data reverse selected entered)
   "Record the whitespace errors in the lines that the patch DATA adds.
 REPO gives the attributes; REVERSE takes the removed lines instead.
-Only paths for which SELECTED returns non-nil count.  ENTERED is called
+SELECTED returns the name in the work tree, or nil for one left out.  ENTERED is called
 at the start of the part for each file.  Blank lines at the end of a
 file show only when the patch is applied."
-  (let ((line-no 0) (mode ngit-patch--whitespace-mode) (in-git nil) (in-hunk nil) (wanted t)
+  (let ((line-no 0) (old-left 0) (new-left 0) (mode ngit-patch--whitespace-mode) (in-git nil) (in-hunk nil) (wanted t)
         (marker (if reverse ?- ?+)) (header (if reverse "--- " "+++ "))
         (current-path nil) (attr-loaded nil)
         ;; What starts the lines of a hunk that need no look.
@@ -167,19 +167,30 @@ file show only when the patch is applied."
         (default-tabwidth ngit-patch--whitespace-tabwidth))
     (dolist (line (append (ngit-xdiff--split data) (list "")))
       (setq line-no (1+ line-no))
+      ;; The lines of a hunk are counted: "--- a/x" can follow at once.
+      (cond ((not in-hunk) nil)
+            ((or (> old-left 0) (> new-left 0))
+             (let ((first (if (string-empty-p line) ?\n (aref line 0))))
+               (when (memq first '(?\s ?- ?\n)) (setq old-left (1- old-left)))
+               (when (memq first '(?\s ?+ ?\n)) (setq new-left (1- new-left)))))
+            ((not (string-prefix-p "\\" line)) (setq in-hunk nil)))
       (unless (and in-hunk (> (length line) 1) (memq (aref line 0) plain)
                    (not (= (aref line (max 0 (- (length line) 2))) ?\r)))
         (cond ((string-prefix-p "diff --git " line) (setq in-git t in-hunk nil) (funcall entered))
-              ((string-prefix-p "@@ -" line) (setq in-git nil in-hunk t))
+              ((string-prefix-p "@@ -" line) (setq in-git nil in-hunk t old-left 1 new-left 1)
+               (when (string-match "\\`@@ -[0-9]+\\(?:,\\([0-9]+\\)\\)? \\+[0-9]+\\(?:,\\([0-9]+\\)\\)?" line)
+                 (when (match-beginning 1) (setq old-left (string-to-number (match-string 1 line))))
+                 (when (match-beginning 2) (setq new-left (string-to-number (match-string 2 line))))))
               ((and (not in-git) (not in-hunk) (string-prefix-p "--- " line)) (setq in-git t) (funcall entered))
               ((and in-hunk (not (and (> (length line) 0) (memq (aref line 0) '(?+ ?- ?\s ?\\ ?\n))))) (setq in-hunk nil)))
-        (when (string-prefix-p header line)
+        (when (and (not in-hunk) (string-prefix-p header line))
           (let* ((raw (ngit-patch--unquote (string-trim-right (substring line 4) "\n")))
                  (path (if (and (> (length raw) 2)
                                 (member (substring raw 0 2) '("a/" "b/")))
                            (substring raw 2) raw)))
             (unless (string= path "/dev/null")
-              (setq current-path path attr-loaded nil wanted (funcall selected path)
+              (setq wanted (funcall selected path)
+                    current-path (or wanted path) attr-loaded nil
                     ngit-patch--whitespace-rules default-rules
                     ngit-patch--whitespace-tabwidth default-tabwidth))))
         (when (and current-path (not attr-loaded)
@@ -214,9 +225,7 @@ file show only when the patch is applied."
         (when (and (> (length line) 0)
                    (or (= (aref line 0) marker)
                        (and (equal mode "fix") (not reverse) (= (aref line 0) ?\s)))
-                   (not (string-prefix-p header line))
-                   (not (string-prefix-p "-- " line))
-                   wanted)
+                   in-hunk wanted)
           (let* ((text (substring line 1))
                  (text (if (string-suffix-p "\n" text) (substring text 0 -1) text))
                  (end (length text))

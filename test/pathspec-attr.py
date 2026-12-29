@@ -82,7 +82,9 @@ NO_SELECTOR = {
                      'unpack-file', 'check-ref-format', 'interpret-trailers', 'notes',
                      'stripspace', 'var', 'bundle', 'init-db', 'stage', 'fsck-objects',
                      'column', 'check-mailmap', 'for-each-repo', 'hook', 'request-pull',
-                     'help', 'refs', 'bugreport', 'diagnose', 'replace'),
+                     'help', 'refs', 'bugreport', 'diagnose', 'replace',
+                     'mailsplit', 'mailinfo', 'patch-id', 'quiltimport', 'range-diff',
+                     'get-tar-commit-id'),
                     'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
