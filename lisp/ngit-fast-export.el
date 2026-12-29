@@ -768,8 +768,18 @@
                            (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
+      (dolist (reset all-tag-resets) (ngit--emit reset))
       (when export-tags
-      (dolist (record all-tag-records)
+      (dolist (record
+               (seq-remove
+                (lambda (record)
+                  (and (not export-all)
+                       (gethash
+                        (ngit-fast-export--map-ref
+                         (concat "refs/tags/"
+                                 (or (nth 4 record) (nth 5 record))) refspecs)
+                        emitted-refs)))
+                all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (message (ngit-fast-export--tag-message
                          (ngit-fast-export--anon-message
@@ -788,7 +798,6 @@
             (ngit--emit "tagger " (ngit-fast-export--anon-ident
                                     (ngit-header tag "tagger")) "\n"))
           (ngit--emit (ngit-fast-export--data-text message) "\n")))))
-      (dolist (reset (nreverse all-tag-resets)) (ngit--emit reset))
       (when all-tag-error
         (let ((oid (car all-tag-error)) (tag (cadr all-tag-error))
               (name (caddr all-tag-error)))
