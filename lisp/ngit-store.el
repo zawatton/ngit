@@ -426,15 +426,27 @@ Honors GIT_DIR.  Signals an error outside a repository."
   (remhash (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo))
            ngit--midx-cache))
 
+(defun ngit--midx-check-fanout (data offset)
+  "Report a decreasing OID fanout in a bounded MIDX chunk."
+  (when (and offset (<= 0 offset) (<= (+ offset 1024) (length data)))
+    (let ((previous 0))
+      (dotimes (i 256)
+        (let ((current (ngit--be32 data (+ offset (* i 4)))))
+          (when (> previous current)
+            (ngit--die (concat "error: oid fanout out of order: fanout[%d] = %x > %x = fanout[%d]\n"
+                               "fatal: multi-pack-index required OID fanout chunk missing or corrupted")
+                       (1- i) previous current i))
+          (setq previous current))))))
+
 (defun ngit--midx-table (repo)
   "Return REPO's checked MIDX table, or nil when it is absent or unsafe."
-  (condition-case nil
+  (condition-case failure
       (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
          (cached (gethash path ngit--midx-cache :uncached)))
     (if (not (eq cached :uncached))
         (unless (eq cached :missing) cached)
       (let ((table
-             (condition-case nil
+             (condition-case failure
                  (let* ((attrs (and (file-exists-p path) (file-attributes path)))
                         (size (and attrs (nth 7 attrs)))
                         (data (and size (ngit-native-read-file path size)))
@@ -446,15 +458,14 @@ Honors GIT_DIR.  Signals an error outside a repository."
                               (equal (substring data 0 4) "MIDX")
                               (= (aref data 4) 1)
                               (= (aref data 5) (if (= ngit-hash-raw 32) 2 1))
-                              (memq chunks '(4 6)) (<= table-end payload)
-                              (equal (ngit-native-hash (substring data 0 payload))
-                                     (substring data payload)))
+                              (memq chunks '(4 6)) (<= table-end payload))
                      (dotimes (i chunks)
                        (let ((at (+ 12 (* i 12))))
                          (push (cons (substring data at (+ at 4))
                                      (+ (* (ngit--be32 data (+ at 4)) #x100000000)
                                         (ngit--be32 data (+ at 8)))) entries)))
                      (setq entries (nreverse entries))
+                     (ngit--midx-check-fanout data (cdr (assoc "OIDF" entries)))
                      (let* ((names (mapcar #'car entries))
                             (pnam (cdar entries)) (fanout (cdr (nth 1 entries)))
                             (oidl (cdr (nth 2 entries))) (ooff (cdr (nth 3 entries)))
@@ -475,13 +486,17 @@ Honors GIT_DIR.  Signals an error outside a repository."
                                   (< oidl ooff) (<= ooff payload)
                                   (= (- oidl fanout) 1024)
                                   (= (- ooff oidl) (* count ngit-hash-raw))
-                                  payload-ok)
+                                  payload-ok
+                                  (equal (ngit-native-hash (substring data 0 payload))
+                                         (substring data payload)))
                          (let ((pack-names (split-string (substring data pnam fanout) "\0" t)))
                            (and (= (length pack-names) pack-count)
                                 (vector pack-names oidl ooff count data)))))))
+               (ngit-fatal (signal (car failure) (cdr failure)))
                (error nil))))
         (puthash path (or table :missing) ngit--midx-cache)
         table)))
+    (ngit-fatal (signal (car failure) (cdr failure)))
     (error nil)))
 
 (defun ngit--midx-find-local-packed (repo bin)

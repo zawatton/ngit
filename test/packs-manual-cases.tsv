@@ -232,3 +232,7 @@ prune-invalid-expiration	prune --expire=bad	reject a malformed expiration date b
 maintenance-invalid-scheduler	maintenance start --scheduler=bogus	reject an invalid scheduler without invoking it
 graph-verify-pruned	commit-graph verify --no-progress	report a missing commit named by an intact graph
 graph-verify-pruned-split	commit-graph verify --shallow --no-progress	report a pruned commit in the tip graph layer
+midx-corrupt-fanout-verify	multi-pack-index verify	stop at the first decreasing object fanout before the checksum test
+midx-corrupt-fanout-log	log -1 --oneline	stop commit traversal when the index has decreasing fanout
+midx-corrupt-fanout-status	status --short	stop status when the index has decreasing fanout
+midx-corrupt-fanout-write	multi-pack-index write	refuse to overwrite an index with decreasing fanout

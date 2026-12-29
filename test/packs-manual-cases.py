@@ -271,6 +271,16 @@ def main():
             prepare_graph(ref, case)
             prepare_graph(ngit, case)
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case.startswith("midx-corrupt-fanout-"):
+            for repo in (ref, ngit):
+                run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
+                path = Path(repo, ".git", "objects", "pack", "multi-pack-index")
+                data = bytearray(path.read_bytes())
+                at = next(int.from_bytes(data[i + 4:i + 12], "big")
+                          for i in range(12, 12 + 12 * data[6], 12) if data[i:i + 4] == b"OIDF")
+                data[at:at + 4] = (400).to_bytes(4, "big")
+                path.chmod(0o644)
+                path.write_bytes(data)
         if case == "midx-repack-delta-order":
             data = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(128))
             for repo in (ref, ngit):
