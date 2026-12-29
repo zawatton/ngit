@@ -138,12 +138,13 @@
      (delete
       (let ((status 0))
         (dolist (arg positionals)
-          (let* ((hex (ngit-rev-parse repo arg))
-                 (ref (concat "refs/replace/" hex)))
-            (if (not (ngit-resolve-ref repo ref))
+          (let* ((hex (condition-case nil (ngit-rev-parse repo arg) (error nil)))
+                 (ref (and hex (concat "refs/replace/" hex))))
+            (if (or (null hex) (not (ngit-resolve-ref repo ref)))
                 (progn
                   (ngit-native-write-stderr
-                   (format "error: replace ref '%s' not found\n" hex))
+                   (if hex (format "error: replace ref '%s' not found\n" hex)
+                     (format "error: failed to resolve '%s' as a valid ref\n" arg)))
                   (setq status 1))
               (ngit-cmd-update-ref repo (list "-d" ref))
               (make-directory (expand-file-name "refs/replace"
