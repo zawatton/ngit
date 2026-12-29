@@ -300,6 +300,9 @@ def one_case(seed, case, ngit, keep):
     perl_log_args = ["log", "-P", "--grep=case \\d+", "--format=%s"]
     perl_log_want = run(["git"] + perl_log_args, path)
     perl_log_got = run([ngit] + perl_log_args, path)
+    perl_grep_args = ["grep", "-P", "-n", "\\d+", "--", "file"]
+    perl_grep_want = run(["git"] + perl_grep_args, path)
+    perl_grep_got = run([ngit] + perl_grep_args, path)
     show_line_args = ["show", "-L1,1:file", "-s", "--format=%s", "right"]
     show_line_want = run(["git"] + show_line_args, path)
     show_line_got = run([ngit] + show_line_args, path)
@@ -377,6 +380,7 @@ def one_case(seed, case, ngit, keep):
             or limited_line_want != limited_line_got
             or reverse_line_want != reverse_line_got
             or perl_log_want != perl_log_got
+            or perl_grep_want != perl_grep_got
             or show_line_want != show_line_got
             or regexp_want != regexp_got or rename_line_want != rename_line_got
             or rename_line_patch_want != rename_line_patch_got
@@ -410,6 +414,7 @@ def one_case(seed, case, ngit, keep):
                        ("log -L limit", limited_line_want, limited_line_got),
                        ("log -L reverse", reverse_line_want, reverse_line_got),
                        ("log -P", perl_log_want, perl_log_got),
+                       ("grep -P", perl_grep_want, perl_grep_got),
                        ("show -L", show_line_want, show_line_got),
                        ("log -L function", function_want, function_got),
                        ("log -L regexp", regexp_want, regexp_got),

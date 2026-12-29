@@ -265,6 +265,15 @@ Files without them can be searched as bytes."
                          (require 'ngit-grep-options)
                          (ngit-grep--read-config entries))))
         (textconv nil) folded opts)
+    (let ((pattern-type (ngit-config-get repo "grep.patternType")))
+      (when pattern-type
+        (setq mode
+              (pcase (downcase pattern-type)
+                ((or "default" "basic") 'basic)
+                ("extended" 'extended)
+                ("fixed" 'fixed)
+                ("perl" 'perl)
+                (_ (ngit--die "fatal: invalid grep.patternType: %s" pattern-type))))))
     (while (and args (not done))
       (setq args (ngit--short-options args "grep" "niwvlcEFGqahzLHoIWPp" "efmABC" '((?O . "--open-files-in-pager"))))
       (let ((a (pop args)) extra)
@@ -278,7 +287,8 @@ Files without them can be searched as bytes."
             (push p patterns) (push pattern-count tokens) (setq pattern-count (1+ pattern-count)))
           (setq pattern-given (and patterns t)))
          ((equal a "--or") nil)
-         ((member a '("--and" "--not" "(" ")"))
+         ((and (member a '("--and" "--not" "(" ")"))
+               (or (not (eq mode 'perl)) (not (member a '("(" ")")))))
           (push (cond ((string= a "--and") 'and) ((string= a "--not") 'not) ((string= a "(") 'open) (t 'close)) tokens))
          ((or (string= a "-e")
               (and (string-prefix-p "-e" a) (> (length a) 2)))
@@ -300,7 +310,8 @@ Files without them can be searched as bytes."
                       "--quiet" "--no-quiet" "--null" "--no-null" "--no-cached"
                       "--count" "--no-count" "--no-ignore-case" "--no-word-regexp"
                       "--no-invert-match" "--no-line-number" "--extended-regexp"
-                      "--fixed-strings" "--basic-regexp" "--perl-regexp"))
+                      "--fixed-strings" "--basic-regexp" "--perl-regexp"
+                      "--no-perl-regexp"))
           (cond ((string= a "--cached") (setq cached t))
                 ((string= a "--ignore-case") (setq icase t))
                 ((string= a "--no-ignore-case") (setq icase nil))
@@ -322,6 +333,8 @@ Files without them can be searched as bytes."
                 ((string= a "--extended-regexp") (setq mode 'extended))
                 ((string= a "--fixed-strings") (setq mode 'fixed))
                 ((string= a "--perl-regexp") (setq mode 'perl))
+                ((string= a "--no-perl-regexp")
+                 (when (eq mode 'perl) (setq mode 'basic)))
                 (t (setq mode 'basic))))
          ((and (string-prefix-p "-" a)
                (not (member a '("-n" "-i" "-w" "-v" "-l" "-c" "-E" "-F" "-G" "-q" "-a" "-h" "-H" "-z" "-P" "-")))

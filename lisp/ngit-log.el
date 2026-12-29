@@ -1274,7 +1274,7 @@ An excluded commit named after the option turns the walk on again
     (setq ngit--grep-pcre-cache (make-hash-table :test 'equal)))
   (let ((key (cons pattern icase)))
     (or (gethash key ngit--grep-pcre-cache)
-        (puthash key (ngit-grep-pcre--compile pattern icase)
+        (puthash key (ngit-grep-pcre--compile pattern icase t)
                  ngit--grep-pcre-cache))))
 
 (defun ngit--grep-compile (opts)
