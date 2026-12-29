@@ -91,6 +91,15 @@ paths
 M 100644 :10 a
 M 100644 :10 d/b
 
+commit refs/heads/main
+mark :2
+author A <a@x> 2 +0000
+committer C <c@x> 2 +0000
+data 1
+z
+from :1
+ls :1 q
+
 done
 EOF
 (cd git-atoms && git fast-import <../atoms-stream >/dev/null 2>../git-atoms.err)

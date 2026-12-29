@@ -462,7 +462,6 @@
               ((string-match "\\`ls \"\\(.+\\)\"\\'" line)
                (let* ((path (ngit-fast-import--unquote-path (match-string 1 line)))
                       (value (gethash path entries)))
-                 (ngit-fast-import--atom-path path)
                  (ngit-fast-import--ls-entry
                   repo path (and value (list (car value) (cdr value))))))
               ((string-prefix-p "N " line)
