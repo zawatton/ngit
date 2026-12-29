@@ -599,7 +599,8 @@
               (setq walk-args (append walk-args '("--topo-order"))))
             (unless (member "--reverse" walk-args)
               (setq walk-args (append walk-args '("--reverse"))))
-            (ngit-inspect--walk repo walk-args t))
+            (ngit-inspect--walk
+             repo (if pathspecs (append walk-args (cons "--" pathspecs)) walk-args) t))
           commits (seq-remove (lambda (c) (gethash (ngit--c-hex c) commit-mark)) commits))
     (setq walk-commits
           (if (or (member "--date-order" args) (member "--author-date-order" args)
