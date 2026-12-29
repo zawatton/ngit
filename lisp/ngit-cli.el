@@ -1417,7 +1417,7 @@ before status prints anything."
                                                '("--sq-quote" "--local-env-vars"))))
                               nil
                             (if (member (car cmd)
-                                        '("ls-remote" "merge-file" "grep" "shortlog"
+                                        '("credential" "ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
                                           "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"

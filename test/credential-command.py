@@ -6,11 +6,11 @@ import subprocess
 import sys
 
 
-def run(command, arguments):
+def run(command, arguments, input_bytes=b""):
     env = os.environ.copy()
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["NGIT_NO_IMAGE"] = "1"
-    return subprocess.run([command, *arguments], input=b"", stdout=subprocess.PIPE,
+    return subprocess.run([command, *arguments], input=input_bytes, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=env, check=False)
 
 
@@ -21,12 +21,16 @@ def main():
     if not git:
         raise SystemExit("git not found in PATH")
     ngit = os.path.abspath(sys.argv[1])
-    cases = (["credential", "capability"], ["credential", "-h"],
-             ["credential", "capability", "extra"])
+    request = b"protocol=https\nhost=example.invalid\n\n"
+    supplied = request.replace(b"\n\n", b"\nusername=fixture-user\npassword=made-up-secret\n\n")
+    cases = ((["credential", "capability"], b""), (["credential", "-h"], b""),
+             (["credential", "capability", "extra"], b""), (["credential", "fill"], b""),
+             (["credential", "fill"], supplied), (["credential", "approve"], request),
+             (["credential", "reject"], request))
     failures = 0
-    for number, arguments in enumerate(cases, 1):
-        expected = run(git, arguments)
-        actual = run(ngit, arguments)
+    for number, (arguments, input_bytes) in enumerate(cases, 1):
+        expected = run(git, arguments, input_bytes)
+        actual = run(ngit, arguments, input_bytes)
         if (expected.returncode, expected.stdout, expected.stderr) == (
                 actual.returncode, actual.stdout, actual.stderr):
             print(f"PASS case {number}: {' '.join(arguments)}")
