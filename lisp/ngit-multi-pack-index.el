@@ -261,8 +261,8 @@
                                (file-name-nondirectory (aref pack 1))) packs))
          (pack-times (mapcar #'ngit-multi-pack-index--pack-time packs))
          (prior (and bitmap (ngit--midx-table repo)))
-         (ranks (and bitmap (ngit-multi-pack-index--pack-priority
-                             repo pack-names (and prior (aref prior 0)))))
+         (ranks (ngit-multi-pack-index--pack-priority
+                 repo pack-names (and prior (aref prior 0))))
          (explicit-id
           (and preferred-pack
                (cl-position (if (string-suffix-p ".pack" preferred-pack)
@@ -322,8 +322,7 @@
                              (let ((ta (nth (cadr a) pack-times))
                                    (tb (nth (cadr b) pack-times)))
                                (if (= ta tb)
-                                   (if ranks (< (nth (cadr a) ranks) (nth (cadr b) ranks))
-                                     (< (cadr a) (cadr b)))
+                                   (< (nth (cadr a) ranks) (nth (cadr b) ranks))
                                  (> ta tb))))))))))
     (let ((last nil))
       (dolist (row rows)

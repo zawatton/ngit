@@ -377,6 +377,22 @@ def main():
             prepare_graph(ref, case)
             prepare_graph(ngit, case)
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case in ("midx-tied-pack-discovery", "midx-repack-tied-pack-discovery"):
+            blob = (bytes(range(100)) + b"pairs for test 0") * 40
+            size = len(blob)
+            entry = bytearray([0xb0 | (size & 15)])
+            size >>= 4
+            while size:
+                entry.append((size & 127) | (128 if size >> 7 else 0))
+                size >>= 7
+            for level in (0, 1, 2, 6, 9):
+                body = b"PACK" + struct.pack(">II", 2, 1) + entry + zlib.compress(blob, level)
+                pack_input = body + hashlib.sha1(body).digest()
+                for repo in (ref, ngit):
+                    run(GIT, repo, ["index-pack", "--stdin"], pack_input).check_returncode()
+            for repo in (ref, ngit):
+                for path in Path(repo, ".git", "objects", "pack").glob("*"):
+                    os.utime(path, (1234, 1234))
         if case.startswith("midx-corrupt-fanout-") or case == "midx-corrupt-pack-id":
             chunk = b"OOFF" if case == "midx-corrupt-pack-id" else b"OIDF"
             for repo in (ref, ngit):

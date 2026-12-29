@@ -80,6 +80,8 @@ commit-graph-12	commit-graph verify --shallow	shallow repository
 commit-graph-13	commit-graph verify --object-dir=<dir>	linked worktree object directory
 commit-graph-14	commit-graph verify --bad	unknown option
 midx-01	multi-pack-index write	several packs
+midx-tied-pack-discovery	multi-pack-index write	equal pack modification times assign duplicate objects to the first discovered pack
+midx-repack-tied-pack-discovery	repack --write-midx -n -q	repack also assigns duplicate objects in tied packs by discovery order
 midx-02	multi-pack-index write --stdin-packs	pack names on stdin
 midx-03	multi-pack-index write --preferred-pack=<pack-id>	unknown preferred pack warning
 midx-04	multi-pack-index write --no-progress	progress disabled
