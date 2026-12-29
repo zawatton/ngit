@@ -38,8 +38,9 @@
                         (lambda (a b) (string< (aref (aref a 0) 0)
                                                (aref (aref b 0) 0)))))
     (dolist (c changes)
-      (when (or (= (aref c 1) ?A)
-                (and allow-renames (= (aref c 1) ?M)))
+      ;; A copy or rename destination must be a newly added path.  An M
+      ;; record may supply a modified source, but Git keeps it an M itself.
+      (when (= (aref c 1) ?A)
         (let* ((target (ngit--spec (aref c 0) (aref c 4) (or (aref c 5)
                                                              (and (aref c 7) (ngit-hash-blob (aref c 7))))))
                (best nil) (best-score -1))

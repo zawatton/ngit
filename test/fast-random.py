@@ -59,6 +59,19 @@ with open(os.path.join(source, copy_source), "wb") as f:
     f.write(b"x\n")
 check(call(["git", "add", copy_source], source), "copy source add")
 check(call(["git", "commit", "-q", "-m", "copy-source"], source), "copy source commit")
+# Repeated -C may copy from unchanged files, but a modified destination stays
+# an M even when its new blob exactly matches another path.
+copy_unchanged = "copy-unchanged-%d" % seed
+copy_modified = "copy-modified-%d" % seed
+for path, content in ((copy_unchanged, b"shared\n"), (copy_modified, b"old\n")):
+    with open(os.path.join(source, path), "wb") as f:
+        f.write(content)
+check(call(["git", "add", copy_unchanged, copy_modified], source), "copy destination setup")
+check(call(["git", "commit", "-q", "-m", "copy-destination-setup"], source), "copy destination base")
+with open(os.path.join(source, copy_modified), "wb") as f:
+    f.write(b"shared\n")
+check(call(["git", "add", copy_modified], source), "copy destination update")
+check(call(["git", "commit", "-q", "-m", "copy-destination-update"], source), "copy destination update commit")
 commit_count = rng.randrange(1, 5)
 for index in range(commit_count):
     tracked = [p.decode("utf-8") for p in
