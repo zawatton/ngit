@@ -146,7 +146,7 @@
     (dotimes (i 4) (ptr-write-u8 addr (+ 4 i) (nth i parts)))
     owner))
 
-(defun ngit-daemon--listen (host port reuse base strict folders enabled export-all)
+(defun ngit-daemon--listen (host port reuse pid-file base strict folders enabled export-all)
   "Listen on HOST and PORT and serve requests sequentially."
   (let* ((address (ngit-daemon--sockaddr host port))
          (fd (syscall-direct 41 2 524289 0 0 0 0))
@@ -162,15 +162,19 @@
             (when (< rc 0) (ngit--die "fatal: daemon bind failed (errno %d)" (- rc))))
           (let ((rc (syscall-direct 50 fd 16 0 0 0 0)))
             (when (< rc 0) (ngit--die "fatal: daemon listen failed (errno %d)" (- rc))))
-          (while t
-            (let ((client (syscall-direct 43 fd 0 0 0 0 0)))
-              (cond ((= client -4) nil)
-                    ((< client 0) (ngit--die "fatal: daemon accept failed (errno %d)" (- client)))
-                    (t
-                     (ngit-daemon--handle
-                      (vector 'ngit-transport 0 client client nil nil nil nil nil)
-                      base strict folders enabled export-all)
-                     (ngit-native-fd-close client))))))
+          (when pid-file
+            (with-temp-file pid-file (insert (number-to-string (emacs-pid)) "\n")))
+          (unwind-protect
+              (while t
+                (let ((client (syscall-direct 43 fd 0 0 0 0 0)))
+                  (cond ((= client -4) nil)
+                        ((< client 0) (ngit--die "fatal: daemon accept failed (errno %d)" (- client)))
+                        (t
+                         (ngit-daemon--handle
+                          (vector 'ngit-transport 0 client client nil nil nil nil nil)
+                          base strict folders enabled export-all)
+                         (ngit-native-fd-close client)))))
+            (when (and pid-file (file-exists-p pid-file)) (delete-file pid-file))))
       (nl-ffi-memory-release address)
       (nl-ffi-memory-release option)
       (when (>= fd 0) (ngit-native-fd-close fd)))))
@@ -179,7 +183,7 @@
   "Serve Git daemon requests in inetd or loopback listener mode."
   (let ((base default-directory) (inetd nil) (strict nil) (export-all nil)
         (enabled '("git-upload-pack")) (overrides '("receivepack"))
-        (folders nil) (listen "0.0.0.0") (port 9418) reuse)
+        (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file)
     (while args
       (let ((arg (pop args)))
         (cond
@@ -190,6 +194,10 @@
          ((equal arg "--export-all") (setq export-all t))
          ((equal arg "--strict-paths") (setq strict t))
          ((equal arg "--reuseaddr") (setq reuse t))
+         ((equal arg "--pid-file")
+          (setq pid-file (or (pop args) (ngit--option-missing "daemon" arg))))
+         ((string-prefix-p "--pid-file=" arg)
+          (setq pid-file (substring arg (length "--pid-file="))))
          ((equal arg "--base-path-relaxed") nil)
          ((equal arg "--base-path")
           (setq base (or (pop args) (ngit--option-missing "daemon" arg))))
@@ -247,7 +255,7 @@
         (let ((conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
           (unless (= 0 (ngit-daemon--handle conn base strict folders enabled export-all))
             (ngit--die-with 1 "fatal: daemon request failed")))
-      (ngit-daemon--listen listen port reuse base strict folders enabled export-all))))
+      (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all))))
 
 (provide 'ngit-daemon)
 ;;; ngit-daemon.el ends here
