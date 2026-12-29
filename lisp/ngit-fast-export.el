@@ -864,8 +864,7 @@
                              (ngit-fast-export--parent-mark repo path-commit-mark (cdr entry))))))
           (when (and (not tag-ref-p)
                      (if path-items
-                         (and (ngit-fast-export--path-present-p repo hex path-items)
-                              (not (gethash mapped-ref emitted-refs))
+                         (and (not (gethash mapped-ref emitted-refs))
                               (or (null mark) (not (gethash hex new-commit-ids))
                                   (not (equal ref (gethash hex branch-destination)))))
                        (or (null mark) (not (gethash hex new-commit-ids))
