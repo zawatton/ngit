@@ -603,8 +603,10 @@ Missing promised commits, trees, and tags have no local outgoing edges."
           (ngit-maint--write-repack-bitmap repo (concat base "-" sha ".idx"))))
       (dolist (batch batches)
         (when batch
-          (let ((ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
-              (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas)))
+          ;; Cruft packing keeps reusable entries even when the reachable
+          ;; pass was told to regenerate compressed objects or deltas.
+          (let ((ngit-pack--no-reuse-objects nil)
+                (ngit-pack--no-reuse-deltas nil))
             (setq sha (ngit-pack-write repo batch base window depth t)))
           (push (concat base "-" sha) new)
           (ngit-maint--write-pack-mtimes repo base sha mtimes)

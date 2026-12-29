@@ -270,6 +270,13 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
+        if case == "repack-cruft-reuse-compressed":
+            for extra in (b"one", b"two"):
+                run(GIT, ref, ["hash-object", "-w", "--stdin"],
+                    b"reusable cruft content\n" * 32 + extra).check_returncode()
+            run(GIT, ref, ["-c", "pack.compression=1", "repack", "--cruft", "-d", "-q"]).check_returncode()
+            shutil.rmtree(ngit)
+            shutil.copytree(ref, ngit)
         if case == "repack-unpack-retiring-cruft":
             blob = run(GIT, ref, ["hash-object", "-w", "--stdin"], b"unreachable in a cruft pack")
             blob.check_returncode()

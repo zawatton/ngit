@@ -255,3 +255,4 @@ graph-filtered-repack-fanout	repack -a --cruft --pack-kept-objects --filter=blob
 repack-recompress-full	repack -a -F -q	search path-aware deltas and recompress reachable objects
 repack-recompress-cruft	repack --cruft -F -q	recompress the reachable pack during a cruft repack
 repack-unpack-retiring-cruft	repack -A -d --write-midx --unpack-unreachable=1600001000 -q	write retained unreachable objects loose using the retiring pack's modification time
+repack-cruft-reuse-compressed	repack -F --cruft -q	reuse compressed cruft entries while regenerating the reachable pack
