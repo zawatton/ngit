@@ -462,7 +462,7 @@
             ((string-match-p "\\`[[:space:]]" line)
              (ngit-update-ref--fatal "whitespace before command: %s\n" line))
             (t (ngit-update-ref--fatal "unknown command: %s\n" line))))
-         (record (line)
+         (take-line (line)
            (cond
             (labels
              (let ((label (pop labels)))
@@ -501,7 +501,7 @@
                  (ngit-update-ref--fatal "unknown command: %s" line))))))
       (unwind-protect
           (progn
-            (ngit-native-map-stdin-records (if nul "\0" "\n") #'record #'partial)
+            (ngit-native-map-stdin-records (if nul "\0" "\n") #'take-line #'partial)
             (when labels (partial ""))
             (setq eof t)
             (cond

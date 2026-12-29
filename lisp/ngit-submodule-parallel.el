@@ -313,7 +313,7 @@ Files, not pipes: a process that a filter leaves behind cannot block us."
         ;; [ITEM MESSAGES CONNECTION (STDOUT . STDERR)], oldest first.
         (pending nil) (running 0))
     (cl-labels
-        ((record (code)
+        ((note-result (code)
            (when (= code 128) (ngit-submodule--quit 128))
            (unless (= code 0) (setq status code)))
          (finish ()
@@ -339,7 +339,7 @@ Files, not pipes: a process that a filter leaves behind cannot block us."
                                    (ngit-submodule--full repo (plist-get item :path))
                                    (plist-get item :display) options
                                    (plist-get options :quiet))))
-                   (record result))))))
+                   (note-result result))))))
          (drain ()
            (while pending (finish))))
       (unwind-protect
@@ -357,7 +357,7 @@ Files, not pipes: a process that a filter leaves behind cannot block us."
                  ((eq plan 'barrier)
                   ;; The serial code checks again and prints for itself.
                   (drain)
-                  (record (ngit-submodule--update-one repo item options)))
+                  (note-result (ngit-submodule--update-one repo item options)))
                  ((eq plan 'current)
                   (if pending
                       (setq pending

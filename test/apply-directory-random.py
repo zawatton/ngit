@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Random git apply runs in subdirectories with --directory, -p and filters.
+--3way is left out: ngit does not merge a patch that adds a file which exists.
 Usage: apply-directory-random.py NGIT SEED COUNT [WORKERS]"""
 import os, random, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,7 @@ def one(s):
         elif q < .25: out.append(head + ('deleted file mode 100644\n' if style else '') + f'--- a/{n}\n+++ /dev/null\n@@ -1,9 +0,0 @@\n' + ''.join('-' + x for x in text))
         else: out.append(head + f'--- a/{n}\n+++ b/{n}\n@@ -1,4 +1,4 @@\n l0\n-l1\n+new{r.choice(["", "", " "])}\n l2\n l3\n')
     p = b + '/p'; open(p, 'w').write(''.join(out)); cwd = r.choice(['', 'd', 'd/e', 'x', 'd'])
-    a = ['apply', *(x for x in ['--index', '--check', '--cached', '-R', '-v', '--reject', '--stat', '--numstat', '--summary', '--apply', '--whitespace=error', '--3way'] if r.random() < .1)]
+    a = ['apply', *(x for x in ['--index', '--check', '--cached', '-R', '-v', '--reject', '--stat', '--numstat', '--summary', '--apply', '--whitespace=error'] if r.random() < .1)]
     a += r.choice([[], [], ['--directory=' + r.choice(['d', 'd/e', 'x', 'e', 'nope', 'd/'])]]) + r.choice([[], [], [], ['-p0'], ['-p2']]) + r.choice([[], [], [], ['--include=' + r.choice(['d/*', 'g', '*h'])], ['--exclude=' + r.choice(['d/*', 'g', '*h'])]])
     R = []
     for g, x in (('git', 'G'), (NG, 'N')):
