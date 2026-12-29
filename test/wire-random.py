@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Compare git:// ls-remote with Git over local loopback.
+
+Usage: wire-random.py NGIT --seeds S[,S2|A-B] --seconds N [--keep]
+"""
+import argparse
+import os
+import random
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+REAP = "/tmp/reap.py"
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
+           GIT_AUTHOR_NAME="Wire Test", GIT_AUTHOR_EMAIL="wire@example.invalid",
+           GIT_COMMITTER_NAME="Wire Test", GIT_COMMITTER_EMAIL="wire@example.invalid")
+OPTIONS = [[], ["--heads"], ["--tags"], ["--refs"], ["--symref"],
+           ["--heads", "--symref"], ["--tags", "--refs"], ["-q"], ["--exit-code"]]
+
+
+def seeds(value):
+    result = []
+    for part in value.split(","):
+        if "-" in part:
+            first, last = map(int, part.split("-", 1))
+            result.extend(range(first, last + 1))
+        else:
+            result.append(int(part))
+    return result
+
+
+def run(argv, env=ENV, timeout=20):
+    return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=timeout)
+
+
+def git_stderr(result):
+    return re.sub(rb"(?:^|\n)reap\.py: collected [0-9]+ orphans\n?$", b"", result.stderr)
+
+
+def setup_case(git, home, rng, keep):
+    # The shell owns repository creation and enters a fresh mktemp directory.
+    branch = rng.choice(["main", "topic", "feature/x", "café"])
+    tag = rng.choice(["v1", "release/one", "été"])
+    script = r'''cd "$(mktemp -d)" || exit 1
+repo="$PWD/repo.git"
+work="$PWD/work"
+gitcmd() { python3 "$REAP" "$WIRE_GIT" "$@"; }
+gitcmd init --bare --quiet "$repo" || exit 1
+gitcmd init --quiet -b "$WIRE_BRANCH" "$work" || exit 1
+gitcmd -C "$work" config user.name "Wire Test" || exit 1
+gitcmd -C "$work" config user.email wire@example.invalid || exit 1
+printf '%s\n' "$WIRE_SEED" > "$work/file"
+gitcmd -C "$work" add file || exit 1
+gitcmd -C "$work" commit --quiet -m initial || exit 1
+gitcmd -C "$work" tag "$WIRE_TAG" || exit 1
+gitcmd -C "$work" push --quiet "$repo" "HEAD:refs/heads/$WIRE_BRANCH" || exit 1
+gitcmd -C "$work" push --quiet --tags "$repo" || exit 1
+printf '%s\n' "$PWD"
+'''
+    env = dict(ENV, HOME=home, REAP=REAP, WIRE_GIT=git, WIRE_BRANCH=branch,
+               WIRE_TAG=tag, WIRE_SEED=str(rng.randrange(1000000)))
+    result = subprocess.run(["bash", "-c", script], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    if result.returncode:
+        raise RuntimeError("repository setup failed: " + result.stderr.decode("utf-8", "replace"))
+    root = result.stdout.decode().strip()
+    return root, (lambda: shutil.rmtree(root, ignore_errors=True))
+
+
+def snapshot(root):
+    result = {}
+    for base, dirs, files in os.walk(os.path.join(root, "repo.git")):
+        dirs.sort(); files.sort()
+        for name in files:
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root)
+            with open(path, "rb") as stream:
+                result[rel] = stream.read()
+    return result
+
+
+def one(seed, case, ngit, git, home, keep):
+    rng = random.Random(seed * 1000003 + case)
+    root, cleanup = setup_case(git, home, rng, keep)
+    preserve = False
+    try:
+        port_sock = socket.socket()
+        port_sock.bind(("127.0.0.1", 0))
+        port = port_sock.getsockname()[1]
+        port_sock.close()
+        before = snapshot(root)
+        server = os.path.join(os.path.dirname(__file__), "wire-daemon-once.py")
+        ready = os.path.join(root, "server-ready")
+        daemon = subprocess.Popen([sys.executable, server, root, str(port), git, REAP, ready],
+                                  env=dict(ENV, HOME=home),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        ready_deadline = time.monotonic() + 5
+        while not os.path.exists(ready) and time.monotonic() < ready_deadline:
+            time.sleep(0.01)
+        if not os.path.exists(ready):
+            daemon.kill(); daemon.wait()
+            return False, "server did not become ready"
+        url = "git://127.0.0.1:%d/repo.git" % port
+        options = list(rng.choice(OPTIONS))
+        ref = run([sys.executable, REAP, git, "ls-remote", *options, url],
+                  dict(ENV, HOME=home))
+        ref_error = git_stderr(ref)
+        ngit_run = run([ngit, "ls-remote", *options, url], dict(ENV, HOME=home,
+                         NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
+        try:
+            daemon.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            daemon.kill(); daemon.wait()
+            return False, "server timed out"
+        after = snapshot(root)
+        same = (ref.returncode == ngit_run.returncode and ref.stdout == ngit_run.stdout
+                and ref_error == ngit_run.stderr and before == after)
+        detail = ("options=%r git=(%d,%r,%r) ngit=(%d,%r,%r)" %
+                  (options, ref.returncode, ref.stdout[:120], ref_error[:160],
+                   ngit_run.returncode, ngit_run.stdout[:120], ngit_run.stderr[:160]))
+        preserve = keep and not same
+        if preserve:
+            detail += " folder=" + root
+        return same, detail
+    finally:
+        if not preserve:
+            cleanup()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", required=True)
+    parser.add_argument("--seconds", type=int, required=True)
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    git = shutil.which("git")
+    ngit = os.path.abspath(args.ngit)
+    if not git:
+        parser.error("git was not found in PATH")
+    if args.seconds < 1:
+        parser.error("--seconds must be positive")
+    home = tempfile.mkdtemp(prefix="wire-home-")
+    initial = seeds(args.seeds)
+    start = time.monotonic()
+    cases = 0
+    failures = 0
+    next_seed = 0
+    try:
+        while time.monotonic() - start < args.seconds:
+            seed = initial[next_seed % len(initial)] + next_seed // len(initial)
+            next_seed += 1
+            cases += 1
+            try:
+                same, detail = one(seed, cases, ngit, git, home, args.keep)
+            except Exception as error:
+                same, detail = False, str(error)
+            if not same:
+                failures += 1
+                print("seed=%d case=%d %s" % (seed, cases, detail), flush=True)
+                if not args.keep:
+                    break
+        print("wire-random: %d cases, %d differences" % (cases, failures))
+        return 1 if not cases or failures else 0
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
