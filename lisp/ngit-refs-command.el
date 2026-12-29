@@ -9,7 +9,7 @@
      ((equal sub "verify")
       (when (and args (not (member (car args) '("--strict" "--no-strict" "--verbose" "--no-verbose" "-h"))))
         (ngit--die-with 129 "usage: 'git refs verify' takes no arguments"))
-      (let ((verbose nil))
+      (let ((verbose nil) (bad nil))
         (dolist (arg args)
           (cond
            ((equal arg "--verbose") (setq verbose t))
@@ -24,7 +24,18 @@
           (ngit-native-write-stderr "Checking references consistency\n")
           (dolist (ref (ngit-list-refs repo "refs/"))
             (ngit-native-write-stderr (format "Checking %s\n" (car ref)))))
-        0))
+        (ngit-list-refs repo "refs/"
+                        (lambda (name reason)
+                          (when (eq reason 'name)
+                            (push (cons name reason) bad))
+                          nil))
+        (dolist (entry (nreverse bad))
+          (when (eq (cdr entry) 'name)
+              (ngit-native-write-stderr
+               (format "error: %s: badRefName: invalid refname format\n"
+                       (ngit-refname-text (car entry)))))
+        )
+        (if bad 255 0)))
      ((equal sub "migrate")
       (let ((format nil) (dry-run nil))
         (while args
@@ -54,14 +65,20 @@
           (ngit--die-with 255 "error: repository already uses 'files' format"))
          (t (ngit--die-with 255 "error: unknown ref storage format '%s'" format)))))
      ((equal sub "-h") (ngit--option-help "refs"))
-     ((and sub (string-prefix-p "-" sub))
-      (ngit-native-write-stderr
-       (format "error: unknown option `%s'\n"
-               (if (string-prefix-p "--" sub) (substring sub 2) (substring sub 1))))
+     (sub
       (require 'ngit-cli-usage)
+      (ngit-native-write-stderr
+       (if (string-prefix-p "-" sub)
+           (format "error: unknown option `%s'\n"
+                   (if (string-prefix-p "--" sub) (substring sub 2) (substring sub 1)))
+         (format "error: unknown subcommand: `%s'\n" sub)))
       (ngit-native-write-stderr (ngit-cli--usage-text "refs"))
       (ngit--die-with 129 ""))
-     (t (ngit--option-help "refs")))))
+     (t
+      (require 'ngit-cli-usage)
+      (ngit-native-write-stderr "error: need a subcommand\n")
+      (ngit-native-write-stderr (ngit-cli--usage-text "refs"))
+      (ngit--die-with 129 "")))))
 
 (provide 'ngit-refs-command)
 ;;; ngit-refs-command.el ends here
