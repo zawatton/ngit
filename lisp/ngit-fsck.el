@@ -526,7 +526,8 @@ Do not replace a file already present there."
     (unless (file-exists-p path)
       (make-directory directory t)
       (let ((object (ngit-read-object repo (ngit-unhex hex))))
-        (ngit-write-file path (cdr object) t)))))
+        (ngit-write-file path (if (eq type 'commit) (concat hex "\n")
+                                (cdr object)) t)))))
 
 (defun ngit-cmd-fsck (repo args)
   "Check REPO's object database using git-fsck-compatible ARGS."

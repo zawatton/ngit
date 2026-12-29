@@ -999,6 +999,23 @@ table in NeLisp, so callers look lists up instead of iterating)."
 (defvar ngit--replace-presence-cache (make-hash-table :test 'equal)
   "Cached presence of replacement refs, keyed by common directory and base.")
 
+(defvar ngit--replace-refs-cache (make-hash-table :test 'equal)
+  "Replacement-ref maps, read once per repository and replacement namespace.")
+
+(defun ngit--replace-ref-map (repo base)
+  "Return the cached replacement map for REPO and BASE."
+  (let* ((key (cons (ngit-repo-commondir repo) base))
+         (map (gethash key ngit--replace-refs-cache 'missing)))
+    (if (not (eq map 'missing)) map
+      (setq map (make-hash-table :test 'equal))
+      (dolist (entry (ngit-list-refs repo (file-name-as-directory base)))
+        (let ((ref (car entry)))
+          (when (string-prefix-p (file-name-as-directory base) ref)
+            (puthash (substring ref (length (file-name-as-directory base)))
+                     (cadr entry) map))))
+      (puthash key map ngit--replace-refs-cache)
+      map)))
+
 (defun ngit--replace-refs-present-p (repo base)
   "Return non-nil when BASE has replacement refs in REPO.
 The filesystem scan is performed once per process and repository. Ref writes
@@ -1023,7 +1040,8 @@ invalidate this result through `ngit--replace-cache-invalidate'."
   (let ((base (or (getenv "GIT_REPLACE_REF_BASE") "refs/replace")))
     (when (string-prefix-p (file-name-as-directory base) ref)
       (remhash (cons (ngit-repo-commondir repo) base)
-               ngit--replace-presence-cache))))
+               ngit--replace-presence-cache)
+      (remhash (cons (ngit-repo-commondir repo) base) ngit--replace-refs-cache))))
 
 (defun ngit--replace-object (repo hex object)
   "Return OBJECT after applying a replacement ref for HEX, when enabled."
@@ -1033,8 +1051,10 @@ invalidate this result through `ngit--replace-cache-invalidate'."
             (member hex ngit--replace-stack)
             (not (ngit--replace-refs-present-p repo base)))
         object
-      (let ((replacement (ngit-resolve-ref repo ref)))
-        (if (or (null replacement) (equal replacement hex)) object
+      (let ((replacement (gethash hex (ngit--replace-ref-map repo base))))
+        (if (null replacement) object
+          (when (equal replacement hex)
+            (ngit--die "fatal: replace depth too high for object %s" hex))
           (let ((ngit--replace-stack (cons hex ngit--replace-stack)))
             (ngit-read-object repo (ngit-unhex replacement))))))))
 

@@ -9,7 +9,8 @@
 
 (defun ngit-replace--type (repo hex)
   "Return the object type for HEX in REPO with replacements disabled."
-  (let ((ngit--replace-stack (cons hex ngit--replace-stack)))
+  (let ((ngit--replace-stack (cons hex ngit--replace-stack))
+        (ngit--replace-disabled t))
     (car (ngit-read-object repo (ngit-unhex hex)))))
 
 (defun ngit-replace--list (repo format pattern)
@@ -78,7 +79,7 @@
          (new nil))
     (ngit-write-file path (cdr raw))
     (unless (zerop (ngit-editor-run repo path))
-      (ngit--die-with 1 "fatal: editor failed"))
+      (ngit--die-with 255 "error: editing object file failed"))
     (with-temp-buffer
       (insert-file-contents-literally path)
       (setq new (ngit-hex (ngit-write-object repo (symbol-name (car raw))
@@ -127,6 +128,8 @@
       (ngit--die-with 129 ""))
     (when (and list-mode (not (member format '("short" "medium" "long"))))
       (ngit--die-with 255 "error: invalid replace format '%s'\nvalid formats are 'short', 'medium' and 'long'" format))
+    (when (and (null args) (null positionals) (not (or list-mode delete edit graft convert)))
+      (setq list-mode t))
     (cond
      (convert (ngit-replace--convert-grafts repo force))
      (edit (ngit-replace--edit repo positionals force))
@@ -151,9 +154,14 @@
       (let* ((original (ngit-rev-parse repo (car positionals)))
              (replacement (ngit-rev-parse repo (cadr positionals)))
              (ref (concat "refs/replace/" original)))
-        (unless (equal (ngit-replace--type repo original)
-                       (ngit-replace--type repo replacement))
-          (ngit--die-with 128 "error: objects must be of the same type"))
+        (let ((original-type (ngit-replace--type repo original))
+              (replacement-type (ngit-replace--type repo replacement)))
+          (unless (equal original-type replacement-type)
+            (ngit--die-with 128
+                            (concat "error: Objects must be of the same type.\n"
+                                    "'%s' points to a replaced object of type '%s'\n"
+                                    "while '%s' points to a replacement object of type '%s'.")
+                            (car positionals) original-type (cadr positionals) replacement-type)))
         (when (and (not force) (ngit-resolve-ref repo ref))
           (ngit--die-with 255 "error: replace ref '%s' already exists" ref))
         (ngit-cmd-update-ref repo (list ref replacement))))
