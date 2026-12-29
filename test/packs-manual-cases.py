@@ -238,6 +238,16 @@ def main():
         if case == "index-pack-prefix":
             for repo in (ref, ngit):
                 Path(repo, ".git", "objects", "pack", "truncated.pack").write_bytes(command_inputs[case])
+        if case == "midx-bitmap-incomplete":
+            for repo in (ref, ngit):
+                root = run(GIT, repo, ["rev-parse", "HEAD"]).stdout
+                packed = run(GIT, repo, ["pack-objects", ".git/objects/pack/partial"], root)
+                packed.check_returncode()
+                command_inputs[case] = b"partial-" + packed.stdout.strip() + b".idx\n"
+        if case == "repack-midx-before-expire":
+            for repo in (ref, ngit):
+                run(GIT, repo, ["repack", "-adq"]).check_returncode()
+                run(GIT, repo, ["prune", "--expire=now"]).check_returncode()
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

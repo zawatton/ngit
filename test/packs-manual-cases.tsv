@@ -171,3 +171,5 @@ midx-repack-unknown-geometry	multi-pack-index repack --geometric=2	geometric is 
 unpack-limit-suffix	unpack-objects -q --max-input-size=100	input limit counts consumed pack bytes and excludes the suffix
 unpack-limit-prefix	unpack-objects -q --max-input-size=28	input limit preserves earlier complete entries
 index-pack-prefix	index-pack --strict .git/objects/pack/truncated.pack	a truncated final zlib stream reports early EOF
+midx-bitmap-incomplete	multi-pack-index write --stdin-packs --bitmap	an incomplete bitmap does not publish its index
+repack-midx-before-expire	repack -ad --filter=blob:none --write-midx -q	failed preferred pack selection keeps the input packs

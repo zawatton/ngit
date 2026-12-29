@@ -794,6 +794,7 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | multi-pack-index repack and expire | Reject decreasing fanout before acting on the index's pack and offset mappings. |
 | unpack-objects | Apply the input-size limit as the pack is consumed. An input limit or a later damaged entry still leaves earlier objects that were successfully resolved. |
 | index-pack | If inflation consumes all the remaining input and still needs bytes, report early EOF. |
+| bitmap writes | Check that every selected commit has full object closure before publishing the bitmap. Pack bitmaps use pack-offset order and the pack checksum. |
 
 * Tests
 

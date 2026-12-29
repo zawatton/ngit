@@ -156,7 +156,12 @@
                (positions nil))
           (dolist (oid closure)
             (let ((at (gethash (ngit-unhex oid) pseudo-at)))
-              (when at (push at positions))))
+              (unless at
+                (ngit-native-write-stderr
+                 (format "warning: Failed to write bitmap index. Packfile doesn't have full closure (object %s is missing)\n"
+                         oid))
+                (ngit--die-with 1 "error: could not write multi-pack bitmap"))
+              (push at positions)))
           (setq positions (nreverse positions)
                 body (concat body
                              (ngit-pack--u32 (or (cl-position row objects :test #'equal) 0))
@@ -168,6 +173,20 @@
       (setq body (concat body (make-string (* 4 object-count) 0)))
       (let ((data (concat bitmap-header body)))
         (concat data (ngit-native-hash data))))))
+
+(defun ngit-multi-pack-index--write-pack-bitmap (repo index)
+  "Write a reachability bitmap for the pack described by INDEX."
+  (let* ((pack (ngit--open-pack index))
+         (path (aref pack 0))
+         (objects (mapcar (lambda (entry) (list (aref entry 0) 0 (aref entry 2)))
+                          (ngit-pack--idx-info pack)))
+         (pseudo (ngit-multi-pack-index--pseudo-pack objects 0))
+         (checksum (ngit-native-read-bytes path (- (ngit-native-file-size path) ngit-hash-raw)
+                                            ngit-hash-raw))
+         (data (ngit-multi-pack-index--bitmap repo (list pack) objects pseudo checksum))
+         (target (concat (file-name-sans-extension index) ".bitmap"))
+         (lock (ngit-repo-lock repo target)))
+    (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))))
 
 (defun ngit-multi-pack-index--pack-time (pack)
   (time-convert (file-attribute-modification-time

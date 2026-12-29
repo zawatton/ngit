@@ -29,6 +29,15 @@
 (defvar ngit-maint--force-repack nil)
 (defvar ngit-maint--preserve-repack-midx nil)
 (defvar ngit-maint--max-repack-cruft-size nil)
+(defvar ngit-maint--defer-pack-retirement nil)
+(defvar ngit-maint--repack-produced nil)
+
+(declare-function ngit-multi-pack-index--write-pack-bitmap "ngit-multi-pack-index" (repo index))
+
+(defun ngit-maint--write-repack-bitmap (repo index)
+  (require 'ngit-multi-pack-index)
+  (ngit-multi-pack-index--write-pack-bitmap repo index))
+
 (defvar ngit-maint--delta-islands nil)
 
 ;;;; Files and object listings
@@ -504,13 +513,14 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 (defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size all delete)
   "Write reachable and unexpired unreachable objects to separate packs."
   (let* ((reachable-all (ngit-maint--reachable repo t))
-         (all-oids (ngit-maint--filter-repack-oids repo (ngit-pack-all-oids repo)))
+         (all-oids (ngit-pack-all-oids repo))
          (reachable-set (make-hash-table :test 'equal))
-         (reachable (seq-filter (lambda (hex) (member hex reachable-all)) all-oids))
+         (reachable (ngit-maint--filter-repack-oids
+                     repo (seq-filter (lambda (hex) (member hex reachable-all)) all-oids)))
          (loose-set (make-hash-table :test 'equal))
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
-         new sha)
+         new sha primary)
     (dolist (hex reachable-all) (puthash hex t reachable-set))
     (dolist (hex (ngit-pack-loose-oids repo))
       (unless (ngit--find-packed repo (ngit-unhex hex))
@@ -532,12 +542,11 @@ Missing promised commits, trees, and tags have no local outgoing edges."
           (setq sha (ngit-pack-write repo reachable base window depth t)))
         (aset repo 3 nil)
         (ngit--midx-forget repo)
+        (setq primary sha)
         (push (concat base "-" sha) new)
         (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
         (when ngit-maint--write-pack-bitmap
-          (ngit-write-file (concat base "-" sha ".bitmap") "" nil nil #o444))
-        (when ngit-maint--repack-filter
-          (ngit-write-file (concat base "-" sha ".promisor") "" nil nil #o444)))
+          (ngit-maint--write-repack-bitmap repo (concat base "-" sha ".idx"))))
       (dolist (batch batches)
         (when batch
           (let ((ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
@@ -548,14 +557,17 @@ Missing promised commits, trees, and tags have no local outgoing edges."
           (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
         ))
       (ngit-maint--invalidate-packs repo (not (and delete all)))
-      (when (and delete all)
+      (when ngit-maint--defer-pack-retirement
+        (setq ngit-maint--repack-produced (append new ngit-maint--repack-produced)))
+      (when (and delete all (not ngit-maint--defer-pack-retirement))
         (dolist (pack old)
           (unless (or (member pack new) (equal pack ngit-maint--kept-pack))
             (ngit-maint--remove-pack pack))))
       (ngit-maint--invalidate-packs repo (not (and delete all)))
-      (when (and delete all) (ngit-maint--prune-packed repo nil))
+      (when (and delete all (not ngit-maint--defer-pack-retirement))
+        (ngit-maint--prune-packed repo nil))
       (unless (or quiet reachable) (ngit--emit "Nothing new to pack.\n"))
-      sha)))
+      (or primary sha))))
 
 (defun ngit-maint--repack-no-cruft (repo cutoff quiet window depth &optional delete)
   "Pack reachable objects and leave recent unreachable objects loose."
@@ -601,7 +613,9 @@ have to cross objects that were only promised."
         ;; Mark the new pack before any old one goes away.
         (ngit-write-file (concat base "-" sha ".promisor") "")
         (ngit-maint--invalidate-packs repo)
-        (when delete
+        (when ngit-maint--defer-pack-retirement
+          (push (concat base "-" sha) ngit-maint--repack-produced))
+        (when (and delete (not ngit-maint--defer-pack-retirement))
           (dolist (pack old)
             (unless (string= pack (concat base "-" sha)) (ngit-maint--remove-pack pack)))
           (ngit-maint--invalidate-packs repo))
@@ -707,10 +721,11 @@ have to cross objects that were only promised."
           (unless quiet (ngit--emit "Nothing new to pack.\n"))
           ;; A full deleting repack must also remove an input pack when every
           ;; object in it expired.  There is no replacement pack in this case.
-          (when (and delete all)
+          (when (and delete all (not ngit-maint--defer-pack-retirement))
             (dolist (pack old) (ngit-maint--remove-pack pack))
             (ngit-maint--invalidate-packs repo))
-          (when delete (ngit-maint--prune-packed repo nil)))
+          (when (and delete (not ngit-maint--defer-pack-retirement))
+            (ngit-maint--prune-packed repo nil)))
       (ngit-repo-make-directory repo (file-name-directory base))
       (let ((existing
              (seq-find
@@ -727,14 +742,16 @@ have to cross objects that were only promised."
       (when mtimes (ngit-maint--write-pack-mtimes repo base sha mtimes))
       (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
       (when ngit-maint--write-pack-bitmap
-        (ngit-write-file (concat base "-" sha ".bitmap") "" nil nil #o444))
+        (ngit-maint--write-repack-bitmap repo (concat base "-" sha ".idx")))
       (ngit-maint--invalidate-packs repo (not delete))
-      (when (and delete (or all ngit-maint--kept-pack))
+      (when ngit-maint--defer-pack-retirement
+        (push (concat base "-" sha) ngit-maint--repack-produced))
+      (when (and delete all (not ngit-maint--defer-pack-retirement))
         (let ((new (concat base "-" sha)))
           (dolist (pack old)
             (unless (string= pack new) (ngit-maint--remove-pack pack))))
         (ngit-maint--invalidate-packs repo))
-      (when delete
+      (when (and delete (not ngit-maint--defer-pack-retirement))
         (ngit-maint--prune-packed
          repo nil (and (consp ngit-object--closure)
                        (eq oids (car ngit-object--closure))
@@ -744,7 +761,7 @@ have to cross objects that were only promised."
 (declare-function ngit-multi-pack-index--write-packs "ngit-multi-pack-index"
                   (repo selected stdin-packs bitmap preferred-pack))
 
-(defun ngit-maint--write-filtered-pack (repo old-packs main window depth)
+(defun ngit-maint--write-filtered-pack (repo old-packs outputs window depth)
   (let (oids)
     (dolist (pack old-packs)
       (let ((base (file-name-sans-extension (aref pack 1))))
@@ -752,8 +769,8 @@ have to cross objects that were only promised."
           (dolist (entry (sort (ngit-pack--idx-info pack)
                                (lambda (a b) (< (aref a 2) (aref b 2)))))
             (push (aref entry 3) oids)))))
-    (when main
-      (let ((pack (ngit--open-pack (concat main ".idx"))))
+    (dolist (output outputs)
+      (let ((pack (ngit--open-pack (concat output ".idx"))))
         (setq oids (ngit-maint--without-pack pack oids))))
     (ngit-maint--write-repack-pack repo (delete-dups (nreverse oids)) window depth)))
 
@@ -888,7 +905,10 @@ have to cross objects that were only promised."
              (old-packs (ngit-repo-packs repo))
              (old-names (mapcar (lambda (pack) (file-name-nondirectory (aref pack 0))) old-packs))
              (prior (ngit--midx-table repo))
-             (stage-filter (and filter (not cruft)))
+             (partial (ngit--partial-p repo))
+             (stage-filter (and filter (not partial)))
+             (ngit-maint--defer-pack-retirement (or write-midx stage-filter))
+             (ngit-maint--repack-produced nil)
              (cutoff (and (or cruft-expiration unpack-unreachable)
                           (ngit-maint--expiry (or cruft-expiration unpack-unreachable)
                                                (floor (float-time)))))
@@ -896,29 +916,32 @@ have to cross objects that were only promised."
                             (ngit-maint--repack-geometric repo old-packs geometric window depth quiet)))
              (sha (unless geometric
                     (cond
+                     (partial (ngit-maint--repack repo full delete quiet nil window depth))
                      (cruft (ngit-maint--repack-cruft repo (or cutoff 0) quiet window depth
                                                       ngit-maint--max-repack-cruft-size t delete))
                      ((and all delete unpack (not stage-filter))
                       (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth t))
-                     (t (ngit-maint--repack repo all (and delete (not (and full stage-filter)))
-                                             quiet nil window depth)))))
+                     (t (ngit-maint--repack repo all delete quiet nil window depth)))))
              (main (or (car geometry)
                        (and sha (expand-file-name (concat "pack/pack-" sha)
                                                   (ngit--objects-dir repo)))))
              (filtered (and stage-filter
                             (progn
                               (ngit-maint--report-graph-fanout repo)
-                              (ngit-maint--write-filtered-pack repo old-packs main window depth))))
+                              (ngit-maint--write-filtered-pack
+                               repo old-packs ngit-maint--repack-produced window depth))))
              (retire
               (when delete
                 (cond
                  (geometric (cadr geometry))
-                 ((and full stage-filter)
-                  (mapcar (lambda (pack) (file-name-sans-extension (aref pack 1)))
-                          old-packs))))))
+                 ((and full ngit-maint--defer-pack-retirement)
+                  (let ((bases (mapcar (lambda (pack) (file-name-sans-extension (aref pack 1)))
+                                       old-packs)))
+                    (if partial (seq-filter #'ngit-maint--promisor-pack-p bases) bases)))))))
         (setq retire
               (seq-remove (lambda (base)
                             (or (member base (list main filtered ngit-maint--kept-pack))
+                                (member base ngit-maint--repack-produced)
                                 (file-exists-p (concat base ".keep"))))
                           retire))
         (when write-midx
@@ -937,7 +960,9 @@ have to cross objects that were only promised."
         (when retire
           (dolist (base retire) (ngit-maint--remove-pack base))
           (ngit-maint--invalidate-packs repo t))
-        (when (and delete (or geometric stage-filter)) (ngit-maint--prune-packed repo nil))
+        (when (and delete (not (and partial full))
+                   (or geometric ngit-maint--defer-pack-retirement))
+          (ngit-maint--prune-packed repo nil))
         (let ((current (mapcar (lambda (pack) (file-name-nondirectory (aref pack 1)))
                                (ngit-repo-packs repo))))
           (when (and prior (not write-midx)
