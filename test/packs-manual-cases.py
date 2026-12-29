@@ -223,6 +223,15 @@ def main():
             for repo in (ref, ngit):
                 run(GIT, repo, ["repack", "-adq"]).check_returncode()
                 run(GIT, repo, ["prune", "--expire=now"]).check_returncode()
+        if case == "midx-repack-damaged":
+            for repo in (ref, ngit):
+                run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
+                midx = Path(repo, ".git", "objects", "pack", "multi-pack-index")
+                data = bytearray(midx.read_bytes())
+                fanout = int.from_bytes(data[28:36], "big")
+                struct.pack_into(">I", data, fanout, 0x7FFFFFFF)
+                midx.chmod(0o644)
+                midx.write_bytes(data)
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

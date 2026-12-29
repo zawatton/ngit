@@ -359,6 +359,7 @@
 (defun ngit-multi-pack-index--expire (repo)
   (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
          (path (expand-file-name "multi-pack-index" dir))
+         (_ (ngit-multi-pack-index--check-existing-fanout path))
          (failure (ngit-multi-pack-index--verify-file path))
          (data (ngit-native-read-file path (ngit-native-file-size path)))
          (chunks (aref data 6)) (entries (make-hash-table :test 'equal))
@@ -512,6 +513,92 @@
         (unless (equal old keep-bitmap) (ngit-delete-file old)))
     0))
 
+(defun ngit-multi-pack-index--repack-selection (packs owned batch-size)
+  "Return pack IDs for the repack batch, using their owned byte estimates."
+  (let ((id 0) eligible)
+    (dolist (pack packs)
+      (when pack
+        (let ((base (file-name-sans-extension (aref pack 1))))
+          (unless (file-exists-p (concat base ".keep"))
+            (let ((size (if (> (aref pack 2) 0)
+                            (/ (* (aref owned id) (ngit-native-file-size (aref pack 0)))
+                               (aref pack 2))
+                          0)))
+              (when (or (= batch-size 0) (and (> size 0) (< size batch-size)))
+                (push (list id size (ngit-multi-pack-index--pack-time pack)) eligible))))))
+      (setq id (1+ id)))
+    (let ((total 0) selected)
+      (dolist (entry (sort (nreverse eligible) (lambda (a b) (< (nth 2 a) (nth 2 b)))))
+        (when (or (= batch-size 0) (< total batch-size))
+          (push (car entry) selected)
+          (setq total (+ total (cadr entry)))))
+      selected)))
+
+(defun ngit-multi-pack-index--repack (repo args)
+  (let ((batch-size 0))
+    (while args
+      (let ((arg (pop args)))
+        (cond
+         ((member arg '("--progress" "--no-progress")))
+         ((or (equal arg "--batch-size") (string-prefix-p "--batch-size=" arg))
+          (let ((value (if (equal arg "--batch-size") (pop args) (substring arg 13))))
+            (unless value
+              (ngit--die-with 129 "error: option `batch-size' requires a value"))
+            (setq batch-size (ngit-multi-pack-index--batch-size value))))
+         (t
+          (ngit-native-write-stderr
+           (concat (format "error: unknown option `%s'\n" (string-remove-prefix "--" arg))
+                   ngit-multi-pack-index--repack-usage "\n"))
+          (ngit--die-with 129 "")))))
+    (let* ((packdir (expand-file-name "pack" (ngit--objects-dir repo)))
+           (path (expand-file-name "multi-pack-index" packdir)))
+      (when (file-exists-p path)
+        (ngit-multi-pack-index--check-existing-fanout path)
+        (let ((failure (ngit-multi-pack-index--verify-file path)))
+          (when failure
+            (ngit-native-write-stderr failure)
+            (ngit--die-with 1 "")))
+        (let* ((table (or (ngit--midx-table repo)
+                          (ngit--die-with 1 "error: multi-pack-index file is invalid")))
+               (names (aref table 0))
+               (oidl (aref table 1))
+               (ooff (aref table 2))
+               (count (aref table 3))
+               (data (aref table 4))
+               (by-name (make-hash-table :test 'equal))
+               (owned (make-vector (length names) 0)))
+          (dolist (pack (ngit-repo-packs repo))
+            (puthash (file-name-nondirectory (aref pack 1)) pack by-name))
+          (let ((packs (mapcar (lambda (name) (gethash name by-name)) names)))
+            (dotimes (i count)
+              (let ((id (ngit--be32 data (+ ooff (* i 8)))))
+                (aset owned id (1+ (aref owned id)))))
+            (let ((selected (ngit-multi-pack-index--repack-selection packs owned batch-size)))
+              (when (cdr selected)
+                (let (rows)
+                  (dotimes (i count)
+                    (let* ((at (+ ooff (* i 8))) (id (ngit--be32 data at))
+                           (oid-at (+ oidl (* i ngit-hash-raw))))
+                      (when (memq id selected)
+                        (push (list id (ngit--be32 data (+ at 4))
+                                    (ngit-hex (substring data oid-at (+ oid-at ngit-hash-raw))))
+                              rows))))
+                  (when rows
+                    (setq rows (sort rows (lambda (a b)
+                                            (or (< (car a) (car b))
+                                                (and (= (car a) (car b)) (< (cadr a) (cadr b)))))))
+                    (let* ((hash (ngit-pack-write repo (mapcar #'caddr rows)
+                                                  (expand-file-name "pack" packdir) 10 50))
+                           (idx (expand-file-name (concat "pack-" hash ".idx") packdir)))
+                      (ngit-pack--write-reverse-index repo idx)
+                      (aset repo 3 nil)
+                      (ngit--midx-forget repo)
+                      (ngit-multi-pack-index--write-packs
+                       repo (mapcar (lambda (pack) (file-name-nondirectory (aref pack 1)))
+                                    (ngit-repo-packs repo))
+                       t nil nil))))))))))
+    0))
+
 (defun ngit-cmd-multi-pack-index (repo args)
   "Handle multi-pack-index operations in REPO."
   (let* ((prepared (ngit-multi-pack-index--global-options repo args))
@@ -554,135 +641,7 @@
        (concat (format "error: unknown option `%s'\n" (car args))
                ngit-multi-pack-index--expire-usage))
       (ngit--die-with 129 ""))
-     ((equal sub "repack")
-      (let ((batch-size nil) (geometric nil))
-        (while args
-          (let ((arg (pop args)))
-            (cond
-             ((equal arg "--progress"))
-             ((equal arg "--no-progress"))
-             ((string-prefix-p "--geometric=" arg)
-              (setq geometric
-                    (ngit-multi-pack-index--batch-size (substring arg 12))))
-             ((equal arg "--geometric")
-              (let ((value (pop args)))
-                (unless value
-                  (ngit--die-with 129 "fatal: option '--geometric' requires a value"))
-                (setq geometric (ngit-multi-pack-index--batch-size value))))
-             ((string-prefix-p "--batch-size=" arg)
-              (setq batch-size
-                    (ngit-multi-pack-index--batch-size (substring arg 13))))
-             ((equal arg "--batch-size")
-              (let ((value (pop args)))
-                (unless value
-                  (ngit--die-with 129 "fatal: option '--batch-size' requires a value"))
-                (setq batch-size (ngit-multi-pack-index--batch-size value))))
-             (t
-              (ngit-native-write-stderr
-               (concat (format "error: unknown option `%s'\n"
-                               (if (string-prefix-p "--" arg) (substring arg 2) arg))
-                       ngit-multi-pack-index--repack-usage "\n"))
-              (ngit--die-with 129 "")))))
-      (let ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo))))
-        (if (not (file-exists-p path))
-            0
-          (let* ((path path)
-             (failure (ngit-multi-pack-index--verify-file path))
-             (data (ngit-native-read-file path (ngit-native-file-size path)))
-             (chunks (aref data 6)) (entries (make-hash-table :test 'equal))
-             (pack-count (ngit-commit-graph--read-u32 data 8))
-             (selected (make-hash-table :test 'eql)))
-        (when failure
-          (ngit-native-write-stderr failure)
-          (ngit--die-with 1 ""))
-        (dotimes (i chunks)
-          (let ((at (+ 12 (* i 12))))
-            (puthash (substring data at (+ at 4))
-                     (ngit-commit-graph--read-u64 data (+ at 4)) entries)))
-        (let* ((fanout (gethash "OIDF" entries))
-               (oidl (gethash "OIDL" entries))
-               (ooff (gethash "OOFF" entries))
-               (count (ngit-commit-graph--read-u32 data (+ fanout 1020)))
-               (rows nil) (packs (ngit-repo-packs repo))
-               (selected-packs nil))
-          (if geometric
-              (let* ((sizes (let ((i 0) out)
-                              (dolist (pack packs)
-                                (push (cons (ngit-native-file-size (aref pack 0)) i) out)
-                                (setq i (1+ i)))
-                              (sort out (lambda (a b) (< (car a) (car b))))))
-                     (total 0))
-                (while (and sizes
-                            (or (= total 0)
-                                (<= (caar sizes) (* geometric total))))
-                  (puthash (cdar sizes) t selected)
-                  (setq total (+ total (caar sizes)) sizes (cdr sizes)))
-                (let ((i 0))
-                  (dolist (pack packs)
-                    (when (gethash i selected) (push pack selected-packs))
-                    (setq i (1+ i)))))
-            (if (or (null batch-size) (= batch-size 0))
-              (dotimes (i pack-count) (puthash i t selected))
-            (let ((i 0) (total 0))
-              (dolist (pack packs)
-                (let ((size (ngit-native-file-size (aref pack 0))))
-                  (when (and (< total batch-size) (< size batch-size))
-                    (puthash i t selected)
-                    (setq total (+ total size))))
-                (setq i (1+ i))))))
-          ;; A pack produced by maintenance's loose-objects task is a stable
-          ;; separate pack family.  It remains indexed, but incremental MIDX
-          ;; repacks do not absorb or remove it.
-          (let (indices)
-            (maphash (lambda (index _value) (push index indices)) selected)
-            (dolist (index indices)
-              (let* ((pack (nth index packs))
-                     (base (file-name-sans-extension (aref pack 1))))
-                (when (string-prefix-p "loose-" (file-name-nondirectory base))
-                  (remhash index selected)))))
-          (when (if geometric (> (hash-table-count selected) 1)
-                  (> (hash-table-count selected) 1))
-            (dotimes (i count)
-              (push (list (ngit-commit-graph--read-u32 data (+ ooff (* i 8)))
-                          (ngit-commit-graph--read-u32 data (+ ooff (* i 8) 4))
-                          (ngit-hex (substring data (+ oidl (* i ngit-hash-raw))
-                                               (+ oidl (* (1+ i) ngit-hash-raw))))) rows))
-            (setq rows (seq-filter (lambda (row) (gethash (car row) selected)) rows))
-            (setq rows (sort rows (lambda (a b)
-                                    (or (< (car a) (car b))
-                                        (and (= (car a) (car b)) (< (cadr a) (cadr b)))))))
-            (let* ((pack-name
-                    (ngit-pack-write repo (mapcar #'caddr rows)
-                                     (expand-file-name "pack/pack"
-                                                       (ngit--objects-dir repo)) 10 50))
-                   (idx-path (expand-file-name
-                              (concat "pack-" pack-name ".idx")
-                              (expand-file-name "pack" (ngit--objects-dir repo)))))
-              ;; Git's MIDX repack creates a reverse index for the new pack.
-              ;; Keep the generated pack family complete before rewriting the
-              ;; multi-pack-index that advertises it.
-              (ngit-pack--write-reverse-index repo idx-path)
-              ;; The replacement pack makes the selected inputs redundant.
-              ;; Remove them, except packs protected by .keep, before
-              ;; rebuilding the MIDX so it cannot advertise duplicate packs.
-              (dolist (pack selected-packs)
-                (let* ((base (file-name-sans-extension (aref pack 1)))
-                       (keep (concat base ".keep")))
-                  (unless (file-exists-p keep)
-                    (dolist (suffix '(".idx" ".rev" ".bitmap" ".promisor"
-                                      ".mtimes" ".pack"))
-                      (let ((file (concat base suffix)))
-                        (when (file-exists-p file) (ngit-delete-file file)))))))
-              ;; The pack list may have been cached before this repack wrote
-              ;; a new pack or removed the selected inputs.
-              (aset repo 3 nil))
-            (let ((lock (ngit-repo-lock repo path)))
-              (unwind-protect
-                  (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
-                (ngit-unlock lock))
-              (clrhash ngit-native--sizes)
-              (ngit--midx-forget repo)))
-          0))))))
+     ((equal sub "repack") (ngit-multi-pack-index--repack repo args))
      (t (ngit--emit ngit-multi-pack-index--usage)
         (ngit--die-with 129 "")))))
 

@@ -790,6 +790,8 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | maintenance run | The pathless loose pack uses reference deltas. Search larger objects of the same type before smaller objects, and place the chosen base before its users in the output. |
 | repack | -f recomputes delta entries but can reuse compressed full objects. -F recompresses both. Both use the configured pack compression level. |
 | repack | An island-aware pass can reorder a complete source pack without recompressing it. Walk commits topologically, then write trees and blobs, keeping each delta family with its base and updating offset references. |
+| multi-pack-index repack | Form a batch from indexed packs. For a bounded batch use oldest packs first and estimate bytes from the share of objects owned by each pack in the MIDX. Keep the inputs on disk for a later expire. |
+| multi-pack-index repack and expire | Reject decreasing fanout before acting on the index's pack and offset mappings. |
 
 * Tests
 

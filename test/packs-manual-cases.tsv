@@ -166,3 +166,5 @@ graph-verify-damaged	commit-graph verify --no-progress	invalid fanout takes prec
 maint-loose-delta	maintenance run --task=loose-objects	pathless pack uses reference deltas from larger bases before smaller objects
 repack-filter-incremental	repack --filter=blob:none -q	incremental filtering also writes a pack from old objects
 repack-island-layout	repack -i --cruft --write-midx -q	relay compressed entries when the island walk changes pack order
+midx-repack-damaged	multi-pack-index repack --batch-size=1k	decreasing fanout is fatal before a batch can be selected
+midx-repack-unknown-geometry	multi-pack-index repack --geometric=2	geometric is a repack option rather than a MIDX repack option
