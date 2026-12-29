@@ -122,6 +122,7 @@ imports = [
      b"data 1\nb\nM 100644 :10 \"sp ace\"\n"
      b"commit refs/heads/main\nmark :2\ncommitter A <a@x> 2 +0000\n"
      b"data 1\nc\nfrom :1\nls :1 \"sp ace\"\nM 100644 :10 g\nls \"g\"\n"),
+    ("I35", ["--quiet", "--cat-blob-fd"], stream),
 ]
 
 failures = []
