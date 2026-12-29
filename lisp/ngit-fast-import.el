@@ -675,6 +675,9 @@
       (unless (and object (eq (car object) 'commit))
         (ngit-fast-import--fatal-crash repo input (format "fatal: Mark %s not a commit" target)))
       (puthash mark oid ngit-fast-import--marks))
+    (let ((separator (ngit-fast-import--line input pos)))
+      (when (string-empty-p (car separator))
+        (setq pos (cdr separator))))
     pos))
 
 (defun ngit-fast-import--store-tag (repo input pos name)
@@ -991,7 +994,10 @@
                 ((equal line "checkpoint")
                  (ngit-fast-import--finish-refs repo)
                  (clrhash ngit-fast-import--pending-refs)
-                 (clrhash ngit-fast-import--pending-tags))
+                 (clrhash ngit-fast-import--pending-tags)
+                 (let ((separator (ngit-fast-import--line input pos)))
+                   (when (string-empty-p (car separator))
+                     (setq pos (cdr separator)))))
                 ((equal line "done") (setq done t))
                 ((string-prefix-p "feature export-marks=" line)
                  (if allow-unsafe-features
