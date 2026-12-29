@@ -767,7 +767,8 @@
          (ngit-fast-export--anon-message
           (ngit-fast-export--message parsed reencode (ngit--c-hex c)) "commit"))
         (when parent-mark (ngit--emit "from " parent-mark "\n"))
-        (when (and ngit-fast-export--reference-excluded-parents parent (not parent-mark))
+        (when (and ngit-fast-export--reference-excluded-parents parent
+                   (not path-items) (not parent-mark))
           (ngit--emit "from " (ngit--c-hex parent) "\n"))
         (dolist (merge-parent (cdr (ngit--c-parents c)))
           (let ((merge-mark (gethash (ngit--c-hex merge-parent) commit-mark)))
