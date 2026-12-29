@@ -296,8 +296,10 @@ SSH uses your SSH configuration and =GIT_SSH_COMMAND= / =core.sshCommand=.
 Set up your SSH key or agent before using an SSH remote.
 
 HTTPS supports noninteractive Basic credentials, Git-style credential helpers
-and =http.extraHeader=. Use a helper that can return credentials without
-a prompt. Interactive password/token prompts and OAuth login flows are not
+and =http.extraHeader=. =credential fill=, =approve=, =reject= and
+=capability= expose the credential-helper protocol for supplied credentials
+and configured helpers. Use a helper that can return credentials without a
+prompt. Interactive password/token prompts and OAuth login flows are not
 implemented. Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
 can select a private CA.

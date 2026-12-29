@@ -145,6 +145,9 @@ networking disabled and image pulls disabled.
   stream, option and memory differences.
 - =ngit-main.el= loads the larger command modules only when an argument
   names their command (=ngit-main--lazy-modules=).
+- =lisp/ngit-cred.el= is the cold entry point for the credential plumbing
+  command; helper execution and credential policy live in
+  =lisp/ngit-credential.el=.
 - =lisp/ngit-commit.el= — commit: index refresh, -a, COMMIT_EDITMSG,
   commit object, ref and reflog updates, the summary (shortstat, create/
   delete/rename/mode lines), local time zone from TZif files.
