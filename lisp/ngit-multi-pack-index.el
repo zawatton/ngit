@@ -434,13 +434,13 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
     (cond
      ((equal sub "write")
       (let ((stdin-packs nil) (selected nil) (preferred-pack nil)
-            (bitmap nil))
+            (bitmap nil) (bitmap-set nil))
         (while args
           (let ((arg (pop args)))
             (cond ((equal arg "--stdin-packs") (setq stdin-packs t))
                   ((equal arg "--no-stdin-packs") (setq stdin-packs nil))
-                  ((equal arg "--bitmap") (setq bitmap t))
-                  ((equal arg "--no-bitmap") (setq bitmap nil))
+                  ((equal arg "--bitmap") (setq bitmap t bitmap-set t))
+                  ((equal arg "--no-bitmap") (setq bitmap nil bitmap-set t))
                   ((string-prefix-p "--preferred-pack=" arg)
                    (setq preferred-pack (substring arg 17)))
                   ((equal arg "--preferred-pack")
@@ -449,10 +449,38 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                    (setq preferred-pack (pop args)))
                   ((or (equal arg "--progress") (equal arg "--no-progress")))
                   (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
+        ;; Git preserves the bitmap capability of an existing MIDX on a
+        ;; subsequent write unless the caller explicitly disables it. The
+        ;; companion bitmap can be absent or stale, so inspect the MIDX chunk
+        ;; table instead of inferring the setting from a companion file.
+        (unless bitmap-set
+          (let* ((midx (expand-file-name
+                        "multi-pack-index"
+                        (expand-file-name "pack" (ngit--objects-dir repo))))
+                 (size (and (file-exists-p midx) (ngit-native-file-size midx))))
+            (when (and size (>= size 12))
+              (let* ((data (ngit-native-read-file midx size))
+                     (chunks (aref data 6)) (i 0))
+                (while (and (< i chunks) (not bitmap))
+                  (when (equal (substring data (+ 12 (* i 12)) (+ 16 (* i 12)))
+                               "BTMP")
+                    (setq bitmap t))
+                  (setq i (1+ i)))))))
         (when stdin-packs
           (setq selected
                 (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
                               "\n" t)))
+        (when (and preferred-pack
+                   (not (if stdin-packs
+                            (member preferred-pack selected)
+                          (seq-some
+                           (lambda (pack)
+                             (member preferred-pack
+                                     (list (file-name-nondirectory (aref pack 0))
+                                           (file-name-nondirectory (aref pack 1)))))
+                           (ngit-repo-packs repo)))))
+          (ngit-native-write-stderr
+           (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
         (when bitmap
           (ngit-multi-pack-index--check-existing-fanout
            (expand-file-name "multi-pack-index"

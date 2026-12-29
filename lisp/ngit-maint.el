@@ -547,7 +547,6 @@ have to cross objects that were only promised."
 
 (defun ngit-cmd-repack (repo args)
   (let ((all nil) (all-mode nil) (delete nil) (quiet nil) (no-server-info nil)
-        (old-pack-files nil)
         (window nil) (depth nil) (window-memory nil) (threads nil)
         (max-pack-size nil) (keep-unreachable nil) (pack-kept-objects nil)
         (force-repack nil)
@@ -585,7 +584,7 @@ have to cross objects that were only promised."
          ((string-prefix-p "--threads=" a) (setq threads (string-to-number (substring a 10))))
          ((string-prefix-p "--max-pack-size=" a) (setq max-pack-size (substring a 16)))
          ((string-prefix-p "--cruft-expiration=" a)
-          (setq cruft-expiration (substring a 19) cruft t))
+          (setq cruft-expiration (substring a 19)))
          ((string-prefix-p "--unpack-unreachable=" a)
           (setq unpack-unreachable (substring a 21)))
          ((string-prefix-p "--keep-pack=" a) (setq keep-pack (substring a 12)))
@@ -605,7 +604,7 @@ have to cross objects that were only promised."
               ("--window-memory" (setq window-memory value))
               ("--threads" (setq threads (string-to-number value)))
               ("--max-pack-size" (setq max-pack-size value))
-              ("--cruft-expiration" (setq cruft-expiration value cruft t))
+              ("--cruft-expiration" (setq cruft-expiration value))
               ("--unpack-unreachable"
                (setq unpack-unreachable value))
               ("--keep-pack" (setq keep-pack value))
@@ -619,21 +618,19 @@ have to cross objects that were only promised."
       (ngit--die-with 128 "fatal: options '-A' and '-k/--keep-unreachable' cannot be used together"))
     (when (and cruft (eq all-mode 'unpack))
       (ngit--die-with 128 "fatal: options '-A' and '--cruft' cannot be used together"))
+    (when (and keep-unreachable cruft)
+      (ngit--die-with 128 "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together"))
     (when (and geometric all)
       (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
     (when (and geometric cruft)
       (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
-    (when (and keep-unreachable cruft)
-      (ngit--die-with 128 "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together"))
+    (when (and geometric filter)
+      (ngit--die-with 128 "fatal: cannot use --filter with --stdin-packs"))
     (require 'ngit-multi-pack-index)
     (ngit-multi-pack-index--check-existing-fanout
      (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
     (ngit-ref-check-all repo "fatal: bad object %s")
     (when (or force-repack write-bitmap) (setq force-repack t window 0))
-    (let ((initial-packdir (expand-file-name "pack" (ngit--objects-dir repo))))
-      (setq old-pack-files
-            (and (file-directory-p initial-packdir)
-                 (directory-files initial-packdir nil "\\.pack\\'" t))))
     (let* ((packdir (expand-file-name "pack" (ngit--objects-dir repo)))
            (midx-path (expand-file-name "multi-pack-index" packdir))
            (had-midx (file-exists-p midx-path))
@@ -663,11 +660,19 @@ have to cross objects that were only promised."
        ((eq all-mode 'unpack)
         (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth delete))
        (t (ngit-maint--repack repo all delete quiet nil window depth)))
+      ;; A filter-only repack writes Git's empty filtered pack alongside the
+      ;; ordinary pack when there is a pack set to advertise. It is an empty
+      ;; pack, not a replacement for the unfiltered objects.
+      (when (and filter (ngit-repo-packs repo))
+        (let* ((base (expand-file-name "pack/pack" (ngit--objects-dir repo)))
+               (empty-pack (concat base "-"
+                                   (ngit-pack-write repo nil base 10 50))))
+          (ngit-pack--write-reverse-index repo (concat empty-pack ".idx"))))
       (ignore window-memory threads max-pack-size delta-islands)
       (when (and (or write-midx had-midx) (ngit-repo-packs repo))
         (require 'ngit-multi-pack-index)
         (ngit-cmd-multi-pack-index
-         repo '("write"))))
+         repo '("write")))
     (unless no-server-info
       (require 'ngit-update-server-info)
       (let* ((objects (ngit--objects-dir repo))
@@ -679,37 +684,24 @@ have to cross objects that were only promised."
                            (ngit-native-read-file info (ngit-native-file-size info)) 'utf-8)
                           "\n" t))))
         (ngit-cmd-update-server-info repo nil)
-        ;; Git repack appends the pre-existing advertisements for packs that
-        ;; remain in the directory, then writes the current pack list.
-        (when (and prior (not delete) (not cruft))
-          (let ((added-pack
-                 (seq-some (lambda (name) (not (member name old-pack-files)))
-                           (directory-files packdir nil "\\.pack\\'" t)))
-                (retained
-                 (seq-filter
-                  (lambda (line)
-                    (and (string-match "\\`P \\(.*\\)\\.pack\\'" line)
-                         (file-exists-p (expand-file-name
-                                         (concat (match-string 1 line) ".pack") packdir))))
-                  prior))
-                (seen (make-hash-table :test 'equal)) deduped)
-            ;; Repeated repacks leave historical advertisements in this
-            ;; file.  Keep the most recent advertisement for each surviving
-            ;; pack before appending the current listing, as Git does.
-            (dolist (line (reverse retained))
-              (unless (gethash line seen)
-                (puthash line t seen)
-                (push line deduped)))
-            (setq retained (nreverse deduped))
-            (when (and (or added-pack write-midx) retained)
-              (let ((entries
-                     (append retained
-                             (mapcar (lambda (path)
-                                       (concat "P " (file-name-nondirectory path)))
-                                     (directory-files packdir t "\\.pack\\'" t)))))
-                (when (file-exists-p info) (ngit-delete-file info))
-                (ngit-write-file info
-                                 (concat (mapconcat #'identity entries "\n") "\n\n")))))))
+        ;; --write-midx keeps the old pack advertisements before the newly
+        ;; generated listing, including repeated entries for surviving packs.
+        (when (and write-midx prior)
+          (let* ((retained
+                  (seq-filter
+                   (lambda (line)
+                     (and (string-match "\\`P \\(.*\\)\\.pack\\'" line)
+                          (file-exists-p (expand-file-name
+                                          (concat (match-string 1 line) ".pack") packdir))))
+                   prior))
+                 (current (mapcar (lambda (path)
+                                    (concat "P " (file-name-nondirectory path)))
+                                  (directory-files packdir t "\\.pack\\'" t)))
+                 (entries (append retained current)))
+            (when entries
+              (when (file-exists-p info) (ngit-delete-file info))
+              (ngit-write-file info
+                               (concat (mapconcat #'identity entries "\n") "\n\n")))))))
     0)))
 
 ;;;; pack-refs
