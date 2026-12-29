@@ -30,7 +30,7 @@
       (setq start (1+ start))
       (list (substring data 0 start) (substring data start)))))
 
-(defun ngit-sign--verify-gpg (repo payload signature raw show-errors)
+(defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.
 When RAW is non-nil, emit the machine status to stderr."
   (let* ((program (or (ngit-config-get repo "gpg.program") "gpg"))
@@ -55,11 +55,65 @@ When RAW is non-nil, emit the machine status to stderr."
                             errorpath 0 (ngit-native-file-size errorpath)))
           (when show-errors (ngit-native-write-stderr error-text))
           (when raw (ngit-native-write-stderr status-text))
-          status)
+          (if details (list status status-text error-text) status))
       (dolist (path (list sigpath statuspath errorpath))
         (ngit-native-close path)
         (remhash path ngit-native--sizes)
         (ngit-delete-file path)))))
+
+(defvar ngit-sign--format-cache nil)
+
+(defun ngit-sign--format-info (repo hex)
+  "Return cached signature status fields for commit HEX in REPO."
+  (unless (hash-table-p ngit-sign--format-cache)
+    (setq ngit-sign--format-cache (make-hash-table :test 'equal)))
+  (or (gethash (cons (ngit-repo-gitdir repo) hex) ngit-sign--format-cache)
+      (let* ((object (ngit-rev-read repo hex))
+             (parts (and (eq (car object) 'commit)
+                         (ngit-sign--commit-parts (cdr object))))
+             (verified (and parts
+                            (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
+             (status-text (nth 1 verified)) (error-text (nth 2 verified))
+             (goodsig nil) (badsig nil) (validsig nil) (trust nil))
+        (dolist (line (split-string (or status-text "") "\n" t))
+          (cond
+           ((string-match "\\`\\[GNUPG:\\] GOODSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
+            (setq goodsig (cons (match-string 1 line) (or (match-string 2 line) ""))))
+           ((string-match "\\`\\[GNUPG:\\] BADSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
+            (setq badsig (cons (match-string 1 line) (or (match-string 2 line) ""))))
+           ((string-match "\\`\\[GNUPG:\\] VALIDSIG \\(.*\\)\\'" line)
+            (setq validsig (split-string (match-string 1 line) " " t)))
+           ((string-match "\\`\\[GNUPG:\\] TRUST_\\([^ ]+\\)" line)
+            (setq trust (downcase (match-string 1 line))))))
+        (let* ((good (and verified (zerop (car verified)) validsig))
+               (code (cond (badsig "B")
+                           ((not parts) "N")
+                           ((null verified) "E")
+                           ((and good (member trust '("undefined" "never"))) "U")
+                           (good "G")
+                           (t "E")))
+               (info (list code (or error-text "")
+                           (or (cdr goodsig) (cdr badsig) "")
+                           (or (car goodsig) (car badsig) "")
+                           (or (car validsig) "")
+                           (or (nth 9 validsig) "")
+                           (or trust ""))))
+          (puthash (cons (ngit-repo-gitdir repo) hex) info ngit-sign--format-cache)
+          info))))
+
+(defun ngit-sign--format-field (repo hex code)
+  "Return signature placeholder CODE for commit HEX in REPO."
+  (let ((info (ngit-sign--format-info repo hex)))
+    (or (nth (pcase code (?\? 0) (?G 1) (?S 2) (?K 3) (?F 4) (?P 5) (?T 6)) info)
+        "")))
+
+(defun ngit-sign--show-commit (repo hex)
+  "Write Git style signature diagnostics for commit HEX to stderr."
+  (let* ((object (ngit-rev-read repo hex))
+         (parts (and (eq (car object) 'commit)
+                     (ngit-sign--commit-parts (cdr object)))))
+    (when parts
+      (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil t))))
 
 (defun ngit-sign--verify-object (repo name kind verbose raw format)
   "Verify signed object NAME of KIND, optionally printing contents and RAW status."
