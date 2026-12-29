@@ -500,7 +500,9 @@ have to cross objects that were only promised."
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
   (let* ((reachable (or objects (ngit-maint--reachable repo t)))
-         (oids (if (or all ngit-maint--kept-pack)
+         (oids (if (and objects (not ngit-maint--keep-unreachable))
+                   objects
+                 (if (or all ngit-maint--kept-pack)
                    (if ngit-maint--keep-unreachable
                        (ngit-pack-all-oids repo)
                      (if ngit-maint--kept-pack
@@ -510,7 +512,7 @@ have to cross objects that were only promised."
                    (dolist (hex (ngit-pack-loose-oids repo)) (puthash hex t loose))
                    (dolist (hex reachable)
                      (when (gethash hex loose) (push hex out)))
-                   (nreverse out))))
+                   (nreverse out)))))
          (_ (setq oids (ngit-maint--without-protected-packs repo oids)))
          (_ (setq oids (ngit-maint--filter-repack-oids repo oids)))
          (_ (when ngit-maint--force-repack (setq oids (reverse oids))))
