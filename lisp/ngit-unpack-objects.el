@@ -55,10 +55,17 @@ SEEN prevents revisiting shared tree and commit objects."
            (when (and target target-type)
              (ngit-unpack-objects--check-object repo target target-type seen))))))))
 
+(defun ngit-unpack-objects--report-inflate (max-input)
+  (ngit-native-write-stderr
+   (format "error: inflate: data stream error (%s)\n" ngit-native--last-inflate-message))
+  (when (and max-input (> ngit-native--last-inflate-end max-input))
+    (ngit--die "fatal: pack exceeds maximum allowed size"))
+  (ngit-native-write-stderr "error: inflate returned -3\n"))
+
 (defun ngit-cmd-unpack-objects (repo args)
   "Read a pack from stdin and write its objects as loose objects."
   (let ((dry-run nil) (quiet nil) (recover nil) (strict nil)
-        (max-input nil) files)
+        (max-input nil) files recovered)
     (while args
       (let ((arg (pop args)))
         (cond
@@ -112,7 +119,14 @@ SEEN prevents revisiting shared tree and commit objects."
                            (when (or (not strict) (eq type 'blob))
                              (ngit-write-object repo (symbol-name type)
                                                 (string-as-unibyte data) dry-run)))
-                         max-input)
+                         max-input
+                         (and recover
+                              (lambda (message data-at)
+                                (when (and (string-match-p "inflate of .* failed (zlib -3)" message)
+                                           ngit-native--last-inflate-message
+                                           (> ngit-native--last-inflate-end data-at))
+                                  (ngit-unpack-objects--report-inflate max-input)
+                                  (setq recovered t)))))
                       (args-out-of-range (ngit--die "fatal: early EOF"))
                       (error
                        (let ((message (error-message-string failure)))
@@ -120,15 +134,8 @@ SEEN prevents revisiting shared tree and commit objects."
                           ((string-match-p "inflate of .* failed (zlib -3)" message)
                            (unless ngit-native--last-inflate-message
                              (ngit--die "fatal: early EOF"))
-                           (ngit-native-write-stderr
-                            (format "error: inflate: data stream error (%s)\n"
-                                    ngit-native--last-inflate-message))
-                           (when (and max-input (> ngit-native--last-inflate-end max-input))
-                             (ngit--die "fatal: pack exceeds maximum allowed size"))
-                           (ngit-native-write-stderr "error: inflate returned -3\n")
-                           (if recover
-                               (ngit--die "fatal: final %s did not match" ngit-hash-name)
-                             (ngit--die-with 1 "")))
+                           (ngit-unpack-objects--report-inflate max-input)
+                           (ngit--die-with 1 ""))
                           ((string-match-p "inflate of .* failed (zlib -5)" message)
                            (if ngit-native--last-inflate-at-eof
                                (ngit--die "fatal: early EOF")
@@ -167,8 +174,8 @@ SEEN prevents revisiting shared tree and commit objects."
                   (when (> suffix-end trailer-end)
                     (ngit--emit (ngit-native-read-bytes
                                  tmp trailer-end (- suffix-end trailer-end)))))))
-            (ignore quiet recover)
-            0)
+            (ignore quiet)
+            (if recovered 1 0))
         (when fd (ngit-native-fd-close fd))
         (when (file-exists-p tmp) (ngit-delete-file tmp))))))
 

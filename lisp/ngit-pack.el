@@ -1030,13 +1030,14 @@ for one whose index is not needed either."
       (puthash (aref record 8) record by-oid)
       (when unpack-entry (funcall unpack-entry (aref record 6) (aref record 7))))))
 
-(defun ngit-pack--scan (path &optional object-format repo unpack-entry unpack-limit)
+(defun ngit-pack--scan (path &optional object-format repo unpack-entry unpack-limit unpack-recover)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
 DEPTH BASE-OID CRC].
 When UNPACK-ENTRY is supplied, call it with each direct entry's type
 and data as they are resolved.  Return (TRAILER-OFFSET . RECORDS), leaving
-trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed."
+trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed.
+UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
   (let* ((algorithm (or object-format ngit-hash-name))
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
@@ -1063,22 +1064,32 @@ trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed."
                (_ (setq ngit-pack--last-entry-offset off))
                (_ (when (and unpack-limit (> data-at unpack-limit))
                     (ngit--die "fatal: pack exceeds maximum allowed size")))
-               (inflated (ngit-native-inflate-file path data-at stored-size))
-               (payload (car inflated)) (end (+ data-at (cdr inflated)))
-               (r (vector off end type stored-size payload (aref h 3)
-                          nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
-          (when (and unpack-limit (> end unpack-limit))
-            (ngit--die "fatal: pack exceeds maximum allowed size"))
-          (when unpack-entry
-            (cond
-             ((memq type '(commit tree blob tag))
-              (ngit-pack--install-record r algorithm by-oid unpack-entry))
-             (t
-              (let ((base (cond ((eq type 'ofs-delta) (gethash (aref r 5) by-offset))
-                                ((eq type 'ref-delta) (gethash (aref r 5) by-oid)))))
-                (when (and base (aref base 8))
-                  (ngit-pack--install-record r algorithm by-oid unpack-entry base))))))
-          (push r records) (puthash off r by-offset) (setq position end)))
+               (inflated
+                (if unpack-recover
+                    (condition-case failure
+                        (ngit-native-inflate-file path data-at stored-size)
+                      (error
+                       (unless (funcall unpack-recover (error-message-string failure) data-at)
+                         (signal (car failure) (cdr failure)))
+                       nil))
+                  (ngit-native-inflate-file path data-at stored-size))))
+          (if (null inflated)
+              (setq position ngit-native--last-inflate-end)
+            (let* ((payload (car inflated)) (end (+ data-at (cdr inflated)))
+                  (r (vector off end type stored-size payload (aref h 3)
+                             nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
+              (when (and unpack-limit (> end unpack-limit))
+                (ngit--die "fatal: pack exceeds maximum allowed size"))
+              (when unpack-entry
+                (cond
+                 ((memq type '(commit tree blob tag))
+                  (ngit-pack--install-record r algorithm by-oid unpack-entry))
+                 (t
+                  (let ((base (cond ((eq type 'ofs-delta) (gethash (aref r 5) by-offset))
+                                    ((eq type 'ref-delta) (gethash (aref r 5) by-oid)))))
+                    (when (and base (aref base 8))
+                      (ngit-pack--install-record r algorithm by-oid unpack-entry base))))))
+              (push r records) (puthash off r by-offset) (setq position end)))))
       (setq records (nreverse records))
       (unless unpack-entry
         (unless (= position (- size hash-width))

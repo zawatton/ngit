@@ -178,3 +178,4 @@ repack-bitmap-priority	repack --geometric=2 --filter=blob:none --write-bitmap-in
 graph-verify-tree	commit-graph verify --no-progress	report a mismatched root tree alongside a bad checksum
 graph-pack-invalid-revision	pack-objects --revs -q --stdout	reject invalid stdin revision before consulting corrupt graph
 midx-expire-bitmap-noop	multi-pack-index expire	keep the index and bitmap when every pack owns objects
+unpack-recover-checksum	unpack-objects -r -q	recover a later object after a bad zlib checksum

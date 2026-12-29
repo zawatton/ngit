@@ -96,7 +96,9 @@ def unpack_inputs():
     last = b"\x33" + zlib.compress(b"def")
     body = header + first + last
     trailer = hashlib.sha1(body).digest()
+    damaged = header + first[:-1] + bytes([first[-1] ^ 1]) + last
     return {
+        "unpack-recover-checksum": damaged + hashlib.sha1(damaged).digest(),
         "unpack-prefix": header + first + last[:-4],
         "unpack-no-trailer": body,
         "unpack-bad-trailer": body + b"Z" * 20,
