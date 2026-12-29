@@ -151,26 +151,76 @@
               (or (null schedule) (and rank (<= rank frequency))))))
      (or tasks ngit-maintenance--tasks))))
 
+(defun ngit-maintenance--plan-loose-pack (repo oids window depth)
+  "Choose pathless reference deltas among OIDS, then put bases before users."
+  (let ((plan (make-hash-table :test 'equal))
+        (seen (make-hash-table :test 'equal))
+        (groups (make-hash-table :test 'eq))
+        (left ngit-pack--delta-work-budget)
+        ordered)
+    (when (and (> window 0) (> depth 0))
+      (dolist (hex oids)
+        (let* ((obj (ngit-read-object repo (ngit-unhex hex)))
+               (size (length (cdr obj))))
+          (when (<= 50 size ngit-pack--delta-search-limit)
+            (push (cons hex size) (gethash (car obj) groups)))))
+      (maphash
+       (lambda (_ entries)
+         (let (bases)
+           (dolist (entry (sort (nreverse entries) (lambda (a b) (> (cdr a) (cdr b)))))
+             (let* ((hex (car entry))
+                    (size (cdr entry))
+                    (data (cdr (ngit-read-object repo (ngit-unhex hex))))
+                    (best nil))
+               (dolist (base bases)
+                 (let* ((payload (nth 1 base))
+                        (cost (+ size (length payload)))
+                        (base-depth (nth 2 base)))
+                   (when (and (< base-depth depth) (<= cost left))
+                     (setq left (- left cost))
+                     (let* ((max-size (min (- (/ size 2) ngit-hash-raw)
+                                           (if best (length (nth 1 best)) size)))
+                            (delta (and (> max-size 0)
+                                        (ngit-pack--create-delta payload data max-size))))
+                       (when (and delta
+                                  (or (not best)
+                                      (< (length delta) (length (nth 1 best)))
+                                      (and (= (length delta) (length (nth 1 best)))
+                                           (< (1+ base-depth) (nth 2 best)))))
+                         (setq best (list (car base) delta (1+ base-depth))))))))
+               (when best (puthash hex best plan))
+               (push (list hex data (or (nth 2 best) 0)) bases)
+               (when (> (length bases) window) (setq bases (butlast bases)))))))
+       groups))
+    (cl-labels ((emit (hex)
+                  (unless (gethash hex seen)
+                    (let ((base (car (gethash hex plan))))
+                      (when base (emit base)))
+                    (puthash hex t seen)
+                    (push hex ordered))))
+      (dolist (hex oids) (emit hex)))
+    (cons (nreverse ordered) plan)))
+
 (defun ngit-maintenance--loose-objects (repo)
   "Pack loose objects and remove loose duplicates already in packs."
   (require 'ngit-pack)
-  (let* ((objects (ngit--objects-dir repo))
-         (packs (expand-file-name "pack" objects))
-         (ngit-pack--compression-level-override
-          (ngit-config-compression-level
-           repo "pack.compression"
-           (ngit-config-compression-level repo "core.compression" 6))))
-    ;; Prune duplicates from existing packs before writing the new loose pack;
-    ;; Git leaves those newly packed loose files in place for a later run.
+  (let ((ngit-pack--compression-level-override
+         (ngit-config-compression-level
+          repo "pack.compression"
+          (ngit-config-compression-level repo "core.compression" 6))))
     (ngit-maint--prune-packed repo nil)
     (let ((loose (seq-take (ngit-pack-loose-oids repo t) 50000)))
-    (when loose
-      (let* ((base (expand-file-name "pack/loose" objects))
-             (sha (ngit-pack-write repo loose base))
-             (idx (concat base "-" sha ".idx")))
-        (ngit-pack--write-reverse-index repo idx)
-        (aset repo 3 nil)
-        (ngit--midx-forget repo))))))
+      (when loose
+        (let* ((base (expand-file-name "pack/loose" (ngit--objects-dir repo)))
+               (window (string-to-number (or (ngit-config-get repo "pack.window") "10")))
+               (depth (string-to-number (or (ngit-config-get repo "pack.depth") "50")))
+               (planned (ngit-maintenance--plan-loose-pack repo loose window depth))
+               (ngit-pack--delta-plan (cdr planned))
+               (ngit-pack--no-reuse-objects t)
+               (sha (ngit-pack-write repo (car planned) base window depth t)))
+          (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
+          (aset repo 3 nil)
+          (ngit--midx-forget repo))))))
 
 (defun ngit-maintenance--parse-task (task selected)
   (unless (member task ngit-maintenance--tasks)

@@ -163,3 +163,4 @@ pack-objects-unpacked-duplicate	pack-objects --revs --all --unpacked --stdout	lo
 graph-filter-packed-budget	commit-graph write --changed-paths --max-new-filters=1	spend the filter budget in packed input order
 graph-replace-damaged	commit-graph write --reachable --split	replace a damaged graph after reporting its bad fanout
 graph-verify-damaged	commit-graph verify --no-progress	invalid fanout takes precedence over the checksum
+maint-loose-delta	maintenance run --task=loose-objects	pathless pack uses reference deltas from larger bases before smaller objects

@@ -214,6 +214,11 @@ def main():
                 obj.check_returncode()
                 run(GIT, repo, ["hash-object", "-w", "-t", "commit", "--stdin"],
                     obj.stdout).check_returncode()
+        if case == "maint-loose-delta":
+            for repo in (ref, ngit):
+                payload = b"".join(f"sample line {i:03d}\n".encode() for i in range(120))
+                for size in (700, 1100, 1700):
+                    run(GIT, repo, ["hash-object", "-w", "--stdin"], payload[:size]).check_returncode()
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

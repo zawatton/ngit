@@ -642,6 +642,20 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
                                   (+ (length pack-head) packed-size)))))))))))
         (ngit-native-close path)))))
 
+(defvar ngit-pack--delta-plan nil
+  "Planned reference deltas for a pathless pack, indexed by object name.")
+
+(defun ngit-pack--emit-planned (fd hex position obj level)
+  (let* ((delta (gethash hex ngit-pack--delta-plan))
+         (payload (if delta (nth 1 delta) (cdr obj)))
+         (kind (if delta 'ref-delta (car obj)))
+         (header (concat (ngit-pack--entry-header kind (length payload))
+                         (and delta (ngit-unhex (car delta)))))
+         (packed (ngit-pack--compress-entry fd payload level header)))
+    (list (vector (ngit-unhex hex) (car packed) position)
+          (vector (car obj) nil position (or (nth 2 delta) 0) hex (length (cdr obj)))
+          (cdr packed))))
+
 (defun ngit-pack--emit-materialized (fd repo hex offset recent window depth level
                                         &optional object)
   "Write HEX as a full object or an OFS delta; return (RECORD CANDIDATE SIZE)."
@@ -923,10 +937,13 @@ for one whose index is not needed either."
                      (r (or (and (not ngit-pack--no-reuse-objects)
                                  (ngit-pack--emit-large-loose
                                   fd hex path position level))
-                            (if obj
-                                (ngit-pack--emit-materialized
-                                 fd repo hex position recent window depth level obj)
-                              (error "fatal: bad object %s" hex)))))
+                            (cond
+                             ((null obj) (error "fatal: bad object %s" hex))
+                             (ngit-pack--delta-plan
+                              (ngit-pack--emit-planned fd hex position obj level))
+                             (t
+                              (ngit-pack--emit-materialized
+                               fd repo hex position recent window depth level obj))))))
                 (push (car r) records) (push (cadr r) recent)
                 (when (> (length recent) window) (setq recent (butlast recent)))
                 (puthash hex position out-offset)

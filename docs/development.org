@@ -787,6 +787,7 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | gc | Run the deleting full repack with cruft unless disabled. With immediate expiry use a normal full repack. With cruft disabled use an unpacking repack and pass the expiration date unless pruning is disabled. |
 | repack and gc | Diagnose invalid graph fanout when the pack and ref walks would consult it. Continue using commit objects. |
 | commit-graph write and verify | A decreasing fanout is a format error before checksum validation. A write reports the bad graph before rebuilding from commit objects. |
+| maintenance run | The pathless loose pack uses reference deltas. Search larger objects of the same type before smaller objects, and place the chosen base before its users in the output. |
 
 * Tests
 
