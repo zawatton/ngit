@@ -702,7 +702,8 @@
                       "-----BEGIN PGP SIGNATURE-----"
                       (ngit-fast-export--message outer-tag reencode oid)))
             (setq all-signed-tag-error (or all-signed-tag-error (cons oid outer-tag))))
-          (when (and (or nested-tag (and path-items (not mark)))
+          (when (and (or nested-tag
+                         (and path-items (or (not mark) (and tag (not exact-mark)))) )
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (setq all-tag-error (cons oid tag)))
           (cond ((and tag
