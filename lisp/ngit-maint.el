@@ -550,6 +550,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 
 (defun ngit-maint--reachable-plan-mode (repo oids all depth)
   (or ngit-maint--plan-reachable-deltas
+      (and all (not ngit-maint--keep-unreachable) (null (ngit--all-packs repo)) 'recompress)
       (when (and all (not ngit-maint--keep-unreachable) (not ngit-maint--repack-filter))
         (cond ((eq ngit-maint--force-repack 'objects) 'recompress)
               ((or (eq ngit-maint--force-repack 'deltas)

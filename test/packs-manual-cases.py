@@ -271,6 +271,15 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
+        if case == "repack-first-pack-filter":
+            packdir = Path(ref, ".git", "objects", "pack")
+            inputs = [path.read_bytes() for path in packdir.glob("*.pack")]
+            for path in packdir.iterdir():
+                path.unlink()
+            for data in inputs:
+                run(GIT, ref, ["unpack-objects", "-q"], data).check_returncode()
+            shutil.rmtree(ngit)
+            shutil.copytree(ref, ngit)
         if case in ("repack-incomplete-pack-bitmap", "repack-cruft-filtered-blobs"):
             Path(ref, "one file").write_bytes(b"replacement content\n")
             run(GIT, ref, ["add", "one file"]).check_returncode()

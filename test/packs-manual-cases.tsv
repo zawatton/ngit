@@ -260,3 +260,4 @@ repack-depth-zero	repack -a -d -n --depth=0 -q	replace an existing pack with del
 repack-incomplete-pack-bitmap	repack -a --filter=blob:none --write-bitmap-index -q	fail before publishing a pack whose bitmap cannot cover its commits
 repack-cruft-filtered-blobs	repack -a --cruft --pack-kept-objects --filter=blob:none -q	include filtered historical blobs in the cruft pass before the filtered pass
 midx-bitmap-date-ties	multi-pack-index write --bitmap	resolve equal commit timestamps in revision queue order
+repack-first-pack-filter	repack -a -i --depth=3 --filter=blob:none -q	order objects with the revision walk when writing the first pack
