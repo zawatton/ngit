@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Compare Git daemon rejection of unsafe and malformed requests."""
 import os
+import signal
+import socket
 import shutil
 import subprocess
 import sys
+import time
 
 REAP = "/tmp/reap.py"
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
@@ -12,6 +15,60 @@ ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
 
 def packet(payload):
     return ("%04x" % (len(payload) + 4)).encode() + payload
+
+
+def init_timeout_probe(executable, ngit, root, home):
+    port_socket = socket.socket()
+    port_socket.bind(("127.0.0.1", 0))
+    port = port_socket.getsockname()[1]
+    port_socket.close()
+    command = [sys.executable, REAP, executable, "daemon", "--reuseaddr",
+               "--listen=127.0.0.1", "--port=" + str(port), "--init-timeout=1",
+               "--base-path=" + os.path.join(root, "base"), "--export-all"]
+    env = dict(ENV, HOME=home)
+    if ngit:
+        env.update(NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0")
+    server = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              start_new_session=True)
+    client = None
+    try:
+        deadline = time.monotonic() + 5
+        listening = False
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                return False
+            probe = socket.socket()
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                listening = True
+                probe.close()
+                break
+            probe.close()
+            time.sleep(0.02)
+        if not listening:
+            return False
+        client = socket.create_connection(("127.0.0.1", port), timeout=2)
+        client.settimeout(4)
+        started = time.monotonic()
+        data = client.recv(1)
+        elapsed = time.monotonic() - started
+        return data == b"" and 0.5 <= elapsed < 4
+    except OSError:
+        return False
+    finally:
+        if client is not None:
+            client.close()
+        try:
+            os.killpg(server.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            server.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(server.pid, signal.SIGKILL)
+            server.wait()
 
 
 def main():
@@ -70,12 +127,20 @@ printf '%s\n' "$PWD"
             failures.append("%s git=(%d,%r,%r) ngit=(%d,%r,%r)" %
                             (name, ref.returncode, ref.stdout, ref_err,
                              native.returncode, native.stdout, native.stderr))
-    shutil.rmtree(root, ignore_errors=True)
-    shutil.rmtree(home, ignore_errors=True)
     if failures:
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print("wire-daemon-paths: %d cases, 0 differences" % len(cases))
+    if not (init_timeout_probe(git, False, root, home)
+            and init_timeout_probe(ngit, True, root, home)):
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
+        print("init-timeout probe failed", file=sys.stderr)
+        return 1
+    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(home, ignore_errors=True)
+    print("wire-daemon-paths: %d protocol cases and 2 timeout probes, 0 differences" % len(cases))
     return 0
 
 

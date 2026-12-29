@@ -32,6 +32,24 @@
 (defun ngit-daemon--reply-error (conn message)
   (ngit-transport-write conn (ngit-tr--pkt (concat "ERR " message))))
 
+(defun ngit-daemon--set-timeout (fd seconds)
+  "Set socket read and write timeout SECONDS on FD when it is a socket."
+  (when (and (> seconds 0) (>= fd 0))
+    (let ((owner (nl-ffi-memory-allocate 16)))
+      (unwind-protect
+          (let ((address (nl-ffi-memory-address owner)))
+            (ptr-write-u64 address 0 seconds)
+            (ptr-write-u64 address 8 0)
+            (syscall-direct 54 fd 1 20 address 16 0)
+            (syscall-direct 54 fd 1 21 address 16 0))
+        (nl-ffi-memory-release owner)))))
+
+(defun ngit-daemon--seconds (value option)
+  "Parse VALUE as the nonnegative number of seconds for OPTION."
+  (unless (and (stringp value) (string-match-p "\\`[0-9]+\\'" value))
+    (ngit--die-with 129 "fatal: invalid %s value '%s'" option (or value "")))
+  (string-to-number value))
+
 (defun ngit-daemon--inside-p (base path)
   (or (equal base path)
       (string-prefix-p (file-name-as-directory base) (file-name-as-directory path))))
@@ -103,17 +121,22 @@
       (ngit-native-fd-close input)
       (ngit-native-fd-close output))))
 
-(defun ngit-daemon--handle (conn base strict folders enabled export-all)
+(defun ngit-daemon--handle (conn base strict folders enabled export-all
+                                &optional init-timeout timeout)
   "Handle one request on CONN with the configured export policy."
   (let (request-parsed)
     (condition-case err
-        (let* ((request (ngit-daemon--read-request conn))
+        (progn
+          (ngit-daemon--set-timeout (aref conn 3) init-timeout)
+          (let* ((request (ngit-daemon--read-request conn))
                (space (and request (string-search " " request)))
                (nul (and request (string-search "\0" request)))
                (version (and nul (string-match "version=\\([0-9]+\\)" request)
                              (match-string 1 request))))
           (unless (and space nul (> nul space)) (error "invalid daemon request"))
           (setq request-parsed t)
+          (ngit-daemon--set-timeout (aref conn 3) timeout)
+          (ngit-daemon--set-timeout (aref conn 2) timeout)
           (let ((service (substring request 0 space))
                 (path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
                                                  strict folders))
@@ -124,7 +147,7 @@
                   (ngit-daemon--stdio
                    conn (lambda () (ngit-daemon--serve service path conn enabled export-all))))
               (setenv "GIT_PROTOCOL" old-protocol)))
-          0)
+          0))
       (error
        (when (and request-parsed (not (equal (error-message-string err) "absolute path denied")))
          (condition-case nil
@@ -153,7 +176,8 @@
     (dotimes (i 4) (ptr-write-u8 addr (+ 4 i) (nth i parts)))
     owner))
 
-(defun ngit-daemon--listen (host port reuse pid-file base strict folders enabled export-all)
+(defun ngit-daemon--listen (host port reuse pid-file base strict folders enabled export-all
+                                 init-timeout timeout)
   "Listen on HOST and PORT and serve requests sequentially."
   (let* ((address (ngit-daemon--sockaddr host port))
          (fd (syscall-direct 41 2 524289 0 0 0 0))
@@ -179,7 +203,7 @@
                         (t
                          (ngit-daemon--handle
                           (vector 'ngit-transport 0 client client nil nil nil nil nil)
-                          base strict folders enabled export-all)
+                          base strict folders enabled export-all init-timeout timeout)
                          (ngit-native-fd-close client)))))
             (when (and pid-file (file-exists-p pid-file)) (delete-file pid-file))))
       (nl-ffi-memory-release address)
@@ -190,7 +214,8 @@
   "Serve Git daemon requests in inetd or loopback listener mode."
   (let ((base default-directory) (inetd nil) (strict nil) (export-all nil)
         (enabled '("git-upload-pack")) (overrides '("receivepack"))
-        (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file)
+        (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file
+        (init-timeout 30) (timeout 0))
     (while args
       (let ((arg (pop args)))
         (cond
@@ -218,11 +243,18 @@
           (setq port (string-to-number (or (pop args) (ngit--option-missing "daemon" arg)))))
          ((string-prefix-p "--port=" arg)
           (setq port (string-to-number (substring arg (length "--port=")))))
-         ((or (equal arg "--timeout") (equal arg "--init-timeout")
-              (equal arg "--max-connections"))
-          (pop args))
-         ((or (string-prefix-p "--timeout=" arg) (string-prefix-p "--init-timeout=" arg)
-              (string-prefix-p "--max-connections=" arg)) nil)
+         ((member arg '("--timeout" "--init-timeout"))
+          (let ((value (or (pop args) (ngit--option-missing "daemon" arg))))
+            (if (equal arg "--timeout")
+                (setq timeout (ngit-daemon--seconds value arg))
+              (setq init-timeout (ngit-daemon--seconds value arg)))))
+         ((string-prefix-p "--timeout=" arg)
+          (setq timeout (ngit-daemon--seconds (substring arg 10) "--timeout")))
+         ((string-prefix-p "--init-timeout=" arg)
+          (setq init-timeout (ngit-daemon--seconds (substring arg 15) "--init-timeout")))
+         ((equal arg "--max-connections")
+          (or (pop args) (ngit--option-missing "daemon" arg)))
+         ((string-prefix-p "--max-connections=" arg) nil)
          ((equal arg "--enable=receive-pack")
           (setq enabled (cons "git-receive-pack" (delete "git-receive-pack" enabled))))
          ((equal arg "--enable=upload-pack")
@@ -260,8 +292,10 @@
     (setq base (file-name-as-directory (file-truename base)))
     (if inetd
         (let ((conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
-          (ngit-daemon--handle conn base strict folders enabled export-all))
-      (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all))))
+          (ngit-daemon--handle conn base strict folders enabled export-all
+                               init-timeout timeout))
+      (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all
+                           init-timeout timeout))))
 
 (provide 'ngit-daemon)
 ;;; ngit-daemon.el ends here
