@@ -191,3 +191,4 @@ index-pack-keep-message	index-pack --stdin --keep=why	write the supplied keep me
 index-pack-keep-existing	index-pack --stdin --keep=replacement	preserve an existing keep marker and report pack on stdout
 index-pack-limit-trailer	index-pack --max-input-size=35 .git/objects/pack/truncated.pack	count the checksum against the input limit
 index-pack-limit-corrupt	index-pack --max-input-size=23 .git/objects/pack/truncated.pack	report an inflate error before the input limit when both occur during the same entry
+repack-filter-no-server-list	repack --filter=blob:none -q	advertise previously loaded packs before new packs when there is no previous server list

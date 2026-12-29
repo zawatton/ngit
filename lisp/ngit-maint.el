@@ -783,18 +783,16 @@ have to cross objects that were only promised."
       (let ((message (ngit-commit-graph--fanout-diagnostic path)))
         (when message (ngit-native-write-stderr message))))))
 
-(defun ngit-maint--repack-server-info (repo duplicate-packs)
+(defun ngit-maint--repack-server-info (repo duplicate-packs existing written)
   (require 'ngit-update-server-info)
-  (ngit-cmd-update-server-info repo nil)
+  (ngit-cmd-update-server-info repo nil existing written)
   (when duplicate-packs
     (let* ((info (expand-file-name "info/packs" (ngit--objects-dir repo)))
            (old (ngit-native-read-file info (file-attribute-size (file-attributes info))))
            (lines (delete-dups (split-string old "\n" t)))
-           (duplicates (seq-filter
-                        (lambda (line)
-                          (and (string-prefix-p "P " line)
-                               (member (substring line 2) duplicate-packs)))
-                        lines)))
+           (duplicates (seq-filter (lambda (line) (member line lines))
+                                   (mapcar (lambda (name) (concat "P " name))
+                                           duplicate-packs))))
       (ngit-write-file info (concat (mapconcat #'identity (append lines duplicates) "\n")
                                     (if lines "\n\n" "\n"))))))
 
@@ -904,6 +902,12 @@ have to cross objects that were only promised."
                                      (expand-file-name "pack" (ngit--objects-dir repo)))))
              (old-packs (ngit-repo-packs repo))
              (old-names (mapcar (lambda (pack) (file-name-nondirectory (aref pack 0))) old-packs))
+             (write-midx-advertisements
+              (when (and write-midx (not no-server-info))
+                (let ((packdir (expand-file-name "pack" (ngit--objects-dir repo))))
+                  (when (file-directory-p packdir)
+                    (mapcar (lambda (name) (concat (substring name 0 -4) ".pack"))
+                            (nreverse (directory-files packdir nil "\\.idx\\'" t)))))))
              (prior (ngit--midx-table repo))
              (partial (ngit--partial-p repo))
              (stage-filter (and filter (not partial)))
@@ -972,9 +976,13 @@ have to cross objects that were only promised."
           (unless no-server-info
             (ngit-maint--report-graph-fanout repo)
             (ngit-maint--repack-server-info
-             repo (cond (write-midx old-names)
+             repo (cond (write-midx write-midx-advertisements)
                         (prior (mapcar (lambda (name) (concat (substring name 0 -4) ".pack"))
-                                       (aref prior 0))))))))
+                                       (aref prior 0))))
+             old-names
+             (mapcar (lambda (base) (concat (file-name-nondirectory base) ".pack"))
+                     (delete-dups (delq nil (append (list main filtered)
+                                                   ngit-maint--repack-produced))))))))
       0)))
 
 (defun ngit-maint--packable-ref-p (name)

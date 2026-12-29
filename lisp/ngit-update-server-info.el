@@ -7,7 +7,7 @@
 (defconst ngit-update-server-info--usage
   "usage: git update-server-info [-f | --force]\n\n    -f, --[no-]force      update the info files from scratch\n\n")
 
-(defun ngit-cmd-update-server-info (repo args)
+(defun ngit-cmd-update-server-info (repo args &optional existing written)
   "Update the dumb HTTP metadata for REPO."
   (let ((force nil))
     (while args
@@ -51,7 +51,7 @@
                           (ngit-commit-graph--improper-offset-message graph)))
                     (ngit-commit-graph--improper-offset-message graph))))))
       (when diagnostic (ngit-native-write-stderr diagnostic)))
-    (ngit-clone-local--server-info repo force)
+    (ngit-clone-local--server-info repo force existing written)
     0))
 
 (provide 'ngit-update-server-info)

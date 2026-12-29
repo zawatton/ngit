@@ -24,16 +24,13 @@ def run(program, cwd, args, data=b"", env=ENV):
                           capture_output=True, timeout=60)
 
 
-def state(repo, normalize_pack_list=True):
+def state(repo):
     found = []
     for parent, dirs, files in os.walk(repo):
         dirs.sort()
         for name in sorted(files):
             path = os.path.join(parent, name)
             rel = os.path.relpath(path, repo)
-            if (rel.replace(os.sep, "/").startswith(".git/objects/pack/") and
-                    name.endswith((".pack", ".idx", ".rev"))):
-                continue
             if os.path.islink(path):
                 found.append((rel, "link", os.readlink(path)))
             else:
@@ -41,14 +38,6 @@ def state(repo, normalize_pack_list=True):
                     content = stream.read()
                 if rel == "global-config":
                     content = content.replace(repo.encode(), b"<repo>")
-                if (normalize_pack_list and
-                        rel.replace(os.sep, "/").endswith("objects/info/packs")):
-                    # Pack checksums depend on compression and repack options.
-                    # Compare the advertised pack count; object identity and
-                    # types are compared independently below.
-                    content = (b"P <pack>.pack\n" *
-                               sum(line.startswith(b"P ")
-                                   for line in content.splitlines()))
                 found.append((rel, "file", content))
     objects = run(GIT, repo, ["cat-file", "--batch-all-objects",
                               "--batch-check=%(objectname) %(objecttype)"]).stdout.splitlines()
@@ -63,7 +52,9 @@ def make_fixture(base):
         with open(os.path.join(base, name), "wb") as stream:
             stream.write(("file %d\n" % i).encode())
         run(GIT, base, ["add", "-A"])
-        made = run(GIT, base, ["commit", "-qm", "hand %d" % i])
+        date = f"@160000000{i} +0000"
+        dated = dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+        made = run(GIT, base, ["commit", "-qm", "hand %d" % i], env=dated)
         if made.returncode:
             raise RuntimeError(made.stderr.decode(errors="replace"))
     run(GIT, base, ["repack", "-ad"])
@@ -216,6 +207,9 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
+        if case == "repack-filter-no-server-list":
+            for repo in (ref, ngit):
+                Path(repo, ".git", "objects", "info", "packs").unlink()
         if case.startswith("server-info-"):
             prepare_server_packs(ref, case)
             prepare_server_packs(ngit, case)

@@ -154,12 +154,21 @@
             (ngit-write-file reverse-file (concat data (ngit-native-hash data)) t nil mode)
             (ngit-repo-adjust-shared-permissions repo reverse-file)))))))
 
-(defun ngit-clone-local--server-pack-list (packdir previous)
+(defun ngit-clone-local--server-pack-list (packdir previous &optional existing written)
   "List indexed packs in PACKDIR for objects/info/packs.
-PREVIOUS is the old contents, or nil when rebuilding the list."
+PREVIOUS is the old contents, or nil when rebuilding the list.
+During repack, EXISTING is the set of packs already known to the process
+and WRITTEN lists its output packs in installation order."
   (let ((times (make-hash-table :test 'equal))
         (positions (make-hash-table :test 'equal))
+        (existing-set (make-hash-table :test 'equal))
+        (written-order (make-hash-table :test 'equal))
         names)
+    (dolist (name existing) (puthash name t existing-set))
+    (let ((position 0))
+      (dolist (name written)
+        (puthash name position written-order)
+        (setq position (1+ position))))
     (dolist (index (and (file-directory-p packdir)
                         (directory-files packdir nil "\\.idx\\'" t)))
       (let* ((name (concat (substring index 0 -4) ".pack"))
@@ -183,10 +192,16 @@ PREVIOUS is the old contents, or nil when rebuilding the list."
         (when missing (clrhash positions))))
     (sort names
           (lambda (a b)
-            (let ((pa (gethash a positions)) (pb (gethash b positions)))
+            (let ((pa (gethash a positions)) (pb (gethash b positions))
+                  (ea (gethash a existing-set)) (eb (gethash b existing-set))
+                  (wa (gethash a written-order)) (wb (gethash b written-order)))
               (cond ((and pa pb) (< pa pb))
                     (pa t)
                     (pb nil)
+                    ((not (eq ea eb)) ea)
+                    ((and wa wb) (< wa wb))
+                    (wa t)
+                    (wb nil)
                     (t (> (gethash a times) (gethash b times)))))))))
 
 (defun ngit-clone-local--write-server-file (path data force)
@@ -196,7 +211,7 @@ PREVIOUS is the old contents, or nil when rebuilding the list."
                         (ngit-native-read-file path (ngit-native-file-size path)))))
     (ngit-write-file path data)))
 
-(defun ngit-clone-local--server-info (repo &optional force)
+(defun ngit-clone-local--server-info (repo &optional force existing written)
   (let* ((info (expand-file-name "info/" (ngit-repo-commondir repo)))
          (objects (ngit--objects-dir repo))
          (packdir (expand-file-name "pack" objects))
@@ -217,7 +232,7 @@ PREVIOUS is the old contents, or nil when rebuilding the list."
     (ngit-clone-local--write-server-file
      packs-path
      (concat (mapconcat (lambda (name) (concat "P " name "\n"))
-                        (ngit-clone-local--server-pack-list packdir previous) "")
+                        (ngit-clone-local--server-pack-list packdir previous existing written) "")
              "\n")
      force)))
 
