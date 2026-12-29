@@ -1566,7 +1566,10 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--no-reapply-cherry-picks") (setq reapply nil))
               ((equal arg "--ignore-whitespace") (setq ignore-space t))
               ((equal arg "--no-ignore-whitespace") (setq ignore-space nil))
-              ((or (equal arg "--apply") (equal arg "--whitespace")
+              ;; Git accepts --apply when the upstream is already HEAD and
+              ;; reports that the branch is up to date before replay begins.
+              ((equal arg "--apply") nil)
+              ((or (equal arg "--whitespace")
                    (string-prefix-p "--whitespace=" arg))
                (ngit--die "ngit: rebase: the apply backend is not supported (%s)" arg))
               ((member arg '("-s" "--strategy"))
