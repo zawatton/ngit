@@ -123,7 +123,7 @@ def main():
             a, b = map(int, part.split("-", 1)); seeds.extend(range(a, b + 1))
         else:
             seeds.append(int(part))
-    cases = differences = 0
+    cases = 27; differences = 0
     for seed in seeds:
         seed_started = time.monotonic()
         rng = random.Random(seed)
@@ -139,7 +139,7 @@ def main():
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             source = os.path.join(root, "source")
-            mode = ("replay" if cases % 32 in (19, 20, 21) else
+            mode = ("replay" if cases % 32 in (19, 20, 21, 22, 23, 24, 25, 26, 27) else
                     "empty" if cases % 32 in (16, 17, 18) else
                     "same" if cases % 32 in (12, 13, 14, 15) else
                     "overlap" if cases % 16 in (10, 11) else
@@ -180,6 +180,10 @@ def main():
             elif mode == "replay" and cases % 32 in (19, 20, 21):
                 opts = [["--committer-date-is-author-date"], ["--ignore-date"],
                         ["--reset-author-date"]][cases % 32 - 19]
+            elif mode == "replay" and cases % 32 in (22, 23, 24, 25, 26, 27):
+                opts = {22: ["--signoff"], 23: ["--force-rebase"], 24: ["--stat"],
+                        25: ["--no-verify"], 26: ["--ignore-whitespace"],
+                        27: ["--exec", "true", "--exec", "true"]}[cases % 32]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1

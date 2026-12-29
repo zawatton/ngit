@@ -1335,9 +1335,10 @@ TODO is the list as it was before LINE was taken from it."
         (ngit-rebase-write repo "msgnum" (format "%d\n" number))
         (unless (ngit-rebase-value repo "quiet")
           (if ngit-rebase-apply-backend
-              (let ((hex (ngit-seq-resolve repo (ngit-rebase-command-hex line))))
-                (ngit--emit
-                 (concat "Applying: " (ngit--subject-of repo hex) "\n")))
+              (when (string-prefix-p "pick " line)
+                (let ((hex (ngit-seq-resolve repo (ngit-rebase-command-hex line))))
+                  (ngit--emit
+                   (concat "Applying: " (ngit--subject-of repo hex) "\n"))))
             (ngit-native-write-stderr
              (format "Rebasing (%d/%d)%s" number total (if verbose "\n" "\r")))))
         (dolist (name '("AUTO_MERGE" "REBASE_HEAD" "rebase-merge/message"
@@ -1778,6 +1779,10 @@ TODO is the list as it was before LINE was taken from it."
       (if apply-explicit
           (ngit--die-with 128 "fatal: %s requires the merge backend"
                           (if keep-empty "--keep-empty" "--no-keep-empty"))
+        (setq apply-backend nil)))
+    (when (and apply-backend execs)
+      (if apply-explicit
+          (ngit--die-with 128 "fatal: --exec requires the merge backend")
         (setq apply-backend nil)))
     (when (and root apply-backend)
       (if apply-explicit
