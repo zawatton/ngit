@@ -655,6 +655,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     ;; An ours strategy always records a merge result, which takes precedence
     ;; over merge.ff=only wherever it appears in the strategy list.
     (when (and (member "ours" strategies) (eq ff 'only)) (setq ff 'no))
+    ;; The subtree strategy performs its own non-fast-forward tree merge and
+    ;; likewise does not use merge.ff=only as an early refusal.
+    (when (and (member "subtree" strategies) (eq ff 'only)) (setq ff 'no))
     ;; git's other strategies take their own options; ours ignores them.
     (when (and xopts (not (member strategy '(nil "ort" "recursive" "ours" "subtree"))))
       (ngit--die "ngit: merge -s %s with -X is not supported" strategy))
