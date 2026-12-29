@@ -84,7 +84,7 @@
                                        (ngit-native-file-size (aref pack 0)))
                                      packs)
                              #'<))
-                      (batch (apply #'+ (butlast sizes))))
+                      (batch (1+ (car (last sizes 2)))))
                  (ngit-cmd-multi-pack-index
                   repo (list "repack" (concat "--batch-size="
                                               (number-to-string batch)))))))
