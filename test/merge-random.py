@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Differential randomized tests for ngit's merge-related commands.
+
+Usage: merge-random.py NGIT --seeds S --seconds N [--keep]
+The first slice exercises rerere commands. Later merge slices use the same
+fresh-repository, output, and repository-state comparison machinery.
+"""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
+           GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@x",
+           GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x")
+
+
+def run(argv, cwd, env):
+    p = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60)
+    return p.returncode, p.stdout, p.stderr
+
+
+def snapshot(root):
+    """Capture refs, objects, index, and work tree from the complete repo."""
+    result = {}
+    for base, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        relbase = os.path.relpath(base, root)
+        for name in dirs + files:
+            path = os.path.join(base, name)
+            rel = os.path.normpath(os.path.join(relbase, name))
+            if os.path.islink(path):
+                result[rel] = ("link", os.readlink(path))
+            elif os.path.isfile(path):
+                with open(path, "rb") as f:
+                    result[rel] = ("file", os.stat(path).st_mode & 0o111, f.read())
+            elif os.path.isdir(path):
+                result[rel] = ("dir", os.stat(path).st_mode & 0o777)
+    return result
+
+
+def git(cwd, *args, check=True):
+    rc, out, err = run(["git", *args], cwd, ENV)
+    if check and rc:
+        raise RuntimeError("git %s: %s" % (" ".join(args), err.decode("utf-8", "replace")))
+    return rc, out, err
+
+
+def make_template(root, rng, number):
+    repo = os.path.join(root, "template-%d" % number)
+    os.mkdir(repo)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "A")
+    git(repo, "config", "user.email", "a@x")
+    git(repo, "config", "rerere.enabled", "true")
+    paths = ["f", "space name", "utf8-é", "sub/file"]
+    for path in paths:
+        full = os.path.join(repo, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write("base-%d\n" % number)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "side")
+    for path in paths:
+        with open(os.path.join(repo, path), "w", encoding="utf-8") as f:
+            f.write("theirs-%d\n" % number)
+    git(repo, "commit", "-qam", "theirs")
+    git(repo, "checkout", "-q", "main")
+    for path in paths:
+        with open(os.path.join(repo, path), "w", encoding="utf-8") as f:
+            f.write("ours-%d\n" % number)
+    git(repo, "commit", "-qam", "ours")
+    rc, _, err = git(repo, "merge", "side", check=False)
+    if rc != 1:
+        raise RuntimeError("fixture did not conflict: %s" % err.decode("utf-8", "replace"))
+    return repo
+
+
+def compare(ngit, template, root, seed, case, rng):
+    gitrepo = os.path.join(root, "git-%d" % case)
+    ngitrepo = os.path.join(root, "ngit-%d" % case)
+    shutil.copytree(template, gitrepo, symlinks=True)
+    shutil.copytree(template, ngitrepo, symlinks=True)
+    home = os.path.join(root, "home-%d" % case)
+    os.mkdir(home)
+    env = dict(ENV, HOME=home)
+    verb = rng.choice(["", "clear", "forget", "diff", "status", "remaining", "gc",
+                       "unknown", "status extra"])
+    opts = rng.choice([[], ["--rerere-autoupdate"], ["--no-rerere-autoupdate"],
+                       ["--rerere"], ["--no-rer"], ["-h"], ["--bad-option"]])
+    paths = rng.choice([[], ["f"], ["space name"], ["utf8-é"], ["sub"], ["."], ["missing"]])
+    args = ([verb] if verb else []) + opts
+    if verb == "forget":
+        args += paths
+    if verb == "status extra":
+        args = ["status", "extra"]
+    expected = run(["git", "rerere", *args], gitrepo, env)
+    actual = run([ngit, "rerere", *args], ngitrepo, env)
+    # Diagnostics that name the repository are normalized before comparison.
+    def clean(out, err, path):
+        return (out.replace(path.encode(), b"<repo>"), err.replace(path.encode(), b"<repo>"))
+    eout, eerr = clean(expected[1], expected[2], gitrepo)
+    aout, aerr = clean(actual[1], actual[2], ngitrepo)
+    if expected[0] != actual[0] or eout != aout or eerr != aerr:
+        return "command", args, expected, actual
+    left, right = snapshot(gitrepo), snapshot(ngitrepo)
+    if left != right:
+        names = sorted(set(left) | set(right))
+        changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
+        return "state " + changed, args, expected, actual
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", required=True)
+    parser.add_argument("--seconds", required=True, type=float)
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    ngit = os.path.abspath(args.ngit)
+    # Keep test repositories outside the product and runtime checkouts.
+    root = tempfile.mkdtemp(prefix="ngit-merge-random-")
+    os.chdir(root)
+    seeds = []
+    for part in args.seeds.split(","):
+        lo, sep, hi = part.partition("-")
+        seeds.extend(range(int(lo), int(hi if sep else lo) + 1))
+    if not seeds:
+        print("FAIL no seeds supplied", flush=True)
+        return 1
+    deadline = time.monotonic() + max(0, args.seconds)
+    cases = failures = 0
+    kept = False
+    try:
+        next_seed = seeds[0]
+        while time.monotonic() < deadline:
+            seed = next_seed
+            next_seed += 1
+            rng = random.Random(seed)
+            template = make_template(root, rng, seed)
+            for local_case in range(20):
+                if time.monotonic() >= deadline:
+                    break
+                case = cases
+                result = compare(ngit, template, root, seed, case, rng)
+                if result:
+                    failures += 1
+                    print("FAIL seed=%d case=%d %s args=%r" %
+                          (seed, local_case, result[0], result[1]), flush=True)
+                    if args.keep:
+                        print("kept=%s" % root, flush=True)
+                        kept = True
+                    return 1
+                cases += 1
+                for prefix in ("git-%d" % case, "ngit-%d" % case, "home-%d" % case):
+                    shutil.rmtree(os.path.join(root, prefix), ignore_errors=True)
+            shutil.rmtree(template)
+        if cases == 0:
+            print("FAIL seed=%d case=0 no cases ran" % args.seeds, flush=True)
+            return 1
+        print("merge-random: seeds=%s..%d cases=%d failures=%d" %
+              (args.seeds, next_seed - 1, cases, failures), flush=True)
+        return int(failures != 0)
+    finally:
+        if not kept:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
