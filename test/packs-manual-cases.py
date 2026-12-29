@@ -216,6 +216,18 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
+        if case == "gc-partial-bare-sequence":
+            source = os.path.join(outer, "partial-source")
+            shutil.copytree(base, source)
+            local_only = dict(ENV, GIT_ALLOW_PROTOCOL="file")
+            run(GIT, source, ["config", "uploadpack.allowFilter", "true"]).check_returncode()
+            run(GIT, source, ["config", "uploadpack.allowAnySHA1InWant", "true"]).check_returncode()
+            for repo, program in ((ref, GIT), (ngit, NGIT)):
+                shutil.rmtree(repo)
+                run(GIT, outer, ["clone", "--bare", "--filter=blob:none", "file://" + source, repo],
+                    env=local_only).check_returncode()
+                run(program, repo, ["repack", "-dq"], env=local_only).check_returncode()
+                run(program, repo, ["prune"], env=local_only).check_returncode()
         if case == "repack-filter-no-server-list":
             for repo in (ref, ngit):
                 Path(repo, ".git", "objects", "info", "packs").unlink()

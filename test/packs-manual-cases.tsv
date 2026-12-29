@@ -213,3 +213,4 @@ unpack-strict-missing	unpack-objects --strict -q	retain an earlier blob but do n
 unpack-strict-malformed	unpack-objects --strict -q	report an invalid tree without writing it
 unpack-strict-dry-run	unpack-objects --strict -n -q	skip object link checks during a dry run
 gc-aggressive-deltas	gc --aggressive --quiet	choose fresh path-aware deltas and retain Git pack order for related objects
+gc-partial-bare-sequence	gc -q	run GC after a deleting incremental repack and prune in a bare partial clone

@@ -613,20 +613,26 @@ objects and other packs stay as they are.  A reachability walk would
 have to cross objects that were only promised."
   (let ((old (seq-filter #'ngit-maint--promisor-pack-p (ngit-maint--pack-files repo)))
         (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
-        (seen (make-hash-table :test 'equal)) oids)
-    (when (cdr old)
+        (sources (make-hash-table :test 'equal)) oids)
+    (when old
       (dolist (pack (ngit-repo-packs repo))
         (when (ngit-maint--promisor-pack-p (file-name-sans-extension (aref pack 1)))
           (let ((names (ngit-native-read-bytes (aref pack 1) 1032
                                                (* ngit-hash-raw (aref pack 2)))))
             (dotimes (i (aref pack 2))
               (let ((hex (ngit-hex (substring names (* ngit-hash-raw i) (* ngit-hash-raw (1+ i))))))
-                (unless (gethash hex seen)
-                  (puthash hex t seen)
+                (unless (gethash hex sources)
+                  (puthash hex pack sources)
                   (push hex oids)))))))
-      (let ((sha (ngit-pack-write repo (nreverse oids) base window depth)))
+      (setq oids (nreverse oids))
+      (let* ((plan (unless ngit-maint--force-repack
+                     (ngit-pack--plan-ordered-reuse oids sources)))
+             (ngit-pack--ordered-reuse (cdr plan))
+             (sha (ngit-pack-write repo (or (car plan) oids) base window depth t))
+             (marker (concat base "-" sha ".promisor")))
+        (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
         ;; Mark the new pack before any old one goes away.
-        (ngit-write-file (concat base "-" sha ".promisor") "")
+        (unless (file-exists-p marker) (ngit-write-file marker ""))
         (ngit-maint--invalidate-packs repo)
         (when ngit-maint--defer-pack-retirement
           (push (concat base "-" sha) ngit-maint--repack-produced))
@@ -798,7 +804,7 @@ have to cross objects that were only promised."
       (let ((message (ngit-commit-graph--fanout-diagnostic path)))
         (when message (ngit-native-write-stderr message))))))
 
-(defun ngit-maint--repack-server-info (repo duplicate-packs existing written)
+(defun ngit-maint--repack-server-info (repo duplicate-packs &optional existing written)
   (require 'ngit-update-server-info)
   (ngit-cmd-update-server-info repo nil existing written)
   (when duplicate-packs
