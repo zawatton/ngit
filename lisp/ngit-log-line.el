@@ -49,6 +49,24 @@
         (cons start (or end n)))
     (car (ngit-blame--ranges (list range-spec) lines path))))
 
+(defun ngit-log-line--merge-ranges (ranges)
+  "Merge adjacent or overlapping selected RANGES for each path."
+  (let ((by-path (make-hash-table :test 'equal)) (result nil))
+    (dolist (item ranges)
+      (puthash (car item) (cons (cdr item) (gethash (car item) by-path)) by-path))
+    (maphash
+     (lambda (path spans)
+       (setq spans (sort spans (lambda (a b) (< (car a) (car b)))))
+       (let ((current nil))
+         (dolist (span spans)
+           (if (and current (<= (car span) (cdr current)))
+               (setcdr current (max (cdr current) (cdr span)))
+             (when current (push (cons path current) result))
+             (setq current (cons (car span) (cdr span)))))
+         (when current (push (cons path current) result))))
+     by-path)
+    (nreverse result)))
+
 (defun ngit-log-line--parent-map (repo current parent ranges)
   "Map line RANGES in CURRENT to PARENT and report selected-line changes."
   (let ((changed nil) (next nil))
@@ -207,6 +225,29 @@
                         (cons (car item) (cons lo hi)))))))
           found)))))
 
+(defun ngit-log-line--hunk-changes-range-p (header body range)
+  "Return non-nil when HEADER and BODY change a line in RANGE."
+  (let* ((plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" header))
+         (lo (1+ (car range))) (hi (cdr range))
+         (old-pos nil) (new-pos nil) (changed nil))
+    (when (string-match
+           "\\`@@ -\\([0-9]+\\)\\(,\\([0-9]+\\)\\)? +\\+\\([0-9]+\\)\\(,\\([0-9]+\\)\\)? @@"
+           plain)
+      (setq old-pos (string-to-number (match-string 1 plain))
+            new-pos (string-to-number (match-string 4 plain)))
+      (dolist (line body)
+        (let* ((clean (replace-regexp-in-string "\033\\[[0-9;]*m" "" line))
+               (kind (and (> (length clean) 0) (aref clean 0))))
+          (cond
+           ((= kind ?\s ) (setq old-pos (1+ old-pos) new-pos (1+ new-pos)))
+           ((= kind ?-) (when (and (<= lo old-pos) (<= old-pos hi))
+                          (setq changed t))
+            (setq old-pos (1+ old-pos)))
+           ((= kind ?+) (when (and (<= lo new-pos) (<= new-pos hi))
+                          (setq changed t))
+            (setq new-pos (1+ new-pos)))))))
+    changed))
+
 (defun ngit-log-line--patch-output (text ranges)
   "Adjust ordinary diff TEXT to the metadata and line ranges in RANGES."
   (let ((lines (split-string text "\n" nil)) (out nil) (path nil)
@@ -241,16 +282,19 @@
                                           ranges))
                         ranges
                       (seq-filter (lambda (item) (equal (car item) path)) ranges)))
-                   (range (cond (single-range single-range)
-                                ((= (length eligible) 1) (car eligible))
-                                (t (ngit-log-line--hunk-range line eligible))))
-                   (trimmed (and range
-                                 (ngit-log-line--trim-hunk
-                                  line (nreverse body)
-                                  (if single-range range (cdr range))))))
-              (when trimmed
-                (push (car trimmed) out)
-                (dolist (body-line (cdr trimmed)) (push body-line out))))))
+                   (body (nreverse body))
+                   (selected
+                    (if single-range
+                        (list (cons (car (car eligible)) single-range))
+                      (seq-filter
+                       (lambda (item)
+                         (ngit-log-line--hunk-changes-range-p line body (cdr item)))
+                       eligible))))
+              (dolist (item selected)
+                (let ((trimmed (ngit-log-line--trim-hunk line body (cdr item))))
+                  (when trimmed
+                    (push (car trimmed) out)
+                    (dolist (body-line (cdr trimmed)) (push body-line out))))))))
          ((or (string-prefix-p "new file mode " plain)
               (string-prefix-p "deleted file mode " plain)
               (string-prefix-p "index " plain)))
@@ -340,7 +384,7 @@
                  (range (ngit-log-line--range repo range-spec path lines)))
             (unless range (ngit--die "fatal: invalid line range %s" range-spec))
             (push (cons path range) ranges))))
-      (setq ranges (nreverse ranges)
+      (setq ranges (ngit-log-line--merge-ranges (nreverse ranges))
             found (ngit-log-line--history repo commit ranges))
       ;; The line walk discovers parents as it follows the selected lines,
       ;; which can differ from log's default date order when a later change
