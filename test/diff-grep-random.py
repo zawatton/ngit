@@ -1,4 +1,4 @@
-"""Random diff-index -c/--cc, --line-prefix -z and grep runs against git.  diff-grep-random.py NGIT KIND SEED COUNT [WORKERS]"""
+"""Random diff-index -c/--cc (c), --line-prefix -z (z), grep (g) and log --grep (m) runs against git.  diff-grep-random.py NGIT KIND SEED COUNT [WORKERS]"""
 import os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 NG, K, SEED, N = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]); W = int(sys.argv[5]) if len(sys.argv) > 5 else 6
@@ -39,7 +39,17 @@ def repo(r, s):
             elif q < .27: os.remove(p)
             if r.random() < .15: g('add', n)
     return d
+def messages(r, s):
+    d = f'{TOP}/{s}'; os.makedirs(d); subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=d, env=E)
+    for i in range(r.randint(3, 9)):
+        t = '\n'.join(text(r, r.randint(1, 5)))
+        subprocess.run(['git', 'commit', '-q', '--allow-empty', '--allow-empty-message', '--cleanup=verbatim', '-F', '-'], cwd=d, input=(t + r.choice(['', '\n', '\n\n'])).encode(), env=dict(E, GIT_AUTHOR_NAME=r.choice(['A', 'foo b', 'Foo']), GIT_COMMITTER_NAME=r.choice(['C', 'alpha'])))
+    return d
 def args(r):
+    if K == 'm':
+        pat = lambda: r.choice(['foo', 'al.*a', '^$', '^', '$', '\\Aal', 'a\\z', 'a\\Z', '\\d', 'fo(?=o)', '(?<=o)o', 'a\\s', '\\s', 'o\nb', '(?i)foo', '[^a]$', '(?!f)o', '\\bfoo\\b', 'x|y', 'end$', '^  y', '(', 'a{2', '\\w+ \\w+', '', '\\Bo$', '(?s)a.b', '(?m)^e', '(a)\\1', '[[:upper:]]', 'caf.'])
+        o = [x for x in ['-i', '--all-match', '--invert-grep', '--reverse', '-1'] if r.random() < .15] + r.choice([['-P'], ['-P'], ['-P'], ['-E'], ['-F'], []])
+        return ['log', '--format=%h', *o, *(f'--grep={pat()}' for _ in range(r.choice([1, 1, 2]))), *r.choice([[], [], [], [f'--author={pat()}'], [f'--committer={pat()}']])]
     if K == 'c':
         return ['diff-index', r.choice(['-c', '--cc', '--cc'])] + r.choice([[], ['-p'], ['--raw'], ['--name-only'], ['--name-status'], ['--stat'], ['-p', '--raw'], ['-U1'], ['--abbrev']]) + r.choice([[], [], ['--cached'], ['-M']]) + ['HEAD'] + r.choice([[], [], ['--', 'sub'], ['a']])
     if K == 'z':
@@ -49,7 +59,7 @@ def args(r):
     pat = r.choice([['-e', 'foo', '--or', '-e', 'al'], ['-e', 'o', '--and', '-e', 'f'], ['--not', '-e', 'a'], ['-e', 'a', '--and', '--not', '-e', 'b'], ['(', '-e', 'a', '--or', '-e', 'b', ')', '--and', '-e', '1'], ['-F', 'a.b'], ['-E', 'a|e+'], ['-G', 'a\\|e'], ['^f'], ['d$'], ['o*'], [''], ['f[ou]*'], ['-P', '\\d'], ['-P', 'fo(?=o)'], ['-e', 'x', '-e', 'e']])
     return ['grep'] + o + pat + r.choice([[], [], ['main'], ['main', 'o'], ['main:sub'], ['--', 'sub'], ['--', '*b'], ['HEAD', '--', 'a']])
 def one(s):
-    r = random.Random(s); d = repo(r, s); a = args(r); L = []
+    r = random.Random(s); d = (messages if K == 'm' else repo)(r, s); a = args(r); L = []
     for p in ('git', NG):
         x = subprocess.run([p, *a], cwd=d, env=E, capture_output=True, stdin=subprocess.DEVNULL); L.append((x.returncode, x.stdout, x.stderr.replace(b'ngit', b'git')))
         subprocess.run(['git', 'update-index', '-q', '--refresh'], cwd=d, env=E, capture_output=True)

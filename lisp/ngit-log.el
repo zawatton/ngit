@@ -1280,15 +1280,17 @@ An excluded commit named after the option turns the walk on again
 (defvar ngit--grep-pcre-cache nil
   "Per-invocation cache of compiled log Perl regular expressions.")
 
-(defun ngit--grep-pcre-pattern (pattern icase)
+(defvar ngit--grep-checked (make-hash-table :test 'equal)
+  "The log patterns known to be right.")
+
+(defun ngit--grep-pcre-pattern (pattern icase &optional origin)
   "Return compiled Perl PATTERN with case-folding mode ICASE."
   (require 'ngit-grep-options)
   (unless ngit--grep-pcre-cache
     (setq ngit--grep-pcre-cache (make-hash-table :test 'equal)))
   (let ((key (cons pattern icase)))
     (or (gethash key ngit--grep-pcre-cache)
-        (puthash key (ngit-grep-pcre--compile pattern icase t)
-                 ngit--grep-pcre-cache))))
+        (puthash key (ngit-grep-pcre--compile pattern icase origin) ngit--grep-pcre-cache))))
 
 (defun ngit--grep-compile (opts)
   "OPTS is a plist (:author LIST :committer LIST :grep LIST :all-match B
@@ -1312,6 +1314,8 @@ Emacs regexp."
             (let ((nx (aref pat (1+ i))))
               (push (cond ((memq nx '(?\( ?\) ?\{ ?\} ?|)) (if ere (string nx) (string ?\\ nx)))
                           ((memq nx '(?+ ?\?)) (if ere (concat "\\" (string nx)) (string nx)))
+                          ((= nx ?s) "[[:space:]]")
+                          ((= nx ?S) "[^[:space:]]")
                           (t (string ?\\ nx)))
                     out)
               (setq i (+ i 2))))
@@ -1324,41 +1328,52 @@ Emacs regexp."
            (t (push (string ch) out) (setq i (1+ i))))))
       (apply #'concat (nreverse out)))))
 
+(defun ngit--grep-hit-p (opts pattern text &optional origin)
+  "Whether PATTERN of the log options OPTS matches one line of TEXT.
+ORIGIN is for the message about a wrong pattern."
+  (let* ((case-fold-search (plist-get opts :icase)) (mode (plist-get opts :mode))
+         (text (string-remove-suffix "\n" text)))
+    (if (eq mode 'perl)
+        (let ((regexp (ngit--grep-pcre-pattern pattern case-fold-search origin)))
+          (cl-some (lambda (mask) (/= mask 0))
+                   (ngit-grep-pcre--masks
+                    (if (multibyte-string-p text) (encode-coding-string text 'utf-8) text)
+                    (1+ (cl-count ?\n text)) (list regexp) nil nil)))
+      ;; The runtime matches characters, not high bytes.
+      (let* ((wide (string-match-p "[^\000-\177]" pattern))
+             (text (if wide (ngit--grep-chars text) text))
+             (regexp (ngit--grep-re (if wide (ngit--grep-chars pattern) pattern) mode))
+             (size (length text)) (pos 0) (found nil))
+        (unless (or (eq mode 'fixed) (gethash (cons pattern mode) ngit--grep-checked))
+          (require 'ngit-grep-options)
+          (ngit-grep--check-regexp pattern mode case-fold-search (or origin "command line, "))
+          (puthash (cons pattern mode) t ngit--grep-checked))
+        (while (and (not found) (<= pos size) (string-match regexp text pos))
+          (let* ((begin (match-beginning 0)) (newline (string-search "\n" text begin)))
+            (if (or (null newline) (<= (match-end 0) newline)) (setq found t)
+              ;; It goes on behind the line: does the line match alone?
+              (let ((start begin))
+                (while (and (> start 0) (/= (aref text (1- start)) ?\n)) (setq start (1- start)))
+                (setq found (string-match-p regexp (substring text start newline)) pos (1+ newline))))))
+        (and found t)))))
+
 (defun ngit--grep-match (opts c)
-  (let* ((case-fold-search (plist-get opts :icase))
-         (fixed (plist-get opts :mode))
-         (hit (lambda (pats text)
-                (let ((any nil))
-                  (dolist (p pats)
-                    ;; The runtime matches characters, not high bytes.
-                    (when (if (eq fixed 'perl)
-                              (ngit-grep-pcre--match
-                               (ngit--grep-pcre-pattern p (plist-get opts :icase))
-                               text 0 nil)
-                            (if (string-match-p "[^\000-\177]" p)
-                                (string-match-p (ngit--grep-re (ngit--grep-chars p) fixed)
-                                                (ngit--grep-chars text))
-                              (string-match-p (ngit--grep-re p fixed) text)))
-                      (setq any t)))
-                  any)))
-         (authors (plist-get opts :author))
-         (committers (plist-get opts :committer))
+  (let* ((authors (plist-get opts :author)) (committers (plist-get opts :committer))
          (greps (plist-get opts :grep))
-         (header-ok (and (or (null authors)
-                             (funcall hit authors (ngit--grep-ident (ngit--c-author c))))
-                         (or (null committers)
-                             (funcall hit committers (ngit--grep-ident (ngit--c-committer c))))))
-         (body-ok
-          (cond ((null greps) t)
-                ((plist-get opts :all-match)
-                 (let ((all t))
-                   (dolist (p greps)
-                     (unless (funcall hit (list p) (ngit--c-message c)) (setq all nil)))
-                   all))
-                (t (funcall hit greps (ngit--c-message c))))))
-    (when (and greps (plist-get opts :invert))
-      (setq body-ok (not (funcall hit greps (ngit--c-message c)))))
-    (and header-ok body-ok)))
+         (text (ngit--c-message c)) (all (plist-get opts :all-match))
+         (header (lambda (patterns ident)
+                   (or (null patterns)
+                       (let ((ident (ngit--grep-ident ident)))
+                         (cl-some (lambda (p) (ngit--grep-hit-p opts p ident "header, ")) patterns)))))
+         (body ;; The empty line between the headers and the message counts.
+               (lambda (p) (or (ngit--grep-hit-p opts p text) (ngit--grep-hit-p opts p ""))))
+         (body-ok (cond ((null greps) t)
+                        ((and all (not (plist-get opts :invert))) (cl-every body greps))
+                        (t (cl-some body greps)))))
+    (when (and greps (plist-get opts :invert)) (setq body-ok (not body-ok)))
+    (and (funcall header authors (ngit--c-author c))
+         (funcall header committers (ngit--c-committer c))
+         body-ok)))
 
 (defun ngit--grep-ident (ident)
   "Search the displayed identity, after optional mailmap rewriting."
@@ -3975,7 +3990,13 @@ cmd_whatchanged).")
     (when (and reflog-grep (not reflog))
       (ngit--die "fatal: the option '--grep-reflog' requires '--walk-reflogs'"))
     (when (or grep reflog-grep)
-      (setq ngit--rv-grep (plist-put grep :mode grep-mode)))
+      (setq grep (plist-put grep :mode grep-mode))
+      ;; A newline separates patterns.  A wrong one is reported before output.
+      (dolist (key '(:author :committer :grep))
+        (setq grep (plist-put grep key (cl-mapcan (lambda (p) (split-string p "\n")) (plist-get grep key))))
+        (dolist (p (reverse (plist-get grep key)))
+          (ngit--grep-hit-p grep p "" (unless (eq key :grep) "header, "))))
+      (setq ngit--rv-grep grep))
     (when ngit--pp-mailmap
       (setq ngit--pp-mailmap
             (or (ngit-config-get repo "mailmap.file") (ngit-config-get repo "mailmap.blob")

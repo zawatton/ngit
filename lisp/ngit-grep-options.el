@@ -11,7 +11,6 @@
 (defvar ngit-grep--pager-paths nil)
 (defvar ngit-grep--previous-output nil)
 (defvar ngit-grep--pcre-patterns nil)
-(defvar ngit-grep--pcre-source-patterns nil)
 
 (declare-function ptr-call "ext:nelisp" (addr a b c d e f))
 (declare-function ptr-read-bytes "ext:nelisp" (addr size))
@@ -29,28 +28,42 @@
 (declare-function ngit-userdiff-find-func "ngit-userdiff" (repo attr-a attr-b))
 
 (defun ngit-grep--term ()
-  (let ((a (pop ngit-grep--tokens)))
-    (cond ((integerp a) a)
-          ((eq a 'not) (list 'not (ngit-grep--term)))
+  "Read one term of the pattern expression; nil when none starts here."
+  (let ((a (car ngit-grep--tokens)))
+    (cond ((integerp a) (pop ngit-grep--tokens))
+          ((eq a 'not)
+           (pop ngit-grep--tokens)
+           (list 'not (or (ngit-grep--term)
+                          (ngit--die "fatal: --not not followed by pattern expression"))))
           ((eq a 'open)
+           (pop ngit-grep--tokens)
            (let ((expr (ngit-grep--or)))
-             (unless (eq (pop ngit-grep--tokens) 'close) (ngit--die "fatal: unmatched parenthesis"))
-             expr))
-          ((eq a 'and) (ngit--die "fatal: --and not preceded by pattern expression"))
-          (t (ngit--die "fatal: invalid grep expression")))))
+             (unless (eq (pop ngit-grep--tokens) 'close)
+               (ngit--die "fatal: unmatched ( for expression group"))
+             (or expr (ngit--die "fatal: unmatched ( for expression group"))))
+          ((eq a 'and) (ngit--die "fatal: --and not preceded by pattern expression")))))
 
 (defun ngit-grep--and ()
   (let ((a (ngit-grep--term)))
-    (while (eq (car ngit-grep--tokens) 'and)
-      (pop ngit-grep--tokens) (setq a (list 'and a (ngit-grep--term))))
+    (while (and a (eq (car ngit-grep--tokens) 'and))
+      (pop ngit-grep--tokens)
+      (setq a (list 'and a (or (ngit-grep--term)
+                               (ngit--die "fatal: --and not followed by pattern expression")))))
     a))
 
 (defun ngit-grep--or ()
-  (let ((a (ngit-grep--and)))
-    (while (and ngit-grep--tokens (not (eq (car ngit-grep--tokens) 'close)))
-      (when (eq (car ngit-grep--tokens) 'or) (pop ngit-grep--tokens))
-      (setq a (list 'or a (ngit-grep--and))))
+  (let ((a (ngit-grep--and)) b)
+    (while (and a (setq b (ngit-grep--and)))
+      (setq a (list 'or a b)))
     a))
+
+(defun ngit-grep--expression ()
+  "Read the whole pattern expression."
+  (let ((expr (ngit-grep--or)) (left (car ngit-grep--tokens)))
+    (when left
+      (ngit--die "fatal: incomplete pattern expression group: %s"
+                 (cdr (assq left '((and . "--and") (not . "--not") (open . "(") (close . ")"))))))
+    expr))
 
 (defun ngit-grep--lookahead-p (expr)
   (or (integerp expr)
@@ -321,7 +334,7 @@ enters it when its literal start agrees with PATH."
        (set-buffer-multibyte nil)
        (insert-file-contents-literally file)
        (buffer-string)))
-   "\n" t "\r$"))
+   "\n" nil "\r$"))
 
 (defun ngit-grep--directory-files (repo index path-matches opts)
   (let* ((top (file-name-as-directory (or (ngit-repo-toplevel repo) default-directory)))
@@ -552,7 +565,10 @@ enters it when its literal start agrees with PATH."
              (search-lines (if (= (length search-data) (length data)) lines
                              (vconcat (ngit-lines search-data))))
              (masks (cond ((not possible) (and all-match (make-vector n 0)))
-                          (ngit-grep--pcre-patterns (ngit-grep--pcre-masks lines patterns word))
+                          (ngit-grep--pcre-patterns
+                           (ngit-grep-pcre--masks data n patterns word
+                                                  (and (not invert) (not all-match)
+                                                       (ngit-grep--lookahead-p expr))))
                           (t (ngit-grep--masks search-data search-lines patterns word literals))))
              (max-count (or max-count -1))
              (total 0) matches)
@@ -600,124 +616,147 @@ enters it when its literal start agrees with PATH."
 (defvar ngit-grep-pcre--functions (make-hash-table :test 'equal))
 
 (defun ngit-grep-pcre--call (name &rest args)
-  (let* ((name (concat "pcre2_" name))
-         (fn (or (gethash name ngit-grep-pcre--functions)
-                 (let ((address
+  "Call the PCRE2 function NAME, one of the POSIX wrapper unless it ends in _8."
+  (let ((fn (or (gethash name ngit-grep-pcre--functions)
+                (let* ((posix (not (string-suffix-p "_8" name)))
+                       (address
                         (if (ngit-windows-p)
-                            (ngit-win-symbol "libpcre2-posix-3.dll" name)
-                          (when (= (hash-table-count ngit-grep-pcre--functions) 0)
-                            (ffi:library "libpcre2-posix.so.3"))
+                            (ngit-win-symbol (if posix "libpcre2-posix-3.dll" "libpcre2-8-0.dll") name)
+                          (ffi:library (if posix "libpcre2-posix.so.3" "libpcre2-8.so.0"))
                           (nl-ffi--resolve-via-dlsym name))))
-                   (when (= address 0)
-                     (ngit--die "fatal: cannot use Perl-compatible regexes without PCRE2"))
-                   (puthash name address ngit-grep-pcre--functions)))))
+                  (when (= address 0)
+                    (ngit--die "fatal: cannot use Perl-compatible regexes without PCRE2"))
+                  (puthash name address ngit-grep-pcre--functions)))))
     (apply #'ptr-call fn (append args (make-list (- 6 (length args)) 0)))))
 
-(defun ngit-grep-pcre--compile (pattern icase &optional log-context)
+(defun ngit-grep--check-regexp (pattern mode icase origin)
+  "Die with the C library's words when PATTERN is no regexp of MODE.
+The runtime's own regexps accept more.  ORIGIN says where PATTERN is from."
+  (when (and (memq mode '(basic extended)) (not (ngit-windows-p)) (not (ngit-grep--plain-p pattern)))
+    ;; The runtime does not look into the C library itself; one that needs
+    ;; it, and is installed with it, leads there.
+    (condition-case nil (ffi:library "libresolv.so.2") (error nil))
+    (let* ((find (lambda (name) (nl-ffi--resolve-via-dlsym name))) (compile (funcall find "regcomp"))
+           (pattern (if (multibyte-string-p pattern) (encode-coding-string pattern 'utf-8) pattern)))
+      (unless (or (= compile 0) (string-search "\0" pattern))
+        (let* ((owner (nl-ffi-memory-allocate 128)) (regex (nl-ffi-memory-address owner))
+               (address (ngit-native--buffer-address 3 (1+ (length pattern)))))
+          (unwind-protect
+              (progn
+                (ptr-write-bytes address (concat pattern "\0"))
+                ;; REG_NEWLINE, and REG_EXTENDED and REG_ICASE.
+                (let ((status (logand #xffffffff
+                                      (ptr-call compile regex address
+                                                (logior 4 (if (eq mode 'extended) 1 0) (if icase 2 0)) 0 0 0))))
+                  (if (= status 0) (ptr-call (funcall find "regfree") regex 0 0 0 0 0)
+                    (let* ((buffer (ngit-native--buffer-address 2 256))
+                           (size (ptr-call (funcall find "regerror") status regex buffer 256 0 0)))
+                      (ngit--die "fatal: %s'%s': %s" origin pattern
+                                 (ptr-read-bytes buffer (max 0 (min 255 (1- size)))))))))
+            (nl-ffi-memory-release owner)))))))
+
+(defun ngit-grep-pcre--error (address size icase utf)
+  "Why the pattern of SIZE bytes at ADDRESS does not compile, in PCRE2's words."
+  (let ((buffer (ngit-native--buffer-address 2 256)))
+    ;; PCRE2_MULTILINE, and CASELESS and UTF.
+    (ngit-grep-pcre--call "pcre2_compile_8" address size
+                          (logior #x400 (if icase 8 0) (if utf #x80000 0)) buffer (+ buffer 8))
+    (let ((size (ngit-grep-pcre--call "pcre2_get_error_message_8" (ptr-read-u32 buffer 0) buffer 256)))
+      (ptr-read-bytes buffer (max 0 (min 255 size))))))
+
+(defun ngit-grep-pcre--compile (pattern icase &optional origin)
+  "Compile the Perl regexp PATTERN; ORIGIN says in an error where it is from."
   ;; PCRE2's POSIX wrapper uses the same engine and a five-argument match
   ;; call. regex_t has three pointer, two size_t and one int fields.
   (let* ((owner (nl-ffi-memory-allocate 48))
          (regex (nl-ffi-memory-address owner))
+         (pattern (if (multibyte-string-p pattern) (encode-coding-string pattern 'utf-8) pattern))
          (locale (or (getenv "LC_ALL") (getenv "LC_CTYPE") (getenv "LANG") ""))
+         (utf (and (string-match-p "[Uu][Tt][Ff]-?8" locale)
+                   (or icase (not (ngit-grep--plain-p pattern)))))
          ;; REG_PEND | REG_NEWLINE, plus ICASE and UTF/UCP.
-         (flags (logior #x802 (if icase 1 0)
-                        (if (and (string-match-p "[Uu][Tt][Ff]-?8" locale)
-                                 (or icase (not (ngit-grep--plain-p pattern))))
-                            #x440 0)))
+         (flags (logior #x802 (if icase 1 0) (if utf #x440 0)))
          (address (ngit-native--buffer-address 3 (1+ (length pattern))))
          (ok nil))
     (unwind-protect
         (progn
           (ptr-write-bytes address pattern)
           (ptr-write-u64 regex 16 (+ address (length pattern)))
-          (let ((status (ngit-grep-pcre--call "regcomp" regex address flags)))
-            (unless (= status 0)
-              (ngit-native--with-memory (memory 256)
-                (let* ((buffer (nl-ffi-memory-address memory))
-                       (size (ngit-grep-pcre--call "regerror" status regex buffer 256))
-                       (error-text
-                        (ptr-read-bytes buffer (max 0 (min 255 (1- size)))))
-                       (bare-error nil))
-                  (setq error-text
-                        (cond
-                         ((or (string-match-p "unbalanced ()" error-text)
-                              (string-match-p "invalid grep expression" error-text))
-                          (if (or log-context (string-prefix-p "(?" pattern))
-                              "missing closing parenthesis"
-                            (progn
-                              (setq bare-error t)
-                              "unmatched ( for expression group")))
-                         ((string-match-p "unbalanced \\[\\]" error-text)
-                          "missing terminating ] for character class")
-                         ((string-match-p "invalid repeat counts" error-text)
-                          "numbers out of order in {} quantifier")
-                         ((string-match-p "? \\* \\+ invalid" error-text)
-                          "quantifier does not follow a repeatable item")
-                         ((string-match-p "bad back reference" error-text)
-                          "reference to non-existent subpattern")
-                         ((and (string-prefix-p "(?<=" pattern)
-                               (string-match-p "[*+]" pattern))
-                          "length of lookbehind assertion is not limited")
-                         ((and (string-match-p "\\\\[pP]{" pattern)
-                               (string-match-p "pattern error" error-text))
-                          "unknown property after \\P or \\p")
-                         ((and (string-prefix-p "(?" pattern)
-                               (string-match-p "pattern error" error-text))
-                          "unrecognized character after (? or (?-")
-                         (t error-text)))
-                  (if (or log-context (not bare-error))
-                      (ngit--die "fatal: command line, '%s': %s" pattern error-text)
-                    (ngit--die "fatal: %s" error-text))))))
+          (unless (= 0 (ngit-grep-pcre--call "pcre2_regcomp" regex address flags))
+            (ngit--die "fatal: %s'%s': %s" (or origin "command line, ") pattern
+                       (ngit-grep-pcre--error address (length pattern) icase utf)))
           (setq ok t)
           owner)
       (unless ok (nl-ffi-memory-release owner)))))
 
 (defun ngit-grep-pcre--free (pattern)
-  (unwind-protect (ngit-grep-pcre--call "regfree" (nl-ffi-memory-address pattern))
+  (unwind-protect (ngit-grep-pcre--call "pcre2_regfree" (nl-ffi-memory-address pattern))
     (nl-ffi-memory-release pattern)))
 
-(defun ngit-grep-pcre--match (pattern line pos word)
-  (let* ((len (length line))
-         (address (ngit-native--buffer-address 3 (1+ len)))
-         (match (ngit-native--buffer-address 2 8))
-         (regex (nl-ffi-memory-address pattern)))
-    (ptr-write-bytes address line)
-    (catch 'found
-      (while (<= pos len)
-        (ptr-write-u32 match 0 pos)
-        (ptr-write-u32 match 4 len)
-        (let ((result (ngit-grep-pcre--call "regexec" regex address 1 match
-                                           (if (= pos 0) #x80 #x84))))
-          (cond
-           ((= result 17) (throw 'found nil))
-           ((/= result 0) (ngit--die "fatal: PCRE2 match failed with error code %d" result))
-           (t
-            (let ((begin (ptr-read-u32 match 0)) (end (ptr-read-u32 match 4)))
-              (when (or (not word)
-                        (and (< begin end)
-                             (or (= begin 0) (not (ngit-grep--word-p (aref line (1- begin)))))
-                             (or (= end len) (not (ngit-grep--word-p (aref line end))))))
-                (throw 'found (cons begin end)))
-              (setq pos (1+ begin)))))))
-      nil)))
+(defun ngit-grep-pcre--find (pattern address begin end inside)
+  "The first match of PATTERN in the bytes BEGIN to END at ADDRESS, or nil.
+INSIDE non-nil means that BEGIN is not the start of a line."
+  (let ((match (ngit-native--buffer-address 2 8)))
+    (ptr-write-u32 match 0 begin)
+    (ptr-write-u32 match 4 end)
+    ;; REG_STARTEND, and REG_NOTBOL.
+    (let ((result (ngit-grep-pcre--call "pcre2_regexec" (nl-ffi-memory-address pattern)
+                                        address 1 match (if inside #x84 #x80))))
+      (cond ((= result 17) nil)
+            ((= result 0) (cons (ptr-read-u32 match 0) (ptr-read-u32 match 4)))
+            (t (ngit--die "fatal: PCRE2 match failed with error code %d" result))))))
 
-(defun ngit-grep--pcre-masks (lines patterns word)
-  (let* ((line-count (length lines))
-         (last-line
-          (1- (if (and (> line-count 0)
-                       (string-empty-p (aref lines (1- line-count))))
-                  (1- line-count) line-count)))
-         (masks (make-vector line-count 0)) (bit 1)
-         (pattern-index 0))
-    (dolist (pat patterns)
-      (let ((source (nth pattern-index ngit-grep--pcre-source-patterns)))
-        (dotimes (i line-count)
-          (when (and (or (not (string-match-p "\\\\A" source)) (= i 0))
-                     (or (not (string-match-p "\\\\z" source)) (= i last-line))
-                     (ngit-grep-pcre--match pat (aref lines i) 0 word))
-            (aset masks i (logior (aref masks i) bit)))))
-      (setq pattern-index (1+ pattern-index)
-            bit (ash bit 1)))
+(defun ngit-grep-pcre--word-find (pattern address data begin end inside)
+  "Like `ngit-grep-pcre--find' in DATA, for a match that is whole words."
+  (let ((pos begin) (found nil) hit)
+    (while (and pos (setq hit (ngit-grep-pcre--find pattern address pos end inside)))
+      (let ((from (car hit)) (to (cdr hit)))
+        (if (and (< from to)
+                 (or (= from pos) (not (ngit-grep--word-p (aref data (1- from)))))
+                 (or (= to end) (not (ngit-grep--word-p (aref data to)))))
+            (setq found hit pos nil)
+          ;; Go on behind the next character that is not part of a word.
+          (setq pos (1+ from) inside t)
+          (while (and (< pos end) (ngit-grep--word-p (aref data (1- pos)))) (setq pos (1+ pos)))
+          (when (>= pos end) (setq pos nil)))))
+    found))
+
+(defun ngit-grep-pcre--match (pattern line pos word)
+  "The first match of PATTERN in LINE from POS on, as whole words with WORD."
+  (let* ((line (if (multibyte-string-p line) (encode-coding-string line 'utf-8) line))
+         (size (length line))
+         (address (ngit-native--buffer-address 3 (1+ size))))
+    (ptr-write-bytes address line)
+    (if word (ngit-grep-pcre--word-find pattern address line pos size (> pos 0))
+      (ngit-grep-pcre--find pattern address pos size (> pos 0)))))
+
+(defun ngit-grep-pcre--masks (data n patterns word ahead)
+  "Which of PATTERNS match in each of the N lines of DATA, as bits.
+With AHEAD the next line to look at is where a pattern matches in all the
+rest of DATA, as in git: \\A and \\z then mean the ends of that rest.  The
+empty text behind the last newline counts as a line when that finds it."
+  (let* ((size (length data)) (masks (make-vector (1+ n) 0)) (begin 0) (i 0)
+         (address (ngit-native--buffer-address 3 (1+ size))))
+    (ptr-write-bytes address data)
+    (while (< i n)
+      (when ahead
+        (let ((first nil))
+          (dolist (pattern patterns)
+            (let ((hit (ngit-grep-pcre--find pattern address begin size nil)))
+              (when (and hit (or (null first) (< (car hit) first))) (setq first (car hit)))))
+          (if (null first) (setq i (1+ n))
+            (let (newline)
+              (while (and (setq newline (string-search "\n" data begin)) (< newline first))
+                (setq begin (1+ newline) i (1+ i)))))))
+      (when (<= i n)
+        (let ((end (or (string-search "\n" data begin) size)) (bit 1) (mask 0))
+          (dolist (pattern patterns)
+            (when (if word (ngit-grep-pcre--word-find pattern address data begin end nil)
+                    (ngit-grep-pcre--find pattern address begin end nil))
+              (setq mask (logior mask bit)))
+            (setq bit (ash bit 1)))
+          (aset masks i mask)
+          (setq begin (min size (1+ end)) i (1+ i)))))
     masks))
 
 (defun ngit-grep--depth-ok (path selected depth)
@@ -782,7 +821,7 @@ enters it when its literal start agrees with PATH."
                  (aref settings 9) (aref settings 10) (aref settings 11) opts possible first)))))))))
 
 (defun ngit-grep--run-options (repo files index selected patterns literals expr opts settings)
-  (let ((ngit-grep--pcre-patterns nil) (ngit-grep--pcre-source-patterns nil)
+  (let ((ngit-grep--pcre-patterns nil)
         (ngit-grep--pager-paths nil)
         (ngit-grep--previous-output nil) (case-fold-search (aref settings 1))
         (threads (plist-get opts :threads)) (pager (plist-get opts :pager))
@@ -794,8 +833,9 @@ enters it when its literal start agrees with PATH."
     (unwind-protect
         (progn
           (when (plist-get opts :perl)
-            (setq ngit-grep--pcre-source-patterns (copy-sequence patterns))
-            (dolist (pat patterns) (push (ngit-grep-pcre--compile pat case-fold-search) ngit-grep--pcre-patterns))
+            (let ((origins (plist-get opts :origins)))
+              (dolist (pat patterns)
+                (push (ngit-grep-pcre--compile pat case-fold-search (pop origins)) ngit-grep--pcre-patterns)))
             (setq patterns (nreverse ngit-grep--pcre-patterns)))
           (let ((search (lambda (file) (ngit-grep--option-source repo file index selected
                                                                 patterns literals expr opts settings negative))))
