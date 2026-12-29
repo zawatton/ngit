@@ -108,12 +108,12 @@ When RAW is non-nil, emit the machine status to stderr."
         "")))
 
 (defun ngit-sign--show-commit (repo hex)
-  "Write Git style signature diagnostics for commit HEX to stderr."
+  "Return Git style signature diagnostics for commit HEX."
   (let* ((object (ngit-rev-read repo hex))
          (parts (and (eq (car object) 'commit)
                      (ngit-sign--commit-parts (cdr object)))))
     (when parts
-      (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil t))))
+      (nth 2 (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))))
 
 (defun ngit-sign--verify-object (repo name kind verbose raw format)
   "Verify signed object NAME of KIND, optionally printing contents and RAW status."
