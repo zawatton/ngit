@@ -513,11 +513,30 @@ KIND is a built-in pretty symbol or `user'; nil means raw object names."
   "Return the best direct reference name for object HEX in name-rev --all."
   (let (best)
     (dolist (r (ngit-list-refs repo))
-      (when (and (string-prefix-p "refs/tags/" (car r)) (string= (nth 1 r) hex))
-        (let ((name (substring (car r) 5)))
+      (when (string= (nth 1 r) hex)
+        (let ((name (cond ((string-prefix-p "refs/tags/" (car r)) (substring (car r) 5))
+                          ((string-prefix-p "refs/heads/" (car r)) (substring (car r) 11))
+                          (t (substring (car r) 5)))))
           (when (or (null best) (string-prefix-p "tags/" name))
             (setq best name)))))
     best))
+
+(defun ngit-inspect--name-generation (repo hex cache)
+  "Return the commit graph generation of HEX, memoized in CACHE."
+  (or (gethash hex cache)
+      (let* ((object (ngit-read-object repo (ngit-unhex hex)))
+             (parsed (and (eq (car object) 'commit)
+                          (ngit-parse-commit (cdr object))))
+             (parents (and parsed (ngit-header-all parsed "parent")))
+             (generation
+              (if parents
+                  (1+ (apply #'max
+                             (mapcar (lambda (parent)
+                                       (ngit-inspect--name-generation repo parent cache))
+                                     parents)))
+                0)))
+        (puthash hex generation cache)
+        generation)))
 
 (defun ngit-inspect--subpath-match (ref pattern)
   "Git's subpath_matches: `full' when PATTERN matches all of REF, `suffix'
@@ -572,7 +591,8 @@ ignore the date cutoff."
     (when (and all-refs revs)
       (require 'ngit-cli-usage)
       (ngit--die-with 129 "error: Specify either a list, or --all, not both!\n%s"
-                      (ngit-cli--usage-text "name-rev")))
+                      (let ((usage (ngit-cli--usage-text "name-rev")))
+                        (substring usage 0 (1- (length usage))))))
     (when (and all-refs (null revs))
       (let ((seen (make-hash-table :test 'equal)))
         (dolist (ref (ngit-inspect--name-refs repo))
@@ -650,7 +670,14 @@ ignore the date cutoff."
                                                         "^" (number-to-string i))
                                                 0 (+ (aref name 2) 65535) date tagp))) next))
                         (setq todo (append (nreverse next) todo))))))))))))
-    (dolist (entry (nreverse resolved))
+    (when (and all-refs (null revs))
+      (let ((generation-cache (make-hash-table :test 'equal)))
+        (setq resolved
+              (sort resolved
+                    (lambda (a b)
+                      (< (ngit-inspect--name-generation repo (car a) generation-cache)
+                         (ngit-inspect--name-generation repo (car b) generation-cache)))))))
+    (dolist (entry (if (and all-refs (null revs)) resolved (nreverse resolved)))
       (let* ((rev (car entry))
              (raw (cdr entry))
              (raw-object (ngit-read-object repo (ngit-unhex raw)))
@@ -660,7 +687,7 @@ ignore the date cutoff."
         (unless name-only (ngit--emit rev " "))
         (let ((name (or (and n (ngit-inspect--name-string n))
                         (gethash hex exact)
-                        (and all-refs (null revs)
+                        (and all-refs (null revs) (not tags-only)
                              (ngit-inspect--name-all-ref repo hex)))))
           (unless name
             (setq name (cond ((not no-undefined) "undefined")
