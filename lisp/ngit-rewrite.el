@@ -21,7 +21,7 @@
          ((= status ?D)
           (let ((spec (ngit--spec (aref c 0) (aref c 2) (aref c 3))))
             (push (vector spec c (if allow-renames 0 1)) sources)))
-         ((and (memq status '(?M ?T))
+         ((and (= status ?M)
                (not (and ignored-modified-sources
                          (gethash (aref c 0) ignored-modified-sources)))
                (< (ngit--estimate-similarity

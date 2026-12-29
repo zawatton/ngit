@@ -747,13 +747,29 @@
                        (cl-stable-sort
                         (seq-filter (lambda (change) (= (aref change 1) ?R)) changes)
                         (lambda (left right) (string< (aref left 8) (aref right 8))))))
-              (setq changes
-                    (cl-stable-sort changes
-                                    (lambda (left right)
-                                      (string< (if (= (aref left 1) ?R)
-                                                   (aref left 8) (aref left 0))
-                                               (if (= (aref right 1) ?R)
-                                                   (aref right 8) (aref right 0)))))))
+              (when (seq-some (lambda (change) (= (aref change 1) ?R)) changes)
+                (setq changes
+                      (cl-stable-sort changes
+                                      (lambda (left right)
+                                        (string< (if (= (aref left 1) ?R)
+                                                     (aref left 8) (aref left 0))
+                                                 (if (= (aref right 1) ?R)
+                                                     (aref right 8) (aref right 0))))))))
+            (when (and copy-detection
+                       (not (seq-some (lambda (change)
+                                        (memq (aref change 1) '(?C ?R))) changes)))
+              (let ((placed (make-hash-table :test 'eq)) ordered)
+                (dolist (change changes)
+                  (unless (gethash change placed)
+                    (push change ordered)
+                    (puthash change t placed)
+                    (when (= (aref change 1) ?T)
+                      (dolist (candidate changes)
+                        (when (and (= (aref candidate 1) ?A)
+                                   (equal (aref change 3) (aref candidate 5)))
+                          (push candidate ordered)
+                          (puthash candidate t placed))))))
+                (setq changes (nreverse ordered))))
             (dolist (change changes)
               (when (and (= (aref change 1) ?C) (aref change 8))
                 (puthash (aref change 8) t copy-source-paths)))
@@ -860,7 +876,8 @@
           (when (and (or (and nested-tag (not mark-tags))
                          (and tag path-items (or (not mark) (not exact-mark))))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
-            (let ((nested-mark (and nested-tag mark)))
+            (let ((nested-mark (and nested-tag exact-mark
+                                    (not reference-excluded-parents))))
               (when (or (null all-tag-error)
                         (and nested-mark (not (nth 4 all-tag-error)))
                         (and (not (nth 4 all-tag-error))
@@ -874,7 +891,8 @@
                 ((and tag
                       (or exact-mark
                           (and (not (equal tag-filter-mode "drop"))
-                               (or mark mark-tags))))
+                               (or mark-tags
+                                   (and mark (equal tag-filter-mode "rewrite"))))))
                  (if (and nested-tag mark-tags)
                      (progn
                        (push (list outer-tag oid direct-target nil
@@ -937,7 +955,14 @@
                     (or (and emitted-mark (not (equal emitted-mark (nth 3 record))))
                         (and all-tag-error
                              (equal (nth 1 record) (car all-tag-error))
-                             (not (nth 4 all-tag-error))))))
+                             (not (nth 4 all-tag-error)))
+                        (and all-tag-error (not (nth 4 all-tag-error))
+                             (nth 3 all-tag-error)
+                             (let* ((target (nth 2 record))
+                                    (object (ngit-read-object repo (ngit-unhex target)))
+                                    (date (and (eq (car object) 'commit)
+                                               (ngit--c-date (ngit-commit target)))))
+                               (or (null date) (<= date (nth 3 all-tag-error))))))))
                 all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (nested-tag (nth 6 record))
