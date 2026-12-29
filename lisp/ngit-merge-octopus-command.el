@@ -6,7 +6,7 @@
   "Handle direct invocation of the octopus strategy helper."
   (if (member "-h" args)
       (progn
-        (ngit-native-write-stderr "usage: git merge-octopus \n")
+        (ngit--emit "usage: git merge-octopus \n")
         0)
     (ngit--die-with 2 "")))
 

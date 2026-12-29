@@ -17,6 +17,8 @@
 (defun ngit-merge-recursive-run (repo args command &optional favor)
   "Run recursive merge helper COMMAND with optional conflict FAVOR."
   (let ((separator (cl-position "--" args :test #'equal)))
+    (when (and (null separator) (= (length args) 3))
+      (ngit--die-with 128 "fatal: not handling anything other than two heads merge."))
     (unless (and separator (> separator 0) (= (- (length args) separator) 3))
       (ngit-merge-recursive--usage command))
     (let ((bases (cl-subseq args 0 separator)))

@@ -55,8 +55,7 @@ ignores one."
        ((member option '("no-renames" "no-renormalize"))
         (when (equal option "no-renormalize") (setq ngit-merge-renormalize nil)))
        ((equal option "renormalize") (setq ngit-merge-renormalize t))
-       ((string-match-p "\\`subtree\\(?:=.*\\)?\\'" option)
-        (ngit--die "ngit: %s: unsupported strategy option -X%s" command option))
+       ((string-match-p "\\`subtree\\(?:=.*\\)?\\'" option) nil)
        (strict (ngit--die "fatal: unknown strategy option: -X%s" option))))
     (funcall function)))
 

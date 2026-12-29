@@ -144,7 +144,7 @@ def compare(ngit, template, root, seed, case, rng):
     if rng.random() < 0.1:
         command = rng.choice(["merge-recursive", "merge-recursive-ours",
                               "merge-recursive-theirs", "merge-resolve",
-                              "merge-octopus"])
+                              "merge-octopus", "merge-subtree"])
         helper_args = rng.choice([["main~1", "--", "main", "side"],
                                   ["-h"], [], ["main~1", "main", "side"],
                                   ["missing", "--", "main", "side"]])
@@ -212,6 +212,7 @@ def compare(ngit, template, root, seed, case, rng):
         strategies = rng.choice([[], [], ["-s", "ours", "-s", "ort"],
                                  ["-s", "ort", "-s", "ours"],
                                  ["--strategy=ort", "--strategy=ort"],
+                                 ["-s", "subtree"],
                                  ["-s", "recursive", "-s", "ort"]])
         xopts = rng.choice([[], [], ["-X", "ours"], ["-Xtheirs"],
                             ["-X", "no-renames"], ["-Xfind-renames=20%"],
@@ -219,7 +220,8 @@ def compare(ngit, template, root, seed, case, rng):
                             ["-X", "renormalize"], ["-Xno-renormalize"],
                             ["-Xdiff-algorithm=histogram"], ["-Xignore-space-change"],
                             ["-Xignore-all-space"], ["-Xignore-space-at-eol"],
-                            ["-Xignore-cr-at-eol"]])
+                            ["-Xignore-cr-at-eol"], ["-Xsubtree"],
+                            ["-Xsubtree=sub"]])
         merge_args = ["merge", *rrflag, *strategies, *xopts, "side"]
         expected = run(["git", *merge_args], gitrepo, env)
         actual = run([ngit, *merge_args], ngitrepo, env)
@@ -284,6 +286,7 @@ def main():
         return 1
     deadline = time.monotonic() + max(0, args.seconds)
     cases = failures = 0
+    failure_causes = {}
     kept = False
     try:
         next_seed = seeds[0]
@@ -299,25 +302,32 @@ def main():
                 result = compare(ngit, template, root, seed, case, rng)
                 if result:
                     failures += 1
-                    print("FAIL seed=%d case=%d %s args=%r" %
-                          (seed, local_case, result[0], result[1]), flush=True)
-                    if result[0] in ("merge command", "merge-index helper", "merge-one-file helper", "merge-one-file fixture", "merge-recursive-ours helper", "merge-recursive helper", "merge-recursive-theirs helper", "merge-resolve helper"):
-                        for label, value in (("git", result[2]), ("ngit", result[3])):
-                            print("  %s rc=%d out=%r err=%r" %
-                                  (label, value[0], value[1][:600], value[2][:300]), flush=True)
+                    cause = result[0].split(" state ", 1)[0]
+                    failure_causes.setdefault(cause,
+                                              (seed, local_case, result[1], result[2], result[3]))
                     if args.keep:
-                        print("kept=%s" % root, flush=True)
                         kept = True
-                    return 1
+                    else:
+                        for prefix in ("git-%d" % case, "ngit-%d" % case, "home-%d" % case):
+                            shutil.rmtree(os.path.join(root, prefix), ignore_errors=True)
+                else:
+                    for prefix in ("git-%d" % case, "ngit-%d" % case, "home-%d" % case):
+                        shutil.rmtree(os.path.join(root, prefix), ignore_errors=True)
                 cases += 1
-                for prefix in ("git-%d" % case, "ngit-%d" % case, "home-%d" % case):
-                    shutil.rmtree(os.path.join(root, prefix), ignore_errors=True)
             shutil.rmtree(template)
         if cases == 0:
             print("FAIL seed=%d case=0 no cases ran" % args.seeds, flush=True)
             return 1
         print("merge-random: seeds=%s..%d cases=%d failures=%d" %
               (args.seeds, next_seed - 1, cases, failures), flush=True)
+        for cause, (first_seed, first_case, first_args, expected, actual) in sorted(failure_causes.items()):
+            print("difference %s first-seed=%d case=%d args=%r" %
+                  (cause, first_seed, first_case, first_args), flush=True)
+            print("  rc=%d/%d out=%r/%r err=%r/%r" %
+                  (expected[0], actual[0], expected[1][:80], actual[1][:80],
+                   expected[2][:100], actual[2][:100]), flush=True)
+        if kept:
+            print("kept=%s" % root, flush=True)
         return int(failures != 0)
     finally:
         if not kept:

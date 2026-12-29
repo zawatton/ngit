@@ -213,7 +213,7 @@ STRATEGY is the one asked for, or nil."
           (ngit--die "fatal: Can merge only exactly one commit into empty head")
         (ngit--die "ngit: merge -s into an unborn branch is not supported")))
     (let ((reduced (ngit-octopus-reduce repo head heads)))
-      (when (and (= (length (car reduced)) 1) (member strategy '("octopus" "resolve" "subtree"))
+      (when (and (= (length (car reduced)) 1) (member strategy '("octopus" "resolve"))
                  ;; A rebased merge one of whose parents another contains.
                  (not (and ngit-merge-octopus-one-head (equal strategy "octopus"))))
         (ngit--die "ngit: merge -s %s with one head is not supported" strategy))

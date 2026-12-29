@@ -656,7 +656,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     ;; over merge.ff=only wherever it appears in the strategy list.
     (when (and (member "ours" strategies) (eq ff 'only)) (setq ff 'no))
     ;; git's other strategies take their own options; ours ignores them.
-    (when (and xopts (not (member strategy '(nil "ort" "recursive" "ours"))))
+    (when (and xopts (not (member strategy '(nil "ort" "recursive" "ours" "subtree"))))
       (ngit--die "ngit: merge -s %s with -X is not supported" strategy))
     (when (and quit (not alone))
       (ngit--die "ngit: merge --quit with other arguments is not supported"))
@@ -701,7 +701,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (_ (when (and heads (car heads) (not (getenv "GIT_REFLOG_ACTION")))
                   (setq action (ngit-octopus-action heads))))
              (_ (when (and heads (= (length (car heads)) 1)
-                           (member strategy '(nil "ort" "recursive")))
+                           (member strategy '(nil "ort" "recursive" "subtree")))
                   ;; One head remains, so this is an ordinary merge.
                   (let ((only (car (car heads))))
                     (setq name (aref only 0) titled (nth 2 heads) heads nil))))

@@ -927,6 +927,7 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-merge-recursive-theirs "ngit-merge-recursive-theirs")
 (autoload 'ngit-cmd-merge-resolve "ngit-merge-resolve")
 (autoload 'ngit-cmd-merge-octopus "ngit-merge-octopus-command")
+(autoload 'ngit-cmd-merge-subtree "ngit-merge-subtree")
 (autoload 'ngit-cmd-submodule "ngit-submodule")
 (autoload 'ngit-cmd-bundle "ngit-bundle")
 
@@ -1123,6 +1124,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("merge-recursive-theirs" . ngit-cmd-merge-recursive-theirs)
     ("merge-resolve" . ngit-cmd-merge-resolve)
     ("merge-octopus" . ngit-cmd-merge-octopus)
+    ("merge-subtree" . ngit-cmd-merge-subtree)
     ("merge" . ngit-cmd-merge)
     ("cherry-pick" . ngit-cmd-cherry-pick)
     ("revert" . ngit-cmd-revert)
