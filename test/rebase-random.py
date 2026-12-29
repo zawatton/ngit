@@ -108,10 +108,13 @@ def main():
     parser.add_argument("ngit")
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=10)
+    parser.add_argument("--cases", type=int)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     if args.seconds <= 0:
         parser.error("--seconds must be positive")
+    if args.cases is not None and args.cases <= 0:
+        parser.error("--cases must be positive")
     ngit = os.path.abspath(args.ngit)
     global GIT
     GIT = shutil.which("git")
@@ -123,12 +126,16 @@ def main():
             a, b = map(int, part.split("-", 1)); seeds.extend(range(a, b + 1))
         else:
             seeds.append(int(part))
-    cases = 27; differences = 0
-    for seed in seeds:
+    cases = differences = 0
+    for seed_index, seed in enumerate(seeds):
         seed_started = time.monotonic()
         rng = random.Random(seed)
         seed_cases = 0
-        while time.monotonic() - seed_started < args.seconds or seed_cases == 0:
+        seed_limit = (None if args.cases is None else
+                      (args.cases - cases + len(seeds) - seed_index - 1) //
+                      (len(seeds) - seed_index))
+        while ((seed_cases < seed_limit) if args.cases is not None else
+               (time.monotonic() - seed_started < args.seconds or seed_cases == 0)):
             root = subprocess.check_output(
                 ["sh", "-c", 'cd "$(mktemp -d)" || exit 1; pwd'], text=True).strip()
             home = os.path.join(root, "home"); os.mkdir(home)
@@ -210,12 +217,8 @@ def main():
                     print(root, file=sys.stderr)
                 else:
                     shutil.rmtree(root)
-                break
-            shutil.rmtree(root)
-            if time.monotonic() - seed_started >= args.seconds:
-                break
-        if differences:
-            break
+            else:
+                shutil.rmtree(root)
     print("%d cases, %d differences" % (cases, differences))
     return 1 if differences or cases == 0 else 0
 
