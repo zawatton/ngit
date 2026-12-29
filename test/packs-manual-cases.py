@@ -240,6 +240,12 @@ def main():
         if case in ("maint-strategy-unscheduled", "maint-schedule-hourly"):
             for repo in (ref, ngit):
                 run(GIT, repo, ["config", "maintenance.strategy", "incremental"]).check_returncode()
+        if case in ("maint-auto-pack-refs-at-limit", "maint-auto-pack-refs-below-limit"):
+            count = 15 if case == "maint-auto-pack-refs-at-limit" else 14
+            refs = b"".join(f"create refs/heads/ref-{i} ".encode() + head + b"\n"
+                            for i in range(count))
+            for repo in (ref, ngit):
+                run(GIT, repo, ["update-ref", "--stdin"], refs).check_returncode()
         if case in ("maint-auto-repack-unindexed", "maint-repack-positive-threshold"):
             for repo in (ref, ngit):
                 shutil.rmtree(Path(repo, ".git"))

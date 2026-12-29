@@ -207,3 +207,5 @@ index-pack-strict-missing	index-pack --strict .git/objects/pack/truncated.pack	r
 index-pack-strict-malformed	index-pack --strict .git/objects/pack/truncated.pack	reject a truncated packed tree object
 midx-repack-oid-order	multi-pack-index repack --batch-size=0	write selected entries in object name order across source packs
 midx-repack-delta-order	multi-pack-index repack --batch-size=0	retain compressed entries and put selected delta bases before their children
+maint-auto-pack-refs-at-limit	maintenance run --auto --task=pack-refs	pack refs at the files backend threshold of sixteen loose refs
+maint-auto-pack-refs-below-limit	maintenance run --auto --task=pack-refs	keep loose refs below the files backend threshold

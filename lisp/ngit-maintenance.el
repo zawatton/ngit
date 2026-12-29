@@ -134,7 +134,8 @@
       ("loose-objects" (ngit-maintenance--loose-objects repo))
       ("incremental-repack" (ngit-maintenance--incremental-repack repo auto))
       ("pack-refs"
-       (unless auto (ngit-cmd-pack-refs repo '("--all" "--prune"))))
+       (when (or (not auto) (ngit-maint--auto-pack-refs-p repo))
+         (ngit-cmd-pack-refs repo '("--all" "--prune"))))
       ("gc"
        (prog1
            (ngit-cmd-gc repo (append (and auto '("--auto")) (and quiet '("--quiet"))))
