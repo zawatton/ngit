@@ -75,20 +75,19 @@
             (configured (ngit-config-get repo "maintenance.incremental-repack.auto"))
             (threshold (if configured (string-to-number configured) 10)))
        (if packs
-           (progn
+           (when (or (not auto) (> (length packs) threshold))
              (require 'ngit-multi-pack-index)
              (ngit-cmd-multi-pack-index repo '("write"))
-             (when (or (not auto) (> (length packs) threshold))
-               (when (> (length packs) 1)
-                 (let* ((sizes
-                         (sort (mapcar (lambda (pack)
-                                         (ngit-native-file-size (aref pack 0)))
-                                       packs)
-                               #'<))
-                        (batch (apply #'+ (butlast sizes))))
-                   (ngit-cmd-multi-pack-index
-                    repo (list "repack" (concat "--batch-size="
-                                                (number-to-string batch))))))))
+             (when (> (length packs) 1)
+               (let* ((sizes
+                       (sort (mapcar (lambda (pack)
+                                       (ngit-native-file-size (aref pack 0)))
+                                     packs)
+                             #'<))
+                      (batch (apply #'+ (butlast sizes))))
+                 (ngit-cmd-multi-pack-index
+                  repo (list "repack" (concat "--batch-size="
+                                              (number-to-string batch)))))))
          (unless auto
            (let ((loose (ngit-pack-loose-oids repo)))
              (when loose
@@ -183,7 +182,7 @@
         (when (or (null schedule)
                   (equal schedule (ngit-maintenance--task-schedule repo task)))
           (push task ran)
-          (ngit-maintenance--task repo task auto quiet)))
+          (ngit-maintenance--task repo task (or auto schedule) quiet)))
       0))))
 
 (defun ngit-maintenance--config-env (path function)
@@ -352,7 +351,7 @@
         (ngit-native-write-stderr
          (format "error: unknown subcommand: `%s'\n" sub)))
       (ngit-native-write-stderr (concat ngit-maintenance--usage "\n"))
-      (ngit--die-with (if args 128 129) "")))))
+      (ngit--die-with 129 "")))))
 
 (provide 'ngit-maintenance)
 ;;; ngit-maintenance.el ends here

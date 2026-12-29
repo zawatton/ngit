@@ -438,8 +438,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
     (unless ngit-maint--pack-kept-objects
       (let ((filtered (ngit-maint--without-protected-packs repo reachable)))
         (setq reachable filtered all-oids
-              (seq-filter (lambda (hex) (gethash hex reachable-set))
-                          (ngit-maint--without-protected-packs repo all-oids)))))
+              (ngit-maint--without-protected-packs repo all-oids))))
     (unless all
       (setq reachable (seq-filter (lambda (hex) (gethash hex loose-set)) reachable)))
     (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex reachable-set))) all-oids))
