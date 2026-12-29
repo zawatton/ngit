@@ -519,7 +519,6 @@
          (range-request (seq-some (lambda (arg) (string-match-p "\\.\\." arg)) args))
          (use-done-feature use-done-feature)
          (branch-tips nil)
-         (tag-blob-targets nil)
          (branch-destination (make-hash-table :test 'equal))
          (emitted-refs (make-hash-table :test 'equal))
          (tag-object-marks (make-hash-table :test 'equal))
@@ -557,8 +556,7 @@
                  (target-object (ngit-read-object repo (ngit-unhex target))))
             (when (eq (car target-object) 'commit)
               (setq branch-tips (append branch-tips (list (cons (car ref) target)))))
-            (when (eq (car target-object) 'blob)
-              (setq tag-blob-targets (append tag-blob-targets (list target))))))
+            ))
         (dolist (ref (ngit-list-refs repo "refs/tags/"))
           (let* ((name (car ref))
                  (object (ngit-read-object repo (ngit-unhex (cadr ref)))))
@@ -613,9 +611,6 @@
                             (lambda (left right)
                               (> (ngit--c-date left) (ngit--c-date right))))))
     (when use-done-feature (ngit--emit "feature done\n"))
-    (unless (or no-data (equal tag-filter-mode "drop"))
-      (dolist (blob (delete-dups tag-blob-targets))
-        (ngit-fast-export--blob repo (ngit-unhex blob) marks)))
     (when all-refs
       (dolist (entry branch-tips)
         (unless (gethash (cdr entry) branch-destination)
@@ -881,6 +876,9 @@
                         "\nfrom " ngit-hash-null "\n\n"))
           (ngit--emit "tag " (ngit-fast-export--map-tag-name
                               (or (nth 4 record) (ngit-header tag "tag") (nth 5 record)) refspecs) "\n")
+          (when (and (not no-data)
+                     (eq (car (ngit-read-object repo (ngit-unhex (nth 2 record)))) 'blob))
+            (ngit-fast-export--blob repo (ngit-unhex (nth 2 record)) marks))
           (when mark-tags
             (let ((tag-mark (format ":%d" (cl-incf ngit-fast-export--next-mark))))
               (puthash oid tag-mark tag-object-marks)
