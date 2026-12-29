@@ -124,11 +124,17 @@
 
 (defun ngit-maintenance--enabled-tasks (repo)
   "Return tasks enabled by repository config and Git's ordinary defaults."
-  (seq-filter
-   (lambda (task)
-     (ngit-config-bool repo (concat "maintenance." task ".enabled")
-                       (member task '("gc"))))
-   ngit-maintenance--tasks))
+  (let* ((incremental (equal (ngit-config-get repo "maintenance.strategy")
+                             "incremental"))
+         (defaults (if incremental
+                       '("commit-graph" "prefetch" "loose-objects"
+                         "incremental-repack" "pack-refs")
+                     '("gc"))))
+    (seq-filter
+     (lambda (task)
+       (ngit-config-bool repo (concat "maintenance." task ".enabled")
+                         (member task defaults)))
+     ngit-maintenance--tasks)))
 
 (defun ngit-maintenance--task-schedule (repo task)
   "Return TASK's configured schedule or Git's task-specific default."
