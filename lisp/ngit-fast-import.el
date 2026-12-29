@@ -291,13 +291,17 @@
        (t (ngit--die "fatal: expected data command"))))))
 
 (defun ngit-fast-import--store-blob (repo input pos)
-  (let ((mark nil) data done)
+  (let ((mark nil) data done original-oid-seen)
     (while (and (< pos (length input)) (not done))
       (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
         (setq pos (cdr item))
         (cond ((string-match "\\`mark \\(:[0-9]+\\)\\'" line)
                (setq mark (match-string 1 line)))
-              ((string-prefix-p "original-oid " line))
+              ((string-prefix-p "original-oid " line)
+               (when original-oid-seen
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
+               (setq original-oid-seen t))
               ((string-prefix-p "data " line)
                (let ((payload (ngit-fast-import--data repo input start)))
                  (setq data (car payload) pos (cdr payload) done t)))
@@ -377,7 +381,7 @@
              (type (if (= (logand mode #o170000) #o040000) "tree"
                      (symbol-name (car item)))))
         (ngit-fast-import--response
-         (format "%o %s %s\t%s\n" mode type (ngit-hex bin)
+         (format "%06o %s %s\t%s\n" mode type (ngit-hex bin)
                  (ngit-fast-import--ls-display-path path))))
     (ngit-fast-import--response
      (format "missing %s\n" (ngit-fast-import--ls-display-path path)))))
@@ -402,6 +406,7 @@
 
 (defun ngit-fast-import--store-commit (repo input pos ref)
   (let (mark author committer encoding message from merges done commands file-command-seen
+        original-oid-seen
         invalid-after-files)
     (while (and (< pos (length input)) (not done))
       (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
@@ -425,14 +430,21 @@
                   repo input (format "fatal: Expected 'data n' command, found: %s" line)))
                (ngit-fast-import--check-ident repo input (substring line 10))
                (setq committer (ngit-fast-import--ident-date repo input (substring line 10))))
-              ((string-prefix-p "original-oid " line))
+              ((string-prefix-p "original-oid " line)
+               (when original-oid-seen
+                 (ngit-fast-import--fatal-crash
+                  repo input (if (not committer)
+                                 "fatal: Expected committer but didn't get one"
+                               (format "fatal: Expected 'data n' command, found: %s" line))))
+               (setq original-oid-seen t))
               ((string-prefix-p "#" line))
               ((string-prefix-p "encoding " line) (setq encoding (substring line 9)))
               ((string-prefix-p "from " line)
                (unless committer
                  (ngit-fast-import--fatal-crash
                   repo input "fatal: Expected committer but didn't get one"))
-               (setq from (substring line 5)))
+               (ngit-fast-import--fatal-crash
+                repo input (format "fatal: Expected 'data n' command, found: %s" line)))
               ((string-prefix-p "data " line)
                (unless committer
                  (ngit-fast-import--fatal-crash
@@ -473,7 +485,7 @@
                       (equal line "deleteall"))
                   (progn
                     (setq file-command-seen t)
-                    (cond ((string-match "\\`ls \"\\(.+\\)\"\\'" line)
+                    (cond ((string-match "\\`ls \"\\(.*\\)\"\\'" line)
                            (setq commands (append commands (list line)) pos (cdr item)))
                           ((string-match "\\`ls \\([^ ]+\\) \\(.+\\)\\'" line)
                            (ngit-fast-import--ls-query repo input
@@ -523,11 +535,15 @@
                             (lambda (path mode oid) (puthash path (cons mode oid) entries))))
       (dolist (line commands)
         (cond ((equal line "deleteall") (clrhash entries))
-              ((string-match "\\`ls \"\\(.+\\)\"\\'" line)
+              ((string-match "\\`ls \"\\(.*\\)\"\\'" line)
                (let* ((path (ngit-fast-import--unquote-path (match-string 1 line)))
                       (value (gethash path entries)))
                  (ngit-fast-import--ls-entry
-                  repo path (and value (list (car value) (cdr value))))))
+                  repo path
+                  (if (string-empty-p path)
+                      (list #o040000
+                            (ngit-unhex (or parent-tree ngit-hash-empty-tree)))
+                    (and value (list (car value) (cdr value)))))))
               ((string-prefix-p "N " line)
                (unless (string-match "\\`N \\([^ ]+\\) \\(.+\\)\\'" line)
                  (ngit--die "fatal: malformed N command"))
@@ -574,8 +590,8 @@
                                      (ngit-fast-import--fatal-crash
                                       repo input (format "fatal: mark %s not declared" value))) value)))
                    (ngit-fast-import--atom-path path)
-                   (when (and (> mode 0) (< mode #o100000))
-                     (setq mode (logior mode #o100000)))
+                   (unless (memq mode '(#o100644 #o100755 #o120000 #o160000))
+                     (setq mode (if (/= 0 (logand mode #o111)) #o100755 #o100644)))
                    (puthash path (cons mode (ngit-unhex oid)) entries)))))
       (setq tree (ngit-hex (ngit-fast-import--tree-write-flat repo entries "")))
       (let* ((parents (append (and parent (list parent))
@@ -633,13 +649,19 @@
     pos))
 
 (defun ngit-fast-import--store-tag (repo input pos name)
-  (let (mark target tagger message done)
+  (let (mark target tagger message done original-oid-seen)
     (while (and (< pos (length input)) (not done))
       (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
         (setq pos (cdr item))
         (cond ((string-match "\\`mark \\(:[0-9]+\\)\\'" line)
                (setq mark (match-string 1 line)))
-              ((string-prefix-p "original-oid " line))
+              ((string-prefix-p "original-oid " line)
+               (when original-oid-seen
+                 (ngit-fast-import--fatal-crash
+                  repo input (if target
+                                 (format "fatal: Expected 'data n' command, found: %s" line)
+                               (format "fatal: Expected from command, got %s" line))))
+               (setq original-oid-seen t))
               ((string-prefix-p "from " line) (setq target (substring line 5)))
               ((string-prefix-p "tagger " line)
                (unless target
@@ -877,10 +899,9 @@
                       (string-prefix-p "feature " line))
             (setq seen-command t))
           (cond ((string-empty-p line)
-                 (unless (string-match-p "\\`[ \r\n]*\\'" (substring input pos))
-                   (ngit-fast-import--fatal-crash
-                    repo input (format "fatal: Unsupported command: %s"
-                                       (ngit-fast-import--command-text line)))))
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Unsupported command: %s"
+                                     (ngit-fast-import--command-text line))))
                 ((equal line "blob") (setq pos (ngit-fast-import--store-blob repo input pos)))
                 ((string-prefix-p "commit " line)
                  (setq pos (ngit-fast-import--store-commit repo input pos (substring line 7))))
