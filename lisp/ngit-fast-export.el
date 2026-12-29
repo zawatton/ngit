@@ -613,6 +613,17 @@
             (cl-stable-sort (reverse (copy-sequence commits))
                             (lambda (left right)
                               (> (ngit--c-date left) (ngit--c-date right))))))
+    (when all-refs
+      (dolist (entry branch-tips)
+        (when (and (string-prefix-p "refs/tags/" (car entry))
+                   (not (seq-some (lambda (commit)
+                                    (equal (ngit--c-hex commit) (cdr entry)))
+                                  walk-commits)))
+          (push (ngit-commit (cdr entry)) walk-commits)))
+      (setq walk-commits
+            (cl-stable-sort walk-commits
+                            (lambda (left right)
+                              (> (ngit--c-date left) (ngit--c-date right))))))
     (when use-done-feature (ngit--emit "feature done\n"))
     (unless (or no-data (equal tag-filter-mode "drop"))
       (dolist (blob (delete-dups tag-blob-targets))
@@ -833,6 +844,7 @@
                                (substring name 10) nested-tag direct-target)
                          all-tag-records)))
                 ((and (not tag)
+                      (not (and mark (equal mark (gethash name emitted-refs))))
                       (or (not (equal name (gethash target branch-destination)))
                           (not (gethash target commit-mark))))
                  (push (concat "reset " (ngit-fast-export--map-ref name refspecs)
