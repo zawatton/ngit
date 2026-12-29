@@ -503,7 +503,7 @@ then lets a repository of another format go on."
         ((string-prefix-p "refs/remotes/" ref) (substring ref 13)) (t ref)))
 
 (defun ngit-tr--url (repo remote &optional push)
-  (or (and push (ngit-config-get repo (concat "remote." remote ".pushurl")))
+  (or (and push (car (ngit-tr--config-all repo (concat "remote." remote ".pushurl"))))
       (ngit-config-get repo (concat "remote." remote ".url")) remote))
 
 (defun ngit-tr--display-url (url)
@@ -3244,7 +3244,23 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (and merge (concat spec ":" merge))))
         spec)))
 
+(defvar ngit-tr--push-url-override nil)
+(defvar ngit-tr--last-push-remote nil)
+
 (defun ngit-cmd-push (repo args)
+  "Push to every configured push URL for the selected remote."
+  (let* ((ngit-tr--last-push-remote nil)
+         (status (ngit-tr--push-single repo args))
+         (urls (and ngit-tr--last-push-remote
+                    (ngit-tr--config-all
+                     repo (concat "remote." ngit-tr--last-push-remote ".pushurl"))))
+         (result status))
+    (dolist (url (cdr urls))
+      (let ((ngit-tr--push-url-override url))
+        (when (/= (ngit-tr--push-single repo args) 0) (setq result 1))))
+    result))
+
+(defun ngit-tr--push-single (repo args)
   (when (equal args '("-h")) (ngit--option-help "push"))
   (let (remote specs force tags all delete upstream quiet verbose no-verify push-options push-options-set
                 atomic leases lease-all repo-option mirror prune dry-run porcelain
@@ -3336,7 +3352,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
            (explicit-remote (or remote repo-option))
            (remote (or explicit-remote (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".pushremote")))
                        (ngit-config-get repo "remote.pushdefault") default-remote))
-           (url (ngit-tr--url repo remote t))
+           (url (or ngit-tr--push-url-override (ngit-tr--url repo remote t)))
            (specs (ngit-tr--tag-refspecs (nreverse specs) nil))
            (mirror (or mirror (ngit-config-bool repo (concat "remote." remote ".mirror") nil)))
            (mode (ngit-config-get repo "push.default"))
@@ -3345,6 +3361,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
            (auto (ngit-config-bool repo "push.autosetupremote" nil))
            (conn nil) failed sent transport-failed updates parsed-specs local-refs rows started reports
            tracking-messages upstream-updates atomic-rejected)
+      (setq ngit-tr--last-push-remote remote)
       (when (and mode (not (member mode '("nothing" "matching" "simple" "upstream" "tracking" "current"))))
         (let* ((entry (car (last (seq-filter (lambda (e) (equal (car e) "push.default"))
                                              (ngit-config-entries repo)))))
