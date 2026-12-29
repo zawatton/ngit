@@ -479,8 +479,8 @@
          (use-done-feature use-done-feature)
          (branch-tips nil)
          (branch-destination (make-hash-table :test 'equal))
-         (branch-distance (make-hash-table :test 'equal))
          (emitted-refs (make-hash-table :test 'equal))
+         (tag-object-marks (make-hash-table :test 'equal))
          (marks (make-hash-table :test 'equal))
          (commit-mark (make-hash-table :test 'equal))
          (path-commit-mark (make-hash-table :test 'equal))
@@ -512,20 +512,16 @@
                  (target (if payload (cdr payload) (cadr ref)))
                  (target-object (ngit-read-object repo (ngit-unhex target))))
             (when (eq (car target-object) 'commit)
-              (setq branch-tips (append branch-tips (list (cons (car ref) target))))))))
-      (dolist (entry branch-tips)
-        (let ((pending (list (cons (cdr entry) 0)))
-              (seen (make-hash-table :test 'equal)))
-          (while pending
-            (let* ((item (pop pending)) (hex (car item)) (distance (cdr item))
-                   (old (gethash hex branch-distance)))
-              (unless (gethash hex seen)
-                (puthash hex t seen)
-                (when (or (null old) (< distance old))
-                  (puthash hex distance branch-distance)
-                  (puthash hex (car entry) branch-destination))
-                (dolist (parent (ngit-commit-parents repo hex))
-                  (push (cons parent (1+ distance)) pending))))))))
+              (setq branch-tips (append branch-tips (list (cons (car ref) target)))))))
+        (dolist (ref (ngit-list-refs repo "refs/tags/"))
+          (let* ((name (car ref))
+                 (object (ngit-read-object repo (ngit-unhex (cadr ref)))))
+            (unless (memq (car object) '(commit tag))
+              (ngit-native-write-stderr
+               (format "warning: %s: Unexpected object of type %s, skipping.\n"
+                       (if (member "--all" args) name (substring name 10))
+                       (car object)))))))
+      )
     (dolist (entry (nreverse import-marks-files))
       (let ((path (expand-file-name (car entry))))
         (if (not (file-exists-p path))
@@ -551,6 +547,17 @@
           (puthash hex (gethash hex commit-mark) path-commit-mark))))
     (setq commits (ngit-inspect--walk repo args t)
           commits (seq-remove (lambda (c) (gethash (ngit--c-hex c) commit-mark)) commits))
+    (when all-refs
+      (dolist (entry branch-tips)
+        (unless (gethash (cdr entry) branch-destination)
+          (puthash (cdr entry) (car entry) branch-destination)))
+      (dolist (commit commits)
+        (let ((ref (gethash (ngit--c-hex commit) branch-destination)))
+          (when ref
+            (dolist (parent (ngit--c-parents commit))
+              (let ((parent-hex (ngit--c-hex parent)))
+                (unless (gethash parent-hex branch-destination)
+                  (puthash parent-hex ref branch-destination))))))))
     (when (and use-done-feature commits) (ngit--emit "feature done\n"))
     (dolist (c (ngit-fast-export--topological-order
                 (if (member "--reverse" args) commits (reverse commits))))
@@ -585,7 +592,7 @@
                                  (not ngit-fast-export--reference-excluded-parents)))
              (path-changed (and path-items
                                 (ngit-fast-export--path-change-p repo hex path-items)))
-             (tree-lines nil) (rename-lines nil) (copy-lines nil) (source-lines nil)
+             (ordered-lines nil)
              (copy-source-paths (make-hash-table :test 'equal)))
         (when (and copy-detection parent-parent-tree)
           (dolist (previous-change
@@ -600,7 +607,7 @@
              repo (ngit-unhex tree) ""
              (lambda (path mode bin)
                (when (or (null path-items) (ngit-pathspec-match-p path-items path))
-                 (push (ngit-fast-export--modify-command repo mode bin path marks) tree-lines))))
+                 (push (ngit-fast-export--modify-command repo mode bin path marks) ordered-lines))))
           (let ((changes (ngit-diff-trees repo
                                           (and parent-tree (ngit-unhex parent-tree))
                                           (ngit-unhex tree))))
@@ -629,6 +636,11 @@
                            (push (vector (aref change 8) ?D (aref change 2)
                                          (aref change 3) 0 nil nil nil nil) selected)))))
                 (setq changes (nreverse selected))))
+            (setq changes
+                  (append
+                   (seq-remove (lambda (change) (memq (aref change 1) '(?C ?R))) changes)
+                   (seq-filter (lambda (change) (= (aref change 1) ?C)) changes)
+                   (seq-filter (lambda (change) (= (aref change 1) ?R)) changes)))
             (dolist (change changes)
               (when (and (= (aref change 1) ?C) (aref change 8))
                 (puthash (aref change 8) t copy-source-paths)))
@@ -636,32 +648,30 @@
               (cond ((= (aref change 1) ?D)
                      (push (concat "D " (ngit-quote-path
                                           (ngit-fast-export--anon-path (aref change 0))) "\n")
-                           tree-lines))
+                           ordered-lines))
                     ((= (aref change 1) ?R)
                      (push (format "R %s %s\n"
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
-                           rename-lines)
+                           ordered-lines)
                      (when (or (/= (aref change 2) (aref change 4))
                                (not (equal (aref change 3) (aref change 5))))
                        (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
-                             tree-lines)))
+                             ordered-lines)))
                     ((= (aref change 1) ?C)
                      (push (format "C %s %s\n"
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
-                           copy-lines)
+                           ordered-lines)
                      (when (or (/= (aref change 2) (aref change 4))
                                (not (equal (aref change 3) (aref change 5))))
                        (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
-                             copy-lines)))
+                             ordered-lines)))
                     (t (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
-                             (if (and (= (aref change 1) ?M)
-                                      (gethash (aref change 0) copy-source-paths))
-                                 source-lines tree-lines))))))))
+                             ordered-lines)))))))
         ;; Validate commit-specific encodings after its blobs, before writing
         ;; the commit header; Git may already have emitted those blobs on error.
         (ngit-fast-export--message parsed reencode hex)
@@ -699,8 +709,7 @@
           (let ((merge-mark (gethash (ngit--c-hex merge-parent) commit-mark)))
             (when merge-mark (ngit--emit "merge " merge-mark "\n"))))
         (when full-tree (ngit--emit "deleteall\n"))
-        (apply #'ngit--emit (append (nreverse rename-lines) (nreverse copy-lines)
-                                    (nreverse tree-lines) (nreverse source-lines)))
+        (apply #'ngit--emit (nreverse ordered-lines))
         (ngit--emit "\n")
         (ngit-fast-export--progress-object))))
     (when all-refs
@@ -721,29 +730,36 @@
                (exact-mark (gethash target marks))
                (unexpected (not (memq (car object) '(commit tag))))
                (mark (or exact-mark
-                         (and path-items
-                              (ngit-fast-export--parent-mark repo path-commit-mark target)))))
-          (when unexpected
-            (ngit-native-write-stderr
-             (format "warning: %s: Unexpected object of type %s, skipping.\n"
-                     name (car object))))
+                         (ngit-fast-export--parent-mark
+                          repo (if path-items path-commit-mark commit-mark) target))))
           (when (and outer-tag (equal signed-tags "abort")
                      (string-match-p
                       "-----BEGIN PGP SIGNATURE-----"
                       (ngit-fast-export--message outer-tag reencode oid)))
             (setq all-signed-tag-error (or all-signed-tag-error (cons oid outer-tag))))
-          (when (and (or nested-tag
+          (when (and (or (and nested-tag (not mark-tags))
                          (and tag path-items (or (not mark) (not exact-mark))))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (setq all-tag-error (list oid tag (substring name 10))))
           (cond (unexpected nil)
                 ((and tag
-                      (or exact-mark (equal tag-filter-mode "rewrite")))
-                 (push (list tag oid target (if (equal tag-filter-mode "rewrite")
-                                                (or mark target) exact-mark)
-                             (and outer-tag (ngit-header outer-tag "tag"))
-                             (substring name 10) nested-tag)
-                       all-tag-records))
+                      (or exact-mark mark mark-tags
+                          (equal tag-filter-mode "rewrite")))
+                 (if (and nested-tag mark-tags)
+                     (progn
+                       (push (list outer-tag oid direct-target nil
+                                   (ngit-header outer-tag "tag")
+                                   (substring name 10) 'nested-outer)
+                             all-tag-records)
+                       (push (list tag direct-target target mark
+                                   (substring name 10)
+                                   (substring name 10) nil)
+                             all-tag-records))
+                   (push (list tag oid target (if (equal tag-filter-mode "rewrite")
+                                                  (or mark target) (or exact-mark mark))
+                               (and outer-tag (ngit-header outer-tag "tag"))
+                               (substring name 10) nested-tag)
+                         all-tag-records)))
                 ((and (not tag)
                       (or (not (equal name (gethash target branch-destination)))
                           (not (gethash target commit-mark))))
@@ -789,13 +805,20 @@
                          (ngit-fast-export--anon-message
                           (ngit-fast-export--message tag reencode oid) "tag")
                          signed-tags oid)))
+          (when (eq nested-tag 'nested-outer)
+            (ngit--emit "reset "
+                        (ngit-fast-export--map-ref
+                         (concat "refs/tags/" (nth 5 record)) refspecs)
+                        "\nfrom " ngit-hash-null "\n\n"))
           (ngit-fast-export--progress-object)
           (ngit--emit "tag " (ngit-fast-export--map-tag-name
                               (or (nth 4 record) (ngit-header tag "tag") (nth 5 record)) refspecs) "\n")
           (when mark-tags
-            (ngit--emit "mark :" (number-to-string
-                                   (cl-incf ngit-fast-export--next-mark)) "\n"))
-          (ngit--emit "from " (nth 3 record) "\n")
+            (let ((tag-mark (format ":%d" (cl-incf ngit-fast-export--next-mark))))
+              (puthash oid tag-mark tag-object-marks)
+              (ngit--emit "mark " tag-mark "\n")))
+          (ngit--emit "from " (or (gethash (nth 2 record) tag-object-marks)
+                                  (nth 3 record)) "\n")
           (when ngit-fast-export--show-original-ids
             (ngit--emit "original-oid " oid "\n"))
           (when (ngit-header tag "tagger")
@@ -905,9 +928,9 @@
                               (if imported-commit-marks
                                   (let ((existing (nreverse imported-commit-marks)))
                                     (append (list (car existing))
-                                            (nreverse ngit-fast-export--new-commit-marks)
+                              ngit-fast-export--new-commit-marks
                                             (cdr existing)))
-                                (nreverse ngit-fast-export--new-commit-marks)))))
+                                ngit-fast-export--new-commit-marks))))
     (when (and use-done-feature commits) (ngit--emit "done\n"))
     0)))
 
