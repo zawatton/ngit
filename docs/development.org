@@ -771,6 +771,9 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | commit-graph write | A split write with no new commits keeps the existing graph unless replace was requested. When retaining a monolithic base, publish it as the first chain layer. |
 | commit-graph write | Reuse existing changed-path filters without counting them against the limit. Budget for new filters is allocated in ascending corrected commit time. Missing filters occupy zero bytes in the Bloom data chunk. |
 | merge-base | Warn on invalid graph fanout and still resolve ancestry using commit objects. |
+| multi-pack-index write | Index all local packs or the subset named on stdin. Writing the same pack set without stdin preserves a valid index unless a bitmap was requested and is missing. Remove bitmap companions when writing without bitmap output. |
+| multi-pack-index write | The last preferred pack option wins. Resolve it only when rewriting. A valid preferred pack owns duplicate objects, otherwise choose the newest pack. For a bitmap, the default preferred pack is the oldest. |
+| multi-pack-index write | The bitmap's pseudo-pack lists the preferred pack first, then the remaining pack IDs in order, with objects in pack-offset order within each pack. |
 
 * Tests
 

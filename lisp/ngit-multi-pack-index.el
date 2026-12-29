@@ -74,20 +74,19 @@
         (puthash (cons pack-id (aref record 0)) (aref record 6) types)))
     types))
 
-(defun ngit-multi-pack-index--bitmap-layout (packs objects pack-times preferred-id)
-  "Return (RIDX . BTMP) chunks for PACKS and OID-sorted OBJECTS.
-PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
-  (let* ((pseudo (sort (copy-sequence objects)
-                       (lambda (a b)
-                         (let ((pa (cadr a)) (pb (cadr b)))
-                           (cond
-                            ((and preferred-id (= pa preferred-id)) (/= pb preferred-id))
-                            ((and preferred-id (= pb preferred-id)) nil)
-                            ((/= (nth pa pack-times) (nth pb pack-times))
-                             (> (nth pa pack-times) (nth pb pack-times)))
-                            ((/= pa pb) (> pa pb))
-                            (t (< (caddr a) (caddr b))))))))
-         (positions (make-hash-table :test 'equal))
+(defun ngit-multi-pack-index--pseudo-pack (objects preferred-id)
+  "Return OBJECTS in bitmap order with PREFERRED-ID before other packs."
+  (sort (copy-sequence objects)
+        (lambda (a b)
+          (let ((pa (cadr a)) (pb (cadr b)))
+            (cond ((= pa pb) (< (caddr a) (caddr b)))
+                  ((equal pa preferred-id) t)
+                  ((equal pb preferred-id) nil)
+                  (t (< pa pb)))))))
+
+(defun ngit-multi-pack-index--bitmap-layout (packs objects pseudo)
+  "Return RIDX and BTMP chunks mapping OBJECTS to the PSEUDO order."
+  (let* ((positions (make-hash-table :test 'equal))
          (ridx (make-string 0 0)) (btmp (make-string 0 0))
          (pack-ranges (make-vector (length packs) nil)))
     (let ((i 0))
@@ -107,13 +106,9 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                            (ngit-pack--u32 (if range (cdr range) 0))))))
     (cons ridx btmp)))
 
-(defun ngit-multi-pack-index--bitmap (repo packs objects midx-data)
-  "Build the MIDX bitmap corresponding to PACKS, OBJECTS and MIDX-DATA."
+(defun ngit-multi-pack-index--bitmap (repo packs objects pseudo midx-data)
+  "Build the bitmap for PACKS using the PSEUDO order encoded in MIDX-DATA."
   (let* ((types (ngit-multi-pack-index--object-type-map packs))
-         (pseudo (sort (copy-sequence objects)
-                       (lambda (a b)
-                         (or (< (cadr a) (cadr b))
-                             (and (= (cadr a) (cadr b)) (< (caddr a) (caddr b)))))))
          (pseudo-at (make-hash-table :test 'equal))
          (type-positions (make-hash-table :test 'eq))
          (pos 0)
@@ -136,7 +131,15 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
     (dolist (hex reachable-order)
       (let ((row (gethash hex commit-rows)))
         (when row (push row commits))))
-    (setq commits (nreverse commits))
+    (let ((times (make-hash-table :test 'equal)))
+      (dolist (row commits)
+        (let* ((obj (ngit-read-object repo (car row)))
+               (committer (ngit-header (ngit-parse-commit (cdr obj)) "committer"))
+               (words (split-string committer " " t)))
+          (puthash (car row) (string-to-number (nth (- (length words) 2) words)) times)))
+      (setq commits (sort (nreverse commits)
+                          (lambda (a b) (> (gethash (car a) times)
+                                           (gethash (car b) times))))))
     (let* ((object-count (length objects))
            (bitmap-header (concat "BITM" (ngit-multi-pack-index--u16 1)
                                   (ngit-multi-pack-index--u16 5)
@@ -166,6 +169,22 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
       (let ((data (concat bitmap-header body)))
         (concat data (ngit-native-hash data))))))
 
+(defun ngit-multi-pack-index--pack-time (pack)
+  (time-convert (file-attribute-modification-time
+                 (file-attributes (aref pack 0))) 'integer))
+
+(defun ngit-multi-pack-index--pack-priority (repo names prior)
+  "Order NAMES by their discovery order, keeping indexed packs first."
+  (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
+         (order (append prior (nreverse (directory-files dir nil "\\.idx\\'" t))))
+         (ranks (make-hash-table :test 'equal))
+         (rank 0))
+    (dolist (name order)
+      (unless (gethash name ranks)
+        (puthash name rank ranks)
+        (setq rank (1+ rank))))
+    (mapcar (lambda (name) (gethash name ranks rank)) names)))
+
 (defun ngit-multi-pack-index--write-data (repo &optional selected selected-p bitmap preferred-pack)
   (let* ((packs (ngit-repo-packs repo))
          (packs (if selected-p
@@ -175,22 +194,31 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                   packs))
          (pack-names (mapcar (lambda (pack)
                                (file-name-nondirectory (aref pack 1))) packs))
-         ;; Git's pack priority uses the filesystem modification timestamp.
-         (pack-times (mapcar (lambda (pack)
-                               (float-time
-                                (file-attribute-modification-time
-                                 (file-attributes (aref pack 0))))) packs))
-         (preferred-id
+         (pack-times (mapcar #'ngit-multi-pack-index--pack-time packs))
+         (prior (and bitmap (ngit--midx-table repo)))
+         (ranks (and bitmap (ngit-multi-pack-index--pack-priority
+                             repo pack-names (and prior (aref prior 0)))))
+         (explicit-id
           (and preferred-pack
-               (cl-position-if
-                (lambda (pack)
-                  (member preferred-pack
-                          (list (file-name-nondirectory (aref pack 0))
-                                (file-name-nondirectory (aref pack 1)))))
-                packs)))
+               (cl-position (if (string-suffix-p ".pack" preferred-pack)
+                                (concat (substring preferred-pack 0 -5) ".idx")
+                              preferred-pack)
+                            pack-names :test #'equal)))
+         (preferred-id
+          (or explicit-id
+              (and bitmap packs
+                   (let ((ids (number-sequence 0 (1- (length packs)))))
+                     (car (sort ids (lambda (a b)
+                                      (let ((ta (nth a pack-times)) (tb (nth b pack-times)))
+                                        (if (= ta tb)
+                                            (< (nth a ranks) (nth b ranks))
+                                          (< ta tb))))))))))
          (rows nil) objects (fanout (make-string 1024 0))
          (oidl (make-string 0 0)) (ooff (make-string 0 0))
          (pnam (make-string 0 0)) (count 0))
+    (when (and preferred-pack (null explicit-id))
+      (ngit-native-write-stderr
+       (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
     (when preferred-id
       (let ((pack (nth preferred-id packs)))
         (when (= (aref pack 2) 0)
@@ -228,7 +256,8 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                              (let ((ta (nth (cadr a) pack-times))
                                    (tb (nth (cadr b) pack-times)))
                                (if (= ta tb)
-                                   (< (cadr a) (cadr b))
+                                   (if ranks (< (nth (cadr a) ranks) (nth (cadr b) ranks))
+                                     (< (cadr a) (cadr b)))
                                  (> ta tb))))))))))
     (let ((last nil))
       (dolist (row rows)
@@ -246,9 +275,9 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
         (setq sum (+ sum (ngit--be32 fanout (* i 4))))
         (store-substring fanout (* i 4) (ngit-pack--u32 sum))))
     (setq objects (nreverse objects))
-    (let* ((bitmap-layout (and bitmap
-                               (ngit-multi-pack-index--bitmap-layout
-                                packs objects pack-times preferred-id)))
+    (let* ((pseudo (and bitmap (ngit-multi-pack-index--pseudo-pack objects preferred-id)))
+           (bitmap-layout (and bitmap
+                               (ngit-multi-pack-index--bitmap-layout packs objects pseudo)))
            (ridx (and bitmap-layout (car bitmap-layout)))
            (btmp (and bitmap-layout (cdr bitmap-layout)))
            (chunk-count (if bitmap 6 4))
@@ -276,7 +305,7 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
            (data (concat header table pnam fanout oidl ooff ridx btmp))
            (data (concat data (ngit-native-hash data))))
       (if bitmap
-          (cons data (ngit-multi-pack-index--bitmap repo packs objects data))
+          (cons data (ngit-multi-pack-index--bitmap repo packs objects pseudo data))
         data))))
 
 (defun ngit-multi-pack-index--verify-file (path)
@@ -422,6 +451,63 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
               (setq previous current i (1+ i))))
           (when failure (ngit--die-with 128 "%s" failure)))))))
 
+(defun ngit-multi-pack-index--bitmap-path (dir data)
+  (expand-file-name (concat "multi-pack-index-"
+                            (ngit-hex (substring data (- (length data) ngit-hash-raw)))
+                            ".bitmap")
+                    dir))
+
+(defun ngit-multi-pack-index--write (repo args)
+  (let ((stdin-packs nil) (bitmap nil) preferred-pack)
+    (while args
+      (let ((arg (pop args)))
+        (cond ((equal arg "--stdin-packs") (setq stdin-packs t))
+              ((equal arg "--no-stdin-packs") (setq stdin-packs nil))
+              ((equal arg "--bitmap") (setq bitmap t))
+              ((equal arg "--no-bitmap") (setq bitmap nil))
+              ((equal arg "--no-preferred-pack") (setq preferred-pack nil))
+              ((string-prefix-p "--preferred-pack=" arg)
+               (setq preferred-pack (substring arg 17)))
+              ((equal arg "--preferred-pack")
+               (unless args
+                 (ngit--die-with 129 "error: option `--preferred-pack' requires a value"))
+               (setq preferred-pack (pop args)))
+              ((member arg '("--progress" "--no-progress")))
+              (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
+    (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
+           (path (expand-file-name "multi-pack-index" dir))
+           (selected (and stdin-packs
+                          (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
+                                        "\n" t)))
+           (prior (ngit--midx-table repo))
+           (pack-names (mapcar (lambda (pack) (file-name-nondirectory (aref pack 1)))
+                               (ngit-repo-packs repo)))
+           (keep-bitmap (and bitmap prior
+                             (ngit-multi-pack-index--bitmap-path dir (aref prior 4)))))
+      (unless (and prior (not stdin-packs) (equal (aref prior 0) pack-names)
+                   (or (not bitmap) (file-exists-p keep-bitmap)))
+        (when bitmap (ngit-multi-pack-index--check-existing-fanout path))
+        (let* ((written (ngit-multi-pack-index--write-data
+                         repo selected stdin-packs bitmap preferred-pack))
+               (data (if bitmap (car written) written))
+               (bitmap-path (and bitmap (ngit-multi-pack-index--bitmap-path dir data)))
+               (lock (ngit-repo-lock repo path)))
+          (unwind-protect
+              (progn
+                (when bitmap
+                  (let ((bitmap-lock (ngit-repo-lock repo bitmap-path)))
+                    (unwind-protect
+                        (ngit-commit-lock bitmap-lock (cdr written) #o444)
+                      (ngit-unlock bitmap-lock))))
+                (ngit-commit-lock lock data #o444))
+            (ngit-unlock lock))
+          (setq keep-bitmap bitmap-path)
+          (clrhash ngit-native--sizes)
+          (ngit--midx-forget repo)))
+      (dolist (old (directory-files dir t "\\`multi-pack-index-.*\\.bitmap\\'"))
+        (unless (equal old keep-bitmap) (ngit-delete-file old))))
+    0))
+
 (defun ngit-cmd-multi-pack-index (repo args)
   "Handle multi-pack-index operations in REPO."
   (let* ((prepared (ngit-multi-pack-index--global-options repo args))
@@ -438,83 +524,7 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                         (t ngit-multi-pack-index--usage)))
       (ngit--die-with 129 ""))
     (cond
-     ((equal sub "write")
-      (let ((stdin-packs nil) (selected nil) (preferred-pack nil)
-            (bitmap nil) (bitmap-set nil))
-        (while args
-          (let ((arg (pop args)))
-            (cond ((equal arg "--stdin-packs") (setq stdin-packs t))
-                  ((equal arg "--no-stdin-packs") (setq stdin-packs nil))
-                  ((equal arg "--bitmap") (setq bitmap t bitmap-set t))
-                  ((equal arg "--no-bitmap") (setq bitmap nil bitmap-set t))
-                  ((string-prefix-p "--preferred-pack=" arg)
-                   (setq preferred-pack (substring arg 17)))
-                  ((equal arg "--preferred-pack")
-                   (unless args
-                     (ngit--die-with 129 "error: option `--preferred-pack' requires a value"))
-                   (setq preferred-pack (pop args)))
-                  ((or (equal arg "--progress") (equal arg "--no-progress")))
-                  (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
-        ;; Git preserves the bitmap capability of an existing MIDX on a
-        ;; subsequent write unless the caller explicitly disables it. The
-        ;; companion bitmap can be absent or stale, so inspect the MIDX chunk
-        ;; table instead of inferring the setting from a companion file.
-        (unless bitmap-set
-          (let* ((midx (expand-file-name
-                        "multi-pack-index"
-                        (expand-file-name "pack" (ngit--objects-dir repo))))
-                 (size (and (file-exists-p midx) (ngit-native-file-size midx))))
-            (when (and size (>= size 12))
-              (let* ((data (ngit-native-read-file midx size))
-                     (chunks (aref data 6)) (i 0))
-                (while (and (< i chunks) (not bitmap))
-                  (when (equal (substring data (+ 12 (* i 12)) (+ 16 (* i 12)))
-                               "BTMP")
-                    (setq bitmap t))
-                  (setq i (1+ i)))))))
-        (when stdin-packs
-          (setq selected
-                (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
-                              "\n" t)))
-        (when (and preferred-pack
-                   (not (if stdin-packs
-                            (member preferred-pack selected)
-                          (seq-some
-                           (lambda (pack)
-                             (member preferred-pack
-                                     (list (file-name-nondirectory (aref pack 0))
-                                           (file-name-nondirectory (aref pack 1)))))
-                           (ngit-repo-packs repo)))))
-          (ngit-native-write-stderr
-           (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
-        (when bitmap
-          (ngit-multi-pack-index--check-existing-fanout
-           (expand-file-name "multi-pack-index"
-                             (expand-file-name "pack" (ngit--objects-dir repo)))))
-        (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
-               (path (expand-file-name "multi-pack-index" dir))
-               (written (ngit-multi-pack-index--write-data
-                         repo selected stdin-packs bitmap preferred-pack))
-               (data (if bitmap (car written) written))
-               (bitmap-data (and bitmap (cdr written)))
-               (bitmap-path (and bitmap
-                                 (expand-file-name
-                                  (concat "multi-pack-index-"
-                                          (ngit-hex (substring data (- (length data)
-                                                                       ngit-hash-raw)))
-                                          ".bitmap") dir)))
-               (lock (ngit-repo-lock repo path)))
-          (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))
-          (clrhash ngit-native--sizes)
-          (when bitmap
-            (let ((bitmap-lock (ngit-repo-lock repo bitmap-path)))
-              (unwind-protect
-                  (ngit-commit-lock bitmap-lock bitmap-data #o444)
-                (ngit-unlock bitmap-lock))))
-          (dolist (old (directory-files dir t "\\`multi-pack-index-.*\\.bitmap\\'"))
-            (unless (equal old bitmap-path) (ngit-delete-file old)))
-          (ngit--midx-forget repo)
-          0)))
+     ((equal sub "write") (ngit-multi-pack-index--write repo args))
      ((equal sub "verify")
       (while args
         (let ((arg (pop args)))

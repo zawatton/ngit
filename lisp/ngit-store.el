@@ -478,10 +478,10 @@ Honors GIT_DIR.  Signals an error outside a repository."
                                   payload-ok)
                          (let ((pack-names (split-string (substring data pnam fanout) "\0" t)))
                            (and (= (length pack-names) pack-count)
-                                (vector pack-names oidl ooff count data))))))
+                                (vector pack-names oidl ooff count data)))))))
                (error nil))))
         (puthash path (or table :missing) ngit--midx-cache)
-        table))))
+        table)))
     (error nil)))
 
 (defun ngit--midx-find-local-packed (repo bin)

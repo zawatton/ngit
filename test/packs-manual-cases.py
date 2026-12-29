@@ -197,6 +197,10 @@ def main():
             prepare_graph(ref, case)
             prepare_graph(ngit, case)
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case in ("midx-preferred-noop", "midx-bitmap-keep", "midx-bitmap-upgrade"):
+            opts = ["--bitmap"] if case == "midx-bitmap-keep" else []
+            run(GIT, ref, ["multi-pack-index", "write", *opts]).check_returncode()
+            run(GIT, ngit, ["multi-pack-index", "write", *opts]).check_returncode()
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

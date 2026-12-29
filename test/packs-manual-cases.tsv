@@ -94,6 +94,10 @@ midx-14	multi-pack-index write --preferred-pack=<valid-pack>	valid preferred pac
 midx-15	multi-pack-index write --no-bitmap	disable bitmap output
 midx-16	multi-pack-index write --no-stdin-packs	read all available packs
 midx-17	multi-pack-index write --progress	progress option in non-terminal mode
+midx-preferred-last	multi-pack-index write --preferred-pack=<valid-pack> --preferred-pack=nope	last preferred pack wins on a fresh write
+midx-preferred-noop	multi-pack-index write --preferred-pack=<valid-pack> --preferred-pack=nope	an unchanged pack set keeps the existing index before resolving preferred pack
+midx-bitmap-keep	multi-pack-index write --no-bitmap	an unchanged write preserves index contents and removes the bitmap companion
+midx-bitmap-upgrade	multi-pack-index write --bitmap	add a bitmap to a previously indexed pack set
 maintenance-01	maintenance run	default task set
 maintenance-02	maintenance run --task=commit-graph	commit graph task
 maintenance-03	maintenance run --task=loose-objects	loose object task
