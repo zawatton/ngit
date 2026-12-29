@@ -41,7 +41,8 @@ def make_repo(path, rng, env, mode):
         for commit in range(rng.randrange(1, 4)):
             name = "topic-%d" % commit
             with open(os.path.join(path, name), "w") as f:
-                f.write("%d-%d\n" % (commit, rng.randrange(1000)))
+                f.write("%d-%d%s\n" % (commit, rng.randrange(1000),
+                                       "  " if rng.randrange(2) else ""))
             assert git(["add", "-A"], path, env)[0] == 0
             assert git(["commit", "-qm", "t%d" % commit], path, env)[0] == 0
         assert git(["switch", "-q", "main"], path, env)[0] == 0
@@ -56,7 +57,8 @@ def make_repo(path, rng, env, mode):
             full = os.path.join(path, name)
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "a") as f:
-                f.write("%d-%d\n" % (commit, rng.randrange(1000)))
+                f.write("%d-%d%s\n" % (commit, rng.randrange(1000),
+                                       "  " if rng.randrange(2) else ""))
             assert git(["add", "-A"], path, env)[0] == 0
             assert git(["commit", "-qm", "c%d" % commit], path, env)[0] == 0
 
@@ -82,11 +84,11 @@ def main():
         else:
             seeds.append(int(part))
     cases = differences = 0
-    started = time.monotonic()
     for seed in seeds:
+        seed_started = time.monotonic()
         rng = random.Random(seed)
         seed_cases = 0
-        while time.monotonic() - started < args.seconds or seed_cases == 0:
+        while time.monotonic() - seed_started < args.seconds or seed_cases == 0:
             root = subprocess.check_output(
                 ["sh", "-c", 'cd "$(mktemp -d)" || exit 1; pwd'], text=True).strip()
             home = os.path.join(root, "home"); os.mkdir(home)
@@ -102,8 +104,10 @@ def main():
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
             shutil.copytree(source, gd); shutil.copytree(source, nd)
             upstream = "main" if mode == "replay" else "HEAD"
-            outputs = [run([GIT, "rebase", "--apply", upstream], gd, env),
-                       run([ngit, "rebase", "--apply", upstream], nd, env)]
+            opts = [["--apply"], ["--apply", "--whitespace=nowarn"],
+                    ["--whitespace=nowarn"], ["--whitespace=fix"]][(cases % 8) // 2]
+            outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
+                       run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1
             indexes = [run([GIT, "ls-files", "--stage"], path, env)
                        for path in (gd, nd)]
@@ -111,8 +115,10 @@ def main():
                         or indexes[0] != indexes[1])
             if mismatch:
                 differences += 1
-                print("seed %d case %d: rebase --apply %s%s" %
-                      (seed, cases, upstream, " (kept %s)" % root if args.keep else ""), file=sys.stderr)
+                print("seed %d case %d: rebase %s %s%s" %
+                      (seed, cases, " ".join(opts), upstream, " (kept %s)" % root if args.keep else ""), file=sys.stderr)
+                print("git stdout=%r ngit stdout=%r" % (outputs[0][1], outputs[1][1]), file=sys.stderr)
+                print("git stderr=%r ngit stderr=%r" % (outputs[0][2], outputs[1][2]), file=sys.stderr)
                 print("exit git=%d ngit=%d; stdout_equal=%s stderr_equal=%s tree_equal=%s index_equal=%s" %
                       (outputs[0][0], outputs[1][0], outputs[0][1] == outputs[1][1],
                        outputs[0][2] == outputs[1][2], tree_digest(gd) == tree_digest(nd),
@@ -123,7 +129,7 @@ def main():
                     shutil.rmtree(root)
                 break
             shutil.rmtree(root)
-            if time.monotonic() - started >= args.seconds:
+            if time.monotonic() - seed_started >= args.seconds:
                 break
         if differences:
             break

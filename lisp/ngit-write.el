@@ -150,6 +150,11 @@ With MODE, set final permissions after writing, before the rename."
                                          ".mtimes")))))
                     (ngit--all-packs repo))))))
 
+(defvar ngit-write-track-objects nil
+  "Non-nil when the caller wants objects created by this write tracked.")
+(defvar ngit-write-created-objects nil
+  "Objects written while `ngit-write-track-objects' is non-nil.")
+
 (defun ngit-write-object (repo type data &optional dry-run force-loose)
   "Store DATA as a loose object of TYPE and return its binary name.
 DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
@@ -178,7 +183,7 @@ DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
              (dir (file-name-directory path))
              (tmp (concat dir "tmp_obj_" (number-to-string (emacs-pid))
                           "_" (number-to-string (random 1000000000))))
-             (owned nil))
+             (owned nil) (created nil))
         (if shared (ngit--make-shared-directory dir shared)
           (ngit-make-directory dir t))
         (unwind-protect
@@ -196,8 +201,10 @@ DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
                 (set-file-modes tmp (ngit-native-creation-mode #o444)))
               (when shared (ngit--adjust-shared-permissions tmp shared))
               (ngit-rename-file tmp path t)
-              (setq owned nil))
+              (setq owned nil created t))
           (when (and owned (file-exists-p tmp)) (ngit-delete-file tmp)))
+        (when (and created ngit-write-track-objects)
+          (push (cons type bin) ngit-write-created-objects))
         (ngit-abbrev-forget)))
     bin))
 

@@ -454,7 +454,11 @@ when the command fails before committing; return 2."
          (message (if (plist-get opts :signoff) (ngit-trailer-callers-signoff repo message t)
                     message))
          (message (or (plist-get opts :squash) message))
+         (ngit-write-track-objects (and rebase (equal ngit-rebase-whitespace "fix")))
+         (ngit-write-created-objects nil)
          (result nil))
+    (when (and rebase (equal ngit-rebase-whitespace "fix"))
+      (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
       (ngit--die-with
@@ -505,6 +509,10 @@ when the command fails before committing; return 2."
        (if (and (not rebase) (equal (cadr err) "Aborting"))
            (ngit--die-with 128 "Aborting\nfatal: %s failed" action)
          (signal (car err) (cdr err)))))
+    (when (and ngit-write-track-objects
+               (not (plist-get result :conflicted))
+               (not (plist-get result :conflicts)))
+      (ngit-rebase-clean-created-objects repo (plist-get result :tree)))
     (when (and (not (plist-get opts :squash))
                (or (plist-get result :conflicted) (plist-get result :conflicts)))
       (setq message (concat message
@@ -1170,6 +1178,73 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-apply-backend nil
   "Non-nil while replaying a simple non-interactive apply-backend rebase.")
 
+(defvar ngit-rebase-whitespace nil
+  "Whitespace policy selected for an apply-backend rebase.")
+
+(defun ngit-rebase-tree-collect-objects (repo tree seen)
+  (unless (gethash tree seen)
+    (puthash tree t seen)
+    (let ((obj (ngit-read-object repo tree)))
+      (when (eq (car obj) 'tree)
+        (dolist (entry (ngit-parse-tree (cdr obj)))
+          (let ((mode (string-to-number (car entry) 8)) (bin (nth 2 entry)))
+            (if (= mode ngit-mode-tree)
+                (ngit-rebase-tree-collect-objects repo bin seen)
+              (puthash bin t seen))))))))
+
+(defun ngit-rebase-clean-created-objects (repo tree)
+  "Remove objects created during replay that TREE does not keep reachable."
+  (let ((reachable (make-hash-table :test 'equal)))
+    (ngit-rebase-tree-collect-objects repo tree reachable)
+    (dolist (object ngit-write-created-objects)
+      (let ((bin (cdr object)))
+        (unless (gethash bin reachable)
+          (let ((path (ngit--loose-path repo (ngit-hex bin))))
+            (when (file-exists-p path) (ngit-delete-file path))))))))
+
+(defun ngit-rebase-whitespace-fix-tree (repo old-tree new-tree)
+  "Fix whitespace added between OLD-TREE and NEW-TREE, returning a tree id."
+  (require 'ngit-diff)
+  (require 'ngit-patch-whitespace)
+  (let* ((changes (ngit-diff-trees repo old-tree new-tree))
+         (items (ngit-tree-items repo new-tree))
+         (rules (ngit-patch--parse-whitespace-rules
+                 (ngit-config-get repo "core.whitespace")))
+         (ngit-patch--whitespace-rules (car rules))
+         (ngit-patch--whitespace-tabwidth (cdr rules))
+         changed)
+    (dolist (change changes)
+      (let ((mode (aref change 4)) (bin (aref change 5)))
+        (when (and bin (= (logand mode #o170000) #o100000))
+          (let* ((old (ngit--diff-blob repo (aref change 2) (aref change 3)))
+                 (new (ngit--diff-blob repo mode bin))
+                 (script (ngit--xdiff-script old new))
+                 (lines (copy-sequence (aref script 1))))
+            (dolist (edit (aref script 2))
+              (let ((at (aref edit 1)) (end (+ (aref edit 1) (aref edit 3))))
+                (while (< at end)
+                  (aset lines at (ngit-patch--ws-fix-line (aref lines at)))
+                  (setq at (1+ at)))))
+            (let ((fixed (apply #'concat (append lines nil))))
+              (unless (equal new fixed)
+                (let ((path (aref change 0)) (oid (ngit-write-object repo "blob" fixed)))
+                  (setq items
+                        (mapcar (lambda (item)
+                                  (if (equal (nth 1 item) path)
+                                      (list (car item) (cadr item) oid) item))
+                                items))
+                  (setq changed t))))))))
+    (if changed
+        (ngit-ct-update
+         repo (ngit-ct-new)
+         (vconcat
+          (mapcar (lambda (item)
+                    (ngit-make-entry
+                     (nth 1 item) (nth 2 item) (nth 0 item)
+                     (concat (make-string 24 0) (ngit--be32-bytes (nth 0 item))
+                             (make-string 12 0)))) items)))
+      new-tree)))
+
 (defun ngit-rebase-run (repo lines &optional force)
   "Run the todo LINES of the rebase in progress."
   (let ((pick (ngit-rebase-pick-options repo))
@@ -1501,7 +1576,7 @@ TODO is the list as it was before LINE was taken from it."
         (quiet nil) (alone (null (cdr args))) (autostash 'config)
         (force nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
-        (strategy nil) (xopts nil) (ignore-space nil)
+        (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
         (interactive nil) (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
@@ -1580,7 +1655,11 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--merge") (setq apply-backend nil))
               ((or (equal arg "--whitespace")
                    (string-prefix-p "--whitespace=" arg))
-               (ngit--die "ngit: rebase: the apply backend is not supported (%s)" arg))
+               (setq whitespace
+                     (if (equal arg "--whitespace")
+                         (or (pop args) (ngit--option-missing "rebase" arg))
+                       (substring arg 13))
+                     apply-backend t))
               ((member arg '("-s" "--strategy"))
                (setq strategy (or (pop args) (ngit--option-missing "rebase" arg))))
               ((string-prefix-p "--strategy=" arg) (setq strategy (substring arg 11)))
@@ -1740,7 +1819,8 @@ TODO is the list as it was before LINE was taken from it."
                  (lambda (hex)
                    (equal (ngit-seq-tree repo hex) (ngit-seq-parent-tree repo hex)))
                  commits)))
-        (if (and (not force) (not execs) (not interactive) (not root) (not (eq autosquash t))
+        (if (and (not (and apply-backend (equal whitespace "fix")))
+                 (not force) (not execs) (not interactive) (not root) (not (eq autosquash t))
                  (equal bases (list onto))
                  (ngit--in-merge-bases repo (ngit-commit onto) (ngit-commit original))
                  (not (seq-some (lambda (hex) (cdr (ngit-commit-parents repo hex)))
@@ -1929,10 +2009,14 @@ TODO is the list as it was before LINE was taken from it."
             (ngit--switch-write-head repo nil base old (concat (ngit-rebase-action) " (start): checkout " onto-name) old))
           (setq started t)
           (ngit-hook-run repo "post-checkout" (list old base "1"))
-          (let ((ngit-rebase-apply-backend apply-backend))
-            (when (and apply-backend todo-lines)
+          (let ((ngit-rebase-apply-backend apply-backend)
+                (ngit-rebase-whitespace whitespace))
+            (when (and apply-backend
+                       (or todo-lines (equal whitespace "fix")))
               (ngit--emit
                "First, rewinding head to replay your work on top of it...\n"))
+            (when (and apply-backend (null todo-lines) (equal whitespace "fix"))
+              (ngit--emit (format "Fast-forwarded %s to %s.\n" branch upstream-name)))
             (ngit-rebase-run repo (ngit-rebase-commands (ngit-rebase-lines todo-lines) t) force))))
               (ngit-fatal
                (unless (and stashed (not started) (not ngit-rebase-todo-kept))
