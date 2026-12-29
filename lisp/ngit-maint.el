@@ -537,13 +537,13 @@ have to cross objects that were only promised."
                     (ngit-resolve-ref repo "HEAD")))
          (reachable (or objects
                         (if (or all ngit-maint--repack-filter)
-                            (ngit-maint--reachable repo nil)
+                            (ngit-maint--reachable repo t)
                           (and head (ngit-pack-reachable repo (list head))))))
          (oids (if (and objects (not ngit-maint--keep-unreachable))
                    objects
                  (if all
                    (if ngit-maint--keep-unreachable
-                       (ngit-pack-all-oids repo)
+                       (if objects (ngit-pack-all-oids repo) reachable)
                      (if ngit-maint--kept-pack
                          (ngit-pack-all-oids repo)
                        reachable))
@@ -583,7 +583,7 @@ have to cross objects that were only promised."
                                (ngit-pack--idx-info pack))))
               (ngit-repo-packs repo))))
         (setq sha
-              (if existing
+              (if (and existing (not ngit-maint--force-repack))
                   (let ((name (file-name-nondirectory (aref existing 0))))
                     (substring name 5 (- (length name) 5)))
                 (ngit-pack-write repo oids base window depth t))))
