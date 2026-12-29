@@ -6,6 +6,22 @@
 (require 'ngit-write)
 (declare-function ngit-cli--usage-text "ngit-cli-usage")
 
+(defconst ngit-sign--trust-ranks
+  '(("undefined" . 0) ("never" . 0) ("marginal" . 1)
+    ("fully" . 2) ("ultimate" . 3)))
+
+(defun ngit-sign--trust-accepted-p (repo status-text)
+  "Return whether STATUS-TEXT meets REPO's `gpg.minTrustLevel'."
+  (let* ((minimum (or (ngit-config-get repo "gpg.minTrustLevel") "marginal"))
+         (required (cdr (assoc-string minimum ngit-sign--trust-ranks t)))
+         (trust nil))
+    (dolist (line (split-string status-text "\n" t))
+      (when (string-match "\\`\\[GNUPG:\] TRUST_\\([^ ]+\\)" line)
+        (setq trust (downcase (match-string 1 line)))))
+    (and required
+         (>= (or (cdr (assoc-string trust ngit-sign--trust-ranks t)) 0)
+             required))))
+
 (defun ngit-sign--commit-parts (data)
   "Return (PAYLOAD SIGNATURE) from signed commit DATA, or nil."
   (let ((end (string-match "\n\n" data)) (headers nil) (signature nil)
@@ -53,6 +69,9 @@ When RAW is non-nil, emit the machine status to stderr."
                              statuspath 0 (ngit-native-file-size statuspath))
                 error-text (ngit-native-read-bytes
                             errorpath 0 (ngit-native-file-size errorpath)))
+          (when (and (zerop status)
+                     (not (ngit-sign--trust-accepted-p repo status-text)))
+            (setq status 1))
           (when show-errors (ngit-native-write-stderr error-text))
           (when raw (ngit-native-write-stderr status-text))
           (if details (list status status-text error-text) status))
