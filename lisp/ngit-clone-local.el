@@ -154,11 +154,12 @@
             (ngit-write-file reverse-file (concat data (ngit-native-hash data)) t nil mode)
             (ngit-repo-adjust-shared-permissions repo reverse-file)))))))
 
-(defun ngit-clone-local--server-pack-list (packdir previous &optional existing written)
+(defun ngit-clone-local--server-pack-list (packdir previous &optional existing written first-midx)
   "List indexed packs in PACKDIR for objects/info/packs.
 PREVIOUS is the old contents, or nil when rebuilding the list.
 During repack, EXISTING is the set of packs already known to the process
-and WRITTEN lists its output packs in installation order."
+and WRITTEN lists its output packs in installation order.
+FIRST-MIDX means those existing packs were just cataloged in index order."
   (let ((times (make-hash-table :test 'equal))
         (positions (make-hash-table :test 'equal))
         (existing-set (make-hash-table :test 'equal))
@@ -202,6 +203,7 @@ and WRITTEN lists its output packs in installation order."
                     ((and wa wb) (< wa wb))
                     (wa t)
                     (wb nil)
+                    ((and first-midx ea eb) (string< a b))
                     (t (> (gethash a times) (gethash b times)))))))))
 
 (defun ngit-clone-local--write-server-file (path data force)
@@ -211,7 +213,7 @@ and WRITTEN lists its output packs in installation order."
                         (ngit-native-read-file path (ngit-native-file-size path)))))
     (ngit-write-file path data)))
 
-(defun ngit-clone-local--server-info (repo &optional force existing written)
+(defun ngit-clone-local--server-info (repo &optional force existing written first-midx)
   (let* ((info (expand-file-name "info/" (ngit-repo-commondir repo)))
          (objects (ngit--objects-dir repo))
          (packdir (expand-file-name "pack" objects))
@@ -232,7 +234,7 @@ and WRITTEN lists its output packs in installation order."
     (ngit-clone-local--write-server-file
      packs-path
      (concat (mapconcat (lambda (name) (concat "P " name "\n"))
-                        (ngit-clone-local--server-pack-list packdir previous existing written) "")
+                        (ngit-clone-local--server-pack-list packdir previous existing written first-midx) "")
              "\n")
      force)))
 

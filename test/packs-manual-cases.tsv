@@ -82,6 +82,7 @@ commit-graph-14	commit-graph verify --bad	unknown option
 midx-01	multi-pack-index write	several packs
 midx-tied-pack-discovery	multi-pack-index write	equal pack modification times assign duplicate objects to the first discovered pack
 midx-repack-tied-pack-discovery	repack --write-midx -n -q	repack also assigns duplicate objects in tied packs by discovery order
+midx-repack-advertise-order	repack --write-midx -q	first MIDX publishes previously unadvertised indexed packs in name order before the discovery-order copies
 midx-02	multi-pack-index write --stdin-packs	pack names on stdin
 midx-03	multi-pack-index write --preferred-pack=<pack-id>	unknown preferred pack warning
 midx-04	multi-pack-index write --no-progress	progress disabled

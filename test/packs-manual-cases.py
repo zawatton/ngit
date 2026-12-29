@@ -386,7 +386,8 @@ def main():
                 assert len(list(packs.glob("*.mtimes"))) == 1
                 assert len(list(packs.glob("*.pack"))) == 2
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
-        if case in ("midx-tied-pack-discovery", "midx-repack-tied-pack-discovery"):
+        if case in ("midx-tied-pack-discovery", "midx-repack-tied-pack-discovery",
+                    "midx-repack-advertise-order"):
             blob = (bytes(range(100)) + b"pairs for test 0") * 40
             size = len(blob)
             entry = bytearray([0xb0 | (size & 15)])

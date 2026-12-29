@@ -966,9 +966,9 @@ have to cross objects that were only promised."
                                  commits-from)))
           (ngit-native-write-stderr message))))))
 
-(defun ngit-maint--repack-server-info (repo duplicate-packs &optional existing written)
+(defun ngit-maint--repack-server-info (repo duplicate-packs &optional existing written first-midx)
   (require 'ngit-update-server-info)
-  (ngit-cmd-update-server-info repo nil existing written t)
+  (ngit-cmd-update-server-info repo nil existing written t first-midx)
   (when duplicate-packs
     (let* ((info (expand-file-name "info/packs" (ngit--objects-dir repo)))
            (old (ngit-native-read-file info (file-attribute-size (file-attributes info))))
@@ -1188,7 +1188,8 @@ have to cross objects that were only promised."
              (mapcar (lambda (base) (concat (file-name-nondirectory base) ".pack"))
                      (delete-dups (delq nil (append (list main)
                                                    (reverse ngit-maint--repack-produced)
-                                                   (list filtered (and write-midx (car geometry)))))))))))
+                                                   (list filtered (and write-midx (car geometry)))))))
+             (and write-midx (not prior) (not geometric))))))
       0)))
 
 (defun ngit-maint--packable-ref-p (name)
