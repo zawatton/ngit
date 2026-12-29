@@ -464,8 +464,6 @@ With MENU, run the menu of `add -i' instead."
                        (lambda (parts) (apply #'concat parts)))))
           (ngit-write-file file patch)
           (set-file-modes file #o600)
-          (when (string-empty-p patch)
-            (ngit--die-with 128 "fatal: empty patch. aborted"))
           (ngit--flush)
           (unless (zerop (ngit-editor-run repo file))
             (ngit--die "fatal: editing patch failed"))
