@@ -576,10 +576,13 @@
                    (when value (puthash (cadr parts) value entries))
                    (when (string-prefix-p "R " line) (remhash (car parts) entries)))))
               ((string-prefix-p "M " line)
-               (when (and (string-match "\\`M \\([0-9]+\\) " line)
-                          (not (string-match-p "\\`[0-7]+\\'" (match-string 1 line))))
-                 (ngit-fast-import--fatal-crash
-                  repo input (format "fatal: Corrupt mode: %s" line)))
+               (when (string-match "\\`M \\([0-9]+\\) " line)
+                 (let ((mode-text (match-string 1 line)))
+                   (unless (and (string-match-p "\\`[0-7]+\\'" mode-text)
+                                (memq (logand (string-to-number mode-text 8) #o170000)
+                                      '(#o040000 #o100000 #o120000 #o160000)))
+                     (ngit-fast-import--fatal-crash
+                      repo input (format "fatal: Corrupt mode: %s" line)))))
                (unless (string-match "\\`M \\([0-7]+\\) \\([^ ]+\\) \\(.+\\)\\'" line)
                  (ngit--die "fatal: malformed M command"))
                (let* ((mode (string-to-number (match-string 1 line) 8))
