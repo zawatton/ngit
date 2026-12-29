@@ -730,7 +730,7 @@ have to cross objects that were only promised."
              repo (list "repack" (concat "--geometric=" (number-to-string geometric))))
           (ngit-maint--repack-geometric repo geometric window depth)))
       ((or cruft cruft-expiration)
-        (ngit-maint--repack-cruft repo (or cutoff 0) quiet window depth nil (or all delete) delete))
+        (ngit-maint--repack-cruft repo (or cutoff 0) quiet window depth nil t delete))
        ((eq all-mode 'unpack)
         (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth delete))
       ((and unpack-unreachable (not all))
