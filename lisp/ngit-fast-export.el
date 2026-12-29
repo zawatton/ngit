@@ -573,7 +573,7 @@
                             (lambda (left right)
                               (> (ngit--c-date left) (ngit--c-date right))))))
     (when use-done-feature (ngit--emit "feature done\n"))
-    (unless no-data
+    (unless (or no-data (equal tag-filter-mode "drop"))
       (dolist (blob (delete-dups tag-blob-targets))
         (ngit-fast-export--blob repo (ngit-unhex blob) marks)))
     (when all-refs
@@ -786,7 +786,7 @@
                                    (if (equal tag-filter-mode "rewrite")
                                                   (or mark target) (or exact-mark mark))
                                (and outer-tag (ngit-header outer-tag "tag"))
-                               (substring name 10) nested-tag direct-target)
+                               (substring name 10) nested-tag)
                          all-tag-records)))
                 ((and (not tag)
                       (or (not (equal name (gethash target branch-destination)))
@@ -846,8 +846,7 @@
           (ngit--emit "from " (or (gethash (nth 2 record) tag-object-marks)
                                   (nth 3 record)) "\n")
           (when ngit-fast-export--show-original-ids
-            (ngit--emit "original-oid "
-                        (if (and nested-tag (nth 7 record)) (nth 7 record) oid) "\n"))
+            (ngit--emit "original-oid " oid "\n"))
           (when (ngit-header tag "tagger")
             (ngit--emit "tagger " (ngit-fast-export--anon-ident
                                     (ngit-header tag "tagger")) "\n"))
