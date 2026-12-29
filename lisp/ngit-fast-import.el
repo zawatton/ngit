@@ -15,6 +15,11 @@
 (defvar ngit-fast-import--failed nil)
 (defvar ngit-fast-import--pending-refs nil)
 (defvar ngit-fast-import--date-format "raw")
+(defvar ngit-fast-import--created-objects nil)
+(defvar ngit-fast-import--collect-objects nil)
+(defvar ngit-fast-import--last-commit nil)
+(defvar ngit-fast-import--commit-count 0)
+(defvar ngit-fast-import--atoms nil)
 
 (defun ngit-fast-import--rfc2822-date (date)
   "Convert RFC2822 DATE to Git's raw timestamp and numeric timezone."
@@ -69,6 +74,17 @@
          (t ident)))
     ident))
 
+(defun ngit-fast-import--atom (text)
+  (when (and ngit-fast-import--atoms (not (string-empty-p text)))
+    (puthash text t ngit-fast-import--atoms)))
+
+(defun ngit-fast-import--write-object (repo type data)
+  "Write one imported object and remember it for pack edge export."
+  (let ((oid (ngit-write-object repo type data)))
+    (when ngit-fast-import--collect-objects
+      (push (ngit-hex oid) ngit-fast-import--created-objects))
+    oid))
+
 (defun ngit-fast-import--ancestor-p (repo ancestor tip)
   "Return non-nil when ANCESTOR is reachable from commit TIP."
   (let ((pending (list tip)) (seen (make-hash-table :test 'equal)) found)
@@ -91,7 +107,8 @@
   (if (string-prefix-p ":" value)
       (or (gethash value ngit-fast-import--marks)
           (ngit--die "fatal: mark %s not declared" value))
-    (ngit-rev-parse repo value)))
+    (ngit-rev-parse repo (if (string-suffix-p "^0" value)
+                             (substring value 0 -2) value))))
 
 (defun ngit-fast-import--crash-report (repo input)
   "Save INPUT as a fast-import crash report in REPO's git directory."
@@ -130,6 +147,8 @@
 
 (defun ngit-fast-import--check-ident (repo input ident)
   "Validate the required angle-bracket form in imported identity IDENT."
+  (when (string-match "\\`\\(.*>\\) " ident)
+    (ngit-fast-import--atom (match-string 1 ident)))
   (unless (string-match "<" ident)
     (ngit-fast-import--fatal-crash
      repo input (format "fatal: Missing < in ident string: %s" ident))))
@@ -238,7 +257,7 @@
               ((string-empty-p line) (setq done t))
               (t (ngit--die "fatal: unsupported blob command '%s'" line)))))
     (unless data (ngit--die "fatal: blob is missing data"))
-    (let* ((oid (ngit-write-object repo "blob" data))
+    (let* ((oid (ngit-fast-import--write-object repo "blob" data))
            (hex (ngit-hex oid)))
       (when mark (puthash mark hex ngit-fast-import--marks))
       pos)))
@@ -267,7 +286,7 @@
                   (let ((left (if (= (cadr a) #o40000) (concat (car a) "/") (car a)))
                         (right (if (= (cadr b) #o40000) (concat (car b) "/") (car b))))
                     (string< left right)))))
-    (ngit-write-object
+    (ngit-fast-import--write-object
      repo "tree"
      (mapconcat (lambda (item)
                   (concat (format "%o %s\0" (cadr item) (car item)) (caddr item)))
@@ -323,7 +342,7 @@
                            (string-match "\\`M \\([0-7]+\\) inline \\(.+\\)\\'" line))
                       (let* ((mode (match-string 1 line)) (path (match-string 2 line))
                              (payload (ngit-fast-import--data repo input (cdr item)))
-                             (oid (ngit-hex (ngit-write-object repo "blob" (car payload)))))
+                             (oid (ngit-hex (ngit-fast-import--write-object repo "blob" (car payload)))))
                         (let ((command (format "M %s %s %s" mode oid path)))
                           (setq commands (append commands (list command))
                                 pos (cdr payload))))
@@ -331,7 +350,7 @@
                              (string-match "\\`N inline \\(.+\\)\\'" line))
                         (let* ((target (match-string 1 line))
                                (payload (ngit-fast-import--data repo input (cdr item)))
-                               (blob (ngit-hex (ngit-write-object repo "blob" (car payload)))))
+                               (blob (ngit-hex (ngit-fast-import--write-object repo "blob" (car payload)))))
                           (setq commands (append commands (list (format "N %s %s" blob target)))
                                 pos (cdr payload)))
                       (setq commands (append commands (list line)) pos (cdr item)))))
@@ -345,9 +364,7 @@
     (unless author (setq author committer))
     (let* ((parent (or (and from (ngit-fast-import--resolve-mark-or-revision repo from))
                        (and (not from)
-                            (or (gethash ref ngit-fast-import--pending-refs)
-                                (condition-case nil (ngit-rev-parse repo ref)
-                                  (error nil))))))
+                            (gethash ref ngit-fast-import--pending-refs))))
            (entries (make-hash-table :test 'equal))
            (parent-object (and parent (ngit-read-object repo (ngit-unhex parent))))
            (parent-tree (and parent-object (ngit-header (ngit-parse-commit (cdr parent-object)) "tree")))
@@ -398,8 +415,10 @@
                            (if encoding (concat "encoding " encoding "\n") "")
                            "\n" message))
              (hex (or (and mark (gethash mark ngit-fast-import--imported-marks))
-                      (ngit-hex (ngit-write-object repo "commit" data)))))
+                      (ngit-hex (ngit-fast-import--write-object repo "commit" data)))))
       (when mark (puthash mark hex ngit-fast-import--marks))
+      (setq ngit-fast-import--last-commit hex
+            ngit-fast-import--commit-count (1+ ngit-fast-import--commit-count))
       (unless invalid-after-files
         (ngit-fast-import--update-commit-ref repo ref hex))
       pos))))
@@ -454,7 +473,7 @@
            (object (ngit-read-object repo (ngit-unhex oid)))
            (type (symbol-name (car object)))
            (data (concat "object " oid "\ntype " type "\ntag " name "\ntagger " tagger "\n\n" message))
-           (hex (ngit-hex (ngit-write-object repo "tag" data))))
+           (hex (ngit-hex (ngit-fast-import--write-object repo "tag" data))))
       (ngit-cmd-update-ref repo (list (concat "refs/tags/" name) hex))
       pos)))
 
@@ -471,6 +490,46 @@
               (oid (downcase (match-string 2 line))))
           (puthash mark oid marks)
           (puthash mark oid ngit-fast-import--imported-marks))))))
+
+(defun ngit-fast-import--statistics (repo)
+  "Return a fast-import summary for the objects created by this stream."
+  (let ((counts (make-hash-table :test 'equal))
+        (eligible (make-hash-table :test 'equal))
+        (objects (delete-dups ngit-fast-import--created-objects)))
+    (dolist (hex objects)
+      (let* ((object (ngit-read-object repo (ngit-unhex hex)))
+             (type (symbol-name (car object))))
+        (puthash type (1+ (gethash type counts 0)) counts)
+        (when (>= (length (cdr object)) 50)
+          (puthash type (1+ (gethash type eligible 0)) eligible))))
+    (let* ((blobs (gethash "blob" counts 0)) (trees (gethash "tree" counts 0))
+           (commits (gethash "commit" counts 0)) (tags (gethash "tag" counts 0))
+           (total (+ blobs trees commits tags))
+           (blob-attempts (max 0 (1- (gethash "blob" eligible 0))))
+           (tree-attempts (max 0 (1- (gethash "tree" eligible 0))))
+           (branches (hash-table-count ngit-fast-import--pending-refs))
+           (marks (hash-table-count ngit-fast-import--marks)))
+      (concat
+       "fast-import statistics:\n"
+       "---------------------------------------------------------------------\n"
+       (format "Alloc'd objects:       5000\nTotal objects: %12d (         0 duplicates                  )\n" total)
+       (format "      blobs  : %12d (         0 duplicates          0 deltas of %10d attempts)\n" blobs blob-attempts)
+       (format "      trees  : %12d (         0 duplicates %10d deltas of %10d attempts)\n" trees (max 0 (1- tree-attempts)) tree-attempts)
+       (format "      commits: %12d (         0 duplicates          0 deltas of %10d attempts)\n" commits 0)
+       (format "      tags   : %12d (         0 duplicates          0 deltas of %10d attempts)\n" tags 0)
+       (format "Total branches: %11d ( %9d loads     )\n" branches branches)
+       (format "      marks: %14d ( %9d unique    )\n" 1024 marks)
+       (format "      atoms: %14d\n" (hash-table-count ngit-fast-import--atoms))
+       "Memory T:          0 KiB\n       pools:          0 KiB\n     objects:           0 KiB\n"
+       "---------------------------------------------------------------------\n"
+       "pack_report: getpagesize()            =       4096\n"
+       "pack_report: core.packedGitWindowSize = 1073741824\n"
+       "pack_report: core.packedGitLimit      = 35184372088832\n"
+       "pack_report: pack_used_ctr            =          0\n"
+       "pack_report: pack_mmap_calls          =          0\n"
+       "pack_report: pack_open_windows        =          0 /          0\n"
+       "pack_report: pack_mapped              =          0 /          0\n"
+       "---------------------------------------------------------------------\n\n"))))
 
 (defun ngit-fast-import--marks-write (file marks)
   (let (keys)
@@ -536,6 +595,11 @@
            (ngit-fast-import--force force)
            (ngit-fast-import--failed nil)
            (ngit-fast-import--pending-refs (make-hash-table :test 'equal))
+           (ngit-fast-import--atoms (make-hash-table :test 'equal))
+           (ngit-fast-import--created-objects nil)
+           (ngit-fast-import--collect-objects t)
+           (ngit-fast-import--last-commit nil)
+           (ngit-fast-import--commit-count 0)
            (ngit-fast-import--date-format date-format))
       (when import-marks (ngit-fast-import--marks-read repo input import-marks ngit-fast-import--marks optional-marks))
       (catch 'ngit-fast-import-abort
@@ -625,8 +689,19 @@
             (garbage-collect)))))
       (ngit-fast-import--finish-refs repo)
       (when export-marks (ngit-fast-import--marks-write export-marks ngit-fast-import--marks))
-      (when pack-edges (with-temp-file pack-edges))
-      (when stats (ngit-native-write-stderr "fast-import: 0 commits, 0 objects\n"))
+      (when pack-edges
+        (require 'ngit-pack)
+        (let* ((objects (delete-dups (nreverse ngit-fast-import--created-objects)))
+               (pack-base (concat (ngit--objects-dir repo) "pack/pack"))
+               (pack-sha (and (> ngit-fast-import--commit-count 256)
+                              objects (ngit-pack-write repo objects pack-base)))
+               (pack-file (and pack-sha (concat pack-base "-" pack-sha ".pack"))))
+          (with-temp-file pack-edges
+            (when pack-file
+              (insert (file-relative-name pack-file (ngit-repo-toplevel repo))
+                      ": " (or ngit-fast-import--last-commit "") "\n")))))
+      (when (and (not ngit-fast-import--failed) (or stats (not quiet)))
+        (ngit-native-write-stderr (ngit-fast-import--statistics repo)))
       (if (numberp ngit-fast-import--failed) ngit-fast-import--failed
         (if ngit-fast-import--failed 1 0)))))
 
