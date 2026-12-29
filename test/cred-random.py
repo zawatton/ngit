@@ -56,6 +56,8 @@ def one_seed(seed, ngit, keep, count):
              (["credential", rng.choice(["bad", "", "--unknown"])], b""),
              (["credential-store", "-h"], b""),
              (["credential-store", rng.choice(["bad", "--wat", "--file"])], b""),
+             (["credential-store", "--no-fi", "store"],
+              b"protocol=https\nhost=disabled.invalid\nusername=fixture-user\npassword=made-up-password\n\n"),
              (helper_command, b"protocol=https\nhost=helper.invalid\n\n"),
              (extended_command, b"protocol=https\nhost=extended.invalid\ncapability[]=authtype\n\n")]
     for _ in range(max(0, count - len(cases))):
@@ -160,19 +162,23 @@ def one_seed(seed, ngit, keep, count):
                [None if state(path)[0] is None else (len(state(path)[0]), state(path)[1]) for path in multi_ngit]))
     xdg_git = os.path.join(top, "xdg-git")
     xdg_ngit = os.path.join(top, "xdg-ngit")
+    xdg_git_home = os.path.join(top, "xdg-git-home")
+    xdg_ngit_home = os.path.join(top, "xdg-ngit-home")
+    os.mkdir(xdg_git_home, 0o700)
+    os.mkdir(xdg_ngit_home, 0o700)
     for xdg_root in (xdg_git, xdg_ngit):
         os.makedirs(os.path.join(xdg_root, "git"), mode=0o700)
         credentials = os.path.join(xdg_root, "git", "credentials")
         fd = os.open(credentials, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
-    expected_env = dict(env, XDG_CONFIG_HOME=xdg_git)
-    actual_env = dict(env, XDG_CONFIG_HOME=xdg_ngit)
+    expected_env = dict(env, HOME=xdg_git_home, XDG_CONFIG_HOME=xdg_git)
+    actual_env = dict(env, HOME=xdg_ngit_home, XDG_CONFIG_HOME=xdg_ngit)
     expected = command([git, "credential-store", "store"], top, expected_env, store_request)
     actual = command([ngit, "credential-store", "store"], top, actual_env, store_request)
     expected_files = [state(os.path.join(xdg_git, "git", "credentials")),
-                      state(os.path.join(home, ".git-credentials"))]
+                      state(os.path.join(xdg_git_home, ".git-credentials"))]
     actual_files = [state(os.path.join(xdg_ngit, "git", "credentials")),
-                    state(os.path.join(home, ".git-credentials"))]
+                    state(os.path.join(xdg_ngit_home, ".git-credentials"))]
     if ((expected.returncode, expected.stdout, expected.stderr, expected_files) !=
             (actual.returncode, actual.stdout, actual.stderr, actual_files)):
         failures += 1
@@ -198,11 +204,48 @@ def one_seed(seed, ngit, keep, count):
         failures += 1
         print("FAIL seed=%d case=%d command=credential-store-home-fallback" %
               (seed, len(cases) + 6))
+    disabled_git_home = os.path.join(top, "disabled-git-home")
+    disabled_ngit_home = os.path.join(top, "disabled-ngit-home")
+    os.mkdir(disabled_git_home, 0o700)
+    os.mkdir(disabled_ngit_home, 0o700)
+    disabled_git_env = dict(env, HOME=disabled_git_home)
+    disabled_ngit_env = dict(env, HOME=disabled_ngit_home)
+    expected = command([git, "credential-store", "--no-fi", "store"],
+                       top, disabled_git_env, store_request)
+    actual = command([ngit, "credential-store", "--no-fi", "store"],
+                     top, disabled_ngit_env, store_request)
+    if ((expected.returncode, expected.stdout, expected.stderr,
+         state(os.path.join(disabled_git_home, ".git-credentials"))) !=
+            (actual.returncode, actual.stdout, actual.stderr,
+             state(os.path.join(disabled_ngit_home, ".git-credentials")))):
+        failures += 1
+        print("FAIL seed=%d case=%d command=credential-store-no-file" %
+              (seed, len(cases) + 7))
+    lock_git_dir = os.path.join(top, "lock-git")
+    lock_ngit_dir = os.path.join(top, "lock-ngit")
+    os.mkdir(lock_git_dir, 0o700)
+    os.mkdir(lock_ngit_dir, 0o700)
+    for directory in (lock_git_dir, lock_ngit_dir):
+        with open(os.path.join(directory, "credentials.lock"), "wb") as stream:
+            stream.write(b"held\n")
+        os.chmod(os.path.join(directory, "credentials.lock"), 0o600)
+    expected = command([git, "credential-store", "--file", "credentials", "store"],
+                       lock_git_dir, env, store_request)
+    actual = command([ngit, "credential-store", "--file", "credentials", "store"],
+                     lock_ngit_dir, env, store_request)
+    if ((expected.returncode, expected.stdout, expected.stderr, state(os.path.join(lock_git_dir, "credentials.lock"))) !=
+            (actual.returncode, actual.stdout, actual.stderr, state(os.path.join(lock_ngit_dir, "credentials.lock")))):
+        failures += 1
+        print("FAIL seed=%d case=%d command=credential-store-lock" % (seed, len(cases) + 8))
+        print("  status=%d/%d stderr=%r/%r" %
+              (expected.returncode, actual.returncode,
+               expected.stderr.decode("utf-8", "replace"),
+               actual.stderr.decode("utf-8", "replace")))
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:
         shutil.rmtree(top)
-    return len(cases) + 6, failures
+    return len(cases) + 8, failures
 
 
 def main():
