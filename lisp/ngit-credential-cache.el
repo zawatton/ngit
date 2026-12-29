@@ -2,10 +2,62 @@
 
 ;;; Code:
 (require 'ngit-cli-usage)
+(require 'ngit-cred)
+(require 'ngit-credential-store)
+
+(defun ngit-credential-cache--default-socket ()
+  (expand-file-name "git/credential/socket"
+                    (or (getenv "XDG_CACHE_HOME")
+                        (expand-file-name ".cache" (or (getenv "HOME") "~")))))
+
+(defun ngit-credential-cache--entries (file now)
+  (let (entries)
+    (dolist (line (ngit-credential-store--read-lines file))
+      (when (string-match "\\`\\([0-9]+\\)\t\\(.*\\)\\'" line)
+        (let ((expiry (string-to-number (match-string 1 line)))
+              (url (ngit-credential-store--parse-url (match-string 2 line))))
+          (when (and url (> expiry now))
+            (push (cons expiry url) entries)))))
+    (nreverse entries)))
+
+(defun ngit-credential-cache--run (file action context timeout)
+  (let* ((now (floor (float-time)))
+         (entries (ngit-credential-cache--entries file now))
+         (request (aref context 1)))
+    (cond
+     ((equal action "get")
+      (let ((entry (seq-find (lambda (cached)
+                               (ngit-credential-store--matches-p (cdr cached) request))
+                             entries)))
+        (when entry
+          (dolist (key '("username" "password"))
+            (let ((field (assoc key (cdr entry))))
+              (when field (princ (concat key "=" (cdr field) "\n"))))))))
+     ((equal action "store")
+      (let ((url (ngit-credential-store--url request)))
+        (setq entries (seq-remove (lambda (cached)
+                                    (ngit-credential-store--matches-p (cdr cached) request))
+                                  entries))
+        (when (> timeout 0)
+          (push (cons (+ now timeout) (ngit-credential-store--parse-url url)) entries))))
+     ((equal action "erase")
+      (setq entries (seq-remove (lambda (cached)
+                                  (ngit-credential-store--matches-p (cdr cached) request))
+                                entries))))
+    (when (member action '("store" "erase"))
+      (let ((parent (file-name-directory file)))
+        (unless (file-directory-p parent)
+          (make-directory parent t)
+          (set-file-modes parent #o700)))
+      (ngit-credential-store--write
+       file (mapcar (lambda (cached)
+                      (format "%d\t%s" (car cached)
+                              (ngit-credential-store--url (cdr cached))))
+                    (nreverse entries))))))
 
 (defun ngit-cmd-credential-cache (_repo args)
   "Run the credential-cache helper's usage and option checks."
-  (let ((rest args) done)
+  (let ((rest args) (timeout 900) socket done)
     (while (and rest (not done))
       (let ((arg (car rest)))
         (cond
@@ -17,7 +69,7 @@
           (ngit--die-with 129 ""))
          ((or (member arg '("--timeout" "--socket"))
               (string-match-p "\\`--\\(?:timeout\\|socket\\)=" arg)
-              (and (> (length arg) 2)
+              (and (> (length arg) 2) (string-prefix-p "--" arg)
                    (or (string-prefix-p (substring arg 2) "timeout")
                        (string-prefix-p (substring arg 2) "socket"))))
           (let* ((name (if (string-prefix-p "--t" arg) "timeout" "socket"))
@@ -26,12 +78,18 @@
                           (progn (setq rest (cdr rest)) (car rest)))))
             (unless (and value (not (equal value "")))
               (ngit--die-with 129 (format "error: option `%s' requires a value" name)))
+            (if (equal name "timeout")
+                (if (string-match-p "\\`[0-9]+\\'" value)
+                    (setq timeout (string-to-number value))
+                  (ngit--die-with 129 "fatal: invalid timeout"))
+              (setq socket (expand-file-name value)))
             (setq rest (cdr rest))))
          ((or (string-match-p "\\`--no-timeout\\'" arg)
               (string-match-p "\\`--no-socket\\'" arg)
               (and (> (length arg) 5) (string-prefix-p "--no-" arg)
                    (or (string-prefix-p (substring arg 5) "timeout")
                        (string-prefix-p (substring arg 5) "socket"))))
+          (if (string-prefix-p "--no-t" arg) (setq timeout 0) (setq socket nil))
           (setq rest (cdr rest)))
          ((string-prefix-p "-" arg)
           (ngit-native-write-stderr
@@ -42,9 +100,16 @@
     (unless (and (= (length rest) 1)
                  (member (car rest) '("get" "store" "erase" "exit")))
       (ngit-cli-usage--exit "credential-cache"))
-    ;; Git treats exit against a missing daemon as successful.
-    (if (equal (car rest) "exit") 0
-      (ngit-cli-usage--exit "credential-cache"))))
+    ;; A missing daemon's exit action succeeds. Cache actions use a private
+    ;; owner-only file until the socket daemon is available.
+    (if (equal (car rest) "exit")
+        (let ((file (concat (or socket (ngit-credential-cache--default-socket)) ".ngit-cache")))
+          (when (file-exists-p file) (delete-file file))
+          0)
+      (let* ((file (concat (or socket (ngit-credential-cache--default-socket)) ".ngit-cache"))
+             (context (ngit-cred--context (ngit-cred--read-request))))
+        (ngit-credential-cache--run file (car rest) context timeout)
+        0))))
 
 (provide 'ngit-credential-cache)
 ;;; ngit-credential-cache.el ends here
