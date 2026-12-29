@@ -260,6 +260,22 @@
           (push line out)))))
     (concat (mapconcat #'identity (nreverse out) "\n") "\n")))
 
+(defun ngit-log-line--graph-output (repo text commits)
+  "Prefix line-history TEXT with a graph column for COMMITS."
+  (let ((lines (split-string text "\n" nil)) (remaining commits)
+        (edge "  ") (out nil))
+    (when (and lines (string-empty-p (car (last lines))))
+      (setq lines (butlast lines)))
+    (dolist (line lines)
+      (let ((plain (replace-regexp-in-string "\033\\[[0-9;]*m" "" line)))
+        (if (and remaining
+                 (string-prefix-p (substring (car remaining) 0 7) plain))
+            (let ((commit (ngit-parse-commit-object repo (ngit-commit (pop remaining)))))
+              (setq edge (if (ngit--c-orig-parents commit) "| " "  "))
+              (push (concat "* " line) out))
+          (push (concat edge line) out))))
+    (concat (mapconcat #'identity (nreverse out) "\n") "\n")))
+
 (defun ngit-log-line--run (repo args)
   "Run line-history output for log -L in REPO."
   (let ((rest args) (specs nil) (rev "HEAD") (options nil)
@@ -356,10 +372,8 @@
                  (ngit--cmd-log-impl
                   repo (append options (list "--no-walk=unsorted") found))
                  (apply #'concat (nreverse ngit--out)))))
-          (if graph
-              (dolist (line (split-string text "\n" t))
-                (ngit--emit "* " line "\n"))
-            (ngit--emit (if suppress text (ngit-log-line--patch-output text ranges)))))))))
+          (setq text (if suppress text (ngit-log-line--patch-output text ranges)))
+          (ngit--emit (if graph (ngit-log-line--graph-output repo text found) text)))))))
 
 (provide 'ngit-log-line)
 
