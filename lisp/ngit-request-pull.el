@@ -33,7 +33,8 @@ Use ngit's ls-remote implementation for non-local URLs."
                     (ngit-native-write-stderr (format "fatal: No such ref: %s\n" end)))
                   match))))
         (error
-         (ngit-native-write-stderr (format "fatal: No such ref: %s\n" end))
+         (when (string-match-p "~" end)
+           (ngit-native-write-stderr (format "fatal: No such ref: %s\n" end)))
          nil))
       (condition-case nil
           (progn
