@@ -537,7 +537,7 @@ have to cross objects that were only promised."
                     (ngit-resolve-ref repo "HEAD")))
          (reachable (or objects
                         (if (or all ngit-maint--repack-filter)
-                            (ngit-maint--reachable repo t)
+                            (ngit-maint--reachable repo nil)
                           (and head (ngit-pack-reachable repo (list head))))))
          (oids (if (and objects (not ngit-maint--keep-unreachable))
                    objects
@@ -556,7 +556,9 @@ have to cross objects that were only promised."
                    (nreverse out)))))
          (_ (setq oids (ngit-maint--without-protected-packs repo oids)))
          (_ (setq oids (ngit-maint--filter-repack-oids repo oids)))
-         (_ (when ngit-maint--force-repack (setq oids (reverse oids))))
+         ;; Stable object ordering lets an unchanged full set reuse its
+         ;; existing pack name across repeated forced repacks.
+         (_ (setq oids (sort oids #'string<)))
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
          (mtimes (and ngit-maint--record-mtimes
@@ -573,7 +575,18 @@ have to cross objects that were only promised."
             (ngit-maint--invalidate-packs repo))
           (when delete (ngit-maint--prune-packed repo nil)))
       (ngit-repo-make-directory repo (file-name-directory base))
-      (setq sha (ngit-pack-write repo oids base window depth t))
+      (let ((existing
+             (seq-find
+              (lambda (pack)
+                (equal oids
+                       (mapcar (lambda (info) (aref info 3))
+                               (ngit-pack--idx-info pack))))
+              (ngit-repo-packs repo))))
+        (setq sha
+              (if existing
+                  (let ((name (file-name-nondirectory (aref existing 0))))
+                    (substring name 5 (- (length name) 5)))
+                (ngit-pack-write repo oids base window depth t))))
       (when mtimes (ngit-maint--write-pack-mtimes repo base sha mtimes))
       (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
       (when ngit-maint--write-pack-bitmap
@@ -660,25 +673,29 @@ have to cross objects that were only promised."
          ((string-prefix-p "-" a)
           (ngit--die-with 129 "error: unsupported repack option %s" a))
          (t (ngit--die-with 129 "usage: git repack [<options>]")))))
+    (when (and (or (eq all-mode 'unpack) unpack-unreachable)
+               keep-unreachable cruft)
+      (ngit--die-with
+       128 "fatal: options '-A', '-k/--keep-unreachable', and '--cruft' cannot be used together"))
+    (when (and cruft unpack-unreachable)
+      (ngit--die-with 128 "fatal: options '-A' and '--cruft' cannot be used together"))
     (when (and keep-unreachable cruft)
       (ngit--die-with
        128 (if (eq all-mode 'unpack)
                "fatal: options '-A', '-k/--keep-unreachable', and '--cruft' cannot be used together"
              "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together")))
-    (when (and cruft unpack-unreachable)
-      (ngit--die-with 128 "fatal: options '-A' and '--cruft' cannot be used together"))
     (when (and keep-unreachable (or (eq all-mode 'unpack) unpack-unreachable))
       (ngit--die-with 128 "fatal: options '-A' and '-k/--keep-unreachable' cannot be used together"))
     (when (and cruft (eq all-mode 'unpack))
       (ngit--die-with 128 "fatal: options '-A' and '--cruft' cannot be used together"))
+    (when (and geometric (or all (eq all-mode 'unpack)))
+      (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
+    (when (and geometric cruft)
+      (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
     (when (and geometric write-bitmap)
       (ngit--die-with 128 "fatal: Incremental repacks are incompatible with bitmap indexes.  Use\n--no-write-bitmap-index or disable the pack.writeBitmaps configuration."))
     (when (and keep-unreachable write-bitmap)
       (ngit--die-with 128 "fatal: Incremental repacks are incompatible with bitmap indexes.  Use\n--no-write-bitmap-index or disable the pack.writeBitmaps configuration."))
-    (when (and geometric all)
-      (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
-    (when (and geometric cruft)
-      (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
     (when (and geometric filter)
       (ngit--die-with 128 "fatal: cannot use --filter with --stdin-packs"))
     (require 'ngit-multi-pack-index)
@@ -694,7 +711,7 @@ have to cross objects that were only promised."
            (ngit-maint--pack-kept-objects pack-kept-objects)
            (ngit-maint--keep-unreachable keep-unreachable)
            (ngit-maint--repack-filter filter)
-           (ngit-maint--write-pack-bitmap write-bitmap)
+           (ngit-maint--write-pack-bitmap (and write-bitmap (not write-midx)))
            (ngit-maint--force-repack force-repack)
            (ngit-maint--kept-pack
             (and keep-pack
@@ -747,7 +764,8 @@ have to cross objects that were only promised."
         (cond
          ((and write-midx current-pack-files)
           (require 'ngit-multi-pack-index)
-          (ngit-cmd-multi-pack-index repo '("write")))
+          (ngit-cmd-multi-pack-index
+           repo (if write-bitmap '("write" "--bitmap") '("write"))))
          ((and had-midx
                (or (not (file-exists-p midx-path))
                    (not (cl-every (lambda (path) (member path current-pack-files))
@@ -777,12 +795,15 @@ have to cross objects that were only promised."
         ;; generated listing, including repeated entries for surviving packs.
         (unless (and prior
                      (equal
-                      (seq-filter
-                       #'identity
-                       (mapcar (lambda (line)
-                                 (when (string-match "\\`P \\(.*\\)\\.pack\\'" line)
-                                   (match-string 1 line)))
-                               prior))
+                      (sort
+                       (delete-dups
+                        (seq-filter
+                         #'identity
+                         (mapcar (lambda (line)
+                                   (when (string-match "\\`P \\(.*\\)\\.pack\\'" line)
+                                     (concat (match-string 1 line) ".pack")))
+                                 prior)))
+                       #'string<)
                       (mapcar #'file-name-nondirectory current-pack-files)))
           (ngit-cmd-update-server-info repo nil))
         (when (and (or write-midx
