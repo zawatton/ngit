@@ -142,7 +142,7 @@
 
 (defun ngit-fast-export--anon-message (message kind)
   (if (not ngit-fast-export--anonymize) message
-    (let* ((key (car (split-string message "\n")))
+    (let* ((key message)
            (number (ngit-fast-export--anon-number
                     (if (equal kind "tag") ngit-fast-export--anon-tag-messages
                       ngit-fast-export--anon-messages)
@@ -351,7 +351,7 @@
     (let ((no-data nil) (full-tree nil) (show-original-ids nil)
         (use-done-feature nil) (mark-tags nil) (signed-tags nil) (refspecs nil)
         (anonymize nil) (anonymize-map nil)
-        (reencode nil) (tag-filter-mode nil) (progress nil)
+        (reencode "no") (tag-filter-mode nil) (progress nil)
         (reference-excluded-parents nil)
         (fake-missing-tagger nil)
         (rename-score nil) (copy-detection nil) (copy-source-count 0) (marks-file nil)
@@ -483,6 +483,7 @@
          (ngit-fast-export--new-commit-marks nil)
          (new-commit-ids (make-hash-table :test 'equal))
          (all-tag-records nil)
+         (all-tag-resets nil)
          (all-tag-error nil)
          (all-signed-tag-error nil)
          (commits nil))
@@ -734,21 +735,15 @@
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (setq all-tag-error (list oid tag (substring name 10))))
           (cond ((and tag
-                      (or nested-tag
-                          (and (eq (car (ngit-read-object repo (ngit-unhex target))) 'commit)
-                               (not (equal (gethash target branch-destination) name))))
                       (or exact-mark (equal tag-filter-mode "rewrite")))
                  (push (list tag oid target (if (equal tag-filter-mode "rewrite")
                                                 (or mark target) exact-mark)
                              (and outer-tag (ngit-header outer-tag "tag"))
                              (substring name 10))
                        all-tag-records))
-                 ((and (not tag) mark)
-                 (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
-                             "\nfrom " mark "\n\n"))
-                ((not tag)
-                 (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
-                             "\nfrom " ngit-hash-null "\n\n"))))))
+                 ((and (not tag) (not (equal name (gethash target branch-destination))))
+                 (push (concat "reset " (ngit-fast-export--map-ref name refspecs)
+                               "\nfrom " (or mark ngit-hash-null) "\n\n") all-tag-resets))))))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let* ((ref (car entry)) (hex (cdr entry))
               (tag-ref-p (string-prefix-p "refs/tags/" ref))
@@ -765,7 +760,7 @@
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
       (when export-tags
-      (dolist (record (nreverse all-tag-records))
+      (dolist (record all-tag-records)
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (message (ngit-fast-export--tag-message
                          (ngit-fast-export--anon-message
@@ -786,6 +781,7 @@
           (ngit--emit (ngit-fast-export--data-text message)
                      (when (and (> (length message) 0)
                                 (= (aref message (1- (length message))) ?\n)) "\n"))))))
+      (dolist (reset (nreverse all-tag-resets)) (ngit--emit reset))
       (when all-tag-error
         (let ((oid (car all-tag-error)) (tag (cadr all-tag-error))
               (name (caddr all-tag-error)))
