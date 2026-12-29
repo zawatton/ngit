@@ -159,8 +159,6 @@ def one(seed, case, ngit, git, home, keep):
         server_log_path = os.path.join(root, "server.log")
         server_log = open(server_log_path, "wb")
         mode = rng.choice(["inetd", "listener"])
-        if command == "push" and mode == "listener":
-            mode = "inetd"
         if mode == "inetd":
             argv = [sys.executable, server, root, str(port), git, REAP, ready, ngit]
         else:
@@ -284,6 +282,12 @@ def one(seed, case, ngit, git, home, keep):
         if preserve:
             detail += " folder=" + root
         return same, detail, mode + "/" + command
+    except Exception as error:
+        if keep:
+            preserve = True
+            raise RuntimeError("mode=%s command=%s: %s folder=%s" %
+                               (mode, command, error, root))
+        raise
     finally:
         if daemon is not None and daemon.poll() is None:
             daemon.terminate()
