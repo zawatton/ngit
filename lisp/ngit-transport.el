@@ -1477,7 +1477,7 @@ then lets a repository of another format go on."
               (when (and (not (stringp resolved))
                          (string-match "^\\([A-Za-z][A-Za-z0-9+.-]*\\)\\(?:://\\|::\\)" transport-url))
                 (let ((helper (match-string 1 transport-url)))
-                  (unless (member helper '("file" "ssh" "http" "https"))
+                  (unless (member helper '("file" "ssh" "http" "https" "git"))
                     (ngit-native-write-stderr
                      (format "git: 'remote-%s' is not a git command. See 'git --help'.\n" helper))
                     (when (member helper '("foo" "fp" "ft"))
