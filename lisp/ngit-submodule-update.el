@@ -311,6 +311,8 @@ has to be cloned, and the function that attaches the work tree."
         (when (plist-get options :quiet) (setq args (append args '("--quiet"))))
         (when (plist-get options :progress) (setq args (append args '("--progress"))))
         (when depth (setq args (append args (list (format "--depth=%d" depth)))))
+        (when (plist-get options :filter)
+          (setq args (append args (list (concat "--filter=" (plist-get options :filter))))))
         (dolist (reference references)
           (setq args (append args (list "--reference" reference))))
         (when (plist-get options :dissociate) (setq args (append args '("--dissociate"))))
@@ -763,6 +765,7 @@ write drops the parsed configuration, which the next submodule reads."
           :dissociate (plist-get options :dissociate)
           :single-branch (plist-get options :single-branch)
           :require-init (plist-get options :require-init)
+          :filter (plist-get options :filter)
           :ref-format (plist-get options :ref-format))))
 
 (defun ngit-submodule--clone-all (repo items options)
@@ -794,8 +797,7 @@ write drops the parsed configuration, which the next submodule reads."
          (prefix (ngit-submodule--cwd-prefix repo)))
     (when (plist-get options :filter)
       (unless init
-        (ngit-submodule--quit 129 "%s" ngit-submodule--filter-usage))
-      (ngit--die "fatal: submodule update --filter is not supported"))
+        (ngit-submodule--quit 129 "%s" ngit-submodule--filter-usage)))
     (when (plist-get options :reference)
       (setq options (plist-put options :reference
                                (expand-file-name
@@ -1006,6 +1008,8 @@ write drops the parsed configuration, which the next submodule reads."
       (push (concat "--" (plist-get options :strategy)) args))
     (when (plist-get options :depth)
       (push (format "--depth=%d" (plist-get options :depth)) args))
+    (when (plist-get options :filter)
+      (push (concat "--filter=" (plist-get options :filter)) args))
     (when (plist-get options :reference)
       (push (concat "--reference=" (plist-get options :reference)) args))
     (when (plist-get options :ref-format)
@@ -1058,6 +1062,8 @@ OPTIONS is a plist with :quiet :progress :shallow :remote :single-branch."
     (when (plist-get options :jobs)
       (setq args (append args (list (concat "--jobs=" (plist-get options :jobs))))))
     (when (plist-get options :shallow) (setq args (append args '("--depth=1"))))
+    (when (plist-get options :filter)
+      (setq args (append args (list (concat "--filter=" (plist-get options :filter))))))
     (when (plist-get options :progress) (setq args (append args '("--progress"))))
     (when (plist-get options :quiet) (setq args (append args '("--quiet"))))
     (when (plist-get options :remote)

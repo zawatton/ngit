@@ -1390,7 +1390,7 @@ then lets a repository of another format go on."
     ;; Set before connecting: a filtered request needs a real upload-pack.
     (setq ngit-tr--filter filter)
     (when (and also-filter filter)
-      (if recurse (ngit--die "ngit: --also-filter-submodules is not supported")
+      (unless recurse
         (ngit--die "fatal: the option '--also-filter-submodules' requires '--recurse-submodules'")))
     (let* ((resolved (let ((process-environment (copy-sequence process-environment)))
                        (when common (setenv "GIT_COMMON_DIR" common))
@@ -1764,7 +1764,8 @@ then lets a repository of another format go on."
                         (ngit-submodule-clone-recurse
                          repo (list :quiet quiet :progress (eq ngit-tr--fetch-progress t)
                                     :shallow shallow-submodules :remote remote-submodules :jobs jobs
-                                    :single-branch single))))))
+                                    :single-branch single
+                                    :filter (and also-filter filter)))))))
             (ngit-transport-junk 'none)
             (when (and (null oid) copied (not quiet))
               (ngit-native-write-stderr "done.\n"))
