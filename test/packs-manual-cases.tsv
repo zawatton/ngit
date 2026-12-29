@@ -209,3 +209,6 @@ midx-repack-oid-order	multi-pack-index repack --batch-size=0	write selected entr
 midx-repack-delta-order	multi-pack-index repack --batch-size=0	retain compressed entries and put selected delta bases before their children
 maint-auto-pack-refs-at-limit	maintenance run --auto --task=pack-refs	pack refs at the files backend threshold of sixteen loose refs
 maint-auto-pack-refs-below-limit	maintenance run --auto --task=pack-refs	keep loose refs below the files backend threshold
+unpack-strict-missing	unpack-objects --strict -q	retain an earlier blob but do not write a tree with a missing child
+unpack-strict-malformed	unpack-objects --strict -q	report an invalid tree without writing it
+unpack-strict-dry-run	unpack-objects --strict -n -q	skip object link checks during a dry run

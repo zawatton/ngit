@@ -90,8 +90,12 @@ def unpack_inputs():
     damaged = header + first[:-1] + bytes([first[-1] ^ 1]) + last
     missing_tree = b"100644 file\0" + b"p" * 20
     missing = b"PACK" + struct.pack(">II", 2, 1) + b"\xa0\x02" + zlib.compress(missing_tree)
+    missing_with_blob = header + first + missing[12:]
     malformed = b"PACK" + struct.pack(">II", 2, 1) + b"\x23" + zlib.compress(b"bad")
     return {
+        "unpack-strict-missing": missing_with_blob + hashlib.sha1(missing_with_blob).digest(),
+        "unpack-strict-malformed": malformed + hashlib.sha1(malformed).digest(),
+        "unpack-strict-dry-run": missing + hashlib.sha1(missing).digest(),
         "unpack-cruft-object": body + trailer,
         "unpack-recover-checksum": damaged + hashlib.sha1(damaged).digest(),
         "unpack-prefix": header + first + last[:-4],

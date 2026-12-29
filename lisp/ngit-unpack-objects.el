@@ -23,37 +23,20 @@
            (matches (member name '("--strict" "--max-input-size"))))
       (and matches (cons (car matches) value)))))
 
-(defun ngit-unpack-objects--check-object (repo hex expected seen)
-  "Check that HEX has EXPECTED type and that its references resolve.
-SEEN prevents revisiting shared tree and commit objects."
-  (let* ((obj (condition-case nil
-                  (ngit-read-object repo (ngit-unhex hex))
-                (error nil)))
+(defun ngit-unpack-objects--write-checked (repo hex expected pending seen)
+  "Validate pending structured objects and write them after their children."
+  (let* ((queued (gethash hex pending))
+         (obj (or queued
+                  (condition-case nil (ngit-read-object repo (ngit-unhex hex))
+                    (error nil))))
          (type (car-safe obj)))
-    (unless (and obj (or (null expected) (eq type (intern expected))))
+    (unless (and obj (or (null expected) (eq type expected)))
       (ngit--die "fatal: object of unexpected type"))
-    (unless (gethash hex seen)
+    (when (and queued (not (gethash hex seen)))
       (puthash hex t seen)
-      (pcase type
-        ('commit
-         (let ((parsed (ngit-parse-commit (cdr obj))))
-           (ngit-unpack-objects--check-object
-            repo (ngit-header parsed "tree") "tree" seen)
-           (dolist (parent (ngit-header-all parsed "parent"))
-             (ngit-unpack-objects--check-object repo parent "commit" seen))))
-        ('tree
-         (dolist (entry (ngit-parse-tree (cdr obj)))
-           ;; Gitlinks name commits in another repository and need not be
-           ;; available in this object database.
-           (unless (string= (car entry) "160000")
-             (ngit-unpack-objects--check-object
-              repo (ngit-hex (nth 2 entry)) (ngit-mode-type (car entry)) seen))))
-        ('tag
-         (let* ((parsed (ngit-parse-commit (cdr obj)))
-                (target (ngit-header parsed "object"))
-                (target-type (ngit-header parsed "type")))
-           (when (and target target-type)
-             (ngit-unpack-objects--check-object repo target target-type seen))))))))
+      (dolist (edge (ngit-pack--checked-links hex obj))
+        (ngit-unpack-objects--write-checked repo (cdr edge) (car edge) pending seen))
+      (ngit-write-object repo (symbol-name type) (string-as-unibyte (cdr obj))))))
 
 (defun ngit-unpack-objects--report-inflate (max-input)
   (ngit-native-write-stderr
@@ -143,17 +126,17 @@ SEEN prevents revisiting shared tree and commit objects."
                           (t (signal (car failure) (cdr failure))))))))
                    (end (car result))
                    (records (cdr result)))
-              (when strict
-                (dolist (record records)
-                  (let ((type (aref record 6)))
-                    (unless (eq type 'blob)
-                      (ngit-write-object repo (symbol-name type)
-                                         (string-as-unibyte (aref record 7)) dry-run)))))
-              (when strict
-                (let ((seen (make-hash-table :test 'equal)))
+              (when (and strict (not dry-run))
+                (let ((pending (make-hash-table :test 'equal))
+                      (seen (make-hash-table :test 'equal)))
                   (dolist (record records)
-                    (ngit-unpack-objects--check-object
-                     repo (ngit-hex (aref record 8)) (symbol-name (aref record 6)) seen))))
+                    (let ((type (aref record 6)))
+                      (unless (eq type 'blob)
+                        (puthash (ngit-hex (aref record 8)) (cons type (aref record 7)) pending))))
+                  (dolist (record records)
+                    (when (not (eq (aref record 6) 'blob))
+                      (ngit-unpack-objects--write-checked
+                       repo (ngit-hex (aref record 8)) (aref record 6) pending seen)))))
               (let ((expected (ngit-native-read-bytes tmp end ngit-hash-raw)))
                 (when (< (length expected) ngit-hash-raw)
                   (ngit--die "fatal: early EOF"))

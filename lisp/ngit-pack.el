@@ -1251,6 +1251,18 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
 
 (declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
 
+(defun ngit-pack--checked-links (hex obj)
+  "Read links of OBJ for strict validation, reporting an invalid tree."
+  (condition-case failure
+      (ngit-object-links obj)
+    (error
+     (unless (eq (car obj) 'tree) (signal (car failure) (cdr failure)))
+     (ngit-native-write-stderr
+      (format (concat "error: too-short tree object\n"
+                      "error: object %s: badTree: cannot be parsed as a tree\n")
+              hex))
+     (ngit--die "fatal: fsck error in packed object"))))
+
 (defun ngit-pack--check-index-links (repo records)
   "Verify the object references of RECORDS before publishing their index."
   (let ((types (make-hash-table :test 'equal))
@@ -1274,17 +1286,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                 (ngit-native-write-stderr diagnostic)))))
         (puthash hex type types)
         (puthash hex t received)
-        (let ((edges (condition-case failure
-                         (ngit-object-links (cons type (aref record 7)))
-                       (error
-                        (if (eq type 'tree)
-                            (progn
-                              (ngit-native-write-stderr
-                               (format (concat "error: too-short tree object\n"
-                                               "error: object %s: badTree: cannot be parsed as a tree\n")
-                                       hex))
-                              (ngit--die "fatal: fsck error in packed object"))
-                          (signal (car failure) (cdr failure)))))))
+        (let ((edges (ngit-pack--checked-links hex (cons type (aref record 7)))))
           (dolist (edge edges)
             (let* ((target (cdr edge))
                    (expected (car edge))
