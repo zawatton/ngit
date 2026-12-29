@@ -117,6 +117,7 @@ def main():
                  .replace("<missing-dir>", "missing-output-folder")
                  .replace("<pack>", packname[:-5])
                  .replace("<pack-id>", "missing-pack")
+                 .replace("<valid-pack>", idxname)
                  .replace("<index-file>", "manual.idx")
                  .replace("<pack-file>", os.path.join(".git", "objects", "pack", packname))
                  for a in args]

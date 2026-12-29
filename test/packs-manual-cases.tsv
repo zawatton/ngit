@@ -53,7 +53,7 @@ commit-graph-13	commit-graph verify --object-dir=<dir>	linked worktree object di
 commit-graph-14	commit-graph verify --bad	unknown option
 midx-01	multi-pack-index write	several packs
 midx-02	multi-pack-index write --stdin-packs	pack names on stdin
-midx-03	multi-pack-index write --preferred-pack=<pack-id>	preferred pack
+midx-03	multi-pack-index write --preferred-pack=<pack-id>	unknown preferred pack warning
 midx-04	multi-pack-index write --no-progress	progress disabled
 midx-05	multi-pack-index write --no-progress	progress disabled
 midx-06	multi-pack-index verify	valid MIDX
@@ -64,6 +64,10 @@ midx-10	multi-pack-index repack --bad	unknown option
 midx-11	multi-pack-index --object-dir=<dir> write	alternate object directory
 midx-12	multi-pack-index verify --bad	unknown option
 midx-13	multi-pack-index write --bitmap	write a multi-pack bitmap
+midx-14	multi-pack-index write --preferred-pack=<valid-pack>	valid preferred pack
+midx-15	multi-pack-index write --no-bitmap	disable bitmap output
+midx-16	multi-pack-index write --no-stdin-packs	read all available packs
+midx-17	multi-pack-index write --progress	progress option in non-terminal mode
 maintenance-01	maintenance run	default task set
 maintenance-02	maintenance run --task=commit-graph	commit graph task
 maintenance-03	maintenance run --task=loose-objects	loose object task
