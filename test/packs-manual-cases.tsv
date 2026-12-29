@@ -186,3 +186,6 @@ graph-fsck-disabled	fsck --full	skip commit graph verification when core.commitG
 maint-auto-all-packs-indexed	maintenance run --auto --task=incremental-repack	skip when no pack lies outside the multi-pack-index
 index-pack-short-trailer	index-pack .git/objects/pack/truncated.pack	report early EOF for an incomplete pack checksum
 index-pack-extra-bytes	index-pack .git/objects/pack/truncated.pack	report junk after a complete pack checksum
+index-pack-keep	index-pack --stdin --keep	create an empty keep marker and report keep on stdout
+index-pack-keep-message	index-pack --stdin --keep=why	write the supplied keep message and a newline
+index-pack-keep-existing	index-pack --stdin --keep=replacement	preserve an existing keep marker and report pack on stdout

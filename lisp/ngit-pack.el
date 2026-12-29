@@ -1384,6 +1384,17 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
           (ngit--emit hex "\n")))
       0)))
 
+(defun ngit-pack--keep (pack message)
+  "Create PACK's keep marker, returning non-nil if it was created."
+  (when message
+    (let ((path (concat (file-name-sans-extension pack) ".keep")))
+      (condition-case nil
+          (progn
+            (ngit-write-file path (if (string-empty-p message) "" (concat message "\n"))
+                             t nil #o444)
+            t)
+        (file-already-exists nil)))))
+
 (defun ngit-cmd-index-pack (repo args)
   (when (member "-h" args)
     (ngit-native-write-stderr ngit-pack--index-pack-usage)
@@ -1395,7 +1406,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
              (ngit-native-write-stderr ngit-pack--index-pack-usage)
              (ngit--die-with 129 ""))
             ((string= a "--stdin") (setq stdin t))
-            ((string= a "--keep") (setq keep-message "keep"))
+            ((string= a "--keep") (setq keep-message ""))
             ((string-prefix-p "--keep=" a) (setq keep-message (substring a 7)))
             ((and (string-prefix-p "--" a) (string-prefix-p a "--fix-thin"))
              (setq fix-thin t))
@@ -1489,12 +1500,8 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                   (if (file-exists-p pack) (ngit-delete-file tmp) (ngit-rename-file tmp pack))
                   (ngit-rename-file tmp-idx idx t)
                   (when rev-index (ngit-pack--write-reverse-index repo idx))
-                  (when keep-message
-                    (let ((keep-file (concat (file-name-sans-extension pack) ".keep")))
-                      (unless (file-exists-p keep-file)
-                        (ngit-write-file keep-file (concat keep-message "\n")
-                                         nil nil #o444))))
-                  (ngit--emit "pack\t" hex "\n")))
+                  (ngit--emit (if (ngit-pack--keep pack keep-message) "keep\t" "pack\t")
+                              hex "\n")))
             (when fd (ngit-native-fd-close fd))
             (when (file-exists-p tmp) (ngit-delete-file tmp))
             (when (file-exists-p tmp-idx) (ngit-delete-file tmp-idx))))
@@ -1502,10 +1509,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
       (let* ((idx (concat (substring path 0 -5) ".idx"))
              (result (ngit-pack--index-pack path idx)))
         (when rev-index (ngit-pack--write-reverse-index repo idx))
-        (when keep-message
-          (let ((keep-file (concat (file-name-sans-extension path) ".keep")))
-            (unless (file-exists-p keep-file)
-              (ngit-write-file keep-file (concat keep-message "\n") nil nil #o444))))
+        (ngit-pack--keep path keep-message)
         (ngit--emit (car result) "\n")))
     0))
 
