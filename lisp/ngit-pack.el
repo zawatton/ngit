@@ -709,6 +709,8 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 
 (defvar ngit-pack--loose-only nil
   "Non-nil when the caller has verified every selected object is loose.")
+(defvar ngit-pack--no-reuse-objects nil
+  "Non-nil when pack writing must materialize existing packed objects.")
 
 (defun ngit-pack-write (repo hex-list base-name &optional window depth trusted destination)
   "Pack HEX-LIST and write BASE-NAME-SHA.pack/.idx; return SHA.
@@ -748,7 +750,8 @@ for one whose index is not needed either."
         (progn
           (setq ngit-pack--hash-stream (ngit-pack--sha1-stream-open))
           (ngit-pack--write-bytes fd (concat "PACK" (ngit-pack--u32 2) (ngit-pack--u32 count)))
-          (dolist (pack (when (and ordered (not ngit-pack--loose-only))
+          (dolist (pack (when (and ordered (not ngit-pack--loose-only)
+                                  (not ngit-pack--no-reuse-objects))
                           (let ((packs (ngit--all-packs repo)))
                             (if small-set
                                 (seq-filter (lambda (pack)
@@ -914,12 +917,16 @@ for one whose index is not needed either."
               ;; object must therefore be loose; avoid searching all packs
               ;; twice before reading it.
               (let* ((path (ngit--find-loose-path repo hex))
-                     (r (or (ngit-pack--emit-large-loose
-                             fd hex path position level)
-                            (let ((obj (and path (ngit--read-loose repo hex path))))
-                              (unless obj (error "fatal: bad object %s" hex))
-                              (ngit-pack--emit-materialized
-                               fd repo hex position recent window depth level obj)))))
+                     (obj (if ngit-pack--no-reuse-objects
+                              (ngit-read-object repo (ngit-unhex hex))
+                            (and path (ngit--read-loose repo hex path))))
+                     (r (or (and (not ngit-pack--no-reuse-objects)
+                                 (ngit-pack--emit-large-loose
+                                  fd hex path position level))
+                            (if obj
+                                (ngit-pack--emit-materialized
+                                 fd repo hex position recent window depth level obj)
+                              (error "fatal: bad object %s" hex)))))
                 (push (car r) records) (push (cadr r) recent)
                 (when (> (length recent) window) (setq recent (butlast recent)))
                 (puthash hex position out-offset)

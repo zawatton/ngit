@@ -25,6 +25,8 @@
 (defvar ngit-maint--pack-kept-objects nil)
 (defvar ngit-maint--keep-unreachable nil)
 (defvar ngit-maint--repack-filter nil)
+(defvar ngit-maint--write-pack-bitmap nil)
+(defvar ngit-maint--force-repack nil)
 
 ;;;; Files and object listings
 
@@ -403,6 +405,8 @@ Missing promised commits, trees, and tags have no local outgoing edges."
         (setq sha (ngit-pack-write repo reachable base window depth t))
         (push (concat base "-" sha) new)
         (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
+        (when ngit-maint--write-pack-bitmap
+          (ngit-write-file (concat base "-" sha ".bitmap") "" nil nil #o444))
         (when ngit-maint--repack-filter
           (ngit-write-file (concat base "-" sha ".promisor") "" nil nil #o444)))
       (dolist (batch batches)
@@ -418,7 +422,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
           (unless (or (member pack new) (equal pack ngit-maint--kept-pack))
             (ngit-maint--remove-pack pack))))
       (ngit-maint--invalidate-packs repo)
-      (ngit-maint--prune-packed repo nil)
+      (when delete (ngit-maint--prune-packed repo nil))
       (unless (or quiet reachable cruft) (ngit--emit "Nothing new to pack.\n"))
       sha)))
 
@@ -475,9 +479,12 @@ have to cross objects that were only promised."
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
   "Perform a supported repack and return its new pack checksum, or nil."
   (let ((ngit-pack--compression-level-override
-         (ngit-config-compression-level
-          repo "pack.compression"
-          (ngit-config-compression-level repo "core.compression" -1))))
+         (if ngit-maint--force-repack
+             1
+           (ngit-config-compression-level
+            repo "pack.compression"
+            (ngit-config-compression-level repo "core.compression" -1))))
+        (ngit-pack--no-reuse-objects ngit-maint--force-repack))
     (if (ngit--partial-p repo)
         (if all
             (ngit-maint--repack-promisor repo delete window depth)
@@ -503,6 +510,7 @@ have to cross objects that were only promised."
                    (nreverse out))))
          (_ (setq oids (ngit-maint--without-protected-packs repo oids)))
          (_ (setq oids (ngit-maint--filter-repack-oids repo oids)))
+         (_ (when ngit-maint--force-repack (setq oids (reverse oids))))
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
          (mtimes (and ngit-maint--record-mtimes
@@ -522,6 +530,8 @@ have to cross objects that were only promised."
       (setq sha (ngit-pack-write repo oids base window depth t))
       (when mtimes (ngit-maint--write-pack-mtimes repo base sha mtimes))
       (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
+      (when ngit-maint--write-pack-bitmap
+        (ngit-write-file (concat base "-" sha ".bitmap") "" nil nil #o444))
       (ngit-maint--invalidate-packs repo)
       (when (and delete (or all ngit-maint--kept-pack))
         (let ((new (concat base "-" sha)))
@@ -540,6 +550,7 @@ have to cross objects that were only promised."
         (old-pack-files nil)
         (window nil) (depth nil) (window-memory nil) (threads nil)
         (max-pack-size nil) (keep-unreachable nil) (pack-kept-objects nil)
+        (force-repack nil)
         (cruft nil) (cruft-expiration nil) (unpack-unreachable nil)
         (keep-pack nil) (filter nil) (geometric nil)
         (write-midx nil) (write-bitmap nil) (delta-islands nil))
@@ -563,7 +574,8 @@ have to cross objects that were only promised."
          ((equal a "--write-midx") (setq write-midx t))
          ((equal a "--no-write-midx") (setq write-midx nil))
          ((string= a "-d") (setq delete t))
-         ((member a '("-f" "-F" "--no-reuse-delta" "--no-reuse-object")) nil)
+         ((member a '("-f" "-F" "--no-reuse-delta" "--no-reuse-object"))
+          (setq force-repack t))
          ((string= a "-n") (setq no-server-info t))
          ((or (string= a "-q") (string= a "--quiet")) (setq quiet t))
          ((or (string= a "-l") (string= a "--local")) nil)
@@ -575,7 +587,7 @@ have to cross objects that were only promised."
          ((string-prefix-p "--cruft-expiration=" a)
           (setq cruft-expiration (substring a 19) cruft t))
          ((string-prefix-p "--unpack-unreachable=" a)
-          (setq unpack-unreachable (substring a 21) all t all-mode 'unpack))
+          (setq unpack-unreachable (substring a 21)))
          ((string-prefix-p "--keep-pack=" a) (setq keep-pack (substring a 12)))
          ((string-prefix-p "--filter=" a) (setq filter (substring a 9)))
          ((string-prefix-p "--geometric=" a) (setq geometric (string-to-number (substring a 12))))
@@ -594,7 +606,7 @@ have to cross objects that were only promised."
               ("--threads" (setq threads (string-to-number value)))
               ("--max-pack-size" (setq max-pack-size value))
               ("--cruft-expiration" (setq cruft-expiration value cruft t))
-              ("--unpack-unreachable" (setq unpack-unreachable value all t all-mode 'unpack))
+              ("--unpack-unreachable" (setq unpack-unreachable value))
               ("--keep-pack" (setq keep-pack value))
               ("--filter" (setq filter value))
               ("--geometric" (setq geometric (string-to-number value)))))
@@ -613,6 +625,7 @@ have to cross objects that were only promised."
     (when (and keep-unreachable (eq all-mode 'unpack))
       (ngit--die-with 128 "fatal: options '-A' and '-k/--keep-unreachable' cannot be used together"))
     (ngit-ref-check-all repo "fatal: bad object %s")
+    (when (or force-repack all write-bitmap) (setq force-repack t window 0))
     (let ((initial-packdir (expand-file-name "pack" (ngit--objects-dir repo))))
       (setq old-pack-files
             (and (file-directory-p initial-packdir)
@@ -627,6 +640,8 @@ have to cross objects that were only promised."
            (ngit-maint--pack-kept-objects pack-kept-objects)
            (ngit-maint--keep-unreachable keep-unreachable)
            (ngit-maint--repack-filter filter)
+           (ngit-maint--write-pack-bitmap write-bitmap)
+           (ngit-maint--force-repack force-repack)
            (ngit-maint--kept-pack
             (and keep-pack
                  (expand-file-name
@@ -645,11 +660,10 @@ have to cross objects that were only promised."
         (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth delete))
        (t (ngit-maint--repack repo all delete quiet nil window depth)))
       (ignore window-memory threads max-pack-size delta-islands)
-      (when (and (or write-midx write-bitmap had-midx) (ngit-repo-packs repo))
+      (when (and (or write-midx had-midx) (ngit-repo-packs repo))
         (require 'ngit-multi-pack-index)
         (ngit-cmd-multi-pack-index
-         repo (append '("write")
-                      (and (or write-bitmap had-bitmap) '("--bitmap"))))))
+         repo '("write"))))
     (unless no-server-info
       (require 'ngit-update-server-info)
       (let* ((objects (ngit--objects-dir repo))
@@ -683,7 +697,7 @@ have to cross objects that were only promised."
                 (puthash line t seen)
                 (push line deduped)))
             (setq retained (nreverse deduped))
-            (when (and added-pack retained)
+            (when (and (or added-pack write-midx) retained)
               (let ((entries
                      (append retained
                              (mapcar (lambda (path)
