@@ -920,6 +920,7 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-unpack-file "ngit-unpack-file")
 (autoload 'ngit-cmd-merge-tree "ngit-merge-tree-cmd")
 (autoload 'ngit-cmd-merge-ours "ngit-merge-ours")
+(autoload 'ngit-cmd-merge-index "ngit-merge-index")
 (autoload 'ngit-cmd-submodule "ngit-submodule")
 (autoload 'ngit-cmd-bundle "ngit-bundle")
 
@@ -1109,6 +1110,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("merge-base" . ngit-cmd-merge-base)
     ("merge-tree" . ngit-cmd-merge-tree)
     ("merge-ours" . ngit-cmd-merge-ours)
+    ("merge-index" . ngit-cmd-merge-index)
     ("merge" . ngit-cmd-merge)
     ("cherry-pick" . ngit-cmd-cherry-pick)
     ("revert" . ngit-cmd-revert)

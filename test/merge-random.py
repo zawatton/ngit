@@ -141,6 +141,26 @@ def compare(ngit, template, root, seed, case, rng):
             changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
             return "merge-ours state " + changed, helper_args, expected, actual
         return None
+    if rng.random() < 0.12:
+        # A merge-index call is meaningful only with unmerged stages.
+        expected_merge = run(["git", "-c", "merge.ff=false", "merge", "side"], gitrepo, env)
+        actual_merge = run([ngit, "-c", "merge.ff=false", "merge", "side"], ngitrepo, env)
+        if expected_merge != actual_merge:
+            return "merge-index fixture", ["merge", "side"], expected_merge, actual_merge
+        helper_args = rng.choice([["true", "-a"], ["false", "-a"],
+                                  ["-q", "false", "-a"], ["-o", "false", "-a"],
+                                  ["true", "--", "f"], ["true", "--", "missing"],
+                                  ["-h"]])
+        expected = run(["git", "merge-index", *helper_args], gitrepo, env)
+        actual = run([ngit, "merge-index", *helper_args], ngitrepo, env)
+        if expected != actual:
+            return "merge-index helper", helper_args, expected, actual
+        left, right = snapshot(gitrepo), snapshot(ngitrepo)
+        if left != right:
+            names = sorted(set(left) | set(right))
+            changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
+            return "merge-index state " + changed, helper_args, expected, actual
+        return None
     if rng.random() < 0.4:
         rrflag = rng.choice([[], ["--rerere-autoupdate"], ["--no-rerere-autoupdate"]])
         strategies = rng.choice([[], [], ["-s", "ours", "-s", "ort"],
@@ -235,7 +255,7 @@ def main():
                     failures += 1
                     print("FAIL seed=%d case=%d %s args=%r" %
                           (seed, local_case, result[0], result[1]), flush=True)
-                    if result[0] == "merge command":
+                    if result[0] in ("merge command", "merge-index helper"):
                         for label, value in (("git", result[2]), ("ngit", result[3])):
                             print("  %s rc=%d out=%r err=%r" %
                                   (label, value[0], value[1][:600], value[2][:300]), flush=True)
