@@ -379,6 +379,43 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
       (aset repo 5 (file-name-as-directory (expand-file-name object-dir))))
     (cons repo (nreverse rest))))
 
+(defun ngit-multi-pack-index--batch-size (value)
+  "Parse decimal batch VALUE with an optional k, m, or g suffix."
+  (unless (string-match "\\`\\([0-9]+\\)\\([kKmMgG]?\\)\\'" value)
+    (ngit--die-with
+     129 "error: option `batch-size' expects a non-negative integer value with an optional k/m/g suffix"))
+  (let* ((number (string-to-number (match-string 1 value)))
+         (suffix (downcase (match-string 2 value)))
+         (factor (cond ((equal suffix "k") 1024)
+                       ((equal suffix "m") (* 1024 1024))
+                       ((equal suffix "g") (* 1024 1024 1024))
+                       (t 1))))
+    (* number factor)))
+
+(defun ngit-multi-pack-index--check-existing-fanout (path)
+  "Report a decreasing OID fanout in an existing MIDX at PATH."
+  (when (file-exists-p path)
+    (let* ((size (ngit-native-file-size path))
+           (data (ngit-native-read-file path size))
+           (chunks (and (>= size 12) (aref data 6)))
+           (fanout nil))
+      (when (and chunks (equal (substring data 0 4) "MIDX"))
+        (dotimes (i chunks)
+          (let ((at (+ 12 (* i 12))))
+            (when (equal (substring data at (+ at 4)) "OIDF")
+              (setq fanout (ngit-commit-graph--read-u64 data (+ at 4))))))
+        )
+      (when (and fanout (<= (+ fanout 1024) size))
+        (let ((previous 0) (i 0) failure)
+          (while (and (< i 256) (not failure))
+            (let ((current (ngit-commit-graph--read-u32 data (+ fanout (* i 4)))))
+              (when (> previous current)
+                (setq failure
+                      (format "error: oid fanout out of order: fanout[%d] = %x > %x = fanout[%d]\nfatal: multi-pack-index required OID fanout chunk missing or corrupted"
+                              (1- i) previous current i)))
+              (setq previous current i (1+ i))))
+          (when failure (ngit--die-with 128 "%s" failure)))))))
+
 (defun ngit-cmd-multi-pack-index (repo args)
   "Handle multi-pack-index operations in REPO."
   (let* ((prepared (ngit-multi-pack-index--global-options repo args))
@@ -412,15 +449,6 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                    (setq preferred-pack (pop args)))
                   ((or (equal arg "--progress") (equal arg "--no-progress")))
                   (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
-        (when (and preferred-pack
-                   (not (seq-some
-                         (lambda (pack)
-                           (member preferred-pack
-                                   (list (file-name-nondirectory (aref pack 0))
-                                         (file-name-nondirectory (aref pack 1)))))
-                         (ngit-repo-packs repo))))
-          (ngit-native-write-stderr
-           (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
         (unless bitmap-set
           (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
                  (midx (expand-file-name "multi-pack-index" dir)))
@@ -438,6 +466,21 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
           (setq selected
                 (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
                               "\n" t)))
+        (when (and preferred-pack
+                   (not (if stdin-packs
+                            (member preferred-pack selected)
+                          (seq-some
+                           (lambda (pack)
+                             (member preferred-pack
+                                     (list (file-name-nondirectory (aref pack 0))
+                                           (file-name-nondirectory (aref pack 1)))))
+                           (ngit-repo-packs repo)))))
+          (ngit-native-write-stderr
+           (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
+        (when bitmap
+          (ngit-multi-pack-index--check-existing-fanout
+           (expand-file-name "multi-pack-index"
+                             (expand-file-name "pack" (ngit--objects-dir repo)))))
         (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
                (path (expand-file-name "multi-pack-index" dir))
                (written (ngit-multi-pack-index--write-data
@@ -494,15 +537,13 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
              ((equal arg "--progress"))
              ((equal arg "--no-progress"))
              ((string-prefix-p "--batch-size=" arg)
-              (let ((value (substring arg 13)))
-                (unless (string-match-p "\\`[0-9]+\\'" value)
-                  (ngit--die-with 129 "fatal: invalid batch size: %s" value))
-                (setq batch-size (string-to-number value))))
+              (setq batch-size
+                    (ngit-multi-pack-index--batch-size (substring arg 13))))
              ((equal arg "--batch-size")
               (let ((value (pop args)))
-                (unless (and value (string-match-p "\\`[0-9]+\\'" value))
+                (unless value
                   (ngit--die-with 129 "fatal: option '--batch-size' requires a value"))
-                (setq batch-size (string-to-number value))))
+                (setq batch-size (ngit-multi-pack-index--batch-size value))))
              (t
               (ngit-native-write-stderr
                (concat (format "error: unknown option `%s'\n"
