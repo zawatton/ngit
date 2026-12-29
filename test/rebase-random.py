@@ -215,9 +215,28 @@ def main():
                        indexes[0] == indexes[1], objects[0] == objects[1], refs[0] == refs[1]), file=sys.stderr)
                 if args.keep:
                     print(root, file=sys.stderr)
-                else:
-                    shutil.rmtree(root)
-            else:
+            if mode == "conflict":
+                # A stopped apply rebase must still be abortable.  Compare
+                # the command and the complete repository after that step;
+                # this catches state that is invisible in the initial output.
+                aborted = [run([GIT, "rebase", "--abort"], gd, env),
+                           run([ngit, "rebase", "--abort"], nd, env)]
+                abort_indexes = [run([GIT, "ls-files", "--stage"], path, env)
+                                 for path in (gd, nd)]
+                abort_objects = [object_inventory(exe, path, env)
+                                 for exe, path in ((GIT, gd), (ngit, nd))]
+                abort_refs = [ref_inventory(exe, path, env)
+                              for exe, path in ((GIT, gd), (ngit, nd))]
+                abort_mismatch = (aborted[0] != aborted[1]
+                                  or tree_digest(gd) != tree_digest(nd)
+                                  or abort_indexes[0] != abort_indexes[1]
+                                  or abort_objects[0] != abort_objects[1]
+                                  or abort_refs[0] != abort_refs[1])
+                if abort_mismatch:
+                    differences += 1
+                    print("seed %d case %d: abort after conflict differs" %
+                          (seed, cases), file=sys.stderr)
+            if not args.keep:
                 shutil.rmtree(root)
     print("%d cases, %d differences" % (cases, differences))
     return 1 if differences or cases == 0 else 0
