@@ -225,6 +225,17 @@ def main():
                                     os.path.join(root, "git-state-before-continue"))
                     shutil.copytree(os.path.join(nd, ".git", "rebase-merge"),
                                     os.path.join(root, "ngit-state-before-continue"))
+                status_before = [tree_digest(gd), tree_digest(nd)]
+                statuses = [run([GIT, "status", "--short"], gd, env),
+                            run([ngit, "status", "--short"], nd, env)]
+                status_unchanged = (status_before[0] == tree_digest(gd)
+                                    and status_before[1] == tree_digest(nd))
+                if statuses[0] != statuses[1] or not status_unchanged:
+                    differences += 1
+                    print("seed %d case %d: status during conflict differs; exit %d/%d stdout=%s stderr=%s state_unchanged=%s" %
+                          (seed, cases, statuses[0][0], statuses[1][0],
+                           statuses[0][1] == statuses[1][1], statuses[0][2] == statuses[1][2],
+                           status_unchanged), file=sys.stderr)
                 abort_g, abort_n = os.path.join(root, "abort-g"), os.path.join(root, "abort-n")
                 shutil.copytree(gd, abort_g); shutil.copytree(nd, abort_n)
                 skip_g, skip_n = os.path.join(root, "skip-g"), os.path.join(root, "skip-n")
