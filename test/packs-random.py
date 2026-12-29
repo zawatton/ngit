@@ -458,6 +458,24 @@ def one_case(ngit, seed, number, keep):
             print("seed=%d case=%d multi-pack-index-state" % (seed, number), file=sys.stderr)
             print("kept=" + root, file=sys.stderr)
             return False
+        a = subprocess.run(["git", "multi-pack-index", "write", "--bitmap"],
+                           cwd=path_ref, env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "multi-pack-index", "write", "--bitmap"],
+                           cwd=path_ngit, env=ENV, capture_output=True, timeout=60)
+        ref_bitmaps = sorted(name for name in os.listdir(os.path.join(path_ref, ".git/objects/pack"))
+                             if name.endswith(".bitmap"))
+        ngit_bitmaps = sorted(name for name in os.listdir(os.path.join(path_ngit, ".git/objects/pack"))
+                              if name.endswith(".bitmap"))
+        if ((a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr) or
+                ref_bitmaps != ngit_bitmaps or
+                any(open(os.path.join(path_ref, ".git/objects/pack", name), "rb").read() !=
+                    open(os.path.join(path_ngit, ".git/objects/pack", name), "rb").read()
+                    for name in ref_bitmaps) or
+                open(os.path.join(path_ref, midx), "rb").read() !=
+                open(os.path.join(path_ngit, midx), "rb").read()):
+            print("seed=%d case=%d multi-pack-index-bitmap" % (seed, number), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         pack_names = sorted(name for name in os.listdir(os.path.join(path_ref, ".git/objects/pack"))
                             if name.endswith(".idx"))
         if len(pack_names) > 1:

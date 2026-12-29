@@ -620,6 +620,9 @@ still uses only a validated single graph; a stale or damaged graph is
 ignored and commit objects supply the result. Multi-pack-index reads validate
 the chunk table and checksum before object lookup, and fall back to ordinary
 pack indexes when the file is absent or unsafe.
+Multi-pack-index bitmap writes include the reverse-index and pack-range chunks;
+the reader still uses the validated MIDX object lookup path and safely ignores
+bitmap files for object reads.
 
 ** History walks and ref listings
 

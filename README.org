@@ -423,7 +423,7 @@ Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
 config value patterns and --replace-all/--unset-all on multi-valued variables.
 
-Multi-pack-index bitmaps, reftable, split
+Reftable, split
 indexes (refused), writing sparse indexes, commit signing, index.version for new indexes,
 subdirectory path handling
 outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/
