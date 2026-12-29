@@ -57,7 +57,7 @@
   (require 'ngit-maint)
   (pcase task
     ("commit-graph"
-     (when (and (not auto) (ngit-repo-packs repo))
+     (when (not auto)
        (require 'ngit-commit-graph)
        (ngit-cmd-commit-graph repo '("write" "--reachable" "--split"))))
     ("prefetch"
