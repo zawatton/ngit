@@ -78,19 +78,19 @@
             (configured (ngit-config-get repo "maintenance.incremental-repack.auto"))
             (threshold (if configured (string-to-number configured) 10)))
        (if packs
-           (when (or (not auto) (> (length packs) threshold))
+           (when (and (> (length packs) 1)
+                      (or (not auto) (> (length packs) threshold)))
              (require 'ngit-multi-pack-index)
              (ngit-cmd-multi-pack-index repo '("write"))
-             (when (> (length packs) 1)
-               (let* ((sizes
-                       (sort (mapcar (lambda (pack)
-                                       (ngit-native-file-size (aref pack 0)))
-                                     packs)
-                             #'<))
-                      (batch (1+ (car (last sizes 2)))))
-                 (ngit-cmd-multi-pack-index
-                  repo (list "repack" (concat "--batch-size="
-                                              (number-to-string batch)))))))
+             (let* ((sizes
+                     (sort (mapcar (lambda (pack)
+                                     (ngit-native-file-size (aref pack 0)))
+                                   packs)
+                           #'<))
+                    (batch (1+ (car (last sizes 2)))))
+               (ngit-cmd-multi-pack-index
+                repo (list "repack" (concat "--batch-size="
+                                            (number-to-string batch))))))
          (unless auto
            (let ((loose (ngit-pack-loose-oids repo)))
              (when loose
@@ -112,8 +112,14 @@
      ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
      (unless auto (ngit-cmd-pack-refs repo '("--all" "--prune"))))
     ("gc"
-     (ngit-cmd-gc repo (append (and auto '("--auto"))
-                              (and quiet '("--quiet")))))
+     (prog1
+         (ngit-cmd-gc repo (append (and auto '("--auto"))
+                                  (and quiet '("--quiet"))))
+       ;; A following task in this same maintenance invocation must inspect
+       ;; the pack set left by gc, not the repository's pre-gc cached indexes.
+       (aset repo 3 nil)
+       (ngit--midx-forget repo)
+       (clrhash ngit-native--sizes)))
     (_ (ngit--die-with 129 "error: '%s' is not a valid task" task))))
 
 (defun ngit-maintenance--enabled-tasks (repo)

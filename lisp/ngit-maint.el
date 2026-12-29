@@ -1540,7 +1540,7 @@ have to cross objects that were only promised."
                     (dolist (path (directory-files packdir t
                                                    "\\`multi-pack-index-.*\\.bitmap\\'"))
                       (ngit-delete-file path)))
-                (when (and current-pack-files
+                (when (and (> (length current-pack-files) 1)
                            (or (not (equal old-pack-files current-pack-files))
                                (not (file-exists-p midx-path))))
                   (require 'ngit-multi-pack-index)
