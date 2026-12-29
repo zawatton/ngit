@@ -13,6 +13,9 @@ reap -c user.name=Wire -c user.email=wire@example.invalid commit --allow-empty -
 cd ..
 reap clone -q source ref
 cp -a ref ng
+printf '%s\n' third >source/third
+reap -C source add third
+reap -C source -c user.name=Wire -c user.email=wire@example.invalid commit -qm third
 printf '+refs/heads/topic:refs/remotes/origin/from-stdin\n' > input
 set +e
 python3 /tmp/reap.py "$GIT" -C ref fetch -q --stdin origin <input >git.out 2>git.err
@@ -24,6 +27,14 @@ sed -i '/^reap.py: collected [0-9][0-9]* orphans$/d' git.err
 if [ "$gs" != "$ns" ] || ! cmp -s git.out ngit.out || ! cmp -s git.err ngit.err; then
   echo "fetch --stdin output mismatch: git=$gs ngit=$ns" >&2
   diff -u git.err ngit.err >&2 || true
+  exit 1
+fi
+python3 /tmp/reap.py "$GIT" -C ref fetch -q --negotiation-tip=HEAD origin >tip.git.out 2>tip.git.err
+"$NGIT" -C ng fetch -q --negotiation-tip=HEAD origin >tip.ngit.out 2>tip.ngit.err
+sed -i '/^reap.py: collected [0-9][0-9]* orphans$/d' tip.git.err
+if ! cmp -s tip.git.out tip.ngit.out || ! cmp -s tip.git.err tip.ngit.err; then
+  echo "fetch --negotiation-tip output mismatch" >&2
+  diff -u tip.git.err tip.ngit.err >&2 || true
   exit 1
 fi
 python3 /tmp/reap.py "$GIT" -C ref fetch -q --prefetch origin >prefetch.git.out 2>prefetch.git.err

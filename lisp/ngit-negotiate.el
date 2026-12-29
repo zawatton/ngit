@@ -63,10 +63,15 @@
        ((eq (car object) 'commit)
         (ngit-parse-commit-object repo (ngit-commit oid)))))))
 
-(defun ngit-neg-init (repo refs)
+(defun ngit-neg-init (repo refs &optional selected-tips)
   "Mark complete local history and advertised common refs, then seed tips."
   (let ((state (vector repo (ngit--pq-new t) 0))
-        (complete (ngit--pq-new t)) (tips (ngit-list-refs repo))
+        (complete (ngit--pq-new t))
+        (tips (or (and selected-tips
+                       (mapcar (lambda (revision)
+                                 (list revision (ngit-rev-parse repo revision)))
+                               selected-tips))
+                  (ngit-list-refs repo)))
         (cutoff 0) c)
     (dolist (ref refs)
       (let ((oid (nth 1 ref)))
