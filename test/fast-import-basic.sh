@@ -119,3 +119,13 @@ PY
 grep -E "^Alloc'd objects:|^      marks:" git-capacity.err >git-capacities
 grep -E "^Alloc'd objects:|^      marks:" ngit-capacity.err >ngit-capacities
 cmp git-capacities ngit-capacities
+
+mkdir git-duplicates ngit-duplicates
+git -C git-duplicates init -q
+git -C ngit-duplicates init -q
+printf 'blob\nmark :1\ndata 1\nx\nblob\nmark :2\ndata 1\nx\ndone\n' >duplicate-stream
+(cd git-duplicates && git fast-import <../duplicate-stream >/dev/null 2>../git-duplicates.err)
+(cd ngit-duplicates && "$ngit" fast-import <../duplicate-stream >/dev/null 2>../ngit-duplicates.err)
+grep -E "^Total objects:|^      blobs  :" git-duplicates.err >git-duplicate-counts
+grep -E "^Total objects:|^      blobs  :" ngit-duplicates.err >ngit-duplicate-counts
+cmp git-duplicate-counts ngit-duplicate-counts
