@@ -252,3 +252,5 @@ graph-midx-bitmap-fanout	multi-pack-index write --bitmap	diagnose invalid commit
 graph-stdin-packs-bad-offset	commit-graph write --stdin-packs --split	report an out-of-bounds graph chunk before rebuilding
 graph-pack-with-unknown-chunk	pack-objects --revs --incremental --stdout	accept an unknown graph chunk when its offsets are valid
 graph-filtered-repack-fanout	repack -a --cruft --pack-kept-objects --filter=blob:none -q	report bad fanout for each pack pass
+repack-recompress-full	repack -a -F -q	search path-aware deltas and recompress reachable objects
+repack-recompress-cruft	repack --cruft -F -q	recompress the reachable pack during a cruft repack

@@ -347,7 +347,8 @@ def main():
                     env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
                 run(GIT, repo, ["repack", "-adq"]).check_returncode()
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
-        if case in ("gc-aggressive-deltas", "repack-island-retained-order", "repack-force-full"):
+        if case in ("gc-aggressive-deltas", "repack-island-retained-order", "repack-force-full",
+                    "repack-recompress-full", "repack-recompress-cruft"):
             blob = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(64))
             for repo in (ref, ngit):
                 for i in range(4):

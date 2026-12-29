@@ -535,8 +535,15 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 
 (defvar ngit-maint--plan-reachable-deltas nil)
 
+(defun ngit-maint--reachable-plan-mode (all)
+  (or ngit-maint--plan-reachable-deltas
+      (when (and all (not ngit-maint--keep-unreachable) (not ngit-maint--repack-filter))
+        (pcase ngit-maint--force-repack
+          ('deltas 'reuse-full)
+          ('objects 'recompress)))))
+
 (defun ngit-maint--write-reachable-pack (repo oids base window depth)
-  "Write OIDS, doing a fresh path-aware delta search in aggressive GC."
+  "Write OIDS, using path-aware packing when deltas are recomputed."
   (if (not ngit-maint--plan-reachable-deltas)
       (ngit-pack-write repo oids base window depth t)
     (require 'ngit-pack-planning)
@@ -582,7 +589,8 @@ Missing promised commits, trees, and tags have no local outgoing edges."
            (cruft (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
            (batches (ngit-maint--cruft-batches repo cruft max-size)))
       (when reachable
-        (let ((ngit-pack--entry-ranks (ngit-maint--island-ranks repo reachable))
+        (let ((ngit-maint--plan-reachable-deltas (ngit-maint--reachable-plan-mode all))
+              (ngit-pack--entry-ranks (ngit-maint--island-ranks repo reachable))
               (ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
               (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas)))
           (setq sha (ngit-maint--write-reachable-pack repo reachable base window depth)))
@@ -767,11 +775,7 @@ have to cross objects that were only promised."
                       (ngit-maint--object-mtimes
                        repo oids ngit-maint--record-mtimes)))
          (ngit-pack--entry-ranks (and all (ngit-maint--island-ranks repo oids)))
-         (ngit-maint--plan-reachable-deltas
-          (or ngit-maint--plan-reachable-deltas
-              (and all (eq ngit-maint--force-repack 'deltas)
-                   (not ngit-maint--keep-unreachable) (not ngit-maint--repack-filter)
-                   'reuse-full)))
+         (ngit-maint--plan-reachable-deltas (ngit-maint--reachable-plan-mode all))
          (sha nil))
     (if (null oids)
         (progn
