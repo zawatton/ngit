@@ -540,7 +540,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
         (abort nil) (continue nil) (explicit-commit nil) (snapshot nil) (names nil)
-        (no-verify nil) (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
+        (no-verify nil) (verify-signatures (ngit-config-bool repo "merge.verifySignatures" nil))
+        (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
         (strategy nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil))
     (when (equal args '("-h")) (ngit--option-help "merge"))
@@ -609,6 +610,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
          ((string= a "--continue") (setq continue t))
          ((string= a "--no-verify") (setq no-verify t))
          ((string= a "--verify") (setq no-verify nil))
+         ((string= a "--verify-signatures") (setq verify-signatures t))
+         ((string= a "--no-verify-signatures") (setq verify-signatures nil))
          ((string= a "--rerere-autoupdate") (setq rerere t))
          ((string= a "--no-rerere-autoupdate") (setq rerere 'no))
          ((string= a "--no-edit") (setq edit nil))
@@ -694,6 +697,12 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (_ (when (and fetched (not (getenv "GIT_REFLOG_ACTION")))
                   (setq action (concat "merge " (car fetched)))))
              (remote (unless heads (ngit-merge--resolve-parent repo name)))
+             (_ (when (and verify-signatures remote)
+                  (require 'ngit-verify-sign)
+                  (unless (string= (ngit-sign--format-field repo remote ?G) "G")
+                    (ngit--die
+                     "fatal: Commit %s does not have a GPG signature."
+                     (ngit-abbrev repo remote)))))
              (tag (and (not heads) (ngit--merge-tag repo (or (car fetched) name))))
              (_ (when tag
                   ;; Git records a tag that is not in its own place under
