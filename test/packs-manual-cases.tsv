@@ -150,3 +150,9 @@ index-pack-07	index-pack --stdin --bad	unknown option
 index-pack-08	index-pack <pack-file>	pack file argument
 index-pack-09	index-pack --fix-thin	fix-thin without stdin
 index-pack-10	index-pack -- <pack-file>	-- and pack argument
+repack-filter-full	repack -a --filter=blob:none -q	write a second pack for the old objects left out of the main pack
+repack-filter-geometric	repack --geometric=2 --filter=blob:none	geometric stdin selection and filtering conflict
+repack-bitmap-incremental	repack --write-bitmap-index	a pack bitmap needs a full repack
+repack-cruft-priority	repack -A -k --cruft	report the combined three-option conflict
+repack-geometry-no-delete	repack --geometric=2 -q	keep old packs when a geometric rollup omits deletion
+repack-midx-advertise	repack -a --write-midx -q	advertise surviving old packs and the new pack after writing the MIDX

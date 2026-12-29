@@ -778,6 +778,12 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | maintenance run | Reject simultaneous auto and scheduled runs. A scheduled run selects tasks at its frequency or more often, using configured schedules or the incremental strategy defaults. Automatic runs use per-task thresholds. |
 | maintenance run | Incremental repack writes the MIDX, expires redundant packs, then repacks with a batch limit one byte larger than the second-largest remaining pack. A failed task reports its name and later selected tasks still run. |
 | maintenance run | Loose-object maintenance prunes already-packed copies, then packs the remaining loose objects. It leaves the newly packed loose files for the next run. |
+| repack | The incremental walk includes refs, reflogs and staged objects, then selects objects available loose and missing from packs. A full walk includes packed objects. Only a deleting full repack sweeps obsolete packs. Protected packs survive the sweep. |
+| repack | -A with deletion unpacks unreachable objects from retiring packs. -k with full deletion packs reachable and unreachable objects together. Cruft writes unreachable objects with mtimes in a separate pack. Without deletion retain the old packs and loose copies. |
+| repack | For a geometric repack, order unprotected packs by object count. Roll up through the last pair that violates the factor, then include more packs until the next one can accommodate the combined size. Add unpacked loose objects even when there is no rollup. |
+| repack | Resolve incompatible -A, -k and cruft options before choosing a pack mode. Geometric conflicts with a full rewrite and with filter-based partitioning. A pack bitmap requires a full repack, unless writing a MIDX bitmap. |
+| repack | A full filtered write makes a second pack from old objects missing from the first pack. Choose output packs for the MIDX before removing inputs. Without a MIDX write, retain an existing index until one of its input packs is removed. |
+| repack | -n skips server metadata. Updating the advertised list after a MIDX write can include an additional entry for each surviving pack already known to the repack. |
 
 * Tests
 

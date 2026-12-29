@@ -474,11 +474,15 @@
                (setq preferred-pack (pop args)))
               ((member arg '("--progress" "--no-progress")))
               (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
-    (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
-           (path (expand-file-name "multi-pack-index" dir))
-           (selected (and stdin-packs
-                          (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
-                                        "\n" t)))
+    (ngit-multi-pack-index--write-packs
+     repo (and stdin-packs
+               (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
+                             "\n" t))
+     stdin-packs bitmap preferred-pack)))
+
+(defun ngit-multi-pack-index--write-packs (repo selected stdin-packs bitmap preferred-pack)
+  (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
+         (path (expand-file-name "multi-pack-index" dir))
            (prior (ngit--midx-table repo))
            (pack-names (mapcar (lambda (pack) (file-name-nondirectory (aref pack 1)))
                                (ngit-repo-packs repo)))
@@ -505,7 +509,7 @@
           (clrhash ngit-native--sizes)
           (ngit--midx-forget repo)))
       (dolist (old (directory-files dir t "\\`multi-pack-index-.*\\.bitmap\\'"))
-        (unless (equal old keep-bitmap) (ngit-delete-file old))))
+        (unless (equal old keep-bitmap) (ngit-delete-file old)))
     0))
 
 (defun ngit-cmd-multi-pack-index (repo args)
