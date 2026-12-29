@@ -518,7 +518,8 @@
       (ngit--die-with 129 ""))
     (cond
      ((equal sub "write")
-      (let ((source nil) (roots nil) (append-graph nil) (changed-paths nil)
+      (catch 'ngit-commit-graph-write-skip
+       (let ((source nil) (roots nil) (append-graph nil) (changed-paths nil)
             (changed-paths-set nil)
             (split nil) (split-replace nil)
             (max-new-filters nil)
@@ -601,6 +602,10 @@
                    (ngit--die-with 129 "")))))
         (let* ((graph-path (expand-file-name "info/commit-graph" object-dir))
                (old-oids (and append-graph (ngit-commit-graph--file-oids graph-path))))
+        (let ((diagnostic (ngit-commit-graph--fanout-diagnostic graph-path)))
+          (when diagnostic
+            (ngit-native-write-stderr diagnostic)
+            (throw 'ngit-commit-graph-write-skip 0)))
         (unless changed-paths-set
           (setq changed-paths
                 (or (ngit-commit-graph--has-chunk-p graph-path "BIDX")
@@ -678,7 +683,7 @@
                 (dolist (path (directory-files split-dir t
                                                "\\`graph-[0-9a-f]+\\.graph\\'"))
                   (ngit-delete-file path))))))))
-        0)))
+        0))))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil)
