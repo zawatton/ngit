@@ -525,6 +525,13 @@ have to cross objects that were only promised."
       (dolist (pack selected)
         (dolist (info (ngit-pack--idx-info pack))
           (push (aref info 3) oids)))
+      ;; A normal repack also consumes reachable loose objects.  The
+      ;; geometric fallback combines selected packs directly, so add those
+      ;; loose roots to the replacement pack here.
+      (let ((roots (make-hash-table :test 'equal)))
+        (dolist (hex (ngit-maint--reachable repo t)) (puthash hex t roots))
+        (dolist (hex (ngit-pack-loose-oids repo))
+          (when (gethash hex roots) (push hex oids))))
       (let* ((base (expand-file-name "pack/pack" (ngit--objects-dir repo)))
              (sha (ngit-pack-write repo oids base window depth t))
              (idx (concat base "-" sha ".idx")))
@@ -543,7 +550,7 @@ have to cross objects that were only promised."
                    objects
                  (if all
                    (if ngit-maint--keep-unreachable
-                       (if objects (ngit-pack-all-oids repo) reachable)
+                       (ngit-pack-all-oids repo)
                      (if ngit-maint--kept-pack
                          (ngit-pack-all-oids repo)
                        reachable))
@@ -806,16 +813,19 @@ have to cross objects that were only promised."
                        #'string<)
                       (mapcar #'file-name-nondirectory current-pack-files)))
           (ngit-cmd-update-server-info repo nil))
-        (when (and (or write-midx
+        (when (and (or (and write-midx (not geometric))
                        (and unpack-unreachable (not delete)
                             (not (equal old-pack-files current-pack-files)))
                        (and delete (not all) (not keep-unreachable)
                             (not (or cruft cruft-expiration))))
                    prior)
-          (let* ((retained
+         (let* ((current-names (directory-files packdir nil "\\.pack\\'" t))
+                (retained
                   (seq-filter
                    (lambda (line)
-                     (string-match "\\`P \\(.*\\)\\.pack\\'" line))
+                     (and (string-match "\\`P \\(.*\\)\\.pack\\'" line)
+                          (member (concat (match-string 1 line) ".pack")
+                                  current-names)))
                    prior))
                  (current (mapcar (lambda (path)
                                     (concat "P " (file-name-nondirectory path)))

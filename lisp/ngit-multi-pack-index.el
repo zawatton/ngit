@@ -588,10 +588,10 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                (oidl (gethash "OIDL" entries))
                (ooff (gethash "OOFF" entries))
                (count (ngit-commit-graph--read-u32 data (+ fanout 1020)))
-               (rows nil))
+               (rows nil) (packs (ngit-repo-packs repo))
+               (selected-packs nil))
           (if geometric
-              (let* ((packs (ngit-repo-packs repo))
-                     (sizes (let ((i 0) out)
+              (let* ((sizes (let ((i 0) out)
                               (dolist (pack packs)
                                 (push (cons (ngit-native-file-size (aref pack 0)) i) out)
                                 (setq i (1+ i)))
@@ -601,11 +601,14 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                             (or (= total 0)
                                 (<= (caar sizes) (* geometric total))))
                   (puthash (cdar sizes) t selected)
-                  (setq total (+ total (caar sizes)) sizes (cdr sizes))))
+                  (setq total (+ total (caar sizes)) sizes (cdr sizes)))
+                (let ((i 0))
+                  (dolist (pack packs)
+                    (when (gethash i selected) (push pack selected-packs))
+                    (setq i (1+ i)))))
             (if (or (null batch-size) (= batch-size 0))
               (dotimes (i pack-count) (puthash i t selected))
-            (let* ((packs (ngit-repo-packs repo))
-                   (sizes (let ((i 0) out)
+            (let* ((sizes (let ((i 0) out)
                             (dolist (pack packs)
                               (push (cons (ngit-native-file-size (aref pack 0)) i) out)
                               (setq i (1+ i)))
@@ -637,8 +640,19 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
               ;; Keep the generated pack family complete before rewriting the
               ;; multi-pack-index that advertises it.
               (ngit-pack--write-reverse-index repo idx-path)
+              ;; The replacement pack makes the selected inputs redundant.
+              ;; Remove them, except packs protected by .keep, before
+              ;; rebuilding the MIDX so it cannot advertise duplicate packs.
+              (dolist (pack selected-packs)
+                (let* ((base (file-name-sans-extension (aref pack 1)))
+                       (keep (concat base ".keep")))
+                  (unless (file-exists-p keep)
+                    (dolist (suffix '(".idx" ".rev" ".bitmap" ".promisor"
+                                      ".mtimes" ".pack"))
+                      (let ((file (concat base suffix)))
+                        (when (file-exists-p file) (ngit-delete-file file)))))))
               ;; The pack list may have been cached before this repack wrote
-              ;; its new pack.  Rebuild it before serializing the new MIDX.
+              ;; a new pack or removed the selected inputs.
               (aset repo 3 nil))
             (let ((lock (ngit-repo-lock repo path)))
               (unwind-protect
