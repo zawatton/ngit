@@ -71,7 +71,9 @@
       (dotimes (j tail)
         (let ((byte (aref bytes (+ i j))))
           (when (> byte 127) (setq byte (- byte 256)))
-          (setq k (logior k (ash byte (* j 8))))))
+          ;; Murmur3's tail is XOR-composed. This matters for version 1's
+          ;; signed-char compatibility when UTF-8 bytes are above 0x7f.
+          (setq k (logxor k (ash byte (* j 8))))))
       (when (> tail 0)
         (setq k (logand #xffffffff (* k #xcc9e2d51)))
         (setq k (logand #xffffffff (logior (ash k 15) (ash k -17)))
@@ -87,19 +89,21 @@
 
 (defun ngit-commit-graph--bloom-filter (paths)
   "Build a commit-graph Bloom filter for PATHS."
-  ;; Git hashes each changed pathname and each directory prefix ending in
-  ;; slash.  This lets a query for a directory safely use the same filter as
-  ;; a query for one of its descendants.
+  ;; Git hashes each changed pathname and each parent directory name. This
+  ;; lets a query for a directory use the same filter as its descendants.
   (let* ((bloom-paths nil)
          (size nil) (bits nil) (filter nil))
     (dolist (path paths)
       (let ((at 0))
         (while (string-match "/" path at)
-          (cl-pushnew (substring path 0 (match-end 0)) bloom-paths :test #'equal)
+          (cl-pushnew (substring path 0 (1- (match-end 0))) bloom-paths :test #'equal)
           (setq at (match-end 0))))
       (cl-pushnew path bloom-paths :test #'equal))
-    (setq size (max 1 (/ (+ (* 10 (length bloom-paths)) 7) 8))
+    (setq size (if (or (null bloom-paths) (> (length bloom-paths) 512))
+                   1
+                 (max 1 (/ (+ (* 10 (length bloom-paths)) 7) 8)))
           bits (* size 8) filter (make-string size 0))
+    (when (> (length bloom-paths) 512) (setq filter (make-string 1 #xff)))
     (dolist (path bloom-paths)
       (let* ((bytes (if (multibyte-string-p path)
                         (encode-coding-string path 'utf-8 t)
@@ -309,6 +313,19 @@
         (split-string (ngit-native-read-file chain (ngit-native-file-size chain)) "\n" t)
       nil)))
 
+(defun ngit-commit-graph--has-chunk-p (path chunk)
+  "Whether commit-graph PATH contains CHUNK in its chunk table."
+  (when (file-exists-p path)
+    (let* ((size (ngit-native-file-size path))
+           (data (ngit-native-read-file path size))
+           (count (and (>= size 8) (aref data 6)))
+           (i 0) found)
+      (while (and count (< i count) (not found)
+                  (<= (+ 12 (* 12 i)) size))
+        (setq found (equal (substring data (+ 8 (* 12 i)) (+ 12 (* 12 i))) chunk)
+              i (1+ i)))
+      found)))
+
 (defun ngit-commit-graph--write-split (repo object-dir selected &optional changed-paths replace)
   (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
          (chain-file (expand-file-name "commit-graph-chain" dir))
@@ -502,6 +519,7 @@
     (cond
      ((equal sub "write")
       (let ((source nil) (roots nil) (append-graph nil) (changed-paths nil)
+            (changed-paths-set nil)
             (split nil) (split-replace nil)
             (max-new-filters nil)
             (object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
@@ -530,8 +548,9 @@
                   ((or (equal arg "--changed-paths")
                        (and (string-prefix-p "--" arg) (> (length arg) 2)
                             (string-prefix-p (substring arg 2) "changed-paths")))
-                   (setq changed-paths t))
-                  ((equal arg "--no-changed-paths") (setq changed-paths nil))
+                   (setq changed-paths t changed-paths-set t))
+                  ((equal arg "--no-changed-paths")
+                   (setq changed-paths nil changed-paths-set t))
                   ((or (equal arg "--max-new-filters")
                        (string-prefix-p "--max-new-filters=" arg))
                    (setq max-new-filters
@@ -582,6 +601,16 @@
                    (ngit--die-with 129 "")))))
         (let* ((graph-path (expand-file-name "info/commit-graph" object-dir))
                (old-oids (and append-graph (ngit-commit-graph--file-oids graph-path))))
+        (unless changed-paths-set
+          (setq changed-paths
+                (or (ngit-commit-graph--has-chunk-p graph-path "BIDX")
+                    (seq-some
+                     (lambda (hash)
+                       (ngit-commit-graph--has-chunk-p
+                        (expand-file-name
+                         (concat "info/commit-graphs/graph-" hash ".graph") object-dir)
+                        "BIDX"))
+                     (ngit-commit-graph--split-hashes object-dir)))))
         (ignore max-new-filters)
         (when old-oids
           (setq roots (append old-oids roots))
@@ -638,7 +667,17 @@
                                       commits)))
                       (ngit-commit-graph--write-split
                        repo object-dir commits changed-paths split-replace)))
-                (ngit-commit-graph--write-locked repo graph-path data)))))
+                (ngit-commit-graph--write-locked repo graph-path data))
+          ;; A successful monolithic write supersedes the split chain. Remove
+          ;; the chain first so readers never follow layers being retired.
+          (when (and commits (not split))
+            (let* ((split-dir (expand-file-name "info/commit-graphs" object-dir))
+                   (chain (expand-file-name "commit-graph-chain" split-dir)))
+              (when (file-exists-p chain) (ngit-delete-file chain))
+              (when (file-directory-p split-dir)
+                (dolist (path (directory-files split-dir t
+                                               "\\`graph-[0-9a-f]+\\.graph\\'"))
+                  (ngit-delete-file path))))))))
         0)))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))

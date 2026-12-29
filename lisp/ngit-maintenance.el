@@ -59,7 +59,7 @@
     ("commit-graph"
      (unless auto
        (require 'ngit-commit-graph)
-       (ngit-cmd-commit-graph repo '("write" "--reachable" "--split"))))
+       (ngit-cmd-commit-graph repo '("write" "--split"))))
     ("prefetch"
      ;; A repository without remotes has nothing to prefetch.  The actual
      ;; fetch path remains ngit's own transport implementation.
@@ -91,10 +91,7 @@
      (unless auto (ngit-cmd-pack-refs repo '("--all" "--prune"))))
     ("gc"
      (ngit-cmd-gc repo (append (and auto '("--auto"))
-                              (and quiet '("--quiet"))))
-     (unless auto
-       (require 'ngit-commit-graph)
-       (ngit-cmd-commit-graph repo '("write" "--reachable"))))
+                              (and quiet '("--quiet")))))
     (_ (ngit--die-with 129 "error: '%s' is not a valid task" task))))
 
 (defun ngit-maintenance--enabled-tasks (repo)
