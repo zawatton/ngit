@@ -220,6 +220,9 @@ def main():
                 if not os.path.isfile(os.path.join(nd, ".git", "rebase-merge", "apply-backend")):
                     print("seed %d case %d: apply backend marker missing before continue" %
                           (seed, cases), file=sys.stderr)
+                if args.keep:
+                    shutil.copytree(os.path.join(nd, ".git", "rebase-merge"),
+                                    os.path.join(root, "ngit-state-before-continue"))
                 abort_g, abort_n = os.path.join(root, "abort-g"), os.path.join(root, "abort-n")
                 shutil.copytree(gd, abort_g); shutil.copytree(nd, abort_n)
                 # Resolve the same conflicted path in each copy and continue.

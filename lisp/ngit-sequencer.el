@@ -308,7 +308,10 @@ COMMITTER is nil unless it takes the author's date."
          (index-file (ngit-index-file repo))
          (message-file (ngit--merge-file repo "COMMIT_EDITMSG"))
          (ngit-commit-replay-action
-          (cond (rebase (concat (ngit-rebase-action) (if continued " (continue)" (concat " (" (or ngit-rebase-step-name "pick") ")"))))
+          (cond (rebase (concat (ngit-rebase-action)
+                                (if (and continued ngit-rebase-apply-backend) " (pick)"
+                                  (if continued " (continue)"
+                                    (concat " (" (or ngit-rebase-step-name "pick") ")")))))
                 (continued (if (equal action "cherry-pick") "commit (cherry-pick)" "commit"))
                 (t action)))
          (ngit-commit-replay-date (if rebase
@@ -376,7 +379,7 @@ COMMITTER is nil unless it takes the author's date."
           (ngit--die-with 128 "error: 'prepare-commit-msg' hook failed\nfatal: %s failed"
                           action))))
       ;; `rebase --continue' lets the message be edited, as `commit -e' does.
-      (when (and continued rebase)
+      (when (and continued rebase (not ngit-rebase-apply-backend))
         (require 'ngit-editor)
         (unless (= (ngit-editor-run repo message-file) 0)
           (ngit-native-write-stderr "Please supply the message using either -m or -F option.\n")
@@ -386,8 +389,9 @@ COMMITTER is nil unless it takes the author's date."
                                           (and continued author)
                                           (list message-file)) 0))
         (ngit--die-with 1 ""))
-      (setq message (ngit-commit-clean-hook-message
-                     repo (ngit--read-file message-file) (and template t)))
+      (unless (and rebase ngit-rebase-apply-backend)
+        (setq message (ngit-commit-clean-hook-message
+                       repo (ngit--read-file message-file) (and template t))))
       (when (and continued rebase (string-match-p "\\`[ \t\n\r]*\\'" message))
         (ngit-native-write-stderr "Aborting commit due to empty commit message.\n")
         (throw 'ngit-seq-commit-result 1)))
