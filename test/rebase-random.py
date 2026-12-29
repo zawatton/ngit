@@ -143,6 +143,7 @@ def main():
             env.update(HOME=home, LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
                        GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example",
                        GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example",
+                       GIT_EDITOR="true",
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             source = os.path.join(root, "source")
@@ -216,19 +217,54 @@ def main():
                 if args.keep:
                     print(root, file=sys.stderr)
             if mode == "conflict":
+                if not os.path.isfile(os.path.join(nd, ".git", "rebase-merge", "apply-backend")):
+                    print("seed %d case %d: apply backend marker missing before continue" %
+                          (seed, cases), file=sys.stderr)
+                abort_g, abort_n = os.path.join(root, "abort-g"), os.path.join(root, "abort-n")
+                shutil.copytree(gd, abort_g); shutil.copytree(nd, abort_n)
+                # Resolve the same conflicted path in each copy and continue.
+                # The apply backend keeps this behavior across the command
+                # boundary, so this also exercises persisted backend state.
+                for path, exe in ((gd, GIT), (nd, ngit)):
+                    with open(os.path.join(path, "base"), "w") as f:
+                        f.write("resolved\n")
+                    run([exe, "add", "base"], path, env)
+                continued = [run([GIT, "rebase", "--continue"], gd, env),
+                             run([ngit, "rebase", "--continue"], nd, env)]
+                cont_indexes = [run([GIT, "ls-files", "--stage"], path, env)
+                                for path in (gd, nd)]
+                cont_objects = [object_inventory(exe, path, env)
+                                for exe, path in ((GIT, gd), (ngit, nd))]
+                cont_refs = [ref_inventory(exe, path, env)
+                             for exe, path in ((GIT, gd), (ngit, nd))]
+                if (continued[0] != continued[1] or tree_digest(gd) != tree_digest(nd)
+                        or cont_indexes[0] != cont_indexes[1]
+                        or cont_objects[0] != cont_objects[1]
+                        or cont_refs[0] != cont_refs[1]):
+                    differences += 1
+                    print("seed %d case %d: continue after conflict differs; exit %d/%d, stdout %s, stderr %s, tree %s, index %s, objects %s, refs %s" %
+                          (seed, cases, continued[0][0], continued[1][0],
+                           continued[0][1] == continued[1][1],
+                           continued[0][2] == continued[1][2],
+                           tree_digest(gd) == tree_digest(nd),
+                           cont_indexes[0] == cont_indexes[1],
+                           cont_objects[0] == cont_objects[1],
+                           cont_refs[0] == cont_refs[1]), file=sys.stderr)
+                    print("continue git=%r ngit=%r" %
+                          (continued[0][1], continued[1][1]), file=sys.stderr)
                 # A stopped apply rebase must still be abortable.  Compare
                 # the command and the complete repository after that step;
                 # this catches state that is invisible in the initial output.
-                aborted = [run([GIT, "rebase", "--abort"], gd, env),
-                           run([ngit, "rebase", "--abort"], nd, env)]
+                aborted = [run([GIT, "rebase", "--abort"], abort_g, env),
+                           run([ngit, "rebase", "--abort"], abort_n, env)]
                 abort_indexes = [run([GIT, "ls-files", "--stage"], path, env)
-                                 for path in (gd, nd)]
+                                 for path in (abort_g, abort_n)]
                 abort_objects = [object_inventory(exe, path, env)
-                                 for exe, path in ((GIT, gd), (ngit, nd))]
+                                 for exe, path in ((GIT, abort_g), (ngit, abort_n))]
                 abort_refs = [ref_inventory(exe, path, env)
-                              for exe, path in ((GIT, gd), (ngit, nd))]
+                              for exe, path in ((GIT, abort_g), (ngit, abort_n))]
                 abort_mismatch = (aborted[0] != aborted[1]
-                                  or tree_digest(gd) != tree_digest(nd)
+                                  or tree_digest(abort_g) != tree_digest(abort_n)
                                   or abort_indexes[0] != abort_indexes[1]
                                   or abort_objects[0] != abort_objects[1]
                                   or abort_refs[0] != abort_refs[1])

@@ -340,7 +340,8 @@ COMMITTER is nil unless it takes the author's date."
             root (or (ngit-ct-root index) (ngit-ct-new))
             tree (ngit-ct-update repo root entries)))
     (when (or continued (ngit-hook-exists-p repo "prepare-commit-msg"))
-      (ngit--merge-write repo "COMMIT_EDITMSG" (if continued (or template message) message))
+      (unless (and rebase ngit-rebase-apply-backend)
+        (ngit--merge-write repo "COMMIT_EDITMSG" (if continued (or template message) message)))
       (when (/= (if (and continued rebase)
                     (ngit-seq-run-rebase-commit-hook
                      repo "prepare-commit-msg" index-file author
@@ -1043,6 +1044,7 @@ when the command fails before committing; return 2."
         (ngit-rebase-todo-finish-refs repo))
       (when ngit-rebase-apply-backend
         (ngit-seq-remove repo "AUTO_MERGE"))
+      (ngit-seq-remove repo "REBASE_HEAD")
       (ngit-seq-remove repo "rebase-merge"))
     0))
 
@@ -1480,7 +1482,9 @@ TODO is the list as it was before LINE was taken from it."
 (defun ngit-rebase-control (repo control)
   (unless (file-directory-p (ngit--merge-file repo "rebase-merge"))
     (ngit--die "fatal: no rebase in progress"))
-  (let ((head (ngit-resolve-ref repo "HEAD"))
+  (let ((ngit-rebase-apply-backend
+         (ngit-rebase-value repo "apply-backend"))
+        (head (ngit-resolve-ref repo "HEAD"))
         (original (ngit-rebase-value repo "orig-head"))
         (ref (ngit-rebase-value repo "head-name")))
     (cond
@@ -1550,15 +1554,22 @@ TODO is the list as it was before LINE was taken from it."
                        "In both cases, once you're done, continue with:\n\n"
                        "  git rebase --continue\n")))
           (when (and hex (ngit-diff-tree-index repo (ngit-seq-tree repo head)))
-            (let* ((message (ngit-seq-read repo "rebase-merge/message"))
+            (when ngit-rebase-apply-backend
+              (ngit--emit (concat "Applying: "
+                                  (ngit--subject-of repo hex) "\n")))
+            (let* ((message (if ngit-rebase-apply-backend
+                                (concat (ngit--subject-of repo hex) "\n")
+                              (ngit-seq-read repo "rebase-merge/message")))
                    (author (ngit--c-author (ngit-seq-commit-object repo hex)))
-                   (template (ngit-rebase-continue-template repo message author))
+                   (template (unless ngit-rebase-apply-backend
+                               (ngit-rebase-continue-template repo message author)))
                    (hook-root (aref (ngit--hook-root-info repo) 0))
                    (saved-author-env
                     (and hook-root
                          (mapcar (lambda (name) (cons name (getenv name)))
                                  '("GIT_AUTHOR_NAME" "GIT_AUTHOR_EMAIL" "GIT_AUTHOR_DATE"))))
-                   (status (ngit-seq-commit repo hex "cherry-pick" message nil t t template)))
+                   (status (ngit-seq-commit repo hex "cherry-pick" message
+                                            ngit-rebase-apply-backend t t template)))
               (dolist (entry saved-author-env)
                 (ngit-hook-setenv (car entry) (cdr entry)))
               (unless (= status 0)
@@ -1980,6 +1991,8 @@ TODO is the list as it was before LINE was taken from it."
                                 (ngit-seq-tree repo onto))))
           (setq write-options
                 (lambda ()
+                  (when apply-backend
+                    (ngit-rebase-write repo "apply-backend" "t\n"))
                   (when squash-onto
                     (ngit-rebase-write repo "squash-onto" (concat squash-onto "\n")))
                   (when quiet (ngit-rebase-write repo "quiet" (if (or interactive rebase-merges (eq empty 'stop)) "" "t\n")))
