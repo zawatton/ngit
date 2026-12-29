@@ -985,6 +985,7 @@ DEPTH BASE-OID CRC]."
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
          (head (ngit-native-read-bytes path 0 12)))
+    (when (< size (+ 12 hash-width)) (error "fatal: early EOF"))
     (unless (and (>= size (+ 12 hash-width)) (string= (substring head 0 4) "PACK")
                  (= (ngit--be32 head 4) 2))
       (error "fatal: pack is not a version 2 pack file"))
@@ -1154,12 +1155,21 @@ DEPTH BASE-OID CRC]."
   (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8) "[\r\n]+" t))
 
 (defun ngit-pack--revision-set (repo lines all)
-  (let (positive negative)
+  (let (positive negative (negative-mode nil))
     (when all (setq positive (ngit-pack-roots repo)))
     (dolist (line lines)
-      (if (string-prefix-p "^" line)
-          (push (ngit-rev-parse repo (substring line 1)) negative)
-        (push (ngit-rev-parse repo line) positive)))
+      (cond
+       ((equal line "--not") (setq negative-mode (not negative-mode)))
+       ((equal line "--all") (ngit--die "fatal: not a rev '--all'"))
+       (t
+        (let* ((caret (string-prefix-p "^" line))
+               (rev (if caret (substring line 1) line))
+               (hex (condition-case nil
+                        (ngit-rev-parse repo rev)
+                        (error (ngit--die "fatal: bad revision '%s'" line)))))
+          (if (if negative-mode (not caret) caret)
+              (push hex negative)
+            (push hex positive))))))
     (let ((drop (make-hash-table :test 'equal)) out)
       (dolist (hex (ngit-pack-reachable repo negative)) (puthash hex t drop))
       (dolist (hex (ngit-pack-reachable repo positive))
@@ -1167,12 +1177,23 @@ DEPTH BASE-OID CRC]."
       (nreverse out))))
 
 (defun ngit-cmd-pack-objects (repo args)
-  (let ((stdout nil) (revs nil) (all nil) (window 10) (depth 50) base)
+  (let ((stdout nil) (revs nil) (all nil) (window 10) (depth 50)
+        (thin nil) (unpacked nil) (filter nil) (include-tag nil) base)
     (while args
       (let ((a (pop args)))
         (cond ((string= a "--stdout") (setq stdout t))
               ((string= a "--revs") (setq revs t))
               ((string= a "--all") (setq all t))
+              ((string= a "-q") nil)
+              ((string= a "--thin") (setq thin t))
+              ((member a '("--unpacked" "--incremental")) (setq unpacked t))
+              ((string= a "--include-tag") (setq include-tag t))
+              ((member a '("--local" "--non-empty" "--keep-true-parents"
+                           "--no-reuse-delta" "--delta-base-offset")) nil)
+              ((string-prefix-p "--filter=" a) (setq filter (substring a 9)))
+              ((string= a "--filter")
+               (setq filter (or (pop args)
+                                (ngit--die-with 129 "error: option '--filter' requires a value"))))
               ((string-prefix-p "--window=" a) (setq window (string-to-number (substring a 9))))
               ((string= a "--window") (setq window (string-to-number (pop args))))
               ((string-prefix-p "--depth=" a) (setq depth (string-to-number (substring a 8))))
@@ -1181,15 +1202,40 @@ DEPTH BASE-OID CRC]."
               (base (ngit--die "fatal: too many pack base names"))
               (t (setq base a)))))
     (unless (or stdout base) (ngit--die "fatal: pack-objects requires a base name or --stdout"))
+    (when (and thin (not stdout))
+      (ngit--die "fatal: --thin cannot be used to build an indexable pack"))
     (let* ((lines (ngit-pack--stdin-lines))
            ;; --all names all refs for the revision walker even when the
            ;; redundant --revs spelling is omitted; unreachable objects are
            ;; not selected.
            (oids (if (or revs all) (ngit-pack--revision-set repo lines all) lines))
+           (_ (when unpacked
+                (let ((loose (make-hash-table :test 'equal)))
+                  (dolist (oid (ngit-pack-loose-oids repo)) (puthash oid t loose))
+                  (setq oids (seq-filter (lambda (oid) (gethash oid loose)) oids)))))
+           (_ (when include-tag
+                (let ((selected (make-hash-table :test 'equal)) tags)
+                  (dolist (oid oids) (puthash oid t selected))
+                  (dolist (ref (ngit-list-refs repo))
+                    (when (string-prefix-p "refs/tags/" (car ref))
+                      (let ((obj (condition-case nil
+                                     (ngit-read-object repo (ngit-unhex (nth 1 ref)))
+                                   (error nil))))
+                        (when (and obj (eq (car obj) 'tag)
+                                   (gethash (ngit-peel repo (nth 1 ref) nil) selected))
+                          (push (nth 1 ref) tags)))))
+                  (setq oids (append oids (nreverse tags))))))
+           (_ (when filter
+                (require 'ngit-filter-spec)
+                (setq oids
+                      (car (ngit-filter-spec-apply
+                            repo oids nil (ngit-filter-spec-parse filter))))))
            (prefix (or base (make-temp-file "ngit-pack-stdout-")))
            (_ (when (and stdout (file-exists-p prefix)) (ngit-delete-file prefix)))
            (hex (ngit-pack-write repo oids prefix window depth nil (and stdout 'temporary)))
            (path (concat prefix "-" hex ".pack")))
+      (unless stdout
+        (ngit-pack--write-reverse-index repo (concat prefix "-" hex ".idx")))
       (if stdout
           (unwind-protect
               (ngit-pack--copy-range path 1 0 (ngit-native-file-size path))
@@ -1203,14 +1249,22 @@ DEPTH BASE-OID CRC]."
   (when (member "-h" args)
     (ngit-native-write-stderr ngit-pack--index-pack-usage)
     (ngit--die-with 129 ""))
-  (let ((stdin nil) (fix-thin nil) (rev-index t) path)
+  (let ((stdin nil) (fix-thin nil) (rev-index t) (keep-message nil)
+        (max-input-size nil) path)
     (dolist (a args)
       (cond ((string= a "--")
              (ngit-native-write-stderr ngit-pack--index-pack-usage)
              (ngit--die-with 129 ""))
             ((string= a "--stdin") (setq stdin t))
+            ((string= a "--keep") (setq keep-message "keep"))
+            ((string-prefix-p "--keep=" a) (setq keep-message (substring a 7)))
             ((and (string-prefix-p "--" a) (string-prefix-p a "--fix-thin"))
              (setq fix-thin t))
+            ((string-prefix-p "--max-input-size=" a)
+             (setq max-input-size (string-to-number (substring a 17))))
+            ((string= a "--max-input-size")
+             (setq max-input-size (string-to-number (or (pop args) "0"))))
+            ((member a '("-v" "--verbose")) nil)
             ((member a '("--no-rev-index" "--rev-index"))
              (setq rev-index (string= a "--rev-index")))
             ((member a '("--strict")) nil)
@@ -1240,6 +1294,10 @@ DEPTH BASE-OID CRC]."
               (progn
                 (ngit-pack--copy-stdin-raw fd)
                 (ngit-native-fd-close fd) (setq fd nil)
+                (when (and max-input-size
+                           (> (ngit-native-file-size tmp) max-input-size))
+                  (ngit--die "fatal: pack exceeds maximum allowed size (%d bytes)"
+                             max-input-size))
                 (when fix-thin (ngit-pack--fix-thin tmp repo))
                 ;; Validate and build the index entirely under temporary
                 ;; names before publishing either file.
@@ -1255,6 +1313,11 @@ DEPTH BASE-OID CRC]."
                   (if (file-exists-p pack) (ngit-delete-file tmp) (ngit-rename-file tmp pack))
                   (ngit-rename-file tmp-idx idx t)
                   (when rev-index (ngit-pack--write-reverse-index repo idx))
+                  (when keep-message
+                    (let ((keep-file (concat (file-name-sans-extension pack) ".keep")))
+                      (unless (file-exists-p keep-file)
+                        (ngit-write-file keep-file (concat keep-message "\n")
+                                         nil nil #o444))))
                   (ngit--emit "pack\t" hex "\n")))
             (when fd (ngit-native-fd-close fd))
             (when (file-exists-p tmp) (ngit-delete-file tmp))
@@ -1263,6 +1326,10 @@ DEPTH BASE-OID CRC]."
       (let* ((idx (concat (substring path 0 -5) ".idx"))
              (result (ngit-pack--index-pack path idx)))
         (when rev-index (ngit-pack--write-reverse-index repo idx))
+        (when keep-message
+          (let ((keep-file (concat (file-name-sans-extension path) ".keep")))
+            (unless (file-exists-p keep-file)
+              (ngit-write-file keep-file (concat keep-message "\n") nil nil #o444))))
         (ngit--emit (car result) "\n")))
     0))
 
