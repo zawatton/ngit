@@ -895,7 +895,9 @@
           (when (and (or (and nested-tag (not mark-tags))
                          (and tag path-items (or (not mark) (not exact-mark))))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
-            (let ((nested-mark (and nested-tag exact-mark (not path-items))))
+            (let ((nested-mark
+                   (and nested-tag exact-mark
+                        (or (not path-items) (not reference-excluded-parents)))))
               (when (or (null all-tag-error)
                         (and nested-mark (not (nth 4 all-tag-error)))
                         (and (not (nth 4 all-tag-error))
