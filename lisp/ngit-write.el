@@ -150,9 +150,9 @@ With MODE, set final permissions after writing, before the rename."
                                          ".mtimes")))))
                     (ngit--all-packs repo))))))
 
-(defun ngit-write-object (repo type data &optional dry-run)
-  "Store DATA as a loose object of TYPE (a string); return its 20-byte name.
-With DRY-RUN, only compute the name."
+(defun ngit-write-object (repo type data &optional dry-run force-loose)
+  "Store DATA as a loose object of TYPE and return its binary name.
+DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
   (let* ((data (string-as-unibyte data))
          (obj (concat (string-as-unibyte
                        (format "%s %d\0" type (length data))) data))
@@ -170,7 +170,7 @@ With DRY-RUN, only compute the name."
       (puthash bin (cons type data) ngit--dry-object-data))
     ;; Cruft packs track per-object timestamps, so a new write needs a
     ;; loose copy to record the object's new lifetime.
-    (unless (or dry-run (ngit--object-in-ordinary-pack-p repo bin)
+    (unless (or dry-run (and (not force-loose) (ngit--object-in-ordinary-pack-p repo bin))
                 (ngit--find-loose-path repo hex))
       (let* ((shared (ngit-repo-shared-mode repo))
              (path (ngit--loose-path repo hex))

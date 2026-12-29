@@ -270,6 +270,19 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
+        if case == "repack-unpack-retiring-cruft":
+            blob = run(GIT, ref, ["hash-object", "-w", "--stdin"], b"unreachable in a cruft pack")
+            blob.check_returncode()
+            oid = blob.stdout.decode().strip()
+            loose = Path(ref, ".git", "objects", oid[:2], oid[2:])
+            os.utime(loose, (1600000000, 1600000000))
+            run(GIT, ref, ["repack", "--cruft", "-d", "-q"]).check_returncode()
+            for mtimes in Path(ref, ".git", "objects", "pack").glob("*.mtimes"):
+                path = mtimes.with_suffix(".pack")
+                os.utime(path, (1600002000, 1600002000))
+            assert not loose.exists()
+            shutil.rmtree(ngit)
+            shutil.copytree(ref, ngit)
         if case == "gc-partial-bare-sequence":
             source = os.path.join(outer, "partial-source")
             shutil.copytree(base, source)
@@ -524,6 +537,12 @@ def main():
         ngit_state = state(ngit)
         same = ((a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr)
                 and ref_state == ngit_state)
+        if case == "repack-unpack-retiring-cruft":
+            paths = [Path(repo, ".git", "objects", oid[:2], oid[2:]) for repo in (ref, ngit)]
+            mtimes = [path.stat().st_mtime if path.is_file() else None for path in paths]
+            if mtimes != [1600002000, 1600002000]:
+                same = False
+                print("unpacked modification times: " + repr(mtimes), file=sys.stderr)
         if not same:
             failures += 1
             print("FAIL " + case + " " + repr(command[1:]), file=sys.stderr)
