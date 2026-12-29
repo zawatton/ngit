@@ -616,6 +616,16 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                     (puthash i t selected)
                     (setq total (+ total size))))
                 (setq i (1+ i))))))
+          ;; A pack produced by maintenance's loose-objects task is a stable
+          ;; separate pack family.  It remains indexed, but incremental MIDX
+          ;; repacks do not absorb or remove it.
+          (let (indices)
+            (maphash (lambda (index _value) (push index indices)) selected)
+            (dolist (index indices)
+              (let* ((pack (nth index packs))
+                     (base (file-name-sans-extension (aref pack 1))))
+                (when (string-prefix-p "loose-" (file-name-nondirectory base))
+                  (remhash index selected)))))
           (when (if geometric (> (hash-table-count selected) 1)
                   (> (hash-table-count selected) 1))
             (dotimes (i count)

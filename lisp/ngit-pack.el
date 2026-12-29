@@ -420,7 +420,7 @@ a large Lisp-string-to-native copy for blobs."
 (defun ngit-pack--compression-level (repo)
   (or ngit-pack--compression-level-override
   (ngit-config-compression-level repo "pack.compression"
-                   (ngit-config-compression-level repo "core.compression" 1))))
+                   (ngit-config-compression-level repo "core.compression" 6))))
 
 ;;;; Delta creation (diff-delta.c)
 

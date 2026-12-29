@@ -207,7 +207,8 @@
 (defun ngit-maint--remove-pack (base)
   ;; A .keep file protects its pack from both repacking and deletion.  The
   ;; writer may still duplicate its reachable objects, which is harmless.
-  (unless (or (file-exists-p (concat base ".keep"))
+  (unless (or (string-prefix-p "loose-" (file-name-nondirectory base))
+              (file-exists-p (concat base ".keep"))
               (equal base ngit-maint--kept-pack))
     ;; The mark goes last: a promisor pack must never be seen unmarked.
     (dolist (ext '(".pack" ".idx" ".rev" ".bitmap" ".mtimes" ".promisor"))

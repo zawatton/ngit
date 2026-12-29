@@ -29,15 +29,6 @@
   '("commit-graph" "prefetch" "loose-objects" "incremental-repack"
     "pack-refs" "gc"))
 
-(defvar ngit-maintenance--midx-created-in-run nil
-  "Non-nil when a MIDX was created during the current maintenance run.")
-(defvar ngit-maintenance--gc-ran-in-run nil
-  "Non-nil when gc already ran in this maintenance invocation.")
-(defvar ngit-maintenance--incremental-ran-in-run nil
-  "Non-nil when incremental-repack already ran in this invocation.")
-(defvar ngit-maintenance--incremental-before-gc nil
-  "Non-nil when incremental-repack ran before gc in this invocation.")
-
 (defun ngit-maintenance--error (message &optional status)
   (ngit-native-write-stderr message)
   (or status 129))
@@ -84,9 +75,7 @@
             (configured (ngit-config-get repo "maintenance.incremental-repack.auto"))
             (threshold (if configured (string-to-number configured) 10)))
        (if packs
-           (when (and (not (and ngit-maintenance--gc-ran-in-run
-                                (= (length packs) 1)))
-                      (or (not auto) (> (length packs) threshold)))
+           (when (or (not auto) (> (length packs) threshold))
              (require 'ngit-multi-pack-index)
              (ngit-cmd-multi-pack-index repo '("write"))
              (let* ((sizes
@@ -126,10 +115,7 @@
        ;; the pack set left by gc, not the repository's pre-gc cached indexes.
        (aset repo 3 nil)
        (ngit--midx-forget repo)
-       (clrhash ngit-native--sizes)
-       (when ngit-maintenance--incremental-ran-in-run
-         (setq ngit-maintenance--incremental-before-gc t))
-       (setq ngit-maintenance--gc-ran-in-run t)))
+       (clrhash ngit-native--sizes)))
     (_ (ngit--die-with 129 "error: '%s' is not a valid task" task))))
 
 (defun ngit-maintenance--enabled-tasks (repo)
@@ -137,8 +123,7 @@
   (let* ((incremental (equal (ngit-config-get repo "maintenance.strategy")
                              "incremental"))
          (defaults (if incremental
-                       '("commit-graph" "prefetch" "loose-objects"
-                         "incremental-repack" "pack-refs")
+                       '("commit-graph" "prefetch" "incremental-repack")
                      '("gc"))))
     (seq-filter
      (lambda (task)
@@ -166,14 +151,18 @@
 
 (defun ngit-maintenance--loose-objects (repo)
   "Pack loose objects and remove loose duplicates already in packs."
+  (require 'ngit-pack)
   (let* ((objects (ngit--objects-dir repo))
-         (packs (expand-file-name "pack" objects)))
+         (packs (expand-file-name "pack" objects))
+         (ngit-pack--compression-level-override
+          (ngit-config-compression-level
+           repo "pack.compression"
+           (ngit-config-compression-level repo "core.compression" 6))))
     ;; Prune duplicates from existing packs before writing the new loose pack;
     ;; Git leaves those newly packed loose files in place for a later run.
     (ngit-maint--prune-packed repo nil)
     (let ((loose (ngit-pack-loose-oids repo)))
     (when loose
-      (require 'ngit-pack)
       (let* ((base (expand-file-name "pack/loose" objects))
              (sha (ngit-pack-write repo loose base))
              (idx (concat base "-" sha ".idx")))
@@ -183,14 +172,7 @@
 
 (defun ngit-maintenance--run (repo args)
   (catch 'ngit-maintenance-help
-    (let ((auto nil) (quiet nil) (detach nil) tasks schedule
-          (midx-at-start
-           (file-exists-p (expand-file-name "pack/multi-pack-index"
-                                            (ngit--objects-dir repo))))
-          (ngit-maintenance--midx-created-in-run nil)
-          (ngit-maintenance--gc-ran-in-run nil)
-          (ngit-maintenance--incremental-ran-in-run nil)
-          (ngit-maintenance--incremental-before-gc nil))
+    (let ((auto nil) (quiet nil) (detach nil) tasks schedule)
     (while args
       (let ((arg (ngit-maintenance--expand-option
                   (pop args)
@@ -231,7 +213,7 @@
     (when schedule
       (unless (member schedule '("hourly" "daily" "weekly" "monthly" "on-ac" "never"))
         (ngit--die-with 129 "fatal: invalid schedule: %s" schedule)))
-    (let ((selected (or (seq-uniq (nreverse tasks) #'equal)
+    (let ((selected (or (seq-uniq tasks #'equal)
                         (ngit-maintenance--enabled-tasks repo)))
           ran)
       (dolist (task selected)
@@ -248,19 +230,7 @@
           (ngit-maintenance--task
            repo task (or auto (and schedule (equal task "incremental-repack")))
            quiet)
-          (when (equal task "incremental-repack")
-            (setq ngit-maintenance--incremental-ran-in-run t))
-          (when (and (not midx-at-start)
-                     (file-exists-p (expand-file-name "pack/multi-pack-index"
-                                                      (ngit--objects-dir repo))))
-            (setq ngit-maintenance--midx-created-in-run t))))
-      (when (and ngit-maintenance--incremental-before-gc
-                 (not (file-exists-p
-                       (expand-file-name "pack/multi-pack-index"
-                                         (ngit--objects-dir repo))))
-                 (ngit-repo-packs repo))
-        (require 'ngit-multi-pack-index)
-        (ngit-cmd-multi-pack-index repo '("write")))
+          ))
       0)))))
 
 (defun ngit-maintenance--config-env (path function)
