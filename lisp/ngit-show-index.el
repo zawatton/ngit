@@ -72,9 +72,24 @@
                   (and (not v2) (> (+ offset-at (* count (+ 4 hash-size))
                                    (* hash-size 2)) len)))
           (if (< count 0)
-              (ngit--die "fatal: unable to read header")
+              (ngit--die (if (< len 8) "fatal: unable to read header"
+                           "fatal: unable to read index"))
             (ngit--die "fatal: corrupt pack index")))
         (when v2
+          (let* ((names-end (+ hash-at (* count hash-size)))
+                 (crc-end (+ names-end (* count 4)))
+                 (offset-end (+ crc-end (* count 4))))
+            (when (< len names-end)
+              (ngit--die "fatal: unable to read sha1 %d/%d"
+                         (max 0 (/ (- len hash-at) hash-size)) count))
+            (when (< len crc-end)
+              (ngit--die "fatal: unable to read crc %d/%d"
+                         (max 0 (/ (- len names-end) 4)) count))
+            (when (< len offset-end)
+              (ngit--die (if (= hash-size 32)
+                            "fatal: unable to read 32b offset %d/%d"
+                          "fatal: unable to read offset %d/%d")
+                         (max 0 (/ (- len crc-end) 4)) count)))
           (while (< i count)
             (when (>= (ngit-show-index--u32 data (+ offset-at (* i 4))) #x80000000)
               (setq large-count (max large-count
