@@ -562,10 +562,6 @@
                    (when (and (> mode 0) (< mode #o100000))
                      (setq mode (logior mode #o100000)))
                    (puthash path (cons mode (ngit-unhex oid)) entries)))))
-      (when invalid-after-files
-        (ngit-fast-import--fatal-crash
-         repo input (format "fatal: Unsupported command: %s"
-                            (ngit-fast-import--command-text invalid-after-files))))
       (setq tree (ngit-hex (ngit-fast-import--tree-write-flat repo entries "")))
       (let* ((parents (append (and parent (list parent))
                               (mapcar (lambda (value)
@@ -583,6 +579,10 @@
             ngit-fast-import--commit-count (1+ ngit-fast-import--commit-count))
       (unless invalid-after-files
         (ngit-fast-import--update-commit-ref repo ref hex))
+      (when invalid-after-files
+        (ngit-fast-import--fatal-crash
+         repo input (format "fatal: Unsupported command: %s"
+                            (ngit-fast-import--command-text invalid-after-files))))
       pos))))
 
 (defun ngit-fast-import--reset (repo input pos ref)
