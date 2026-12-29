@@ -717,9 +717,9 @@
                 (setq changes (nreverse selected))))
             (setq changes
                   (append
-                   (seq-remove (lambda (change) (memq (aref change 1) '(?C ?R))) changes)
+                   (seq-filter (lambda (change) (= (aref change 1) ?R)) changes)
                    (seq-filter (lambda (change) (= (aref change 1) ?C)) changes)
-                   (seq-filter (lambda (change) (= (aref change 1) ?R)) changes)))
+                   (seq-remove (lambda (change) (memq (aref change 1) '(?C ?R))) changes)))
             (dolist (change changes)
               (when (and (= (aref change 1) ?C) (aref change 8))
                 (puthash (aref change 8) t copy-source-paths)))
