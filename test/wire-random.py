@@ -150,6 +150,8 @@ def one(seed, case, ngit, git, home, keep):
     daemon = None
     try:
         command = rng.choice(["ls-remote", "clone", "fetch", "push"])
+        push_default = None
+        protocol_version = "0"
         port_sock = socket.socket()
         port_sock.bind(("127.0.0.1", 0))
         port = port_sock.getsockname()[1]
@@ -194,7 +196,8 @@ def one(seed, case, ngit, git, home, keep):
                 detail += " folder=" + root
             return False, detail, "server"
         url = "git://127.0.0.1:%d/repo.git" % port
-        client_env = dict(ENV, HOME=home, GIT_TEST_PROTOCOL_VERSION=rng.choice(["0", "2"]))
+        protocol_version = rng.choice(["0", "2"])
+        client_env = dict(ENV, HOME=home, GIT_TEST_PROTOCOL_VERSION=protocol_version)
         native_env = dict(client_env, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0")
         if command == "ls-remote":
             options = list(rng.choice(OPTIONS))
@@ -261,6 +264,7 @@ def one(seed, case, ngit, git, home, keep):
             work = os.path.join(root, "work")
             default_mode = rng.choice([None, "nothing", "matching", "current",
                                        "upstream", "simple"])
+            push_default = default_mode
             ref_args = [sys.executable, REAP, git, "-C", work]
             ngit_args = [ngit, "-C", work]
             if default_mode:
@@ -305,8 +309,8 @@ def one(seed, case, ngit, git, home, keep):
         after = snapshot(root)
         same = (ref.returncode == ngit_run.returncode and ref.stdout == ngit_run.stdout
                 and ref_error == ngit_run.stderr and same_state and before == after)
-        detail = ("command=%s options=%r git=(%d,%r,%r) ngit=(%d,%r,%r)" %
-                  (command, options, ref.returncode, ref.stdout[:120], ref_error[:160],
+        detail = ("command=%s options=%r default=%s protocol=%s git=(%d,%r,%r) ngit=(%d,%r,%r)" %
+                  (command, options, push_default, protocol_version, ref.returncode, ref.stdout[:120], ref_error[:160],
                    ngit_run.returncode, ngit_run.stdout[:120], ngit_run.stderr[:160]))
         preserve = keep and not same
         if preserve:
@@ -315,8 +319,9 @@ def one(seed, case, ngit, git, home, keep):
     except Exception as error:
         if keep:
             preserve = True
-            raise RuntimeError("mode=%s command=%s: %s folder=%s" %
-                               (mode, command, error, root))
+            raise RuntimeError("mode=%s command=%s options=%r default=%s protocol=%s: %s folder=%s" %
+                               (mode, command, locals().get("options"), push_default,
+                                protocol_version, error, root))
         raise
     finally:
         if daemon is not None and daemon.poll() is None:
