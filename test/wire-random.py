@@ -244,7 +244,14 @@ def one(seed, case, ngit, git, home, keep):
                           and object_inventory(ngit, git, ref_dir, home)
                           and object_inventory(ngit, git, ngit_dir, home))
         else:
-            options = list(rng.choice([[], ["--quiet"], ["-q"], ["--force"]]))
+            push_options = [[], ["--quiet"], ["-q"], ["--force"]]
+            if mode == "inetd":
+                push_options.extend([
+                    ["--atomic"], ["--force-with-lease"],
+                    ["--force-with-lease=refs/heads/" + branch + ":"],
+                    ["--force-if-includes"], ["--follow-tags"],
+                    ["--push-option=wire-test"]])
+            options = list(rng.choice(push_options))
             ref_url = "git://127.0.0.1:%d/ref-remote.git" % port
             ngit_url = "git://127.0.0.1:%d/ngit-remote.git" % port
             work = os.path.join(root, "work")
