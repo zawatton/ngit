@@ -3246,7 +3246,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
 
 (defun ngit-cmd-push (repo args)
   (when (equal args '("-h")) (ngit--option-help "push"))
-  (let (remote specs force tags all delete upstream quiet verbose no-verify push-options
+  (let (remote specs force tags all delete upstream quiet verbose no-verify push-options push-options-set
                 atomic leases lease-all repo-option mirror prune dry-run porcelain
                 signed recurse progress family receive-program
                 (includes (ngit-config-bool repo "push.useforceifincludes" nil))
@@ -3310,7 +3310,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((equal a "--no-set-upstream") (setq upstream nil))
               ((equal a "--no-verbose") (setq verbose nil))
               ((equal a "--no-quiet") (setq quiet nil))
-              ((equal a "--no-push-option") (setq push-options nil))
+              ((equal a "--no-push-option") (setq push-options nil push-options-set t))
               ((member a '("--delete" "-d")) (setq delete t))
               ((member a '("--set-upstream" "-u")) (setq upstream t))
               ((member a '("--quiet" "-q")) (setq quiet t verbose nil))
@@ -3319,8 +3319,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               ((equal a "--verify") (setq no-verify nil))
               ((member a '("-o" "--push-option"))
                (unless args (ngit--option-missing "push" a))
+               (setq push-options-set t)
                (push (pop args) push-options))
               ((string-prefix-p "--push-option=" a)
+               (setq push-options-set t)
                (push (substring a 14) push-options))
               ((and (not (equal a "-")) (string-prefix-p "-" a))
                (when (and (null args) (equal a "--repo"))
@@ -3431,6 +3433,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                  (caps (nth 1 adv))
                  (sideband (member "side-band-64k" caps))
                  (first t) wants haves (parts nil))
+            (unless push-options-set
+              (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))
             (when (and atomic (not (member "atomic" caps)))
               (ngit--die "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly"))

@@ -53,6 +53,7 @@ repo="$PWD/repo.git"
 work="$PWD/work"
 gitcmd() { python3 "$REAP" "$WIRE_GIT" "$@"; }
 gitcmd init --bare --quiet "$repo" || exit 1
+gitcmd --git-dir="$repo" config receive.advertisePushOptions true || exit 1
 gitcmd init --quiet -b main "$PWD/ref-fetch" || exit 1
 gitcmd init --quiet -b main "$PWD/ngit-fetch" || exit 1
 gitcmd init --quiet -b "$WIRE_BRANCH" "$work" || exit 1
@@ -267,6 +268,10 @@ def one(seed, case, ngit, git, home, keep):
             push_default = default_mode
             ref_args = [sys.executable, REAP, git, "-C", work]
             ngit_args = [ngit, "-C", work]
+            push_option_config = "wire-test" if mode == "inetd" else None
+            if push_option_config:
+                ref_args.extend(["-c", "push.pushOption=" + push_option_config])
+                ngit_args.extend(["-c", "push.pushOption=" + push_option_config])
             if default_mode:
                 ref_args.extend(["-c", "push.default=" + default_mode])
                 ngit_args.extend(["-c", "push.default=" + default_mode])
