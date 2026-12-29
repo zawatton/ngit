@@ -143,7 +143,8 @@ def compare(ngit, template, root, seed, case, rng):
         return None
     if rng.random() < 0.1:
         command = rng.choice(["merge-recursive", "merge-recursive-ours",
-                              "merge-recursive-theirs", "merge-resolve"])
+                              "merge-recursive-theirs", "merge-resolve",
+                              "merge-octopus"])
         helper_args = rng.choice([["main~1", "--", "main", "side"],
                                   ["-h"], [], ["main~1", "main", "side"],
                                   ["missing", "--", "main", "side"]])
