@@ -1207,6 +1207,9 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-apply-context nil
   "Minimum context selected by rebase's apply backend.")
 
+(defvar ngit-rebase-keep-base nil
+  "Non-nil while a rebase selected `--keep-base'.")
+
 (defun ngit-rebase-apply-fallback-message (repo base ours next)
   "Report apply's three-way fallback for paths changed on both sides."
   (let ((ours-paths (mapcar (lambda (c) (aref c 0))
@@ -2094,7 +2097,8 @@ TODO is the list as it was before LINE was taken from it."
           (ngit-hook-run repo "post-checkout" (list old base "1"))
           (let ((ngit-rebase-apply-backend apply-backend)
                 (ngit-rebase-whitespace whitespace)
-                (ngit-rebase-apply-context apply-context))
+                (ngit-rebase-apply-context apply-context)
+                (ngit-rebase-keep-base keep-base))
             (when (and apply-backend
                        (or todo-lines (equal whitespace "fix")))
               (ngit--emit
