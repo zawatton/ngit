@@ -87,6 +87,13 @@
   (dolist (component (split-string path "/" t))
     (ngit-fast-import--atom component)))
 
+(defun ngit-fast-import--allocation-capacity (count initial growth)
+  "Return the capacity reached by COUNT, starting at INITIAL and growing by GROWTH."
+  (let ((capacity initial))
+    (while (>= count capacity)
+      (setq capacity (* capacity growth)))
+    capacity))
+
 (defun ngit-fast-import--write-object (repo type data)
   "Write one imported object and remember it for pack edge export."
   (let ((oid (ngit-write-object repo type data)))
@@ -598,17 +605,19 @@
            (tree-attempts (max 0 (1- (gethash "tree" eligible 0))))
            (branches (hash-table-count ngit-fast-import--pending-refs))
            (loads ngit-fast-import--branch-load-count)
-           (marks (hash-table-count ngit-fast-import--marks)))
+           (marks (hash-table-count ngit-fast-import--marks))
+           (object-capacity (ngit-fast-import--allocation-capacity total 5000 2))
+           (mark-capacity (ngit-fast-import--allocation-capacity marks 1024 1024)))
       (concat
        "fast-import statistics:\n"
        "---------------------------------------------------------------------\n"
-       (format "Alloc'd objects:       5000\nTotal objects: %12d (         0 duplicates                  )\n" total)
+       (format "Alloc'd objects: %10d\nTotal objects: %12d (         0 duplicates                  )\n" object-capacity total)
        (format "      blobs  : %12d (         0 duplicates          0 deltas of %10d attempts)\n" blobs blob-attempts)
        (format "      trees  : %12d (         0 duplicates %10d deltas of %10d attempts)\n" trees (max 0 (1- tree-attempts)) tree-attempts)
        (format "      commits: %12d (         0 duplicates          0 deltas of %10d attempts)\n" commits 0)
        (format "      tags   : %12d (         0 duplicates          0 deltas of %10d attempts)\n" tags 0)
        (format "Total branches: %11d ( %9d loads     )\n" branches loads)
-       (format "      marks: %14d ( %9d unique    )\n" 1024 marks)
+       (format "      marks: %14d ( %9d unique    )\n" mark-capacity marks)
        (format "      atoms: %14d\n" (hash-table-count ngit-fast-import--atoms))
        "Memory T:          0 KiB\n       pools:          0 KiB\n     objects:           0 KiB\n"
        "---------------------------------------------------------------------\n"

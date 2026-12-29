@@ -98,3 +98,24 @@ EOF
 grep '^      atoms:' git-atoms.err >git-atoms-count
 grep '^      atoms:' ngit-atoms.err >ngit-atoms-count
 cmp git-atoms-count ngit-atoms-count
+
+mkdir git-capacity ngit-capacity
+git -C git-capacity init -q
+git -C ngit-capacity init -q
+python3 - <<'PY' >capacity-stream
+for i in range(1, 5001):
+    print("commit refs/heads/main")
+    print("mark :%d" % i)
+    print("author A <a@x> 1 +0000")
+    print("committer C <c@x> 1 +0000")
+    print("data 0")
+    if i > 1:
+        print("from :%d" % (i - 1))
+    print()
+print("done")
+PY
+(cd git-capacity && git fast-import <../capacity-stream >/dev/null 2>../git-capacity.err)
+(cd ngit-capacity && "$ngit" fast-import <../capacity-stream >/dev/null 2>../ngit-capacity.err)
+grep -E "^Alloc'd objects:|^      marks:" git-capacity.err >git-capacities
+grep -E "^Alloc'd objects:|^      marks:" ngit-capacity.err >ngit-capacities
+cmp git-capacities ngit-capacities
