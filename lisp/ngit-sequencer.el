@@ -1710,7 +1710,7 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--ignore-whitespace") (setq ignore-space t))
               ((equal arg "--no-ignore-whitespace") (setq ignore-space nil))
               ((equal arg "--apply") (setq apply-backend t apply-explicit t))
-              ((equal arg "--merge") (setq apply-backend nil))
+              ((equal arg "--merge") (setq apply-backend nil apply-explicit nil))
               ((or (equal arg "--whitespace")
                    (string-prefix-p "--whitespace=" arg))
                (setq whitespace
@@ -1764,6 +1764,10 @@ TODO is the list as it was before LINE was taken from it."
       (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))
     (when (and keep-base root)
       (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
+    (when (and apply-backend (or strategy xopts))
+      (if apply-explicit
+          (ngit--die-with 128 "fatal: --strategy requires the merge backend")
+        (setq apply-backend nil)))
     (when (and root apply-backend)
       (if apply-explicit
           (ngit--die-with 128 "fatal: --root without --onto requires the merge backend")

@@ -152,6 +152,10 @@ def main():
             elif mode == "replay" and cases % 32 == 8:
                 opts = ["--apply", "--root"]
                 upstream = "topic"
+            elif mode == "overlap" and cases % 16 == 10:
+                opts = ["--strategy=recursive"]
+            elif mode == "overlap" and cases % 16 == 11:
+                opts = ["-X", "ours"]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1
