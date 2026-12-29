@@ -184,3 +184,5 @@ graph-fsck-tree	fsck --full	verify the commit graph root tree against the commit
 graph-fsck-connectivity	fsck --connectivity-only	verify the commit graph even in connectivity-only mode
 graph-fsck-disabled	fsck --full	skip commit graph verification when core.commitGraph is false
 maint-auto-all-packs-indexed	maintenance run --auto --task=incremental-repack	skip when no pack lies outside the multi-pack-index
+index-pack-short-trailer	index-pack .git/objects/pack/truncated.pack	report early EOF for an incomplete pack checksum
+index-pack-extra-bytes	index-pack .git/objects/pack/truncated.pack	report junk after a complete pack checksum

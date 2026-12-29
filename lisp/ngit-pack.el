@@ -1092,8 +1092,8 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
               (push r records) (puthash off r by-offset) (setq position end)))))
       (setq records (nreverse records))
       (unless unpack-entry
-        (unless (= position (- size hash-width))
-          (error "fatal: pack has junk at the end"))
+        (cond ((> (+ position hash-width) size) (error "fatal: early EOF"))
+              ((< (+ position hash-width) size) (error "fatal: pack has junk at the end")))
         (let ((expected (ngit-native-read-bytes path position hash-width))
               (actual (if (equal algorithm ngit-hash-name)
                           (ngit-pack--sha1-file path position)
