@@ -750,9 +750,14 @@
                              (and outer-tag (ngit-header outer-tag "tag"))
                              (substring name 10))
                        all-tag-records))
-                 ((and (not tag) (not (equal name (gethash target branch-destination))))
+                ((and (not tag)
+                      (or (not (equal name (gethash target branch-destination)))
+                          (not (gethash target commit-mark))))
                  (push (concat "reset " (ngit-fast-export--map-ref name refspecs)
                                "\nfrom " (or mark ngit-hash-null) "\n\n") all-tag-resets))))))
+      (dolist (reset all-tag-resets)
+        (ngit--emit reset)
+        (ngit-fast-export--progress-object))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let* ((ref (car entry)) (hex (cdr entry))
               (tag-ref-p (string-prefix-p "refs/tags/" ref))
@@ -763,12 +768,15 @@
                              (ngit-fast-export--parent-mark repo path-commit-mark (cdr entry))))))
           (when (and (not tag-ref-p)
                      (if path-items
-                         (not (gethash mapped-ref emitted-refs))
+                         (and (ngit-fast-export--path-present-p repo hex path-items)
+                              (not (gethash mapped-ref emitted-refs))
+                              (or (null mark) (not (gethash hex new-commit-ids))
+                                  (not (equal ref (gethash hex branch-destination)))))
                        (or (null mark) (not (gethash hex new-commit-ids))
                            (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
-                        "\nfrom " (or mark ngit-hash-null) "\n\n"))))
-      (dolist (reset all-tag-resets) (ngit--emit reset))
+                        "\nfrom " (or mark ngit-hash-null) "\n\n")
+            (ngit-fast-export--progress-object))))
       (when export-tags
       (dolist (record
                (seq-remove
@@ -870,7 +878,8 @@
                  (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
                                emitted-refs)))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
-                    tag-mark "\n\n")))
+                    tag-mark "\n\n")
+        (ngit-fast-export--progress-object)))
     (when (and pathspecs (not all-refs) (not tag-info) (not tag-target) destination-ref
                (null ngit-fast-export--new-commit-marks))
       (let* ((tip (ngit-read-ref repo destination-ref))
@@ -883,13 +892,15 @@
                        (ngit-fast-export--parent-mark repo commit-mark tip)
                      (ngit-fast-export--parent-mark repo path-commit-mark tip)))))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
-                    "\nfrom " (or tip-mark ngit-hash-null) "\n\n")))
+                    "\nfrom " (or tip-mark ngit-hash-null) "\n\n")
+        (ngit-fast-export--progress-object)))
     (when (and range-request (not pathspecs) (not all-refs) destination-ref
                (null ngit-fast-export--new-commit-marks)
                (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
                              emitted-refs)))
       (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
-                  "\nfrom " ngit-hash-null "\n\n"))
+                  "\nfrom " ngit-hash-null "\n\n")
+      (ngit-fast-export--progress-object))
     (when (and marks-file ngit-fast-export--new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
                        (apply #'concat
