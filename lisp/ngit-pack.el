@@ -1178,7 +1178,8 @@ DEPTH BASE-OID CRC]."
 
 (defun ngit-cmd-pack-objects (repo args)
   (let ((stdout nil) (revs nil) (all nil) (window 10) (depth 50)
-        (thin nil) (unpacked nil) (filter nil) (include-tag nil) base)
+        (thin nil) (unpacked nil) (filter nil) (include-tag nil)
+        (non-empty nil) (no-reuse-delta nil) base)
     (while args
       (let ((a (pop args)))
         (cond ((string= a "--stdout") (setq stdout t))
@@ -1188,8 +1189,9 @@ DEPTH BASE-OID CRC]."
               ((string= a "--thin") (setq thin t))
               ((member a '("--unpacked" "--incremental")) (setq unpacked t))
               ((string= a "--include-tag") (setq include-tag t))
-              ((member a '("--local" "--non-empty" "--keep-true-parents"
-                           "--no-reuse-delta" "--delta-base-offset")) nil)
+              ((equal a "--non-empty") (setq non-empty t))
+              ((equal a "--no-reuse-delta") (setq no-reuse-delta t))
+              ((member a '("--local" "--keep-true-parents" "--delta-base-offset")) nil)
               ((string-prefix-p "--filter=" a) (setq filter (substring a 9)))
               ((string= a "--filter")
                (setq filter (or (pop args)
@@ -1204,6 +1206,20 @@ DEPTH BASE-OID CRC]."
     (unless (or stdout base) (ngit--die "fatal: pack-objects requires a base name or --stdout"))
     (when (and thin (not stdout))
       (ngit--die "fatal: --thin cannot be used to build an indexable pack"))
+    (require 'ngit-commit-graph)
+    (let* ((graph (expand-file-name
+                   "info/commit-graph"
+                   (expand-file-name "objects" (ngit-repo-commondir repo))))
+           (offset-error (ngit-commit-graph--improper-offset-message graph))
+           (fanout-error (and (null offset-error)
+                              (ngit-commit-graph--fanout-diagnostic graph)))
+           (midx (expand-file-name
+                  "pack/multi-pack-index"
+                  (expand-file-name "objects" (ngit-repo-commondir repo)))))
+      (cond (offset-error (ngit-native-write-stderr offset-error))
+            (fanout-error (ngit-native-write-stderr fanout-error)))
+      (require 'ngit-multi-pack-index)
+      (ngit-multi-pack-index--check-existing-fanout midx))
     (let* ((lines (ngit-pack--stdin-lines))
            ;; --all names all refs for the revision walker even when the
            ;; redundant --revs spelling is omitted; unreachable objects are
@@ -1232,17 +1248,22 @@ DEPTH BASE-OID CRC]."
                             repo oids nil (ngit-filter-spec-parse filter))))))
            (prefix (or base (make-temp-file "ngit-pack-stdout-")))
            (_ (when (and stdout (file-exists-p prefix)) (ngit-delete-file prefix)))
-           (hex (ngit-pack-write repo oids prefix window depth nil (and stdout 'temporary)))
+           (hex (unless (and non-empty (null oids))
+                  (let ((ngit-pack--no-reuse-objects no-reuse-delta))
+                    (ngit-pack-write repo oids prefix window depth nil
+                                     (and stdout 'temporary)))))
            (path (concat prefix "-" hex ".pack")))
-      (unless stdout
+      (unless (or stdout (null hex))
         (ngit-pack--write-reverse-index repo (concat prefix "-" hex ".idx")))
-      (if stdout
+      (if (null hex)
+          nil
+        (if stdout
           (unwind-protect
               (ngit-pack--copy-range path 1 0 (ngit-native-file-size path))
             (ngit-delete-file path)
             (let ((idx (concat prefix "-" hex ".idx")))
               (when (file-exists-p idx) (ngit-delete-file idx))))
-        (ngit--emit hex "\n"))
+          (ngit--emit hex "\n")))
       0)))
 
 (defun ngit-cmd-index-pack (repo args)

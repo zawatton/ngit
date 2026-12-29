@@ -166,6 +166,28 @@
                               (or prior expected) terminator)))))
         answer)))))
 
+(defun ngit-commit-graph--fanout-diagnostic (path)
+  "Return the diagnostic for an out-of-order commit-graph fanout."
+  (when (file-exists-p path)
+    (let* ((size (ngit-native-file-size path))
+           (data (ngit-native-read-file path size))
+           (chunks (and (>= size 20) (aref data 6))) fanout)
+      (when (and chunks (equal (substring data 0 4) "CGPH"))
+        (dotimes (i chunks)
+          (let ((at (+ 8 (* i 12))))
+            (when (equal (substring data at (+ at 4)) "OIDF")
+              (setq fanout (ngit-commit-graph--read-u64 data (+ at 4))))))
+        )
+      (when (and fanout (<= (+ fanout 1024) (- size ngit-hash-raw)))
+        (let ((last 0) (i 0) bad)
+          (while (and (< i 256) (not bad))
+            (let ((now (ngit-commit-graph--read-u32 data (+ fanout (* i 4)))))
+              (when (< now last) (setq bad t))
+              (setq last now i (1+ i))))
+          (when bad
+            (concat "error: commit-graph fanout values out of order\n"
+                    "error: commit-graph required OID fanout chunk missing or corrupted\n")))))))
+
 (defun ngit-commit-graph--verify-file (path &optional base-count parent-count expected-base-hashes)
   "Verify a commit graph at PATH and return an error message or nil."
   (when (file-exists-p path)
