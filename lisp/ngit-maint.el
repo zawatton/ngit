@@ -501,6 +501,28 @@ have to cross objects that were only promised."
           (ngit-maint--repack-full repo nil delete quiet objects window depth))
       (ngit-maint--repack-full repo all delete quiet objects window depth))))
 
+(defun ngit-maint--repack-geometric (repo factor window depth)
+  "Repack the smallest geometric prefix of REPO packs using FACTOR."
+  (let* ((packs (ngit-repo-packs repo))
+         (sizes (sort (mapcar (lambda (pack)
+                                (cons (ngit-native-file-size (aref pack 0)) pack))
+                              packs)
+                      (lambda (a b) (< (car a) (car b)))))
+         (selected nil) (total 0) oids)
+    (while (and sizes
+                (or (= total 0) (<= (caar sizes) (* factor total))))
+      (push (cdar sizes) selected)
+      (setq total (+ total (caar sizes)) sizes (cdr sizes)))
+    (when (> (length selected) 1)
+      (dolist (pack selected)
+        (dolist (info (ngit-pack--idx-info pack))
+          (push (aref info 3) oids)))
+      (let* ((base (expand-file-name "pack/pack" (ngit--objects-dir repo)))
+             (sha (ngit-pack-write repo oids base window depth t))
+             (idx (concat base "-" sha ".idx")))
+        (ngit-pack--write-reverse-index repo idx)
+        (ngit-maint--invalidate-packs repo t)))))
+
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
   (let* ((reachable (or objects
@@ -673,7 +695,11 @@ have to cross objects that were only promised."
       (cond
        ((and geometric (not cruft-expiration))
         (require 'ngit-multi-pack-index)
-        (ngit-cmd-multi-pack-index repo (list "repack" (concat "--batch-size=" (number-to-string geometric)))))
+        (if (file-exists-p (expand-file-name "pack/multi-pack-index"
+                                             (ngit--objects-dir repo)))
+            (ngit-cmd-multi-pack-index
+             repo (list "repack" (concat "--geometric=" (number-to-string geometric))))
+          (ngit-maint--repack-geometric repo geometric window depth)))
       ((or cruft cruft-expiration)
         (ngit-maint--repack-cruft repo (or cutoff 0) quiet window depth nil (or all delete) delete))
        ((eq all-mode 'unpack)
@@ -737,8 +763,15 @@ have to cross objects that were only promised."
                           "\n" t))))
         ;; --write-midx retains old pack advertisements before the newly
         ;; generated listing, including repeated entries for surviving packs.
-        (unless (and prior (not write-midx) (not delete)
-                     (equal old-pack-files current-pack-files))
+        (unless (and prior
+                     (equal
+                      (seq-filter
+                       #'identity
+                       (mapcar (lambda (line)
+                                 (when (string-match "\\`P \\(.*\\)\\.pack\\'" line)
+                                   (match-string 1 line)))
+                               prior))
+                      (mapcar #'file-name-nondirectory current-pack-files)))
           (ngit-cmd-update-server-info repo nil))
         (when (and (or write-midx
                        (and unpack-unreachable (not delete)
