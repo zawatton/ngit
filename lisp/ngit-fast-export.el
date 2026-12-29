@@ -822,7 +822,7 @@
           (when (and (or (and nested-tag (not mark-tags))
                          (and tag path-items (or (not mark) (not exact-mark))))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
-            (setq all-tag-error (list oid tag (substring name 10))))
+            (setq all-tag-error (or all-tag-error (list oid tag (substring name 10)))))
           (cond (unexpected nil)
                 ((and tag
                       (or exact-mark
