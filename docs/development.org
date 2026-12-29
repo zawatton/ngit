@@ -784,6 +784,8 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | repack | Resolve incompatible -A, -k and cruft options before choosing a pack mode. Geometric conflicts with a full rewrite and with filter-based partitioning. A pack bitmap requires a full repack, unless writing a MIDX bitmap. |
 | repack | A full filtered write makes a second pack from old objects missing from the first pack. Choose output packs for the MIDX before removing inputs. Without a MIDX write, retain an existing index until one of its input packs is removed. |
 | repack | -n skips server metadata. Updating the advertised list after a MIDX write can include an additional entry for each surviving pack already known to the repack. |
+| gc | Run the deleting full repack with cruft unless disabled. With immediate expiry use a normal full repack. With cruft disabled use an unpacking repack and pass the expiration date unless pruning is disabled. |
+| repack and gc | Diagnose invalid graph fanout when the pack and ref walks would consult it. Continue using commit objects. |
 
 * Tests
 
