@@ -95,7 +95,7 @@ def one(seed, case, ngit, keep):
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
     message = rng.choice(messages)
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign"])
     sign_config = rng.choice(["false", "true"])
     merge_sign_config = rng.choice(["false", "true"])
     force_annotated = rng.choice(["false", "true"])
@@ -175,6 +175,29 @@ def one(seed, case, ngit, keep):
             run(["git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "main"], top, env)
             run(["git", "-C", repo, "checkout", "-q", "topic"], top, env)
         args = ["rebase"] + ([merge_option] if merge_option else []) + ["master"]
+    elif command in ("pull-verify", "pull-sign"):
+        merge_option = (rng.choice(["--verify-signatures", "--no-verify-signatures", None])
+                        if command == "pull-verify" else
+                        rng.choice(["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign", None]))
+        remote = os.path.join(top, "remote.git")
+        run(["git", "init", "--bare", "-q", remote], top, env)
+        for repo in repos:
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "base"], top, env)
+            run(["git", "-C", repo, "branch", "-M", "master"], top, env)
+            run(["git", "-C", repo, "remote", "add", "origin", remote], top, env)
+            run(["git", "-C", repo, "push", "-qu", "origin", "master"], top, env)
+            run(["git", "-C", repo, "checkout", "-qb", "topic"], top, env)
+            with open(os.path.join(repo, "topic"), "w", encoding="utf-8") as f:
+                f.write("topic\n")
+            run(["git", "-C", repo, "add", "topic"], top, env)
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "-qm", "topic"], top, env)
+            run(["git", "-C", repo, "push", "-qu", "origin", "topic"], top, env)
+            run(["git", "-C", repo, "checkout", "-q", "master"], top, env)
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "main"], top, env)
+            run(["git", "-C", repo, "config", "pull.rebase", "false"], top, env)
+            if command == "pull-sign":
+                run(["git", "-C", repo, "config", "merge.verifySignatures", "false"], top, env)
+        args = ["pull", "--no-rebase", "--no-edit"] + ([merge_option] if merge_option else []) + ["origin", "topic"]
     elif command == "commit":
         for repo in repos:
             with open(os.path.join(repo, "input"), "w", encoding="utf-8") as f:
