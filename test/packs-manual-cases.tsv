@@ -89,6 +89,8 @@ midx-05	multi-pack-index write --no-progress	progress disabled
 midx-06	multi-pack-index verify	valid MIDX
 midx-07	multi-pack-index expire	redundant packs
 midx-08	multi-pack-index repack	multiple packs
+midx-repack-keep-cruft	multi-pack-index repack --batch-size=0	a batch skips the cruft pack and one eligible regular pack is insufficient
+maintenance-incremental-keep-cruft	maintenance run --task=incremental-repack --quiet	incremental repack leaves cruft ages in their original pack
 midx-09	multi-pack-index repack --batch-size=1	batch size limit
 midx-10	multi-pack-index repack --bad	unknown option
 midx-11	multi-pack-index --object-dir=<dir> write	alternate object directory

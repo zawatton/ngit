@@ -616,7 +616,8 @@ AVAILABLE contains local index names. Never use unchecked names for I/O."
     (dolist (pack packs)
       (when pack
         (let ((base (file-name-sans-extension (aref pack 1))))
-          (unless (file-exists-p (concat base ".keep"))
+          (unless (or (file-exists-p (concat base ".keep"))
+                      (file-exists-p (concat base ".mtimes")))
             (let ((size (if (> (aref pack 2) 0)
                             (/ (* (aref owned id) (ngit-native-file-size (aref pack 0)))
                                (aref pack 2))

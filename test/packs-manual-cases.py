@@ -377,6 +377,15 @@ def main():
             prepare_graph(ref, case)
             prepare_graph(ngit, case)
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case in ("midx-repack-keep-cruft", "maintenance-incremental-keep-cruft"):
+            for repo in (ref, ngit):
+                run(GIT, repo, ["hash-object", "-w", "--stdin"],
+                    b"an unreachable object outside the main pack").check_returncode()
+                run(GIT, repo, ["repack", "--cruft", "-d", "-q"]).check_returncode()
+                packs = Path(repo, ".git", "objects", "pack")
+                assert len(list(packs.glob("*.mtimes"))) == 1
+                assert len(list(packs.glob("*.pack"))) == 2
+                run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
         if case in ("midx-tied-pack-discovery", "midx-repack-tied-pack-discovery"):
             blob = (bytes(range(100)) + b"pairs for test 0") * 40
             size = len(blob)
