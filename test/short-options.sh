@@ -206,7 +206,7 @@ check 'diff --no-index --ignore-all-space' diff --no-index --ignore-all-space "$
 check_git_accepts_diff_option 'Git accepts --color-moved' --color-moved -- file.txt
 check 'diff --color-moved' diff --color-moved
 check_git_accepts_diff_option 'Git accepts --cc' --cc
-check_ngit_diff_reject 'diff --cc remains unsupported in ngit' --cc diff --cc
+check 'diff --cc' diff --cc
 check 'log -sp -1' log -sp -1
 check 'log -ps -1' log -ps -1
 check 'log -pU1 -1' log -pU1 -1
