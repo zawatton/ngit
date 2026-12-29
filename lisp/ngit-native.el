@@ -185,7 +185,29 @@ when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
 (defconst ngit-native--sys-memfd-create 319)
 (defconst ngit-native--sys-getpid 39)
 (defconst ngit-native--sys-umask 95)
+(defconst ngit-native--sys-utimensat 280)
 (defconst ngit-native--o-rdonly-cloexec #o2000000)
+
+(defun ngit-native-set-file-times (path seconds)
+  "Set PATH's access and modification times to SECONDS since the epoch.
+Return nil if setting timestamps is unsupported or fails."
+  (cond
+   ((fboundp 'set-file-times)
+    (condition-case nil
+        (progn (set-file-times path seconds) t)
+      (file-error nil)))
+   ((eq system-type 'gnu/linux)
+    (let ((name (nl-ffi-memory-cstring (encode-coding-string path 'utf-8)))
+          (times (ngit-native--buffer 0 32)))
+      (unwind-protect
+          (let ((address (nl-ffi-memory-address times)))
+            (ptr-write-u64 address 0 seconds)
+            (ptr-write-u64 address 8 0)
+            (ptr-write-u64 address 16 seconds)
+            (ptr-write-u64 address 24 0)
+            (zerop (syscall-direct ngit-native--sys-utimensat
+                                   -100 (nl-ffi-memory-address name) address 0 0 0)))
+        (nl-ffi-memory-release name))))))
 
 (defun ngit-native--windows-errno-result (result)
   "Convert a failed CRT RESULT into Linux-style negative errno."
@@ -589,6 +611,43 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
   (setq rc (logand rc #xffffffff))
   (if (>= rc #x80000000) (- rc #x100000000) rc))
 
+(defvar ngit-native--last-inflate-message nil
+  "Last diagnostic returned by zlib for a failed inflate operation.")
+
+(defvar ngit-native--last-inflate-consumed nil)
+(defvar ngit-native--last-inflate-end nil)
+(defvar ngit-native--last-inflate-at-eof nil)
+
+(defun ngit-native--inflate-error-message (source length destination capacity)
+  "Return zlib's diagnostic for SOURCE inflated into DESTINATION.
+The addresses point to the existing native buffers and are valid for this
+call.  This path is used only after `uncompress2' reports malformed input."
+  (let ((init (ngit-native--codec-address "inflateInit2_"))
+        (inflate (ngit-native--codec-address "inflate"))
+        (end (ngit-native--codec-address "inflateEnd"))
+        (version (ngit-native--codec-address "zlibVersion")))
+    (when (and (> init 0) (> inflate 0) (> end 0) (> version 0))
+      (let ((stream (ngit-native--buffer-address 2 112)))
+        (dotimes (i 14) (ptr-write-u64 stream (* 8 i) 0))
+        (ptr-write-u64 stream 0 source)
+        (ptr-write-u32 stream 8 length)
+        (ptr-write-u64 stream 24 destination)
+        (ptr-write-u32 stream 32 capacity)
+        (let ((rc (ngit-native--signed-status
+                   (ptr-call init stream 15 (ptr-call version 0 0 0 0 0 0)
+                             112 0 0))))
+          (when (= rc 0)
+            (unwind-protect
+                (progn
+                  (ptr-call inflate stream 4 0 0 0 0)
+                  (let ((message (ptr-read-u64 stream 48)))
+                    (when (> message 0)
+                      (let* ((bytes (ptr-read-bytes message 128))
+                             (end (string-search (string 0) bytes)))
+                        (decode-coding-string
+                         (substring bytes 0 (or end (length bytes))) 'us-ascii)))))
+              (ptr-call end stream 0 0 0 0 0))))))))
+
 (defun ngit-native--inflate-once (src-len dst-cap &optional skip)
   "Inflate the read buffer and return (STATUS DATA . CONSUMED) on success."
   (let* ((da (ngit-native--buffer-address 1 dst-cap))
@@ -602,8 +661,15 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
             (if (= rc 0)
                 (cons 0 (cons (ngit-native--read-out da (ptr-read-u64 lens 0))
                               (ptr-read-u64 lens 8)))
+              (setq ngit-native--last-inflate-consumed (ptr-read-u64 lens 8)
+                    ngit-native--last-inflate-message
+                    (ngit-native--inflate-error-message
+                     sa src-len da dst-cap))
               (list (ngit-native--signed-status rc)))))
       (let ((r (ngit-native-inflate-pointer sa src-len da dst-cap)))
+        (unless (= (car r) ngit-native--z-ok)
+          (setq ngit-native--last-inflate-consumed (nth 1 r)
+                ngit-native--last-inflate-message nil))
         (cons (car r)
               (and (= (car r) ngit-native--z-ok)
                    (cons (ngit-native--read-out da (nth 2 r)) (nth 1 r))))))))
@@ -631,8 +697,11 @@ Return (DATA . CONSUMED-COMPRESSED-BYTES)."
                      (and size (= rc ngit-native--z-buf-error)))
                  (< src-len avail))
             (setq src-len (min avail (* 2 src-len))))
-           (t (error "ngit: inflate of %s at %d failed (zlib %d)"
-                     path offset rc))))))
+           (t
+            (setq ngit-native--last-inflate-end (+ offset (or ngit-native--last-inflate-consumed 0))
+                  ngit-native--last-inflate-at-eof (>= ngit-native--last-inflate-end (+ offset avail)))
+            (error "ngit: inflate of %s at %d failed (zlib %d)"
+                   path offset rc))))))
     (when (and size (/= (length (car result)) size))
       (error "ngit: inflated %d bytes, expected %d (%s at %d)"
              (length (car result)) size path offset))

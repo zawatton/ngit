@@ -411,15 +411,27 @@ A split graph (commit-graphs/) or one with base graphs is not used."
                 (oidl (cdr (assoc "OIDL" chunks)))
                 (cdat (cdr (assoc "CDAT" chunks)))
                 (edge (cdr (assoc "EDGE" chunks))))
-            (when (and fan oidl cdat (<= (+ fan 1024) n))
-              (let ((count (ngit--be32 s (+ fan 1020))))
-                (when (and (<= (+ oidl (* ngit-hash-raw count)) n)
+            (when (and fan oidl cdat (<= 0 fan) (<= (+ fan 1024) n))
+              (let ((count (ngit--be32 s (+ fan 1020)))
+                    (previous 0)
+                    (valid t))
+                (dotimes (bucket 256)
+                  (let ((entries (ngit--be32 s (+ fan (* bucket 4)))))
+                    (when (< entries previous) (setq valid nil))
+                    (setq previous entries)))
+                (unless valid
+                  (ngit-native-write-stderr
+                   (concat "error: commit-graph fanout values out of order\n"
+                           "error: commit-graph required OID fanout chunk missing or corrupted\n")))
+                (when (and valid
+                           (<= (+ oidl (* ngit-hash-raw count)) n)
                            (<= (+ cdat (* (+ ngit-hash-raw 16) count)) n))
                   (vector s fan oidl cdat edge count))))))))))
 
 (defun ngit--cg-graph (repo)
   "REPO's commit-graph once the walk has parsed enough commits, else nil."
-  (when (and (>= ngit--cg-count ngit--cg-threshold)
+  (when (and (or (>= ngit--cg-count ngit--cg-threshold)
+                 ngit--rv-limited ngit--rv-paths)
              (or (not ngit--cg-body) ngit--rv-limited ngit--rv-paths))
     (let ((common (ngit-repo-commondir repo)))
       (unless (equal (car ngit--cg) common)
@@ -450,6 +462,12 @@ A split graph (commit-graphs/) or one with base graphs is not used."
     (unless (aref c 12) (aset c 12 (cons g pos)))
     c))
 
+(defun ngit--cg-check-parent (g position)
+  "Return POSITION, or fail as git does when the graph G has no such commit."
+  (unless (< position (aref g 5))
+    (ngit--die-with 128 "fatal: invalid parent position %d" position))
+  position)
+
 (defun ngit--cg-fill (g c pos)
   "Set the parents, date and tree of commit C from position POS of G."
   (let* ((s (aref g 0))
@@ -459,13 +477,15 @@ A split graph (commit-graphs/) or one with base graphs is not used."
          (p2 (ngit--be32 s (+ at width 4)))
          (parents nil))
     (unless (= p1 ngit--cg-no-parent)
-      (push (ngit--cg-commit g p1) parents)
+      (push (ngit--cg-commit g (ngit--cg-check-parent g p1)) parents)
       (cond ((= p2 ngit--cg-no-parent))
-            ((< p2 ngit--cg-extra-edges) (push (ngit--cg-commit g p2) parents))
+            ((< p2 ngit--cg-extra-edges)
+             (push (ngit--cg-commit g (ngit--cg-check-parent g p2)) parents))
             (t (let ((e (+ (aref g 4) (* 4 (- p2 ngit--cg-extra-edges)))) (done nil))
                  (while (not done)
                    (let ((v (ngit--be32 s e)))
-                     (push (ngit--cg-commit g (% v ngit--cg-extra-edges)) parents)
+                     (push (ngit--cg-commit g (ngit--cg-check-parent g (% v ngit--cg-extra-edges)))
+                           parents)
                      (setq done (>= v ngit--cg-extra-edges) e (+ e 4))))))))
     (setq parents (nreverse parents))
     (aset c 2 parents)
@@ -3393,6 +3413,8 @@ cmd_whatchanged).")
 
 (defun ngit-cmd-log (repo args)
   "Run log, loading shared diff-format support only when requested."
+  (when (ngit-config-bool repo "core.multiPackIndex" t)
+    (ngit--midx-table repo))
   ;; Bare --stat has always been handled by the common log path.  Do not
   ;; load the option support layer for it; parameterized stat options still
   ;; need that layer to preserve their newer parsing behavior.

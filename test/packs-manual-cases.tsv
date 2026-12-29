@@ -1,0 +1,308 @@
+case	manual invocation	input / repository condition
+show-index-01	show-index -h	packed index
+show-index-02	show-index --object-format=sha1	SHA-1 index
+show-index-03	show-index --object-format=sha256	SHA-256 index
+show-index-04	show-index --ob	ambiguous option prefix
+show-index-05	show-index -- missing.idx	missing input path
+show-index-06	show-index --object-format=unknown	bad object format
+show-index-07	show-index	empty stdin
+show-index-08	show-index	v1 streams entries before reporting a truncated entry
+show-index-09	show-index	v1 accepts entries without a checksum trailer
+show-index-10	show-index	unknown version precedes missing fanout
+show-index-11	show-index	fanout counts must be nondecreasing
+show-index-12	show-index	v2 large offsets must be numbered in entry order
+show-index-13	show-index	v2 streams earlier entries before reporting a missing large offset
+show-index-14	show-index --object-format=unknown --ob=sha1	the last format wins
+show-index-15	show-index --object-format=unknown --no-ob	negation restores repository format
+show-index-16	show-index --no-ob=sha1	negated options take no value
+show-index-17	show-index --no-	ambiguous negated option prefix
+unpack-objects-01	unpack-objects	valid pack on stdin
+unpack-objects-02	unpack-objects -n	valid pack, dry run
+unpack-objects-03	unpack-objects -q	valid pack, quiet
+unpack-objects-04	unpack-objects -r	valid pack, recover
+unpack-objects-05	unpack-objects --strict	valid pack, strict
+unpack-objects-06	unpack-objects --max-input-size=<pack-size>	valid pack, exact limit
+unpack-objects-07	unpack-objects --max-input-size=1	valid pack, too small
+unpack-objects-08	unpack-objects --max-input-size	missing value
+unpack-objects-09	unpack-objects --str	ambiguous/unknown prefix
+unpack-objects-10	unpack-objects -- empty	-- with extra argument
+unpack-objects-11	unpack-objects	missing and empty stdin
+unpack-prefix	unpack-objects -q	a truncated entry leaves earlier complete objects loose
+unpack-no-trailer	unpack-objects -q	a missing checksum is an early EOF after complete entries
+unpack-bad-trailer	unpack-objects -q	a bad checksum is reported after complete entries
+unpack-extra-bytes	unpack-objects -q	buffered bytes after the checksum are copied to stdout
+unpack-prefix-dry-run	unpack-objects -q -n	a dry run keeps the loose object set on early EOF
+prune-packed-01	prune-packed	packed and loose duplicate objects
+prune-packed-02	prune-packed -n	dry run
+prune-packed-03	prune-packed -q	quiet
+prune-packed-04	prune-packed -nq	short option bundle
+prune-packed-05	prune-packed --dry-run	long dry-run spelling
+prune-packed-06	prune-packed --no-quiet	negated quiet option
+prune-packed-07	prune-packed --bad	unknown option
+prune-packed-08	prune-packed -- extra	unexpected argument
+pack-redundant-01	pack-redundant --all	multiple overlapping packs
+pack-redundant-02	pack-redundant -n	no-pack-names output
+pack-redundant-03	pack-redundant --verbose	verbose output
+pack-redundant-04	pack-redundant --alt-odb	alternate object database option
+pack-redundant-05	pack-redundant --ver	option prefix
+pack-redundant-06	pack-redundant --unknown	unknown option
+pack-redundant-07	pack-redundant -- pack-name	-- and pack argument
+update-server-info-01	update-server-info	bare repository
+update-server-info-02	update-server-info --force	force rewrite
+update-server-info-03	update-server-info --fo	option prefix
+update-server-info-04	update-server-info --no-force	negated option
+update-server-info-05	update-server-info extra	wrong argument
+server-info-fresh	update-server-info	list indexed packs including nonstandard names in descending mtime
+server-info-keep	update-server-info	keep the relative order of packs from the old list
+server-info-stale	update-server-info	resort packs when the old list names a missing pack
+server-info-force	update-server-info -f	force discards old pack ordering
+commit-graph-01	commit-graph write	several commits and files
+commit-graph-02	commit-graph write --reachable	reachable commits
+commit-graph-03	commit-graph write --stdin-packs	pack names on stdin
+commit-graph-04	commit-graph write --stdin-commits	commit names on stdin
+commit-graph-05	commit-graph write --append	existing single graph
+commit-graph-06	commit-graph write --changed-paths	Bloom filters
+commit-graph-07	commit-graph write --split	new split chain
+graph-split-keep-with-filters	commit-graph write --reachable --changed-paths --split	no new commits means no split rewrite to add filters
+graph-split-keep-with-filters-corrupt	commit-graph write --reachable --append --changed-paths --split --max-commits=2	a bad checksum alone does not trigger a split rewrite with no new commits
+graph-split-merge	commit-graph write --reachable --split	split default merges layers at the size threshold
+graph-split-no-merge	commit-graph write --reachable --split=no-merge	monolithic base is migrated as the first layer
+graph-split-max	commit-graph write --reachable --split --size-multiple=0 --max-commits=1	new layer above the maximum merges the tip
+graph-append-chain	commit-graph write --append --split=replace --reachable	append includes commits from the existing chain
+graph-filter-budget	commit-graph write --reachable --changed-paths --max-new-filters=1	write one new Bloom filter
+graph-filter-reuse	commit-graph write --reachable --max-new-filters=1	keep the existing filter and compute one more
+graph-damaged-reader	merge-base --all HEAD HEAD~1	bad graph fanout emits a diagnostic and falls back to raw parents
+commit-graph-08	commit-graph write --split=replace	replace split chain
+commit-graph-09	commit-graph write --object-dir=<missing-dir>	missing output directory
+commit-graph-10	commit-graph write --no-progress	progress disabled
+commit-graph-11	commit-graph verify	valid single graph
+commit-graph-12	commit-graph verify --shallow	shallow repository
+commit-graph-13	commit-graph verify --object-dir=<dir>	linked worktree object directory
+commit-graph-14	commit-graph verify --bad	unknown option
+midx-01	multi-pack-index write	several packs
+midx-tied-pack-discovery	multi-pack-index write	equal pack modification times assign duplicate objects to the first discovered pack
+midx-repack-tied-pack-discovery	repack --write-midx -n -q	repack also assigns duplicate objects in tied packs by discovery order
+midx-repack-advertise-order	repack --write-midx -q	first MIDX publishes previously unadvertised indexed packs in name order before the discovery-order copies
+midx-02	multi-pack-index write --stdin-packs	pack names on stdin
+midx-03	multi-pack-index write --preferred-pack=<pack-id>	unknown preferred pack warning
+midx-04	multi-pack-index write --no-progress	progress disabled
+midx-05	multi-pack-index write --no-progress	progress disabled
+midx-06	multi-pack-index verify	valid MIDX
+midx-07	multi-pack-index expire	redundant packs
+midx-08	multi-pack-index repack	multiple packs
+midx-repack-keep-cruft	multi-pack-index repack --batch-size=0	a batch skips the cruft pack and one eligible regular pack is insufficient
+maintenance-incremental-keep-cruft	maintenance run --task=incremental-repack --quiet	incremental repack leaves cruft ages in their original pack
+midx-09	multi-pack-index repack --batch-size=1	batch size limit
+midx-10	multi-pack-index repack --bad	unknown option
+midx-11	multi-pack-index --object-dir=<dir> write	alternate object directory
+midx-12	multi-pack-index verify --bad	unknown option
+midx-13	multi-pack-index write --bitmap	write a multi-pack bitmap
+midx-14	multi-pack-index write --preferred-pack=<valid-pack>	valid preferred pack
+midx-15	multi-pack-index write --no-bitmap	disable bitmap output
+midx-16	multi-pack-index write --no-stdin-packs	read all available packs
+midx-17	multi-pack-index write --progress	progress option in non-terminal mode
+midx-preferred-last	multi-pack-index write --preferred-pack=<valid-pack> --preferred-pack=nope	last preferred pack wins on a fresh write
+midx-preferred-noop	multi-pack-index write --preferred-pack=<valid-pack> --preferred-pack=nope	an unchanged pack set keeps the existing index before resolving preferred pack
+midx-bitmap-keep	multi-pack-index write --no-bitmap	an unchanged write preserves index contents and removes the bitmap companion
+midx-bitmap-upgrade	multi-pack-index write --bitmap	add a bitmap to a previously indexed pack set
+maintenance-01	maintenance run	default task set
+maintenance-02	maintenance run --task=commit-graph	commit graph task
+maintenance-03	maintenance run --task=loose-objects	loose object task
+maintenance-04	maintenance run --task=incremental-repack	MIDX task
+maintenance-05	maintenance run --quiet	quiet task output
+maintenance-06	maintenance register	global registration
+maintenance-07	maintenance unregister	global unregistration
+maintenance-08	maintenance start	fake scheduler only
+maintenance-09	maintenance stop	fake scheduler only
+maintenance-10	maintenance run --task=unknown	unknown task
+maint-task-duplicate	maintenance run --task=pack-refs --task=pack-refs	reject duplicate tasks before updating refs
+maint-task-before-error	maintenance run --task=pack-refs --task=nope	reject invalid tasks before running any item
+maint-auto-schedule	maintenance run --auto --schedule=daily	auto and schedule conflict
+maint-schedule-invalid	maintenance run --schedule=monthly	unrecognized scheduling frequency
+maint-strategy-unscheduled	maintenance run --quiet	unscheduled incremental strategy still defaults to GC
+maint-schedule-hourly	maintenance run --schedule=hourly	hourly incremental strategy writes a graph without running GC
+maint-task-order	maintenance run --task=loose-objects --task=incremental-repack	explicit tasks run in reverse argument order
+gc-01	gc	multiple commits and files
+gc-02	gc --auto	automatic mode
+gc-03	gc --no-auto	negated automatic mode
+gc-04	gc --quiet	quiet mode
+gc-05	gc --no-quiet	negated quiet mode
+gc-06	gc --cruft	cruft pack and mtimes
+gc-07	gc --no-cruft	unreachable recent object
+gc-08	gc --max-cruft-size=1	minimum pack size warning
+gc-09	gc --prune=now	expired unreachable object
+gc-10	gc --no-prune	never prune
+gc-11	gc --keep-largest-pack	largest pack kept
+gc-12	gc --aggressive	aggressive mode
+gc-13	gc -- extra	wrong argument
+repack-01	repack -a	all reachable objects
+repack-02	repack -A	unreachable objects kept loose
+repack-03	repack -d	delete redundant packs
+repack-04	repack -f	recompute deltas
+repack-05	repack -F	no delta reuse
+repack-06	repack -l	local-only packs
+repack-07	repack -q	quiet repack
+repack-08	repack -n	no maintenance
+repack-09	repack --window=1	delta search window
+repack-10	repack --depth=1	delta search depth
+repack-11	repack --depth=1	minimum delta depth
+repack-12	repack --window=1	minimum delta window
+index-pack-01	index-pack --stdin --fix-thin	thin pack with external base
+index-pack-02	index-pack -h	help text and exit status
+index-pack-03	index-pack --fix-th	option prefix
+index-pack-04	index-pack --stdin --fix-thin	stdin thin-pack option
+index-pack-05	index-pack --stdin --no-rev-index	reverse-index setting
+index-pack-06	index-pack --stdin	missing and empty input
+index-pack-07	index-pack --stdin --bad	unknown option
+index-pack-08	index-pack <pack-file>	pack file argument
+index-pack-09	index-pack --fix-thin	fix-thin without stdin
+index-pack-10	index-pack -- <pack-file>	-- and pack argument
+repack-filter-full	repack -a --filter=blob:none -q	write a second pack for the old objects left out of the main pack
+repack-filter-geometric	repack --geometric=2 --filter=blob:none	geometric stdin selection and filtering conflict
+repack-bitmap-incremental	repack --write-bitmap-index	a pack bitmap needs a full repack
+repack-cruft-priority	repack -A -k --cruft	report the combined three-option conflict
+repack-geometry-no-delete	repack --geometric=2 -q	keep old packs when a geometric rollup omits deletion
+repack-midx-advertise	repack -a --write-midx -q	advertise surviving old packs and the new pack after writing the MIDX
+verify-pack-missing	verify-pack .git/objects/pack/missing.idx	missing pack is a per-input failure
+verify-pack-missing-stat	verify-pack -s .git/objects/pack/missing	stat-only reports the bad normalized pack path
+verify-pack-missing-idx	verify-pack -v .git/objects/pack/only.pack	missing index reports its path and a bad pack
+pack-objects-sparse-alias	pack-objects --revs -q --sparse --window=0 --stdout	keep a blob reused at a new path from a subtree skipped by sparse traversal
+pack-objects-full-alias	pack-objects --revs -q --no-sparse --window=0 --stdout	exclude the blob everywhere when the negative tree walk is complete
+pack-objects-excluded-history	pack-objects --revs -q --window=0 --stdout	include reused historical objects absent from the excluded boundary tree
+pack-objects-unpacked-duplicate	pack-objects --revs --all --unpacked --stdout	loose copies of packed objects are excluded
+graph-filter-tied-packs-budget	commit-graph write --changed-paths --max-new-filters=1	break equal pack modification times by pack discovery order
+graph-filter-newer-pack-budget	commit-graph write --changed-paths --max-new-filters=1	spend a limited filter budget on commits in newer packs first
+graph-filter-packed-budget	commit-graph write --changed-paths --max-new-filters=1	spend the filter budget in packed input order
+graph-replace-damaged	commit-graph write --reachable --split	replace a damaged graph after reporting its bad fanout
+graph-verify-damaged	commit-graph verify --no-progress	invalid fanout takes precedence over the checksum
+maint-loose-delta	maintenance run --task=loose-objects	pathless pack uses reference deltas from larger bases before smaller objects
+repack-filter-incremental	repack --filter=blob:none -q	incremental filtering also writes a pack from old objects
+repack-island-layout	repack -i --cruft --write-midx -q	relay compressed entries when the island walk changes pack order
+midx-repack-damaged	multi-pack-index repack --batch-size=1k	decreasing fanout is fatal before a batch can be selected
+midx-repack-unknown-geometry	multi-pack-index repack --geometric=2	geometric is a repack option rather than a MIDX repack option
+unpack-limit-suffix	unpack-objects -q --max-input-size=100	input limit counts consumed pack bytes and excludes the suffix
+unpack-limit-prefix	unpack-objects -q --max-input-size=28	input limit preserves earlier complete entries
+unpack-limit-truncated	unpack-objects -q --max-input-size=100	consumed bytes cross the input limit before a truncated compressed entry ends
+unpack-limit-truncated-exact	unpack-objects -q --max-input-size=144	consumed bytes equal to the limit still report early EOF
+unpack-limit-truncated-recover	unpack-objects -q -r --max-input-size=100	recovery cannot ignore the limit on a truncated compressed entry
+index-pack-prefix	index-pack --strict .git/objects/pack/truncated.pack	a truncated final zlib stream reports early EOF
+midx-bitmap-incomplete	multi-pack-index write --stdin-packs --bitmap	an incomplete bitmap does not publish its index
+repack-midx-before-expire	repack -ad --filter=blob:none --write-midx -q	failed preferred pack selection keeps the input packs
+graph-replace-empty	commit-graph write --stdin-packs --split=replace	replace publishes an empty graph when the explicit input has no commits
+repack-bitmap-priority	repack --geometric=2 --filter=blob:none --write-bitmap-index	incremental bitmap conflict is diagnosed before the filter conflict
+graph-verify-tree	commit-graph verify --no-progress	report a mismatched root tree alongside a bad checksum
+graph-pack-invalid-revision	pack-objects --revs -q --stdout	reject invalid stdin revision before consulting corrupt graph
+midx-expire-cruft-duplicate	multi-pack-index expire	retain a cruft pack even when all its objects are assigned to another pack
+midx-expire-bitmap-noop	multi-pack-index expire	keep the index and bitmap when every pack owns objects
+unpack-dry-run-unresolved-delta	unpack-objects -n -r -q	check compressed bytes without resolving a delta with an invalid base
+unpack-dry-run-unresolved-trailer	unpack-objects -n -r -q	check the trailer even when recovery leaves a delta without a base
+unpack-unresolved-delta	unpack-objects -r -q	report unresolved deltas after reading the recovered stream
+unpack-recover-checksum	unpack-objects -r -q	recover a later object after a bad zlib checksum
+unpack-cruft-object	unpack-objects -q	write a loose copy of an object already in a cruft pack
+graph-fsck-tree	fsck --full	verify the commit graph root tree against the commit object
+graph-fsck-connectivity	fsck --connectivity-only	verify the commit graph even in connectivity-only mode
+graph-fsck-disabled	fsck --full	skip commit graph verification when core.commitGraph is false
+maint-auto-all-packs-indexed	maintenance run --auto --task=incremental-repack	skip when no pack lies outside the multi-pack-index
+index-pack-short-trailer	index-pack .git/objects/pack/truncated.pack	report early EOF for an incomplete pack checksum
+index-pack-extra-bytes	index-pack .git/objects/pack/truncated.pack	report junk after a complete pack checksum
+index-pack-keep	index-pack --stdin --keep	create an empty keep marker and report keep on stdout
+index-pack-keep-message	index-pack --stdin --keep=why	write the supplied keep message and a newline
+index-pack-keep-existing	index-pack --stdin --keep=replacement	preserve an existing keep marker and report pack on stdout
+index-pack-limit-stdin	index-pack --stdin --fix-thin --max-input-size=100	retain an unflushed pack staging file when the stdin limit fails
+index-pack-limit-trailer	index-pack --max-input-size=35 .git/objects/pack/truncated.pack	count the checksum against the input limit
+index-pack-limit-corrupt	index-pack --max-input-size=23 .git/objects/pack/truncated.pack	report an inflate error before the input limit when both occur during the same entry
+repack-filter-no-server-list	repack --filter=blob:none -q	advertise previously loaded packs before new packs when there is no previous server list
+maint-auto-repack-unindexed	maintenance run --auto --task=incremental-repack	include packs opened by the automatic check in batch sizing
+maint-repack-positive-threshold	maintenance run --task=incremental-repack	use the second largest pack for explicit maintenance even with a positive threshold
+index-pack-output-named	index-pack -o output.idx source.pack	write the named index and its matching reverse index
+index-pack-output-unnamed	index-pack -o output.idx unnamed	allow input without .pack when the output index is named
+index-pack-output-no-rev	index-pack --no-rev-index -o output source.pack	allow an index filename without a suffix when no reverse index is requested
+index-pack-output-missing-dir	index-pack -o missing/output.idx source.pack	report a missing output directory
+index-pack-output-repeated	index-pack -o a.idx -o b.idx source.pack	reject multiple index outputs
+index-pack-stdin-named-output	index-pack --stdin -o output.idx target.pack	write stdin to the explicit pack and index paths
+index-pack-stdin-named-index	index-pack --stdin -o output.idx	store the pack in the object database with a separate index path
+index-pack-stdin-existing-index	index-pack --stdin --fix-thin	retain the modification time of a pack's existing canonical index
+index-pack-stdin-existing-output	index-pack --stdin present.pack	preserve an existing pack at the explicit destination
+index-pack-stdin-missing-output	index-pack --stdin -o absent/output.idx target.pack	leave the received pack when the explicit index directory is missing
+index-pack-strict-missing	index-pack --strict .git/objects/pack/truncated.pack	reject a packed tree with a missing child object
+index-pack-strict-malformed	index-pack --strict .git/objects/pack/truncated.pack	reject a truncated packed tree object
+midx-repack-oid-order	multi-pack-index repack --batch-size=0	write selected entries in object name order across source packs
+midx-repack-delta-order	multi-pack-index repack --batch-size=0	retain compressed entries and put selected delta bases before their children
+maint-auto-pack-refs-at-limit	maintenance run --auto --task=pack-refs	pack refs at the files backend threshold of sixteen loose refs
+maint-auto-pack-refs-below-limit	maintenance run --auto --task=pack-refs	keep loose refs below the files backend threshold
+unpack-strict-missing	unpack-objects --strict -q	retain an earlier blob but do not write a tree with a missing child
+unpack-strict-malformed	unpack-objects --strict -q	report an invalid tree without writing it
+unpack-strict-dry-run	unpack-objects --strict -n -q	skip object link checks during a dry run
+gc-aggressive-deltas	gc --aggressive --quiet	choose fresh path-aware deltas and retain Git pack order for related objects
+gc-damaged-parent-loosening	gc --no-cruft --no-prune -q	loosen the packed commit omitted by the damaged graph before reporting its missing parent
+gc-partial-bare-sequence	gc -q	run GC after a deleting incremental repack and prune in a bare partial clone
+repack-geometric-midx-advertise	repack --geometric=2 --write-midx -q	advertise the existing packs twice when only loose objects are packed
+repack-geometric-midx-no-output	repack --geometric=2 --write-midx -q	advertise the existing packs twice when no new geometric pack is produced
+repack-geometric-midx-rollup	repack --geometric=20 --write-midx -q	advertise each pack once when existing packs are rolled up
+repack-island-retained-order	repack -a -k -i --depth=3 -q	retain the packed object order for a full repack with no tag targets
+repack-force-full	repack -a -l -f -i -q	search deltas separately from writing full reachable objects
+repack-force-delta-limit	repack -a -l -f -i -q	allow a first delta exactly at half the object size minus the hash width
+graph-split-replace-invalid-parent	commit-graph write --reachable --split=replace	diagnose the invalid parent position of a selected graph commit
+commit-graph-missing-subcommand	commit-graph	report a missing subcommand and usage on stderr
+commit-graph-bad-subcommand	commit-graph bogus	report the unknown subcommand and usage on stderr
+multi-pack-index-missing-subcommand	multi-pack-index	report a missing subcommand and usage on stderr
+multi-pack-index-bad-subcommand	multi-pack-index bogus	report the unknown subcommand and usage on stderr
+maintenance-missing-subcommand	maintenance	report a missing subcommand and usage on stderr
+maintenance-bad-subcommand	maintenance bogus	report the unknown subcommand and usage on stderr
+prune-help-exact	prune -h	print help on stdout and exit with 129
+prune-invalid-expiration	prune --expire=bad	reject a malformed expiration date before pruning
+maintenance-invalid-scheduler	maintenance start --scheduler=bogus	reject an invalid scheduler without invoking it
+graph-verify-pruned	commit-graph verify --no-progress	report a missing commit named by an intact graph
+graph-verify-pruned-split	commit-graph verify --shallow --no-progress	report a pruned commit in the tip graph layer
+midx-missing-object-dir	multi-pack-index write --object-dir=nope	reject a path that is not a known object store
+midx-corrupt-fanout-log-loose	log -1 --oneline	check the index even when the commit can be read loose
+midx-corrupt-fanout-status-loose	status --short	check the index even when the index and HEAD refer to loose objects
+graph-split-replace-cached-tree	commit-graph write --reachable --split=replace	carry the cached tree through replacement when selecting commits by reachability
+graph-split-keep-corrupt-existing	commit-graph write --reachable --split	keep the current monolithic graph when its commit set already covers the split write
+graph-pack-invalid-parent	pack-objects --revs -q --stdout	reject an invalid parent position in the graph for a selected commit
+repack-bitmap-includes-kept	repack -a --write-bitmap-index -q	include kept pack objects by default when making a standalone bitmap
+midx-bitmap-unknown-preferred-order	multi-pack-index write --preferred-pack=nope --bitmap	use the first index name when the explicit bitmap preference is unknown
+graph-pack-missing-tree	pack-objects --revs -q --window=0 --filter=blob:none --stdout	reject a selected commit with a missing graph tree before emitting a pack
+midx-corrupt-fanout-verify	multi-pack-index verify	stop at the first decreasing object fanout before the checksum test
+midx-corrupt-fanout-log	log -1 --oneline	stop commit traversal when the index has decreasing fanout
+midx-corrupt-fanout-status	status --short	stop status when the index has decreasing fanout
+midx-corrupt-fanout-write	multi-pack-index write	refuse to overwrite an index with decreasing fanout
+index-pack-version-3	index-pack .git/objects/pack/truncated.pack	accept a version 3 pack
+index-pack-bad-version	index-pack .git/objects/pack/truncated.pack	name the unsupported pack version
+index-pack-no-entry	index-pack .git/objects/pack/truncated.pack	report early EOF when an object header is missing
+midx-corrupt-fanout-maintenance	maintenance run --task=commit-graph --quiet	report both the graph write and maintenance task failures
+midx-corrupt-fanout-gc	gc --no-cruft -q	report the failing pack-refs stage after the MIDX error
+midx-corrupt-fanout-repack-cruft	repack -k --cruft -q	reject conflicting unreachable-object modes before preparing the index
+midx-corrupt-fanout-repack	repack -a --geometric=2 -q	validate fanout before rejecting conflicting repack modes
+midx-corrupt-fanout-fsck	fsck --connectivity-only	validate fanout before checking object connectivity
+midx-corrupt-fanout-server-info	update-server-info -f	validate fanout before updating pack advertisements
+midx-corrupt-fanout-graph	commit-graph verify	validate fanout before checking objects named in a valid graph
+midx-corrupt-fanout-index-pack	index-pack --strict <pack-file>	check the existing multi-pack-index before strict indexing
+graph-server-info-fanout	update-server-info	report invalid commit-graph fanout while updating server metadata
+graph-server-info-force-fanout	update-server-info -f	report invalid graph fanout during a forced rebuild
+midx-corrupt-fanout-pack-redundant	pack-redundant --i-still-use-this --all	reject decreasing fanout before enumerating redundant packs
+unpack-bad-type	unpack-objects -q	report an unknown packed object type
+unpack-recover-bad-type	unpack-objects -r -q	resume at the bad object's payload and report a trailer mismatch
+index-pack-bad-type	index-pack .git/objects/pack/truncated.pack	report the offset and unknown packed object type
+midx-repack-empty-batch	multi-pack-index repack --batch-size=32	write an empty pack when the selected packs own no index entries
+midx-corrupt-pack-id	multi-pack-index verify --no-progress	report the checksum and reject an out-of-range pack ID without reading it
+graph-midx-bitmap-fanout	multi-pack-index write --bitmap	diagnose invalid commit-graph fanout while computing bitmap reachability
+graph-maintenance-auto-fanout	maintenance run --task=commit-graph --auto	report an invalid graph during the positive threshold check
+graph-log-path-fanout	log --oneline -- 'one file'	report invalid fanout and continue a history walk from commit objects
+graph-prune-root-fanout	prune --dry-run HEAD	report graph load errors when a revision is provided explicitly
+count-objects-midx-companions	count-objects -v	ignore MIDX bitmap and reverse-index companions while counting garbage
+graph-fsck-bad-offset	fsck --connectivity-only	report the bad graph chunk on load and again during verification
+graph-verify-bad-signature	commit-graph verify	report the invalid monolithic graph signature
+graph-pack-bad-signature	pack-objects --revs --incremental -q --stdout	report the invalid graph signature and walk real objects
+graph-stdin-packs-bad-offset	commit-graph write --stdin-packs --split	report an out-of-bounds graph chunk before rebuilding
+graph-pack-with-unknown-chunk	pack-objects --revs --incremental --stdout	accept an unknown graph chunk when its offsets are valid
+graph-filtered-repack-fanout	repack -a --cruft --pack-kept-objects --filter=blob:none -q	report bad fanout for each pack pass
+repack-recompress-full	repack -a -F -q	search path-aware deltas and recompress reachable objects
+repack-recompress-cruft	repack --cruft -F -q	recompress the reachable pack during a cruft repack
+repack-unpack-retiring-cruft	repack -A -d --write-midx --unpack-unreachable=1600001000 -q	write retained unreachable objects loose using the retiring pack's modification time
+repack-cruft-reuse-compressed	repack -F --cruft -q	reuse compressed cruft entries while regenerating the reachable pack
+repack-depth-zero	repack -a -d -n --depth=0 -q	replace an existing pack with deltas and discard its obsolete multi-pack-index
+repack-incomplete-pack-bitmap	repack -a --filter=blob:none --write-bitmap-index -q	fail before publishing a pack whose bitmap cannot cover its commits
+repack-cruft-filtered-blobs	repack -a --cruft --pack-kept-objects --filter=blob:none -q	include filtered historical blobs in the cruft pass before the filtered pass
+midx-bitmap-date-ties	multi-pack-index write --bitmap	resolve equal commit timestamps in revision queue order
+repack-first-pack-filter	repack -a -i --depth=3 --filter=blob:none -q	order objects with the revision walk when writing the first pack

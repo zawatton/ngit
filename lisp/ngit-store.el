@@ -185,7 +185,10 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
     "version" "sparse-checkout" "test-cat-all" "whatchanged" "cherry"
     "show-branch" "column" "check-mailmap" "for-each-repo" "hook"
     "request-pull" "help" "refs" "bugreport" "diagnose" "replace"
-    "quiltimport" "patch-id" "get-tar-commit-id" "range-diff")
+    "quiltimport" "patch-id" "get-tar-commit-id" "range-diff"
+    "show-index" "unpack-objects" "prune-packed"
+    "pack-redundant" "update-server-info" "commit-graph"
+    "multi-pack-index" "maintenance")
   "Commands that handle every file format of a SHA-256 repository.")
 
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
@@ -417,6 +420,103 @@ Honors GIT_DIR.  Signals an error outside a repository."
               (and (file-directory-p dir)
                    (mapcar #'ngit--open-pack
                            (sort (directory-files dir t "\\.idx\\'") #'string<)))))))
+
+(defvar ngit--midx-cache (make-hash-table :test 'equal)
+  "Validated multi-pack-index tables by (PATH SIZE MTIME).")
+
+(defvar ngit--midx-last nil
+  "(REPO . TABLE) of the last lookup: object reads ask once per object.")
+
+(defun ngit--midx-forget (_repo)
+  "Look at the multi-pack-index files again after a pack or MIDX change."
+  (setq ngit--midx-last nil)
+  (clrhash ngit--midx-cache))
+
+(defun ngit--midx-check-fanout (data offset)
+  "Report a decreasing OID fanout in a bounded MIDX chunk."
+  (when (and offset (<= 0 offset) (<= (+ offset 1024) (length data)))
+    (let ((previous 0))
+      (dotimes (i 256)
+        (let ((current (ngit--be32 data (+ offset (* i 4)))))
+          (when (> previous current)
+            (ngit--die (concat "error: oid fanout out of order: fanout[%d] = %x > %x = fanout[%d]\n"
+                               "fatal: multi-pack-index required OID fanout chunk missing or corrupted")
+                       (1- i) previous current i))
+          (setq previous current))))))
+
+(defun ngit--midx-read (path size diagnostic)
+  "Return the MIDX PATH as [NAMES OIDL OOFF COUNT DATA PACKS OIDF], or nil.
+`ngit--midx-packs' fills PACKS.  With DIAGNOSTIC, do not check the checksum."
+  (condition-case failure
+    (let* ((data (ngit-native-read-file path size))
+           (payload (and size (- size ngit-hash-raw)))
+           (chunks (and data (>= size 12) (aref data 6)))
+           (table-end (and chunks (+ 12 (* 12 (1+ chunks)))))
+           entries)
+      (when (and data (= (length data) size) (>= size (+ 24 ngit-hash-raw))
+                 (equal (substring data 0 4) "MIDX")
+                 (= (aref data 4) 1)
+                 (= (aref data 5) (if (= ngit-hash-raw 32) 2 1))
+                 (<= table-end payload))
+        (dotimes (i chunks)
+          (let* ((at (+ 12 (* i 12)))
+                 (id (substring data at (+ at 4))))
+            (when (equal id "\0\0\0\0")
+              (ngit-native-write-stderr
+               "error: terminating chunk id appears earlier than expected\n")
+              (error "Invalid multi-pack-index chunk table"))
+            (push (cons id
+                        (+ (* (ngit--be32 data (+ at 4)) #x100000000)
+                           (ngit--be32 data (+ at 8)))) entries)))
+        (setq entries (nreverse entries))
+        (ngit--midx-check-fanout data (cdr (assoc "OIDF" entries)))
+        (let* ((names (mapcar #'car entries))
+               (pnam (cdar entries)) (fanout (cdr (nth 1 entries)))
+               (oidl (cdr (nth 2 entries))) (ooff (cdr (nth 3 entries)))
+               (pack-count (ngit--be32 data 8))
+               (count (and (member names
+                                  '(("PNAM" "OIDF" "OIDL" "OOFF")
+                                    ("PNAM" "OIDF" "OIDL" "OOFF" "RIDX" "BTMP")))
+                           (ngit--be32 data (+ fanout 1020))))
+               (ridx (and (= chunks 6) (cdr (nth 4 entries))))
+               (btmp (and (= chunks 6) (cdr (nth 5 entries))))
+               (payload-ok
+                (if (= chunks 4)
+                    (= (- payload ooff) (* count 8))
+                  (and (= (- ridx ooff) (* count 8))
+                       (= (- btmp ridx) (* count 4))
+                       (= (- payload btmp) (* pack-count 8))))))
+          (when (and (= pnam table-end) (< pnam fanout) (< fanout oidl)
+                     (< oidl ooff) (<= ooff payload)
+                     (= (- oidl fanout) 1024)
+                     (= (- ooff oidl) (* count ngit-hash-raw))
+                     payload-ok
+                     (or diagnostic
+                         (equal (ngit-native-hash (substring data 0 payload))
+                                (substring data payload))))
+            (let ((pack-names (split-string (substring data pnam fanout) "\0" t)))
+              (and (= (length pack-names) pack-count)
+                   (vector pack-names oidl ooff count data nil fanout)))))))
+    (ngit-fatal (signal (car failure) (cdr failure)))
+    (error nil)))
+
+(defun ngit--midx-table (repo &optional diagnostic)
+  "Return REPO's checked MIDX table, or nil when it is absent or unsafe.
+DIAGNOSTIC can inspect a structurally valid table without trusting its checksum."
+  (if (and (not diagnostic) (eq repo (car ngit--midx-last)))
+      (cdr ngit--midx-last)
+    (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
+           (attrs (file-attributes path))
+           (size (and attrs (file-attribute-size attrs)))
+           (key (and attrs (list path size (file-attribute-modification-time attrs))))
+           (cached (if (and key (not diagnostic)) (gethash key ngit--midx-cache 'unread) 'unread))
+           (table (cond ((not key) nil)
+                        ((not (eq cached 'unread)) cached)
+                        (t (ngit--midx-read path size diagnostic)))))
+      (unless diagnostic
+        (when key (puthash key table ngit--midx-cache))
+        (setq ngit--midx-last (cons repo table)))
+      table)))
 
 (defsubst ngit--pack-fanout (pack byte)
   "The number of PACK's names whose first byte is at most BYTE."
@@ -960,21 +1060,60 @@ table in NeLisp, so callers look lists up instead of iterating)."
 (defvar ngit--pack-order nil
   "REPO's packs, most recently hit first (git's MRU pack list).")
 
+(defun ngit--midx-packs (table repo)
+  "Return the packs of REPO that the MIDX TABLE names, as a vector by pack number."
+  (let ((packs (ngit-repo-packs repo)) (known (aref table 5)))
+    (if (and known (eq (car known) packs))
+        (cdr known)
+      (let ((by-name (make-hash-table :test 'equal)))
+        (dolist (pack packs)
+          (puthash (file-name-nondirectory (aref pack 1)) pack by-name))
+        (cdr (aset table 5 (cons packs (vconcat (mapcar (lambda (name) (gethash name by-name))
+                                                        (aref table 0))))))))))
+
+(defun ngit--midx-find-local-packed (repo bin &optional checked-table)
+  "Return (PACK . INDEX-POS) for BIN via REPO's MIDX, or nil.
+Confirm the selected location against the pack's ordinary index."
+  (let ((table (or checked-table (ngit--midx-table repo))))
+    (when table
+      (let* ((oidl (aref table 1)) (count (aref table 3)) (data (aref table 4))
+             (width ngit-hash-raw) (byte (aref bin 0))
+             (fanout (+ (aref table 6) (* 4 byte)))
+             (lo (if (= byte 0) 0 (ngit--be32 data (- fanout 4))))
+             (hi (ngit--be32 data fanout)) (end hi) (k1 (aref bin 1)))
+        (while (< lo hi)
+          (let* ((mid (/ (+ lo hi) 2)) (at (+ oidl (* mid width))) (b (aref data (1+ at))))
+            (if (or (< b k1) (and (= b k1) (ngit--slice-less-p data at bin width)))
+                (setq lo (1+ mid))
+              (setq hi mid))))
+        (when (and (< lo end) (<= end count)
+                   (eq t (let ((at (+ oidl (* lo width))))
+                           (compare-strings data at (+ at width) bin 0 width))))
+          (let* ((entry (+ (aref table 2) (* lo 8)))
+                 (packs (ngit--midx-packs table repo))
+                 (id (ngit--be32 data entry))
+                 (pack (and (< id (length packs)) (aref packs id)))
+                 (index-pos (and pack (ngit--pack-find pack bin))))
+            (and index-pos (eql (ngit--be32 data (+ entry 4)) (ngit--pack-offset pack index-pos))
+                 (cons pack index-pos))))))))
+
 (defun ngit--find-local-packed (repo bin)
   "Return (PACK . POSITION) of BIN in REPO's packs, or nil."
-  (unless (and ngit--pack-order
-               (= (length ngit--pack-order) (length (ngit-repo-packs repo)))
-               (memq (car ngit--pack-order) (ngit-repo-packs repo)))
-    (setq ngit--pack-order (copy-sequence (ngit-repo-packs repo))))
-  (let ((packs ngit--pack-order) (found nil) (first t))
-    (while (and packs (not found))
-      (let* ((pack (car packs)) (pos (ngit--pack-find pack bin)))
-        (when pos
-          (setq found (cons pack pos))
-          (unless first
-            (setq ngit--pack-order (cons pack (delq pack ngit--pack-order))))))
-      (setq packs (cdr packs) first nil))
-    found))
+  (or (ngit--midx-find-local-packed repo bin)
+      (progn
+        (unless (and ngit--pack-order
+                     (= (length ngit--pack-order) (length (ngit-repo-packs repo)))
+                     (memq (car ngit--pack-order) (ngit-repo-packs repo)))
+          (setq ngit--pack-order (copy-sequence (ngit-repo-packs repo))))
+        (let ((packs ngit--pack-order) (found nil) (first t))
+          (while (and packs (not found))
+            (let* ((pack (car packs)) (pos (ngit--pack-find pack bin)))
+              (when pos
+                (setq found (cons pack pos))
+                (unless first
+                  (setq ngit--pack-order (cons pack (delq pack ngit--pack-order))))))
+            (setq packs (cdr packs) first nil))
+          found))))
 
 (defun ngit--find-packed (repo bin)
   (or (ngit--find-local-packed repo bin)

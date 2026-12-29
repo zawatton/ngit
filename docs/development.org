@@ -647,6 +647,16 @@ ngit only after 100 and not in unlimited walks that show bodies.  Git
 writes the graph from the objects, so the two agree on any graph it
 wrote.
 
+The command also writes and verifies split chains, including append,
+reachable, stdin pack/commit and changed-path inputs. The revision reader
+still uses only a validated single graph; a stale or damaged graph is
+ignored and commit objects supply the result. Multi-pack-index reads validate
+the chunk table and checksum before object lookup, and fall back to ordinary
+pack indexes when the file is absent or unsafe.
+Multi-pack-index bitmap writes include the reverse-index and pack-range chunks;
+the reader still uses the validated MIDX object lookup path and safely ignores
+bitmap files for object reads.
+
 ** History walks and ref listings
 
 - A listing of packed refs lowers each object name only when the file
@@ -779,6 +789,69 @@ different-size and same-size tracked edits with Git, including clean/dirty
 transitions; its samples and correctness assertions are separate from warm
 cache-hit measurements. See =docs/status-config-cache.org=.
 
+* Pack management compatibility
+
+| Command | Rule observed with Git 2.47.3 |
+|---------+-------------------------------|
+| show-index | Parse all options before validating the final object format. Negation restores the repository format. |
+| show-index | Check the version and the monotonic fanout before emitting rows. |
+| show-index | Version 1 emits each complete record as it reads it. Version 2 reads the name, CRC and 32-bit offset tables before emitting rows, and reads 64-bit offsets in ordinal order as needed. Both versions ignore the checksum trailer. |
+| unpack-objects | Write complete entries as they arrive. A truncated stream reports early EOF, leaving earlier objects loose except in a dry run. |
+| unpack-objects | Read the checksum at the end of the last entry. A missing or bad checksum is diagnosed after writing entries. Write the bytes buffered past the checksum to stdout. |
+| update-server-info | List local pack/index pairs regardless of basename. Keep the old order for surviving entries when every entry still exists. Otherwise start with newest packs, breaking ties by index directory order. Force uses this fresh order and rewrites metadata even when the contents match. |
+| commit-graph write | Select one active source after option parsing. The default reads packed commits. Stdin packs name indexes. Include parents even if they are loose. Append also selects commits from the existing graph. |
+| commit-graph write | Split writes exclude commits already in a valid base. Merge tip layers while their size is at most the new layer size times the size multiple, or while the new layer exceeds the maximum. No-merge keeps the base layers, and replace rebuilds from the selected commits, including an empty list. |
+| commit-graph write | A split write with no new commits keeps the structurally readable graph unless replace was requested, even when adding changed-path filters or the existing graph has a bad checksum. When retaining a monolithic base, publish it as the first chain layer. |
+| commit-graph write | Reuse existing changed-path filters without counting them against the limit. Allocate new filters in pack-offset order for packed inputs and in ascending corrected commit time for commit walks. Missing filters occupy zero bytes in the Bloom data chunk. |
+| merge-base | Warn on invalid graph fanout and still resolve ancestry using commit objects. |
+| multi-pack-index write | Index all local packs or the subset named on stdin. Writing the same pack set without stdin preserves a valid index unless a bitmap was requested and is missing. Remove bitmap companions when writing without bitmap output. |
+| multi-pack-index write | The last preferred pack option wins. Resolve it only when rewriting. A valid preferred pack owns duplicate objects, otherwise choose the newest pack. For a bitmap, the default preferred pack is the oldest. |
+| multi-pack-index write | The bitmap's pseudo-pack lists the preferred pack first, then the remaining pack IDs in order, with objects in pack-offset order within each pack. |
+| maintenance run | Explicit tasks run in reverse option order and bypass enabled flags. Reject duplicate and unknown tasks before running any. Without explicit tasks, use enabled tasks in built-in order, defaulting to GC for unscheduled runs. |
+| maintenance run | Reject simultaneous auto and scheduled runs. A scheduled run selects tasks at its frequency or more often, using configured schedules or the incremental strategy defaults. Automatic runs use per-task thresholds. |
+| maintenance run | Automatic incremental repack counts only packs outside the current MIDX. Write the MIDX, expire redundant packs, and repack with a batch limit one byte larger than the second-largest pack. A positive auto threshold opens the unindexed packs first. Surviving packs from that check count again as indexed packs when sizing the batch. Automatic pack-refs uses the files backend's loose-ref threshold. |
+| maintenance run | Loose-object maintenance prunes already-packed copies, then packs the remaining loose objects. It leaves the newly packed loose files for the next run. |
+| repack | The incremental walk includes refs, reflogs and staged objects, then selects objects available loose and missing from packs. A full walk includes packed objects. Only a deleting full repack sweeps obsolete packs. Protected packs survive the sweep. |
+| repack | =-A -d= writes unreachable objects from retiring packs loose before removing their source pack. The pack's modification time controls the cutoff and becomes the loose object's modification time. =-k= with full deletion packs reachable and unreachable objects together. |
+| repack | For a geometric repack, order unprotected packs by object count. Roll up through the last pair that violates the factor, then include more packs until the next one can accommodate the combined size. Add unpacked loose objects even when there is no rollup. |
+| repack | Resolve incompatible -A, -k and cruft options before choosing a pack mode. Geometric conflicts with a full rewrite and with filter-based partitioning. A pack bitmap requires a full repack, unless writing a MIDX bitmap. |
+| repack | A filtered write makes a second pack from old objects missing from the first pack. Choose output packs for the MIDX before removing inputs. Without a MIDX write, retain an existing index until one of its input packs is removed. |
+| repack | -n skips server metadata. Updating the advertised list after a MIDX write can include an additional entry for each surviving pack already known to the repack. |
+| repack | When a non-geometric repack creates the first MIDX, keep previously advertised names first and order the remaining existing indexed packs by name before appending the duplicate entries in discovery order. |
+| gc | Run the deleting full repack with cruft unless disabled. With immediate expiry use a normal full repack. With cruft disabled use an unpacking repack and pass the expiration date unless pruning is disabled. |
+| repack and gc | Diagnose invalid graph fanout when the pack and ref walks would consult it. Continue using commit objects. |
+| commit-graph write and verify | A decreasing fanout is a format error before checksum validation. A write reports the bad graph before rebuilding from commit objects. Verify reports root tree mismatches alongside a checksum failure when the tables are structurally usable. |
+| maintenance run | The pathless loose pack uses reference deltas. Search larger objects of the same type before smaller objects, and place the chosen base before its users in the output. |
+| repack | =-f= recomputes deltas and can reuse compressed full objects. =-F= recompresses both. An explicit depth limit prevents reuse of deeper delta chains. The cruft pass retains reusable entries even with =-f= or =-F= and honors the requested window and depth. |
+| repack | An island-aware pass can reorder a complete source pack without recompressing it. Walk commits topologically, then write trees and blobs, keeping each delta family with its base and updating offset references. |
+| multi-pack-index repack | Form a batch from indexed packs, skipping packs with .keep or .mtimes files. A bounded batch considers the oldest eligible packs first and estimates their sizes from the objects they own in the index. Zero-ownership packs can form a batch that writes an empty pack. A nonempty output becomes the preferred pack. Write objects in index OID order, moving delta bases ahead of dependents. |
+| commit-graph readers | A bad signature, chunk table, or fanout prevents loading the graph. Revision walks fall back to the object database. Verification reports the load error, and fsck also reports it from its ordinary graph load. |
+| multi-pack-index expire | Keep packs marked with .keep or .mtimes even if another pack owns all their objects in the index. |
+| multi-pack-index | Reject decreasing fanout before checksum verification or object lookup. Repack rejects invalid filters and conflicting unreachable-object or bitmap modes before preparing the index. Geometric mode conflicts are checked after index preparation. Server-info and fsck prepare the index before reading other metadata. Commit-graph verification prepares it when checking objects named in an otherwise readable graph. Verification rejects out-of-range pack IDs after reporting a checksum error. An expire with no redundant pack keeps the MIDX and bitmap. An expire that removes a pack removes its companions and rewrites the index. |
+| maintenance run --auto | A positive commit-graph threshold loads the current graph to count uncovered commits, so it can report a malformed graph even when the threshold prevents a write. |
+| commit-graph replacement | A split replacement selected by refs or stdin commits carries cached tree IDs from the old graph. A write that enumerates packs derives the IDs from commit objects. History readers use the live commit object when they need its tree. |
+| commit-graph filter budget | Without an explicit source, process newer pack modification times first at whole-second precision when the number of new filters is limited, breaking ties by reverse index discovery order. Explicit stdin pack selection keeps its input order. The maintenance task reports a graph write failure before reporting the failed task. |
+| released runtime | Linux sets loose-object timestamps with utimensat when the runtime lacks set-file-times. Repack preserves the retiring pack's seconds-since-epoch timestamp without requiring the newer primitive. |
+| damaged graph and MIDX | Check the MIDX fanout before log and status use loose or packed objects. An explicit MIDX directory must identify the primary object store or an alternate. Pack writers reject missing trees and invalid parent positions for selected graph commits. Repack diagnoses parents made unavailable by an inconsistent MIDX before retiring packs. A redundant split graph write checks the existing commit IDs without replacing a structurally readable monolithic graph. |
+| temporary pack files | Keep the flushed input prefix when the stdin size limit is exceeded. A failed single-pack bitmap attempt leaves the staging pack and its index and reverse index, and publishes no canonical pack or advertisement. |
+| index-pack --stdin | When reinserting a pack under its content-addressed name, keep its existing canonical index, including its modification time. Explicit index destinations are replaced. |
+| Loose-copy staging | A no-cruft repack can stage unused packed objects before it fails on a missing commit ID from the graph. Use cached commit edges only to classify those copies. Read the copies from their actual packs, retain all source packs and leave the unflushed staging file when the walk cannot finish. |
+| gc | A fatal failure preparing packed refs or expiring reflogs stops later stages. Report the original diagnostic before identifying the stage that failed. |
+| prune and count-objects | Prune with an explicit revision loads the graph and reports bad fanout before walking its roots. Report expired unreachable loose objects even when they have a packed copy. Reading recent loose commits during pruning also checks graph fanout. A dry run also reports the subsequent prune-packed pass. When counting garbage, recognize MIDX files and their bitmap and reverse-index companion names. Warn for each stray file and for pack files with missing companions. |
+| pack-objects --revs | Exclude commits reachable from negative tips. Exclude the trees and their objects at explicit negative tips and at edges from included commits to excluded parents. A later commit can reuse an object from older excluded history if it is absent from those boundary trees. Sparse traversal skips shared or removed subtrees by path, so a blob reused elsewhere may still need to be packed. |
+| unpack-objects | Apply the input-size limit as the pack is consumed, including bytes consumed from a truncated compressed entry before reporting EOF. Earlier objects stay loose after a later error. Recovery can continue after a corrupt compressed record or an unknown type. In a dry run, check the recovered stream and trailer without resolving deltas. A writing run reports any unresolved deltas before checking the trailer. In strict mode, validate a structured object and write its dependencies before publishing it. A dry run skips link validation. |
+| index-pack | Accept pack versions 2 and 3. Report early EOF for a missing entry or incomplete checksum and reject trailing junk in a named pack. Count bytes as the parser consumes them. Preserve existing keep markers. For explicit stdin destinations, refuse to overwrite an existing pack. |
+| multi-pack-index write | Select the preferred pack for duplicate objects when specified, then prefer newer packs. Break equal modification times by discovery order instead of the sorted pack names stored in the index. |
+| bitmap writes | Check full closure before publishing a filtered single pack. List objects in pack-offset or MIDX pseudo-pack order. Resolve ties in bitmap commit timestamps using the revision queue. An unknown explicit preferred pack uses the first index name for bitmap ordering. Standalone bitmap writing includes objects from kept packs by default. |
+
+| commit-graph write and verify | Report an invalid parent position for a commit selected for writing. Skip unknown bounded chunks. Verification reports commits named by the graph that cannot be read from the object database. |
+| repack and garbage collection | A full partial-clone repack compacts the objects already held in promisor packs and preserves the promisor marker. With a cruft filter, objects omitted from the primary pack can enter the cruft pack. Advertise the primary pack, cruft packs, and the filtered pack in that order. |
+
+The hand matrix in =test/packs-manual-cases.tsv= compares exit status,
+stdout, stderr and files. The fixture for a failed bitmap write verifies
+the staged pack, index and reverse index and compares object IDs. Staging
+filenames and pack encodings may differ.
+
 * Tests
 
 #+begin_src sh
@@ -820,6 +893,10 @@ python3 test/broken-refs.py [WORD]           # git vs ngit on broken refs, a bro
 python3 test/blame-worktree.py                 # git vs ngit blame without a revision: missing, untracked, links, unfinished merge, -L past the end
 python3 test/word-diff-tail.py [SEED] [--count N]  # word diffs whose common tail git drops first
 sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
+sh test/maintenance-scheduler.sh  # start/stop compared with fake systemd and crontab
+python3 test/packs-manual-cases.py [NGIT]  # command and option cases for pack, graph, MIDX and maintenance tools
+python3 test/packs-random.py NGIT SEED COUNT [WORKERS]  # random command lines for those tools, compared with git
+python3 test/packs-context-cases.py  # the same commands in a bare repository, a linked worktree and a subfolder
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
 sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
 python3 test/xdiff-trim-random.py  # trimmed diffs against git, seed printed

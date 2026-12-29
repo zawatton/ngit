@@ -91,7 +91,9 @@ Gitlinks point into another repository and are not graph edges here."
     ;; leaves order within each directory to readdir.
     (when unordered (setq subs (sort subs #'string<)))
     (dolist (sub subs)
-      (dolist (name (directory-files (concat dir sub) nil nil unordered))
+      (dolist (name (if unordered
+                        (nreverse (directory-files (concat dir sub) nil nil t))
+                      (directory-files (concat dir sub) nil nil nil)))
         (when (ngit-hex-p name (- ngit-hash-hex 2)) (push (concat sub name) out))))
     (if unordered (nreverse out) (sort out #'string<))))
 
@@ -216,8 +218,8 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
 (defvar ngit-object--strict nil
   "Non-nil makes `ngit-pack-reachable' refuse as a push does.")
 
-(defun ngit-pack-reachable (repo roots)
-  "Return the object closure of ROOTS in REPO, failing on broken edges."
+(defun ngit-pack-reachable (repo roots &optional excluded)
+  "Return the object closure of ROOTS without traversing EXCLUDED object IDs."
   (let ((ngit--replace-disabled t)
         (ngit--pack-cache-limit 32768)
         (ngit-object--chunk-cache-clears 0)
@@ -230,7 +232,7 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
                                (error "fatal: bad object %s" hex))
                              (setq hex (downcase hex)))
                            (cons nil hex)) roots))
-        (seen (make-hash-table :test 'equal))
+        (seen (if excluded (copy-hash-table excluded) (make-hash-table :test 'equal)))
         (binary-seen (make-hash-table :test 'equal))
         (chunks (make-hash-table :test 'equal))
         (prefix (ngit-repo-commondir repo))

@@ -78,6 +78,14 @@ already written what precedes the failure."
   "Like `ngit--die' but exit with STATUS (e.g. 129 for usage errors)."
   (signal 'ngit-fatal (list (apply #'format fmt args) status)))
 
+(defun ngit--subcommand-error (subcommand usage)
+  "Report a missing or unknown SUBCOMMAND followed by USAGE on stderr."
+  (ngit-native-write-stderr
+   (concat (if subcommand (format "error: unknown subcommand: `%s'\n" subcommand)
+             "error: need a subcommand\n")
+           usage))
+  (ngit--die-with 129 ""))
+
 (declare-function ngit-cli-options--option-error "ngit-cli-options"
                   (command arg fmt &rest args))
 (declare-function ngit-cli-options--missing-option-value "ngit-cli-options"
@@ -106,11 +114,11 @@ already written what precedes the failure."
                             "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "name-rev" "help" "diagnose" "bugreport" "replace" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
-                            "stash" "diff" "symbolic-ref" "refs" "fast-export"))
+                            "stash" "diff" "symbolic-ref" "refs" "fast-export" "maintenance"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
     (setq command "diff --no-index"))
-  (let* ((sub (and (member command '("stash" "config" "remote" "worktree" "refs"))
+  (let* ((sub (and (member command '("stash" "config" "remote" "worktree" "refs" "maintenance"))
                    (car args)))
          (label (and sub (concat command " " sub))))
     (cond
@@ -122,6 +130,7 @@ already written what precedes the failure."
                              "remote remove" "remote rename" "remote get-url"
                              "remote set-url" "worktree add" "worktree list"
                              "worktree remove" "worktree prune" "refs verify" "refs migrate"
+                             "maintenance run" "maintenance register" "maintenance unregister"
                              "diff --no-index")))
       label)
      ((and (equal command "stash") (member sub '("show" "list"))) nil)
@@ -978,6 +987,41 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-replace)
   (ngit-cmd-replace repo args))
 
+(defun ngit-cli-show-index (repo args)
+  "Load the pack-index listing command on demand."
+  (require 'ngit-show-index)
+  (ngit-cmd-show-index repo args))
+
+(defun ngit-cli-unpack-objects (repo args)
+  "Load the pack unpacking command on demand."
+  (require 'ngit-unpack-objects)
+  (ngit-cmd-unpack-objects repo args))
+
+(defun ngit-cli-prune-packed (repo args)
+  "Load the packed-object pruning command on demand."
+  (require 'ngit-prune-packed)
+  (ngit-cmd-prune-packed repo args))
+
+(defun ngit-cli-pack-redundant (repo args)
+  "Load the pack redundancy command on demand."
+  (require 'ngit-pack-redundant)
+  (ngit-cmd-pack-redundant repo args))
+
+(defun ngit-cli-update-server-info (repo args)
+  "Load the server metadata command on demand."
+  (require 'ngit-update-server-info)
+  (ngit-cmd-update-server-info repo args))
+
+(defun ngit-cli-commit-graph (repo args)
+  "Load commit graph support on demand."
+  (require 'ngit-commit-graph)
+  (ngit-cmd-commit-graph repo args))
+
+(defun ngit-cli-multi-pack-index (repo args)
+  "Load multi-pack-index support on demand."
+  (require 'ngit-multi-pack-index)
+  (ngit-cmd-multi-pack-index repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
     ("column" . ngit-cli-column)
@@ -1006,6 +1050,13 @@ Each object is also verified against its SHA-1 before it is printed."
     ("rev-parse" . ngit-cmd-rev-parse)
     ("symbolic-ref" . ngit-cmd-symbolic-ref)
     ("show-ref" . ngit-cli-show-ref)
+    ("show-index" . ngit-cli-show-index)
+    ("unpack-objects" . ngit-cli-unpack-objects)
+    ("prune-packed" . ngit-cli-prune-packed)
+    ("pack-redundant" . ngit-cli-pack-redundant)
+    ("update-server-info" . ngit-cli-update-server-info)
+    ("commit-graph" . ngit-cli-commit-graph)
+    ("multi-pack-index" . ngit-cli-multi-pack-index)
     ("cat-file" . ngit-cmd-cat-file)
     ("ls-tree" . ngit-cmd-ls-tree)
     ("log" . ngit-cmd-log)
@@ -1065,6 +1116,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("verify-pack" . ngit-cmd-verify-pack)
     ("repack" . ngit-cmd-repack)
     ("gc" . ngit-cmd-gc)
+    ("maintenance" . ngit-cmd-maintenance)
     ("prune" . ngit-cmd-prune)
     ("pack-refs" . ngit-cmd-pack-refs)
     ("count-objects" . ngit-cmd-count-objects)

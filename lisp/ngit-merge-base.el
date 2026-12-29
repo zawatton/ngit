@@ -131,6 +131,15 @@ rule or several rules match."
       (let ((bases (ngit-merge-bases repo derived revs)))
         (and bases (null (cdr bases)) (memq (car bases) revs) (car bases))))))
 
+(declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
+
+(defun ngit-merge-base--graph-diagnostic (repo)
+  (let ((path (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
+    (when (and (file-exists-p path) (ngit-config-bool repo "core.commitgraph" t))
+      (require 'ngit-commit-graph)
+      (let ((diagnostic (ngit-commit-graph--fanout-diagnostic path)))
+        (when diagnostic (ngit-native-write-stderr diagnostic))))))
+
 (defun ngit-cmd-merge-base (repo args)
   "git merge-base."
   (let ((all nil) (mode nil) (words nil))
@@ -155,6 +164,8 @@ rule or several rules match."
           (ngit--option-error "merge-base" arg ""))
          (t (push arg words)))))
     (setq words (nreverse words))
+    (when (>= (length words) 2)
+      (ngit-merge-base--graph-diagnostic repo))
     (pcase mode
       ('is-ancestor
        (when (< (length words) 2) (ngit-merge-base--usage))

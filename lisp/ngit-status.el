@@ -821,6 +821,8 @@ Bind it only around code that does not change the object store.")
     (when (and zero (eq fmt 'long))
       (ngit--die-with 128 "fatal: options '--long' and '-z' cannot be used together"))
     (ngit-require-worktree repo)
+    (when (ngit-config-bool repo "core.multiPackIndex" t)
+      (ngit--midx-table repo))
     (let* ((items (ngit-pathspec-items repo paths))
            (refresh nil)
            (ngit-wt--refresh-clean

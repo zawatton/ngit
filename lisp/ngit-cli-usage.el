@@ -23,6 +23,31 @@
      "    --[no-]left-only      only emit output related to the first range\n"
      "    --[no-]right-only     only emit output related to the second range\n"
      "\n")
+    ("show-index"
+     "usage: git show-index [--object-format=<hash-algorithm>]\n"
+     "\n"
+     "    --[no-]object-format <hash-algorithm>\n"
+     "                          specify the hash algorithm to use\n"
+     "\n")
+    ("unpack-objects"
+     "usage: git unpack-objects [-n] [-q] [-r] [--strict]\n")
+    ("prune-packed"
+     "usage: git prune-packed [-n | --dry-run] [-q | --quiet]\n"
+     "\n"
+     "    -n, --[no-]dry-run    dry run\n"
+     "    -q, --[no-]quiet      be quiet\n"
+     "\n")
+    ("pack-redundant"
+     "usage: git pack-redundant [--verbose] [--alt-odb] (--all | <pack-filename>...)\n")
+    ("update-server-info"
+     "usage: git update-server-info [-f | --force]\n\n    -f, --[no-]force      update the info files from scratch\n\n")
+    ("commit-graph"
+     "usage: git commit-graph verify [--object-dir <dir>] [--shallow] [--[no-]progress]\n"
+     "   or: git commit-graph write [--object-dir <dir>] [--append]\n"
+     "                              [--split[=<strategy>]] [--reachable | --stdin-packs | --stdin-commits]\n"
+     "                              [--changed-paths] [--[no-]max-new-filters <n>] [--[no-]progress]\n"
+     "                              <split-options>\n\n"
+     "    --[no-]object-dir <dir>\n                          the object directory to store the graph\n\n")
     ("commit-tree"
      "usage: git commit-tree <tree> [(-p <parent>)...]\n"
      "   or: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...]\n"
@@ -281,6 +306,8 @@
      "    -L <range>            process only line range <start>,<end> or function :<funcname>\n"
      "    --[no-]abbrev[=<n>]   use <n> digits to display object names\n"
      "\n")
+    ("maintenance"
+     "usage: git maintenance <subcommand> [<options>]\n")
     ("merge"
      "usage: git merge [<options>] [<commit>...]\n"
      "   or: git merge --abort\n"
@@ -3579,6 +3606,7 @@
     ("rev-list" . stderr)
     ("whatchanged" . stdout)
     ("rebase" . stderr)
+    ("maintenance" . stdout)
     ("describe" . stdout)
     ("stash" . stdout)
     ("stash list" . stdout)
@@ -3659,6 +3687,15 @@
      "--no-export-marks" "--import-marks=" "--import-marks-if-exists="
      "--no-import-marks" "--all")
     ("fast-import" "--quiet" "--stats" "--force" "--allow-unsafe-features")
+    ("show-index" "--object-format=")
+    ("prune-packed" "--dry-run" "--no-dry-run" "--quiet" "--no-quiet")
+    ("pack-redundant" "--verbose" "--alt-odb" "--all")
+    ("update-server-info" "--force" "--no-force")
+    ("maintenance run" "--auto" "--no-auto" "--detach" "--no-detach"
+     "--quiet" "--no-quiet" "--task=" "--schedule=" "--no-schedule")
+    ("maintenance register" "--config-file=")
+    ("maintenance unregister" "--config-file=")
+    ("commit-graph" "--reachable" "--stdin-packs" "--stdin-commits" "--object-dir=" "--shallow" "--progress")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
@@ -3744,6 +3781,33 @@
 
 (defconst ngit-cli--option-error-usages
   '(
+    ("maintenance" "usage: git maintenance <subcommand> [<options>]\n")
+    ("maintenance run"
+     "usage: git maintenance run [--auto] [--[no-]quiet] [--task=<task>] [--schedule]\n\n"
+     "    --[no-]auto           run tasks based on the state of the repository\n"
+     "    --[no-]detach         perform maintenance in the background\n"
+     "    --[no-]schedule <frequency>\n"
+     "                          run tasks based on frequency\n"
+     "    --[no-]quiet          do not report progress or other information over stderr\n"
+     "    --task <task>         run a specific task\n\n")
+    ("maintenance register" "usage: git maintenance register [--config-file <path>]\n")
+    ("maintenance unregister" "usage: git maintenance unregister [--config-file <path>]\n")
+    ("pack-redundant"
+     "usage: git pack-redundant [--verbose] [--alt-odb] (--all | <pack-filename>...)\n")
+    ("update-server-info"
+     "usage: git update-server-info [-f | --force]\n\n    -f, --[no-]force      update the info files from scratch\n\n")
+    ("prune-packed"
+     "usage: git prune-packed [-n | --dry-run] [-q | --quiet]\n"
+     "\n"
+     "    -n, --[no-]dry-run    dry run\n"
+     "    -q, --[no-]quiet      be quiet\n"
+     "\n")
+    ("show-index"
+     "usage: git show-index [--object-format=<hash-algorithm>]\n"
+     "\n"
+     "    --[no-]object-format <hash-algorithm>\n"
+     "                          specify the hash algorithm to use\n"
+     "\n")
     ("stash"
      "usage: git stash list [<log-options>]\n"
      "   or: git stash show [-u | --include-untracked | --only-untracked] [<diff-options>] [<stash>]\n"

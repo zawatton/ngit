@@ -85,7 +85,9 @@ NO_SELECTOR = {
                      'column', 'check-mailmap', 'for-each-repo', 'hook', 'request-pull',
                      'help', 'refs', 'bugreport', 'diagnose', 'replace',
                      'mailsplit', 'mailinfo', 'patch-id', 'quiltimport', 'range-diff',
-                     'get-tar-commit-id', 'fast-import'),
+                     'get-tar-commit-id', 'fast-import', 'show-index', 'unpack-objects',
+                     'prune-packed', 'pack-redundant', 'update-server-info', 'commit-graph',
+                     'multi-pack-index', 'maintenance'),
                     'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR

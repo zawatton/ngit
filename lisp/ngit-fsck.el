@@ -11,10 +11,15 @@
 (require 'ngit-objects)
 (require 'ngit-pack)
 
+(declare-function ngit-commit-graph--load-diagnostic "ngit-commit-graph" (path))
+(declare-function ngit-commit-graph-verify "ngit-commit-graph"
+                  (repo object-dir &optional shallow))
+
 (defconst ngit-fsck--error-object 1)
 (defconst ngit-fsck--error-reachable 2)
 (defconst ngit-fsck--error-pack 4)
 (defconst ngit-fsck--error-refs 8)
+(defconst ngit-fsck--error-graph 16)
 (defvar ngit-fsck--bad-commits nil)
 (defvar ngit-fsck--unreadable nil)
 
@@ -541,7 +546,10 @@ Do not replace a file already present there."
          (default-heads (aref opts 6))
          (lost-found (aref opts 7))
          (explicit (aref opts 5))
-         (all (ngit-pack-all-oids repo))
+         (all (progn
+                (when (ngit-config-bool repo "core.multiPackIndex" t)
+                  (ngit--midx-table repo))
+                (ngit-pack-all-oids repo)))
          (good (make-hash-table :test 'equal))
          (types (make-hash-table :test 'equal))
          (links (make-hash-table :test 'equal))
@@ -630,6 +638,19 @@ Do not replace a file already present there."
            ((and show-dangling (not (gethash hex used)))
             (when lost-found (ngit-fsck--write-lost-found repo hex type))
             (ngit--emit "dangling " (symbol-name type) " " hex "\n")))))))
+    (when (ngit-config-bool repo "core.commitGraph" t)
+      (dolist (store (cons repo (ngit--repo-alternates repo)))
+        (let ((objects (ngit--objects-dir store)))
+          (when (or (file-exists-p (expand-file-name "info/commit-graph" objects))
+                    (file-exists-p (expand-file-name
+                                    "info/commit-graphs/commit-graph-chain" objects)))
+            (require 'ngit-commit-graph)
+            ;; Git reports load errors during connectivity and again in verification.
+            (let ((message (ngit-commit-graph--load-diagnostic
+                            (expand-file-name "info/commit-graph" objects))))
+              (when message (ngit-native-write-stderr message)))
+            (unless (zerop (ngit-commit-graph-verify repo objects))
+              (setq status (logior status ngit-fsck--error-graph)))))))
     status)))
 
 (provide 'ngit-fsck)

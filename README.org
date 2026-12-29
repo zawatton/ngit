@@ -392,7 +392,7 @@ exit status and a small reproducer. Remove credentials and private data.
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
 =--force-if-includes= pushes,
-pruning in partial clones (=gc= and =repack -a= only combine the promisor packs, =prune= is refused),
+in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,
 =sparse:oid= filters on ngit's server, =--also-filter-submodules=,
 push.default=matching/nothing, parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
@@ -400,9 +400,19 @@ rename thresholds, custom merge
 drivers, the apply backend of rebase
 (=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
 gpg signatures on cherry-pick, revert, merge, pull and rebase,
-rerere, =--fix-thin=, git's delta search depth
-(new deltas are limited to 4 KiB targets and 32 KiB per run; pack
-compression defaults to level 1).
+rerere, the same choices of deltas and order of objects inside a pack
+(new deltas are searched only for objects of up to 4 KiB, and =repack -f=,
+=repack -F=, =pack-objects --no-reuse-delta= and =gc --aggressive= compute
+them anew only in a small repository, of up to 256 KiB of packs and 1,000
+loose objects; in a larger one they keep the deltas it has, which are
+better).
+
+Repack can choose a different delta layout from Git. Pack names depend on
+the encoded pack, so commands that read pack names on stdin require names
+from the current object store. Maintenance runs tasks synchronously.
+A split commit-graph replacement selected by reachability can carry
+forward cached tree IDs. History paths and tree formatting read the
+tree IDs from commit objects.
 
 Commit text is converted by its encoding header as Git does (=--encoding=,
 =i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the
@@ -428,7 +438,7 @@ Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
 config value patterns and --replace-all/--unset-all on multi-valued variables.
 
-Multi-pack-index, reftable, split
+Reftable, split
 indexes (refused), writing sparse indexes, commit signing, index.version for new indexes,
 subdirectory path handling
 outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/

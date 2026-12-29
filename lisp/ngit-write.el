@@ -137,11 +137,25 @@ With MODE, set final permissions after writing, before the rename."
   (ngit-config-compression-level repo "core.loosecompression"
                    (ngit-config-compression-level repo "core.compression" 1)))
 
-(defun ngit-write-object (repo type data &optional dry-run)
-  "Store DATA as a loose object of TYPE (a string); return its 20-byte name.
-With DRY-RUN, only compute the name."
+(defun ngit--object-in-ordinary-pack-p (repo bin)
+  "Return whether BIN has a packed copy that can be freshened as a whole."
+  (when-let* ((found (ngit--find-packed repo bin)))
+    (let ((pack (car found)))
+      (or (not (file-exists-p (concat (file-name-sans-extension (aref pack 0)) ".mtimes")))
+          (seq-some (lambda (candidate)
+                      (and (not (eq candidate pack))
+                           (ngit--pack-find candidate bin)
+                           (not (file-exists-p
+                                 (concat (file-name-sans-extension (aref candidate 0))
+                                         ".mtimes")))))
+                    (ngit--all-packs repo))))))
+
+(defun ngit-write-object (repo type data &optional dry-run force-loose)
+  "Store DATA as a loose object of TYPE and return its binary name.
+DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
   ;; A symbol's name is multibyte and would make the bytes of DATA characters.
   (when (multibyte-string-p type) (setq type (string-to-unibyte type)))
+  (when (multibyte-string-p data) (setq data (string-as-unibyte data)))
   (let* ((obj (concat type " " (number-to-string (length data)) "\0" data))
          (size (length obj))
          (source (unless (ngit-windows-p) (ngit-native--buffer-address 4 size)))
@@ -155,7 +169,10 @@ With DRY-RUN, only compute the name."
     (when (and dry-run (boundp 'ngit--dry-object-data) ngit--dry-object-data
                (string= type "blob"))
       (puthash bin (cons type data) ngit--dry-object-data))
-    (unless (or dry-run (ngit-object-exists-p repo bin))
+    ;; Cruft packs track per-object timestamps, so a new write needs a
+    ;; loose copy to record the object's new lifetime.
+    (unless (or dry-run (and (not force-loose) (ngit--object-in-ordinary-pack-p repo bin))
+                (ngit--find-loose-path repo hex))
       (let* ((shared (ngit-repo-shared-mode repo))
              (path (ngit--loose-path repo hex))
              (dir (file-name-directory path))

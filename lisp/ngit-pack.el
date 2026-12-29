@@ -31,6 +31,9 @@
 (defconst ngit-pack--native-loose-threshold (* 64 1024)
   "Minimum compressed loose-object size for native pack emission.")
 
+(defconst ngit-pack--index-pack-usage
+  "usage: git index-pack [-v] [-o <index-file>] [--keep | --keep=<msg>] [--[no-]rev-index] [--verify] [--strict[=<msg-id>=<severity>...]] [--fsck-objects[=<msg-id>=<severity>...]] (<pack-file> | --stdin [--fix-thin] [<pack-file>])\n")
+
 (defun ngit-pack--u32 (v)
   (unibyte-string (logand (ash v -24) 255) (logand (ash v -16) 255)
                   (logand (ash v -8) 255) (logand v 255)))
@@ -63,6 +66,17 @@
       (push (logior 128 (logand distance 127)) bytes)
       (setq distance (ash distance -7)))
     (apply #'unibyte-string bytes)))
+
+(defun ngit-pack--staging-file (directory prefix)
+  "Reserve a uniquely named staging file in DIRECTORY with PREFIX."
+  (let* ((path (make-temp-file (expand-file-name prefix directory)))
+         (name (file-name-nondirectory path))
+         (normalized (string-replace "-" "_" name)))
+    (if (equal normalized name)
+        path
+      (let ((target (expand-file-name normalized directory)))
+        (ngit-rename-file path target)
+        target))))
 
 (defun ngit-pack--open-output (path)
   (let* ((bytes (encode-coding-string path 'utf-8))
@@ -411,9 +425,13 @@ a large Lisp-string-to-native copy for blobs."
             (cons crc (+ (length header) zlen))))
       (when (and own-temp tmp (file-exists-p tmp)) (ngit-delete-file tmp)))))
 
+(defvar ngit-pack--compression-level-override nil
+  "Dynamic compression level selected by maintenance's pack writer.")
+
 (defun ngit-pack--compression-level (repo)
+  (or ngit-pack--compression-level-override
   (ngit-config-compression-level repo "pack.compression"
-                   (ngit-config-compression-level repo "core.compression" 1)))
+                   (ngit-config-compression-level repo "core.compression" 6))))
 
 ;;;; Delta creation (diff-delta.c)
 
@@ -501,6 +519,9 @@ a large Lisp-string-to-native copy for blobs."
         (when (/= b 0) (setq op (logior op (ash 1 (+ 4 i)))) (push b bytes))))
     (cons op (nreverse bytes))))
 
+(defvar ngit-pack--strict-delta-limit nil
+  "Stop delta generation when temporary output crosses the requested limit.")
+
 (defun ngit-pack--create-delta (base target &optional max-size)
   "Return Git-format delta from BASE to TARGET, or nil above MAX-SIZE."
   (when (> (length target) 0)
@@ -557,7 +578,7 @@ a large Lisp-string-to-native copy for blobs."
               (setq val 0 i (max 0 (- data 16)))
               (while (< i data)
                 (setq val (ngit-pack--rabin-step val (aref target i)) i (1+ i))))))
-        (when (and max-size (> out-len (+ max-size 64)))
+        (when (and max-size (> out-len (+ max-size (if ngit-pack--strict-delta-limit 0 64))))
           (setq data top out nil out-len 0)))
       (when out
         (when (> ins 0) (setcar placeholder ins))
@@ -635,6 +656,25 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
                                   (+ (length pack-head) packed-size)))))))))))
         (ngit-native-close path)))))
 
+(defvar ngit-pack--delta-plan nil
+  "Planned reference deltas for a pathless pack, indexed by object name.")
+
+(defvar ngit-pack--plan-offsets nil
+  "Whether planned deltas use offsets in the output pack.")
+
+(defun ngit-pack--emit-planned (fd hex position obj level offsets)
+  (let* ((delta (gethash hex ngit-pack--delta-plan))
+         (payload (if delta (nth 1 delta) (cdr obj)))
+         (base (and delta ngit-pack--plan-offsets (gethash (car delta) offsets)))
+         (kind (cond (base 'ofs-delta) (delta 'ref-delta) (t (car obj))))
+         (header (concat (ngit-pack--entry-header kind (length payload))
+                         (cond (base (ngit-pack--ofs-bytes (- position base)))
+                               (delta (ngit-unhex (car delta))))))
+         (packed (ngit-pack--compress-entry fd payload level header)))
+    (list (vector (ngit-unhex hex) (car packed) position)
+          (vector (car obj) nil position (or (nth 2 delta) 0) hex (length (cdr obj)))
+          (cdr packed))))
+
 (defun ngit-pack--emit-materialized (fd repo hex offset recent window depth level
                                         &optional object)
   "Write HEX as a full object or an OFS delta; return (RECORD CANDIDATE SIZE)."
@@ -702,6 +742,105 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 
 (defvar ngit-pack--loose-only nil
   "Non-nil when the caller has verified every selected object is loose.")
+(defvar ngit-pack--entry-ranks nil
+  "Preferred output positions when relaying entries from an input pack.")
+
+(defconst ngit-pack--small-store-bytes (* 256 1024)
+  "Packs of at most this size together have their deltas computed anew on request.")
+
+(defconst ngit-pack--small-store-loose 1000
+  "The number of loose objects up to which a store is small.")
+
+(defun ngit-pack-small-store-p (repo)
+  "Whether REPO is small enough to compute all its deltas anew.
+The delta search is interpreted and passes over larger objects, so on a
+real history it is slow and gives a much larger pack than the deltas that
+git or a server found: `repack -f' and `gc --aggressive' keep those there."
+  (let ((bytes 0))
+    (dolist (pack (ngit-repo-packs repo))
+      (setq bytes (+ bytes (or (file-attribute-size (file-attributes (aref pack 0))) 0))))
+    (and (<= bytes ngit-pack--small-store-bytes)
+         (<= (length (ngit-pack-loose-oids repo t)) ngit-pack--small-store-loose))))
+
+(defvar ngit-pack--no-reuse-deltas nil
+  "Recompute delta entries even when reusing compressed full objects.")
+
+(defvar ngit-pack--no-reuse-objects nil
+  "Non-nil when pack writing must materialize existing packed objects.")
+
+(defvar ngit-pack--ordered-reuse nil
+  "Compressed source records used when writing explicit object order.")
+
+(defun ngit-pack--plan-ordered-reuse (oids sources &optional full-only)
+  "Return OIDS in delta-family order and reusable source records from SOURCES.
+SOURCES maps each selected name to the pack that supplies it.
+With FULL-ONLY, discard old deltas and reuse only compressed full objects."
+  (let ((packs (make-hash-table :test 'eq))
+        (records (make-hash-table :test 'equal))
+        (children (make-hash-table :test 'equal))
+        (seen (make-hash-table :test 'equal))
+        ordered)
+    (dolist (oid oids) (puthash (gethash oid sources) t packs))
+    (maphash
+     (lambda (pack _)
+       (ngit-pack--validate-source pack)
+       (let* ((path (aref pack 0))
+              (end (- (ngit-native-file-size path) ngit-hash-raw))
+              (entries (sort (ngit-pack--idx-info pack)
+                             (lambda (a b) (> (aref a 2) (aref b 2)))))
+              (by-offset (make-hash-table :test 'eql)))
+         (dolist (entry entries) (puthash (aref entry 2) (aref entry 3) by-offset))
+         (dolist (entry entries)
+           (let ((offset (aref entry 2)) (oid (aref entry 3)))
+             (when (eq pack (gethash oid sources))
+               (let* ((header (ngit-pack--parse-header path offset))
+                      (type (aref header 0))
+                      (base (pcase type
+                              ('ofs-delta (gethash (aref header 3) by-offset))
+                              ('ref-delta (ngit-hex (aref header 3)))))
+                      (delta (memq type '(ofs-delta ref-delta))))
+                 (when (or (not delta) (and (not full-only) (gethash base sources)))
+                   (puthash oid (vector path offset end header base (aref entry 1)) records))))
+             (setq end offset)))))
+     packs)
+    (dolist (oid (reverse oids))
+      (when-let* ((raw (gethash oid records))
+                  (base (aref raw 4)))
+        (push oid (gethash base children))))
+    (dolist (oid oids)
+      (unless (gethash oid seen)
+        (let ((root oid) (ancestors (make-hash-table :test 'equal)) raw)
+          (while (and (not (gethash root seen))
+                      (setq raw (gethash root records))
+                      (aref raw 4))
+            (when (gethash root ancestors) (error "fatal: delta cycle in pack"))
+            (puthash root t ancestors)
+            (setq root (aref raw 4)))
+          (let ((queue (list (if (gethash root seen) oid root))))
+            (while queue
+              (let ((next (pop queue)))
+                (unless (gethash next seen)
+                  (puthash next t seen)
+                  (push next ordered)
+                  (setq queue (nconc queue (copy-sequence (gethash next children)))))))))))
+    (cons (nreverse ordered) records)))
+
+(defun ngit-pack--emit-ordered-reuse (fd hex position offsets)
+  (when-let* ((raw (gethash hex ngit-pack--ordered-reuse)))
+    (let* ((path (aref raw 0)) (start (aref raw 1)) (end (aref raw 2))
+           (header (aref raw 3)) (base (aref raw 4))
+           (len (- end start)) (crc (aref raw 5)))
+      (if (null base)
+          (ngit-pack--copy-range path fd start len)
+        (let* ((base-offset (gethash base offsets))
+               (head (concat (ngit-pack--entry-header 'ofs-delta (aref header 1))
+                             (ngit-pack--ofs-bytes (- position base-offset))))
+               (payload (aref header 2))
+               (size (- end payload)))
+          (ngit-pack--write-bytes fd head)
+          (setq crc (ngit-pack--copy-range path fd payload size (ngit-pack--crc-bytes head))
+                len (+ (length head) size))))
+      (list (vector (ngit-unhex hex) crc position) nil len))))
 
 (defun ngit-pack-write (repo hex-list base-name &optional window depth trusted destination)
   "Pack HEX-LIST and write BASE-NAME-SHA.pack/.idx; return SHA.
@@ -741,7 +880,9 @@ for one whose index is not needed either."
         (progn
           (setq ngit-pack--hash-stream (ngit-pack--sha1-stream-open))
           (ngit-pack--write-bytes fd (concat "PACK" (ngit-pack--u32 2) (ngit-pack--u32 count)))
-          (dolist (pack (when (and ordered (not ngit-pack--loose-only))
+          (dolist (pack (when (and ordered (not ngit-pack--loose-only)
+                                  (not ngit-pack--ordered-reuse)
+                                  (not ngit-pack--no-reuse-objects))
                           (let ((packs (ngit--all-packs repo)))
                             (if small-set
                                 (seq-filter (lambda (pack)
@@ -777,14 +918,22 @@ for one whose index is not needed either."
                ;; while retaining those deltas can create a cycle, so resolve
                ;; this rare source pack completely and emit each selected OID
                ;; once from its materialized value.
-               ((and duplicate (> chosen-count 0))
+               ((and (or duplicate ngit-pack--no-reuse-deltas) (> chosen-count 0))
                 (dolist (entry (ngit-pack--scan (aref pack 0)))
                   (let ((hex (ngit-object--hex (aref entry 8))))
                     (when (and (gethash hex wanted)
                                (not (gethash hex out-offset)))
-                      (let ((r (ngit-pack--emit-materialized
-                                fd repo hex position recent window depth level
-                                (cons (aref entry 6) (aref entry 7)))))
+                      (let ((r (if (and (not duplicate)
+                                        (not (memq (aref entry 2) '(ofs-delta ref-delta))))
+                                   (let* ((old (aref entry 0)) (size (- (aref entry 1) old)))
+                                     (ngit-pack--copy-range (aref pack 0) fd old size)
+                                     (list (vector (aref entry 8) (aref entry 11) position)
+                                           (vector (aref entry 6) (aref entry 7) position 0 hex
+                                                   (length (aref entry 7)))
+                                           size))
+                                 (ngit-pack--emit-materialized
+                                  fd repo hex position recent window depth level
+                                  (cons (aref entry 6) (aref entry 7))))))
                         (push (car r) records) (push (cadr r) recent)
                         (when (> (length recent) window)
                           (setq recent (butlast recent)))
@@ -792,7 +941,7 @@ for one whose index is not needed either."
                         (setq position (+ position (nth 2 r))))))))
                ;; Whole-pack bulk path.  All raw entry bytes and OFS distances
                ;; remain identical after a constant offset translation.
-               ((and (> chosen-count 0) (= chosen-count (aref pack 2)))
+               ((and (not ngit-pack--entry-ranks) (> chosen-count 0) (= chosen-count (aref pack 2)))
                 (let* ((path (aref pack 0))
                        (body (- (ngit-native-file-size path) (+ 12 ngit-hash-raw)))
                        (shift (- position 12)))
@@ -836,6 +985,12 @@ for one whose index is not needed either."
                                 (push cur chosen)))
                             (setq xs (cdr xs))))
                         (setq chosen (nreverse chosen))
+                        (when ngit-pack--entry-ranks
+                          (setq chosen
+                                (sort chosen
+                                      (lambda (a b)
+                                        (< (gethash (aref a 3) ngit-pack--entry-ranks count)
+                                           (gethash (aref b 3) ngit-pack--entry-ranks count))))))
                         (dolist (info chosen)
                           (let* ((hex (aref info 3))
                                  (old (aref info 2))
@@ -904,17 +1059,28 @@ for one whose index is not needed either."
           ;; Objects not owned by a source pack (normally loose objects).
           (dolist (hex ordered)
             (unless (gethash hex out-offset)
-              ;; Every pack index has already been visited.  An unwritten
-              ;; object must therefore be loose; avoid searching all packs
-              ;; twice before reading it.
-              (let* ((path (ngit--find-loose-path repo hex))
-                     (r (or (ngit-pack--emit-large-loose
-                             fd hex path position level)
-                            (let ((obj (and path (ngit--read-loose repo hex path))))
-                              (unless obj (error "fatal: bad object %s" hex))
+              ;; The ordinary path has already visited every pack index.
+              ;; Ordered writes may still need to materialize a packed delta
+              ;; whose base was excluded.
+              (let* ((raw (and ngit-pack--ordered-reuse
+                               (ngit-pack--emit-ordered-reuse fd hex position out-offset)))
+                     (materialize (or ngit-pack--ordered-reuse ngit-pack--no-reuse-objects))
+                     (path (unless materialize (ngit--find-loose-path repo hex)))
+                     (obj (unless raw
+                            (if materialize (ngit-read-object repo (ngit-unhex hex))
+                              (and path (ngit--read-loose repo hex path)))))
+                     (r (or raw (and (not materialize)
+                                 (ngit-pack--emit-large-loose
+                                  fd hex path position level))
+                            (cond
+                             ((null obj) (error "fatal: bad object %s" hex))
+                             (ngit-pack--delta-plan
+                              (ngit-pack--emit-planned fd hex position obj level out-offset))
+                             (t
                               (ngit-pack--emit-materialized
-                               fd repo hex position recent window depth level obj)))))
-                (push (car r) records) (push (cadr r) recent)
+                               fd repo hex position recent window depth level obj))))))
+                (push (car r) records)
+                (when (cadr r) (push (cadr r) recent))
                 (when (> (length recent) window) (setq recent (butlast recent)))
                 (puthash hex position out-offset)
                 (setq position (+ position (nth 2 r))))))
@@ -961,74 +1127,294 @@ for one whose index is not needed either."
                    nil nil t)
     (ngit-native-object-id type data)))
 
-(defun ngit-pack--scan (path &optional object-format)
+(defvar ngit-pack--thin-bases nil
+  "External base objects discovered while fixing a thin pack.")
+
+(defvar ngit-pack--last-entry-offset nil
+  "Pack entry offset whose payload is being decoded by `ngit-pack--scan'.")
+
+(defun ngit-pack--install-record (record algorithm by-oid &optional unpack-entry base)
+  "Resolve RECORD and announce it once when unpacking a stream."
+  (let ((resolved (aref record 8)))
+    (unless resolved
+      (aset record 6 (if base (aref base 6) (aref record 2)))
+      (aset record 7 (if base (ngit--apply-delta (aref base 7) (aref record 4))
+                       (aref record 4)))
+      (aset record 8 (ngit-pack--object-id (aref record 6) (aref record 7) algorithm))
+      (aset record 9 (if base (1+ (aref base 9)) 0))
+      (when base (aset record 10 (aref base 8)))
+      (puthash (aref record 8) record by-oid)
+      (when unpack-entry (funcall unpack-entry (aref record 6) (aref record 7))))))
+
+(defvar ngit-pack--index-commit-hook nil
+  "Optional one-shot check when strict indexing sees a complete commit entry.")
+
+(defvar ngit-pack--index-input-limit nil
+  "Limit on bytes consumed while indexing the original pack input.")
+
+(defvar ngit-pack--index-staged-input nil
+  "Private input spool for an index-pack writing to the object store.")
+
+(defun ngit-pack--check-index-input-limit (position)
+  (when (and ngit-pack--index-input-limit (> position ngit-pack--index-input-limit))
+    (when ngit-pack--index-staged-input
+      (let* ((input ngit-pack--index-staged-input)
+             (size (ngit-native-file-size input))
+             (limit ngit-pack--index-input-limit)
+             ;; Leave only the bytes flushed to pack staging before the
+             ;; input limit was discovered, never the unvalidated suffix.
+             (prefix (if (= position size)
+                         (max 0 (min limit (- size ngit-hash-raw)))
+                       (* 8192 (/ (min size limit) 8192))))
+             (path (ngit-pack--staging-file (file-name-directory input) "tmp_pack_"))
+             (fd (ngit-pack--open-output path)))
+        (unwind-protect
+            (ngit-pack--copy-range input fd 0 prefix)
+          (ngit-native-fd-close fd))))
+    (let ((limit ngit-pack--index-input-limit))
+      (ngit--die "fatal: pack exceeds maximum allowed size (%s)"
+                 (cond ((>= limit 1073741824) (format "%.2f GiB" (/ limit 1073741824.0)))
+                       ((>= limit 1048576) (format "%.2f MiB" (/ limit 1048576.0)))
+                       ((>= limit 1024) (format "%.2f KiB" (/ limit 1024.0)))
+                       ((= limit 1) "1 byte")
+                       (t (format "%d bytes" limit)))))))
+
+(defun ngit-pack--inflate-index-entry (path offset size)
+  (condition-case failure
+      (ngit-native-inflate-file path offset size)
+    (error
+     (when (and ngit-native--last-inflate-message
+                (> ngit-native--last-inflate-end ngit-pack--index-input-limit)
+                (string-match-p "inflate of .* failed (zlib -3)" (error-message-string failure)))
+       (ngit-native-write-stderr
+        (format "error: inflate: data stream error (%s)\n" ngit-native--last-inflate-message))
+       (ngit-pack--check-index-input-limit ngit-native--last-inflate-end))
+     (signal (car failure) (cdr failure)))))
+
+(defun ngit-pack--scan (path &optional object-format repo unpack-entry unpack-limit unpack-recover
+                                        unpack-dry-run)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
-DEPTH BASE-OID CRC]."
+DEPTH BASE-OID CRC].
+When UNPACK-ENTRY is supplied, call it with each direct entry's type
+and data as they are resolved.  Return (TRAILER-OFFSET . RECORDS), leaving
+trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed.
+UNPACK-RECOVER may handle an inflate error or an unknown type and resume
+at the consumed offset.  UNPACK-DRY-RUN checks the stream without
+resolving or installing objects."
   (let* ((algorithm (or object-format ngit-hash-name))
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
          (head (ngit-native-read-bytes path 0 12)))
-    (unless (and (>= size (+ 12 hash-width)) (string= (substring head 0 4) "PACK")
-                 (= (ngit--be32 head 4) 2))
-      (error "fatal: pack is not a version 2 pack file"))
+    (if unpack-entry
+        (progn
+          (when (< size 12) (error "fatal: early EOF"))
+          (unless (string= (substring head 0 4) "PACK")
+            (error "fatal: bad pack file"))
+          (unless (memq (ngit--be32 head 4) '(2 3))
+            (error "fatal: unknown pack file version %d" (ngit--be32 head 4))))
+      (when (< size 12) (error "fatal: early EOF"))
+      (unless (string= (substring head 0 4) "PACK")
+        (error "fatal: pack signature mismatch"))
+      (unless (memq (ngit--be32 head 4) '(2 3))
+        (error "fatal: pack version %d unsupported" (ngit--be32 head 4))))
+    (ngit-pack--check-index-input-limit 12)
+    (when (and unpack-limit (< unpack-limit 12))
+      (ngit--die "fatal: pack exceeds maximum allowed size"))
     (let* ((count (ngit--be32 head 8)) (position 12) records
            (by-offset (make-hash-table :test 'eql))
            (by-oid (make-hash-table :test 'equal)))
       (dotimes (_ count)
-        (let* ((off position) (h (ngit-pack--parse-header path off hash-width))
+        (let* ((off position)
+               (h (condition-case nil (ngit-pack--parse-header path off hash-width)
+                    (args-out-of-range (error "fatal: early EOF"))))
                (type (aref h 0)) (stored-size (aref h 1)) (data-at (aref h 2))
-               (inflated (ngit-native-inflate-file path data-at stored-size))
-               (payload (car inflated)) (end (+ data-at (cdr inflated)))
-               (r (vector off end type stored-size payload (aref h 3)
-                          nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
-          (push r records) (puthash off r by-offset) (setq position end)))
+               (_ (setq ngit-pack--last-entry-offset off))
+               (_ (when (and unpack-limit (> data-at unpack-limit))
+                    (ngit--die "fatal: pack exceeds maximum allowed size")))
+               (inflated
+                (progn
+                  (ngit-pack--check-index-input-limit data-at)
+                  (cond
+                   ((null type)
+                    (let ((code (logand (ash (aref (ngit-native-read-bytes path off 1) 0) -4) 7)))
+                      (unless unpack-entry
+                        (ngit--die "fatal: pack has bad object at offset %d: unknown object type %d" off code))
+                      (ngit-native-write-stderr (format "error: bad object type %d\n" code))
+                      (unless unpack-recover (ngit--die-with 1 ""))
+                      (funcall unpack-recover 'bad-type data-at)
+                      nil))
+                   (unpack-recover
+                    (condition-case failure
+                        (ngit-native-inflate-file path data-at stored-size)
+                      (error
+                       (unless (funcall unpack-recover (error-message-string failure) data-at)
+                         (signal (car failure) (cdr failure)))
+                       nil)))
+                   (ngit-pack--index-input-limit
+                    (ngit-pack--inflate-index-entry path data-at stored-size))
+                   (t (ngit-native-inflate-file path data-at stored-size))))))
+          (if (null inflated)
+              (setq position (if type ngit-native--last-inflate-end data-at))
+            (let* ((payload (car inflated)) (end (+ data-at (cdr inflated)))
+                  (r (vector off end type stored-size payload (aref h 3)
+                             nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
+              (ngit-pack--check-index-input-limit end)
+              (when (and ngit-pack--index-commit-hook (eq type 'commit))
+                (funcall ngit-pack--index-commit-hook)
+                (setq ngit-pack--index-commit-hook nil))
+              (when (and unpack-limit (> end unpack-limit))
+                (ngit--die "fatal: pack exceeds maximum allowed size"))
+              (when (and unpack-entry (not unpack-dry-run))
+                (cond
+                 ((memq type '(commit tree blob tag))
+                  (ngit-pack--install-record r algorithm by-oid unpack-entry))
+                 (t
+                  (let ((base (cond ((eq type 'ofs-delta) (gethash (aref r 5) by-offset))
+                                    ((eq type 'ref-delta) (gethash (aref r 5) by-oid)))))
+                    (when (and base (aref base 8))
+                      (ngit-pack--install-record r algorithm by-oid unpack-entry base))))))
+              (push r records) (puthash off r by-offset) (setq position end)))))
       (setq records (nreverse records))
-      (unless (= position (- size hash-width))
-        (error "fatal: pack has junk at the end"))
-      (let ((expected (ngit-native-read-bytes path position hash-width))
-            (actual (if (equal algorithm ngit-hash-name)
-                        (ngit-pack--sha1-file path position)
-                      (ngit-pack--hash-bytes algorithm
-                                             (ngit-native-read-bytes path 0 position)))))
-        (unless (string= expected actual) (error "fatal: pack checksum mismatch")))
-      ;; Resolve direct entries first.  Delta resolution below is a fixed
-      ;; point: a legal OFS delta may depend on an earlier REF delta whose
-      ;; named base appears later in the pack.
-      (dolist (r records)
-        (let ((stored (aref r 2)))
-          (when (memq stored '(commit tree blob tag))
-            (aset r 6 stored) (aset r 7 (aref r 4)) (aset r 9 0)
-            (aset r 8 (ngit-pack--object-id stored (aref r 7) algorithm))
-            (puthash (aref r 8) r by-oid))))
-      (let ((progress t))
-        (while progress
-          (setq progress nil)
-          (dolist (r records)
-            (when (and (memq (aref r 2) '(ofs-delta ref-delta)) (null (aref r 8)))
-              (let ((base (if (eq (aref r 2) 'ofs-delta)
-                              (gethash (aref r 5) by-offset)
-                            (gethash (aref r 5) by-oid))))
-                (when base
-                  (when (aref base 8)
-                    (aset r 6 (aref base 6))
-                    (aset r 7 (ngit--apply-delta (aref base 7) (aref r 4)))
-                    (aset r 8 (ngit-pack--object-id (aref r 6) (aref r 7) algorithm))
-                    (aset r 9 (1+ (aref base 9))) (aset r 10 (aref base 8))
-                    (puthash (aref r 8) r by-oid)
-                    (setq progress t)))))))
+      (unless unpack-entry
+        (cond ((> (+ position hash-width) size) (error "fatal: early EOF"))
+              ((< (+ position hash-width) size) (error "fatal: pack has junk at the end")))
+        (ngit-pack--check-index-input-limit (+ position hash-width))
+        (let ((expected (ngit-native-read-bytes path position hash-width))
+              (actual (if (equal algorithm ngit-hash-name)
+                          (ngit-pack--sha1-file path position)
+                        (ngit-pack--hash-bytes algorithm
+                                               (ngit-native-read-bytes path 0 position)))))
+          (unless (string= expected actual) (error "fatal: pack checksum mismatch"))))
+      (unless unpack-dry-run
+        ;; Resolve direct entries first.  Delta resolution below is a fixed
+        ;; point: a legal OFS delta may depend on an earlier REF delta whose
+        ;; named base appears later in the pack.
         (dolist (r records)
-          (unless (aref r 8)
-            (error "fatal: unresolved %s base %s" (aref r 2)
-                   (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))
-      records)))
+          (let ((stored (aref r 2)))
+            (when (memq stored '(commit tree blob tag))
+              (aset r 6 stored) (aset r 7 (aref r 4)) (aset r 9 0)
+              (aset r 8 (ngit-pack--object-id stored (aref r 7) algorithm))
+              (puthash (aref r 8) r by-oid))))
+        (when repo
+          (let ((seen (make-hash-table :test 'equal)))
+            (dolist (r records)
+              (when (and (eq (aref r 2) 'ref-delta)
+                         (not (gethash (aref r 5) by-oid))
+                         (not (gethash (aref r 5) seen)))
+                (let ((base (condition-case nil
+                                (ngit-read-object repo (aref r 5))
+                              (error nil))))
+                  (when base
+                    (let* ((type (car base)) (data (cdr base)) (oid (aref r 5))
+                           (record (vector nil nil type (length data) data nil type data oid 0 nil nil)))
+                      (puthash oid record by-oid)
+                      (puthash oid t seen)
+                      (push (list type data oid) ngit-pack--thin-bases))))))))
+        (let ((progress t))
+          (while progress
+            (setq progress nil)
+            (dolist (r records)
+              (when (and (memq (aref r 2) '(ofs-delta ref-delta)) (null (aref r 8)))
+                (let ((base (if (eq (aref r 2) 'ofs-delta)
+                                (gethash (aref r 5) by-offset)
+                              (gethash (aref r 5) by-oid))))
+                  (when base
+                    (when (aref base 8)
+                      (ngit-pack--install-record r algorithm by-oid unpack-entry base)
+                      (setq progress t)))))))
+          (dolist (r records)
+            (unless (aref r 8)
+              (if unpack-entry
+                  (ngit--die "fatal: unresolved deltas left after unpacking")
+                (error "fatal: unresolved %s base %s" (aref r 2)
+                       (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))))
+      (if unpack-entry (cons position records) records))))
 
-(defun ngit-pack--index-pack (path idx-path)
+(declare-function ngit-commit-graph--check-pack-trees "ngit-commit-graph"
+                  (repo path oids &optional on-missing-parent))
+(declare-function ngit-commit-graph--load-diagnostic "ngit-commit-graph" (path))
+(declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
+
+(defun ngit-pack--checked-links (hex obj)
+  "Read links of OBJ for strict validation, reporting an invalid tree."
+  (condition-case failure
+      (ngit-object-links obj)
+    (error
+     (unless (eq (car obj) 'tree) (signal (car failure) (cdr failure)))
+     (ngit-native-write-stderr
+      (format (concat "error: too-short tree object\n"
+                      "error: object %s: badTree: cannot be parsed as a tree\n")
+              hex))
+     (ngit--die "fatal: fsck error in packed object"))))
+
+(defun ngit-pack--report-index-graph (repo)
+  (let ((graph (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
+    (when (and (ngit-config-bool repo "core.commitGraph" t) (file-exists-p graph))
+      (require 'ngit-commit-graph)
+      (let ((diagnostic (ngit-commit-graph--fanout-diagnostic graph)))
+        (when diagnostic (ngit-native-write-stderr diagnostic))))))
+
+(defun ngit-pack--check-index-links (repo records &optional graph-checked)
+  "Verify the object references of RECORDS before publishing their index."
+  (let ((types (make-hash-table :test 'equal))
+        (received (make-hash-table :test 'equal))
+        pending)
+    (dolist (record records)
+      (let* ((hex (ngit-hex (aref record 8)))
+             (type (aref record 6))
+             (known (gethash hex types)))
+        (when (and known (not (eq known type)))
+          (ngit-native-write-stderr
+           (format "error: object %s is a %s, not a %s\n" hex known type))
+          (ngit--die "fatal: invalid %s object %s" type hex))
+        (when (and repo (eq type 'commit) (not graph-checked))
+          (setq graph-checked t)
+          (ngit-pack--report-index-graph repo))
+        (puthash hex type types)
+        (puthash hex t received)
+        (let ((edges (ngit-pack--checked-links hex (cons type (aref record 7)))))
+          (dolist (edge edges)
+            (let* ((target (cdr edge))
+                   (expected (car edge))
+                   (actual (gethash target types)))
+              (when (and expected actual (not (eq actual expected)))
+                (ngit-native-write-stderr
+                 (format "error: object %s is a %s, not a %s\n" target actual expected))
+                (ngit--die "fatal: Not all child objects of %s are reachable" hex))
+              (unless actual
+                (puthash target expected types)
+                (push edge pending)))))))
+    (dolist (edge (nreverse pending))
+      (let ((expected (car edge)) (hex (cdr edge)))
+        (unless (gethash hex received)
+          (let* ((obj (and repo (ngit-hex-p hex (* 2 ngit-hash-raw))
+                           (condition-case nil (ngit-read-object repo (ngit-unhex hex))
+                             (error nil))))
+                 (actual (car-safe obj)))
+            (unless actual
+              (ngit--die "fatal: did not receive expected object %s" hex))
+            (when (and expected (not (eq actual expected)))
+              (ngit--die "fatal: object %s: expected type %s, found %s"
+                         hex expected actual))))))))
+
+(defun ngit-pack--index-pack (path idx-path &optional repo strict)
   "Index PATH at IDX-PATH; return its hexadecimal checksum and records."
-  (let* ((records (ngit-pack--scan path))
+  (let* ((ngit-pack--index-commit-hook
+          (and strict repo (lambda () (ngit-pack--report-index-graph repo))))
+         (records (condition-case failure
+                      (ngit-pack--scan path)
+                    (error
+                     (if (and ngit-native--last-inflate-at-eof
+                              (string-match-p "inflate of .* failed (zlib -5)"
+                                              (error-message-string failure)))
+                         (ngit--die "fatal: early EOF")
+                       (signal (car failure) (cdr failure))))))
          (size (ngit-native-file-size path))
          (sum (ngit-native-read-bytes path (- size ngit-hash-raw) ngit-hash-raw))
          index)
+    (when strict
+      (ngit-pack--check-index-links repo records (null ngit-pack--index-commit-hook)))
     (dolist (r records)
       (push (vector (aref r 8) (aref r 11) (aref r 0)) index))
     (let ((tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid))))
@@ -1036,6 +1422,97 @@ DEPTH BASE-OID CRC]."
       (ngit-write-file tmp bytes)
       (ngit-rename-file tmp idx-path t))
     (cons (ngit-hex sum) records)))
+
+(defun ngit-pack--write-reverse-index (repo idx-path)
+  "Write IDX-PATH's reverse index if its pack does not already have one."
+  (let* ((pack (ngit--open-pack idx-path))
+         (count (aref pack 2))
+         (reverse-path (concat (file-name-sans-extension idx-path) ".rev")))
+    (unless (file-exists-p reverse-path)
+      (let* ((data (make-string (+ 12 ngit-hash-raw (* 4 count)) 0))
+             (size (ngit-native-file-size idx-path))
+             ordered)
+        (dotimes (pos count)
+          (push (logior (ash (ngit--pack-offset pack pos) 32) pos) ordered))
+        (store-substring data 0 "RIDX")
+        (store-substring data 4 (ngit-pack--u32 1))
+        (store-substring data 8 (ngit-pack--u32 (if (= ngit-hash-raw 32) 2 1)))
+        (let ((cursor 12))
+          (dolist (entry (sort ordered #'<))
+            (store-substring data cursor (ngit-pack--u32 (logand entry #xffffffff)))
+            (setq cursor (+ cursor 4)))
+          (store-substring data cursor
+                           (ngit-native-read-bytes idx-path (- size (* 2 ngit-hash-raw))
+                                                  ngit-hash-raw)))
+        (ngit-write-file reverse-path (concat data (ngit-native-hash data)) t nil #o444)
+        (ngit-repo-adjust-shared-permissions repo reverse-path)))))
+
+(defun ngit-pack--append-bytes (path bytes)
+  "Append BYTES to PATH using the native file interface."
+  (let* ((fd (ngit-native-fd-open path #o2001 (ngit-native-creation-mode #o666)))
+         (owner (ngit-native--buffer 0 (length bytes))))
+    (when (< fd 0) (error "ngit: cannot append to %s (errno %d)" path (- fd)))
+    (unwind-protect
+        (progn
+          (ptr-write-bytes (nl-ffi-memory-address owner) bytes)
+          (ngit-pack--write-pointer fd (nl-ffi-memory-address owner) (length bytes)))
+      (ngit-native-fd-close fd))))
+
+(defun ngit-pack--fix-thin (path repo)
+  "Append missing REF_DELTA bases to thin pack PATH from REPO."
+  (let ((ngit-pack--thin-bases nil))
+    (condition-case failure
+        (ngit-pack--scan path nil repo)
+      (error
+       (let ((message (error-message-string failure)))
+         (if (string-match-p "inflate of .* failed (zlib -5)" message)
+             (if ngit-native--last-inflate-at-eof
+                 (ngit--die "fatal: early EOF")
+               (ngit--die
+                "fatal: pack has bad object at offset %d: inflate returned -5"
+                (or ngit-pack--last-entry-offset 0)))
+           (if (string-match-p "inflate of .* failed (zlib -3)" message)
+               (if ngit-native--last-inflate-message
+             (progn
+               (ngit-native-write-stderr
+                (format "error: inflate: data stream error (%s)\n"
+                        ngit-native--last-inflate-message))
+               (ngit--die
+                "fatal: pack has bad object at offset %d: inflate returned -3"
+                (or ngit-pack--last-entry-offset 0)))
+                 (ngit--die "fatal: early EOF"))
+             (signal (car failure) (cdr failure)))))))
+    (when ngit-pack--thin-bases
+      (let* ((size (ngit-native-file-size path))
+             (header (ngit-native-read-bytes path 0 12))
+             (count (ngit--be32 header 8))
+             (fixed (concat path ".fixed"))
+             (fd (ngit-pack--open-output fixed)))
+        (unwind-protect
+            (progn
+              (ngit-pack--write-bytes
+               fd (concat (substring header 0 8)
+                          (ngit-pack--u32 (+ count (length ngit-pack--thin-bases)))))
+              (ngit-pack--copy-range path fd 12 (- size 12 ngit-hash-raw))
+              (dolist (base (nreverse ngit-pack--thin-bases))
+                (ngit-pack--compress-entry fd (nth 1 base) (ngit-pack--compression-level repo)
+                                          (ngit-pack--entry-header (car base)
+                                                                   (length (nth 1 base)))))
+              (ngit-native-fd-close fd)
+              (setq fd nil))
+          (when fd (ngit-native-fd-close fd)))
+        (let* ((payload (ngit-native-file-size fixed))
+               (checksum (if (equal ngit-hash-name "sha1")
+                             (ngit-pack--sha1-file fixed payload)
+                           (ngit-pack--hash-bytes ngit-hash-name
+                                                  (ngit-native-read-bytes fixed 0 payload)))))
+          (ngit-pack--append-bytes fixed checksum))
+        (ngit-native-close fixed)
+        (ngit-native-close path)
+        (remhash path ngit-native--sizes)
+        (ngit-delete-file path)
+        (ngit-rename-file fixed path t)
+        (remhash path ngit-native--sizes)))))
 
 (defun ngit-pack--copy-stdin-raw (fd)
   "Copy fd 0 byte-for-byte to FD using an external buffer."
@@ -1051,26 +1528,138 @@ DEPTH BASE-OID CRC]."
 (defun ngit-pack--stdin-lines ()
   (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8) "[\r\n]+" t))
 
-(defun ngit-pack--revision-set (repo lines all)
-  (let (positive negative)
-    (when all (setq positive (ngit-pack-roots repo)))
+(defun ngit-pack--check-revision-metadata (repo)
+  "Report damaged metadata before walking resolved pack revisions."
+  (require 'ngit-commit-graph)
+  (let* ((graph (expand-file-name
+                 "info/commit-graph"
+                 (expand-file-name "objects" (ngit-repo-commondir repo))))
+         (message (and (ngit-config-bool repo "core.commitGraph" t)
+                       (ngit-commit-graph--load-diagnostic graph)))
+         (midx (expand-file-name
+                "pack/multi-pack-index"
+                (expand-file-name "objects" (ngit-repo-commondir repo)))))
+    (when message (ngit-native-write-stderr message))
+    (require 'ngit-multi-pack-index)
+    (ngit-multi-pack-index--check-existing-fanout midx)))
+
+(defun ngit-pack--exclude-sparse-trees (repo positive negative excluded)
+  "Mark NEGATIVE objects only at tree paths visited from POSITIVE."
+  (let ((pending (list (cons positive negative))))
+    (while pending
+      (let* ((pair (pop pending))
+             (included (delete-dups (car pair)))
+             (omitted (delete-dups (cdr pair))))
+        (dolist (tree omitted) (puthash tree t excluded))
+        (when (and omitted (seq-some (lambda (tree) (not (member tree omitted))) included))
+          (let ((paths (make-hash-table :test 'equal)))
+            (dotimes (side 2)
+              (dolist (tree (if (= side 0) included omitted))
+                (dolist (entry (ngit-parse-tree (cdr (ngit-read-object repo (ngit-unhex tree)))))
+                  (let ((mode (car entry)) (name (cadr entry)) (id (ngit-hex (nth 2 entry))))
+                    (cond
+                     ((string= mode "40000")
+                      (let ((children (or (gethash name paths) (vector nil nil))))
+                        (aset children side (cons id (aref children side)))
+                        (puthash name children paths)))
+                     ((and (= side 1) (not (string= mode "160000")))
+                      (puthash id t excluded)))))))
+            (maphash (lambda (_ children)
+                       (when (aref children 1)
+                         (push (cons (aref children 0) (aref children 1)) pending)))
+                     paths)))))))
+
+(defun ngit-pack--revision-exclusions (repo positive negative sparse)
+  "Mark negative commits and the objects at the edges of POSITIVE history."
+  (let ((excluded (make-hash-table :test 'equal))
+        (seen (make-hash-table :test 'equal))
+        commits trees endpoints positive-trees boundary-trees)
+    (dolist (oid negative)
+      (while (and (not (gethash oid excluded)) (eq (ngit--object-type repo oid) 'tag))
+        (puthash oid t excluded)
+        (setq oid (cdr (car (ngit-object-links (ngit-read-object repo (ngit-unhex oid)))))))
+      (if (eq (ngit--object-type repo oid) 'commit)
+          (progn (push oid commits) (push oid endpoints))
+        (push oid trees)))
+    (while commits
+      (let ((oid (pop commits)))
+        (unless (gethash oid excluded)
+          (puthash oid t excluded)
+          (setq commits (nconc (ngit-commit-parents repo oid) commits)))))
+    (setq commits (delq nil (mapcar (lambda (oid) (ngit-peel repo oid 'commit t)) positive)))
+    (while commits
+      (let ((oid (pop commits)))
+        (unless (gethash oid seen)
+          (puthash oid t seen)
+          (if (gethash oid excluded)
+              (push oid endpoints)
+            (when sparse (push (ngit-peel repo oid 'tree) positive-trees))
+            (setq commits (nconc (ngit-commit-parents repo oid) commits))))))
+    (dolist (oid (delete-dups endpoints))
+      (push (ngit-peel repo oid 'tree) boundary-trees))
+    (when sparse
+      (dolist (oid positive)
+        (let ((tip (ngit-peel repo oid nil)))
+          (when (eq (ngit--object-type repo tip) 'tree) (push tip positive-trees))))
+      (ngit-pack--exclude-sparse-trees repo positive-trees boundary-trees excluded))
+    (dolist (oid (ngit-pack-reachable repo (if sparse trees (append trees boundary-trees))))
+      (puthash oid t excluded))
+    excluded))
+
+(defun ngit-pack--check-selected-graph (repo oids &optional on-missing-parent)
+  (let ((graph (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
+    (when (and oids (ngit-config-bool repo "core.commitGraph" t) (file-exists-p graph))
+      (require 'ngit-commit-graph)
+      (ngit-commit-graph--check-pack-trees repo graph oids on-missing-parent))))
+
+(defun ngit-pack--revision-set (repo lines all sparse)
+  (let (positive negative (negative-mode nil))
+    (when all
+      (setq positive (ngit-pack-roots repo))
+      (when positive (ngit-pack--check-revision-metadata repo)))
     (dolist (line lines)
-      (if (string-prefix-p "^" line)
-          (push (ngit-rev-parse repo (substring line 1)) negative)
-        (push (ngit-rev-parse repo line) positive)))
-    (let ((drop (make-hash-table :test 'equal)) out)
-      (dolist (hex (ngit-pack-reachable repo negative)) (puthash hex t drop))
-      (dolist (hex (ngit-pack-reachable repo positive))
-        (unless (gethash hex drop) (push hex out)))
-      (nreverse out))))
+      (cond
+       ((equal line "--not") (setq negative-mode (not negative-mode)))
+       ((equal line "--all") (ngit--die "fatal: not a rev '--all'"))
+       (t
+        (let* ((caret (string-prefix-p "^" line))
+               (rev (if caret (substring line 1) line))
+               (hex (condition-case nil
+                        (ngit-rev-parse repo rev)
+                        (error (ngit--die "fatal: bad revision '%s'" line)))))
+          (if (if negative-mode (not caret) caret)
+              (push hex negative)
+            (push hex positive))))))
+    (when (and (not all) (or positive negative))
+      (ngit-pack--check-revision-metadata repo))
+    (let ((oids (ngit-pack-reachable
+                 repo positive (and negative (ngit-pack--revision-exclusions repo positive negative sparse)))))
+      (ngit-pack--check-selected-graph repo oids)
+      oids)))
 
 (defun ngit-cmd-pack-objects (repo args)
-  (let ((stdout nil) (revs nil) (all nil) (window 10) (depth 50) base)
+  (let ((stdout nil) (revs nil) (all nil) (window 10) (depth 50)
+        (thin nil) (unpacked nil) (filter nil) (include-tag nil)
+        (non-empty nil) (no-reuse-delta nil)
+        (sparse (ngit-config-bool repo "pack.useSparse" t)) base)
     (while args
       (let ((a (pop args)))
         (cond ((string= a "--stdout") (setq stdout t))
               ((string= a "--revs") (setq revs t))
               ((string= a "--all") (setq all t))
+              ((string= a "--sparse") (setq sparse t))
+              ((string= a "--no-sparse") (setq sparse nil))
+              ((string= a "-q") nil)
+              ((string= a "--thin") (setq thin t))
+              ((member a '("--unpacked" "--incremental")) (setq unpacked t))
+              ((string= a "--include-tag") (setq include-tag t))
+              ((equal a "--non-empty") (setq non-empty t))
+              ((equal a "--no-reuse-delta") (setq no-reuse-delta t))
+              ((member a '("--local" "--keep-true-parents" "--delta-base-offset")) nil)
+              ((string-prefix-p "--filter=" a) (setq filter (substring a 9)))
+              ((string= a "--filter")
+               (setq filter (or (pop args)
+                                (ngit--die-with 129 "error: option '--filter' requires a value"))))
               ((string-prefix-p "--window=" a) (setq window (string-to-number (substring a 9))))
               ((string= a "--window") (setq window (string-to-number (pop args))))
               ((string-prefix-p "--depth=" a) (setq depth (string-to-number (substring a 8))))
@@ -1079,63 +1668,213 @@ DEPTH BASE-OID CRC]."
               (base (ngit--die "fatal: too many pack base names"))
               (t (setq base a)))))
     (unless (or stdout base) (ngit--die "fatal: pack-objects requires a base name or --stdout"))
+    (when (and thin (not stdout))
+      (ngit--die "fatal: --thin cannot be used to build an indexable pack"))
     (let* ((lines (ngit-pack--stdin-lines))
            ;; --all names all refs for the revision walker even when the
            ;; redundant --revs spelling is omitted; unreachable objects are
            ;; not selected.
-           (oids (if (or revs all) (ngit-pack--revision-set repo lines all) lines))
+           (oids (if (or revs all) (ngit-pack--revision-set repo lines all sparse) lines))
+           (_ (when unpacked
+                (setq oids (seq-remove (lambda (oid)
+                                         (ngit--find-packed repo (ngit-unhex oid)))
+                                       oids))))
+           (_ (when include-tag
+                (let ((selected (make-hash-table :test 'equal)) tags)
+                  (dolist (oid oids) (puthash oid t selected))
+                  (dolist (ref (ngit-list-refs repo))
+                    (when (string-prefix-p "refs/tags/" (car ref))
+                      (let ((obj (condition-case nil
+                                     (ngit-read-object repo (ngit-unhex (nth 1 ref)))
+                                   (error nil))))
+                        (when (and obj (eq (car obj) 'tag)
+                                   (gethash (ngit-peel repo (nth 1 ref) nil) selected))
+                          (push (nth 1 ref) tags)))))
+                  (setq oids (append oids (nreverse tags))))))
+           (_ (when filter
+                (require 'ngit-filter-spec)
+                (setq oids
+                      (car (ngit-filter-spec-apply
+                            repo oids nil (ngit-filter-spec-parse filter))))))
            (prefix (or base (make-temp-file "ngit-pack-stdout-")))
            (_ (when (and stdout (file-exists-p prefix)) (ngit-delete-file prefix)))
-           (hex (ngit-pack-write repo oids prefix window depth nil (and stdout 'temporary)))
+           (hex (unless (and non-empty (null oids))
+                  (let ((ngit-pack--no-reuse-objects (and no-reuse-delta (ngit-pack-small-store-p repo))))
+                    (ngit-pack-write repo oids prefix window depth nil
+                                     (and stdout 'temporary)))))
            (path (concat prefix "-" hex ".pack")))
-      (if stdout
+      (unless (or stdout (null hex))
+        (ngit-pack--write-reverse-index repo (concat prefix "-" hex ".idx")))
+      (if (null hex)
+          nil
+        (if stdout
           (unwind-protect
               (ngit-pack--copy-range path 1 0 (ngit-native-file-size path))
             (ngit-delete-file path)
             (let ((idx (concat prefix "-" hex ".idx")))
               (when (file-exists-p idx) (ngit-delete-file idx))))
-        (ngit--emit hex "\n"))
+          (ngit--emit hex "\n")))
       0)))
 
+(defun ngit-pack--keep (pack message)
+  "Create PACK's keep marker, returning non-nil if it was created."
+  (when message
+    (let ((path (concat (file-name-sans-extension pack) ".keep")))
+      (condition-case nil
+          (progn
+            (ngit-write-file path (if (string-empty-p message) "" (concat message "\n"))
+                             t nil #o444)
+            t)
+        (file-already-exists nil)))))
+
+(defun ngit-pack--open-named-input (path name)
+  "Create the explicit destination of an index-pack stdin operation."
+  (let ((fd (ngit-native-fd-open path
+                                 (logior ngit-pack--o-wronly ngit-pack--o-creat
+                                         ngit-pack--o-cloexec #o200)
+                                 (ngit-native-creation-mode #o444))))
+    (when (< fd 0)
+      (ngit--die "fatal: unable to create '%s': %s" name
+                 (pcase fd
+                   (-2 "No such file or directory")
+                   (-13 "Permission denied")
+                   (-17 "File exists")
+                   (-21 "Is a directory")
+                   (_ (format "error %d" (- fd))))))
+    fd))
+
 (defun ngit-cmd-index-pack (repo args)
-  (let ((stdin nil) path)
-    (dolist (a args)
-      (cond ((string= a "--stdin") (setq stdin t))
-            ((member a '("--strict")) nil)
-            ((string-prefix-p "-" a) (ngit--die "fatal: unsupported index-pack option %s" a))
+  (when (member "-h" args)
+    (ngit-native-write-stderr ngit-pack--index-pack-usage)
+    (ngit--die-with 129 ""))
+  (let ((stdin nil) (fix-thin nil) (rev-index t) (keep-message nil)
+        (max-input-size nil) strict path index-output)
+    (while args
+      (let ((a (pop args)))
+        (cond ((string= a "--")
+             (ngit-native-write-stderr ngit-pack--index-pack-usage)
+             (ngit--die-with 129 ""))
+            ((string= a "-o")
+             (when (or index-output (null args))
+               (ngit-native-write-stderr ngit-pack--index-pack-usage)
+               (ngit--die-with 129 ""))
+             (setq index-output (pop args)))
+            ((string= a "--stdin") (setq stdin t))
+            ((string= a "--keep") (setq keep-message ""))
+            ((string-prefix-p "--keep=" a) (setq keep-message (substring a 7)))
+            ((and (string-prefix-p "--" a) (string-prefix-p a "--fix-thin"))
+             (setq fix-thin t))
+            ((string-prefix-p "--max-input-size=" a)
+             (setq max-input-size (string-to-number (substring a 17))))
+            ((string= a "--max-input-size")
+             (setq max-input-size (string-to-number (or (pop args) "0"))))
+            ((member a '("-v" "--verbose")) nil)
+            ((member a '("--no-rev-index" "--rev-index"))
+             (setq rev-index (string= a "--rev-index")))
+            ((equal a "--strict") (setq strict t))
+            ((string-prefix-p "-" a)
+             (ngit-native-write-stderr ngit-pack--index-pack-usage)
+             (ngit--die-with 129 ""))
             (path (ngit--die "fatal: too many pack files"))
-            (t (setq path (expand-file-name a)))))
+            (t (setq path a)))))
+    (when (and fix-thin (not stdin))
+      (ngit-native-write-stderr ngit-pack--index-pack-usage)
+      (ngit--die-with 129 ""))
+    (unless (or stdin path) (ngit--die "fatal: index-pack requires a pack file"))
+    (when (and path (or (null index-output) keep-message)
+               (not (string-suffix-p ".pack" path)))
+      (ngit--die "fatal: packfile name '%s' does not end with '.pack'" path))
+    (when (and index-output rev-index (not (string-suffix-p ".idx" index-output)))
+      (ngit--die "fatal: packfile name '%s' does not end with '.idx'" index-output))
+    (when (and path (null index-output))
+      (setq index-output (concat (substring path 0 -5) ".idx")))
+    (when (and strict repo (ngit-config-bool repo "core.multiPackIndex" t))
+      (ngit--midx-table repo))
     (if stdin
-        (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
-               (_ (ngit-repo-make-directory repo dir))
-               (tmp (expand-file-name (concat "pack-tmp-" (number-to-string (emacs-pid))) dir))
-               (tmp-idx (concat tmp ".idx"))
-               (fd (ngit-pack--open-output tmp)))
+        (let* ((top (ngit-repo-toplevel repo))
+               ;; Git's index-pack uses a local .git directory when invoked
+               ;; from below a worktree root, even though repository discovery
+               ;; found the parent worktree for object validation.
+               (dir (if (and top
+                             (not (equal (file-name-as-directory top)
+                                         (file-name-as-directory default-directory))))
+                        (expand-file-name ".git/objects/pack/" default-directory)
+                      (expand-file-name "objects/pack/" (ngit-repo-commondir repo))))
+               (_ (unless path (ngit-repo-make-directory repo dir)))
+               (tmp (if path (expand-file-name path)
+                      (expand-file-name (concat "pack-tmp-" (number-to-string (emacs-pid))) dir)))
+               (ngit-pack--index-staged-input (unless path tmp))
+               (tmp-idx (concat tmp ".ngit-idx-" (number-to-string (emacs-pid))))
+               (fd (if path (ngit-pack--open-named-input tmp path)
+                     (ngit-pack--open-output tmp))))
           (unwind-protect
               (progn
                 (ngit-pack--copy-stdin-raw fd)
                 (ngit-native-fd-close fd) (setq fd nil)
+                (when fix-thin
+                  (let ((ngit-pack--index-input-limit max-input-size))
+                    (ngit-pack--fix-thin tmp repo)))
                 ;; Validate and build the index entirely under temporary
                 ;; names before publishing either file.
-                (let* ((result (ngit-pack--index-pack tmp tmp-idx))
+                (let* ((result
+                        (condition-case failure
+                            (let ((ngit-pack--index-input-limit (and (not fix-thin) max-input-size)))
+                              (ngit-pack--index-pack tmp tmp-idx repo strict))
+                          (error
+                           (let ((message (error-message-string failure)))
+                             (if (string-match-p "inflate of .* failed (zlib -5)"
+                                                 message)
+                                 (if ngit-native--last-inflate-at-eof
+                                     (ngit--die "fatal: early EOF")
+                                   (ngit--die
+                                    "fatal: pack has bad object at offset %d: inflate returned -5"
+                                    (or ngit-pack--last-entry-offset 0)))
+                               (if (string-match-p "inflate of .* failed (zlib -3)"
+                                                   message)
+                                   (if ngit-native--last-inflate-message
+                                       (progn
+                                         (ngit-native-write-stderr
+                                          (format "error: inflate: data stream error (%s)\n"
+                                                  ngit-native--last-inflate-message))
+                                         (ngit--die
+                                          "fatal: pack has bad object at offset %d: inflate returned -3"
+                                          (or ngit-pack--last-entry-offset 0)))
+                                     (ngit--die "fatal: early EOF"))
+                                 (signal (car failure) (cdr failure))))))))
                        (hex (car result))
-                       (pack (expand-file-name (concat "pack-" hex ".pack") dir))
-                       (idx (expand-file-name (concat "pack-" hex ".idx") dir))
+                       (pack (if path tmp (expand-file-name (concat "pack-" hex ".pack") dir)))
+                       (idx (if index-output (expand-file-name index-output)
+                              (expand-file-name (concat "pack-" hex ".idx") dir)))
                        (shared (ngit-repo-shared-mode repo)))
                   (when shared
                     (dolist (file (list tmp tmp-idx))
                       (set-file-modes file (ngit-native-creation-mode #o444))
                       (ngit--adjust-shared-permissions file shared)))
-                  (if (file-exists-p pack) (ngit-delete-file tmp) (ngit-rename-file tmp pack))
-                  (ngit-rename-file tmp-idx idx t)
-                  (ngit--emit "pack\t" hex "\n")))
+                  (unless (file-directory-p (file-name-directory idx))
+                    (ngit--die "fatal: unable to create '%s': No such file or directory" index-output))
+                  (unless path
+                    (if (file-exists-p pack) (ngit-delete-file tmp) (ngit-rename-file tmp pack)))
+                  (if index-output
+                      (ngit-rename-file tmp-idx idx t)
+                    ;; A repository pack already has its canonical index. Keep
+                    ;; that file and its metadata when another writer won.
+                    (condition-case nil
+                        (ngit-rename-file tmp-idx idx)
+                      (file-already-exists nil)))
+                  (when rev-index (ngit-pack--write-reverse-index repo idx))
+                  (ngit--emit (if (ngit-pack--keep pack keep-message) "keep\t" "pack\t")
+                              hex "\n")))
             (when fd (ngit-native-fd-close fd))
-            (when (file-exists-p tmp) (ngit-delete-file tmp))
+            (when (and (not path) (file-exists-p tmp)) (ngit-delete-file tmp))
             (when (file-exists-p tmp-idx) (ngit-delete-file tmp-idx))))
-      (unless path (ngit--die "fatal: index-pack requires a pack file"))
-      (let* ((idx (concat (substring path 0 -5) ".idx"))
-             (result (ngit-pack--index-pack path idx)))
-        (ngit--emit (car result) "\n")))
+      (let ((idx (expand-file-name index-output)))
+        (unless (file-directory-p (file-name-directory idx))
+          (ngit--die "fatal: unable to create '%s': No such file or directory" index-output))
+        (let ((ngit-pack--index-input-limit max-input-size))
+          (let ((result (ngit-pack--index-pack (expand-file-name path) idx repo strict)))
+            (when rev-index (ngit-pack--write-reverse-index repo idx))
+            (ngit-pack--keep (expand-file-name path) keep-message)
+            (ngit--emit (car result) "\n")))))
     0))
 
 (defun ngit-pack--plural (n)
@@ -1145,7 +1884,7 @@ DEPTH BASE-OID CRC]."
   ;; Match parse_options() and verify_pack_file() in builtin/verify-pack.c.
   (let ((verbose nil) (stat-only nil)
         (repo-format ngit-hash-name)
-        (object-format nil) (end-options nil) files)
+        (object-format nil) (end-options nil) (status 0) files)
     (while args
       (let ((a (car args)))
       (setq args (cdr args))
@@ -1176,49 +1915,60 @@ DEPTH BASE-OID CRC]."
     (unless (member object-format '("sha1" "sha256"))
       (ngit--die "fatal: unknown hash algorithm '%s'" object-format))
     (dolist (arg (nreverse files))
-      (let* ((display-pack (if (string-suffix-p ".idx" arg)
-                               (concat (substring arg 0 -4) ".pack") arg))
-             (idx (expand-file-name arg))
-             (pack (if (string-suffix-p ".idx" idx) (concat (substring idx 0 -4) ".pack") idx))
-             (records (ngit-pack--scan pack object-format))
-             (non 0) (chains (make-hash-table :test 'eql)) (max-depth 0))
-        (when (string-suffix-p ".idx" idx)
-          (let* ((hash-width (ngit-pack--hash-width object-format))
-                 (sum (ngit-native-read-bytes pack (- (ngit-native-file-size pack) hash-width)
-                                              hash-width))
-                 index)
-            (dolist (r records)
-              (push (vector (aref r 8) (aref r 11) (aref r 0)) index))
-            (unless (string= (ngit--read-file idx)
-                             (ngit-pack--idx-bytes index sum object-format))
-              (error "fatal: pack index %s is corrupt" idx))))
-        (when (or verbose stat-only)
-          (dolist (r records)
-            (let ((depth (aref r 9)))
-              (when (and verbose (not stat-only))
-                (ngit--emit (ngit-hex (aref r 8)) " "
-                            (format "%-6s %d %d %d" (symbol-name (aref r 6))
-                                    (if (> depth 0) (aref r 3) (length (aref r 7)))
-                                    (- (aref r 1) (aref r 0)) (aref r 0)))
-                (if (> depth 0)
-                    (ngit--emit " " (number-to-string depth) " "
-                                (ngit-hex (aref r 10)) "\n")
-                  (ngit--emit "\n")))
-              (if (> depth 0)
-                  (progn
-                    (puthash depth (1+ (or (gethash depth chains) 0)) chains)
-                    (setq max-depth (max max-depth depth)))
-                (setq non (1+ non)))))
-          (when records
-            (ngit--emit "non delta: " (number-to-string non) " " (ngit-pack--plural non) "\n")
-            (let ((d 1))
-              (while (<= d max-depth)
-                (let ((n (gethash d chains)))
-                  (when n (ngit--emit "chain length = " (number-to-string d) ": "
-                                      (number-to-string n) " " (ngit-pack--plural n) "\n")))
-                (setq d (1+ d))))))
-        (when (and verbose (not stat-only)) (ngit--emit display-pack ": ok\n"))))
-    0))
+      (let* ((base (cond ((string-suffix-p ".idx" arg) (substring arg 0 -4))
+                         ((string-suffix-p ".pack" arg) (substring arg 0 -5))
+                         (t arg)))
+             (display-pack (concat base ".pack"))
+             (display-index (concat base ".idx"))
+             (idx (expand-file-name display-index))
+             (pack (expand-file-name display-pack))
+             (missing (cond ((not (file-exists-p pack)) "pack file")
+                            ((not (file-exists-p idx)) "pack idx file for"))))
+        (if missing
+            (progn
+              (ngit-native-write-stderr
+               (format "fatal: Cannot open existing %s '%s'\n" missing display-index))
+              (when (or verbose stat-only) (ngit--emit display-pack ": bad\n"))
+              (setq status 1))
+          (let ((records (ngit-pack--scan pack object-format))
+                (non 0) (chains (make-hash-table :test 'eql)) (max-depth 0))
+            (when (string-suffix-p ".idx" idx)
+              (let* ((hash-width (ngit-pack--hash-width object-format))
+                     (sum (ngit-native-read-bytes pack (- (ngit-native-file-size pack) hash-width)
+                                                  hash-width))
+                     index)
+                (dolist (r records)
+                  (push (vector (aref r 8) (aref r 11) (aref r 0)) index))
+                (unless (string= (ngit--read-file idx)
+                                 (ngit-pack--idx-bytes index sum object-format))
+                  (error "fatal: pack index %s is corrupt" idx))))
+            (when (or verbose stat-only)
+              (dolist (r records)
+                (let ((depth (aref r 9)))
+                  (when (and verbose (not stat-only))
+                    (ngit--emit (ngit-hex (aref r 8)) " "
+                                (format "%-6s %d %d %d" (symbol-name (aref r 6))
+                                        (if (> depth 0) (aref r 3) (length (aref r 7)))
+                                        (- (aref r 1) (aref r 0)) (aref r 0)))
+                    (if (> depth 0)
+                        (ngit--emit " " (number-to-string depth) " "
+                                    (ngit-hex (aref r 10)) "\n")
+                      (ngit--emit "\n")))
+                  (if (> depth 0)
+                      (progn
+                        (puthash depth (1+ (or (gethash depth chains) 0)) chains)
+                        (setq max-depth (max max-depth depth)))
+                    (setq non (1+ non)))))
+              (when records
+                (ngit--emit "non delta: " (number-to-string non) " " (ngit-pack--plural non) "\n")
+                (let ((d 1))
+                  (while (<= d max-depth)
+                    (let ((n (gethash d chains)))
+                      (when n (ngit--emit "chain length = " (number-to-string d) ": "
+                                          (number-to-string n) " " (ngit-pack--plural n) "\n")))
+                    (setq d (1+ d))))))
+            (when (and verbose (not stat-only)) (ngit--emit display-pack ": ok\n"))))))
+    status))
 
 (provide 'ngit-pack)
 
