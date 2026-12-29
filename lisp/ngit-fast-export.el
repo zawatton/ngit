@@ -798,7 +798,10 @@
           (when (ngit-header tag "tagger")
             (ngit--emit "tagger " (ngit-fast-export--anon-ident
                                     (ngit-header tag "tagger")) "\n"))
-          (ngit--emit (ngit-fast-export--data-text message) "\n")))))
+          (ngit--emit (ngit-fast-export--data-text message) "\n")
+          (when (and all-tag-error (equal oid (car all-tag-error)))
+            (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
+                       oid))))))
       (when all-tag-error
         (let ((oid (car all-tag-error)) (tag (cadr all-tag-error))
               (name (caddr all-tag-error)))
