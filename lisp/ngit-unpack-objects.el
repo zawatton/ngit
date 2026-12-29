@@ -132,7 +132,7 @@ SEEN prevents revisiting shared tree and commit objects."
                            ((and (string-match-p "inflate of .* failed (zlib -3)" message)
                                  ngit-native--last-inflate-message)
                             (if (and bad-checksum
-                                     (string-match-p "incorrect data check"
+                                     (string-match-p "incorrect \\(data\\|header\\) check"
                                                      ngit-native--last-inflate-message))
                                 (ngit--die "fatal: early EOF")
                               (ngit-native-write-stderr
