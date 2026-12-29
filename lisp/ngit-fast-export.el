@@ -825,8 +825,10 @@
             (setq all-tag-error (list oid tag (substring name 10))))
           (cond (unexpected nil)
                 ((and tag
-                      (or exact-mark mark mark-tags
-                          (equal tag-filter-mode "rewrite")))
+                      (or exact-mark
+                          (and (not (equal tag-filter-mode "drop"))
+                               (or mark mark-tags
+                                   (equal tag-filter-mode "rewrite")))))
                  (if (and nested-tag mark-tags)
                      (progn
                        (push (list outer-tag oid direct-target nil
