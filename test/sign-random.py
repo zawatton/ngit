@@ -95,7 +95,7 @@ def one(seed, case, ngit, keep):
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
     message = rng.choice(messages)
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign"])
     sign_config = rng.choice(["false", "true"])
     merge_sign_config = rng.choice(["false", "true"])
     force_annotated = rng.choice(["false", "true"])
@@ -116,6 +116,18 @@ def one(seed, case, ngit, keep):
             run(["git", "-C", repo, "update-ref", "refs/heads/topic", topic], top, env)
             run(["git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/master"], top, env)
         args = ["merge"] + ([merge_option] if merge_option else []) + ["topic"]
+    elif command == "merge-sign":
+        merge_option = rng.choice(["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign", None])
+        for repo in repos:
+            empty_tree = run(["git", "-C", repo, "write-tree"], top, env)[1].strip().decode()
+            base = run(["git", "-C", repo, "commit-tree", empty_tree, "-m", "base"], top, env)[1].strip().decode()
+            main = run(["git", "-C", repo, "commit-tree", empty_tree, "-p", base, "-m", "main"], top, env)[1].strip().decode()
+            topic = run(["git", "-C", repo, "commit-tree", empty_tree, "-p", base, "-m", "topic"], top, env)[1].strip().decode()
+            run(["git", "-C", repo, "update-ref", "refs/heads/master", main], top, env)
+            run(["git", "-C", repo, "update-ref", "refs/heads/topic", topic], top, env)
+            run(["git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/master"], top, env)
+            run(["git", "-C", repo, "config", "merge.verifySignatures", "false"], top, env)
+        args = ["merge", "--no-edit"] + ([merge_option] if merge_option else []) + ["topic"]
     elif command == "commit":
         for repo in repos:
             with open(os.path.join(repo, "input"), "w", encoding="utf-8") as f:
