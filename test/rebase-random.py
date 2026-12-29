@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare ngit's rebase options with Git on reproducible repositories."""
-import argparse, hashlib, os, random, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, os, random, shutil, subprocess, sys, time
 
 
 def run(argv, cwd, env):
@@ -28,17 +28,37 @@ def git(args, cwd, env):
     return run([GIT] + args, cwd, env)
 
 
-def make_repo(path, rng, env):
+def make_repo(path, rng, env, mode):
     os.mkdir(path)
     assert git(["init", "-q", "-b", "main"], path, env)[0] == 0
-    for commit in range(rng.randrange(1, 8)):
-        name = rng.choice(["a", "b", "sub/c"])
-        full = os.path.join(path, name)
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "a") as f:
-            f.write("%d-%d\n" % (commit, rng.randrange(1000)))
+    full = os.path.join(path, "base")
+    with open(full, "w") as f:
+        f.write("base\n")
+    assert git(["add", "-A"], path, env)[0] == 0
+    assert git(["commit", "-qm", "base"], path, env)[0] == 0
+    if mode == "replay":
+        assert git(["switch", "-qc", "topic"], path, env)[0] == 0
+        for commit in range(rng.randrange(1, 4)):
+            name = "topic-%d" % commit
+            with open(os.path.join(path, name), "w") as f:
+                f.write("%d-%d\n" % (commit, rng.randrange(1000)))
+            assert git(["add", "-A"], path, env)[0] == 0
+            assert git(["commit", "-qm", "t%d" % commit], path, env)[0] == 0
+        assert git(["switch", "-q", "main"], path, env)[0] == 0
+        with open(os.path.join(path, "upstream"), "w") as f:
+            f.write("upstream\n")
         assert git(["add", "-A"], path, env)[0] == 0
-        assert git(["commit", "-qm", "c%d" % commit], path, env)[0] == 0
+        assert git(["commit", "-qm", "upstream"], path, env)[0] == 0
+        assert git(["switch", "-q", "topic"], path, env)[0] == 0
+    else:
+        for commit in range(rng.randrange(1, 8)):
+            name = rng.choice(["a", "b", "sub/c"])
+            full = os.path.join(path, name)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "a") as f:
+                f.write("%d-%d\n" % (commit, rng.randrange(1000)))
+            assert git(["add", "-A"], path, env)[0] == 0
+            assert git(["commit", "-qm", "c%d" % commit], path, env)[0] == 0
 
 
 def main():
@@ -77,11 +97,13 @@ def main():
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             source = os.path.join(root, "source")
-            make_repo(source, rng, env)
+            mode = "replay" if cases % 2 == 0 else "noop"
+            make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
             shutil.copytree(source, gd); shutil.copytree(source, nd)
-            outputs = [run([GIT, "rebase", "--apply", "HEAD"], gd, env),
-                       run([ngit, "rebase", "--apply", "HEAD"], nd, env)]
+            upstream = "main" if mode == "replay" else "HEAD"
+            outputs = [run([GIT, "rebase", "--apply", upstream], gd, env),
+                       run([ngit, "rebase", "--apply", upstream], nd, env)]
             cases += 1; seed_cases += 1
             indexes = [run([GIT, "ls-files", "--stage"], path, env)
                        for path in (gd, nd)]
@@ -89,8 +111,12 @@ def main():
                         or indexes[0] != indexes[1])
             if mismatch:
                 differences += 1
-                print("seed %d case %d: rebase --apply HEAD%s" %
-                      (seed, cases, " (kept %s)" % root if args.keep else ""), file=sys.stderr)
+                print("seed %d case %d: rebase --apply %s%s" %
+                      (seed, cases, upstream, " (kept %s)" % root if args.keep else ""), file=sys.stderr)
+                print("exit git=%d ngit=%d; stdout_equal=%s stderr_equal=%s tree_equal=%s index_equal=%s" %
+                      (outputs[0][0], outputs[1][0], outputs[0][1] == outputs[1][1],
+                       outputs[0][2] == outputs[1][2], tree_digest(gd) == tree_digest(nd),
+                       indexes[0] == indexes[1]), file=sys.stderr)
                 if args.keep:
                     print(root, file=sys.stderr)
                 else:

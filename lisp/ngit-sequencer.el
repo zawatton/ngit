@@ -1004,12 +1004,14 @@ when the command fails before committing; return 2."
     (ngit-rebase-finish-autostash repo)
     (let ((quiet (ngit-rebase-value repo "quiet"))
           (refs (ngit-seq-read repo "rebase-merge/update-refs")))
-      (unless quiet
+      (unless (or quiet ngit-rebase-apply-backend)
         (ngit-native-write-stderr
          (concat "Successfully rebased and updated " (if (equal ref "detached HEAD") "detached HEAD" ref) ".\n")))
       (when refs
         (require 'ngit-rebase-todo)
         (ngit-rebase-todo-finish-refs repo))
+      (when ngit-rebase-apply-backend
+        (ngit-seq-remove repo "AUTO_MERGE"))
       (ngit-seq-remove repo "rebase-merge"))
     0))
 
@@ -1165,6 +1167,9 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-reflog-prefix nil
   "What the last `pick' or `reset' logged; git commits a merge under it.")
 
+(defvar ngit-rebase-apply-backend nil
+  "Non-nil while replaying a simple non-interactive apply-backend rebase.")
+
 (defun ngit-rebase-run (repo lines &optional force)
   "Run the todo LINES of the rebase in progress."
   (let ((pick (ngit-rebase-pick-options repo))
@@ -1201,8 +1206,12 @@ TODO is the list as it was before LINE was taken from it."
                          nil t)
         (ngit-rebase-write repo "msgnum" (format "%d\n" number))
         (unless (ngit-rebase-value repo "quiet")
-          (ngit-native-write-stderr
-           (format "Rebasing (%d/%d)%s" number total (if verbose "\n" "\r"))))
+          (if ngit-rebase-apply-backend
+              (let ((hex (ngit-seq-resolve repo (ngit-rebase-command-hex line))))
+                (ngit--emit
+                 (concat "Applying: " (ngit--subject-of repo hex) "\n")))
+            (ngit-native-write-stderr
+             (format "Rebasing (%d/%d)%s" number total (if verbose "\n" "\r")))))
         (dolist (name '("AUTO_MERGE" "REBASE_HEAD" "rebase-merge/message"
                         "rebase-merge/author-script"
                         "rebase-merge/stopped-sha" "rebase-merge/patch"
@@ -1494,7 +1503,8 @@ TODO is the list as it was before LINE was taken from it."
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
-        (interactive nil) (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
+        (interactive nil) (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
+        (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
       (setq args (ngit--short-options args "rebase" "qvnfmi" "sXx" '((?r . "--rebase-merges"))))
       (let ((arg (pop args)))
@@ -1566,9 +1576,8 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--no-reapply-cherry-picks") (setq reapply nil))
               ((equal arg "--ignore-whitespace") (setq ignore-space t))
               ((equal arg "--no-ignore-whitespace") (setq ignore-space nil))
-              ;; Git accepts --apply when the upstream is already HEAD and
-              ;; reports that the branch is up to date before replay begins.
-              ((equal arg "--apply") nil)
+              ((equal arg "--apply") (setq apply-backend t))
+              ((equal arg "--merge") (setq apply-backend nil))
               ((or (equal arg "--whitespace")
                    (string-prefix-p "--whitespace=" arg))
                (ngit--die "ngit: rebase: the apply backend is not supported (%s)" arg))
@@ -1920,7 +1929,11 @@ TODO is the list as it was before LINE was taken from it."
             (ngit--switch-write-head repo nil base old (concat (ngit-rebase-action) " (start): checkout " onto-name) old))
           (setq started t)
           (ngit-hook-run repo "post-checkout" (list old base "1"))
-          (ngit-rebase-run repo (ngit-rebase-commands (ngit-rebase-lines todo-lines) t) force)))
+          (let ((ngit-rebase-apply-backend apply-backend))
+            (when (and apply-backend todo-lines)
+              (ngit--emit
+               "First, rewinding head to replay your work on top of it...\n"))
+            (ngit-rebase-run repo (ngit-rebase-commands (ngit-rebase-lines todo-lines) t) force))))
               (ngit-fatal
                (unless (and stashed (not started) (not ngit-rebase-todo-kept))
                  (signal (car err) (cdr err)))
