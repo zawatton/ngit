@@ -1394,7 +1394,10 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
     (when ngit-commit-index-publish
       (setq index-file (funcall ngit-commit-index-publish)))
     (unless no-state-cleanup
-      (ngit-commit-clear-merge-state repo t)
+      (ngit-commit-clear-merge-state
+       repo t
+       (file-exists-p (expand-file-name "rebase-merge/message-squash"
+                                        (ngit-repo-gitdir repo))))
       (ngit-rerere repo))
     (unless no-post-commit
       (ngit-commit-run-hook repo "post-commit" index-file

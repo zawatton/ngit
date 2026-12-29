@@ -548,6 +548,7 @@ and signal the exit."
       (setq text (concat comment (format " This is a combination of %d commits.\n" n)
                          (substring text (1+ (string-search "\n" text))))))
      (ngit-rebase-write repo "message-squash" text)
+     (ngit--merge-write repo "SQUASH_MSG" text)
      (when (or (equal command "squash") (equal flag "-c")
                (seq-some (lambda (l) (string-prefix-p "squash " l)) chain))
        (ngit-seq-remove repo "rebase-merge/message-fixup"))
@@ -575,7 +576,9 @@ and signal the exit."
          ;; git always opens the editor at --continue.
          (file (ngit--merge-file repo (concat "rebase-merge/" (if continued "message" name))))
          ;; git has MERGE_MSG while the editor of a chain runs.
-         (_ (ngit--merge-write repo "MERGE_MSG" (ngit-seq-read repo "rebase-merge/message-squash")))
+         (_ (progn
+              (ngit--merge-write repo "MERGE_MSG" (ngit-seq-read repo "rebase-merge/message-squash"))
+              (ngit--merge-write repo "SQUASH_MSG" (ngit-seq-read repo "rebase-merge/message-squash"))))
          ;; Without an editor git commits in-process, which keeps these.
          (keep (and (not continued) (not (and final (equal command "squash")))
                     (mapcar (lambda (n) (cons n (ngit-seq-read repo n)))
