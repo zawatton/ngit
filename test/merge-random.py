@@ -22,9 +22,10 @@ ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            GIT_COMMITTER_DATE="1700000000 +0000")
 
 
-def run(argv, cwd, env):
-    p = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=60)
+def run(argv, cwd, env, data=None):
+    p = subprocess.run(argv, cwd=cwd, env=env,
+                       stdin=subprocess.DEVNULL if data is None else None,
+                       input=data, capture_output=True, timeout=60)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -141,6 +142,25 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, "fmt-merge-msg", *helper_args], ngitrepo, env)
         if expected != actual:
             return "fmt-merge-msg helper", helper_args, expected, actual
+        return None
+    if rng.random() < 0.1:
+        helper_args, data = rng.choice([
+            (["--write-tree", "main", "side"], None),
+            (["-z", "--name-only", "--messages", "main", "side"], None),
+            (["--merge-base", "main~1", "main", "side"], None),
+            (["--trivial-merge", "main~1", "main", "side"], None),
+            (["-X", "ours", "main", "side"], None),
+            (["--stdin"], b"main side\nmain~1 -- main side\nmain main\n"),
+            (["--stdin"], b"")])
+        expected = run(["git", "merge-tree", *helper_args], gitrepo, env, data)
+        actual = run([ngit, "merge-tree", *helper_args], ngitrepo, env, data)
+        if expected != actual:
+            return "merge-tree helper", helper_args, expected, actual
+        left, right = snapshot(gitrepo), snapshot(ngitrepo)
+        if left != right:
+            names = sorted(set(left) | set(right))
+            changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
+            return "merge-tree state " + changed, helper_args, expected, actual
         return None
     if rng.random() < 0.1:
         helper_args = rng.choice([[], ["-h"], ["base", "--", "HEAD", "side"],

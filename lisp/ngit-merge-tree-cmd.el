@@ -142,11 +142,19 @@
 (defun ngit-merge-tree-cmd--legacy-local-file-p (record directory)
   (and directory (not (aref record 0)) (aref record 1) (not (aref record 2))))
 
+(defun ngit-merge-tree-cmd--legacy-binary-p (repo path data)
+  "Whether the legacy merge-tree display treats PATH and DATA as binary."
+  (let* ((attrs (ngit-attrs repo path '("merge")))
+         (attr (cdr (assoc "merge" attrs)))
+         (driver (ngit-ll-merge--find (ngit-ll-merge--user-drivers repo) attr)))
+    (or (eq driver 'binary) (ngit-merge--binary data))))
+
 (defun ngit-merge-tree-cmd--legacy-path (repo base ours theirs)
   (unless (or (ngit-merge--same ours theirs)
               (ngit-merge--same base theirs))
-    (let ((old (ngit-merge--blob repo ours))
-          (new (ngit-merge--blob repo theirs)))
+    (let* ((path (aref (or ours theirs) 0))
+           (old (ngit-merge--blob repo path ours))
+           (new (ngit-merge--blob repo path theirs)))
       (cond
        ((not theirs)
         (when ours
@@ -167,16 +175,20 @@
         (ngit-merge-tree-cmd--legacy-entry "base" base)
         (ngit-merge-tree-cmd--legacy-entry "our" ours)
         (ngit-merge-tree-cmd--legacy-entry "their" theirs)
-        (let ((base-data (ngit-merge--blob repo base)))
-          (if (or (ngit-merge--binary base-data) (ngit-merge--binary old)
-                  (ngit-merge--binary new))
+        (let ((base-data (ngit-merge--blob repo (aref ours 0) base)))
+          (if (or (ngit-merge-tree-cmd--legacy-binary-p repo (aref ours 0) base-data)
+                  (ngit-merge-tree-cmd--legacy-binary-p repo (aref ours 0) old)
+                  (ngit-merge-tree-cmd--legacy-binary-p repo (aref ours 0) new))
               (progn
                 (ngit-native-write-stderr
                  (format "warning: Cannot merge binary files: %s (.our vs. .their)\n"
                          (aref ours 0)))
                 (setq new old))
             (setq new (car (ngit-merge-file base-data old new
-                                           :labels '(".base" ".our" ".their")
+                                           :labels '(nil ".our" ".their")
+                                           :style (intern (or (ngit-config-get
+                                                               repo "merge.conflictStyle")
+                                                              "merge"))
                                            :level 2)))))))
       (unless (equal old new)
         (let ((patch (ngit-xdiff-unified old new 3)))
