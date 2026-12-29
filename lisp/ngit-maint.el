@@ -535,12 +535,26 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 
 (defvar ngit-maint--plan-reachable-deltas nil)
 
-(defun ngit-maint--reachable-plan-mode (all)
+(defun ngit-maint--repack-depth-exceeded-p (repo oids depth)
+  "Return whether a selected object has an existing delta deeper than DEPTH."
+  (when depth
+    (let ((selected (make-hash-table :test 'equal)))
+      (dolist (oid oids) (puthash oid t selected))
+      (seq-some
+       (lambda (pack)
+         (seq-some (lambda (entry)
+                     (and (> (or (aref entry 9) 0) depth)
+                          (gethash (ngit-hex (aref entry 8)) selected)))
+                   (ngit-pack--scan (aref pack 0))))
+       (ngit-repo-packs repo)))))
+
+(defun ngit-maint--reachable-plan-mode (repo oids all depth)
   (or ngit-maint--plan-reachable-deltas
       (when (and all (not ngit-maint--keep-unreachable) (not ngit-maint--repack-filter))
-        (pcase ngit-maint--force-repack
-          ('deltas 'reuse-full)
-          ('objects 'recompress)))))
+        (cond ((eq ngit-maint--force-repack 'objects) 'recompress)
+              ((or (eq ngit-maint--force-repack 'deltas)
+                   (ngit-maint--repack-depth-exceeded-p repo oids depth))
+               'reuse-full)))))
 
 (defun ngit-maint--write-reachable-pack (repo oids base window depth)
   "Write OIDS, using path-aware packing when deltas are recomputed."
@@ -589,7 +603,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
            (cruft (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
            (batches (ngit-maint--cruft-batches repo cruft max-size)))
       (when reachable
-        (let ((ngit-maint--plan-reachable-deltas (ngit-maint--reachable-plan-mode all))
+        (let ((ngit-maint--plan-reachable-deltas (ngit-maint--reachable-plan-mode repo reachable all depth))
               (ngit-pack--entry-ranks (ngit-maint--island-ranks repo reachable))
               (ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
               (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas)))
@@ -788,7 +802,7 @@ have to cross objects that were only promised."
                       (ngit-maint--object-mtimes
                        repo oids ngit-maint--record-mtimes)))
          (ngit-pack--entry-ranks (and all (ngit-maint--island-ranks repo oids)))
-         (ngit-maint--plan-reachable-deltas (ngit-maint--reachable-plan-mode all))
+         (ngit-maint--plan-reachable-deltas (ngit-maint--reachable-plan-mode repo oids all depth))
          (sha nil))
     (if (null oids)
         (progn
@@ -809,7 +823,8 @@ have to cross objects that were only promised."
                                (ngit-pack--idx-info pack))))
               (ngit-repo-packs repo))))
         (setq sha
-              (if (and existing (not ngit-maint--force-repack) (not ngit-pack--entry-ranks))
+              (if (and existing (not ngit-maint--force-repack) (not ngit-pack--entry-ranks)
+                       (not ngit-maint--plan-reachable-deltas))
                   (let ((name (file-name-nondirectory (aref existing 0))))
                     (substring name 5 (- (length name) 5)))
                 (ngit-maint--write-reachable-pack repo oids base window depth))))

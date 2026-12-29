@@ -355,7 +355,7 @@ def main():
                 run(GIT, repo, ["-c", "pack.compression=1", "pack-objects", "--delta-base-offset",
                                 ".git/objects/pack/pack"], base_object.stdout + target.stdout).check_returncode()
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
-        if case == "repack-force-delta-limit":
+        if case in ("repack-force-delta-limit", "repack-depth-zero"):
             for repo in (ref, ngit):
                 Path(repo, "d").mkdir()
                 for name, content in (("hé", b"q" * 75), ("b c", b"q" * 75 + b"z" * 25),
@@ -366,6 +366,8 @@ def main():
                 run(GIT, repo, ["commit", "-qm", "delta size boundary"],
                     env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
                 run(GIT, repo, ["repack", "-adq"]).check_returncode()
+                if case == "repack-depth-zero":
+                    run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
         if case in ("gc-aggressive-deltas", "repack-island-retained-order", "repack-force-full",
                     "repack-recompress-full", "repack-recompress-cruft"):
