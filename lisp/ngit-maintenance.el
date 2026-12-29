@@ -57,9 +57,9 @@
   (require 'ngit-maint)
   (pcase task
     ("commit-graph"
-     (unless auto
+     (when (and (not auto) (ngit-repo-packs repo))
        (require 'ngit-commit-graph)
-       (ngit-cmd-commit-graph repo '("write" "--split"))))
+       (ngit-cmd-commit-graph repo '("write" "--reachable" "--split"))))
     ("prefetch"
      ;; A repository without remotes has nothing to prefetch.  The actual
      ;; fetch path remains ngit's own transport implementation.
