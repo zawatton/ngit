@@ -186,8 +186,14 @@
                    "\033\\[m\\([ \t]*\\)\033\\[32m" "\\1" line)
                   kept))))
       (when (or (> kept-old 0) (> kept-new 0))
-        (let* ((old-hstart (max 0 (or first-old (1- first-old-cursor))))
-               (new-hstart (max 0 (or first-new (1- first-new-cursor))))
+        (let* ((old-hstart
+                (if (and (= old-count 0) (> old-start 0) (> kept-new 0))
+                    (or first-new new-start)
+                  (max 0 (or first-old (1- first-old-cursor)))))
+               (new-hstart
+                (if (and (= new-count 0) (> new-start 0) (> kept-old 0))
+                    (or first-old old-start)
+                  (max 0 (or first-new (1- first-new-cursor)))))
                (body-lines (nreverse kept))
                (colored (string-match-p "\033\\[" header))
                (new-header
@@ -374,7 +380,7 @@
            (ngit-blame--recent nil)
            (ngit-blame--diff-state (ngit-blame-diff-state nil))
            (ngit-blame--convert nil)
-           (ranges nil)
+           (ranges nil) (max-count nil)
            (found nil))
       (dolist (spec (nreverse specs))
         (let* ((range-spec (car spec)) (path (cdr spec))
@@ -402,6 +408,20 @@
                               (if (= (ngit--c-date a) (ngit--c-date b))
                                   (and (not (eq a b)) (ngit--history-reaches a b))
                                 (> (ngit--c-date a) (ngit--c-date b))))))))
+      (when (member "--reverse" options)
+        (setq found (nreverse found)))
+      (setq max-count
+            (or (seq-some
+                 (lambda (option)
+                   (when (string-match "\\`-\\([0-9]+\\)\\'" option)
+                     (string-to-number (match-string 1 option))))
+                 options)
+                (seq-some
+                 (lambda (option)
+                   (when (string-match "\\`--max-count=\\([0-9]+\\)\\'" option)
+                     (string-to-number (match-string 1 option))))
+                 options)))
+      (when max-count (setq found (seq-take found (min max-count (length found)))))
       (when found
         (when (and graph (not (member "--oneline" options)))
           (ngit--die "fatal: log -L --graph currently requires --oneline"))
@@ -411,12 +431,32 @@
           ;; Line history needs the whole selected span available for cropping;
           ;; ordinary unified context can end before an open-ended -L range.
           (setq options (append options '("-U999999"))))
-        (let ((text
-               (let ((ngit--out nil))
-                 (ngit--cmd-log-impl
-                  repo (append options (list "--no-walk=unsorted") found))
-                 (apply #'concat (nreverse ngit--out)))))
-          (setq text (if suppress text (ngit-log-line--patch-output text ranges)))
+        (let ((text nil))
+          (dolist (id found)
+            (let* ((entry (ngit-parse-commit-object repo (ngit-commit id)))
+                   (selected-ranges
+                    (if (and (> (length ranges) 1)
+                             (null (ngit--c-orig-parents entry)))
+                        (list (car ranges))
+                      ranges))
+                   (piece
+                    (let ((ngit--out nil))
+                      (ngit--cmd-log-impl
+                       repo (append options (list "--no-walk=unsorted" id)))
+                      (apply #'concat (nreverse ngit--out)))))
+              (push (if suppress piece
+                      (ngit-log-line--patch-output piece selected-ranges))
+                    text)
+              (when (and (cdr (member id found))
+                         (not (seq-some (lambda (option)
+                                          (or (string-prefix-p "--format=" option)
+                                              (string-prefix-p "--pretty=" option)))
+                                        options))
+                         (or (not (member "--oneline" options))
+                             (and (not suppress)
+                                  (> (length (ngit--c-orig-parents entry)) 1)))
+                (push "\n" text)))))
+          (setq text (apply #'concat (nreverse text)))
           (ngit--emit (if graph (ngit-log-line--graph-output repo text found) text)))))))
 
 (provide 'ngit-log-line)

@@ -288,6 +288,9 @@ def one_case(seed, case, ngit, keep):
     multi_line_patch_args = ["log", "-L1,1:file", "-L2,2:file", "-p", "--oneline", "right"]
     multi_line_patch_want = run(["git"] + multi_line_patch_args, path)
     multi_line_patch_got = run([ngit] + multi_line_patch_args, path)
+    disjoint_line_args = ["log", "-L1,1:file", "-L3,3:file", "-p", "--oneline", "right"]
+    disjoint_line_want = run(["git"] + disjoint_line_args, path)
+    disjoint_line_got = run([ngit] + disjoint_line_args, path)
     function_args = ["log", "-L:foo:src.c", "-s", "--oneline", "right"]
     function_want = run(["git"] + function_args, path)
     function_got = run([ngit] + function_args, path)
@@ -358,6 +361,7 @@ def one_case(seed, case, ngit, keep):
             or graph_line_want != graph_line_got
             or multi_line_want != multi_line_got or function_want != function_got
             or multi_line_patch_want != multi_line_patch_got
+            or disjoint_line_want != disjoint_line_got
             or regexp_want != regexp_got or rename_line_want != rename_line_got
             or rename_line_patch_want != rename_line_patch_got
             or shifted_line_want != shifted_line_got
@@ -385,6 +389,8 @@ def one_case(seed, case, ngit, keep):
                        ("log -L", line_want, line_got), ("log -L graph", graph_line_want, graph_line_got),
                        ("log -L patch", patch_line_want, patch_line_got),
                        ("log -L multiple", multi_line_want, multi_line_got),
+                       ("log -L disjoint ranges", disjoint_line_want,
+                        disjoint_line_got),
                        ("log -L function", function_want, function_got),
                        ("log -L regexp", regexp_want, regexp_got),
                        ("log -L rename", rename_line_want, rename_line_got),
@@ -419,6 +425,8 @@ def one_case(seed, case, ngit, keep):
                 ("log -L multiple", multi_line_args, multi_line_want, multi_line_got),
                 ("log -L multiple patch", multi_line_patch_args,
                  multi_line_patch_want, multi_line_patch_got),
+                ("log -L disjoint ranges", disjoint_line_args,
+                 disjoint_line_want, disjoint_line_got),
                 ("log -L function", function_args, function_want, function_got),
                 ("log -L regexp", regexp_args, regexp_want, regexp_got),
                 ("log -L rename patch", rename_line_patch_args,
