@@ -281,6 +281,13 @@ def main():
                 struct.pack_into(">I", data, fanout, 0x7FFFFFFF)
                 midx.chmod(0o644)
                 midx.write_bytes(data)
+        if case == "index-pack-stdin-existing-output":
+            for repo in (ref, ngit):
+                Path(repo, "present.pack").write_bytes(b"existing pack file")
+        if case.startswith("index-pack-output-"):
+            for repo in (ref, ngit):
+                Path(repo, "source.pack").write_bytes(pack)
+                Path(repo, "unnamed").write_bytes(pack)
         if case == "index-pack-keep-existing":
             for repo in (ref, ngit):
                 run(GIT, repo, ["index-pack", "--stdin", "--keep=existing"],

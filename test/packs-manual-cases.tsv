@@ -194,3 +194,12 @@ index-pack-limit-corrupt	index-pack --max-input-size=23 .git/objects/pack/trunca
 repack-filter-no-server-list	repack --filter=blob:none -q	advertise previously loaded packs before new packs when there is no previous server list
 maint-auto-repack-unindexed	maintenance run --auto --task=incremental-repack	include packs opened by the automatic check in batch sizing
 maint-repack-positive-threshold	maintenance run --task=incremental-repack	use the second largest pack for explicit maintenance even with a positive threshold
+index-pack-output-named	index-pack -o output.idx source.pack	write the named index and its matching reverse index
+index-pack-output-unnamed	index-pack -o output.idx unnamed	allow input without .pack when the output index is named
+index-pack-output-no-rev	index-pack --no-rev-index -o output source.pack	allow an index filename without a suffix when no reverse index is requested
+index-pack-output-missing-dir	index-pack -o missing/output.idx source.pack	report a missing output directory
+index-pack-output-repeated	index-pack -o a.idx -o b.idx source.pack	reject multiple index outputs
+index-pack-stdin-named-output	index-pack --stdin -o output.idx target.pack	write stdin to the explicit pack and index paths
+index-pack-stdin-named-index	index-pack --stdin -o output.idx	store the pack in the object database with a separate index path
+index-pack-stdin-existing-output	index-pack --stdin present.pack	preserve an existing pack at the explicit destination
+index-pack-stdin-missing-output	index-pack --stdin -o absent/output.idx target.pack	leave the received pack when the explicit index directory is missing
