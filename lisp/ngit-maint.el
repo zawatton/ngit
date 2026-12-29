@@ -1034,7 +1034,7 @@ have to cross objects that were only promised."
             (let ((ngit-maint--preserve-repack-midx nil)) (ngit-maint--invalidate-packs repo))
             (setq prior nil))
           (unless no-server-info
-            (ngit-maint--report-graph-fanout repo)
+            (unless stage-filter (ngit-maint--report-graph-fanout repo))
             (ngit-maint--repack-server-info
              repo (cond (write-midx (unless (cadr geometry) write-midx-advertisements))
                         (prior (mapcar (lambda (name) (concat (substring name 0 -4) ".pack"))

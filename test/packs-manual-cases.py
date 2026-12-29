@@ -179,6 +179,20 @@ def prepare_graph(repo, case):
         run(GIT, repo, ["prune", "--expire=now"]).check_returncode()
         assert not path.exists()
         return
+    if case in ("graph-stdin-packs-bad-offset", "graph-pack-with-unknown-chunk"):
+        run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
+        path = Path(repo, ".git", "objects", "info", "commit-graph")
+        data = bytearray(path.read_bytes())
+        for at in range(8, 8 + 12 * data[6], 12):
+            if case == "graph-stdin-packs-bad-offset" and data[at:at + 4] == b"CDAT":
+                data[at + 5] ^= 1
+                break
+            if case == "graph-pack-with-unknown-chunk" and data[at:at + 4] == b"GDA2":
+                data[at:at + 4] = b"WDA2"
+                break
+        path.chmod(0o644)
+        path.write_bytes(data)
+        return
     if case == "graph-split-replace-invalid-parent":
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
@@ -195,7 +209,8 @@ def prepare_graph(repo, case):
         return
     if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged",
                 "graph-pack-invalid-revision", "graph-server-info-fanout",
-                "graph-server-info-force-fanout", "graph-midx-bitmap-fanout"):
+                "graph-server-info-force-fanout", "graph-midx-bitmap-fanout",
+                "graph-filtered-repack-fanout"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
@@ -473,6 +488,8 @@ def main():
             data = b""
         elif case == "graph-pack-invalid-revision":
             data = b"--all\n"
+        elif case == "graph-pack-with-unknown-chunk":
+            data = head + b"\n"
         elif "--stdin-packs" in args:
             data = (idxname + "\n").encode()
         elif "--stdin-commits" in args:

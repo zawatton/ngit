@@ -171,7 +171,8 @@
                           ((equal id "CDAT") (* count (+ ngit-hash-raw 16)))
                           ((member id '("GDA2" "GDO2" "BIDX")) (* count 4))
                           ((equal id "BASE") (* (aref data 7) ngit-hash-raw))
-                          (t nil))))
+                          ((<= offset (cdr following) (- size ngit-hash-raw))
+                           (- (cdr following) offset)))))
               (when (and (null answer) (/= offset expected))
                 (setq answer
                       (format "error: improper chunk offset(s) %x and %x\n"
@@ -811,7 +812,8 @@
         (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
           (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
         (let* ((graph-path (expand-file-name "info/commit-graph" object-dir))
-               (diagnostic (ngit-commit-graph--fanout-diagnostic graph-path))
+               (diagnostic (or (ngit-commit-graph--improper-offset-message graph-path)
+                               (ngit-commit-graph--fanout-diagnostic graph-path)))
                (layers (ngit-commit-graph--layers object-dir))
                (source (car sources))
                (midx (expand-file-name "pack/multi-pack-index" object-dir))
