@@ -127,6 +127,7 @@
 (defvar ngit-tr--shallow-since nil)
 (defvar ngit-tr--shallow-exclude nil)
 (defvar ngit-tr--shallow-oids nil)
+(defvar ngit-tr--update-shallow nil)
 (defvar ngit-tr--filter nil "Object filter to request, or nil.")
 (defvar ngit-tr--filter-option nil
   "What fetch was told about filtering: a spec, `none' or nil.")
@@ -1029,6 +1030,10 @@ then lets a repository of another format go on."
                     (ngit--die "fatal: invalid shallow advertisement"))
                   (when (ngit-object-exists-p repo (ngit-unhex oid))
                     (ngit-tr--receive-shallow-line line))))
+              (unless (or ngit-tr--update-shallow ngit-tr--clone
+                          (equal (sort (copy-sequence before) #'string<)
+                                 (sort (copy-sequence ngit-tr--shallow-oids) #'string<)))
+                (ngit--die "fatal: refusing to update .git/shallow"))
               (ngit-tr--write-shallow repo before ngit-tr--shallow-oids))
           (when fd (ngit-native-fd-close fd))
           (when check
@@ -2012,7 +2017,8 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
         (ngit-tr--upload-program nil)
         (ngit-tr--server-options nil)
-        (ngit-tr--filter-option nil) (ngit-tr--refetch nil))
+        (ngit-tr--filter-option nil) (ngit-tr--refetch nil)
+        (ngit-tr--update-shallow nil))
     (while args
       (setq args (ngit--short-options args "fetch" "pPtqvfamknu" "oj" nil))
       (let ((a (pop args)))
@@ -2053,6 +2059,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((equal a "--write-fetch-head") (setq no-write nil))
               ((equal a "--atomic") (setq atomic t))
               ((equal a "--no-atomic") (setq atomic nil))
+              ((equal a "--update-shallow") (setq ngit-tr--update-shallow t))
+              ((equal a "--no-update-shallow") (setq ngit-tr--update-shallow nil))
               ;; Received objects are already stored as a pack.
               ((member a '("--keep" "-k")) (setq keep t))
               ((equal a "--no-keep") (setq keep nil))
