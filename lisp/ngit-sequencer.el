@@ -275,7 +275,7 @@ COMMITTER is nil unless it takes the author's date."
         (same (ngit-rebase-value repo "cdate_is_adate"))
         (date "[0-9]+ [-+][0-9]+\\'"))
     (when (or now same)
-      (when now
+      (when (and now (not ngit-rebase-apply-backend))
         (setq author (replace-regexp-in-string
                       date (concat (format-time-string "%s") " " (format-time-string "%z"))
                       author t t)))

@@ -139,7 +139,8 @@ def main():
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             source = os.path.join(root, "source")
-            mode = ("empty" if cases % 32 in (16, 17, 18) else
+            mode = ("replay" if cases % 32 in (19, 20, 21) else
+                    "empty" if cases % 32 in (16, 17, 18) else
                     "same" if cases % 32 in (12, 13, 14, 15) else
                     "overlap" if cases % 16 in (10, 11) else
                     "conflict" if cases % 32 in (28, 29) else
@@ -176,6 +177,9 @@ def main():
                          ("drop" if cases % 32 == 12 else "keep" if cases % 32 == 13 else "stop")])
             elif mode == "empty":
                 opts = ["--no-keep-empty" if cases % 32 == 16 else "--keep-empty"]
+            elif mode == "replay" and cases % 32 in (19, 20, 21):
+                opts = [["--committer-date-is-author-date"], ["--ignore-date"],
+                        ["--reset-author-date"]][cases % 32 - 19]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1
