@@ -1035,6 +1035,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("bugreport" . ngit-cli-bugreport)
     ("replace" . ngit-cli-replace)
     ("init-db" . ngit-cmd-init)
+    ("credential" . ngit-cmd-credential)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)
     ("init" . ngit-cmd-init)

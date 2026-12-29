@@ -25,6 +25,7 @@
 
 (defconst ngit-main--lazy-modules
   '(("status-server" "ngit-status-watch" "ngit-status-session")
+    ("credential" "ngit-cred")
     ("init" "ngit-init")
     ("init-db" "ngit-init")
     ("stage" "ngit-add")
