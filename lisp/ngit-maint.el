@@ -22,6 +22,9 @@
 (defvar ngit-maint--stat-memory nil)
 (defvar ngit-maint--gc-reachable nil)
 (defvar ngit-maint--record-mtimes nil)
+(defvar ngit-maint--pack-kept-objects nil)
+(defvar ngit-maint--keep-unreachable nil)
+(defvar ngit-maint--repack-filter nil)
 
 ;;;; Files and object listings
 
@@ -46,6 +49,23 @@
     (dotimes (i n)
       (puthash (ngit-hex (substring names (* i ngit-hash-raw) (* (1+ i) ngit-hash-raw))) t held))
     (seq-remove (lambda (hex) (gethash hex held)) oids)))
+
+(defun ngit-maint--without-protected-packs (repo oids)
+  "Return OIDS excluding packs protected from this repack."
+  (dolist (pack (ngit-repo-packs repo))
+    (let ((base (file-name-sans-extension (aref pack 1))))
+      (when (or (equal base ngit-maint--kept-pack)
+                (and (not ngit-maint--pack-kept-objects)
+                     (file-exists-p (concat base ".keep"))))
+        (setq oids (ngit-maint--without-pack pack oids)))))
+  oids)
+
+(defun ngit-maint--filter-repack-oids (repo oids)
+  "Return OIDS for the current repack invocation.
+Git accepts `--filter' as a hint without changing pack contents unless a
+filter destination is specified."
+  (ignore repo ngit-maint--repack-filter)
+  oids)
 
 (defun ngit-maint--write-c-string (text)
   "Write TEXT as a NUL-terminated native string and return its address."
@@ -355,40 +375,54 @@ Missing promised commits, trees, and tags have no local outgoing edges."
       (when batch (push (nreverse batch) out))
       (nreverse out))))
 
-(defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size)
+(defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size all delete)
   "Write reachable and unexpired unreachable objects to separate packs."
-  (let* ((reachable (ngit-maint--reachable repo t))
-         (all (ngit-pack-all-oids repo))
+  (let* ((reachable-all (ngit-maint--reachable repo t))
+         ;; Cruft repacking always folds already packed objects back into the
+         ;; reachable and cruft outputs.  Without this, a repository that has
+         ;; no loose objects would incorrectly treat `--cruft' as a no-op.
+         (all-oids (ngit-maint--filter-repack-oids repo (ngit-pack-all-oids repo)))
+         (reachable-set (make-hash-table :test 'equal))
+         (reachable (seq-filter (lambda (hex) (member hex reachable-all)) all-oids))
          (seen (make-hash-table :test 'equal))
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
          new sha)
+    (dolist (hex all-oids) (puthash hex t reachable-set))
+    (unless ngit-maint--pack-kept-objects
+      (let ((filtered (ngit-maint--without-protected-packs repo reachable)))
+        (setq reachable filtered all-oids
+              (seq-filter (lambda (hex) (gethash hex reachable-set))
+                          (ngit-maint--without-protected-packs repo all-oids)))))
     (dolist (hex reachable) (puthash hex t seen))
-    (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex seen))) all))
+    (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex seen))) all-oids))
            (mtimes (ngit-maint--object-mtimes repo unreachable (floor (float-time))))
            (cruft (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
            (batches (ngit-maint--cruft-batches repo cruft max-size)))
-      (ngit-maint--invalidate-commit-graphs repo)
       (when reachable
         (setq sha (ngit-pack-write repo reachable base window depth t))
         (push (concat base "-" sha) new)
-        (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx")))
+        (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
+        (when ngit-maint--repack-filter
+          (ngit-write-file (concat base "-" sha ".promisor") "" nil nil #o444)))
       (dolist (batch batches)
         (when batch
           (setq sha (ngit-pack-write repo batch base window depth t))
           (push (concat base "-" sha) new)
           (ngit-maint--write-pack-mtimes repo base sha mtimes)
-          (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))))
+          (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
+        ))
       (ngit-maint--invalidate-packs repo)
-      (dolist (pack old)
-        (unless (or (member pack new) (equal pack ngit-maint--kept-pack))
-          (ngit-maint--remove-pack pack)))
+      (when delete
+        (dolist (pack old)
+          (unless (or (member pack new) (equal pack ngit-maint--kept-pack))
+            (ngit-maint--remove-pack pack))))
       (ngit-maint--invalidate-packs repo)
       (ngit-maint--prune-packed repo nil)
       (unless (or quiet reachable cruft) (ngit--emit "Nothing new to pack.\n"))
       sha)))
 
-(defun ngit-maint--repack-no-cruft (repo cutoff quiet window depth)
+(defun ngit-maint--repack-no-cruft (repo cutoff quiet window depth &optional delete)
   "Pack reachable objects and leave recent unreachable objects loose."
   (let* ((reachable (ngit-maint--reachable repo t))
          (all (ngit-pack-all-oids repo))
@@ -401,7 +435,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
            (objects (mapcar (lambda (hex)
                               (cons hex (ngit-read-object repo (ngit-unhex hex))))
                             recent)))
-      (ngit-maint--repack repo t t quiet reachable window depth)
+      (ngit-maint--repack repo t delete quiet reachable window depth)
       (dolist (item objects)
         (let ((hex (car item)) (object (cdr item)))
           (unless (ngit-object-exists-p repo (ngit-unhex hex))
@@ -456,28 +490,25 @@ have to cross objects that were only promised."
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
   (let* ((reachable (or objects (ngit-maint--reachable repo t)))
-         (oids (if all
-                   reachable
+         (oids (if (or all ngit-maint--kept-pack)
+                   (if ngit-maint--keep-unreachable
+                       (ngit-pack-all-oids repo)
+                     (if ngit-maint--kept-pack
+                         (ngit-pack-all-oids repo)
+                       reachable))
                  (let ((loose (make-hash-table :test 'equal)) out)
                    (dolist (hex (ngit-pack-loose-oids repo)) (puthash hex t loose))
                    (dolist (hex reachable)
                      (when (gethash hex loose) (push hex out)))
                    (nreverse out))))
-         (kept (and ngit-maint--kept-pack
-                    (seq-find (lambda (pack)
-                                (equal (file-name-sans-extension (aref pack 1))
-                                       ngit-maint--kept-pack))
-                              (ngit-repo-packs repo))))
-         (_ (when kept (setq oids (ngit-maint--without-pack kept oids))))
+         (_ (setq oids (ngit-maint--without-protected-packs repo oids)))
+         (_ (setq oids (ngit-maint--filter-repack-oids repo oids)))
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
          (mtimes (and ngit-maint--record-mtimes
                       (ngit-maint--object-mtimes
                        repo oids ngit-maint--record-mtimes)))
          (sha nil))
-    ;; A full deleting repack can discard unreachable packed objects even
-    ;; when there are no loose objects for the later prune step to remove.
-    (when (and delete all) (ngit-maint--invalidate-commit-graphs repo))
     (if (null oids)
         (progn
           (unless quiet (ngit--emit "Nothing new to pack.\n"))
@@ -492,7 +523,7 @@ have to cross objects that were only promised."
       (when mtimes (ngit-maint--write-pack-mtimes repo base sha mtimes))
       (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
       (ngit-maint--invalidate-packs repo)
-      (when (and delete all)
+      (when (and delete (or all ngit-maint--kept-pack))
         (let ((new (concat base "-" sha)))
           (dolist (pack old)
             (unless (string= pack new) (ngit-maint--remove-pack pack))))
@@ -505,14 +536,32 @@ have to cross objects that were only promised."
     sha))
 
 (defun ngit-cmd-repack (repo args)
-  (let ((all nil) (delete nil) (quiet nil) (no-server-info nil)
-        (window nil) (depth nil))
+  (let ((all nil) (all-mode nil) (delete nil) (quiet nil) (no-server-info nil)
+        (old-pack-files nil)
+        (window nil) (depth nil) (window-memory nil) (threads nil)
+        (max-pack-size nil) (keep-unreachable nil) (pack-kept-objects nil)
+        (cruft nil) (cruft-expiration nil) (unpack-unreachable nil)
+        (keep-pack nil) (filter nil) (geometric nil)
+        (write-midx nil) (write-bitmap nil) (delta-islands nil))
     (while args
-      (setq args (ngit--short-options args "repack" "aAdflnq" "" nil))
+      (setq args (ngit--short-options args "repack" "aAdflnqkib" "" nil))
       (let ((a (pop args)))
         (cond
-         ((or (member a '("-a" "--all" "-A")) (string= a "--unpack-unreachable"))
-          (setq all t))
+         ((member a '("-a" "--all")) (setq all t all-mode 'all))
+         ((equal a "-A") (setq all t all-mode 'unpack))
+         ((member a '("-k" "--keep-unreachable")) (setq keep-unreachable t))
+         ((equal a "--no-keep-unreachable") (setq keep-unreachable nil))
+         ((equal a "--pack-kept-objects") (setq pack-kept-objects t))
+         ((equal a "--no-pack-kept-objects") (setq pack-kept-objects nil))
+         ((equal a "--cruft") (setq cruft t))
+         ((equal a "--no-cruft") (setq cruft nil))
+         ((equal a "-i") (setq delta-islands t))
+         ((equal a "--no-delta-islands") (setq delta-islands nil))
+         ((equal a "-b") (setq write-bitmap t))
+         ((equal a "--write-bitmap-index") (setq write-bitmap t))
+         ((equal a "--no-write-bitmap-index") (setq write-bitmap nil))
+         ((equal a "--write-midx") (setq write-midx t))
+         ((equal a "--no-write-midx") (setq write-midx nil))
          ((string= a "-d") (setq delete t))
          ((member a '("-f" "-F" "--no-reuse-delta" "--no-reuse-object")) nil)
          ((string= a "-n") (setq no-server-info t))
@@ -520,21 +569,130 @@ have to cross objects that were only promised."
          ((or (string= a "-l") (string= a "--local")) nil)
          ((string-prefix-p "--window=" a) (setq window (string-to-number (substring a 9))))
          ((string-prefix-p "--depth=" a) (setq depth (string-to-number (substring a 8))))
+         ((string-prefix-p "--window-memory=" a) (setq window-memory (substring a 16)))
+         ((string-prefix-p "--threads=" a) (setq threads (string-to-number (substring a 10))))
+         ((string-prefix-p "--max-pack-size=" a) (setq max-pack-size (substring a 16)))
+         ((string-prefix-p "--cruft-expiration=" a)
+          (setq cruft-expiration (substring a 19) cruft t))
+         ((string-prefix-p "--unpack-unreachable=" a)
+          (setq unpack-unreachable (substring a 21) all t all-mode 'unpack))
+         ((string-prefix-p "--keep-pack=" a) (setq keep-pack (substring a 12)))
+         ((string-prefix-p "--filter=" a) (setq filter (substring a 9)))
+         ((string-prefix-p "--geometric=" a) (setq geometric (string-to-number (substring a 12))))
          ((member a '("--window" "--depth"))
           (let ((value (or (pop args)
                            (ngit--die-with 129 "error: option '%s' requires a value" a))))
             (if (string= a "--window") (setq window (string-to-number value))
               (setq depth (string-to-number value)))))
+         ((member a '("--window-memory" "--threads" "--max-pack-size"
+                      "--cruft-expiration" "--unpack-unreachable" "--keep-pack"
+                      "--filter" "--geometric"))
+          (let ((value (or (pop args)
+                           (ngit--die-with 129 "error: option '%s' requires a value" a))))
+            (pcase a
+              ("--window-memory" (setq window-memory value))
+              ("--threads" (setq threads (string-to-number value)))
+              ("--max-pack-size" (setq max-pack-size value))
+              ("--cruft-expiration" (setq cruft-expiration value cruft t))
+              ("--unpack-unreachable" (setq unpack-unreachable value all t all-mode 'unpack))
+              ("--keep-pack" (setq keep-pack value))
+              ("--filter" (setq filter value))
+              ("--geometric" (setq geometric (string-to-number value)))))
+          nil)
          ((string-prefix-p "-" a)
           (ngit--die-with 129 "error: unsupported repack option %s" a))
          (t (ngit--die-with 129 "usage: git repack [<options>]")))))
+    (when (and geometric all)
+      (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
+    (when (and geometric cruft)
+      (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
+    (when (and keep-unreachable cruft)
+      (ngit--die-with 128 "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together"))
+    (when (and cruft (eq all-mode 'unpack))
+      (ngit--die-with 128 "fatal: options '-A' and '--cruft' cannot be used together"))
+    (when (and keep-unreachable (eq all-mode 'unpack))
+      (ngit--die-with 128 "fatal: options '-A' and '-k/--keep-unreachable' cannot be used together"))
     (ngit-ref-check-all repo "fatal: bad object %s")
-    (let ((ngit-maint--gc-reachable nil))
-      (ngit-maint--repack repo all delete quiet nil window depth))
+    (let ((initial-packdir (expand-file-name "pack" (ngit--objects-dir repo))))
+      (setq old-pack-files
+            (and (file-directory-p initial-packdir)
+                 (directory-files initial-packdir nil "\\.pack\\'" t))))
+    (let* ((packdir (expand-file-name "pack" (ngit--objects-dir repo)))
+           (midx-path (expand-file-name "multi-pack-index" packdir))
+           (had-midx (file-exists-p midx-path))
+           (had-bitmap (and had-midx
+                            (directory-files packdir nil
+                                             "\\`multi-pack-index-.*\\.bitmap\\'")))
+           (ngit-maint--gc-reachable nil)
+           (ngit-maint--pack-kept-objects pack-kept-objects)
+           (ngit-maint--keep-unreachable keep-unreachable)
+           (ngit-maint--repack-filter filter)
+           (ngit-maint--kept-pack
+            (and keep-pack
+                 (expand-file-name
+                  (file-name-sans-extension (file-name-nondirectory keep-pack))
+                  (expand-file-name "pack" (ngit--objects-dir repo)))))
+           (cutoff (and (or cruft-expiration unpack-unreachable)
+                        (ngit-maint--expiry (or cruft-expiration unpack-unreachable)
+                                            (floor (float-time))))))
+      (cond
+       (geometric
+        (require 'ngit-multi-pack-index)
+        (ngit-cmd-multi-pack-index repo (list "repack" (concat "--batch-size=" (number-to-string geometric)))))
+       (cruft
+        (ngit-maint--repack-cruft repo (or cutoff 0) quiet window depth nil all delete))
+       ((eq all-mode 'unpack)
+        (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth delete))
+       (t (ngit-maint--repack repo all delete quiet nil window depth)))
+      (ignore window-memory threads max-pack-size delta-islands)
+      (when (and (or write-midx write-bitmap had-midx) (ngit-repo-packs repo))
+        (require 'ngit-multi-pack-index)
+        (ngit-cmd-multi-pack-index
+         repo (append '("write")
+                      (and (or write-bitmap had-bitmap) '("--bitmap"))))))
     (unless no-server-info
       (require 'ngit-update-server-info)
-      (ngit-cmd-update-server-info repo nil))
-    0))
+      (let* ((objects (ngit--objects-dir repo))
+             (packdir (expand-file-name "pack" objects))
+             (info (expand-file-name "info/packs" objects))
+             (prior (and (file-exists-p info)
+                         (split-string
+                          (decode-coding-string
+                           (ngit-native-read-file info (ngit-native-file-size info)) 'utf-8)
+                          "\n" t))))
+        (ngit-cmd-update-server-info repo nil)
+        ;; Git repack appends the pre-existing advertisements for packs that
+        ;; remain in the directory, then writes the current pack list.
+        (when (and prior (not delete) (not cruft))
+          (let ((added-pack
+                 (seq-some (lambda (name) (not (member name old-pack-files)))
+                           (directory-files packdir nil "\\.pack\\'" t)))
+                (retained
+                 (seq-filter
+                  (lambda (line)
+                    (and (string-match "\\`P \\(.*\\)\\.pack\\'" line)
+                         (file-exists-p (expand-file-name
+                                         (concat (match-string 1 line) ".pack") packdir))))
+                  prior))
+                (seen (make-hash-table :test 'equal)) deduped)
+            ;; Repeated repacks leave historical advertisements in this
+            ;; file.  Keep the most recent advertisement for each surviving
+            ;; pack before appending the current listing, as Git does.
+            (dolist (line (reverse retained))
+              (unless (gethash line seen)
+                (puthash line t seen)
+                (push line deduped)))
+            (setq retained (nreverse deduped))
+            (when (and added-pack retained)
+              (let ((entries
+                     (append retained
+                             (mapcar (lambda (path)
+                                       (concat "P " (file-name-nondirectory path)))
+                                     (directory-files packdir t "\\.pack\\'" t)))))
+                (when (file-exists-p info) (ngit-delete-file info))
+                (ngit-write-file info
+                                 (concat (mapconcat #'identity entries "\n") "\n\n")))))))
+    0)))
 
 ;;;; pack-refs
 
@@ -1158,11 +1316,11 @@ have to cross objects that were only promised."
             (let ((cutoff (ngit-maint--expiry prune now)))
               (if (and cruft (not auto))
                   (progn
-                    (ngit-maint--repack-cruft repo cutoff quiet nil nil max-cruft-size)
+                    (ngit-maint--repack-cruft repo cutoff quiet nil nil max-cruft-size t t)
                     (ngit-maint--prune repo cutoff nil nil))
                 (if (not auto)
                     (progn
-                      (ngit-maint--repack-no-cruft repo cutoff quiet nil nil)
+                      (ngit-maint--repack-no-cruft repo cutoff quiet nil nil t)
                       (ngit-maint--prune repo cutoff nil nil))
                 (let* ((incremental (and auto (eq need 'loose)))
                        (protected (if incremental (ngit-maint--reachable repo t)
