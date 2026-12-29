@@ -28,9 +28,8 @@
               (ngit--die "fatal: '%s' filter reported error" command))))
       (unless done (ngit-transport-abort conn)))))
 
-(defun ngit-archive-remote--exchange (argv args write)
-  (let* ((conn (ngit-transport--spawn argv (ngit-transport--env 0) default-directory))
-         (done nil))
+(defun ngit-archive-remote--exchange-conn (conn args write)
+  (let ((done nil))
     (unwind-protect
         (progn
           (dolist (arg args)
@@ -59,6 +58,52 @@
                   (_ (ngit--die "fatal: git archive: unknown sideband channel"))))))
           (prog1 (ngit-transport-close conn) (setq done t)))
       (unless done (ngit-transport-abort conn)))))
+
+(defun ngit-archive-remote--exchange (argv args write)
+  (ngit-archive-remote--exchange-conn
+   (ngit-transport--spawn argv (ngit-transport--env 0) default-directory) args write))
+
+(defun ngit-upload-archive (path conn)
+  "Serve one upload-archive request for repository PATH on CONN."
+  (require 'ngit-archive)
+  (require 'ngit-pack-server)
+  (let (args packet)
+    (condition-case err
+        (progn
+          (while (stringp (setq packet (ngit-tr--read conn)))
+            (unless (string-prefix-p "argument " packet)
+              (error "fatal: invalid upload-archive argument"))
+            (push (string-trim-right (substring packet 9) "\n") args))
+          (unless (eq packet 'flush) (error "fatal: missing upload-archive flush"))
+          (let* ((repo (ngit-pack-server-repo path))
+                 (options (ngit-archive--options (nreverse args))))
+            (ngit-transport-write conn (ngit-tr--pkt "ACK\n"))
+            (ngit-transport-write conn "0000")
+            (condition-case err
+                (progn
+                  (ngit-archive--write
+                   repo options
+                   (lambda (bytes)
+                     (let ((offset 0) (length (string-bytes bytes)))
+                       (while (< offset length)
+                         (let ((end (min length (+ offset 65515))))
+                           (ngit-transport-write
+                            conn (ngit-tr--pkt
+                                  (concat (unibyte-string 1)
+                                          (substring bytes offset end))))
+                           (setq offset end))))))
+                  (ngit-transport-write conn "0000")
+                  0)
+              (error
+               (ngit-transport-write
+                conn (ngit-tr--pkt
+                      (concat (unibyte-string 3) (error-message-string err))))
+               (ngit-transport-write conn "0000")
+               1))))
+      (error
+       (ngit-transport-write conn
+                             (ngit-tr--pkt (concat "NACK " (error-message-string err) "\n")))
+       1))))
 
 (defun ngit-archive-remote--local-repo (path run)
   "Run RUN in local remote PATH using the remote's Git environment."
@@ -99,6 +144,11 @@
        (if exec
            (ngit-archive-remote--local-exec (cadr parsed) exec args write)
          (ngit-archive-remote--local-repo (cadr parsed) run)))
+      ('git
+       (ngit-transport-check-allowed repo "git")
+       (require 'ngit-transport-git)
+       (ngit-archive-remote--exchange-conn
+        (ngit-git-transport-open parsed "git-upload-archive" 0) args write))
       ('ssh (ngit-archive-remote--exchange
              (ngit-transport--ssh-command repo (cdr parsed) (or exec "git-upload-archive") 0)
              args write)))))
