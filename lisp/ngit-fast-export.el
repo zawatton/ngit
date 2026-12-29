@@ -478,6 +478,7 @@
          (range-request (seq-some (lambda (arg) (string-match-p "\\.\\." arg)) args))
          (use-done-feature use-done-feature)
          (branch-tips nil)
+         (tag-blob-targets nil)
          (branch-destination (make-hash-table :test 'equal))
          (emitted-refs (make-hash-table :test 'equal))
          (tag-object-marks (make-hash-table :test 'equal))
@@ -512,7 +513,9 @@
                  (target (if payload (cdr payload) (cadr ref)))
                  (target-object (ngit-read-object repo (ngit-unhex target))))
             (when (eq (car target-object) 'commit)
-              (setq branch-tips (append branch-tips (list (cons (car ref) target)))))))
+              (setq branch-tips (append branch-tips (list (cons (car ref) target)))))
+            (when (eq (car target-object) 'blob)
+              (setq tag-blob-targets (append tag-blob-targets (list target))))))
         (dolist (ref (ngit-list-refs repo "refs/tags/"))
           (let* ((name (car ref))
                  (object (ngit-read-object repo (ngit-unhex (cadr ref)))))
@@ -547,6 +550,10 @@
           (puthash hex (gethash hex commit-mark) path-commit-mark))))
     (setq commits (ngit-inspect--walk repo args t)
           commits (seq-remove (lambda (c) (gethash (ngit--c-hex c) commit-mark)) commits))
+    (when (and use-done-feature commits) (ngit--emit "feature done\n"))
+    (unless no-data
+      (dolist (blob (delete-dups tag-blob-targets))
+        (ngit-fast-export--blob repo (ngit-unhex blob) marks)))
     (when all-refs
       (dolist (entry branch-tips)
         (unless (gethash (cdr entry) branch-destination)
@@ -558,9 +565,8 @@
               (let ((parent-hex (ngit--c-hex parent)))
                 (unless (gethash parent-hex branch-destination)
                   (puthash parent-hex ref branch-destination))))))))
-    (when (and use-done-feature commits) (ngit--emit "feature done\n"))
     (dolist (c (ngit-fast-export--topological-order
-                (if (member "--reverse" args) commits (reverse commits))))
+                (if (member "--reverse" args) (reverse commits) commits)))
       (ngit-parse-commit-object repo c)
       (let* ((hex (ngit--c-hex c))
              (parsed (ngit-parse-commit
