@@ -159,3 +159,4 @@ repack-midx-advertise	repack -a --write-midx -q	advertise surviving old packs an
 verify-pack-missing	verify-pack .git/objects/pack/missing.idx	missing pack is a per-input failure
 verify-pack-missing-stat	verify-pack -s .git/objects/pack/missing	stat-only reports the bad normalized pack path
 verify-pack-missing-idx	verify-pack -v .git/objects/pack/only.pack	missing index reports its path and a bad pack
+pack-objects-unpacked-duplicate	pack-objects --revs --all --unpacked --stdout	loose copies of packed objects are excluded

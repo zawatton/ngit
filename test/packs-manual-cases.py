@@ -208,6 +208,12 @@ def main():
             for repo in (ref, ngit):
                 packdir = Path(repo, ".git", "objects", "pack")
                 shutil.copyfile(packdir / commit_pack, packdir / "only.pack")
+        if case == "pack-objects-unpacked-duplicate":
+            for repo in (ref, ngit):
+                obj = run(GIT, repo, ["cat-file", "commit", "HEAD"])
+                obj.check_returncode()
+                run(GIT, repo, ["hash-object", "-w", "-t", "commit", "--stdin"],
+                    obj.stdout).check_returncode()
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

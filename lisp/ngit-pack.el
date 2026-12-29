@@ -1261,9 +1261,9 @@ trailer validation to the caller."
            ;; not selected.
            (oids (if (or revs all) (ngit-pack--revision-set repo lines all) lines))
            (_ (when unpacked
-                (let ((loose (make-hash-table :test 'equal)))
-                  (dolist (oid (ngit-pack-loose-oids repo)) (puthash oid t loose))
-                  (setq oids (seq-filter (lambda (oid) (gethash oid loose)) oids)))))
+                (setq oids (seq-remove (lambda (oid)
+                                         (ngit--find-packed repo (ngit-unhex oid)))
+                                       oids))))
            (_ (when include-tag
                 (let ((selected (make-hash-table :test 'equal)) tags)
                   (dolist (oid oids) (puthash oid t selected))
