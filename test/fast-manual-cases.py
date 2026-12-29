@@ -113,6 +113,9 @@ imports = [
     ("I30", ["--quiet", "--import-marks"], stream),
     ("I31", ["--quiet", "--export-pack-edges"], stream),
     ("I32", ["extra"], stream),
+    ("I33", ["--quiet"],
+     b"commit refs/heads/checkpoint\nmark :1\ncommitter A <a@x> 1 +0000\n"
+     b"data 1\nx\n\ncheckpoint\nunknown-record\n"),
 ]
 
 failures = []

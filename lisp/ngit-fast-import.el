@@ -674,7 +674,11 @@
                 ((string-prefix-p "progress " line)
                  (princ (concat line "\n")))
                 ((equal line "feature alias") (setq alias-feature t))
-                ((member line '("feature done" "checkpoint")))
+                ((equal line "feature done"))
+                ((equal line "checkpoint")
+                 (ngit-fast-import--finish-refs repo)
+                 (clrhash ngit-fast-import--pending-refs)
+                 (clrhash ngit-fast-import--pending-tags))
                 ((equal line "done") (setq done t))
                 ((string-prefix-p "feature export-marks=" line)
                  (if allow-unsafe-features

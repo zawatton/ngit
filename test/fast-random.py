@@ -281,7 +281,7 @@ for index in range(chain_count):
                    + b"D renamed-" + str(index).encode() + b"\n")
         record += (b"M 100644 inline " + quoted_path + b"\n"
                    + b"data %d\n" % len(payload) + payload + b"\n")
-    random_stream += record + b"\n"
+    random_stream += record + (b"checkpoint\n" if index == 0 else b"") + b"\n"
     previous_path = path
     last_mark = mark
 random_stream += (b"reset refs/heads/random-reset\nfrom :%d\n\n" % last_mark
