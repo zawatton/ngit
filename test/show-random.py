@@ -409,6 +409,8 @@ def one_case(seed, case, ngit, keep):
                         disjoint_line_got),
                        ("log -L limit", limited_line_want, limited_line_got),
                        ("log -L reverse", reverse_line_want, reverse_line_got),
+                       ("log -P", perl_log_want, perl_log_got),
+                       ("show -L", show_line_want, show_line_got),
                        ("log -L function", function_want, function_got),
                        ("log -L regexp", regexp_want, regexp_got),
                        ("log -L rename", rename_line_want, rename_line_got),

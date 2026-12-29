@@ -414,7 +414,7 @@
       ;; unlike `log -L', it does not walk back through all commits that
       ;; touched the selected lines.
       (when (equal ngit-command-name "show")
-        (setq found (seq-take found (min 1 (length found)))))
+        (setq found (list hex)))
       (setq max-count
             (or (seq-some
                  (lambda (option)
