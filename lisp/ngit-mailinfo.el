@@ -9,6 +9,8 @@
 
 ;;; Code:
 
+(require 'ngit-patch-common)
+
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--byte-pos "ngit-core" (string byte &optional start))
 (declare-function ngit-native-write-stderr "ngit-native" (text))

@@ -9,6 +9,7 @@
 
 (require 'ngit-diff-stat-layout)
 (require 'ngit-patch-common)
+(require 'ngit-cli-usage)
 
 (require 'ngit-checkout)
 
@@ -630,8 +631,9 @@
   "Find a fragment using apply.c's find_pos and match_fragment order."
   (let* ((distance 0) found (n (length source))
          (start (cond (beginning 0) (ending (- n count)) (t expected))))
-    (cond ((< start 0) (setq start 0))
-          ((> start n) (setq start n)))
+    ;; Reducing the context may move the start before the file: git, which
+    ;; has no negative line numbers, searches from the end then.
+    (when (or (< start 0) (> start n)) (setq start n))
     (while (and (not found) (<= distance n))
       ;; find_pos's even iteration advances forwards, then the odd one
       ;; advances backwards.  The larger line number wins equal distances.
@@ -1127,6 +1129,19 @@ APPLIED tells whether the patches were applied."
     (when (and errors (not reject)) (ngit--die-with 1 ""))
     (nreverse prepared)))
 
+(defun ngit-patch--apply-invocation-prefix (repo input)
+  "Return the repository-relative invocation prefix for an apply command."
+  (let ((top (ngit-repo-toplevel repo))
+        (cwd (expand-file-name (or (and (boundp 'ngit--invocation-directory)
+                                        ngit--invocation-directory)
+                                   default-directory))))
+    (when (and top (not input))
+      (let ((relative (file-relative-name cwd top)))
+        (unless (or (equal (directory-file-name relative) ".")
+                    (string-prefix-p "../" relative)
+                    (file-name-absolute-p relative))
+          (file-name-as-directory relative))))))
+
 (defun ngit-patch--quiet-fatal (quiet function)
   "Call FUNCTION, suppressing only `ngit-fatal' diagnostics when QUIET."
   (condition-case err
@@ -1431,6 +1446,48 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
 
 ;;;###autoload
 (defun ngit-cmd-apply (repo args &optional input)
+  (when (member "-h" args)
+    (require 'ngit-cli-usage)
+    (ngit-cli-usage--exit "apply"))
+  (let ((option-names '("--exclude" "--include" "--add" "--stat" "--no-stat"
+                        "--numstat" "--no-numstat" "--summary" "--no-summary" "--check" "--no-check"
+                        "--index" "--no-index" "--intent-to-add" "--cached" "--no-cached"
+                        "--unsafe-paths" "--apply" "--3way" "--no-3way" "--ours" "--theirs"
+                        "--union" "--whitespace" "--no-whitespace" "--ignore-space-change"
+                        "--no-ignore-space-change" "--ignore-whitespace" "--no-ignore-whitespace"
+                        "--reverse" "--no-reverse" "--unidiff-zero" "--no-unidiff-zero"
+                        "--reject" "--no-reject" "--allow-overlap" "--no-allow-overlap"
+                        "--verbose" "--no-verbose" "--quiet" "--no-quiet" "--inaccurate-eof"
+                        "--no-inaccurate-eof" "--recount" "--no-recount" "--directory" "--no-directory"
+                        "--allow-empty" "--no-allow-empty"))
+        (options-ended nil))
+    (setq args
+          (mapcar (lambda (arg)
+                    (when (string= arg "--") (setq options-ended t))
+                    (let* ((equal-pos (and (not options-ended)
+                                           (string-match "\\`\\(--[^=]+\\)=" arg)
+                                           (match-end 1)))
+                           (prefix (if equal-pos (substring arg 0 equal-pos) arg))
+                           (matches (and (not options-ended) (string-prefix-p "--" prefix)
+                                         (not (member prefix option-names))
+                                         (seq-filter (lambda (name) (string-prefix-p prefix name))
+                                                     option-names)))
+                           (matches (cond ((equal prefix "--i")
+                                           '("--ignore-whitespace" "--inaccurate-eof"))
+                                          ((equal prefix "--in")
+                                           '("--intent-to-add" "--inaccurate-eof"))
+                                          ((equal prefix "--igno")
+                                           '("--ignore-space-change" "--ignore-whitespace"))
+                                          (t matches))))
+                      (cond ((= (length matches) 1)
+                             (concat (car matches) (if equal-pos (substring arg equal-pos) "")))
+                            ((> (length matches) 1)
+                             (ngit-native-write-stderr
+                              (format "error: ambiguous option: %s (could be %s)\n"
+                                      (substring prefix 2) (mapconcat #'identity matches " or ")))
+                             (ngit-cli-usage--exit "apply"))
+                            (t arg))))
+                  args)))
   (let ((check nil) (cached nil) (index nil) (reverse nil) (reject nil) (threeway nil)
         (favor nil) (stat nil) (numstat nil)
         (summary nil) (quiet nil) (verbose nil) (nul nil) (allow-empty nil)
@@ -1463,7 +1520,9 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((string-match "\\`-C\\([0-9]+\\)\\'" arg)
                (setq ngit-patch--context-min (string-to-number (match-string 1 arg))))
               ((string= arg "-C")
-               (unless args (ngit--die "ngit: apply: -C requires a value"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "apply" arg))
                (setq ngit-patch--context-min (string-to-number (pop args))))
               ((string= arg "--unidiff-zero") (setq ngit-patch--unidiff-zero t))
               ((string= arg "--no-unidiff-zero") (setq ngit-patch--unidiff-zero nil))
@@ -1513,8 +1572,15 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((string-prefix-p "--include=" arg) (push (cons t (substring arg 10)) filters))
               ((string-prefix-p "--exclude=" arg) (push (cons nil (substring arg 10)) filters))
               ((string-prefix-p "--directory=" arg) (setq directory (substring arg 12)))
+              ((member arg '("--exclude" "--include"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "apply" arg))
+               (push (cons (eq (intern arg) '--include) (pop args)) filters))
               ((string= arg "--directory")
-               (unless args (ngit--die "ngit: apply: --directory requires a value"))
+               (unless args
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "apply" arg))
                (setq directory (pop args)))
               ((string= arg "--no-stat") (setq stat nil))
               ((string= arg "--no-summary") (setq summary nil))
@@ -1527,10 +1593,18 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
               ((string= arg "--no-intent-to-add") (setq intent-to-add nil))
               ((string-match "\\`-p\\([0-9]+\\)\\'" arg)
                (setq p-value (string-to-number (match-string 1 arg))))
-              ((and (string= arg "-p") args)
-               (setq p-value (string-to-number (pop args))))
+              ((string= arg "-p")
+               (if args
+                   (setq p-value (string-to-number (pop args)))
+                 (require 'ngit-cli-options)
+                 (ngit-cli-options--missing-option-value "apply" arg)))
               ((string= arg "--") (setq files (append files args) args nil))
-              ((string-prefix-p "-" arg) (ngit--die "ngit: apply: unsupported argument %s" arg))
+              ((string-prefix-p "-" arg)
+               (require 'ngit-cli-options)
+               (ngit-cli-options--usage-error
+                "apply" (if (string-prefix-p "--" arg) "error: unknown option `%s'"
+                          "error: unknown switch `%s'")
+                (string-trim-left arg "-+")))
               (t (setq files (append files (list arg)))))))
     (setq filters (nreverse filters))
     (when (and favor (not threeway))
@@ -1565,6 +1639,7 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                        (aset view 2 default-directory)
                        view)
                    repo))
+           (invocation-prefix (ngit-patch--apply-invocation-prefix repo input))
            (ws-candidate
             (and (not (equal ngit-patch--whitespace-mode "nowarn"))
                  (ngit-patch--whitespace-candidate-p
@@ -1573,17 +1648,21 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
             (and ws-candidate (vector (if (= (length files) 1) (car files) "<stdin>") quiet 0 0)))
            (ngit-patch--parsed nil)
            (enter (lambda (patch)
-                    (when directory
-                      (dolist (key '(:old :new))
-                        (when (plist-get patch key)
-                          (plist-put patch key (concat (file-name-as-directory directory) (plist-get patch key))))))
+                    (dolist (key '(:old :new))
+                      (when (plist-get patch key)
+                        (plist-put patch key
+                                   (concat (if directory
+                                               (file-name-as-directory directory)
+                                             invocation-prefix)
+                                           (plist-get patch key)))))
                     patch))
            (selected
             (lambda (path)
               (or (null filters)
                   (progn (require 'ngit-patch-options)
                          (ngit-patch--apply-filter
-                          (list (list :new (if directory (concat (file-name-as-directory directory) path) path)))
+                          (list (list :new (concat (and directory (file-name-as-directory directory))
+                                                   (if directory "" invocation-prefix) path)))
                           filters)))))
            ;; Go through the parsed PATCHES and their part of the text as
            ;; apply_patch does: whitespace errors, and patches left out.
@@ -1619,6 +1698,32 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
         (ngit--die-with 128 (if quiet "" "error: No valid patches in input (allow with \"--allow-empty\")")))
       (setq patches (mapcar enter patches))
       (funcall review patches nil)
+      ;; From a subdirectory, --directory replaces the invocation prefix.
+      ;; Git silently omits a patch whose transformed target directory is
+      ;; absent. If the directory exists but an update target does not, Git
+      ;; fails the patch without writing an error for this remapped path.
+      (when (and directory invocation-prefix)
+        (let ((missing-update
+               (seq-some
+                (lambda (patch)
+                  (let* ((old (plist-get patch :old))
+                         (old-path (and old (not (equal old "/dev/null"))
+                                        (expand-file-name old (ngit-repo-toplevel repo)))))
+                    (and old-path (file-directory-p (file-name-directory old-path))
+                         (not (file-exists-p old-path)))))
+                patches)))
+          (if missing-update
+              (setq apply-status 1 patches nil)
+            (setq patches
+                  (seq-filter
+                   (lambda (patch)
+                     (let* ((path (or (and (plist-get patch :new)
+                                           (not (equal (plist-get patch :new) "/dev/null"))
+                                           (plist-get patch :new))
+                                      (plist-get patch :old)))
+                            (target (expand-file-name path (ngit-repo-toplevel repo))))
+                       (file-directory-p (file-name-directory target))))
+                   patches)))))
       (when filters (setq patches (ngit-patch--apply-filter patches filters)))
       ;; Fatal whitespace errors keep everything from being written.
       (when (and ngit-patch--ws-seen (> (aref ngit-patch--ws-seen 2) 0)
@@ -1626,6 +1731,12 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
         (setq apply nil))
       (when threeway (require 'ngit-patch-3way))
       (when reverse (setq patches (reverse patches)))
+      (when (and (or apply check) (not cached) repo (not (ngit-repo-toplevel repo)))
+        (dolist (patch patches)
+          (ngit-native-write-stderr
+           (format "error: %s: No such file or directory\n"
+                   (or (plist-get patch :old) (plist-get patch :new)))))
+        (ngit--die-with 1 ""))
       (when (or check apply)
         (when (equal ngit-patch--whitespace-mode "fix")
           (require 'ngit-patch-whitespace))

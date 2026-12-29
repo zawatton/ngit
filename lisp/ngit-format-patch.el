@@ -307,6 +307,9 @@ means that many columns of the first line are already used."
 ;;;###autoload
 (defun ngit-cmd-format-patch (repo args)
   "Run format-patch; load its diff state only when such options are present."
+  (when (member "-h" args)
+    (require 'ngit-cli-usage)
+    (ngit-cli-usage--exit "format-patch"))
   (let ((remaining nil) (diff-option nil)
         ;; format-patch does not read diff.submodule.
         (ngit-diff--submodule-format "short")
@@ -615,6 +618,9 @@ so the walk reports it under its own name."""
               ((ngit--end-of-options-p arg) (setq literal t) (push arg revisions))
               (option-result (setq args (cdr option-result)))
               ((string= arg "--stdout") (setq stdout t))
+              ((or (string= arg "--creation-factor")
+                   (string-prefix-p "--creation-factor=" arg))
+               (ngit--die "fatal: the option '--creation-factor' requires '--range-diff'"))
               ((member arg '("-k" "--keep-subject"))
                (setq ngit-patch--keep-subject t))
               ((string= arg "--notes")

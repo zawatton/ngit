@@ -403,11 +403,7 @@ gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
 compression defaults to level 1), grep -P,
-general MIME mail in am/apply, traditional (non-git) patches
-whose body lines look like a =+++= header line,
-delta-encoded binary hunks in output (format-patch always writes
-=literal= binary bodies where Git picks the smaller of delta and literal;
-apply and am read both forms).
+format-patch =--range-diff=.
 
 Commit text is converted by its encoding header as Git does (=--encoding=,
 =i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the
@@ -501,3 +497,18 @@ fails to read the name back and keeps the change), and apply --index over
 an intent-to-add entry marked valid by an fsmonitor enabled only through
 GIT_TEST_FSMONITOR; =sh test/apply-gen.sh deferred= carries them as failing
 cases d5-disc-1 and d5-deferred-1.
+
+The current mail command work still has binary =patch-id= differences. The
+latest mixed random run had 31 differences in 1,000 cases, all =patch-id=:
+seed 473 cases 13, 20, 110, 139, 159, 194, 222, 306, 334, 404, 412, 419,
+425, 439, 460, 474, and 496; seed 991 cases 34, 111, 145, 160, 236, 264,
+285, 307, 314, 335, 362, 397, 419, and 460. A 1,000-case mailsplit-only
+run had zero differences.
+
+The manual-derived [[file:docs/mail-hand-cases.tsv][hand-case table]] has 194
+cases and compares output plus repository state. Nine cases still differ:
+50–55 exercise binary =patch-id= (unstable, stable, and verbatim, each with
+and without =--binary=); 57 checks empty input to =get-tar-commit-id= (ngit
+uses the requested =No such file or directory= message while Git 2.47.3
+prints =Success=); 177 is =format-patch --range-diff= (deferred); and 192 is
+=format-patch --interdiff=.
