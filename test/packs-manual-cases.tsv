@@ -175,6 +175,9 @@ midx-repack-damaged	multi-pack-index repack --batch-size=1k	decreasing fanout is
 midx-repack-unknown-geometry	multi-pack-index repack --geometric=2	geometric is a repack option rather than a MIDX repack option
 unpack-limit-suffix	unpack-objects -q --max-input-size=100	input limit counts consumed pack bytes and excludes the suffix
 unpack-limit-prefix	unpack-objects -q --max-input-size=28	input limit preserves earlier complete entries
+unpack-limit-truncated	unpack-objects -q --max-input-size=100	consumed bytes cross the input limit before a truncated compressed entry ends
+unpack-limit-truncated-exact	unpack-objects -q --max-input-size=144	consumed bytes equal to the limit still report early EOF
+unpack-limit-truncated-recover	unpack-objects -q -r --max-input-size=100	recovery cannot ignore the limit on a truncated compressed entry
 index-pack-prefix	index-pack --strict .git/objects/pack/truncated.pack	a truncated final zlib stream reports early EOF
 midx-bitmap-incomplete	multi-pack-index write --stdin-packs --bitmap	an incomplete bitmap does not publish its index
 repack-midx-before-expire	repack -ad --filter=blob:none --write-midx -q	failed preferred pack selection keeps the input packs

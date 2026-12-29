@@ -87,6 +87,8 @@ def unpack_inputs():
     first = b"\x33" + zlib.compress(b"abc")
     last = b"\x33" + zlib.compress(b"def")
     body = header + first + last
+    incompressible = b"".join(hashlib.sha1(str(i).encode()).digest() for i in range(10))
+    truncated_blob = b"PACK" + struct.pack(">II", 2, 1) + b"\xb8\x0c" + zlib.compress(incompressible)[:130]
     trailer = hashlib.sha1(body).digest()
     damaged = header + first[:-1] + bytes([first[-1] ^ 1]) + last
     delta = b"\x66" + bytes([len(first)]) + zlib.compress(b"\x03\x03\x03def")
@@ -117,6 +119,9 @@ def unpack_inputs():
         "unpack-prefix-dry-run": header + first + last[:-4],
         "unpack-limit-suffix": body + trailer + b"x" * 200,
         "unpack-limit-prefix": body + trailer,
+        "unpack-limit-truncated": truncated_blob,
+        "unpack-limit-truncated-exact": truncated_blob,
+        "unpack-limit-truncated-recover": truncated_blob,
         "index-pack-keep": body + trailer,
         "index-pack-keep-message": body + trailer,
         "index-pack-keep-existing": body + trailer,

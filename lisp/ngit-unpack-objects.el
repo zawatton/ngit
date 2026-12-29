@@ -38,11 +38,15 @@
         (ngit-unpack-objects--write-checked repo (cdr edge) (car edge) pending seen))
       (ngit-write-object repo (symbol-name type) (string-as-unibyte (cdr obj))))))
 
+(defun ngit-unpack-objects--check-inflate-limit (max-input)
+  (when (and max-input ngit-native--last-inflate-end
+             (> ngit-native--last-inflate-end max-input))
+    (ngit--die "fatal: pack exceeds maximum allowed size")))
+
 (defun ngit-unpack-objects--report-inflate (max-input)
   (ngit-native-write-stderr
    (format "error: inflate: data stream error (%s)\n" ngit-native--last-inflate-message))
-  (when (and max-input (> ngit-native--last-inflate-end max-input))
-    (ngit--die "fatal: pack exceeds maximum allowed size"))
+  (ngit-unpack-objects--check-inflate-limit max-input)
   (ngit-native-write-stderr "error: inflate returned -3\n"))
 
 (defun ngit-cmd-unpack-objects (repo args)
@@ -110,6 +114,7 @@
                                  ((and (string-match-p "inflate of .* failed (zlib -5)" message)
                                        (not ngit-native--last-inflate-at-eof)
                                        (>= ngit-native--last-inflate-end data-at))
+                                  (ngit-unpack-objects--check-inflate-limit max-input)
                                   (ngit-native-write-stderr "error: inflate returned -5\n")
                                   (setq recovered t))
                                  ((and (string-match-p "inflate of .* failed (zlib -3)" message)
@@ -124,10 +129,12 @@
                          (cond
                           ((string-match-p "inflate of .* failed (zlib -3)" message)
                            (unless ngit-native--last-inflate-message
+                             (ngit-unpack-objects--check-inflate-limit max-input)
                              (ngit--die "fatal: early EOF"))
                            (ngit-unpack-objects--report-inflate max-input)
                            (ngit--die-with 1 ""))
                           ((string-match-p "inflate of .* failed (zlib -5)" message)
+                           (ngit-unpack-objects--check-inflate-limit max-input)
                            (if ngit-native--last-inflate-at-eof
                                (ngit--die "fatal: early EOF")
                              (ngit--die-with 1 "error: inflate returned -5")))
