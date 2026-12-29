@@ -1371,18 +1371,13 @@ have to cross objects that were only promised."
                                   (expand-file-name "pack" (ngit--objects-dir repo))
                                   nil "\\.pack\\'" t))))
             (let ((packdir (expand-file-name "pack" (ngit--objects-dir repo))))
-              (if keep-largest
-                  (progn
-                    (when (file-exists-p
-                           (expand-file-name "multi-pack-index" packdir))
-                      (ngit-delete-file
-                       (expand-file-name "multi-pack-index" packdir)))
-                    (dolist (path (directory-files
-                                   packdir t
-                                   "\\`multi-pack-index-.*\\.bitmap\\'"))
-                      (ngit-delete-file path)))
-                (require 'ngit-multi-pack-index)
-                (ngit-cmd-multi-pack-index repo '("write")))))
+              (ignore keep-largest)
+              (when (file-exists-p
+                     (expand-file-name "multi-pack-index" packdir))
+                (ngit-delete-file (expand-file-name "multi-pack-index" packdir)))
+              (dolist (path (directory-files packdir t
+                                             "\\`multi-pack-index-.*\\.bitmap\\'"))
+                (ngit-delete-file path))))
           (when (ngit-rerere-enabled-p repo)
             (require 'ngit-rerere)
             (ngit-rerere-gc repo))
