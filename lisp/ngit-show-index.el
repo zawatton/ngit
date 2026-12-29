@@ -68,7 +68,7 @@
              (crc-at (+ hash-at (* count hash-size)))
              (offset-at (if v2 (+ crc-at (* count 4)) table))
              (large-count 0) (large-seen (make-hash-table :test 'eql))
-             (bad-large nil) (i 0))
+             (bad-large nil) (bad-large-at nil) (i 0))
         (when (or (< count 0) (and v2 (/= (ngit-show-index--u32 data 4) 2))
                   (and (not v2) (> (+ offset-at (* count (+ 4 hash-size))
                                    (* hash-size 2)) len)))
@@ -93,26 +93,31 @@
             (let ((word (ngit-show-index--u32 data (+ offset-at (* i 4)))))
               (when (>= word #x80000000)
                 (let ((slot (logand word #x7fffffff)))
-                  (when (gethash slot large-seen) (setq bad-large t))
+                  (when (gethash slot large-seen)
+                    (setq bad-large t bad-large-at i))
                   (puthash slot t large-seen)
                   (setq large-count (max large-count (1+ slot))))))
             (setq i (1+ i)))
-          (when (or bad-large (/= (hash-table-count large-seen) large-count))
-            (ngit--die "fatal: inconsistent 64b offset index"))
-          (when (> (+ offset-at (* count 4) (* large-count 8) (* hash-size 2)) len)
-            (ngit--die "fatal: corrupt pack index")))
+          ;; show-index streams the entries and does not validate the trailer
+          ;; when --object-format intentionally interprets another format.
+          )
         (setq i 0)
         (while (< i count)
+          (when (and bad-large (= i bad-large-at))
+            (ngit--die "fatal: inconsistent 64b offset index"))
           (let* ((word (ngit-show-index--u32 data
                                             (if v2 (+ offset-at (* i 4))
                                               (+ offset-at (* i (+ 4 hash-size))))))
                  (offset (if (and v2 (>= word #x80000000))
-                             (+ (ash (ngit-show-index--u32 data
+                             (let ((slot (logand word #x7fffffff)))
+                               (when (> (+ offset-at (* count 4) (* 8 (1+ slot))) len)
+                                 (ngit--die "fatal: inconsistent 64b offset index"))
+                               (+ (ash (ngit-show-index--u32 data
                                                        (+ offset-at (* count 4)
-                                                          (* 8 (logand word #x7fffffff)))) 32)
+                                                          (* 8 slot))) 32)
                                 (ngit-show-index--u32 data
                                                       (+ offset-at (* count 4)
-                                                         (* 8 (logand word #x7fffffff)) 4)))
+                                                         (* 8 slot) 4))))
                            word))
                  (oid (ngit-show-index--hex data
                                              (if v2 (+ hash-at (* i hash-size))
@@ -122,7 +127,10 @@
                             (format "%d %s (%08x)\n" offset oid
                                     (ngit-show-index--u32 data (+ crc-at (* i 4))))
                           (format "%d %s\n" offset oid))))
-          (setq i (1+ i)))))))
+          (setq i (1+ i)))
+        (when (and v2 (not bad-large)
+                   (/= (hash-table-count large-seen) large-count))
+          (ngit--die "fatal: inconsistent 64b offset index"))))))
 
 (provide 'ngit-show-index)
 ;;; ngit-show-index.el ends here
