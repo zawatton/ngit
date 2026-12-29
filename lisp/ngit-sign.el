@@ -4,6 +4,7 @@
 
 (require 'ngit-transport-process)
 (require 'ngit-hook)
+(require 'ngit-write)
 
 (defvar ngit-sign--rebase-line nil)
 (defvar ngit-hash-name)
@@ -35,6 +36,31 @@
              (ngit--die-with 1 ""))
             (t (ngit--die-with 128 "fatal: failed to write commit object")))))
 
+(defun ngit-sign--ssh-default-key (repo)
+  "Run REPO's SSH default key command and return a temporary key path."
+  (let ((command (ngit-config-get repo "gpg.ssh.defaultKeyCommand")))
+    (when command
+      (let* ((output (make-temp-file "ngit-ssh-key-command-"))
+             (env (ngit-hook--env-apply process-environment
+                                        (ngit-hook--repository-env repo)))
+             (status (ngit-transport-run-command
+                      (list "/bin/sh" "-c"
+                            "out=$1; cmd=$2; exec /bin/sh -c \"$cmd\" >\"$out\""
+                            "ngit-ssh-default-key" output command)
+                      env (ngit--hook-cwd repo) nil))
+             (text (ngit-native-read-bytes output 0 (ngit-native-file-size output)))
+             (path nil))
+        (unwind-protect
+            (progn
+              (unless (and (zerop status) (string-prefix-p "key::" text))
+                (ngit--die "error: gpg.ssh.defaultKeyCommand did not return a key"))
+              (setq path (make-temp-file "ngit-ssh-signing-key-"))
+              (ngit-write-file path (substring text 5))
+              path)
+          (ngit-native-close output)
+          (remhash output ngit-native--sizes)
+          (ngit-delete-file output))))))
+
 (defun ngit-sign--gpg (repo payload &optional key kind)
   "Return an OpenPGP detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
@@ -46,6 +72,8 @@ KEY overrides user.signingKey in REPO."
                         (if (equal format "x509") "gpgsm" "gpg"))))
          (key (or key (ngit-config-get repo "user.signingKey")))
          (ssh (equal format "ssh"))
+         (default-key (and ssh (null key) (ngit-sign--ssh-default-key repo)))
+         (key (or key default-key))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
          (path (make-temp-file "ngit-sign-"))
@@ -77,7 +105,7 @@ KEY overrides user.signingKey in REPO."
               (ngit-native-read-bytes signature-path 0
                                       (ngit-native-file-size signature-path))
             (ngit-native-read-bytes path 0 (ngit-native-file-size path))))
-      (dolist (file (delq nil (list path status-path payload-path signature-path)))
+      (dolist (file (delq nil (list path status-path payload-path signature-path default-key)))
         (ngit-native-close file)
         (remhash file ngit-native--sizes)
         (ngit-delete-file file)))))
