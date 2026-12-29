@@ -32,6 +32,25 @@
          (t
           (ngit-native-write-stderr ngit-update-server-info--usage)
           (ngit--die-with 129 "")))))
+    (require 'ngit-commit-graph)
+    (let* ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
+           (graph (expand-file-name "info/commit-graph" object-dir))
+           (diagnostic
+            (if (file-exists-p graph)
+                (let* ((size (ngit-native-file-size graph))
+                       (data (ngit-native-read-file graph size))
+                       (chunks (and (>= size 8) (aref data 6)))
+                       (table-end (and chunks (+ 8 (* 12 (1+ chunks))))))
+                  (if (and chunks (equal (substring data 0 4) "CGPH")
+                           (<= table-end (- size ngit-hash-raw)))
+                      (let ((first (ngit-commit-graph--read-u64 data 12))
+                            (second (ngit-commit-graph--read-u64 data 24)))
+                        (if (/= first table-end)
+                            (format "error: improper chunk offset(s) %x and %x\n"
+                                    first second)
+                          (ngit-commit-graph--improper-offset-message graph)))
+                    (ngit-commit-graph--improper-offset-message graph))))))
+      (when diagnostic (ngit-native-write-stderr diagnostic)))
     (ngit-clone-local--server-info repo)
     0))
 

@@ -111,6 +111,61 @@
   (ignore repo)
   (file-directory-p path))
 
+(defun ngit-commit-graph--improper-offset-message (path)
+  "Return Git's chunk-offset diagnostic for a graph with misplaced chunks."
+  (when (file-exists-p path)
+    (let* ((size (ngit-native-file-size path))
+           (data (ngit-native-read-file path size))
+           (chunks (and (>= size 8) (aref data 6)))
+           (table-end (and chunks (+ 8 (* 12 (1+ chunks)))))
+           (entries nil) (count nil) (expected table-end) (prior nil) answer)
+      (when (and chunks (equal (substring data 0 4) "CGPH")
+                 (<= table-end (- size ngit-hash-raw)))
+        (dotimes (i chunks)
+          (let ((at (+ 8 (* i 12))))
+            (push (cons (substring data at (+ at 4))
+                        (ngit-commit-graph--read-u64 data (+ at 4))) entries)))
+        (setq entries (nreverse entries))
+        (when (and entries (/= (cdar entries) table-end))
+          (setq answer
+                (format "error: improper chunk offset(s) %x and %x\n"
+                        (cdar entries) (or (cdadr entries)
+                                           (ngit-commit-graph--read-u64
+                                            data (+ 12 (* chunks 12)))))))
+        (let ((fanout (cdr (assoc "OIDF" entries))))
+          (when (and fanout (<= (+ fanout 1024) size))
+            (setq count (ngit-commit-graph--read-u32 data (+ fanout 1020)))))
+        (when (and count (null answer))
+          (let ((rest entries))
+          (while rest
+            (let* ((entry (pop rest))
+                   (following (or (cadr rest)
+                                  (cons "END" (ngit-commit-graph--read-u64
+                                               data (+ 12 (* chunks 12))))))
+                   (id (car entry)) (offset (cdr entry))
+                   (chunk-size
+                    (cond ((equal id "OIDF") 1024)
+                          ((equal id "OIDL") (* count ngit-hash-raw))
+                          ((equal id "CDAT") (* count (+ ngit-hash-raw 16)))
+                          ((member id '("GDA2" "GDO2" "BIDX")) (* count 4))
+                          ((equal id "BASE") (* (aref data 7) ngit-hash-raw))
+                          (t nil))))
+              (when (and (null answer) (/= offset expected))
+                (setq answer
+                      (format "error: improper chunk offset(s) %x and %x\n"
+                              (or prior offset) offset)))
+              (setq prior offset)
+              (when chunk-size (setq expected (+ offset chunk-size)))))
+          )
+          (unless (assoc "BDAT" entries)
+            (let ((terminator
+                   (ngit-commit-graph--read-u64 data (+ 12 (* chunks 12)))))
+              (when (and (null answer) (/= terminator expected))
+                (setq answer
+                      (format "error: improper chunk offset(s) %x and %x\n"
+                              (or prior expected) terminator)))))
+        answer)))))
+
 (defun ngit-commit-graph--verify-file (path &optional base-count parent-count expected-base-hashes)
   "Verify a commit graph at PATH and return an error message or nil."
   (when (file-exists-p path)
