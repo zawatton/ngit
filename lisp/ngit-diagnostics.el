@@ -4,6 +4,14 @@
 
 (require 'ngit-version)
 
+(defun ngit-diagnostics--loose-count (repo)
+  "Return the number of loose objects currently in REPO."
+  (let ((objects (expand-file-name "objects" (ngit-repo-commondir repo)))
+        (count 0))
+    (dolist (fanout (directory-files objects nil "\\`[0-9a-f][0-9a-f]\\'"))
+      (setq count (+ count (hash-table-count (ngit-loose-names repo fanout)))))
+    count))
+
 (defun ngit-diagnostics--parse (command args)
   "Parse COMMAND's output options from ARGS."
   (let ((directory ".") (suffix (format-time-string "%Y-%m-%d-%H%M"))
@@ -32,9 +40,9 @@
           (ngit--option-error command arg "error: unknown option `%s'"
                               (if (string-prefix-p "--" arg)
                                   (substring arg 2) (substring arg 1))))
-         (t (ngit--option-error command arg "error: unexpected argument '%s'" arg)))))
+         (t (ngit--die-with 129 "error: unknown argument `%s'" arg)))))
     (unless (member mode '("stats" "all"))
-      (ngit--die-with 129 "error: unknown diagnostic mode '%s'" mode))
+      (ngit--die-with 129 "error: invalid --mode value '%s'" mode))
     (list directory suffix mode diagnose)))
 
 (defun ngit-diagnostics--summary (repo mode)
@@ -69,7 +77,8 @@
 (defun ngit-diagnostics--collect (repo command directory suffix mode report)
   "Create command's report in DIRECTORY using SUFFIX and MODE."
   (make-directory directory t)
-  (let ((archive (expand-file-name
+  (let* ((packs (ngit-repo-packs repo))
+         (archive (expand-file-name
                   (concat "git-diagnostics" (if suffix (concat "-" suffix) "") ".zip")
                   directory))
         (report-path (expand-file-name
@@ -77,13 +86,19 @@
                       directory)))
     (when (member command '("diagnose" "bugreport"))
       (let* ((temporary (make-temp-file "ngit-diagnostics-" t))
-             (summary (expand-file-name "diagnostics.txt" temporary))
+             (summary (expand-file-name "diagnostics.log" temporary))
+             (objects (expand-file-name "objects-local.txt" temporary))
+             (packs-file (expand-file-name "packs-local.txt" temporary))
              (refs (expand-file-name "refs.txt" temporary))
              (ngit--diagnostic-text (ngit-diagnostics--summary repo mode))
              (default-directory temporary))
         (unwind-protect
             (progn
               (ngit-write-file summary ngit--diagnostic-text)
+              (ngit-write-file objects
+                               (format "Loose objects: %d\n" (ngit-diagnostics--loose-count repo)))
+              (ngit-write-file packs-file
+                               (mapconcat (lambda (pack) (concat pack "\n")) packs ""))
               (when (equal mode "all")
                 (ngit-write-file refs
                                  (or (and (string-match "\nReferences:\n\\(.*\\)\\'" ngit--diagnostic-text)
@@ -91,9 +106,10 @@
               (unless (zerop
                        (if (equal mode "all")
                            (call-process "zip" nil nil nil "-q" "-X" archive
-                                         "diagnostics.txt" "refs.txt")
+                                         "diagnostics.log" "objects-local.txt"
+                                         "packs-local.txt" "refs.txt")
                          (call-process "zip" nil nil nil "-q" "-X" archive
-                                       "diagnostics.txt")))
+                                       "diagnostics.log" "objects-local.txt" "packs-local.txt")))
                 (ngit--die-with 1 "fatal: could not create diagnostic archive")))
           (delete-directory temporary t))))
     (when report
@@ -132,14 +148,22 @@
                         (file-relative-name report default-directory)))
       (ngit-write-file
        report
-       (concat "ngit bug report\n"
+       (concat "Thank you for filling out a Git bug report!\n"
+               "Please answer the following questions to help us understand your issue.\n\n"
+               "What did you do before the bug happened? (Steps to reproduce your issue)\n\n"
+               "What did you expect to happen? (Expected behavior)\n\n"
+               "What happened instead? (Actual behavior)\n\n"
+               "What's different between what you expected and what actually happened?\n\n"
+               "Anything else you want to add:\n\n"
+               "Please review the rest of the bug report below.\n\n"
                (ngit-diagnostics--summary _repo (nth 2 options))
                "\nPlease describe what you expected and what happened.\n"))
     (ngit-native-write-stderr
      (format "Created new report at '%s'.\n"
              (file-relative-name report default-directory)))
       (require 'ngit-editor)
-      (unless (zerop (ngit-editor-run _repo report))
+      (when (and (ngit-editor-command _repo)
+                 (not (zerop (ngit-editor-run _repo report))))
         (ngit--die-with 1 "fatal: editor failed")))
     0))
 
