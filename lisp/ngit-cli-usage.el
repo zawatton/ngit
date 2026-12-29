@@ -2610,7 +2610,6 @@
      "    --[no-]decorate-refs-exclude <pattern>\n"
      "                          do not decorate refs that match <pattern>\n"
      "    --[no-]decorate[=...] decorate options\n"
-     "    --[no-]show-signature show commit signature verification details\n"
      "    -L <range:file>       trace the evolution of line range <start>,<end> or function :<funcname> in <file>\n"
      "\n")
     ("show"
@@ -2627,7 +2626,6 @@
      "    --[no-]decorate-refs-exclude <pattern>\n"
      "                          do not decorate refs that match <pattern>\n"
      "    --[no-]decorate[=...] decorate options\n"
-     "    --[no-]show-signature show commit signature verification details\n"
      "    -L <range:file>       trace the evolution of line range <start>,<end> or function :<funcname> in <file>\n"
      "\n")
     ("rev-list"
