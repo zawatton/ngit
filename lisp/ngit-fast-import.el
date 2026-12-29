@@ -586,12 +586,26 @@
                  (unless parts (ngit--die "fatal: malformed %s command" (substring line 0 1)))
                  (ngit-fast-import--atom-path (car parts))
                  (ngit-fast-import--atom-path (cadr parts))
-                 (let ((value (gethash (car parts) entries)))
+                 (let* ((source (car parts)) (destination (cadr parts))
+                        (value (gethash source entries)) (children nil))
                    (unless value
+                     (let ((prefix (concat source "/")))
+                       (maphash (lambda (path child)
+                                  (when (string-prefix-p prefix path)
+                                    (push (cons path child) children))) entries)))
+                   (unless (or value children)
                      (ngit-fast-import--fatal-crash
-                      repo input (format "fatal: Path %s not in branch" (car parts))))
-                   (puthash (cadr parts) value entries)
-                   (when (string-prefix-p "R " line) (remhash (car parts) entries)))))
+                      repo input (format "fatal: Path %s not in branch" source)))
+                   (if value
+                       (progn
+                         (puthash destination value entries)
+                         (when (string-prefix-p "R " line)
+                           (remhash source entries)))
+                     (dolist (child children)
+                       (puthash (concat destination (substring (car child) (length source)))
+                                (cdr child) entries))
+                     (when (string-prefix-p "R " line)
+                       (dolist (child children) (remhash (car child) entries)))))))
               ((string-prefix-p "M " line)
                (unless (string-match "\\`M \\([^ ]+\\) \\([^ ]+\\) \\(.+\\)\\'" line)
                  (ngit-fast-import--fatal-crash
@@ -998,7 +1012,12 @@
                  (let ((separator (ngit-fast-import--line input pos)))
                    (when (string-empty-p (car separator))
                      (setq pos (cdr separator)))))
-                ((equal line "done") (setq done t))
+                ;; `done' is a command line and needs its terminating LF.  A
+                ;; truncated final token must still trigger the feature-done
+                ;; end-of-stream diagnostic below.
+                ((equal line "done")
+                 (when (and (> pos 0) (= (aref input (1- pos)) ?\n))
+                   (setq done t)))
                 ((string-prefix-p "feature export-marks=" line)
                  (if allow-unsafe-features
                      (setq export-marks (substring line 21))
