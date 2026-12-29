@@ -87,7 +87,7 @@
 ;; AUX PARSED ORIG-PARENTS GRAPH-HINT].  PARENTS is a list of commits that
 ;; simplification and parent rewriting may change; ORIG-PARENTS keeps the
 ;; parsed list.  AUX holds the in-degree during a topological sort.
-;; PARSED is nil, t, or `graph' when only PARENTS, DATE and TREE came from
+;; PARSED is nil, t, or `graph' when only PARENTS and DATE came from
 ;; the commit-graph; GRAPH-HINT is (GRAPH . POSITION) once a child read
 ;; from GRAPH has named it.
 
@@ -95,7 +95,8 @@
 (defmacro ngit--c-flags (c) `(aref ,c 1))
 (defmacro ngit--c-parents (c) `(aref ,c 2))
 (defmacro ngit--c-date (c) `(aref ,c 3))
-(defmacro ngit--c-tree (c) `(aref ,c 4))
+(defsubst ngit--c-tree (c)
+  (or (aref c 4) (aref (ngit--c-full c) 4)))
 (defmacro ngit--c-data (c) `(aref (ngit--c-full ,c) 5))
 (defmacro ngit--c-author (c) `(aref (ngit--c-full ,c) 6))
 (defmacro ngit--c-committer (c) `(aref (ngit--c-full ,c) 7))
@@ -174,8 +175,8 @@ graph lacks: the walk may already have rewritten its parents."
         (unless (ngit--c-parsed c)
           (aset c 2 parents)
           (aset c 11 parents)
-          (aset c 3 (ngit--ident-date committer))
-          (aset c 4 (ngit-header parsed "tree")))
+          (aset c 3 (ngit--ident-date committer)))
+        (aset c 4 (ngit-header parsed "tree"))
         (aset c 5 data)
         (aset c 6 (or (ngit-header parsed "author") ""))
         (aset c 7 committer)
@@ -479,7 +480,7 @@ A split graph (commit-graphs/) or one with base graphs is not used."
     c))
 
 (defun ngit--cg-fill (g c pos)
-  "Set the parents, date and tree of commit C from position POS of G."
+  "Set the parents and date of commit C from position POS of G."
   (let* ((s (aref g 0))
          (width ngit-hash-raw)
          (at (+ (aref g 3) (* (+ width 16) pos)))
@@ -501,7 +502,6 @@ A split graph (commit-graphs/) or one with base graphs is not used."
     ;; The low 34 bits of the last two words: the committer date.
     (aset c 3 (+ (* 4294967296 (% (ngit--be32 s (+ at width 8)) 4))
                  (ngit--be32 s (+ at width 12))))
-    (aset c 4 (ngit-hex (substring s at (+ at width))))
     (aset c 10 'graph)
     c))
 

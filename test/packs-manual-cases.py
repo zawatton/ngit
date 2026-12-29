@@ -171,7 +171,8 @@ def prepare_graph(repo, case):
         run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
                         "--max-new-filters=1"]).check_returncode()
         return
-    if case in ("graph-split-keep-corrupt-existing", "graph-pack-missing-tree",
+    if case in ("graph-split-keep-corrupt-existing", "graph-split-replace-cached-tree",
+                "graph-pack-missing-tree",
                 "graph-verify-tree", "graph-fsck-tree", "graph-fsck-connectivity",
                 "graph-fsck-disabled"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()

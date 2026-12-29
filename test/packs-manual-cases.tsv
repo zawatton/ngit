@@ -246,6 +246,7 @@ graph-verify-pruned-split	commit-graph verify --shallow --no-progress	report a p
 midx-missing-object-dir	multi-pack-index write --object-dir=nope	reject a path that is not a known object store
 midx-corrupt-fanout-log-loose	log -1 --oneline	check the index even when the commit can be read loose
 midx-corrupt-fanout-status-loose	status --short	check the index even when the index and HEAD refer to loose objects
+graph-split-replace-cached-tree	commit-graph write --reachable --split=replace	carry the cached tree through replacement when selecting commits by reachability
 graph-split-keep-corrupt-existing	commit-graph write --reachable --split	keep the current monolithic graph when its commit set already covers the split write
 graph-pack-invalid-parent	pack-objects --revs -q --stdout	reject an invalid parent position in the graph for a selected commit
 repack-bitmap-includes-kept	repack -a --write-bitmap-index -q	include kept pack objects by default when making a standalone bitmap

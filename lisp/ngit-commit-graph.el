@@ -395,7 +395,8 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
             (ngit-delete-file path)))))))
 
 (defun ngit-commit-graph--write-split (repo object-dir commits layers split multiple max-commits
-                                           changed-paths max-new-filters filters expire-time)
+                                           changed-paths max-new-filters filters expire-time
+                                           &optional cached-trees)
   (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
          (chain (expand-file-name "commit-graph-chain" dir))
          (mono (expand-file-name "info/commit-graph" object-dir))
@@ -424,7 +425,7 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
                         t))
                (new (seq-remove (lambda (entry) (gethash (car entry) old)) merged))
                (data (ngit-commit-graph--make repo new merged base-oids base-hashes
-                                              changed-paths max-new-filters filters))
+                                              changed-paths max-new-filters filters cached-trees))
                (hash (ngit-hex (substring data (- (length data) ngit-hash-raw))))
                (path (expand-file-name (concat "graph-" hash ".graph") dir))
                (keep (list path)))
@@ -546,7 +547,7 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
     filters))
 
 (defun ngit-commit-graph--make (repo commits &optional all-commits base-oids base-hashes
-                                          changed-paths max-new-filters filters)
+                                          changed-paths max-new-filters filters cached-trees)
   (let* ((count (length commits)) (index (make-hash-table :test 'equal))
          (headers (make-hash-table :test 'equal)) (times (make-hash-table :test 'equal))
          (gens (make-hash-table :test 'equal)) (corrected-times (make-hash-table :test 'equal))
@@ -581,7 +582,9 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
                              (date (max (gethash oid times 0) (1+ parent-date))))
                         (puthash oid date corrected-times) date))))
       (dolist (entry commits)
-        (let* ((oid (car entry)) (tree (car (gethash oid headers)))
+        (let* ((oid (car entry))
+               (tree (or (and cached-trees (gethash oid cached-trees))
+                         (car (gethash oid headers))))
                (parents (cdr (gethash oid headers)))
                (p1 (or (gethash (or (car parents) "") index) #x70000000))
                (p2 (or (gethash (or (cadr parents) "") index) #x70000000))
@@ -719,6 +722,16 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
                   (let ((at (+ names (* position width))))
                     (push (substring data at (+ at width)) parents)))))
             (funcall visit oid tree (nreverse parents))))))))
+
+(defun ngit-commit-graph--replacement-trees (mono layers)
+  "Return cached root trees from graphs used to select a replacement."
+  (let ((trees (make-hash-table :test 'equal)))
+    (dolist (path (or (and (ngit-commit-graph--file-oids mono nil nil nil t) (list mono))
+                      (mapcar #'cadr layers)))
+      (ngit-commit-graph--each-tree
+       path (lambda (oid tree _parents)
+              (puthash (ngit-hex oid) (ngit-hex tree) trees))))
+    trees))
 
 (defun ngit-commit-graph--check-pack-trees (repo path oids)
   "Reject a missing cached tree named by a commit selected for packing."
@@ -941,7 +954,11 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
               (if split
                   (ngit-commit-graph--write-split
                    repo object-dir commits layers split size-multiple max-commits changed-paths
-                   max-new-filters filters expire-time)
+                   max-new-filters filters expire-time
+                   (when (and (eq split 'replace) (memq source '(reachable stdin-commits))
+                              (ngit-config-bool repo "core.commitGraph" t)
+                              (null diagnostic))
+                     (ngit-commit-graph--replacement-trees graph-path layers)))
                 (ngit-commit-graph--write-locked
                  repo graph-path (ngit-commit-graph--make repo commits nil nil nil changed-paths
                                                          max-new-filters filters))
