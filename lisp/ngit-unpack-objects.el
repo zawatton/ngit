@@ -111,7 +111,8 @@
                                        ngit-native--last-inflate-message
                                        (> ngit-native--last-inflate-end data-at))
                                   (ngit-unpack-objects--report-inflate max-input)
-                                  (setq recovered t))))))
+                                  (setq recovered t)))))
+                         dry-run)
                       (args-out-of-range (ngit--die "fatal: early EOF"))
                       (error
                        (let ((message (error-message-string failure)))

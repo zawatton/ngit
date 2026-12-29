@@ -178,6 +178,9 @@ repack-bitmap-priority	repack --geometric=2 --filter=blob:none --write-bitmap-in
 graph-verify-tree	commit-graph verify --no-progress	report a mismatched root tree alongside a bad checksum
 graph-pack-invalid-revision	pack-objects --revs -q --stdout	reject invalid stdin revision before consulting corrupt graph
 midx-expire-bitmap-noop	multi-pack-index expire	keep the index and bitmap when every pack owns objects
+unpack-dry-run-unresolved-delta	unpack-objects -n -r -q	check compressed bytes without resolving a delta with an invalid base
+unpack-dry-run-unresolved-trailer	unpack-objects -n -r -q	check the trailer even when recovery leaves a delta without a base
+unpack-unresolved-delta	unpack-objects -r -q	report unresolved deltas after reading the recovered stream
 unpack-recover-checksum	unpack-objects -r -q	recover a later object after a bad zlib checksum
 unpack-cruft-object	unpack-objects -q	write a loose copy of an object already in a cruft pack
 graph-fsck-tree	fsck --full	verify the commit graph root tree against the commit object

@@ -89,6 +89,8 @@ def unpack_inputs():
     body = header + first + last
     trailer = hashlib.sha1(body).digest()
     damaged = header + first[:-1] + bytes([first[-1] ^ 1]) + last
+    delta = b"\x66" + bytes([len(first)]) + zlib.compress(b"\x03\x03\x03def")
+    orphan_delta = damaged[:-len(last)] + delta
     missing_tree = b"100644 file\0" + b"p" * 20
     missing = b"PACK" + struct.pack(">II", 2, 1) + b"\xa0\x02" + zlib.compress(missing_tree)
     missing_with_blob = header + first + missing[12:]
@@ -105,6 +107,9 @@ def unpack_inputs():
         "unpack-strict-dry-run": missing + hashlib.sha1(missing).digest(),
         "unpack-cruft-object": body + trailer,
         "unpack-recover-checksum": damaged + hashlib.sha1(damaged).digest(),
+        "unpack-dry-run-unresolved-delta": orphan_delta + hashlib.sha1(orphan_delta).digest(),
+        "unpack-dry-run-unresolved-trailer": orphan_delta + b"x" * 20,
+        "unpack-unresolved-delta": orphan_delta + hashlib.sha1(orphan_delta).digest(),
         "unpack-prefix": header + first + last[:-4],
         "unpack-no-trailer": body,
         "unpack-bad-trailer": body + b"Z" * 20,

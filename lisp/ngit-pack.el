@@ -1138,7 +1138,8 @@ for one whose index is not needed either."
        (ngit-pack--check-index-input-limit ngit-native--last-inflate-end))
      (signal (car failure) (cdr failure)))))
 
-(defun ngit-pack--scan (path &optional object-format repo unpack-entry unpack-limit unpack-recover)
+(defun ngit-pack--scan (path &optional object-format repo unpack-entry unpack-limit unpack-recover
+                                        unpack-dry-run)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
 DEPTH BASE-OID CRC].
@@ -1146,7 +1147,8 @@ When UNPACK-ENTRY is supplied, call it with each direct entry's type
 and data as they are resolved.  Return (TRAILER-OFFSET . RECORDS), leaving
 trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed.
 UNPACK-RECOVER may handle an inflate error or an unknown type and resume
-at the consumed offset."
+at the consumed offset.  UNPACK-DRY-RUN checks the stream without
+resolving or installing objects."
   (let* ((algorithm (or object-format ngit-hash-name))
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
@@ -1207,7 +1209,7 @@ at the consumed offset."
               (ngit-pack--check-index-input-limit end)
               (when (and unpack-limit (> end unpack-limit))
                 (ngit--die "fatal: pack exceeds maximum allowed size"))
-              (when unpack-entry
+              (when (and unpack-entry (not unpack-dry-run))
                 (cond
                  ((memq type '(commit tree blob tag))
                   (ngit-pack--install-record r algorithm by-oid unpack-entry))
@@ -1228,46 +1230,49 @@ at the consumed offset."
                         (ngit-pack--hash-bytes algorithm
                                                (ngit-native-read-bytes path 0 position)))))
           (unless (string= expected actual) (error "fatal: pack checksum mismatch"))))
-      ;; Resolve direct entries first.  Delta resolution below is a fixed
-      ;; point: a legal OFS delta may depend on an earlier REF delta whose
-      ;; named base appears later in the pack.
-      (dolist (r records)
-        (let ((stored (aref r 2)))
-          (when (memq stored '(commit tree blob tag))
-            (aset r 6 stored) (aset r 7 (aref r 4)) (aset r 9 0)
-            (aset r 8 (ngit-pack--object-id stored (aref r 7) algorithm))
-            (puthash (aref r 8) r by-oid))))
-      (when repo
-        (let ((seen (make-hash-table :test 'equal)))
-          (dolist (r records)
-            (when (and (eq (aref r 2) 'ref-delta)
-                       (not (gethash (aref r 5) by-oid))
-                       (not (gethash (aref r 5) seen)))
-              (let ((base (condition-case nil
-                              (ngit-read-object repo (aref r 5))
-                            (error nil))))
-                (when base
-                  (let* ((type (car base)) (data (cdr base)) (oid (aref r 5))
-                         (record (vector nil nil type (length data) data nil type data oid 0 nil nil)))
-                    (puthash oid record by-oid)
-                    (puthash oid t seen)
-                    (push (list type data oid) ngit-pack--thin-bases))))))))
-      (let ((progress t))
-        (while progress
-          (setq progress nil)
-          (dolist (r records)
-            (when (and (memq (aref r 2) '(ofs-delta ref-delta)) (null (aref r 8)))
-              (let ((base (if (eq (aref r 2) 'ofs-delta)
-                              (gethash (aref r 5) by-offset)
-                            (gethash (aref r 5) by-oid))))
-                (when base
-                  (when (aref base 8)
-                    (ngit-pack--install-record r algorithm by-oid unpack-entry base)
-                    (setq progress t)))))))
+      (unless unpack-dry-run
+        ;; Resolve direct entries first.  Delta resolution below is a fixed
+        ;; point: a legal OFS delta may depend on an earlier REF delta whose
+        ;; named base appears later in the pack.
         (dolist (r records)
-          (unless (aref r 8)
-            (error "fatal: unresolved %s base %s" (aref r 2)
-                   (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))
+          (let ((stored (aref r 2)))
+            (when (memq stored '(commit tree blob tag))
+              (aset r 6 stored) (aset r 7 (aref r 4)) (aset r 9 0)
+              (aset r 8 (ngit-pack--object-id stored (aref r 7) algorithm))
+              (puthash (aref r 8) r by-oid))))
+        (when repo
+          (let ((seen (make-hash-table :test 'equal)))
+            (dolist (r records)
+              (when (and (eq (aref r 2) 'ref-delta)
+                         (not (gethash (aref r 5) by-oid))
+                         (not (gethash (aref r 5) seen)))
+                (let ((base (condition-case nil
+                                (ngit-read-object repo (aref r 5))
+                              (error nil))))
+                  (when base
+                    (let* ((type (car base)) (data (cdr base)) (oid (aref r 5))
+                           (record (vector nil nil type (length data) data nil type data oid 0 nil nil)))
+                      (puthash oid record by-oid)
+                      (puthash oid t seen)
+                      (push (list type data oid) ngit-pack--thin-bases))))))))
+        (let ((progress t))
+          (while progress
+            (setq progress nil)
+            (dolist (r records)
+              (when (and (memq (aref r 2) '(ofs-delta ref-delta)) (null (aref r 8)))
+                (let ((base (if (eq (aref r 2) 'ofs-delta)
+                                (gethash (aref r 5) by-offset)
+                              (gethash (aref r 5) by-oid))))
+                  (when base
+                    (when (aref base 8)
+                      (ngit-pack--install-record r algorithm by-oid unpack-entry base)
+                      (setq progress t)))))))
+          (dolist (r records)
+            (unless (aref r 8)
+              (if unpack-entry
+                  (ngit--die "fatal: unresolved deltas left after unpacking")
+                (error "fatal: unresolved %s base %s" (aref r 2)
+                       (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))))
       (if unpack-entry (cons position records) records))))
 
 (declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
