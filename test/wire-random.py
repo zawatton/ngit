@@ -225,7 +225,11 @@ def one(seed, case, ngit, git, home, keep):
                           and object_inventory(ngit, git, ref_clone, home)
                           and object_inventory(ngit, git, ngit_clone, home))
         elif command == "fetch":
-            options = list(rng.choice([[], ["--quiet"], ["-q"], ["--no-tags"]]))
+            options = list(rng.choice([
+                [], ["--quiet"], ["-q"], ["--no-tags"], ["--atomic"],
+                ["--update-shallow"], ["--porcelain"], ["--set-upstream"],
+                ["--prefetch"], ["--jobs=1"], ["--server-option=wire-test"],
+                ["--negotiate-only", "--negotiation-tip=HEAD"]]))
             ref_dir = os.path.join(root, "ref-fetch")
             ngit_dir = os.path.join(root, "ngit-fetch")
             ref = run([sys.executable, REAP, git, "-C", ref_dir, command, *options,
