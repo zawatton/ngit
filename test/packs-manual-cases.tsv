@@ -192,3 +192,5 @@ index-pack-keep-existing	index-pack --stdin --keep=replacement	preserve an exist
 index-pack-limit-trailer	index-pack --max-input-size=35 .git/objects/pack/truncated.pack	count the checksum against the input limit
 index-pack-limit-corrupt	index-pack --max-input-size=23 .git/objects/pack/truncated.pack	report an inflate error before the input limit when both occur during the same entry
 repack-filter-no-server-list	repack --filter=blob:none -q	advertise previously loaded packs before new packs when there is no previous server list
+maint-auto-repack-unindexed	maintenance run --auto --task=incremental-repack	include packs opened by the automatic check in batch sizing
+maint-repack-positive-threshold	maintenance run --task=incremental-repack	use the second largest pack for explicit maintenance even with a positive threshold

@@ -61,17 +61,6 @@
      (let ((threshold (ngit-maintenance--threshold repo task 100)))
        (or (< threshold 0)
            (and (> threshold 0) (>= (length (ngit-pack-loose-oids repo t)) threshold)))))
-    ("incremental-repack"
-     (let ((threshold (ngit-maintenance--threshold repo task 10)))
-       (or (< threshold 0)
-           (and (> threshold 0)
-                (let* ((midx (ngit--midx-table repo))
-                       (indexed (and midx (aref midx 0))))
-                  (>= (seq-count
-                       (lambda (pack)
-                         (not (member (file-name-nondirectory (aref pack 1)) indexed)))
-                       (ngit-repo-packs repo))
-                      threshold))))))
     ("commit-graph"
      (let ((threshold (ngit-maintenance--threshold repo task 100)))
        (or (< threshold 0)
@@ -95,24 +84,43 @@
          (ngit-native-write-stderr (concat message "\n"))))
      (ngit--die-with 1 "error: failed to %s multi-pack-index" command))))
 
-(defun ngit-maintenance--incremental-repack (repo)
-  (when (ngit-config-bool repo "core.multipackindex" t)
-    (require 'ngit-multi-pack-index)
-    (ngit-maintenance--midx-task repo "write" "--no-progress")
-    (ngit-maintenance--midx-task repo "expire" "--no-progress")
-    (aset repo 3 nil)
-    (ngit--midx-forget repo)
-    (let* ((sizes (sort (mapcar (lambda (pack) (ngit-native-file-size (aref pack 0)))
-                                (ngit-repo-packs repo))
-                        #'>))
-           (batch (1+ (or (cadr sizes) 0))))
-      (ngit-maintenance--midx-task repo "repack" "--no-progress"
-                                 (format "--batch-size=%d" batch)))))
+(defun ngit-maintenance--unindexed-packs (repo)
+  (let* ((midx (ngit--midx-table repo))
+         (indexed (and midx (aref midx 0))))
+    (seq-remove (lambda (pack)
+                  (member (file-name-nondirectory (aref pack 1)) indexed))
+                (ngit-repo-packs repo))))
+
+(defun ngit-maintenance--incremental-repack (repo auto)
+  (let* ((threshold (if auto (ngit-maintenance--threshold repo "incremental-repack" 10) -1))
+         (enabled (ngit-config-bool repo "core.multiPackIndex" t))
+         (unindexed (and enabled (> threshold 0)
+                         (mapcar (lambda (pack) (aref pack 0))
+                                 (ngit-maintenance--unindexed-packs repo)))))
+    (when (and enabled (or (< threshold 0)
+                           (and (> threshold 0) (>= (length unindexed) threshold))))
+      (require 'ngit-multi-pack-index)
+      (ngit-maintenance--midx-task repo "write" "--no-progress")
+      (ngit-maintenance--midx-task repo "expire" "--no-progress")
+      (aset repo 3 nil)
+      (ngit--midx-forget repo)
+      (let (sizes)
+        (dolist (pack (ngit-repo-packs repo))
+          (let* ((path (aref pack 0))
+                 (size (ngit-native-file-size path)))
+            (push size sizes)
+            ;; The auto check opens packs absent from the index. Those
+            ;; still present are also encountered through the new index.
+            (when (member path unindexed) (push size sizes))))
+        (let ((batch (1+ (or (cadr (sort sizes #'>)) 0))))
+          (ngit-maintenance--midx-task repo "repack" "--no-progress"
+                                     (format "--batch-size=%d" batch)))))))
 
 (defun ngit-maintenance--task (repo task auto quiet)
   "Run TASK directly in REPO, after applying automatic thresholds."
   (require 'ngit-maint)
-  (when (or (not auto) (ngit-maintenance--auto-task-p repo task))
+  (when (or (not auto) (equal task "incremental-repack")
+            (ngit-maintenance--auto-task-p repo task))
     (pcase task
       ("commit-graph"
        (require 'ngit-commit-graph)
@@ -124,7 +132,7 @@
          (require 'ngit-transport)
          (ngit-cmd-fetch repo '("--all" "--prefetch" "--quiet"))))
       ("loose-objects" (ngit-maintenance--loose-objects repo))
-      ("incremental-repack" (ngit-maintenance--incremental-repack repo))
+      ("incremental-repack" (ngit-maintenance--incremental-repack repo auto))
       ("pack-refs"
        (unless auto (ngit-cmd-pack-refs repo '("--all" "--prune"))))
       ("gc"

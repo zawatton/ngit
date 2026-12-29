@@ -225,6 +225,21 @@ def main():
         if case in ("maint-strategy-unscheduled", "maint-schedule-hourly"):
             for repo in (ref, ngit):
                 run(GIT, repo, ["config", "maintenance.strategy", "incremental"]).check_returncode()
+        if case in ("maint-auto-repack-unindexed", "maint-repack-positive-threshold"):
+            for repo in (ref, ngit):
+                shutil.rmtree(Path(repo, ".git"))
+                run(GIT, repo, ["init", "-q"]).check_returncode()
+                run(GIT, repo, ["config", "maintenance.incremental-repack.auto",
+                                "1"]).check_returncode()
+                for i, blob in enumerate((b"abc", b"a larger independent pack for the automatic batching test")):
+                    oid = run(GIT, repo, ["hash-object", "-w", "--stdin"], blob)
+                    oid.check_returncode()
+                    made = run(GIT, repo, ["pack-objects", "-q", ".git/objects/pack/pack"], oid.stdout)
+                    made.check_returncode()
+                    path = Path(repo, ".git", "objects", "pack",
+                                "pack-" + made.stdout.strip().decode() + ".pack")
+                    stamp = 1600000000 + i
+                    os.utime(path, (stamp, stamp))
         if case == "maint-auto-all-packs-indexed":
             for repo in (ref, ngit):
                 run(GIT, repo, ["pack-objects", ".git/objects/pack/pack"],
