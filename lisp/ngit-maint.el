@@ -775,7 +775,9 @@ have to cross objects that were only promised."
           (ngit-cmd-update-server-info repo nil))
         (when (and (or write-midx
                        (and unpack-unreachable (not delete)
-                            (not (equal old-pack-files current-pack-files))))
+                            (not (equal old-pack-files current-pack-files)))
+                       (and delete (not all) (not keep-unreachable)
+                            (not (or cruft cruft-expiration))))
                    prior)
           (let* ((retained
                   (seq-filter
