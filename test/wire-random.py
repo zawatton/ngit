@@ -268,10 +268,10 @@ def one(seed, case, ngit, git, home, keep):
             push_default = default_mode
             ref_args = [sys.executable, REAP, git, "-C", work]
             ngit_args = [ngit, "-C", work]
-            push_option_config = "wire-test" if mode == "inetd" else None
-            if push_option_config:
-                ref_args.extend(["-c", "push.pushOption=" + push_option_config])
-                ngit_args.extend(["-c", "push.pushOption=" + push_option_config])
+            push_option_config = ["wire-one", "wire-two"] if mode == "inetd" else []
+            for value in push_option_config:
+                ref_args.extend(["-c", "push.pushOption=" + value])
+                ngit_args.extend(["-c", "push.pushOption=" + value])
             if default_mode:
                 ref_args.extend(["-c", "push.default=" + default_mode])
                 ngit_args.extend(["-c", "push.default=" + default_mode])
