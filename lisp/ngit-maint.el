@@ -121,15 +121,16 @@ filter destination is specified."
         (ngit-maint--delete-empty-parents
          (file-name-directory path) (ngit--objects-dir repo))))))
 
-(defun ngit-maint--invalidate-packs (repo)
+(defun ngit-maint--invalidate-packs (repo &optional preserve-midx)
   (aset repo 3 nil)
   (ngit--midx-forget repo)
   (let* ((packdir (expand-file-name "pack" (ngit--objects-dir repo)))
          (midx (expand-file-name "multi-pack-index" packdir)))
-    ;; Pack replacement makes the old MIDX and any bitmap sidecar stale.
-    ;; Git removes both before publishing the changed pack set.
-    (when (file-exists-p midx) (ngit-delete-file midx))
-    (when (file-directory-p packdir)
+    ;; Git keeps the existing MIDX when a repack only adds packs.  Callers
+    ;; that remove an indexed pack use the default and discard it.
+    (unless preserve-midx
+      (when (file-exists-p midx) (ngit-delete-file midx)))
+    (when (and (not preserve-midx) (file-directory-p packdir))
       (dolist (path (directory-files packdir t
                                      "\\`multi-pack-index-[0-9a-f]+\\.bitmap\\'"))
         (ngit-delete-file path))))
@@ -419,12 +420,12 @@ Missing promised commits, trees, and tags have no local outgoing edges."
           (ngit-maint--write-pack-mtimes repo base sha mtimes)
           (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
         ))
-      (ngit-maint--invalidate-packs repo)
+      (ngit-maint--invalidate-packs repo (not delete))
       (when delete
         (dolist (pack old)
           (unless (or (member pack new) (equal pack ngit-maint--kept-pack))
             (ngit-maint--remove-pack pack))))
-      (ngit-maint--invalidate-packs repo)
+      (ngit-maint--invalidate-packs repo (not delete))
       (when delete (ngit-maint--prune-packed repo nil))
       (unless (or quiet reachable cruft) (ngit--emit "Nothing new to pack.\n"))
       sha)))
@@ -537,7 +538,7 @@ have to cross objects that were only promised."
       (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
       (when ngit-maint--write-pack-bitmap
         (ngit-write-file (concat base "-" sha ".bitmap") "" nil nil #o444))
-      (ngit-maint--invalidate-packs repo)
+      (ngit-maint--invalidate-packs repo (not delete))
       (when (and delete (or all ngit-maint--kept-pack))
         (let ((new (concat base "-" sha)))
           (dolist (pack old)
@@ -686,9 +687,11 @@ have to cross objects that were only promised."
          ((and write-midx current-pack-files)
           (require 'ngit-multi-pack-index)
           (ngit-cmd-multi-pack-index repo '("write")))
-         ((and had-midx (not (equal old-pack-files current-pack-files)))
-          ;; A changed pack set invalidates the old MIDX unless the caller
-          ;; asked repack to write a replacement explicitly.
+         ((and had-midx
+               (not (cl-every (lambda (path) (member path current-pack-files))
+                             old-pack-files)))
+          ;; Git can keep an existing MIDX when repack only adds packs.  It
+          ;; must be discarded once repack removes a pack it indexes.
           (when (file-exists-p midx-path) (ngit-delete-file midx-path))
           (dolist (path (directory-files packdir t
                                          "\\`multi-pack-index-.*\\.bitmap\\'"))
