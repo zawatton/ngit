@@ -236,6 +236,20 @@ def main():
                 run(GIT, repo, ["-c", "pack.compression=1", "pack-objects", "--delta-base-offset",
                                 ".git/objects/pack/pack"], base.stdout + target.stdout).check_returncode()
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
+        if case == "gc-aggressive-deltas":
+            blob = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(64))
+            for repo in (ref, ngit):
+                for i in range(4):
+                    Path(repo, "subdirectory").mkdir(exist_ok=True)
+                    Path(repo, "subdirectory", "delta candidate").write_bytes(
+                        blob[:256] + bytes([65 + i]) * 64 + blob[256:])
+                    Path(repo, "another candidate").write_bytes(blob + bytes([65 + i]) * 32)
+                    run(GIT, repo, ["add", "-A"]).check_returncode()
+                    date = f"@160000010{i} +0000"
+                    run(GIT, repo, ["commit", "-qm", "delta source"],
+                        env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
+                run(GIT, repo, ["repack", "-adq"]).check_returncode()
+            shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
         if case in ("midx-preferred-noop", "midx-bitmap-keep", "midx-bitmap-upgrade",
                     "midx-expire-bitmap-noop", "midx-repack-oid-order"):
             opts = ["--bitmap"] if case in ("midx-bitmap-keep", "midx-expire-bitmap-noop") else []

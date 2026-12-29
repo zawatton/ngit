@@ -508,6 +508,9 @@ a large Lisp-string-to-native copy for blobs."
         (when (/= b 0) (setq op (logior op (ash 1 (+ 4 i)))) (push b bytes))))
     (cons op (nreverse bytes))))
 
+(defvar ngit-pack--strict-delta-limit nil
+  "Stop delta generation when temporary output crosses the requested limit.")
+
 (defun ngit-pack--create-delta (base target &optional max-size)
   "Return Git-format delta from BASE to TARGET, or nil above MAX-SIZE."
   (when (> (length target) 0)
@@ -564,7 +567,7 @@ a large Lisp-string-to-native copy for blobs."
               (setq val 0 i (max 0 (- data 16)))
               (while (< i data)
                 (setq val (ngit-pack--rabin-step val (aref target i)) i (1+ i))))))
-        (when (and max-size (> out-len (+ max-size 64)))
+        (when (and max-size (> out-len (+ max-size (if ngit-pack--strict-delta-limit 0 64))))
           (setq data top out nil out-len 0)))
       (when out
         (when (> ins 0) (setcar placeholder ins))
@@ -645,12 +648,17 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 (defvar ngit-pack--delta-plan nil
   "Planned reference deltas for a pathless pack, indexed by object name.")
 
-(defun ngit-pack--emit-planned (fd hex position obj level)
+(defvar ngit-pack--plan-offsets nil
+  "Whether planned deltas use offsets in the output pack.")
+
+(defun ngit-pack--emit-planned (fd hex position obj level offsets)
   (let* ((delta (gethash hex ngit-pack--delta-plan))
          (payload (if delta (nth 1 delta) (cdr obj)))
-         (kind (if delta 'ref-delta (car obj)))
+         (base (and delta ngit-pack--plan-offsets (gethash (car delta) offsets)))
+         (kind (cond (base 'ofs-delta) (delta 'ref-delta) (t (car obj))))
          (header (concat (ngit-pack--entry-header kind (length payload))
-                         (and delta (ngit-unhex (car delta)))))
+                         (cond (base (ngit-pack--ofs-bytes (- position base)))
+                               (delta (ngit-unhex (car delta))))))
          (packed (ngit-pack--compress-entry fd payload level header)))
     (list (vector (ngit-unhex hex) (car packed) position)
           (vector (car obj) nil position (or (nth 2 delta) 0) hex (length (cdr obj)))
@@ -1037,7 +1045,7 @@ for one whose index is not needed either."
                             (cond
                              ((null obj) (error "fatal: bad object %s" hex))
                              (ngit-pack--delta-plan
-                              (ngit-pack--emit-planned fd hex position obj level))
+                              (ngit-pack--emit-planned fd hex position obj level out-offset))
                              (t
                               (ngit-pack--emit-materialized
                                fd repo hex position recent window depth level obj))))))

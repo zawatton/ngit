@@ -510,6 +510,21 @@ Missing promised commits, trees, and tags have no local outgoing edges."
              entries (delete-dups (append (nreverse commit-order) (nreverse staged-full) (nreverse trees)
                                           (nreverse staged) (nreverse blobs) (copy-sequence oids))))))))))
 
+(defvar ngit-maint--plan-reachable-deltas nil)
+
+(declare-function ngit-pack-planning--reachable "ngit-pack-planning" (repo oids window depth))
+
+(defun ngit-maint--write-reachable-pack (repo oids base window depth)
+  "Write OIDS, doing a fresh path-aware delta search in aggressive GC."
+  (if (not ngit-maint--plan-reachable-deltas)
+      (ngit-pack-write repo oids base window depth t)
+    (require 'ngit-pack-planning)
+    (let* ((plan (ngit-pack-planning--reachable repo oids window depth))
+           (ngit-pack--delta-plan (cdr plan))
+           (ngit-pack--plan-offsets t)
+           (ngit-pack--no-reuse-objects t))
+      (ngit-pack-write repo (car plan) base window depth t))))
+
 (defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size all delete)
   "Write reachable and unexpired unreachable objects to separate packs."
   (let* ((reachable-all (ngit-maint--reachable repo t))
@@ -539,7 +554,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
         (let ((ngit-pack--entry-ranks (ngit-maint--island-ranks repo reachable))
               (ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
               (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas)))
-          (setq sha (ngit-pack-write repo reachable base window depth t)))
+          (setq sha (ngit-maint--write-reachable-pack repo reachable base window depth)))
         (aset repo 3 nil)
         (ngit--midx-forget repo)
         (setq primary sha)
@@ -738,7 +753,7 @@ have to cross objects that were only promised."
               (if (and existing (not ngit-maint--force-repack) (not ngit-pack--entry-ranks))
                   (let ((name (file-name-nondirectory (aref existing 0))))
                     (substring name 5 (- (length name) 5)))
-                (ngit-pack-write repo oids base window depth t))))
+                (ngit-maint--write-reachable-pack repo oids base window depth))))
       (when mtimes (ngit-maint--write-pack-mtimes repo base sha mtimes))
       (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
       (when ngit-maint--write-pack-bitmap
@@ -1544,6 +1559,7 @@ have to cross objects that were only promised."
 
 (defun ngit-maint--gc-repack (repo prune cutoff now cruft quiet aggressive max-cruft-size)
   (let* ((ngit-maint--max-repack-cruft-size max-cruft-size)
+         (ngit-maint--plan-reachable-deltas aggressive)
          (options (append
                    '("-d" "-l") (and quiet '("-q"))
                    (and aggressive
