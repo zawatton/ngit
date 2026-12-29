@@ -37,9 +37,9 @@ def make_repo(path, rng, env, mode):
         f.write("".join("%d\n" % n for n in range(1, 11)))
     assert git(["add", "-A"], path, env)[0] == 0
     assert git(["commit", "-qm", "base"], path, env)[0] == 0
-    if mode in ("replay", "overlap"):
+    if mode in ("replay", "overlap", "conflict"):
         assert git(["switch", "-qc", "topic"], path, env)[0] == 0
-        if mode == "overlap":
+        if mode in ("overlap", "conflict"):
             with open(full) as f: text = f.read()
             with open(full, "w") as f: f.write(text.replace("5\n", "five-topic\n"))
             assert git(["add", "-A"], path, env)[0] == 0
@@ -56,6 +56,9 @@ def make_repo(path, rng, env, mode):
         if mode == "overlap":
             with open(full) as f: text = f.read()
             with open(full, "w") as f: f.write(text.replace("7\n", "seven-up\n"))
+        elif mode == "conflict":
+            with open(full) as f: text = f.read()
+            with open(full, "w") as f: f.write(text.replace("5\n", "seven-up\n"))
         else:
             with open(os.path.join(path, "upstream"), "w") as f:
                 f.write("upstream\n")
@@ -110,14 +113,16 @@ def main():
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             source = os.path.join(root, "source")
-            mode = ("overlap" if cases % 12 in (10, 11) else
+            mode = ("overlap" if cases % 16 in (10, 11) else
+                    "conflict" if cases % 16 in (12, 13) else
                     "replay" if cases % 2 == 0 else "noop")
             make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
             shutil.copytree(source, gd); shutil.copytree(source, nd)
-            upstream = "main" if mode == "replay" else "HEAD"
+            upstream = "main" if mode in ("replay", "overlap", "conflict") else "HEAD"
             opts = [["--apply"], ["--apply", "--whitespace=nowarn"],
-                    ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"]][(cases % 12) // 2]
+                    ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
+                    ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1

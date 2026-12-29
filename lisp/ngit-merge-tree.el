@@ -9,6 +9,8 @@
 
 ;;; Code:
 
+(defvar ngit-merge-suppress-auto-merging nil)
+
 (require 'ngit-switch)
 (require 'ngit-merge-file)
 (require 'ngit-merge-driver)
@@ -584,7 +586,10 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
       (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))
-      (dolist (msg (plist-get result :messages)) (ngit--emit msg "\n")))
+      (dolist (msg (plist-get result :messages))
+        (unless (and ngit-merge-suppress-auto-merging
+                     (string-prefix-p "Auto-merging " msg))
+          (ngit--emit msg "\n"))))
     result))
 
 (provide 'ngit-merge-tree)

@@ -159,7 +159,13 @@
 (defun ngit-seq-conflict-hint (repo action no-commit rebase)
   (ngit-seq-hint
    repo
-   (cond (rebase
+   (cond ((and rebase ngit-rebase-apply-backend)
+          (concat "Use 'git am --show-current-patch=diff' to see the failed patch\n"
+                  "Resolve all conflicts manually, mark them as resolved with\n"
+                  "\"git add/rm <conflicted_files>\", then run \"git rebase --continue\".\n"
+                  "You can instead skip this commit: run \"git rebase --skip\".\n"
+                  "To abort and get back to the state before \"git rebase\", run \"git rebase --abort\"."))
+         (rebase
           (concat "Resolve all conflicts manually, mark them as resolved with\n"
                   "\"git add/rm <conflicted_files>\", then run \"git rebase --continue\".\n"
                   "You can instead skip this commit: run \"git rebase --skip\".\n"
@@ -456,11 +462,11 @@ when the command fails before committing; return 2."
          (message (or (plist-get opts :squash) message))
          (ngit-write-track-objects (and rebase (equal ngit-rebase-whitespace "fix")))
          (ngit-write-created-objects nil)
+         (ngit-merge-suppress-auto-merging (and rebase ngit-rebase-apply-backend))
          (result nil))
     (when (and rebase (equal ngit-rebase-whitespace "fix"))
       (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
-    (when (and rebase ngit-rebase-apply-backend ngit-rebase-apply-context
-               (> ngit-rebase-apply-context 3))
+    (when (and rebase ngit-rebase-apply-backend)
       (ngit-rebase-apply-fallback-message repo base ours next))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
@@ -536,12 +542,18 @@ when the command fails before committing; return 2."
      ((or (plist-get result :conflicted) (plist-get result :conflicts))
       (when rebase (ngit-ref-delete-state repo "CHERRY_PICK_HEAD"))
       (ngit--flush)
-      (ngit-native-write-stderr (concat "error: could not " (if revert "revert " "apply ")
-                                       (ngit-abbrev repo hex) "... "
-                                       ;; vreportf shows control characters so.
-                                       (replace-regexp-in-string
-                                        "[\000-\010\013-\037\177]" "?" subject t t)
-                                       "\n"))
+      (if (and rebase ngit-rebase-apply-backend)
+          (progn
+            (ngit-native-write-stderr "error: Failed to merge in the changes.\n")
+            (ngit--emit (format "Patch failed at %04d %s\n"
+                                (string-to-number (or (ngit-rebase-value repo "msgnum") "1"))
+                                subject)))
+        (ngit-native-write-stderr (concat "error: could not " (if revert "revert " "apply ")
+                                         (ngit-abbrev repo hex) "... "
+                                         ;; vreportf shows control characters so.
+                                         (replace-regexp-in-string
+                                          "[\000-\010\013-\037\177]" "?" subject t t)
+                                         "\n")))
       (ngit-seq-conflict-hint repo action no-commit rebase)
       (ngit-rerere repo (plist-get opts :rerere))
       1)
@@ -1358,9 +1370,10 @@ TODO is the list as it was before LINE was taken from it."
                     (unless (string-search "/" (aref change 0))
                       (ngit--emit-patch repo change 3)))
                   (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out))))
-                (ngit-native-write-stderr
-                 (concat "Could not apply " (ngit-abbrev repo hex) "... "
-                         (substring line (min (length line) (+ 6 (length hex)))) "\n"))))
+                (unless ngit-rebase-apply-backend
+                  (ngit-native-write-stderr
+                   (concat "Could not apply " (ngit-abbrev repo hex) "... "
+                           (substring line (min (length line) (+ 6 (length hex)))) "\n")))))
             (when (= status 0)
               (require 'ngit-rebase-todo)
               (ngit-rebase-todo-rewritten repo hex))))
