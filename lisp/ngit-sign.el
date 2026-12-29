@@ -6,6 +6,7 @@
 (require 'ngit-hook)
 
 (defvar ngit-sign--rebase-line nil)
+(defvar ngit-hash-name)
 
 (defun ngit-sign--failure (status-text &optional kind)
   "Report a signing failure using the captured signer STATUS-TEXT."
@@ -74,7 +75,8 @@ KEY overrides user.signingKey in REPO."
          (signature (string-trim-right signature "\n"))
          (folded (replace-regexp-in-string "\n" "\n " signature t t)))
     (unless split (ngit--die "fatal: invalid commit data"))
-    (concat (substring data 0 split) "\ngpgsig " folded
+    (concat (substring data 0 split) "\n"
+            (if (equal ngit-hash-name "sha256") "gpgsig-sha256 " "gpgsig ") folded
             (substring data split))))
 
 (provide 'ngit-sign)

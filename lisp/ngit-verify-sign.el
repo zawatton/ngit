@@ -131,7 +131,7 @@ When RAW is non-nil, emit the machine status to stderr."
          (format "error: no signature found\n"))
         (ngit--die-with 1 ""))
       (let ((status (ngit-sign--verify-gpg
-                     repo (car parts) (cadr parts) raw (and verbose (not format)))))
+                     repo (car parts) (cadr parts) raw (and (not raw) (not format)))))
         (cond
          (format
           (require 'ngit-branch)
