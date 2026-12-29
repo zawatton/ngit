@@ -7,7 +7,7 @@
 (defconst ngit-update-server-info--usage
   "usage: git update-server-info [-f | --force]\n\n    -f, --[no-]force      update the info files from scratch\n\n")
 
-(defun ngit-cmd-update-server-info (repo args &optional existing written)
+(defun ngit-cmd-update-server-info (repo args &optional existing written fanout-reported)
   "Update the dumb HTTP metadata for REPO."
   (let ((force nil))
     (while args
@@ -36,7 +36,9 @@
     (let* ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
            (graph (expand-file-name "info/commit-graph" object-dir))
            (diagnostic
-            (if (file-exists-p graph)
+            (or (and (not fanout-reported) (ngit-config-bool repo "core.commitGraph" t)
+                     (ngit-commit-graph--fanout-diagnostic graph))
+                (when (file-exists-p graph)
                 (let* ((size (ngit-native-file-size graph))
                        (data (ngit-native-read-file graph size))
                        (chunks (and (>= size 8) (aref data 6)))
@@ -49,7 +51,7 @@
                             (format "error: improper chunk offset(s) %x and %x\n"
                                     first second)
                           (ngit-commit-graph--improper-offset-message graph)))
-                    (ngit-commit-graph--improper-offset-message graph))))))
+                    (ngit-commit-graph--improper-offset-message graph)))))))
       (when diagnostic (ngit-native-write-stderr diagnostic)))
     (ngit-clone-local--server-info repo force existing written)
     0))

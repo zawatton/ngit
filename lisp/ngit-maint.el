@@ -842,7 +842,7 @@ have to cross objects that were only promised."
 
 (defun ngit-maint--repack-server-info (repo duplicate-packs &optional existing written)
   (require 'ngit-update-server-info)
-  (ngit-cmd-update-server-info repo nil existing written)
+  (ngit-cmd-update-server-info repo nil existing written t)
   (when duplicate-packs
     (let* ((info (expand-file-name "info/packs" (ngit--objects-dir repo)))
            (old (ngit-native-read-file info (file-attribute-size (file-attributes info))))

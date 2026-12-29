@@ -240,3 +240,5 @@ index-pack-version-3	index-pack .git/objects/pack/truncated.pack	accept a versio
 index-pack-bad-version	index-pack .git/objects/pack/truncated.pack	name the unsupported pack version
 index-pack-no-entry	index-pack .git/objects/pack/truncated.pack	report early EOF when an object header is missing
 midx-corrupt-fanout-index-pack	index-pack --strict <pack-file>	check the existing multi-pack-index before strict indexing
+graph-server-info-fanout	update-server-info	report invalid commit-graph fanout while updating server metadata
+graph-server-info-force-fanout	update-server-info -f	report invalid graph fanout during a forced rebuild

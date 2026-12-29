@@ -189,7 +189,7 @@ def prepare_graph(repo, case):
         path.write_bytes(data)
         return
     if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged",
-                "graph-pack-invalid-revision"):
+                "graph-pack-invalid-revision", "graph-server-info-fanout", "graph-server-info-force-fanout"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
