@@ -46,6 +46,7 @@ def snapshot(repo):
 
 def one(seed, case, ngit, keep):
     rng = random.Random((seed << 20) + case)
+    object_format = rng.choice(["sha1", "sha1", "sha1", "sha1", "sha256"])
     top = tempfile.mkdtemp(prefix="ngit-sign-")
     os.chdir(top)
     signer = os.path.join(top, "fake-gpg")
@@ -77,7 +78,10 @@ def one(seed, case, ngit, keep):
     os.makedirs(env["HOME"])
     for repo in repos:
         os.mkdir(repo)
-        init = run(["git", "init", "-q", repo], top, env)
+        init_args = ["git", "init", "-q"]
+        if object_format == "sha256":
+            init_args.append("--object-format=sha256")
+        init = run(init_args + [repo], top, env)
         if init[0]:
             print("seed %d case %d: init failed: %r" % (seed, case, init))
             return False, top
@@ -180,7 +184,10 @@ def one(seed, case, ngit, keep):
                         if command == "pull-verify" else
                         rng.choice(["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign", None]))
         remote = os.path.join(top, "remote.git")
-        run(["git", "init", "--bare", "-q", remote], top, env)
+        init_remote = ["git", "init", "--bare", "-q"]
+        if object_format == "sha256":
+            init_remote.append("--object-format=sha256")
+        run(init_remote + [remote], top, env)
         for repo in repos:
             run(["git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "base"], top, env)
             run(["git", "-C", repo, "branch", "-M", "master"], top, env)
