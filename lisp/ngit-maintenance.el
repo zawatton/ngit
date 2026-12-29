@@ -78,8 +78,17 @@
            (progn
              (require 'ngit-multi-pack-index)
              (ngit-cmd-multi-pack-index repo '("write"))
-             (when (> (length packs) threshold)
-               (ngit-cmd-multi-pack-index repo '("repack"))))
+             (when (or (not auto) (> (length packs) threshold))
+               (when (> (length packs) 1)
+                 (let* ((sizes
+                         (sort (mapcar (lambda (pack)
+                                         (ngit-native-file-size (aref pack 0)))
+                                       packs)
+                               #'<))
+                        (batch (apply #'+ (butlast sizes))))
+                   (ngit-cmd-multi-pack-index
+                    repo (list "repack" (concat "--batch-size="
+                                                (number-to-string batch))))))))
          (unless auto
            (let ((loose (ngit-pack-loose-oids repo)))
              (when loose
@@ -89,12 +98,7 @@
                       (idx (concat base "-" sha ".idx")))
                  (ngit-pack--write-reverse-index repo idx)
                  (require 'ngit-multi-pack-index)
-                 (ngit-cmd-multi-pack-index repo '("write")))
-             (when (and (null loose)
-                        (equal (ngit-config-get repo "maintenance.strategy")
-                               "incremental"))
-               (ngit--die-with
-                1 "error: no pack files to index.\nerror: failed to write multi-pack-index\nerror: task 'incremental-repack' failed"))))))))
+                 (ngit-cmd-multi-pack-index repo '("write")))))))))
     ("pack-refs"
      ;; The task's automatic mode leaves repositories with only a small
      ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
@@ -116,7 +120,8 @@
   "Return TASK's configured schedule or Git's task-specific default."
   (or (ngit-config-get repo (concat "maintenance." task ".schedule"))
       (pcase task
-        ((or "prefetch" "incremental-repack") "hourly")
+        ("prefetch" "hourly")
+        ("incremental-repack" "daily")
         ((or "commit-graph" "loose-objects") "daily")
         ((or "pack-refs" "gc") "weekly")
         (_ "never"))))
@@ -168,7 +173,9 @@
     (when schedule
       (unless (member schedule '("hourly" "daily" "weekly" "monthly" "on-ac" "never"))
         (ngit--die-with 129 "fatal: invalid schedule: %s" schedule)))
-    (let ((selected (or (nreverse tasks) (ngit-maintenance--enabled-tasks repo)))
+    (let ((selected (or (seq-filter (lambda (task) (member task tasks))
+                                    ngit-maintenance--tasks)
+                        (ngit-maintenance--enabled-tasks repo)))
           ran)
       (dolist (task selected)
         (unless (member task ngit-maintenance--tasks)
@@ -177,11 +184,6 @@
                   (equal schedule (ngit-maintenance--task-schedule repo task)))
           (push task ran)
           (ngit-maintenance--task repo task auto quiet)))
-      (when (and (member "incremental-repack" ran)
-                 (member "gc" ran)
-                 (ngit-repo-packs repo))
-        (require 'ngit-multi-pack-index)
-        (ngit-cmd-multi-pack-index repo '("write")))
       0))))
 
 (defun ngit-maintenance--config-env (path function)
