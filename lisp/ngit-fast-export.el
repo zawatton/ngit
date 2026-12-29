@@ -703,9 +703,9 @@
                       (ngit-fast-export--message outer-tag reencode oid)))
             (setq all-signed-tag-error (or all-signed-tag-error (cons oid outer-tag))))
           (when (and (or nested-tag
-                         (and path-items (or (not mark) (and tag (not exact-mark)))) )
+                         (and tag path-items (or (not mark) (not exact-mark))))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
-            (setq all-tag-error (cons oid tag)))
+            (setq all-tag-error (list oid tag (substring name 10))))
           (cond ((and tag
                       (or nested-tag
                           (and (eq (car (ngit-read-object repo (ngit-unhex target))) 'commit)
@@ -759,11 +759,13 @@
                      (when (and (> (length message) 0)
                                 (= (aref message (1- (length message))) ?\n)) "\n")))))
       (when all-tag-error
-        (ngit-fast-export--tag-message
-         (ngit-fast-export--message (cdr all-tag-error) reencode (car all-tag-error))
-         signed-tags (car all-tag-error))
-        (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
-                   (car all-tag-error)))
+        (let ((oid (car all-tag-error)) (tag (cadr all-tag-error))
+              (name (caddr all-tag-error)))
+          (when tag
+            (ngit-fast-export--tag-message
+             (ngit-fast-export--message tag reencode oid) signed-tags oid))
+          (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
+                     oid)))
       (when all-signed-tag-error
         (ngit-fast-export--tag-message
          (ngit-fast-export--message (cdr all-signed-tag-error) reencode
