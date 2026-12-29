@@ -228,6 +228,10 @@ def main():
                     env=local_only).check_returncode()
                 run(program, repo, ["repack", "-dq"], env=local_only).check_returncode()
                 run(program, repo, ["prune"], env=local_only).check_returncode()
+        if case == "repack-geometric-midx-advertise":
+            for repo in (ref, ngit):
+                run(GIT, repo, ["hash-object", "-w", "--stdin"],
+                    b"additional object for geometric repack\n").check_returncode()
         if case == "repack-filter-no-server-list":
             for repo in (ref, ngit):
                 Path(repo, ".git", "objects", "info", "packs").unlink()

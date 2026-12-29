@@ -974,7 +974,10 @@ have to cross objects that were only promised."
                  (names (mapcar (lambda (pack) (file-name-nondirectory (aref pack 1)))
                                 (seq-remove
                                  (lambda (pack)
-                                   (member (file-name-sans-extension (aref pack 1)) retire))
+                                   (let ((base (file-name-sans-extension (aref pack 1))))
+                                     (or (member base retire)
+                                         (and (member base (cadr geometry))
+                                              (not (equal base (car geometry)))))))
                                  packs)))
                  (preferred (or (nth 2 geometry)
                                 (and (or filtered main)
@@ -997,12 +1000,18 @@ have to cross objects that were only promised."
           (unless no-server-info
             (ngit-maint--report-graph-fanout repo)
             (ngit-maint--repack-server-info
-             repo (cond (write-midx write-midx-advertisements)
+             repo (cond (write-midx (unless (cadr geometry) write-midx-advertisements))
                         (prior (mapcar (lambda (name) (concat (substring name 0 -4) ".pack"))
                                        (aref prior 0))))
-             old-names
+             (if (and write-midx (cadr geometry))
+                 (seq-remove
+                  (lambda (name)
+                    (seq-some (lambda (base) (equal name (concat (file-name-nondirectory base) ".pack")))
+                              (cadr geometry)))
+                  old-names)
+               old-names)
              (mapcar (lambda (base) (concat (file-name-nondirectory base) ".pack"))
-                     (delete-dups (delq nil (append (list main filtered)
+                     (delete-dups (delq nil (append (list main filtered (and write-midx (car geometry)))
                                                    ngit-maint--repack-produced))))))))
       0)))
 
