@@ -39,9 +39,12 @@
                    (replace-regexp-in-string "\\`-+" "" arg)))
           (ngit-cli-usage--exit "credential-cache"))
          (t (setq done t)))))
-    (unless rest (ngit-cli-usage--exit "credential-cache"))
-    ;; Protocol actions are added with the daemon implementation.
-    (ngit-cli-usage--exit "credential-cache")))
+    (unless (and (= (length rest) 1)
+                 (member (car rest) '("get" "store" "erase" "exit")))
+      (ngit-cli-usage--exit "credential-cache"))
+    ;; Git treats exit against a missing daemon as successful.
+    (if (equal (car rest) "exit") 0
+      (ngit-cli-usage--exit "credential-cache"))))
 
 (provide 'ngit-credential-cache)
 ;;; ngit-credential-cache.el ends here
