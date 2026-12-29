@@ -25,6 +25,11 @@
 (defvar ngit-fast-import--commit-count 0)
 (defvar ngit-fast-import--atoms nil)
 
+(defun ngit-fast-import--command-text (line)
+  "Return LINE as a C command parser would display it, stopping at NUL."
+  (let ((nul (string-match "\0" line)))
+    (if nul (substring line 0 nul) line)))
+
 (defun ngit-fast-import--rfc2822-date (date)
   "Convert RFC2822 DATE to Git's raw timestamp and numeric timezone."
   (unless (string-match
@@ -404,9 +409,15 @@
         (cond ((string-match "\\`mark \\(:[0-9]+\\)\\'" line)
                (setq mark (match-string 1 line)))
               ((string-prefix-p "author " line)
+               (when (or committer author)
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
                (ngit-fast-import--check-ident repo input (substring line 7))
                (setq author (ngit-fast-import--ident-date repo input (substring line 7))))
               ((string-prefix-p "committer " line)
+               (when committer
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
                (ngit-fast-import--check-ident repo input (substring line 10))
                (setq committer (ngit-fast-import--ident-date repo input (substring line 10))))
               ((string-prefix-p "original-oid " line))
@@ -426,7 +437,8 @@
                      (if (string-prefix-p ":" (string-trim-left line))
                          (ngit-fast-import--fatal-crash
                           repo input (format "fatal: Unsupported command: %s"
-                                             (string-trim-left line)))
+                                             (ngit-fast-import--command-text
+                                              (string-trim-left line))))
                        (ngit-fast-import--fatal-crash
                         repo input "fatal: Expected committer but didn't get one"))
                    (ngit-fast-import--fatal-crash
@@ -438,14 +450,8 @@
               (setq pos (cdr item) end t)
             (if (and file-command-seen
                      (or (string-prefix-p "from " line) (string-prefix-p "merge " line)))
-                (let ((crash-path (ngit-fast-import--crash-report repo input)))
-                  (ngit-native-write-stderr
-                   (format "fatal: Unsupported command: %s\n" line))
-                  (ngit-native-write-stderr
-                   (format "fast-import: dumping crash report to %s\n" crash-path))
-                  (setq ngit-fast-import--failed t)
-                  (setq invalid-after-files t
-                        pos (cdr item) end t))
+                (setq invalid-after-files line
+                      pos (cdr item) end t)
             (if (and (not file-command-seen) (string-prefix-p "from " line))
                 (setq from (substring line 5) pos (cdr item))
               (if (and (not file-command-seen) (string-prefix-p "merge " line))
@@ -524,6 +530,10 @@
                                       (ngit-fast-import--fatal-crash
                                        repo input (format "fatal: mark %s not declared" target)))
                                 (ngit-fast-import--resolve-mark-or-revision repo target))))
+                 (let ((object (ngit-read-object repo (ngit-unhex commit))))
+                   (unless (and object (eq (car object) 'commit))
+                     (ngit-fast-import--fatal-crash
+                      repo input (format "fatal: Mark %s not a commit" target))))
                  (ngit-fast-import--atom commit)
                  (puthash commit (cons #o100644 (ngit-unhex blob)) entries)))
               ((string-prefix-p "D " line)
@@ -552,6 +562,10 @@
                    (when (and (> mode 0) (< mode #o100000))
                      (setq mode (logior mode #o100000)))
                    (puthash path (cons mode (ngit-unhex oid)) entries)))))
+      (when invalid-after-files
+        (ngit-fast-import--fatal-crash
+         repo input (format "fatal: Unsupported command: %s"
+                            (ngit-fast-import--command-text invalid-after-files))))
       (setq tree (ngit-hex (ngit-fast-import--tree-write-flat repo entries "")))
       (let* ((parents (append (and parent (list parent))
                               (mapcar (lambda (value)
@@ -613,16 +627,24 @@
               ((string-prefix-p "original-oid " line))
               ((string-prefix-p "from " line) (setq target (substring line 5)))
               ((string-prefix-p "tagger " line)
+               (unless target
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Expected from command, got %s" line)))
                (ngit-fast-import--check-ident repo input (substring line 7))
                (setq tagger (ngit-fast-import--ident-date repo input (substring line 7))))
               ((string-prefix-p "data " line)
+               (unless target
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Expected from command, got %s" line)))
                (let ((payload (ngit-fast-import--data repo input start)))
                  (setq message (car payload) pos (cdr payload) done t)))
               ((string-empty-p line)
                (ngit-fast-import--fatal-crash
                 repo input "fatal: Expected 'data n' command, found: "))
               (t (ngit-fast-import--fatal-crash
-                  repo input (format "fatal: Expected 'data n' command, found: %s" line))))))
+                  repo input (if target
+                                 (format "fatal: Expected 'data n' command, found: %s" line)
+                               (format "fatal: Expected from command, got %s" line)))))))
     (unless message (ngit-fast-import--fatal-crash repo input "fatal: stream ends early"))
     (unless (and target tagger) (ngit--die "fatal: incomplete tag record"))
     (let* ((oid (if (string-prefix-p ":" target)
@@ -839,7 +861,8 @@
           (cond ((string-empty-p line)
                  (unless (string-match-p "\\`[ \r\n]*\\'" (substring input pos))
                    (ngit-fast-import--fatal-crash
-                    repo input (format "fatal: Unsupported command: %s" line))))
+                    repo input (format "fatal: Unsupported command: %s"
+                                       (ngit-fast-import--command-text line)))))
                 ((equal line "blob") (setq pos (ngit-fast-import--store-blob repo input pos)))
                 ((string-prefix-p "commit " line)
                  (setq pos (ngit-fast-import--store-commit repo input pos (substring line 7))))
@@ -869,7 +892,8 @@
                             (string-as-unibyte (cdr object)) (unibyte-string 10)))))
                 ((string-prefix-p "ls " line)
                  (unless (string-match "\\`ls \\([^ ]+\\) \\(.+\\)\\'" line)
-                   (ngit-fast-import--fatal-crash repo input "fatal: malformed ls command"))
+                   (ngit-fast-import--fatal-crash
+                    repo input (format "fatal: Not in a commit: %s" line)))
                  (let* ((ref (match-string 1 line)) (path (ngit-fast-import--unquote-path (match-string 2 line)))
                         (oid (or (gethash ref ngit-fast-import--marks)
                                  (if (string-match-p "\\`[[:xdigit:]]+\\'" ref)
@@ -920,7 +944,8 @@
                           (substring line 11))))
                 ((string-prefix-p "option " line))
                 (t (ngit-fast-import--fatal-crash
-                    repo input (format "fatal: Unsupported command: %s" line))))
+                    repo input (format "fatal: Unsupported command: %s"
+                                       (ngit-fast-import--command-text line)))))
           (setq command-count (1+ command-count))
           (when (and (= (% command-count 128) 0) (fboundp 'garbage-collect))
             (garbage-collect)))))
