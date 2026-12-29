@@ -129,6 +129,20 @@ def compare(ngit, template, root, seed, case, rng):
     os.mkdir(home)
     env = dict(ENV, HOME=home)
     if rng.random() < 0.1:
+        head = git(gitrepo, "rev-parse", "side")[1].strip().decode("ascii")
+        record = (head + "\t\tbranch 'side' of ../remote\n").encode("utf-8")
+        for repo in (gitrepo, ngitrepo):
+            with open(os.path.join(repo, "FETCH_INPUT"), "wb") as f:
+                f.write(record)
+        helper_args = rng.choice([["-F", "FETCH_INPUT"], ["--file=FETCH_INPUT"],
+                                  ["-m", "custom", "-F", "FETCH_INPUT"],
+                                  ["--no-log", "-F", "FETCH_INPUT"]])
+        expected = run(["git", "fmt-merge-msg", *helper_args], gitrepo, env)
+        actual = run([ngit, "fmt-merge-msg", *helper_args], ngitrepo, env)
+        if expected != actual:
+            return "fmt-merge-msg helper", helper_args, expected, actual
+        return None
+    if rng.random() < 0.1:
         helper_args = rng.choice([[], ["-h"], ["base", "--", "HEAD", "side"],
                                   ["unknown-option"], ["base", "--", "HEAD"]])
         expected = run(["git", "merge-ours", *helper_args], gitrepo, env)

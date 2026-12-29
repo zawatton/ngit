@@ -33,7 +33,8 @@
 
 (defun ngit-cmd-fmt-merge-msg (repo args)
   "Format a merge message from FETCH_HEAD input."
-  (let ((log-count 0) (messages nil) (into-name nil) (file nil) (no-message nil))
+  (let ((log-count (ngit--merge-log-config repo))
+        (messages nil) (into-name nil) (file nil) (no-message nil))
     (while args
       (let ((arg (pop args)))
         (cond
