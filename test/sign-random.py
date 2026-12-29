@@ -70,8 +70,9 @@ def one(seed, case, ngit, keep):
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
     os.chmod(signer, 0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify", "x509-sign", "x509-verify"])
     ssh_mode = command in ("ssh-sign", "ssh-verify")
+    x509_mode = command in ("x509-sign", "x509-verify")
     ssh_key = os.path.join(top, "ssh-key")
     ssh_allowed = os.path.join(top, "allowed-signers")
     env = dict(os.environ, HOME=os.path.join(top, "home"),
@@ -104,6 +105,10 @@ def one(seed, case, ngit, keep):
         if ssh_mode:
             for key, value in (("gpg.format", "ssh"),
                                ("gpg.ssh.allowedSignersFile", ssh_allowed)):
+                if run(["git", "-C", repo, "config", key, value], top, env)[0]:
+                    return False, top
+        elif x509_mode:
+            for key, value in (("gpg.format", "x509"), ("gpg.x509.program", signer)):
                 if run(["git", "-C", repo, "config", key, value], top, env)[0]:
                     return False, top
     trees = [run(["git", "-C", repo, "write-tree"], top, env)[1].strip().decode()
@@ -243,7 +248,7 @@ def one(seed, case, ngit, keep):
         if tag_opt == "-uTESTKEY":
             args = ["tag", "-u", "TESTKEY"]
         args += ["-m", message, "v1"]
-    elif command in ("verify-commit", "verify-tag", "tag-verify", "ssh-verify"):
+    elif command in ("verify-commit", "verify-tag", "tag-verify", "ssh-verify", "x509-verify"):
         env["SIGN_FAIL"] = "0"
         trust_level = rng.choice(["undefined", "never", "marginal", "fully", "ultimate"])
         for repo in repos:
@@ -254,7 +259,7 @@ def one(seed, case, ngit, keep):
             for repo in repos:
                 run(["git", "-C", repo, "tag", "-s", "-m", "signed", "v1"], top, env)
         env["VERIFY_FAIL"] = "1" if rng.randrange(5) == 0 else "0"
-        if command in ("verify-commit", "ssh-verify"):
+        if command in ("verify-commit", "ssh-verify", "x509-verify"):
             args = ["verify-commit", rng.choice(["--raw", "-v", "--verbose"]), "HEAD"]
         elif command == "verify-tag":
             args = ["verify-tag", rng.choice(["--raw", "-v", "--format=%(refname)"]), "v1"]
@@ -263,7 +268,7 @@ def one(seed, case, ngit, keep):
             if rng.randrange(2):
                 args.append("--format=%(refname)")
             args.append("v1")
-    elif command == "ssh-sign":
+    elif command in ("ssh-sign", "x509-sign"):
         args = ["commit-tree", "-S", "-m", message, tree]
     else:
         args = ["commit-tree", option, "-m", message, tree]
