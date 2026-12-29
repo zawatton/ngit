@@ -2553,7 +2553,8 @@ A tag that is only the source of a refspec is still followed, as in git."
         (rebase-args nil) (verbosity 0) autostash submodules
         (action (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) ""))))
     (while args
-      (setq args (ngit--short-options args "pull" "qrnv" "osX" nil))
+      (setq args (ngit--short-options args "pull" "qrnv" "osX"
+                                     '((?S . "--gpg-sign"))))
       (let ((a (pop args)))
         (cond ((member a '("-q" "--quiet")) (setq verbosity (if (> verbosity 0) -1 (1- verbosity))))
               ((member a '("-v" "--verbose")) (setq verbosity (if (< verbosity 0) 1 (1+ verbosity))))
@@ -2563,6 +2564,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                            "--allow-unrelated-histories" "--no-allow-unrelated-histories"
                            "--no-strategy-option"))
                (push a merge-args))
+              ((member a '("--verify-signatures" "--no-verify-signatures"))
+               (push a merge-args))
+              ((or (member a '("-S" "--gpg-sign" "--no-gpg-sign"))
+                   (string-prefix-p "--gpg-sign=" a))
+               (push a merge-args)
+               (push a rebase-args))
               ((string-prefix-p "--log=" a) (push a merge-args))
               ((member a '("--stat" "--no-stat" "-n" "--verify" "--no-verify"
                            "--signoff" "--no-signoff"))
