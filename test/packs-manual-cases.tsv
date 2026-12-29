@@ -63,6 +63,13 @@ commit-graph-04	commit-graph write --stdin-commits	commit names on stdin
 commit-graph-05	commit-graph write --append	existing single graph
 commit-graph-06	commit-graph write --changed-paths	Bloom filters
 commit-graph-07	commit-graph write --split	new split chain
+graph-split-merge	commit-graph write --reachable --split	split default merges layers at the size threshold
+graph-split-no-merge	commit-graph write --reachable --split=no-merge	monolithic base is migrated as the first layer
+graph-split-max	commit-graph write --reachable --split --size-multiple=0 --max-commits=1	new layer above the maximum merges the tip
+graph-append-chain	commit-graph write --append --split=replace --reachable	append includes commits from the existing chain
+graph-filter-budget	commit-graph write --reachable --changed-paths --max-new-filters=1	write one new Bloom filter
+graph-filter-reuse	commit-graph write --reachable --max-new-filters=1	keep the existing filter and compute one more
+graph-damaged-reader	merge-base --all HEAD HEAD~1	bad graph fanout emits a diagnostic and falls back to raw parents
 commit-graph-08	commit-graph write --split=replace	replace split chain
 commit-graph-09	commit-graph write --object-dir=<missing-dir>	missing output directory
 commit-graph-10	commit-graph write --no-progress	progress disabled

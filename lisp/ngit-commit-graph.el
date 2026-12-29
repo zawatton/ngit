@@ -7,6 +7,8 @@
 (require 'cl-lib)
 (require 'seq)
 
+(declare-function ngit-cli-options--missing-option-value "ngit-cli-options" (command arg))
+
 (defconst ngit-commit-graph--verify-usage
   (concat "usage: git commit-graph verify [--object-dir <dir>] [--shallow] [--[no-]progress]\n\n"
           "    --[no-]object-dir <dir>\n                          the object directory to store the graph\n"
@@ -326,39 +328,87 @@
               i (1+ i)))
       found)))
 
-(defun ngit-commit-graph--write-split (repo object-dir selected &optional changed-paths replace)
+(defun ngit-commit-graph--layers (object-dir)
+  "Return (HASH PATH OIDS) for the valid layers, from oldest to newest."
+  (let* ((mono (expand-file-name "info/commit-graph" object-dir))
+         (oids (ngit-commit-graph--file-oids mono)))
+    (if oids
+        (let* ((size (ngit-native-file-size mono))
+               (hash (ngit-hex (ngit-native-read-bytes
+                                mono (- size ngit-hash-raw) ngit-hash-raw))))
+          (list (list hash mono oids)))
+      (let ((dir (expand-file-name "info/commit-graphs" object-dir))
+            hashes layers (total 0))
+        (catch 'invalid
+          (dolist (hash (ngit-commit-graph--split-hashes object-dir))
+            (let* ((path (expand-file-name (concat "graph-" hash ".graph") dir))
+                   (oids (ngit-commit-graph--file-oids path (length hashes) total hashes)))
+              (unless oids (throw 'invalid nil))
+              (push (list hash path oids) layers)
+              (setq hashes (append hashes (list hash))
+                    total (+ total (length oids)))))
+          (nreverse layers))))))
+
+(defun ngit-commit-graph--expire-layers (dir keep expire-time)
+  (when (file-directory-p dir)
+    (let ((cutoff (cond ((equal expire-time "never") nil)
+                        ((or (null expire-time) (equal expire-time "now")) (current-time))
+                        (t (condition-case nil (date-to-time expire-time)
+                             (error (current-time)))))))
+      (when cutoff
+        (dolist (path (directory-files dir t "\\`graph-[0-9a-f]+\\.graph\\'"))
+          (when (and (not (member path keep))
+                     (not (time-less-p cutoff
+                                       (file-attribute-modification-time (file-attributes path)))))
+            (ngit-delete-file path)))))))
+
+(defun ngit-commit-graph--write-split (repo object-dir commits layers split multiple max-commits
+                                           changed-paths max-new-filters filters expire-time)
   (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
-         (chain-file (expand-file-name "commit-graph-chain" dir))
-         (old-hashes (ngit-commit-graph--split-hashes object-dir))
-         (base-hashes (unless replace old-hashes))
-         (base-oids nil) (base-count 0)
-         (old (make-hash-table :test 'equal)) all-commits new data hash path)
-    (dolist (hash base-hashes)
-      (let ((layer-oids (ngit-commit-graph--file-oids
-                         (expand-file-name (concat "graph-" hash ".graph") dir)
-                         base-count (length base-oids) (seq-take base-hashes base-count))))
-        (setq base-oids (append base-oids layer-oids))
-        (setq base-count (1+ base-count))))
-    (dolist (oid base-oids) (puthash oid t old))
-    (setq new (seq-filter (lambda (entry) (not (gethash (car entry) old))) selected))
-    (when new
-      (setq all-commits
-            (ngit-commit-graph--commits repo
-                                        (append base-oids (mapcar #'car new)) t nil))
-      (setq data (ngit-commit-graph--make repo new all-commits base-oids base-hashes changed-paths)
-            hash (ngit-hex (substring data (- (length data) ngit-hash-raw)))
-            path (expand-file-name (concat "graph-" hash ".graph") dir))
-      (ngit-create-directory dir t)
-      (ngit-commit-graph--write-locked repo path data)
-      (ngit-commit-graph--write-locked repo chain-file
-                                       (concat (mapconcat #'identity (append base-hashes (list hash)) "\n") "\n"))
-      (when replace
-        (let ((monolithic (expand-file-name "info/commit-graph" object-dir)))
-          (when (file-exists-p monolithic) (ngit-delete-file monolithic)))
-        (dolist (old-hash old-hashes)
-          (let ((old-path (expand-file-name (concat "graph-" old-hash ".graph") dir)))
-            (when (and (not (equal old-path path)) (file-exists-p old-path))
-              (ngit-delete-file old-path))))))))
+         (chain (expand-file-name "commit-graph-chain" dir))
+         (mono (expand-file-name "info/commit-graph" object-dir))
+         (remaining (unless (eq split 'replace) (reverse layers)))
+         (old (make-hash-table :test 'equal)))
+    (dolist (layer remaining)
+      (dolist (oid (nth 2 layer)) (puthash oid t old)))
+    (let* ((new (seq-remove (lambda (entry) (gethash (car entry) old)) commits))
+           (size (length new)))
+      (when new
+        (when (eq split 'merge)
+          (while (and remaining
+                      (or (<= (length (nth 2 (car remaining))) (* size multiple))
+                          (and (> max-commits 0) (> size max-commits))))
+            (let ((oids (nth 2 (pop remaining))))
+              (setq size (+ size (length oids)))
+              (dolist (oid oids) (remhash oid old)))))
+        (let* ((base (nreverse remaining))
+               (base-hashes (mapcar #'car base))
+               (base-oids (apply #'append (mapcar (lambda (layer) (nth 2 layer)) base)))
+               (merged (ngit-commit-graph--commits
+                        repo (append (mapcar #'car commits)
+                                     (apply #'append
+                                            (mapcar (lambda (layer) (nth 2 layer))
+                                                    (unless (eq split 'replace) layers))))
+                        t))
+               (new (seq-remove (lambda (entry) (gethash (car entry) old)) merged))
+               (data (ngit-commit-graph--make repo new merged base-oids base-hashes
+                                              changed-paths max-new-filters filters))
+               (hash (ngit-hex (substring data (- (length data) ngit-hash-raw))))
+               (path (expand-file-name (concat "graph-" hash ".graph") dir))
+               (keep (list path)))
+          (ngit-create-directory dir t)
+          (dolist (layer base)
+            (let* ((old-path (nth 1 layer))
+                   (layer-path (expand-file-name (concat "graph-" (car layer) ".graph") dir)))
+              (when (equal old-path mono)
+                (ngit-commit-graph--write-locked
+                 repo layer-path (ngit-native-read-file mono (ngit-native-file-size mono))))
+              (push layer-path keep)))
+          (ngit-commit-graph--write-locked repo path data)
+          (ngit-commit-graph--write-locked
+           repo chain (concat (mapconcat #'identity (append base-hashes (list hash)) "\n") "\n"))
+          (when (file-exists-p mono) (ngit-delete-file mono))
+          (ngit-commit-graph--expire-layers dir keep expire-time))))))
 
 (defun ngit-commit-graph--verify-split (object-dir shallow)
   (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
@@ -391,15 +441,23 @@
             (setq i (1+ i))))))
     failure))
 
-(defun ngit-commit-graph--commits (repo &optional roots use-roots direct)
-  (let ((roots (if use-roots roots
-                 (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo)))))
+(defun ngit-commit-graph--commits (repo &optional roots use-roots)
+  (let ((pending (if use-roots (copy-sequence roots)
+                   (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo)))))
         (seen (make-hash-table :test 'equal)) commits)
-    (dolist (oid (if direct roots (ngit-pack-reachable repo roots)))
-      (unless (gethash oid seen)
-        (puthash oid t seen)
-        (let ((obj (ngit-read-object repo (ngit-unhex oid))))
-          (when (eq (car obj) 'commit) (push (cons oid (cdr obj)) commits)))))
+    (while pending
+      (let ((oid (pop pending)))
+        (unless (gethash oid seen)
+          (puthash oid t seen)
+          (let ((obj (ngit-read-object repo (ngit-unhex oid))))
+            (cond
+             ((eq (car obj) 'commit)
+              (push (cons oid (cdr obj)) commits)
+              (dolist (parent (ngit-header-all (ngit-parse-commit (cdr obj)) "parent"))
+                (push parent pending)))
+             ((eq (car obj) 'tag)
+              (let ((target (ngit-peel repo oid nil t)))
+                (when target (push target pending)))))))))
     (sort commits (lambda (a b) (string< (car a) (car b))))))
 
 (defun ngit-commit-graph--packed-commit-oids (repo)
@@ -411,7 +469,28 @@
           (push (ngit-hex (aref record 8)) oids))))
     (delete-dups oids)))
 
-(defun ngit-commit-graph--make (repo commits &optional all-commits base-oids base-hashes changed-paths)
+(defun ngit-commit-graph--old-filters (layers)
+  (let ((filters (make-hash-table :test 'equal)))
+    (dolist (layer layers)
+      (let* ((path (nth 1 layer))
+             (data (ngit-native-read-file path (ngit-native-file-size path)))
+             bidx bdat (offset 0) (i 0))
+        (dotimes (j (aref data 6))
+          (let ((at (+ 8 (* 12 j))))
+            (pcase (substring data at (+ at 4))
+              ("BIDX" (setq bidx (ngit-commit-graph--read-u64 data (+ at 4))))
+              ("BDAT" (setq bdat (ngit-commit-graph--read-u64 data (+ at 4)))))))
+        (when (and bidx bdat)
+          (setq bdat (+ bdat 12))
+          (dolist (oid (nth 2 layer))
+            (let ((next (ngit-commit-graph--read-u32 data (+ bidx (* 4 i)))))
+              (when (> next offset)
+                (puthash oid (substring data (+ bdat offset) (+ bdat next)) filters))
+              (setq offset next i (1+ i)))))))
+    filters))
+
+(defun ngit-commit-graph--make (repo commits &optional all-commits base-oids base-hashes
+                                          changed-paths max-new-filters filters)
   (let* ((count (length commits)) (index (make-hash-table :test 'equal))
          (headers (make-hash-table :test 'equal)) (times (make-hash-table :test 'equal))
          (gens (make-hash-table :test 'equal)) (corrected-times (make-hash-table :test 'equal))
@@ -463,19 +542,31 @@
           (puthash oid corrected-date corrected-times)
           (setq gda (concat gda (ngit-commit-graph--u32 corrected)))))
       (when changed-paths
-        (let ((offset 0))
-          (setq bdat (concat (ngit-commit-graph--u32 1)
-                             (ngit-commit-graph--u32 7)
-                             (ngit-commit-graph--u32 10)))
+        (setq bdat (concat (ngit-commit-graph--u32 1)
+                           (ngit-commit-graph--u32 7)
+                           (ngit-commit-graph--u32 10)))
+        (let* ((offset 0)
+               (remaining (or max-new-filters -1))
+               (filters (or filters (make-hash-table :test 'equal)))
+               (ordered (and (>= remaining 0)
+                             (sort (copy-sequence commits)
+                                   (lambda (a b)
+                                     (< (corrected-time (car a))
+                                        (corrected-time (car b))))))))
+          (dolist (entry (or ordered commits))
+            (let ((oid (car entry)))
+              (when (and (/= remaining 0) (not (gethash oid filters)))
+                (let* ((headers-for-commit (gethash oid headers))
+                       (tree (car headers-for-commit))
+                       (parent (cadr headers-for-commit))
+                       (old-tree (and parent (ngit-commit-graph--tree-for repo parent)))
+                       (paths (mapcar (lambda (change) (aref change 0))
+                                      (ngit-diff-trees repo (and old-tree (ngit-unhex old-tree))
+                                                       (ngit-unhex tree)))))
+                  (puthash oid (ngit-commit-graph--bloom-filter paths) filters)
+                  (setq remaining (1- remaining))))))
           (dolist (entry commits)
-            (let* ((oid (car entry)) (headers-for-commit (gethash oid headers))
-                   (tree (car headers-for-commit))
-                   (parent (cadr headers-for-commit))
-                   (old-tree (and parent (ngit-commit-graph--tree-for repo parent)))
-                   (paths (mapcar (lambda (change) (aref change 0))
-                                  (ngit-diff-trees repo (and old-tree (ngit-unhex old-tree))
-                                                   (ngit-unhex tree))))
-                   (filter (ngit-commit-graph--bloom-filter paths)))
+            (let ((filter (gethash (car entry) filters "")))
               (setq offset (+ offset (length filter))
                     bidx (concat bidx (ngit-commit-graph--u32 offset))
                     bdat (concat bdat filter))))))
@@ -509,6 +600,38 @@
              (data (concat header table fanout oidl cdat gda bidx bdat base-data)))
         (concat data (ngit-native-hash data))))))
 
+(defun ngit-commit-graph--write-roots (repo object-dir source)
+  (pcase source
+    ('reachable (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo))))
+    ((or 'stdin-commits 'stdin-packs)
+     (let* ((input (ngit-native-read-stdin))
+            (lines (and (> (length input) 0) (split-string input "\n")))
+            (packdir (expand-file-name "pack" object-dir))
+            roots)
+       (when (and lines (string-suffix-p "\n" input))
+         (setq lines (butlast lines)))
+       (dolist (line lines)
+         (if (eq source 'stdin-commits)
+             (progn
+               (unless (ngit-hex-p line ngit-hash-hex)
+                 (ngit--die-with 1 "error: unexpected non-hex object ID: %s" line))
+               (let ((obj (condition-case nil (ngit-read-object repo (ngit-unhex line))
+                            (error nil))))
+                 (unless obj (ngit--die-with 1 "error: invalid object: %s" line))
+                 (when (memq (car obj) '(commit tag))
+                   (push (downcase line) roots))))
+           (let* ((index (expand-file-name line packdir))
+                  (pack (and (string-suffix-p ".idx" index)
+                             (concat (substring index 0 -4) ".pack"))))
+             (unless (and pack (file-exists-p index) (file-exists-p pack))
+               (ngit--die-with 1 "error: error adding pack %s"
+                               (file-relative-name index (ngit-repo-toplevel repo))))
+             (dolist (record (ngit-pack--scan pack))
+               (when (eq (aref record 6) 'commit)
+                 (push (ngit-hex (aref record 8)) roots))))))
+       roots))
+    (_ (ngit-commit-graph--packed-commit-oids repo))))
+
 (defun ngit-cmd-commit-graph (repo args)
   "Handle the commit-graph subcommands supported by ngit."
   (let ((sub (pop args)))
@@ -519,28 +642,32 @@
     (cond
      ((equal sub "write")
       (catch 'ngit-commit-graph-write-skip
-       (let ((source nil) (roots nil) (append-graph nil) (changed-paths nil)
+       (let ((append-graph nil) (changed-paths nil)
             (changed-paths-set nil)
-            (split nil) (split-replace nil)
+            split sources
+            (size-multiple 2) (max-commits 0) expire-time
             (max-new-filters nil)
             (object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil))
         (while args
           (let ((arg (pop args)))
-            (cond ((or (member arg '("--reachable" "--stdin-commits"))
-                       (and (string-prefix-p "--" arg) (> (length arg) 2)
-                            (or (string-prefix-p (substring arg 2) "reachable")
-                       (string-prefix-p (substring arg 2) "stdin-commits")
-                       (string-prefix-p (substring arg 2) "stdin-packs"))))
-                   (let ((mode (cond ((string-prefix-p (substring arg 2) "reachable") 'reachable)
-                                     ((string-prefix-p (substring arg 2) "stdin-packs") 'stdin-packs)
-                                     (t 'stdin-commits))))
-                     (when (and source (not (eq source mode)))
-                       (ngit--die-with 128 "fatal: use at most one of --reachable, --stdin-commits, or --stdin-packs"))
-                     (setq source mode)))
-                  ((or (equal arg "--no-reachable") (equal arg "--no-stdin-commits")
-                       (equal arg "--no-stdin-packs"))
-                   (setq source nil))
+            (cond
+                  ((member arg '("--reachable" "--stdin-commits" "--stdin-packs"))
+                   (cl-pushnew (intern (substring arg 2)) sources))
+                  ((member arg '("--no-reachable" "--no-stdin-commits" "--no-stdin-packs"))
+                   (setq sources (delq (intern (substring arg 5)) sources)))
+                  ((and (string-prefix-p "--" arg) (> (length arg) 2)
+                        (seq-some (lambda (name) (string-prefix-p arg name))
+                                  '("--reachable" "--stdin-commits" "--stdin-packs")))
+                   (let ((matches (seq-filter (lambda (name) (string-prefix-p arg name))
+                                              '("--reachable" "--stdin-commits" "--stdin-packs"))))
+                     (when (cdr matches)
+                       (ngit-native-write-stderr
+                        (format "error: ambiguous option: %s (could be --stdin-commits or --stdin-packs)\n"
+                                (substring arg 2)))
+                       (ngit--emit ngit-commit-graph--write-usage)
+                       (ngit--die-with 129 ""))
+                     (cl-pushnew (intern (substring (car matches) 2)) sources)))
                   ((or (equal arg "--append")
                        (and (string-prefix-p "--" arg) (> (length arg) 2)
                             (string-prefix-p (substring arg 2) "append")))
@@ -554,25 +681,32 @@
                    (setq changed-paths nil changed-paths-set t))
                   ((or (equal arg "--max-new-filters")
                        (string-prefix-p "--max-new-filters=" arg))
-                   (setq max-new-filters
-                         (if (string-match "=" arg)
-                             (substring arg (1+ (string-match "=" arg)))
-                           (or (pop args) "0"))))
+                   (let ((value (if (string-match "=" arg)
+                                    (substring arg (1+ (match-beginning 0)))
+                                  (pop args))))
+                     (unless value
+                       (ngit-cli-options--missing-option-value
+                        "commit-graph" "--max-new-filters"))
+                     (setq max-new-filters (string-to-number value))))
                   ((equal arg "--no-max-new-filters") (setq max-new-filters nil))
-                  ((member arg '("--max-commits" "--size-multiple" "--expire-time"))
-                   (unless args
-                     (ngit-native-write-stderr (ngit-commit-graph--write-usage))
-                     (ngit--die-with 129 ""))
-                   (pop args))
-                  ((or (string-prefix-p "--max-commits=" arg)
-                       (string-prefix-p "--size-multiple=" arg)
-                       (string-prefix-p "--expire-time=" arg)) nil)
-                  ((member arg '("--no-max-commits" "--no-size-multiple" "--no-expire-time")) nil)
-                  ((or (equal arg "--split")
-                       (equal arg "--split=no-merge"))
-                   (setq split t split-replace nil))
-                  ((equal arg "--split=replace")
-                   (setq split t split-replace t))
+                  ((string-match "\\`--\\(max-commits\\|size-multiple\\|expire-time\\)\\(?:=\\(.*\\)\\)?\\'" arg)
+                   (let* ((option (match-string 1 arg))
+                          (value (or (match-string 2 arg) (pop args))))
+                     (unless value
+                       (ngit-cli-options--missing-option-value
+                        "commit-graph" (concat "--" option)))
+                     (pcase option
+                       ("max-commits" (setq max-commits (string-to-number value)))
+                       ("size-multiple" (setq size-multiple (string-to-number value)))
+                       ("expire-time" (setq expire-time value)))))
+                  ((equal arg "--no-max-commits") (setq max-commits 0))
+                  ((equal arg "--no-size-multiple") (setq size-multiple 0))
+                  ((equal arg "--no-expire-time") (setq expire-time nil))
+                  ((equal arg "--split") (setq split 'merge))
+                  ((equal arg "--split=no-merge") (setq split 'no-merge))
+                  ((equal arg "--split=replace") (setq split 'replace))
+                  ((string-prefix-p "--split=" arg)
+                   (ngit--die "fatal: unrecognized --split argument, %s" (substring arg 8)))
                   ((member arg '("--progress" "--no-progress")) nil)
                   ((equal arg "--no-split") (setq split nil))
                   ((string-prefix-p "--object-dir=" arg)
@@ -600,90 +734,40 @@
                   (t
                    (ngit-native-write-stderr ngit-commit-graph--write-usage)
                    (ngit--die-with 129 "")))))
+        (when (cdr sources)
+          (ngit--die "fatal: use at most one of --reachable, --stdin-commits, or --stdin-packs"))
+        (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
+          (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
         (let* ((graph-path (expand-file-name "info/commit-graph" object-dir))
-               (old-oids (and append-graph (ngit-commit-graph--file-oids graph-path))))
-        (let ((diagnostic (ngit-commit-graph--fanout-diagnostic graph-path)))
+               (diagnostic (ngit-commit-graph--fanout-diagnostic graph-path))
+               (layers (ngit-commit-graph--layers object-dir))
+               (source (car sources))
+               (roots (ngit-commit-graph--write-roots repo object-dir source)))
           (when diagnostic
             (ngit-native-write-stderr diagnostic)
-            (throw 'ngit-commit-graph-write-skip 0)))
-        (unless changed-paths-set
-          (setq changed-paths
-                (or (ngit-commit-graph--has-chunk-p graph-path "BIDX")
-                    (seq-some
-                     (lambda (hash)
-                       (ngit-commit-graph--has-chunk-p
-                        (expand-file-name
-                         (concat "info/commit-graphs/graph-" hash ".graph") object-dir)
-                        "BIDX"))
-                     (ngit-commit-graph--split-hashes object-dir)))))
-        (ignore max-new-filters)
-        (when old-oids
-          (setq roots (append old-oids roots))
-          (unless source
-            (setq source 'append
-                  roots (append roots (ngit-commit-graph--packed-commit-oids repo)))))
-        ;; Without an explicit source, Git writes commits stored in packs.
-        ;; It does not walk refs to include loose commits.
-        (unless source
-          (setq source 'packed
-                roots (ngit-commit-graph--packed-commit-oids repo)))
-        (when source
-          (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
-            (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
-          (when (eq source 'stdin-commits)
-            (let ((input (ngit-native-read-stdin)))
-              (dolist (line (split-string input "\n" t))
-                (let ((oid (string-trim line)))
-                  (unless (ngit-hex-p oid ngit-hash-hex)
-                    (ngit--die-with 1 "error: unexpected non-hex object ID: %s" oid))
-                  (unless (and (ngit-object-exists-p repo (ngit-unhex oid))
-                               (eq (car (ngit-read-object repo (ngit-unhex oid))) 'commit))
-                    (ngit--die-with 1 "error: invalid object: %s" oid))
-                  (push (downcase oid) roots)))
-              (setq roots (nreverse roots))))
-          (when (eq source 'stdin-packs)
-            (let ((packdir (expand-file-name "pack" object-dir))
-                  (input (ngit-native-read-stdin)))
-              (dolist (line (split-string input "\n" t))
-                (let* ((name (string-trim line))
-                       (index (expand-file-name name packdir))
-                       (pack (if (string-suffix-p ".idx" index)
-                                 (concat (substring index 0 -4) ".pack") index)))
-                  (unless (file-exists-p pack)
-                    (ngit--die-with 1 "error: error adding pack %s"
-                                    (file-relative-name index (ngit-repo-toplevel repo))))
-                  (dolist (record (ngit-pack--scan pack))
-                    (when (eq (aref record 6) 'commit)
-                      (push (ngit-hex (aref record 8)) roots)))))
-              (setq roots (nreverse roots))))
-          (let* ((commits (ngit-commit-graph--commits repo roots
-                                                       (memq source '(stdin-commits stdin-packs packed append))
-                                                       (memq source '(stdin-packs packed append))))
-                 (data (and (not split) (ngit-commit-graph--make repo commits nil nil nil changed-paths))))
+            (throw 'ngit-commit-graph-write-skip 0))
+          (when append-graph
+            (setq roots (append roots (apply #'append (mapcar (lambda (layer) (nth 2 layer)) layers)))))
+          (unless changed-paths-set
+            (setq changed-paths
+                  (seq-some (lambda (layer)
+                              (ngit-commit-graph--has-chunk-p (nth 1 layer) "BIDX"))
+                            layers)))
+          (let ((commits (ngit-commit-graph--commits repo roots t))
+                (filters (and changed-paths (ngit-commit-graph--old-filters layers))))
             (when commits
               (if split
-                  (let ((existing (ngit-commit-graph--file-oids graph-path)))
-                    (unless (or (and append-graph
-                                     (null (ngit-commit-graph--split-hashes object-dir))
-                                     (null existing))
-                                (and existing (not split-replace)
-                                     (seq-every-p
-                                      (lambda (entry) (member (car entry) existing))
-                                      commits)))
-                      (ngit-commit-graph--write-split
-                       repo object-dir commits changed-paths split-replace)))
-                (ngit-commit-graph--write-locked repo graph-path data))
-          ;; A successful monolithic write supersedes the split chain. Remove
-          ;; the chain first so readers never follow layers being retired.
-          (when (and commits (not split))
-            (let* ((split-dir (expand-file-name "info/commit-graphs" object-dir))
-                   (chain (expand-file-name "commit-graph-chain" split-dir)))
-              (when (file-exists-p chain) (ngit-delete-file chain))
-              (when (file-directory-p split-dir)
-                (dolist (path (directory-files split-dir t
-                                               "\\`graph-[0-9a-f]+\\.graph\\'"))
-                  (ngit-delete-file path))))))))
-        0))))
+                  (ngit-commit-graph--write-split
+                   repo object-dir commits layers split size-multiple max-commits changed-paths
+                   max-new-filters filters expire-time)
+                (ngit-commit-graph--write-locked
+                 repo graph-path (ngit-commit-graph--make repo commits nil nil nil changed-paths
+                                                         max-new-filters filters))
+                (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
+                       (chain (expand-file-name "commit-graph-chain" dir)))
+                  (when (file-exists-p chain) (ngit-delete-file chain))
+                  (ngit-commit-graph--expire-layers dir nil expire-time))))))
+        0)))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil)

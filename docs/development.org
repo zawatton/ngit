@@ -766,6 +766,11 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | unpack-objects | Write complete entries as they arrive. A truncated stream reports early EOF, leaving earlier objects loose except in a dry run. |
 | unpack-objects | Read the checksum at the end of the last entry. A missing or bad checksum is diagnosed after writing entries. Write the bytes buffered past the checksum to stdout. |
 | update-server-info | List local pack/index pairs regardless of basename. Keep the old order for surviving entries when every entry still exists. Otherwise start with newest packs, breaking ties by index directory order. Force uses this fresh order and rewrites metadata even when the contents match. |
+| commit-graph write | Select one active source after option parsing. The default reads packed commits. Stdin packs name indexes. Include parents even if they are loose. Append also selects commits from the existing graph. |
+| commit-graph write | Split writes exclude commits already in a valid base. Merge tip layers while their size is at most the new layer size times the size multiple, or while the new layer exceeds the maximum. No-merge keeps the base layers, and replace rebuilds from the selected commits. |
+| commit-graph write | A split write with no new commits keeps the existing graph unless replace was requested. When retaining a monolithic base, publish it as the first chain layer. |
+| commit-graph write | Reuse existing changed-path filters without counting them against the limit. Budget for new filters is allocated in ascending corrected commit time. Missing filters occupy zero bytes in the Bloom data chunk. |
+| merge-base | Warn on invalid graph fanout and still resolve ancestry using commit objects. |
 
 * Tests
 

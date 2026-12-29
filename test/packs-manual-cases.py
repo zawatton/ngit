@@ -123,6 +123,32 @@ def prepare_server_packs(repo, case):
         (objects / "info" / "packs").write_text(old_info, encoding="ascii")
 
 
+def prepare_graph(repo, case):
+    if case == "graph-filter-budget":
+        return
+    if case == "graph-filter-reuse":
+        run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
+                        "--max-new-filters=1"]).check_returncode()
+        return
+    if case == "graph-damaged-reader":
+        run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
+        path = Path(repo, ".git", "objects", "info", "commit-graph")
+        data = bytearray(path.read_bytes())
+        first_chunk = int.from_bytes(data[12:20], "big")
+        struct.pack_into(">I", data, first_chunk, 0x7FFFFFFF)
+        path.chmod(0o644)
+        path.write_bytes(data)
+        return
+    options = ["--split"] if case == "graph-append-chain" else []
+    run(GIT, repo, ["commit-graph", "write", "--reachable", *options]).check_returncode()
+    for i in range(2):
+        Path(repo, "graph-new").write_text(str(i), encoding="ascii")
+        run(GIT, repo, ["add", "graph-new"]).check_returncode()
+        date = f"{1700000200 + i} +0000"
+        run(GIT, repo, ["commit", "-qm", f"new graph commit {i}"],
+            env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
+
+
 def main():
     command_inputs = show_index_inputs() | unpack_inputs()
     outer = os.getcwd()
@@ -167,6 +193,10 @@ def main():
         if case.startswith("server-info-"):
             prepare_server_packs(ref, case)
             prepare_server_packs(ngit, case)
+        if case.startswith("graph-"):
+            prepare_graph(ref, case)
+            prepare_graph(ngit, case)
+            shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")
