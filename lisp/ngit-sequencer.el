@@ -284,7 +284,7 @@ COMMITTER is nil unless it takes the author's date."
 (defvar ngit-rebase-step-name nil
   "The todo command being picked, for its reflog message.")
 
-(defun ngit-seq-commit (repo hex action message &optional quiet rebase continued template replay-tree)
+(defun ngit-seq-commit (repo hex action message &optional quiet rebase continued template replay-tree sign-option sign-key sign-kind)
   "Commit the current index, preserving the picked author and date."
   (catch 'ngit-seq-commit-result
    (let* ((head (ngit-resolve-ref repo "HEAD"))
@@ -399,7 +399,8 @@ COMMITTER is nil unless it takes the author's date."
                            tree (if continued (ngit-seq-clean-message message) message)
                            nil quiet nil index-file
                            (or (cdr dates) (ngit-ident repo "COMMITTER")) author
-                           nil (and continued rebase) (not continued) (not continued)))
+                           nil (and continued rebase) (not continued) (not continued)
+                           sign-option sign-key sign-kind))
       (when (and continued rebase)
         (ngit-seq-run-rebase-commit-hook repo "post-commit" index-file author))
       (if continued
@@ -572,7 +573,9 @@ when the command fails before committing; return 2."
         0))
      (t (ngit-seq-commit repo hex action
                          (if cleanup (ngit-seq-cleanup cleanup message) message)
-                         rebase rebase nil nil (plist-get result :tree)))))))
+                         rebase rebase nil nil (plist-get result :tree)
+                         (plist-get opts :sign-option) (plist-get opts :sign-key)
+                         (and (not rebase) (intern action))))))))
 
 (defconst ngit-seq-empty-advice
   "The previous cherry-pick is now empty, possibly due to conflict resolution.\nIf you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\nOtherwise, please use 'git ")
@@ -643,6 +646,10 @@ when the command fails before committing; return 2."
                        (setq start (match-end 0)))
                      (nreverse out))
             :cleanup (value "default-msg-cleanup")
+            :sign-option (let ((sign (value "gpg-sign")))
+                           (cond ((equal sign "false") 'no) (sign 'yes)))
+            :sign-key (let ((sign (value "gpg-sign")))
+                        (and sign (not (member sign '("" "false"))) sign))
             :rerere (cond ((true "allow-rerere-auto") t)
                           ((value "allow-rerere-auto") 'no))))))
 
@@ -658,6 +665,9 @@ when the command fails before committing; return 2."
       (when (plist-get opts :drop) (add "drop-redundant-commits" "true"))
       (when (plist-get opts :keep) (add "keep-redundant-commits" "true"))
       (when (plist-get opts :signoff) (add "signoff" "true"))
+      (when (memq (plist-get opts :sign-option) '(yes no))
+        (add "gpg-sign" (if (eq (plist-get opts :sign-option) 'no)
+                            "false" (or (plist-get opts :sign-key) ""))))
       (when (plist-get opts :record) (add "record-origin" "true"))
       (when (plist-get opts :ff) (add "allow-ff" "true"))
       (when (plist-get opts :mainline)
@@ -753,10 +763,10 @@ when the command fails before committing; return 2."
     (ngit--option-help "cherry-pick"))
   (let ((opts nil) (control nil) (revisions nil)
         (pick (equal action "cherry-pick"))
-        (empty nil) (reference 'config) (cleanup nil))
+        (empty nil) (reference 'config) (cleanup nil) (sign-option nil) (sign-key nil))
     (while args
-      (setq args (ngit--short-options args (and (equal action "cherry-pick") action)
-                                      "nxse" "mX" nil))
+      (setq args (ngit--short-options args action "nxse" "mX"
+                                      '((?S . "--gpg-sign"))))
       (let* ((arg (pop args)) value)
         (when (string-match "\\`\\(--\\(?:mainline\\|strategy\\|strategy-option\\|cleanup\\|empty\\)\\)=" arg)
           (setq value (substring arg (match-end 0))
@@ -777,7 +787,7 @@ when the command fails before committing; return 2."
          ((equal arg "--no-edit") (setq opts (plist-put opts :edit 'no)))
          ((equal arg "--rerere-autoupdate") (setq opts (plist-put opts :rerere t)))
          ((equal arg "--no-rerere-autoupdate") (setq opts (plist-put opts :rerere 'no)))
-         ((equal arg "--no-gpg-sign") nil)
+         ((equal arg "--no-gpg-sign") (setq sign-option 'no sign-key nil))
          ((and pick (equal arg "--ff")) (setq opts (plist-put opts :ff t)))
          ((and pick (equal arg "--no-ff")) (setq opts (plist-put opts :ff nil)))
          ((and pick (equal arg "--allow-empty")) (setq opts (plist-put opts :allow-empty t)))
@@ -796,6 +806,9 @@ when the command fails before committing; return 2."
           (unless (member value '("stop" "drop" "keep"))
             (ngit--die-with 129 "error: invalid value for '--empty': '%s'" value))
           (setq empty value))
+         ((member arg '("-S" "--gpg-sign")) (setq sign-option 'yes sign-key nil))
+         ((string-prefix-p "--gpg-sign=" arg)
+          (setq sign-option 'yes sign-key (substring arg (length "--gpg-sign="))))
          ((and (not pick) (equal arg "--reference")) (setq reference t))
          ((and (not pick) (equal arg "--no-reference")) (setq reference nil))
          ((member arg '("-m" "--mainline"))
@@ -820,6 +833,8 @@ when the command fails before committing; return 2."
       (setq opts (plist-put opts :drop (equal empty "drop")))
       (when (equal empty "keep") (setq opts (plist-put opts :keep t))))
     (when (plist-get opts :keep) (setq opts (plist-put opts :allow-empty t)))
+    (setq opts (plist-put opts :sign-option sign-option))
+    (setq opts (plist-put opts :sign-key sign-key))
     (ngit-seq--check-options repo action opts control empty cleanup)
     (unless control
       (setq opts (plist-put opts :cleanup

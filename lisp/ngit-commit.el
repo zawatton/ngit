@@ -1380,7 +1380,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 
 (defun ngit--finish-commit (repo head parents tree message amend quiet lock index-file
                                    committer author &optional no-post-rewrite no-post-commit
-                                   no-hook-author no-state-cleanup sign-option sign-key)
+                                   no-hook-author no-state-cleanup sign-option sign-key sign-kind)
   (let* ((body (concat "tree " (ngit-hex tree) "\n"
                        (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
                        "author " author "\n"
@@ -1393,7 +1393,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                          (ngit-config-bool repo "commit.gpgSign" nil)))
                    (progn
                      (require 'ngit-sign)
-                     (ngit-sign--commit-data repo body sign-key))
+                     (ngit-sign--commit-data repo body sign-key sign-kind))
                  body))
          (hex (ngit-hex (ngit-write-object repo "commit" body)))
          (first-line (substring message 0 (or (ngit--byte-pos message ?\n 0) (length message))))
