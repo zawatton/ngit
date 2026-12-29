@@ -58,20 +58,20 @@ Use ngit's ls-remote implementation for non-local URLs."
              (end-hex (ngit-rev-parse repo end))
              (start-obj (ngit-read-object repo (ngit-unhex start-hex)))
              (start-parsed (ngit-parse-commit (cdr start-obj)))
-             (start-author (ngit--split-ident (ngit-header start-parsed "author")))
+             (start-author (ngit--split-ident (ngit-header start-parsed "committer")))
              (start-subject (car (split-string (plist-get start-parsed :message) "\n")))
              (start-date (ngit-show-date (nth 1 start-author) (nth 2 start-author) '(iso)))
              (remote-match (ngit-request-pull--remote-has-end-p repo url end end-hex)))
         (let* ((obj (ngit-read-object repo (ngit-unhex end-hex)))
                (parsed (ngit-parse-commit (cdr obj)))
-               (author (ngit--split-ident (ngit-header parsed "author")))
+               (author (ngit--split-ident (ngit-header parsed "committer")))
                (subject (car (split-string (plist-get parsed :message) "\n")))
                (date (ngit-show-date (nth 1 author) (nth 2 author) '(iso))))
           (ngit--emit
            (format "The following changes since commit %s:\n\n  %s (%s)\n\n"
                    start-hex start-subject start-date)
            (format "are available in the Git repository at:\n\n  %s %s\n\n"
-                   url end)
+                   url (if (equal end "HEAD") "" end))
            (format "for you to fetch changes up to %s:\n\n  %s (%s)\n\n"
                    end-hex subject date)
            "----------------------------------------------------------------\n")
