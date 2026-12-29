@@ -259,12 +259,21 @@ def one(seed, case, ngit, git, home, keep):
             ref_url = "git://127.0.0.1:%d/ref-remote.git" % port
             ngit_url = "git://127.0.0.1:%d/ngit-remote.git" % port
             work = os.path.join(root, "work")
-            ref = run([sys.executable, REAP, git, "-C", work, command, *options,
-                       ref_url, "refs/heads/" + branch + ":refs/heads/" + branch],
+            default_mode = rng.choice([None, "nothing", "matching", "current",
+                                       "upstream", "simple"])
+            ref_args = [sys.executable, REAP, git, "-C", work]
+            ngit_args = [ngit, "-C", work]
+            if default_mode:
+                ref_args.extend(["-c", "push.default=" + default_mode])
+                ngit_args.extend(["-c", "push.default=" + default_mode])
+            ref_args.extend([command, *options, ref_url])
+            ngit_args.extend([command, *options, ngit_url])
+            if default_mode is None:
+                ref_args.append("refs/heads/" + branch + ":refs/heads/" + branch)
+                ngit_args.append("refs/heads/" + branch + ":refs/heads/" + branch)
+            ref = run(ref_args,
                       client_env)
-            ngit_run = run([ngit, "-C", work, command, *options,
-                            ngit_url, "refs/heads/" + branch + ":refs/heads/" + branch],
-                           native_env)
+            ngit_run = run(ngit_args, native_env)
             ref_dir = os.path.join(root, "ref-remote.git")
             ngit_dir = os.path.join(root, "ngit-remote.git")
             same_state = (directory_snapshot(ref_dir) == directory_snapshot(ngit_dir)
