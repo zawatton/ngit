@@ -1030,6 +1030,27 @@ for one whose index is not needed either."
       (puthash (aref record 8) record by-oid)
       (when unpack-entry (funcall unpack-entry (aref record 6) (aref record 7))))))
 
+(defvar ngit-pack--index-input-limit nil
+  "Limit on bytes consumed while indexing the original pack input.")
+
+(defun ngit-pack--check-index-input-limit (position)
+  (when (and ngit-pack--index-input-limit (> position ngit-pack--index-input-limit))
+    (ngit--die "fatal: pack exceeds maximum allowed size (%d %s)"
+               ngit-pack--index-input-limit
+               (if (= ngit-pack--index-input-limit 1) "byte" "bytes"))))
+
+(defun ngit-pack--inflate-index-entry (path offset size)
+  (condition-case failure
+      (ngit-native-inflate-file path offset size)
+    (error
+     (when (and ngit-native--last-inflate-message
+                (> ngit-native--last-inflate-end ngit-pack--index-input-limit)
+                (string-match-p "inflate of .* failed (zlib -3)" (error-message-string failure)))
+       (ngit-native-write-stderr
+        (format "error: inflate: data stream error (%s)\n" ngit-native--last-inflate-message))
+       (ngit-pack--check-index-input-limit ngit-native--last-inflate-end))
+     (signal (car failure) (cdr failure)))))
+
 (defun ngit-pack--scan (path &optional object-format repo unpack-entry unpack-limit unpack-recover)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
@@ -1053,6 +1074,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
       (unless (and (string= (substring head 0 4) "PACK")
                    (= (ngit--be32 head 4) 2))
         (error "fatal: pack is not a version 2 pack file")))
+    (ngit-pack--check-index-input-limit 12)
     (when (and unpack-limit (< unpack-limit 12))
       (ngit--die "fatal: pack exceeds maximum allowed size"))
     (let* ((count (ngit--be32 head 8)) (position 12) records
@@ -1065,19 +1087,25 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                (_ (when (and unpack-limit (> data-at unpack-limit))
                     (ngit--die "fatal: pack exceeds maximum allowed size")))
                (inflated
-                (if unpack-recover
+                (progn
+                  (ngit-pack--check-index-input-limit data-at)
+                  (cond
+                   (unpack-recover
                     (condition-case failure
                         (ngit-native-inflate-file path data-at stored-size)
                       (error
                        (unless (funcall unpack-recover (error-message-string failure) data-at)
                          (signal (car failure) (cdr failure)))
-                       nil))
-                  (ngit-native-inflate-file path data-at stored-size))))
+                       nil)))
+                   (ngit-pack--index-input-limit
+                    (ngit-pack--inflate-index-entry path data-at stored-size))
+                   (t (ngit-native-inflate-file path data-at stored-size))))))
           (if (null inflated)
               (setq position ngit-native--last-inflate-end)
             (let* ((payload (car inflated)) (end (+ data-at (cdr inflated)))
                   (r (vector off end type stored-size payload (aref h 3)
                              nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
+              (ngit-pack--check-index-input-limit end)
               (when (and unpack-limit (> end unpack-limit))
                 (ngit--die "fatal: pack exceeds maximum allowed size"))
               (when unpack-entry
@@ -1094,6 +1122,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
       (unless unpack-entry
         (cond ((> (+ position hash-width) size) (error "fatal: early EOF"))
               ((< (+ position hash-width) size) (error "fatal: pack has junk at the end")))
+        (ngit-pack--check-index-input-limit (+ position hash-width))
         (let ((expected (ngit-native-read-bytes path position hash-width))
               (actual (if (equal algorithm ngit-hash-name)
                           (ngit-pack--sha1-file path position)
@@ -1444,16 +1473,15 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
               (progn
                 (ngit-pack--copy-stdin-raw fd)
                 (ngit-native-fd-close fd) (setq fd nil)
-                (when (and max-input-size
-                           (> (ngit-native-file-size tmp) max-input-size))
-                  (ngit--die "fatal: pack exceeds maximum allowed size (%d bytes)"
-                             max-input-size))
-                (when fix-thin (ngit-pack--fix-thin tmp repo))
+                (when fix-thin
+                  (let ((ngit-pack--index-input-limit max-input-size))
+                    (ngit-pack--fix-thin tmp repo)))
                 ;; Validate and build the index entirely under temporary
                 ;; names before publishing either file.
                 (let* ((result
                         (condition-case failure
-                            (ngit-pack--index-pack tmp tmp-idx)
+                            (let ((ngit-pack--index-input-limit (and (not fix-thin) max-input-size)))
+                              (ngit-pack--index-pack tmp tmp-idx))
                           (error
                            (let ((message (error-message-string failure)))
                              (if (string-match-p "inflate of .* failed (zlib -5)"
@@ -1466,33 +1494,19 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                                (if (string-match-p "inflate of .* failed (zlib -3)"
                                                    message)
                                    (if ngit-native--last-inflate-message
-                                       (if (and max-input-size
-                                                (> (ngit-native-file-size tmp)
-                                                   max-input-size))
-                                           (progn
-                                             (ngit-native-write-stderr
-                                              (format "error: inflate: data stream error (%s)\n"
-                                                      ngit-native--last-inflate-message))
-                                             (ngit--die
-                                              "fatal: pack exceeds maximum allowed size (%d bytes)"
-                                              max-input-size))
-                                         (progn
-                                           (ngit-native-write-stderr
-                                            (format "error: inflate: data stream error (%s)\n"
-                                                    ngit-native--last-inflate-message))
-                                           (ngit--die
-                                            "fatal: pack has bad object at offset %d: inflate returned -3"
-                                            (or ngit-pack--last-entry-offset 0))))
+                                       (progn
+                                         (ngit-native-write-stderr
+                                          (format "error: inflate: data stream error (%s)\n"
+                                                  ngit-native--last-inflate-message))
+                                         (ngit--die
+                                          "fatal: pack has bad object at offset %d: inflate returned -3"
+                                          (or ngit-pack--last-entry-offset 0)))
                                      (ngit--die "fatal: early EOF"))
                                  (signal (car failure) (cdr failure))))))))
                        (hex (car result))
                        (pack (expand-file-name (concat "pack-" hex ".pack") dir))
                        (idx (expand-file-name (concat "pack-" hex ".idx") dir))
                        (shared (ngit-repo-shared-mode repo)))
-                  (when (and max-input-size
-                             (> (ngit-native-file-size tmp) max-input-size))
-                    (ngit--die "fatal: pack exceeds maximum allowed size (%d bytes)"
-                               max-input-size))
                   (when shared
                     (dolist (file (list tmp tmp-idx))
                       (set-file-modes file (ngit-native-creation-mode #o444))
@@ -1507,7 +1521,8 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
             (when (file-exists-p tmp-idx) (ngit-delete-file tmp-idx))))
       (unless path (ngit--die "fatal: index-pack requires a pack file"))
       (let* ((idx (concat (substring path 0 -5) ".idx"))
-             (result (ngit-pack--index-pack path idx)))
+             (result (let ((ngit-pack--index-input-limit max-input-size))
+                       (ngit-pack--index-pack path idx))))
         (when rev-index (ngit-pack--write-reverse-index repo idx))
         (ngit-pack--keep path keep-message)
         (ngit--emit (car result) "\n")))

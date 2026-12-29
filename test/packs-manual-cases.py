@@ -110,6 +110,8 @@ def unpack_inputs():
         "index-pack-keep": body + trailer,
         "index-pack-keep-message": body + trailer,
         "index-pack-keep-existing": body + trailer,
+        "index-pack-limit-trailer": body + trailer,
+        "index-pack-limit-corrupt": damaged + hashlib.sha1(damaged).digest(),
         "index-pack-short-trailer": body + trailer[:-1],
         "index-pack-extra-bytes": body + trailer + b"extra",
         "index-pack-prefix": header + first + last[:-4],
@@ -274,7 +276,8 @@ def main():
             for repo in (ref, ngit):
                 run(GIT, repo, ["index-pack", "--stdin", "--keep=existing"],
                     command_inputs[case]).check_returncode()
-        if case in ("index-pack-prefix", "index-pack-short-trailer", "index-pack-extra-bytes"):
+        if case in ("index-pack-prefix", "index-pack-short-trailer", "index-pack-extra-bytes",
+                    "index-pack-limit-trailer", "index-pack-limit-corrupt"):
             for repo in (ref, ngit):
                 Path(repo, ".git", "objects", "pack", "truncated.pack").write_bytes(command_inputs[case])
         if case == "midx-bitmap-incomplete":
