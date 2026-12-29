@@ -224,6 +224,7 @@ unpack-strict-missing	unpack-objects --strict -q	retain an earlier blob but do n
 unpack-strict-malformed	unpack-objects --strict -q	report an invalid tree without writing it
 unpack-strict-dry-run	unpack-objects --strict -n -q	skip object link checks during a dry run
 gc-aggressive-deltas	gc --aggressive --quiet	choose fresh path-aware deltas and retain Git pack order for related objects
+gc-damaged-parent-loosening	gc --no-cruft --no-prune -q	loosen the packed commit omitted by the damaged graph before reporting its missing parent
 gc-partial-bare-sequence	gc -q	run GC after a deleting incremental repack and prune in a bare partial clone
 repack-geometric-midx-advertise	repack --geometric=2 --write-midx -q	advertise the existing packs twice when only loose objects are packed
 repack-geometric-midx-no-output	repack --geometric=2 --write-midx -q	advertise the existing packs twice when no new geometric pack is produced

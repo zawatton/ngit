@@ -306,7 +306,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
                  repo (ngit-pack-roots repo reflogs t))
               (ngit-pack-reachable repo (ngit-pack-roots repo reflogs t))))))
 
-(defun ngit-maint--check-repack-metadata (repo oids)
+(defun ngit-maint--check-repack-metadata (repo oids &optional on-missing-parent)
   (when (and (ngit-config-bool repo "core.multiPackIndex" t)
              (file-exists-p (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
              (null (ngit--midx-table repo)))
@@ -342,7 +342,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
                   (ngit-native-write-stderr
                    (format "warning: reflog of '%s' references pruned commits\n" (car log)))))
               (ngit--die "error: Could not read %s\nfatal: revision walk setup failed" bad-parent)))))))
-  (ngit-pack--check-selected-graph repo oids))
+  (ngit-pack--check-selected-graph repo oids on-missing-parent))
 
 (defun ngit-maint--protected-reachable (repo cutoff)
   "Return normal reachability plus recent loose objects and their closure."
@@ -703,15 +703,31 @@ Missing promised commits, trees, and tags have no local outgoing edges."
       (unless (or quiet reachable) (ngit--emit "Nothing new to pack.\n"))
       (or primary sha))))
 
+(declare-function ngit-commit-graph--failure-staging-closure "ngit-commit-graph"
+                  (repo path roots))
+
 (defun ngit-maint--repack-no-cruft (repo cutoff quiet window depth &optional delete)
   "Write unreachable objects from retiring packs loose if newer than CUTOFF."
   (let* ((reachable (ngit-maint--reachable repo t))
-         (_ (ngit-maint--check-repack-metadata repo reachable))
+         (failure
+          (catch 'ngit-maint--unavailable-parent
+            (ngit-maint--check-repack-metadata
+             repo reachable
+             (lambda (path parent)
+               (throw 'ngit-maint--unavailable-parent (cons path parent))))
+            nil))
+         (staging-reachable
+          (if failure
+              (condition-case nil
+                  (ngit-commit-graph--failure-staging-closure
+                   repo (car failure) (ngit-pack-roots repo t t))
+                (error reachable))
+            reachable))
          (retiring (ngit-maint--pack-files repo))
          (live (make-hash-table :test 'equal))
          (explode (make-hash-table :test 'equal))
          survivors)
-    (dolist (oid reachable) (puthash oid t live))
+    (dolist (oid staging-reachable) (puthash oid t live))
     (dolist (pack (ngit--all-packs repo))
       (let ((path (aref pack 0)))
         (if (not (member (file-name-sans-extension path) retiring))
@@ -732,6 +748,13 @@ Missing promised commits, trees, and tags have no local outgoing edges."
              (ngit-write-object repo (symbol-name (car object)) (cdr object) nil t)
              (ngit-native-set-file-times (ngit--loose-path repo oid) time)))))
      explode)
+    (when failure
+      ;; The writer opens its staging pack before discovering the missing
+      ;; commit. The failed walk leaves the unflushed staging file behind.
+      (let ((directory (expand-file-name "pack" (ngit--objects-dir repo))))
+        (ngit-repo-make-directory repo directory)
+        (ngit-pack--staging-file directory "tmp_pack_"))
+      (ngit--die "fatal: unable to read %s" (cdr failure)))
     (ngit-maint--repack repo t delete quiet reachable window depth)))
 
 (defun ngit-maint--promisor-pack-p (base)

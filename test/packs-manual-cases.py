@@ -385,6 +385,29 @@ def main():
                         run(GIT, repo, ["unpack-objects", "-q"], packfile.read_bytes()).check_returncode()
                     packdir.rmdir()
                     saved.rename(packdir)
+        if case == "gc-damaged-parent-loosening":
+            dated = dict(ENV, GIT_AUTHOR_DATE="@1700000100 +0000",
+                         GIT_COMMITTER_DATE="@1700000100 +0000")
+            for repo in (ref, ngit):
+                shutil.rmtree(repo)
+                Path(repo).mkdir()
+                run(GIT, repo, ["init", "-q", "-b", "main"]).check_returncode()
+                run(GIT, repo, ["config", "core.logAllRefUpdates", "false"]).check_returncode()
+                for name in ("original", "middle", "tip"):
+                    run(GIT, repo, ["-c", "maintenance.auto=false", "commit", "--allow-empty",
+                                    "-qm", name], env=dated).check_returncode()
+                run(GIT, repo, ["repack", "-adq"]).check_returncode()
+                run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
+                middle = run(GIT, repo, ["rev-parse", "HEAD~1"])
+                middle.check_returncode()
+                parent = bytes.fromhex(middle.stdout.decode().strip())
+                path = Path(repo, ".git", "objects", "info", "commit-graph")
+                data = bytearray(path.read_bytes())
+                data[data.index(parent) + len(parent) - 1] ^= 1
+                path.chmod(0o644)
+                path.write_bytes(data)
+                for pack_path in Path(repo, ".git", "objects", "pack").glob("*.pack"):
+                    os.utime(pack_path, (1600002000, 1600002000))
         if case == "repack-bitmap-includes-kept":
             dated = dict(ENV, GIT_AUTHOR_DATE="@1600003000 +0000",
                          GIT_COMMITTER_DATE="@1600003000 +0000")
@@ -685,7 +708,8 @@ def main():
         if case == "midx-missing-object-dir":
             a.stderr = a.stderr.replace(os.fsencode(ref), b"<repo>")
             b.stderr = b.stderr.replace(os.fsencode(ngit), b"<repo>")
-        if case in ("repack-incomplete-pack-bitmap", "index-pack-limit-stdin"):
+        if case in ("repack-incomplete-pack-bitmap", "index-pack-limit-stdin",
+                    "gc-damaged-parent-loosening"):
             # Temporary names differ by process. Compare the staged bytes too.
             def normalize_staging(files, objects):
                 names = []

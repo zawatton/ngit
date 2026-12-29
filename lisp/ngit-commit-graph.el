@@ -733,7 +733,44 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
               (puthash (ngit-hex oid) (ngit-hex tree) trees))))
     trees))
 
-(defun ngit-commit-graph--check-pack-trees (repo path oids)
+(defun ngit-commit-graph--failure-staging-closure (repo path roots)
+  "Walk cached commit edges to classify loose copies staged before failure.
+Only the classification uses graph metadata. Objects to copy are always
+read from their actual packs, and no pack can be retired on this path."
+  (let ((cached (make-hash-table :test 'equal))
+        (seen (make-hash-table :test 'equal))
+        (pending (copy-sequence roots))
+        commits trees)
+    (ngit-commit-graph--each-tree
+     path
+     (lambda (oid tree parents)
+       (puthash (ngit-hex oid) (cons (ngit-hex tree) (mapcar #'ngit-hex parents)) cached)))
+    (while pending
+      (let ((oid (pop pending)))
+        (unless (gethash oid seen)
+          (puthash oid t seen)
+          (let ((entry (gethash oid cached)))
+            (if entry
+                (progn
+                  (push oid commits)
+                  (when (ngit-object-exists-p repo (ngit-unhex (car entry)))
+                    (push (car entry) trees))
+                  (unless (ngit-shallow-p repo oid)
+                    (setq pending (append (cdr entry) pending))))
+              (let ((object (ngit-read-object repo (ngit-unhex oid))))
+                (pcase (car object)
+                  ('commit
+                   (push oid commits)
+                   (dolist (link (ngit-object-links object))
+                     (cond ((eq (car link) 'tree) (push (cdr link) trees))
+                           ((not (ngit-shallow-p repo oid)) (push (cdr link) pending)))))
+                  ('tag
+                   (push oid commits)
+                   (dolist (link (ngit-object-links object)) (push (cdr link) pending)))
+                  (_ (push oid trees)))))))))
+    (nconc commits (ngit-pack-reachable repo trees))))
+
+(defun ngit-commit-graph--check-pack-trees (repo path oids &optional on-missing-parent)
   "Reject a missing cached tree named by a commit selected for packing."
   (let ((failure (ngit-commit-graph--verify-file path nil nil nil nil t)))
     (when (and failure (string-match-p "incorrect checksum" failure))
@@ -746,6 +783,7 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
            (when (gethash (ngit-hex oid) selected)
              (dolist (parent parents)
                (unless (ngit-object-exists-p repo parent)
+                 (when on-missing-parent (funcall on-missing-parent path (ngit-hex parent)))
                  (ngit--die "fatal: unable to read %s" (ngit-hex parent))))
              (let* ((name (ngit-hex tree))
                     (type (condition-case err (ngit--object-type repo name)

@@ -1313,7 +1313,8 @@ resolving or installing objects."
                        (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))))
       (if unpack-entry (cons position records) records))))
 
-(declare-function ngit-commit-graph--check-pack-trees "ngit-commit-graph" (repo path oids))
+(declare-function ngit-commit-graph--check-pack-trees "ngit-commit-graph"
+                  (repo path oids &optional on-missing-parent))
 (declare-function ngit-commit-graph--load-diagnostic "ngit-commit-graph" (path))
 (declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
 
@@ -1587,11 +1588,11 @@ resolving or installing objects."
       (puthash oid t excluded))
     excluded))
 
-(defun ngit-pack--check-selected-graph (repo oids)
+(defun ngit-pack--check-selected-graph (repo oids &optional on-missing-parent)
   (let ((graph (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
     (when (and oids (ngit-config-bool repo "core.commitGraph" t) (file-exists-p graph))
       (require 'ngit-commit-graph)
-      (ngit-commit-graph--check-pack-trees repo graph oids))))
+      (ngit-commit-graph--check-pack-trees repo graph oids on-missing-parent))))
 
 (defun ngit-pack--revision-set (repo lines all sparse)
   (let (positive negative (negative-mode nil))
