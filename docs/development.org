@@ -763,6 +763,8 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | show-index | Parse all options before validating the final object format. Negation restores the repository format. |
 | show-index | Check the version and the monotonic fanout before emitting rows. |
 | show-index | Version 1 emits each complete record as it reads it. Version 2 reads the name, CRC and 32-bit offset tables before emitting rows, and reads 64-bit offsets in ordinal order as needed. Both versions ignore the checksum trailer. |
+| unpack-objects | Write complete entries as they arrive. A truncated stream reports early EOF, leaving earlier objects loose except in a dry run. |
+| unpack-objects | Read the checksum at the end of the last entry. A missing or bad checksum is diagnosed after writing entries. Write the bytes buffered past the checksum to stdout. |
 
 * Tests
 

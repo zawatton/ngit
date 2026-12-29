@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Run the hand-authored pack and maintenance option matrix against Git."""
+import hashlib
 import os
 import shutil
 import shlex
 import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,8 +90,23 @@ def show_index_inputs():
     }
 
 
+def unpack_inputs():
+    header = b"PACK" + struct.pack(">II", 2, 2)
+    first = b"\x33" + zlib.compress(b"abc")
+    last = b"\x33" + zlib.compress(b"def")
+    body = header + first + last
+    trailer = hashlib.sha1(body).digest()
+    return {
+        "unpack-prefix": header + first + last[:-4],
+        "unpack-no-trailer": body,
+        "unpack-bad-trailer": body + b"Z" * 20,
+        "unpack-extra-bytes": body + trailer + b"extra",
+        "unpack-prefix-dry-run": header + first + last[:-4],
+    }
+
+
 def main():
-    index_inputs = show_index_inputs()
+    command_inputs = show_index_inputs() | unpack_inputs()
     outer = os.getcwd()
     base = os.path.join(outer, "base")
     commit_pack = make_fixture(base)
@@ -155,8 +172,8 @@ def main():
             data = (idxname + "\n").encode()
         elif "--stdin-commits" in args:
             data = head + b"\n"
-        elif case in index_inputs:
-            data = index_inputs[case]
+        elif case in command_inputs:
+            data = command_inputs[case]
         elif command[0] in ("show-index", "unpack-objects"):
             data = (sha_index if command[0] == "show-index" and
                     any("sha256" in arg for arg in args) else index) if command[0] == "show-index" else pack

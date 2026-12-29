@@ -6,6 +6,7 @@
 (require 'ngit-write)
 (require 'seq)
 
+(declare-function ngit--emit "ngit-cli" (&rest strings))
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
 (declare-function ngit--die-with "ngit-cli" (status fmt &rest args))
 (declare-function ngit-native-write-stderr "ngit-native" (text))
@@ -93,7 +94,6 @@ SEEN prevents revisiting shared tree and commit objects."
          (t (push arg files)))))
     (when files (ngit--die-with 129 "usage: git unpack-objects [-n] [-q] [-r] [--strict]"))
     (let* ((tmp (make-temp-file "ngit-unpack-"))
-           (repair nil)
            (fd (ngit-pack--open-output tmp))
            (ngit-pack--hash-stream nil))
       (unwind-protect
@@ -104,66 +104,66 @@ SEEN prevents revisiting shared tree and commit objects."
             (let ((size (ngit-native-file-size tmp)))
               (when (and max-input (> size max-input))
                 (ngit--die "fatal: pack exceeds maximum allowed size")))
-            (let* ((width ngit-hash-raw)
-                   (end (- (ngit-native-file-size tmp) width))
-                   (expected (and (>= end 0) (ngit-native-read-bytes tmp end width)))
-                   (actual (and expected
-                                (if (equal ngit-hash-name "sha1")
-                                    (ngit-pack--sha1-file tmp end)
-                                  (ngit-pack--hash-bytes
-                                   ngit-hash-name (ngit-native-read-bytes tmp 0 end)))))
-                   (bad-checksum (or (null expected) (not (string= expected actual))))
-                   (scan-path tmp))
-              (when bad-checksum
-                (setq repair (make-temp-file "ngit-unpack-repair-"))
-                (let ((repair-fd (ngit-pack--open-output repair)))
-                  (unwind-protect
-                      (progn
-                        (ngit-pack--copy-range tmp repair-fd 0 end)
-                        (ngit-pack--write-bytes repair-fd actual))
-                    (ngit-native-fd-close repair-fd)))
-                (setq scan-path repair))
-              (let ((records
-                     (condition-case failure
-                         (ngit-pack--scan scan-path)
-                       (error
-                        (let ((message (error-message-string failure)))
-                          (cond
-                           ((string-match-p "inflate of .* failed (zlib -5)" message)
-                            (ngit--die-with 1 "error: inflate returned -5"))
-                           ((and (string-match-p "inflate of .* failed (zlib -3)" message)
-                                 ngit-native--last-inflate-message)
-                            (if (and bad-checksum
-                                     (or dry-run
-                                         (string-match-p
-                                          "\\(invalid distance too far back\\|invalid bit length repeat\\)"
-                                          ngit-native--last-inflate-message)))
-                                (ngit--die "fatal: early EOF")
-                              (ngit-native-write-stderr
-                               (format "error: inflate: data stream error (%s)\nerror: inflate returned -3\n"
-                                       ngit-native--last-inflate-message))
-                              (if (and bad-checksum recover)
-                                  (ngit--die "fatal: final %s did not match" ngit-hash-name)
-                                (ngit--die-with 1 ""))))
-                           ((or (string-match-p "inflate of .* failed" message)
-                                  (string-match-p "pack is not a version 2 pack file" message))
-                            (ngit--die "fatal: early EOF"))
-                           (t (signal (car failure) (cdr failure)))))))))
+            (let* ((ngit-native--last-inflate-message nil)
+                   (result
+                    (condition-case failure
+                        (ngit-pack--scan
+                         tmp nil nil
+                         (lambda (type data)
+                           (when (or (not strict) (eq type 'blob))
+                             (ngit-write-object repo (symbol-name type)
+                                                (string-as-unibyte data) dry-run))))
+                      (args-out-of-range (ngit--die "fatal: early EOF"))
+                      (error
+                       (let ((message (error-message-string failure)))
+                         (cond
+                          ((string-match-p "inflate of .* failed (zlib -3)" message)
+                           (unless ngit-native--last-inflate-message
+                             (ngit--die "fatal: early EOF"))
+                           (ngit-native-write-stderr
+                            (format "error: inflate: data stream error (%s)\nerror: inflate returned -3\n"
+                                    ngit-native--last-inflate-message))
+                           (if recover
+                               (ngit--die "fatal: final %s did not match" ngit-hash-name)
+                             (ngit--die-with 1 "")))
+                          ((string-match-p "inflate of .* failed (zlib -5)" message)
+                           (ngit--die "fatal: early EOF"))
+                          (t (signal (car failure) (cdr failure))))))))
+                   (end (car result))
+                   (records (cdr result)))
               (dolist (record records)
-                (ngit-write-object repo (symbol-name (aref record 6))
-                                   (string-as-unibyte (aref record 7)) dry-run))
+                (let ((type (aref record 6)))
+                  (when (or (memq (aref record 2) '(ofs-delta ref-delta))
+                            (and strict (not (eq type 'blob))))
+                    (ngit-write-object repo (symbol-name type)
+                                       (string-as-unibyte (aref record 7)) dry-run))))
               (when strict
                 (let ((seen (make-hash-table :test 'equal)))
                   (dolist (record records)
                     (ngit-unpack-objects--check-object
                      repo (ngit-hex (aref record 8)) (symbol-name (aref record 6)) seen))))
-              (when bad-checksum
-                (ngit--die "fatal: final %s did not match" ngit-hash-name))))
+              (let ((expected (ngit-native-read-bytes tmp end ngit-hash-raw)))
+                (when (< (length expected) ngit-hash-raw)
+                  (ngit--die "fatal: early EOF"))
+                (unless (equal expected
+                               (if (equal ngit-hash-name "sha1")
+                                   (ngit-pack--sha1-file tmp end)
+                                 (ngit-pack--hash-bytes
+                                  ngit-hash-name (ngit-native-read-bytes tmp 0 end))))
+                  (ngit--die "fatal: final %s did not match" ngit-hash-name))
+                (let* ((trailer-end (+ end ngit-hash-raw))
+                       (buffer-end (* 4096 (1+ (/ (1- end) 4096))))
+                       (buffer-end (if (> trailer-end buffer-end)
+                                       (+ end 4096)
+                                     buffer-end))
+                       (suffix-end (min buffer-end (ngit-native-file-size tmp))))
+                  (when (> suffix-end trailer-end)
+                    (ngit--emit (ngit-native-read-bytes
+                                 tmp trailer-end (- suffix-end trailer-end)))))))
             (ignore quiet recover)
             0)
         (when fd (ngit-native-fd-close fd))
-        (when (file-exists-p tmp) (ngit-delete-file tmp))
-        (when (and repair (file-exists-p repair)) (ngit-delete-file repair))))))
+        (when (file-exists-p tmp) (ngit-delete-file tmp))))))
 
 (provide 'ngit-unpack-objects)
 ;;; ngit-unpack-objects.el ends here

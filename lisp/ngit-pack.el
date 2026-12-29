@@ -980,18 +980,28 @@ for one whose index is not needed either."
 (defvar ngit-pack--last-entry-offset nil
   "Pack entry offset whose payload is being decoded by `ngit-pack--scan'.")
 
-(defun ngit-pack--scan (path &optional object-format repo)
+(defun ngit-pack--scan (path &optional object-format repo unpack-entry)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
-DEPTH BASE-OID CRC]."
+DEPTH BASE-OID CRC].
+When UNPACK-ENTRY is supplied, call it with each direct entry's type
+and data as they are read.  Return (TRAILER-OFFSET . RECORDS), leaving
+trailer validation to the caller."
   (let* ((algorithm (or object-format ngit-hash-name))
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
          (head (ngit-native-read-bytes path 0 12)))
-    (when (< size (+ 12 hash-width)) (error "fatal: early EOF"))
-    (unless (and (>= size (+ 12 hash-width)) (string= (substring head 0 4) "PACK")
-                 (= (ngit--be32 head 4) 2))
-      (error "fatal: pack is not a version 2 pack file"))
+    (if unpack-entry
+        (progn
+          (when (< size 12) (error "fatal: early EOF"))
+          (unless (string= (substring head 0 4) "PACK")
+            (error "fatal: bad pack file"))
+          (unless (memq (ngit--be32 head 4) '(2 3))
+            (error "fatal: unknown pack file version %d" (ngit--be32 head 4))))
+      (when (< size (+ 12 hash-width)) (error "fatal: early EOF"))
+      (unless (and (string= (substring head 0 4) "PACK")
+                   (= (ngit--be32 head 4) 2))
+        (error "fatal: pack is not a version 2 pack file")))
     (let* ((count (ngit--be32 head 8)) (position 12) records
            (by-offset (make-hash-table :test 'eql))
            (by-oid (make-hash-table :test 'equal)))
@@ -1003,16 +1013,19 @@ DEPTH BASE-OID CRC]."
                (payload (car inflated)) (end (+ data-at (cdr inflated)))
                (r (vector off end type stored-size payload (aref h 3)
                           nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
+          (when (and unpack-entry (memq type '(commit tree blob tag)))
+            (funcall unpack-entry type payload))
           (push r records) (puthash off r by-offset) (setq position end)))
       (setq records (nreverse records))
-      (unless (= position (- size hash-width))
-        (error "fatal: pack has junk at the end"))
-      (let ((expected (ngit-native-read-bytes path position hash-width))
-            (actual (if (equal algorithm ngit-hash-name)
-                        (ngit-pack--sha1-file path position)
-                      (ngit-pack--hash-bytes algorithm
-                                             (ngit-native-read-bytes path 0 position)))))
-        (unless (string= expected actual) (error "fatal: pack checksum mismatch")))
+      (unless unpack-entry
+        (unless (= position (- size hash-width))
+          (error "fatal: pack has junk at the end"))
+        (let ((expected (ngit-native-read-bytes path position hash-width))
+              (actual (if (equal algorithm ngit-hash-name)
+                          (ngit-pack--sha1-file path position)
+                        (ngit-pack--hash-bytes algorithm
+                                               (ngit-native-read-bytes path 0 position)))))
+          (unless (string= expected actual) (error "fatal: pack checksum mismatch"))))
       ;; Resolve direct entries first.  Delta resolution below is a fixed
       ;; point: a legal OFS delta may depend on an earlier REF delta whose
       ;; named base appears later in the pack.
@@ -1057,7 +1070,7 @@ DEPTH BASE-OID CRC]."
           (unless (aref r 8)
             (error "fatal: unresolved %s base %s" (aref r 2)
                    (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))
-      records)))
+      (if unpack-entry (cons position records) records))))
 
 (defun ngit-pack--index-pack (path idx-path)
   "Index PATH at IDX-PATH; return its hexadecimal checksum and records."

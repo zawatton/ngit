@@ -27,6 +27,11 @@ unpack-objects-08	unpack-objects --max-input-size	missing value
 unpack-objects-09	unpack-objects --str	ambiguous/unknown prefix
 unpack-objects-10	unpack-objects -- empty	-- with extra argument
 unpack-objects-11	unpack-objects	missing and empty stdin
+unpack-prefix	unpack-objects -q	a truncated entry leaves earlier complete objects loose
+unpack-no-trailer	unpack-objects -q	a missing checksum is an early EOF after complete entries
+unpack-bad-trailer	unpack-objects -q	a bad checksum is reported after complete entries
+unpack-extra-bytes	unpack-objects -q	buffered bytes after the checksum are copied to stdout
+unpack-prefix-dry-run	unpack-objects -q -n	a dry run keeps the loose object set on early EOF
 prune-packed-01	prune-packed	packed and loose duplicate objects
 prune-packed-02	prune-packed -n	dry run
 prune-packed-03	prune-packed -q	quiet
