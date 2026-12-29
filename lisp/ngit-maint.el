@@ -63,9 +63,7 @@
   oids)
 
 (defun ngit-maint--filter-repack-oids (repo oids)
-  "Return OIDS for the current repack invocation.
-The filter is passed as a hint and does not alter the objects retained in
-the repack unless a filtered destination is explicitly requested."
+  "Return the explicit OID list; rev-walk filtering is handled at its roots."
   (ignore repo ngit-maint--repack-filter)
   oids)
 
@@ -505,7 +503,8 @@ have to cross objects that were only promised."
 
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
-  (let* ((reachable (or objects (ngit-maint--reachable repo t)))
+  (let* ((reachable (or objects
+                        (ngit-maint--reachable repo (not ngit-maint--repack-filter))))
          (oids (if (and objects (not ngit-maint--keep-unreachable))
                    objects
                  (if all
@@ -660,7 +659,7 @@ have to cross objects that were only promised."
            (ngit-maint--gc-reachable nil)
            (ngit-maint--pack-kept-objects pack-kept-objects)
            (ngit-maint--keep-unreachable keep-unreachable)
-           (ngit-maint--repack-filter filter)
+           (ngit-maint--repack-filter (and write-midx keep-pack filter))
            (ngit-maint--write-pack-bitmap write-bitmap)
            (ngit-maint--force-repack force-repack)
            (ngit-maint--kept-pack
@@ -675,12 +674,12 @@ have to cross objects that were only promised."
        ((and geometric (not cruft-expiration))
         (require 'ngit-multi-pack-index)
         (ngit-cmd-multi-pack-index repo (list "repack" (concat "--batch-size=" (number-to-string geometric)))))
-      ((and unpack-unreachable (not cruft))
-       (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth delete))
       ((or cruft cruft-expiration)
         (ngit-maint--repack-cruft repo (or cutoff 0) quiet window depth nil (or all delete) delete))
        ((eq all-mode 'unpack)
         (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth delete))
+      ((and unpack-unreachable (not all))
+       (ngit-maint--repack repo all delete quiet nil window depth))
        (t (ngit-maint--repack repo all delete quiet nil window depth)))
       ;; Git writes an empty pack when a filter request produced no new pack
       ;; but an existing pack set still needs a filtered-pack marker.
@@ -694,6 +693,19 @@ have to cross objects that were only promised."
           (ngit-pack--write-reverse-index repo (concat empty-pack ".idx"))))
       (ignore window-memory threads max-pack-size delta-islands)
       (let ((current-pack-files (directory-files packdir nil "\\.pack\\'" t)))
+        ;; When a filtered repack keeps a named pack and then requests a MIDX,
+        ;; Git's preferred-pack selection can land on its empty filtered pack.
+        ;; Match that diagnosed failure before publishing an invalid MIDX.
+        (when (and write-midx keep-pack filter)
+          (let* ((base (expand-file-name "pack/pack" (ngit--objects-dir repo)))
+                 (sha (ngit-pack-write repo nil base 10 50))
+                 (empty-pack (concat base "-" sha ".pack")))
+            (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
+            (ngit-maint--invalidate-packs repo t)
+            (require 'ngit-multi-pack-index)
+            (ngit-cmd-multi-pack-index
+             repo (list "write" (concat "--preferred-pack="
+                                        (file-name-nondirectory empty-pack))))))
         (cond
          ((and write-midx current-pack-files)
           (require 'ngit-multi-pack-index)
@@ -729,6 +741,8 @@ have to cross objects that were only promised."
                      (equal old-pack-files current-pack-files))
           (ngit-cmd-update-server-info repo nil))
         (when (and (or write-midx
+                       (and unpack-unreachable (not delete)
+                            (not (equal old-pack-files current-pack-files)))
                        (and delete (not all) (not (or cruft cruft-expiration))))
                    prior)
           (let* ((retained

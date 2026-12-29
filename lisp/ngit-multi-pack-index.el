@@ -182,16 +182,22 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                                  (file-attributes (aref pack 0))))) packs))
          (preferred-id
           (and preferred-pack
-               (cl-position preferred-pack packs
-                            :test #'equal
-                            :key (lambda (pack)
-                                   (or (let ((path (aref pack 1)))
-                                         (and path (file-name-nondirectory path)))
-                                       (let ((path (aref pack 0)))
-                                         (and path (file-name-nondirectory path))))))))
+               (cl-position-if
+                (lambda (pack)
+                  (member preferred-pack
+                          (list (file-name-nondirectory (aref pack 0))
+                                (file-name-nondirectory (aref pack 1)))))
+                packs)))
          (rows nil) objects (fanout (make-string 1024 0))
          (oidl (make-string 0 0)) (ooff (make-string 0 0))
          (pnam (make-string 0 0)) (count 0))
+    (when preferred-id
+      (let ((pack (nth preferred-id packs)))
+        (when (= (aref pack 2) 0)
+          (ngit--die-with
+           1 (format "error: cannot select preferred pack %s with no objects"
+                     (file-relative-name
+                      (aref pack 0) (or (ngit-repo-toplevel repo) default-directory)))))))
     (unless packs
       (ngit-native-write-stderr "error: no pack files to index.\n")
       (ngit--die-with 1 ""))
