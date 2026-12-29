@@ -9,6 +9,11 @@
 
 (declare-function ngit-cli-options--missing-option-value "ngit-cli-options" (command arg))
 
+(defvar ngit-commit-graph--filter-ranks nil
+  "Packed-input order for allocating new changed-path filters.")
+
+(declare-function ngit-multi-pack-index--check-existing-fanout "ngit-multi-pack-index" (path))
+
 (defconst ngit-commit-graph--verify-usage
   (concat "usage: git commit-graph verify [--object-dir <dir>] [--shallow] [--[no-]progress]\n\n"
           "    --[no-]object-dir <dir>\n                          the object directory to store the graph\n"
@@ -467,7 +472,7 @@
       (dolist (record (ngit-pack--scan (aref pack 0)))
         (when (eq (aref record 6) 'commit)
           (push (ngit-hex (aref record 8)) oids))))
-    (delete-dups oids)))
+    (delete-dups (nreverse oids))))
 
 (defun ngit-commit-graph--old-filters (layers)
   (let ((filters (make-hash-table :test 'equal)))
@@ -551,8 +556,15 @@
                (ordered (and (>= remaining 0)
                              (sort (copy-sequence commits)
                                    (lambda (a b)
-                                     (< (corrected-time (car a))
-                                        (corrected-time (car b))))))))
+                                     (let ((ra (and ngit-commit-graph--filter-ranks
+                                                    (gethash (car a) ngit-commit-graph--filter-ranks)))
+                                           (rb (and ngit-commit-graph--filter-ranks
+                                                    (gethash (car b) ngit-commit-graph--filter-ranks))))
+                                       (cond ((and ra rb) (< ra rb))
+                                             (ra t)
+                                             (rb nil)
+                                             (t (< (corrected-time (car a))
+                                                   (corrected-time (car b)))))))))))
           (dolist (entry (or ordered commits))
             (let ((oid (car entry)))
               (when (and (/= remaining 0) (not (gethash oid filters)))
@@ -629,7 +641,7 @@
              (dolist (record (ngit-pack--scan pack))
                (when (eq (aref record 6) 'commit)
                  (push (ngit-hex (aref record 8)) roots))))))
-       roots))
+       (nreverse roots)))
     (_ (ngit-commit-graph--packed-commit-oids repo))))
 
 (defun ngit-cmd-commit-graph (repo args)
@@ -641,8 +653,7 @@
       (ngit--die-with 129 ""))
     (cond
      ((equal sub "write")
-      (catch 'ngit-commit-graph-write-skip
-       (let ((append-graph nil) (changed-paths nil)
+      (let ((append-graph nil) (changed-paths nil)
             (changed-paths-set nil)
             split sources
             (size-multiple 2) (max-commits 0) expire-time
@@ -742,10 +753,21 @@
                (diagnostic (ngit-commit-graph--fanout-diagnostic graph-path))
                (layers (ngit-commit-graph--layers object-dir))
                (source (car sources))
-               (roots (ngit-commit-graph--write-roots repo object-dir source)))
-          (when diagnostic
-            (ngit-native-write-stderr diagnostic)
-            (throw 'ngit-commit-graph-write-skip 0))
+               (midx (expand-file-name "pack/multi-pack-index" object-dir))
+               (ngit-commit-graph--filter-ranks nil)
+               roots)
+          (when diagnostic (ngit-native-write-stderr diagnostic))
+          (when (and (file-exists-p midx) (ngit-config-bool repo "core.multipackindex" t))
+            (require 'ngit-multi-pack-index)
+            (ngit-multi-pack-index--check-existing-fanout midx))
+          (setq roots (ngit-commit-graph--write-roots repo object-dir source))
+          (when (and max-new-filters (memq source '(nil stdin-packs)))
+            (setq ngit-commit-graph--filter-ranks (make-hash-table :test 'equal))
+            (let ((rank 0))
+              (dolist (oid roots)
+                (unless (gethash oid ngit-commit-graph--filter-ranks)
+                  (puthash oid rank ngit-commit-graph--filter-ranks)
+                  (setq rank (1+ rank))))))
           (when append-graph
             (setq roots (append roots (apply #'append (mapcar (lambda (layer) (nth 2 layer)) layers)))))
           (unless changed-paths-set
@@ -767,7 +789,7 @@
                        (chain (expand-file-name "commit-graph-chain" dir)))
                   (when (file-exists-p chain) (ngit-delete-file chain))
                   (ngit-commit-graph--expire-layers dir nil expire-time))))))
-        0)))
+        0))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))
             (object-dir-name nil)
@@ -816,7 +838,8 @@
           (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
         (let* ((single (expand-file-name "info/commit-graph" object-dir))
                (failure (if (file-exists-p single)
-                            (ngit-commit-graph--verify-file single)
+                            (or (ngit-commit-graph--fanout-diagnostic single)
+                                (ngit-commit-graph--verify-file single))
                           (ngit-commit-graph--verify-split object-dir shallow))))
           (when failure
             (ngit-native-write-stderr failure)

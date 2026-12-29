@@ -124,13 +124,13 @@ def prepare_server_packs(repo, case):
 
 
 def prepare_graph(repo, case):
-    if case == "graph-filter-budget":
+    if case in ("graph-filter-budget", "graph-filter-packed-budget"):
         return
     if case == "graph-filter-reuse":
         run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
                         "--max-new-filters=1"]).check_returncode()
         return
-    if case == "graph-damaged-reader":
+    if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())

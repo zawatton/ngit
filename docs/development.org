@@ -769,7 +769,7 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | commit-graph write | Select one active source after option parsing. The default reads packed commits. Stdin packs name indexes. Include parents even if they are loose. Append also selects commits from the existing graph. |
 | commit-graph write | Split writes exclude commits already in a valid base. Merge tip layers while their size is at most the new layer size times the size multiple, or while the new layer exceeds the maximum. No-merge keeps the base layers, and replace rebuilds from the selected commits. |
 | commit-graph write | A split write with no new commits keeps the existing graph unless replace was requested. When retaining a monolithic base, publish it as the first chain layer. |
-| commit-graph write | Reuse existing changed-path filters without counting them against the limit. Budget for new filters is allocated in ascending corrected commit time. Missing filters occupy zero bytes in the Bloom data chunk. |
+| commit-graph write | Reuse existing changed-path filters without counting them against the limit. Allocate new filters in pack-offset order for packed inputs and in ascending corrected commit time for commit walks. Missing filters occupy zero bytes in the Bloom data chunk. |
 | merge-base | Warn on invalid graph fanout and still resolve ancestry using commit objects. |
 | multi-pack-index write | Index all local packs or the subset named on stdin. Writing the same pack set without stdin preserves a valid index unless a bitmap was requested and is missing. Remove bitmap companions when writing without bitmap output. |
 | multi-pack-index write | The last preferred pack option wins. Resolve it only when rewriting. A valid preferred pack owns duplicate objects, otherwise choose the newest pack. For a bitmap, the default preferred pack is the oldest. |
@@ -786,6 +786,7 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | repack | -n skips server metadata. Updating the advertised list after a MIDX write can include an additional entry for each surviving pack already known to the repack. |
 | gc | Run the deleting full repack with cruft unless disabled. With immediate expiry use a normal full repack. With cruft disabled use an unpacking repack and pass the expiration date unless pruning is disabled. |
 | repack and gc | Diagnose invalid graph fanout when the pack and ref walks would consult it. Continue using commit objects. |
+| commit-graph write and verify | A decreasing fanout is a format error before checksum validation. A write reports the bad graph before rebuilding from commit objects. |
 
 * Tests
 

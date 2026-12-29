@@ -160,3 +160,6 @@ verify-pack-missing	verify-pack .git/objects/pack/missing.idx	missing pack is a 
 verify-pack-missing-stat	verify-pack -s .git/objects/pack/missing	stat-only reports the bad normalized pack path
 verify-pack-missing-idx	verify-pack -v .git/objects/pack/only.pack	missing index reports its path and a bad pack
 pack-objects-unpacked-duplicate	pack-objects --revs --all --unpacked --stdout	loose copies of packed objects are excluded
+graph-filter-packed-budget	commit-graph write --changed-paths --max-new-filters=1	spend the filter budget in packed input order
+graph-replace-damaged	commit-graph write --reachable --split	replace a damaged graph after reporting its bad fanout
+graph-verify-damaged	commit-graph verify --no-progress	invalid fanout takes precedence over the checksum
