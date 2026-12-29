@@ -782,12 +782,13 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | repack | -A with deletion unpacks unreachable objects from retiring packs. -k with full deletion packs reachable and unreachable objects together. Cruft writes unreachable objects with mtimes in a separate pack. Without deletion retain the old packs and loose copies. |
 | repack | For a geometric repack, order unprotected packs by object count. Roll up through the last pair that violates the factor, then include more packs until the next one can accommodate the combined size. Add unpacked loose objects even when there is no rollup. |
 | repack | Resolve incompatible -A, -k and cruft options before choosing a pack mode. Geometric conflicts with a full rewrite and with filter-based partitioning. A pack bitmap requires a full repack, unless writing a MIDX bitmap. |
-| repack | A full filtered write makes a second pack from old objects missing from the first pack. Choose output packs for the MIDX before removing inputs. Without a MIDX write, retain an existing index until one of its input packs is removed. |
+| repack | A filtered write makes a second pack from old objects missing from the first pack. Choose output packs for the MIDX before removing inputs. Without a MIDX write, retain an existing index until one of its input packs is removed. |
 | repack | -n skips server metadata. Updating the advertised list after a MIDX write can include an additional entry for each surviving pack already known to the repack. |
 | gc | Run the deleting full repack with cruft unless disabled. With immediate expiry use a normal full repack. With cruft disabled use an unpacking repack and pass the expiration date unless pruning is disabled. |
 | repack and gc | Diagnose invalid graph fanout when the pack and ref walks would consult it. Continue using commit objects. |
 | commit-graph write and verify | A decreasing fanout is a format error before checksum validation. A write reports the bad graph before rebuilding from commit objects. |
 | maintenance run | The pathless loose pack uses reference deltas. Search larger objects of the same type before smaller objects, and place the chosen base before its users in the output. |
+| repack | -f recomputes delta entries but can reuse compressed full objects. -F recompresses both. Both use the configured pack compression level. |
 
 * Tests
 

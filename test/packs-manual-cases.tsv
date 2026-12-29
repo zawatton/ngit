@@ -164,3 +164,4 @@ graph-filter-packed-budget	commit-graph write --changed-paths --max-new-filters=
 graph-replace-damaged	commit-graph write --reachable --split	replace a damaged graph after reporting its bad fanout
 graph-verify-damaged	commit-graph verify --no-progress	invalid fanout takes precedence over the checksum
 maint-loose-delta	maintenance run --task=loose-objects	pathless pack uses reference deltas from larger bases before smaller objects
+repack-filter-incremental	repack --filter=blob:none -q	incremental filtering also writes a pack from old objects

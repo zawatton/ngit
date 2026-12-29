@@ -449,7 +449,8 @@ Missing promised commits, trees, and tags have no local outgoing edges."
            (cruft (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
            (batches (ngit-maint--cruft-batches repo cruft max-size)))
       (when reachable
-        (let ((ngit-pack--no-reuse-objects ngit-maint--force-repack))
+        (let ((ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
+              (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas)))
           (setq sha (ngit-pack-write repo reachable base window depth t)))
         (aset repo 3 nil)
         (ngit--midx-forget repo)
@@ -461,7 +462,8 @@ Missing promised commits, trees, and tags have no local outgoing edges."
           (ngit-write-file (concat base "-" sha ".promisor") "" nil nil #o444)))
       (dolist (batch batches)
         (when batch
-          (let ((ngit-pack--no-reuse-objects ngit-maint--force-repack))
+          (let ((ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
+              (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas)))
             (setq sha (ngit-pack-write repo batch base window depth t)))
           (push (concat base "-" sha) new)
           (ngit-maint--write-pack-mtimes repo base sha mtimes)
@@ -530,12 +532,11 @@ have to cross objects that were only promised."
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
   "Perform a supported repack and return its new pack checksum, or nil."
   (let ((ngit-pack--compression-level-override
-         (if ngit-maint--force-repack
-             1
-           (ngit-config-compression-level
-            repo "pack.compression"
-            (ngit-config-compression-level repo "core.compression" -1))))
-        (ngit-pack--no-reuse-objects ngit-maint--force-repack))
+         (ngit-config-compression-level
+          repo "pack.compression"
+          (ngit-config-compression-level repo "core.compression" -1)))
+        (ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
+        (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas)))
     (if (ngit--partial-p repo)
         (if all
             (ngit-maint--repack-promisor repo delete window depth)
@@ -583,7 +584,13 @@ have to cross objects that were only promised."
           (and preferred (file-name-nondirectory (aref preferred 0))))))
 
 (defun ngit-maint--write-repack-pack (repo oids window depth)
-  (let* ((prefix (expand-file-name "pack/pack" (ngit--objects-dir repo)))
+  (let* ((ngit-pack--compression-level-override
+          (ngit-config-compression-level
+           repo "pack.compression"
+           (ngit-config-compression-level repo "core.compression" -1)))
+         (ngit-pack--no-reuse-objects (eq ngit-maint--force-repack 'objects))
+         (ngit-pack--no-reuse-deltas (eq ngit-maint--force-repack 'deltas))
+         (prefix (expand-file-name "pack/pack" (ngit--objects-dir repo)))
          (base (concat prefix "-" (ngit-pack-write repo oids prefix window depth t))))
     (ngit-pack--write-reverse-index repo (concat base ".idx"))
     (ngit-maint--invalidate-packs repo t)
@@ -663,11 +670,13 @@ have to cross objects that were only promised."
     (dolist (pack old-packs)
       (let ((base (file-name-sans-extension (aref pack 1))))
         (unless (or (equal base ngit-maint--kept-pack) (file-exists-p (concat base ".keep")))
-          (dolist (entry (ngit-pack--idx-info pack)) (push (aref entry 3) oids)))))
+          (dolist (entry (sort (ngit-pack--idx-info pack)
+                               (lambda (a b) (< (aref a 2) (aref b 2)))))
+            (push (aref entry 3) oids)))))
     (when main
       (let ((pack (ngit--open-pack (concat main ".idx"))))
         (setq oids (ngit-maint--without-pack pack oids))))
-    (ngit-maint--write-repack-pack repo (sort (delete-dups oids) #'string<) window depth)))
+    (ngit-maint--write-repack-pack repo (delete-dups (nreverse oids)) window depth)))
 
 (declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
 
@@ -721,8 +730,9 @@ have to cross objects that were only promised."
          ((equal a "--write-midx") (setq write-midx t))
          ((equal a "--no-write-midx") (setq write-midx nil))
          ((string= a "-d") (setq delete t))
-         ((member a '("-f" "-F" "--no-reuse-delta" "--no-reuse-object"))
-          (setq force-repack t))
+         ((member a '("-F" "--no-reuse-object")) (setq force-repack 'objects))
+         ((member a '("-f" "--no-reuse-delta"))
+          (unless force-repack (setq force-repack 'deltas)))
          ((string= a "-n") (setq no-server-info t))
          ((or (string= a "-q") (string= a "--quiet")) (setq quiet t))
          ((or (string= a "-l") (string= a "--local")) nil)
@@ -798,7 +808,7 @@ have to cross objects that were only promised."
              (old-packs (ngit-repo-packs repo))
              (old-names (mapcar (lambda (pack) (file-name-nondirectory (aref pack 0))) old-packs))
              (prior (ngit--midx-table repo))
-             (stage-filter (and full filter (not cruft)))
+             (stage-filter (and filter (not cruft)))
              (cutoff (and (or cruft-expiration unpack-unreachable)
                           (ngit-maint--expiry (or cruft-expiration unpack-unreachable)
                                                (floor (float-time)))))
@@ -810,7 +820,7 @@ have to cross objects that were only promised."
                                                       ngit-maint--max-repack-cruft-size t delete))
                      ((and all delete unpack (not stage-filter))
                       (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth t))
-                     (t (ngit-maint--repack repo all (and delete (not stage-filter))
+                     (t (ngit-maint--repack repo all (and delete (not (and full stage-filter)))
                                              quiet nil window depth)))))
              (main (or (car geometry)
                        (and sha (expand-file-name (concat "pack/pack-" sha)
@@ -823,7 +833,7 @@ have to cross objects that were only promised."
               (when delete
                 (cond
                  (geometric (cadr geometry))
-                 (stage-filter
+                 ((and full stage-filter)
                   (mapcar (lambda (pack) (file-name-sans-extension (aref pack 1)))
                           old-packs))))))
         (setq retire

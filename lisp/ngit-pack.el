@@ -723,6 +723,9 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 
 (defvar ngit-pack--loose-only nil
   "Non-nil when the caller has verified every selected object is loose.")
+(defvar ngit-pack--no-reuse-deltas nil
+  "Recompute delta entries even when reusing compressed full objects.")
+
 (defvar ngit-pack--no-reuse-objects nil
   "Non-nil when pack writing must materialize existing packed objects.")
 
@@ -801,14 +804,22 @@ for one whose index is not needed either."
                ;; while retaining those deltas can create a cycle, so resolve
                ;; this rare source pack completely and emit each selected OID
                ;; once from its materialized value.
-               ((and duplicate (> chosen-count 0))
+               ((and (or duplicate ngit-pack--no-reuse-deltas) (> chosen-count 0))
                 (dolist (entry (ngit-pack--scan (aref pack 0)))
                   (let ((hex (ngit-object--hex (aref entry 8))))
                     (when (and (gethash hex wanted)
                                (not (gethash hex out-offset)))
-                      (let ((r (ngit-pack--emit-materialized
-                                fd repo hex position recent window depth level
-                                (cons (aref entry 6) (aref entry 7)))))
+                      (let ((r (if (and (not duplicate)
+                                        (not (memq (aref entry 2) '(ofs-delta ref-delta))))
+                                   (let* ((old (aref entry 0)) (size (- (aref entry 1) old)))
+                                     (ngit-pack--copy-range (aref pack 0) fd old size)
+                                     (list (vector (aref entry 8) (aref entry 11) position)
+                                           (vector (aref entry 6) (aref entry 7) position 0 hex
+                                                   (length (aref entry 7)))
+                                           size))
+                                 (ngit-pack--emit-materialized
+                                  fd repo hex position recent window depth level
+                                  (cons (aref entry 6) (aref entry 7))))))
                         (push (car r) records) (push (cadr r) recent)
                         (when (> (length recent) window)
                           (setq recent (butlast recent)))
