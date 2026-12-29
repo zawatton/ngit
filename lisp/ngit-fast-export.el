@@ -884,6 +884,12 @@
                      (ngit-fast-export--parent-mark repo path-commit-mark tip)))))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
                     "\nfrom " (or tip-mark ngit-hash-null) "\n\n")))
+    (when (and range-request (not pathspecs) (not all-refs) destination-ref
+               (null ngit-fast-export--new-commit-marks)
+               (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
+                             emitted-refs)))
+      (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
+                  "\nfrom " ngit-hash-null "\n\n"))
     (when (and marks-file ngit-fast-export--new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
                        (apply #'concat
