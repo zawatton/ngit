@@ -476,6 +476,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
          ((or (string= a "--trailer") (string-prefix-p "--trailer=" a))
           (let ((value (if (string= a "--trailer") (pop args) (substring a 10))))
             (unless value (ngit--option-missing "tag" a))
+            (setq annotate t)
             (setq trailers (append trailers (list value)))))
          ((member a '("--no-sign" "--no-local-user")))
          ((string= a "--no-cleanup") (setq cleanup "strip"))
