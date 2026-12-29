@@ -297,6 +297,9 @@ def one_case(seed, case, ngit, keep):
     reverse_line_args = ["log", "--reverse", "-L1,1:file", "--format=%s", "-s", "right"]
     reverse_line_want = run(["git"] + reverse_line_args, path)
     reverse_line_got = run([ngit] + reverse_line_args, path)
+    show_line_args = ["show", "-L1,1:file", "-s", "--format=%s", "right"]
+    show_line_want = run(["git"] + show_line_args, path)
+    show_line_got = run([ngit] + show_line_args, path)
     function_args = ["log", "-L:foo:src.c", "-s", "--oneline", "right"]
     function_want = run(["git"] + function_args, path)
     function_got = run([ngit] + function_args, path)
@@ -370,6 +373,7 @@ def one_case(seed, case, ngit, keep):
             or disjoint_line_want != disjoint_line_got
             or limited_line_want != limited_line_got
             or reverse_line_want != reverse_line_got
+            or show_line_want != show_line_got
             or regexp_want != regexp_got or rename_line_want != rename_line_got
             or rename_line_patch_want != rename_line_patch_got
             or shifted_line_want != shifted_line_got
