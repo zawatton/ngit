@@ -677,7 +677,7 @@
         (puthash hex mark marks)
         (puthash hex mark commit-mark)
         (when path-items (puthash hex mark path-commit-mark))
-        (puthash destination t emitted-refs)
+        (puthash destination mark emitted-refs)
         (puthash hex t new-commit-ids)
         (push (concat mark " " hex "\n") ngit-fast-export--new-commit-marks)
         (when (or (null parent)
@@ -773,12 +773,13 @@
       (dolist (record
                (seq-remove
                 (lambda (record)
-                  (and (not export-all)
-                       (gethash
-                        (ngit-fast-export--map-ref
-                         (concat "refs/tags/"
-                                 (or (nth 4 record) (nth 5 record))) refspecs)
-                        emitted-refs)))
+                  (let ((emitted-mark
+                         (gethash
+                          (ngit-fast-export--map-ref
+                           (concat "refs/tags/"
+                                   (or (nth 4 record) (nth 5 record))) refspecs)
+                          emitted-refs)))
+                    (and emitted-mark (not (equal emitted-mark (nth 3 record))))))
                 all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (message (ngit-fast-export--tag-message
