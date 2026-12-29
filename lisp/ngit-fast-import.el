@@ -296,7 +296,9 @@
               ((string-prefix-p "data " line)
                (let ((payload (ngit-fast-import--data repo input start)))
                  (setq data (car payload) pos (cdr payload) done t)))
-              ((string-empty-p line) (setq done t))
+              ((string-empty-p line)
+               (ngit-fast-import--fatal-crash
+                repo input "fatal: Expected 'data n' command, found: "))
               (t (ngit-fast-import--fatal-crash
                   repo input (format "fatal: Expected 'data n' command, found: %s" line))))))
     (unless data (ngit-fast-import--fatal-crash repo input "fatal: stream ends early"))
@@ -416,10 +418,15 @@
                   repo input "fatal: Expected committer but didn't get one"))
                (let ((payload (ngit-fast-import--data repo input start)))
                  (setq message (car payload) pos (cdr payload) done t)))
-              ((string-empty-p line) (setq done t))
+              ((string-empty-p line)
+               (ngit-fast-import--fatal-crash
+                repo input "fatal: Expected 'data n' command, found: "))
               (t (if (not committer)
-                     (ngit-fast-import--fatal-crash
-                      repo input "fatal: Expected committer but didn't get one")
+                     (if (string-prefix-p ":" line)
+                         (ngit-fast-import--fatal-crash
+                          repo input (format "fatal: Unsupported command: %s" line))
+                       (ngit-fast-import--fatal-crash
+                        repo input "fatal: Expected committer but didn't get one"))
                    (ngit-fast-import--fatal-crash
                     repo input (format "fatal: Expected 'data n' command, found: %s" line)))))))
     (let (end)
@@ -489,6 +496,9 @@
            (parent-object (and parent (ngit-read-object repo (ngit-unhex parent))))
            (parent-tree (and parent-object (ngit-header (ngit-parse-commit (cdr parent-object)) "tree")))
            tree)
+      (when (and from parent-object (not (eq (car parent-object) 'commit)))
+        (ngit-fast-import--fatal-crash
+         repo input (format "fatal: Mark %s not a commit" from)))
       (when parent-tree
         (ngit--flatten-tree repo (ngit-unhex parent-tree) ""
                             (lambda (path mode oid) (puthash path (cons mode oid) entries))))
@@ -564,6 +574,9 @@
       (let ((value (substring (car item) 5)))
         (puthash ref (ngit-fast-import--resolve-mark-or-revision repo value input)
                  ngit-fast-import--pending-refs)))
+    (let ((separator (ngit-fast-import--line input pos)))
+      (when (string-empty-p (car separator))
+        (setq pos (cdr separator))))
     pos))
 
 (defun ngit-fast-import--alias (repo input pos)
@@ -601,7 +614,9 @@
               ((string-prefix-p "data " line)
                (let ((payload (ngit-fast-import--data repo input start)))
                  (setq message (car payload) pos (cdr payload) done t)))
-              ((string-empty-p line) (setq done t))
+              ((string-empty-p line)
+               (ngit-fast-import--fatal-crash
+                repo input "fatal: Expected 'data n' command, found: "))
               (t (ngit-fast-import--fatal-crash
                   repo input (format "fatal: Expected 'data n' command, found: %s" line))))))
     (unless message (ngit-fast-import--fatal-crash repo input "fatal: stream ends early"))
@@ -714,7 +729,7 @@
 
 (defun ngit-fast-import--marks-write (file marks)
   (let (keys)
-    (maphash (lambda (key _value) (push key keys)) marks)
+    (maphash (lambda (key _value) (unless (equal key ":0") (push key keys))) marks)
     (let ((parent (file-name-directory (expand-file-name file))))
       (make-directory parent t)
       (with-temp-file file
@@ -797,6 +812,16 @@
       (while (and (< pos (length input)) (not done))
         (let* ((item (ngit-fast-import--line input pos)) (line (car item)))
           (setq pos (cdr item))
+          (when (and (string-prefix-p "option " line) seen-command)
+            (let ((crash-path (ngit-fast-import--crash-report repo input))
+                  (name (if (string-prefix-p "option git " line)
+                            (substring line 11) (substring line 7))))
+              (ngit-native-write-stderr
+               (format "fatal: Got option command '%s' after data command\n" name))
+              (ngit-native-write-stderr
+               (format "fast-import: dumping crash report to %s\n" crash-path)))
+            (setq ngit-fast-import--failed 128)
+            (throw 'ngit-fast-import-abort nil))
           (when (and (string-prefix-p "feature " line) seen-command)
             (let ((crash-path (ngit-fast-import--crash-report repo input)))
               (ngit-native-write-stderr
@@ -808,7 +833,7 @@
             (throw 'ngit-fast-import-abort nil))
           (unless (string-empty-p line) (setq seen-command t))
           (cond ((string-empty-p line)
-                 (unless seen-command
+                 (unless (string-match-p "\\`[ \r\n]*\\'" (substring input pos))
                    (ngit-fast-import--fatal-crash
                     repo input (format "fatal: Unsupported command: %s" line))))
                 ((equal line "blob") (setq pos (ngit-fast-import--store-blob repo input pos)))
@@ -829,7 +854,11 @@
                         (oid (or (gethash mark ngit-fast-import--marks)
                                  (ngit--die "fatal: mark %s not declared" mark)))
                         (object (ngit-read-object repo (ngit-unhex oid))))
-                   (unless (eq (car object) 'blob) (ngit--die "fatal: cat-blob requires a blob"))
+                   (unless (eq (car object) 'blob)
+                     (ngit-fast-import--fatal-crash
+                      repo input
+                      (format "fatal: Object %s is a %s but a blob was expected."
+                              oid (car object))))
                    (ngit-fast-import--response
                     (concat (encode-coding-string
                              (format "%s blob %d\n" oid (length (cdr object))) 'utf-8)
