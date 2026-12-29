@@ -1115,8 +1115,12 @@ DEPTH BASE-OID CRC]."
         (ngit-pack--scan path nil repo)
       (error
        (let ((message (error-message-string failure)))
-         (if (and (string-match-p "inflate of .* failed (zlib -3)" message)
-                  ngit-native--last-inflate-message)
+         (if (string-match-p "inflate of .* failed (zlib -5)" message)
+             (ngit--die
+              "fatal: pack has bad object at offset %d: inflate returned -5"
+              (or ngit-pack--last-entry-offset 0))
+           (if (string-match-p "inflate of .* failed (zlib -3)" message)
+               (if ngit-native--last-inflate-message
              (progn
                (ngit-native-write-stderr
                 (format "error: inflate: data stream error (%s)\n"
@@ -1124,7 +1128,8 @@ DEPTH BASE-OID CRC]."
                (ngit--die
                 "fatal: pack has bad object at offset %d: inflate returned -3"
                 (or ngit-pack--last-entry-offset 0)))
-           (signal (car failure) (cdr failure))))))
+                 (ngit--die "fatal: early EOF"))
+             (signal (car failure) (cdr failure)))))))
     (when ngit-pack--thin-bases
       (let* ((size (ngit-native-file-size path))
              (header (ngit-native-read-bytes path 0 12))
@@ -1332,6 +1337,10 @@ DEPTH BASE-OID CRC]."
               (progn
                 (ngit-pack--copy-stdin-raw fd)
                 (ngit-native-fd-close fd) (setq fd nil)
+                (when (and max-input-size
+                           (> (ngit-native-file-size tmp) max-input-size))
+                  (ngit--die "fatal: pack exceeds maximum allowed size (%d bytes)"
+                             max-input-size))
                 (when fix-thin (ngit-pack--fix-thin tmp repo))
                 ;; Validate and build the index entirely under temporary
                 ;; names before publishing either file.
@@ -1340,26 +1349,33 @@ DEPTH BASE-OID CRC]."
                             (ngit-pack--index-pack tmp tmp-idx)
                           (error
                            (let ((message (error-message-string failure)))
-                             (if (and (string-match-p "inflate of .* failed (zlib -3)"
-                                                      message)
-                                      ngit-native--last-inflate-message)
-                                 (if (and max-input-size
-                                          (> (ngit-native-file-size tmp) max-input-size))
-                                     (progn
-                                       (ngit-native-write-stderr
-                                        (format "error: inflate: data stream error (%s)\n"
-                                                ngit-native--last-inflate-message))
-                                       (ngit--die
-                                        "fatal: pack exceeds maximum allowed size (%d bytes)"
-                                        max-input-size))
-                                   (progn
-                                     (ngit-native-write-stderr
-                                      (format "error: inflate: data stream error (%s)\n"
-                                              ngit-native--last-inflate-message))
-                                     (ngit--die
-                                      "fatal: pack has bad object at offset %d: inflate returned -3"
-                                      (or ngit-pack--last-entry-offset 0))))
-                               (signal (car failure) (cdr failure)))))))
+                             (if (string-match-p "inflate of .* failed (zlib -5)"
+                                                 message)
+                                 (ngit--die
+                                  "fatal: pack has bad object at offset %d: inflate returned -5"
+                                  (or ngit-pack--last-entry-offset 0))
+                               (if (string-match-p "inflate of .* failed (zlib -3)"
+                                                   message)
+                                   (if ngit-native--last-inflate-message
+                                       (if (and max-input-size
+                                                (> (ngit-native-file-size tmp)
+                                                   max-input-size))
+                                           (progn
+                                             (ngit-native-write-stderr
+                                              (format "error: inflate: data stream error (%s)\n"
+                                                      ngit-native--last-inflate-message))
+                                             (ngit--die
+                                              "fatal: pack exceeds maximum allowed size (%d bytes)"
+                                              max-input-size))
+                                         (progn
+                                           (ngit-native-write-stderr
+                                            (format "error: inflate: data stream error (%s)\n"
+                                                    ngit-native--last-inflate-message))
+                                           (ngit--die
+                                            "fatal: pack has bad object at offset %d: inflate returned -3"
+                                            (or ngit-pack--last-entry-offset 0))))
+                                     (ngit--die "fatal: early EOF"))
+                                 (signal (car failure) (cdr failure))))))))
                        (hex (car result))
                        (pack (expand-file-name (concat "pack-" hex ".pack") dir))
                        (idx (expand-file-name (concat "pack-" hex ".idx") dir))
