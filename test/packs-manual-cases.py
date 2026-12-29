@@ -252,7 +252,7 @@ def main():
                 run(GIT, repo, ["-c", "pack.compression=1", "pack-objects", "--delta-base-offset",
                                 ".git/objects/pack/pack"], base.stdout + target.stdout).check_returncode()
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
-        if case == "gc-aggressive-deltas":
+        if case in ("gc-aggressive-deltas", "repack-island-retained-order"):
             blob = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(64))
             for repo in (ref, ngit):
                 for i in range(4):
@@ -265,6 +265,8 @@ def main():
                     run(GIT, repo, ["commit", "-qm", "delta source"],
                         env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
                 run(GIT, repo, ["repack", "-adq"]).check_returncode()
+                if case == "repack-island-retained-order":
+                    run(GIT, repo, ["gc", "--aggressive", "--quiet"]).check_returncode()
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
         if case in ("midx-preferred-noop", "midx-bitmap-keep", "midx-bitmap-upgrade",
                     "midx-expire-bitmap-noop", "midx-repack-oid-order"):

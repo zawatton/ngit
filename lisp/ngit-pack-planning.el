@@ -88,8 +88,9 @@
       (dolist (oid preferred) (emit oid)))
     (nreverse order)))
 
-(defun ngit-pack-planning--reachable (repo oids window depth)
-  "Plan compression and output order for a full repack of reachable OIDS."
+(defun ngit-pack-planning--reachable (repo oids window depth &optional retained)
+  "Plan compression and output order for a full repack of reachable OIDS.
+RETAINED is the delta map when the caller is keeping existing entries."
   (let ((selected (make-hash-table :test 'equal))
         (seen (make-hash-table :test 'equal))
         (tags (make-hash-table :test 'equal))
@@ -134,7 +135,7 @@
                                    (lambda (oid name) (add oid name 'tree)))))
         (dolist (oid oids) (add oid "" 'other))))
     (setq rows (nreverse rows))
-    (let ((plan (ngit-pack-planning--deltas repo rows window depth))
+    (let ((plan (or retained (ngit-pack-planning--deltas repo rows window depth)))
           staged-full staged-delta)
       (dolist (oid staged)
         (if (gethash oid plan) (push oid staged-delta) (push oid staged-full)))

@@ -441,6 +441,9 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 (declare-function ngit--sort-by-date "ngit-log" (list))
 (declare-function ngit--topo-sort "ngit-log" (list &optional force-graph-order))
 
+(declare-function ngit-pack-planning--reachable "ngit-pack-planning"
+                  (repo oids window depth &optional retained))
+
 (defun ngit-maint--island-family-order (entries preferred)
   (let ((bases (make-hash-table :test 'equal))
         (children (make-hash-table :test 'equal))
@@ -466,7 +469,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
                       queue (nconc queue (copy-sequence (gethash member children))))))))))
     ranks))
 
-(defun ngit-maint--island-ranks (repo oids)
+(defun ngit-maint--tagged-island-ranks (repo oids)
   "Order the entries of a complete source pack for an island-aware walk."
   (when (and ngit-maint--delta-islands (not ngit-maint--force-repack))
     (let ((packs (ngit-repo-packs repo)))
@@ -510,9 +513,27 @@ Missing promised commits, trees, and tags have no local outgoing edges."
              entries (delete-dups (append (nreverse commit-order) (nreverse staged-full) (nreverse trees)
                                           (nreverse staged) (nreverse blobs) (copy-sequence oids))))))))))
 
-(defvar ngit-maint--plan-reachable-deltas nil)
+(defun ngit-maint--island-ranks (repo oids)
+  "Return ranks for retaining the entries of a complete source pack."
+  (when (and ngit-maint--delta-islands (not ngit-maint--force-repack))
+    (let ((packs (ngit-repo-packs repo)))
+      (when (and (car packs) (not (cdr packs)) (= (aref (car packs) 2) (length oids)))
+        (if (seq-some (lambda (ref) (string-prefix-p "refs/tags/" (car ref)))
+                      (ngit-list-refs repo))
+            (ngit-maint--tagged-island-ranks repo oids)
+          (require 'ngit-pack-planning)
+          (let ((retained (make-hash-table :test 'equal))
+                (ranks (make-hash-table :test 'equal))
+                (rank 0))
+            (dolist (entry (ngit-pack--scan (aref (car packs) 0)))
+              (when-let* ((base (aref entry 10)))
+                (puthash (ngit-hex (aref entry 8)) (list (ngit-hex base)) retained)))
+            (dolist (oid (car (ngit-pack-planning--reachable repo oids 0 0 retained)))
+              (puthash oid rank ranks)
+              (setq rank (1+ rank)))
+            ranks))))))
 
-(declare-function ngit-pack-planning--reachable "ngit-pack-planning" (repo oids window depth))
+(defvar ngit-maint--plan-reachable-deltas nil)
 
 (defun ngit-maint--write-reachable-pack (repo oids base window depth)
   "Write OIDS, doing a fresh path-aware delta search in aggressive GC."
