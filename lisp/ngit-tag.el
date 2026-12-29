@@ -308,7 +308,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
     (unless (file-exists-p file)
       (ngit--die "fatal: could not open or read '%s': No such file or directory" file))
     (setq message (ngit--read-file (expand-file-name file))))
-  (let* ((sign (or (and (or annotate given file edit)
+  (let* ((sign (or (and (not annotate) (or given file)
                       (ngit-config-bool repo "tag.forceSignAnnotated" nil))
                    (and (not (eq sign-option 'no))
                         (or (eq sign-option 'yes)
@@ -422,7 +422,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
   (let ((list nil) (list-explicit nil) (delete nil) (annotate nil) (force nil) (icase nil)
         (given nil) (message "") (file nil) (lines nil) (keys nil) (create-reflog nil) (no-sort nil)
         (filters nil) (names nil) (cleanup "strip") (edit nil) (format nil) (column nil) (color 'default)
-        (trailers nil) (sign-option nil) (sign-key nil)
+        (trailers nil) (sign-option nil) (sign-key nil) (verify nil)
         (omit-empty nil))
     (while args
       (setq args (ngit--short-options args "tag" "adfils" "mFu" '((?n . nil))))
@@ -430,6 +430,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
         (cond
          ((ngit--option-stop-p a) (setq names (append names args) args nil))
          ((member a '("-l" "--list")) (setq list t list-explicit t))
+         ((member a '("-v" "--verify")) (setq verify t))
          ((member a '("-d" "--delete")) (setq delete t))
          ((member a '("-a" "--annotate")) (setq annotate t))
          ((member a '("-s" "--sign")) (setq annotate t sign-option 'yes))
@@ -525,6 +526,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
       (ngit--die "fatal: options '--column' and '-n' cannot be used together"))
     ;; In Git 2.47.3, --format does not select list mode by itself; retain
     ;; ngit's older inference unless the new --omit-empty mode is requested.
+    (when verify (setq list nil))
     (when (and omit-empty names (not list-explicit)) (setq list nil))
     (when (and (not delete) (or (null names) lines filters)) (setq list t))
     (cond
@@ -535,6 +537,11 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
              (ngit--die "ngit: tag: incompatible options with --list"))
            (ngit--tag-list repo names lines (or keys (and no-sort '("refname")))
                              icase filters format column color omit-empty))
+     (verify
+      (require 'ngit-verify-sign)
+      (ngit-sign--verify-command
+       repo (append (list "--verbose") (and format (list (concat "--format=" format))) names)
+       'tag))
      (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog
                           trailers sign-option sign-key)))))
 

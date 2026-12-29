@@ -1,0 +1,135 @@
+;;; ngit-verify-sign.el --- verify signed commits and tags -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(require 'ngit-sign)
+(require 'ngit-write)
+(declare-function ngit-cli--usage-text "ngit-cli-usage")
+
+(defun ngit-sign--commit-parts (data)
+  "Return (PAYLOAD SIGNATURE) from signed commit DATA, or nil."
+  (let ((end (string-match "\n\n" data)) (headers nil) (signature nil)
+        (in-signature nil))
+    (when end
+      (dolist (line (split-string (substring data 0 end) "\n"))
+        (cond
+         ((string-match "\\`gpgsig\\(?:-sha256\\)? \\(.*\\)\\'" line)
+          (setq in-signature t signature (concat (or signature "")
+                                                 (match-string 1 line) "\n")))
+         ((and in-signature (string-prefix-p " " line))
+          (setq signature (concat signature (substring line 1) "\n")))
+         (t (setq in-signature nil) (push line headers))))
+      (when signature
+        (list (concat (mapconcat #'identity (nreverse headers) "\n")
+                      "\n\n" (substring data (+ end 2))) signature)))))
+
+(defun ngit-sign--tag-parts (data)
+  "Return (PAYLOAD SIGNATURE) from signed tag DATA, or nil."
+  (let ((start (string-match "\n-----BEGIN PGP SIGNATURE-----" data)))
+    (when start
+      (setq start (1+ start))
+      (list (substring data 0 start) (substring data start)))))
+
+(defun ngit-sign--verify-gpg (repo payload signature raw show-errors)
+  "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.
+When RAW is non-nil, emit the machine status to stderr."
+  (let* ((program (or (ngit-config-get repo "gpg.program") "gpg"))
+         (env (ngit-hook--env-apply process-environment
+                                    (ngit-hook--repository-env repo)))
+         (sigpath (make-temp-file "ngit-verify-sig-"))
+         (statuspath (make-temp-file "ngit-verify-status-"))
+         (errorpath (make-temp-file "ngit-verify-error-"))
+         (command (list "/bin/sh" "-c"
+                        "out=$1; err=$2; sig=$3; shift 3; exec \"$@\" >\"$out\" 2>\"$err\""
+                        "ngit-verify" statuspath errorpath sigpath program
+                        "--status-fd=1" "--verify" sigpath "-"))
+         (status nil) (status-text "") (error-text ""))
+    (unwind-protect
+        (progn
+          (ngit-write-file sigpath signature)
+          (setq status (ngit-transport-run-command
+                        command env (ngit--hook-cwd repo) payload)
+                status-text (ngit-native-read-bytes
+                             statuspath 0 (ngit-native-file-size statuspath))
+                error-text (ngit-native-read-bytes
+                            errorpath 0 (ngit-native-file-size errorpath)))
+          (when show-errors (ngit-native-write-stderr error-text))
+          (when raw (ngit-native-write-stderr status-text))
+          status)
+      (dolist (path (list sigpath statuspath errorpath))
+        (ngit-native-close path)
+        (remhash path ngit-native--sizes)
+        (ngit-delete-file path)))))
+
+(defun ngit-sign--verify-object (repo name kind verbose raw format)
+  "Verify signed object NAME of KIND, optionally printing contents and RAW status."
+  (let* ((hex (or (ngit-rev-try repo name)
+                  (ngit--die "error: object '%s' not found" name)))
+         (object (ngit-rev-read repo hex))
+         (expected (if (eq kind 'commit) 'commit 'tag)))
+    (unless (eq (car object) expected)
+      (ngit--die "error: object '%s' is a %s, not a %s" name (car object) expected))
+    (let* ((data (cdr object))
+           (parts (if (eq kind 'commit) (ngit-sign--commit-parts data)
+                    (ngit-sign--tag-parts data))))
+      (unless parts
+        (ngit-native-write-stderr
+         (format "error: no signature found\n"))
+        (ngit--die-with 1 ""))
+      (let ((status (ngit-sign--verify-gpg
+                     repo (car parts) (cadr parts) raw (and verbose (not format)))))
+        (cond
+         (format
+          (require 'ngit-branch)
+          (ngit--ref-format-validate format)
+          (when (zerop status)
+            (ngit--emit (ngit--ref-format repo name hex format) "\n")))
+         (verbose (ngit--emit (car parts))))
+        status))))
+
+(defun ngit-sign--verify-command (repo args kind)
+  "Verify objects in ARGS as KIND."
+  (let ((raw nil) (verbose nil) (format nil) (names nil) (command (if (eq kind 'commit) "verify-commit" "verify-tag")))
+    (while args
+      (let ((arg (pop args)))
+        (cond
+         ((equal arg "-h") (ngit--option-help command))
+         ((member arg '("-v" "--verbose")) (setq verbose t))
+         ((equal arg "--no-verbose") (setq verbose nil))
+         ((equal arg "--raw") (setq raw t))
+         ((equal arg "--no-raw") (setq raw nil))
+         ((or (equal arg "--format") (string-prefix-p "--format=" arg))
+          (unless (eq kind 'tag)
+            (require 'ngit-cli-options)
+            (ngit-cli-options--option-error command arg "error: unknown option '%s'" arg))
+          (setq format (if (equal arg "--format") (pop args) (substring arg 9)))
+          (unless format
+            (require 'ngit-cli-options)
+            (ngit-cli-options--missing-option-value command "--format")))
+         ((and (not (equal arg "--")) (string-prefix-p "-" arg))
+          (require 'ngit-cli-options)
+          (or (ngit-cli-options--option-error command arg "error: unknown option '%s'" arg)
+              (ngit--die "error: unknown option '%s'" arg)))
+         ((equal arg "--") (setq names (append names args) args nil))
+         (t (push arg names)))))
+    (setq names (nreverse names))
+    (unless names
+      (ngit-native-write-stderr (ngit-cli--usage-text command))
+      (ngit--die-with 129 ""))
+    (let ((result 0))
+      (dolist (name names)
+        (when (/= 0 (ngit-sign--verify-object repo name kind verbose raw format))
+          (setq result 1)))
+      result)))
+
+(defun ngit-cmd-verify-commit (repo args)
+  "Verify commit signatures in ARGS."
+  (ngit-sign--verify-command repo args 'commit))
+
+(defun ngit-cmd-verify-tag (repo args)
+  "Verify annotated tag signatures in ARGS."
+  (ngit-sign--verify-command repo args 'tag))
+
+(provide 'ngit-verify-sign)
+
+;;; ngit-verify-sign.el ends here

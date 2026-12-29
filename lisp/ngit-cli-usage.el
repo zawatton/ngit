@@ -898,6 +898,20 @@
      "    -i, --[no-]ignore-case\n"
      "                          sorting and filtering are case insensitive\n"
      "\n")
+    ("verify-commit"
+     "usage: git verify-commit [-v | --verbose] [--raw] <commit>...\n"
+     "\n"
+     "    -v, --[no-]verbose    print commit contents\n"
+     "    --[no-]raw            print raw gpg status output\n"
+     "\n")
+    ("verify-tag"
+     "usage: git verify-tag [-v | --verbose] [--format=<format>] [--raw] <tag>...\n"
+     "\n"
+     "    -v, --[no-]verbose    print tag contents\n"
+     "    --[no-]raw            print raw gpg status output\n"
+     "    --[no-]format <format>\n"
+     "                          format to use for the output\n"
+     "\n")
     ("cherry"
      "usage: git cherry [-v] [<upstream> [<head> [<limit>]]]\n"
      "\n"
@@ -3723,6 +3737,8 @@
     ("for-each-ref" "--count" "--count=" "--no-count" "--shell" "--no-shell" "--perl" "--no-perl" "--python" "--no-python" "--tcl" "--no-tcl" "--stdin" "--no-stdin" "--format" "--format=" "--sort" "--sort=" "--no-sort" "--omit-empty" "--no-omit-empty" "--points-at" "--points-at=" "--no-points-at" "--contains" "--contains=" "--no-contains" "--no-contains=" "--merged" "--merged=" "--no-merged" "--no-merged=" "--exclude" "--exclude=" "--no-exclude" "--color" "--color=" "--no-color" "--ignore-case" "--no-ignore-case" "--include-root-refs" "--no-include-root-refs")
     ("branch" "--verbose" "--quiet" "--track" "--set-upstream" "--set-upstream-to=" "--unset-upstream" "--color" "--remotes" "--contains" "--no-contains" "--with" "--without" "--abbrev" "--all" "--delete" "--move" "--omit-empty" "--copy" "--list" "--show-current" "--create-reflog" "--edit-description" "--force" "--merged" "--no-merged" "--column" "--sort=" "--points-at=" "--ignore-case" "--recurse-submodules" "--format=" "--no-verbose" "--no-quiet" "--no-track" "--no-set-upstream" "--no-set-upstream-to" "--no-unset-upstream" "--no-color" "--no-abbrev" "--no-delete" "--no-move" "--no-omit-empty" "--no-copy" "--no-list" "--no-show-current" "--no-create-reflog" "--no-edit-description" "--no-force" "--no-column" "--no-sort" "--no-points-at" "--no-ignore-case" "--no-recurse-submodules" "--no-format")
     ("tag" "--list" "--delete" "--verify" "--annotate" "--message=" "--file=" "--trailer=" "--edit" "--sign" "--cleanup=" "--local-user=" "--force" "--create-reflog" "--column" "--contains" "--no-contains" "--with" "--without" "--merged" "--no-merged" "--omit-empty" "--sort=" "--points-at" "--format=" "--color" "--ignore-case" "--no-annotate" "--no-file" "--no-edit" "--no-sign" "--no-cleanup" "--no-local-user" "--no-force" "--no-create-reflog" "--no-column" "--no-omit-empty" "--no-sort" "--no-points-at" "--no-format" "--no-color" "--no-ignore-case")
+    ("verify-commit" "--verbose" "--raw" "--no-verbose" "--no-raw")
+    ("verify-tag" "--verbose" "--raw" "--format=" "--no-verbose" "--no-raw")
     ("clean" "--quiet" "--dry-run" "--force" "--interactive" "--exclude=" "--no-quiet" "--no-dry-run" "--no-force" "--no-interactive")
     ("diff" "--patch" "--no-patch" "--unified" "--function-context" "--raw" "--patch-with-raw" "--patch-with-stat" "--numstat" "--shortstat" "--dirstat" "--cumulative" "--dirstat-by-file" "--check" "--summary" "--name-only" "--name-status" "--stat" "--stat-width=" "--stat-name-width=" "--stat-graph-width=" "--stat-count=" "--compact-summary" "--binary" "--full-index" "--color" "--ws-error-highlight=" "--abbrev" "--src-prefix=" "--dst-prefix=" "--line-prefix=" "--no-prefix" "--default-prefix" "--inter-hunk-context=" "--output-indicator-new=" "--output-indicator-old=" "--output-indicator-context=" "--break-rewrites" "--find-renames" "--irreversible-delete" "--find-copies" "--find-copies-harder" "--no-renames" "--rename-empty" "--follow" "--minimal" "--ignore-all-space" "--ignore-space-change" "--ignore-space-at-eol" "--ignore-cr-at-eol" "--ignore-blank-lines" "--ignore-matching-lines=" "--indent-heuristic" "--patience" "--histogram" "--diff-algorithm=" "--anchored=" "--word-diff" "--word-diff-regex=" "--color-words" "--color-moved" "--color-moved-ws=" "--relative" "--text" "--exit-code" "--quiet" "--ext-diff" "--textconv" "--ignore-submodules" "--submodule" "--ita-invisible-in-index" "--ita-visible-in-index" "--pickaxe-all" "--pickaxe-regex" "--rotate-to=" "--skip-to=" "--find-object=" "--diff-filter=" "--output=" "--patch" "--no-function-context" "--no-compact-summary" "--no-full-index" "--no-color" "--no-abbrev" "--no-find-copies-harder" "--no-rename-empty" "--no-follow" "--no-ignore-matching-lines" "--no-indent-heuristic" "--no-color-moved" "--no-color-moved-ws" "--no-relative" "--no-text" "--no-exit-code" "--no-quiet" "--no-ext-diff" "--no-textconv")
     ("diff --no-index" )

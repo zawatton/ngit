@@ -51,6 +51,17 @@ def one(seed, case, ngit, keep):
     signer = os.path.join(top, "fake-gpg")
     with open(signer, "w", encoding="utf-8") as f:
         f.write("#!/bin/sh\ncat >/dev/null\n"
+                "case \" $* \" in *' --verify '*)\n"
+                "if test \"${VERIFY_FAIL-}\" = 1; then printf '%s\\n' \\\n"
+                " '[GNUPG:] BADSIG 0011223344556677 Test User' ; \\\n"
+                " printf '%s\\n' 'gpg: BAD signature' >&2; exit 1; fi\n"
+                "printf '%s\\n' '[GNUPG:] NEWSIG' \\\n"
+                " '[GNUPG:] KEY_CONSIDERED 00112233445566778899AABBCCDDEEFF00112233 0' \\\n"
+                " '[GNUPG:] SIG_ID test 2023-01-01 1700000000' \\\n"
+                " '[GNUPG:] GOODSIG 0011223344556677 Test User <test@example.com>' \\\n"
+                " '[GNUPG:] VALIDSIG 00112233445566778899AABBCCDDEEFF00112233 2023-01-01 1700000000 0 4 0 22 10 00 00112233445566778899AABBCCDDEEFF00112233' \\\n"
+                " '[GNUPG:] TRUST_ULTIMATE 0 pgp'; \\\n"
+                " printf '%s\\n' 'gpg: Good signature from \"Test User <test@example.com>\" [ultimate]' >&2; exit 0;; esac\n"
                 "if test \"${SIGN_FAIL-}\" = 1; then printf 'fake failure\\n' >&2; exit 2; fi\n"
                 "printf '%s\\n' \\\n"
                 " '-----BEGIN PGP SIGNATURE-----' 'fixed-test-signature' \\\n"
@@ -84,7 +95,7 @@ def one(seed, case, ngit, keep):
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
     message = rng.choice(messages)
-    command = rng.choice(["commit-tree", "commit", "tag"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify"])
     sign_config = rng.choice(["false", "true"])
     force_annotated = rng.choice(["false", "true"])
     for repo in repos:
@@ -110,6 +121,24 @@ def one(seed, case, ngit, keep):
         if tag_opt == "-uTESTKEY":
             args = ["tag", "-u", "TESTKEY"]
         args += ["-m", message, "v1"]
+    elif command in ("verify-commit", "verify-tag", "tag-verify"):
+        env["SIGN_FAIL"] = "0"
+        for repo in repos:
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false",
+                 "commit", "--allow-empty", "-qS", "-m", "signed"], top, env)
+        if command != "verify-commit":
+            for repo in repos:
+                run(["git", "-C", repo, "tag", "-s", "-m", "signed", "v1"], top, env)
+        env["VERIFY_FAIL"] = "1" if rng.randrange(5) == 0 else "0"
+        if command == "verify-commit":
+            args = ["verify-commit", rng.choice(["--raw", "-v", "--verbose"]), "HEAD"]
+        elif command == "verify-tag":
+            args = ["verify-tag", rng.choice(["--raw", "-v", "--format=%(refname)"]), "v1"]
+        else:
+            args = ["tag", "-v"]
+            if rng.randrange(2):
+                args.append("--format=%(refname)")
+            args.append("v1")
     else:
         args = ["commit-tree", option, "-m", message, tree]
     g = run(["git", "-C", repos[0]] + args, top, env)
