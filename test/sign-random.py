@@ -70,12 +70,23 @@ def one(seed, case, ngit, keep):
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
     os.chmod(signer, 0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify"])
+    ssh_mode = command in ("ssh-sign", "ssh-verify")
+    ssh_key = os.path.join(top, "ssh-key")
+    ssh_allowed = os.path.join(top, "allowed-signers")
     env = dict(os.environ, HOME=os.path.join(top, "home"),
                GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                LC_ALL="C", GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
                GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com",
                GIT_AUTHOR_DATE="@1700000000 +0000", GIT_COMMITTER_DATE="@1700000000 +0000")
     os.makedirs(env["HOME"])
+    if ssh_mode:
+        if run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", ssh_key], top, env)[0]:
+            return False, top
+        with open(ssh_key + ".pub", encoding="utf-8") as f:
+            public = f.read().split()
+        with open(ssh_allowed, "w", encoding="utf-8") as f:
+            f.write("test@example.com %s %s\n" % (public[0], public[1]))
     for repo in repos:
         os.mkdir(repo)
         init_args = ["git", "init", "-q"]
@@ -86,9 +97,15 @@ def one(seed, case, ngit, keep):
             print("seed %d case %d: init failed: %r" % (seed, case, init))
             return False, top
         for key, value in (("user.name", "Test"), ("user.email", "test@example.com"),
-                           ("user.signingKey", "TESTKEY"), ("gpg.program", signer)):
+                           ("user.signingKey", ssh_key if ssh_mode else "TESTKEY"),
+                           ("gpg.program", signer)):
             if run(["git", "-C", repo, "config", key, value], top, env)[0]:
                 return False, top
+        if ssh_mode:
+            for key, value in (("gpg.format", "ssh"),
+                               ("gpg.ssh.allowedSignersFile", ssh_allowed)):
+                if run(["git", "-C", repo, "config", key, value], top, env)[0]:
+                    return False, top
     trees = [run(["git", "-C", repo, "write-tree"], top, env)[1].strip().decode()
              for repo in repos]
     if trees[0] != trees[1]:
@@ -99,7 +116,6 @@ def one(seed, case, ngit, keep):
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
     message = rng.choice(messages)
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign"])
     sign_config = rng.choice(["false", "true"])
     merge_sign_config = rng.choice(["false", "true"])
     force_annotated = rng.choice(["false", "true"])
@@ -227,7 +243,7 @@ def one(seed, case, ngit, keep):
         if tag_opt == "-uTESTKEY":
             args = ["tag", "-u", "TESTKEY"]
         args += ["-m", message, "v1"]
-    elif command in ("verify-commit", "verify-tag", "tag-verify"):
+    elif command in ("verify-commit", "verify-tag", "tag-verify", "ssh-verify"):
         env["SIGN_FAIL"] = "0"
         trust_level = rng.choice(["undefined", "never", "marginal", "fully", "ultimate"])
         for repo in repos:
@@ -238,7 +254,7 @@ def one(seed, case, ngit, keep):
             for repo in repos:
                 run(["git", "-C", repo, "tag", "-s", "-m", "signed", "v1"], top, env)
         env["VERIFY_FAIL"] = "1" if rng.randrange(5) == 0 else "0"
-        if command == "verify-commit":
+        if command in ("verify-commit", "ssh-verify"):
             args = ["verify-commit", rng.choice(["--raw", "-v", "--verbose"]), "HEAD"]
         elif command == "verify-tag":
             args = ["verify-tag", rng.choice(["--raw", "-v", "--format=%(refname)"]), "v1"]
@@ -247,6 +263,8 @@ def one(seed, case, ngit, keep):
             if rng.randrange(2):
                 args.append("--format=%(refname)")
             args.append("v1")
+    elif command == "ssh-sign":
+        args = ["commit-tree", "-S", "-m", message, tree]
     else:
         args = ["commit-tree", option, "-m", message, tree]
     g = run(["git", "-C", repos[0]] + args, top, env)
