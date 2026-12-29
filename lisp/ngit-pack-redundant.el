@@ -154,6 +154,8 @@
     (unless consent (ngit-native-write-stderr ngit-pack-redundant--warning)
                     (ngit--die-with 128 ""))
     (setq files (nreverse files))
+    (when (ngit-config-bool repo "core.multiPackIndex" t)
+      (ngit--midx-table repo))
     (let* ((packdir (expand-file-name "objects/pack" (ngit-repo-commondir repo)))
            (paths (if all
                       (directory-files packdir t "\\.pack\\'")
