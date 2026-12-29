@@ -1145,7 +1145,8 @@ DEPTH BASE-OID CRC].
 When UNPACK-ENTRY is supplied, call it with each direct entry's type
 and data as they are resolved.  Return (TRAILER-OFFSET . RECORDS), leaving
 trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed.
-UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
+UNPACK-RECOVER may handle an inflate error or an unknown type and resume
+at the consumed offset."
   (let* ((algorithm (or object-format ngit-hash-name))
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
@@ -1180,6 +1181,14 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                 (progn
                   (ngit-pack--check-index-input-limit data-at)
                   (cond
+                   ((null type)
+                    (let ((code (logand (ash (aref (ngit-native-read-bytes path off 1) 0) -4) 7)))
+                      (unless unpack-entry
+                        (ngit--die "fatal: pack has bad object at offset %d: unknown object type %d" off code))
+                      (ngit-native-write-stderr (format "error: bad object type %d\n" code))
+                      (unless unpack-recover (ngit--die-with 1 ""))
+                      (funcall unpack-recover 'bad-type data-at)
+                      nil))
                    (unpack-recover
                     (condition-case failure
                         (ngit-native-inflate-file path data-at stored-size)
@@ -1191,7 +1200,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                     (ngit-pack--inflate-index-entry path data-at stored-size))
                    (t (ngit-native-inflate-file path data-at stored-size))))))
           (if (null inflated)
-              (setq position ngit-native--last-inflate-end)
+              (setq position (if type ngit-native--last-inflate-end data-at))
             (let* ((payload (car inflated)) (end (+ data-at (cdr inflated)))
                   (r (vector off end type stored-size payload (aref h 3)
                              nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))

@@ -105,11 +105,13 @@
                          max-input
                          (and recover
                               (lambda (message data-at)
-                                (when (and (string-match-p "inflate of .* failed (zlib -3)" message)
-                                           ngit-native--last-inflate-message
-                                           (> ngit-native--last-inflate-end data-at))
+                                (cond
+                                 ((eq message 'bad-type) (setq recovered t))
+                                 ((and (string-match-p "inflate of .* failed (zlib -3)" message)
+                                       ngit-native--last-inflate-message
+                                       (> ngit-native--last-inflate-end data-at))
                                   (ngit-unpack-objects--report-inflate max-input)
-                                  (setq recovered t)))))
+                                  (setq recovered t))))))
                       (args-out-of-range (ngit--die "fatal: early EOF"))
                       (error
                        (let ((message (error-message-string failure)))

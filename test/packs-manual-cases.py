@@ -92,8 +92,13 @@ def unpack_inputs():
     missing = b"PACK" + struct.pack(">II", 2, 1) + b"\xa0\x02" + zlib.compress(missing_tree)
     missing_with_blob = header + first + missing[12:]
     malformed = b"PACK" + struct.pack(">II", 2, 1) + b"\x23" + zlib.compress(b"bad")
+    bad_type = b"PACK" + struct.pack(">II", 2, 1) + b"\x53" + zlib.compress(b"abc")
+    bad_type += hashlib.sha1(bad_type).digest()
     version3 = b"PACK" + struct.pack(">II", 3, 1) + first
     return {
+        "unpack-bad-type": bad_type,
+        "unpack-recover-bad-type": bad_type,
+        "index-pack-bad-type": bad_type,
         "unpack-strict-missing": missing_with_blob + hashlib.sha1(missing_with_blob).digest(),
         "unpack-strict-malformed": malformed + hashlib.sha1(malformed).digest(),
         "unpack-strict-dry-run": missing + hashlib.sha1(missing).digest(),
@@ -407,7 +412,8 @@ def main():
         if case in ("index-pack-prefix", "index-pack-short-trailer", "index-pack-extra-bytes",
                     "index-pack-limit-trailer", "index-pack-limit-corrupt",
                     "index-pack-strict-missing", "index-pack-strict-malformed",
-                    "index-pack-version-3", "index-pack-bad-version", "index-pack-no-entry"):
+                    "index-pack-version-3", "index-pack-bad-version", "index-pack-no-entry",
+                    "index-pack-bad-type"):
             for repo in (ref, ngit):
                 Path(repo, ".git", "objects", "pack", "truncated.pack").write_bytes(command_inputs[case])
         if case == "midx-bitmap-incomplete":

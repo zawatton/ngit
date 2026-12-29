@@ -243,3 +243,6 @@ midx-corrupt-fanout-index-pack	index-pack --strict <pack-file>	check the existin
 graph-server-info-fanout	update-server-info	report invalid commit-graph fanout while updating server metadata
 graph-server-info-force-fanout	update-server-info -f	report invalid graph fanout during a forced rebuild
 midx-corrupt-fanout-pack-redundant	pack-redundant --i-still-use-this --all	reject decreasing fanout before enumerating redundant packs
+unpack-bad-type	unpack-objects -q	report an unknown packed object type
+unpack-recover-bad-type	unpack-objects -r -q	resume at the bad object's payload and report a trailer mismatch
+index-pack-bad-type	index-pack .git/objects/pack/truncated.pack	report the offset and unknown packed object type
