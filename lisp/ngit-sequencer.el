@@ -10,6 +10,7 @@
 (declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
 (declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
+(autoload 'ngit-editor-comment "ngit-editor")
 
 (require 'ngit-merge)
 (eval-when-compile (require 'cl-lib))
