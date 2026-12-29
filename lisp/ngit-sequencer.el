@@ -1633,7 +1633,7 @@ TODO is the list as it was before LINE was taken from it."
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
         (apply-context nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
-        (interactive nil) (fork-point nil) (apply-explicit nil)
+        (interactive nil) (fork-point nil) (apply-explicit nil) (empty-explicit nil)
         (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
@@ -1700,6 +1700,7 @@ TODO is the list as it was before LINE was taken from it."
                     "warning: --empty=ask is deprecated; use '--empty=stop' instead.\n")
                    (setq value "stop"))
                  (setq empty (cdr (assoc value '(("drop" . drop) ("keep" . keep) ("stop" . stop)))))
+                 (setq empty-explicit t)
                  (unless empty
                    (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
                               value))))
@@ -1767,6 +1768,10 @@ TODO is the list as it was before LINE was taken from it."
     (when (and apply-backend (or strategy xopts))
       (if apply-explicit
           (ngit--die-with 128 "fatal: --strategy requires the merge backend")
+        (setq apply-backend nil)))
+    (when (and apply-backend empty-explicit)
+      (if apply-explicit
+          (ngit--die-with 128 "fatal: --empty requires the merge backend")
         (setq apply-backend nil)))
     (when (and root apply-backend)
       (if apply-explicit
