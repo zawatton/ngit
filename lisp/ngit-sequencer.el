@@ -452,7 +452,8 @@ when the command fails before committing; return 2."
          (next (if (not revert) (ngit-seq-tree repo hex)
                  (if parent (ngit-seq-tree repo parent) (ngit-unhex ngit-hash-empty-tree))))
          (subject (ngit-seq-subject (ngit--c-message c)))
-         (label (concat (ngit-abbrev repo hex) " (" subject ")"))
+         (label (if (and rebase ngit-rebase-apply-backend) subject
+                  (concat (ngit-abbrev repo hex) " (" subject ")")))
          (ngit-merge-ancestor-label (if revert label (concat "parent of " label)))
          (reference (and revert (plist-get opts :reference)))
          (cleanup (plist-get opts :cleanup))
@@ -462,7 +463,9 @@ when the command fails before committing; return 2."
          (message (if (plist-get opts :signoff) (ngit-trailer-callers-signoff repo message t)
                     message))
          (message (or (plist-get opts :squash) message))
-         (ngit-write-track-objects (and rebase (equal ngit-rebase-whitespace "fix")))
+         (ngit-write-track-objects
+          (and rebase (or ngit-rebase-apply-backend
+                          (equal ngit-rebase-whitespace "fix"))))
          (ngit-write-created-objects nil)
          (ngit-merge-suppress-auto-merging (and rebase ngit-rebase-apply-backend))
          (result nil))
@@ -524,6 +527,9 @@ when the command fails before committing; return 2."
                (not (plist-get result :conflicted))
                (not (plist-get result :conflicts)))
       (ngit-rebase-clean-created-objects repo (plist-get result :tree)))
+    (when (and ngit-write-track-objects
+               (or (plist-get result :conflicted) (plist-get result :conflicts)))
+      (ngit-rebase-clean-created-trees repo))
     (when (and (not (plist-get opts :squash))
                (or (plist-get result :conflicted) (plist-get result :conflicts)))
       (setq message (concat message
@@ -1238,6 +1244,13 @@ TODO is the list as it was before LINE was taken from it."
         (unless (gethash bin reachable)
           (let ((path (ngit--loose-path repo (ngit-hex bin))))
             (when (file-exists-p path) (ngit-delete-file path))))))))
+
+(defun ngit-rebase-clean-created-trees (repo)
+  "Remove temporary tree objects made while an apply replay conflicts."
+  (dolist (object ngit-write-created-objects)
+    (when (equal (car object) "tree")
+      (let ((path (ngit--loose-path repo (ngit-hex (cdr object)))))
+        (when (file-exists-p path) (ngit-delete-file path))))))
 
 (defun ngit-rebase-whitespace-fix-tree (repo old-tree new-tree)
   "Fix whitespace added between OLD-TREE and NEW-TREE, returning a tree id."
