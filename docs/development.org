@@ -97,6 +97,12 @@ networking disabled and image pulls disabled.
   sort), merge bases (commit-reach.c), pretty formats and user formats
   (pretty.c), dates, decorations, diff output for log and the history graph
   (graph.c).
+- =lisp/ngit-log-line.el= — cold-loaded for =log -L= and =show -L=; resolves
+  numeric, regexp and function ranges, follows line ancestry through renames
+  and merges, then trims patches to the selected spans.
+- =lisp/ngit-range-diff.el= — cold-loaded for =range-diff=; resolves two-dot,
+  three-dot and three-revision forms, compares patch series, and supplies the
+  range-diff and interdiff sections used by =format-patch=.
 - =lisp/ngit-rename.el= — diffcore-rename: exact, same-basename and
   inexact renames with diffcore-delta's span hashes and diff.renameLimit.
 - =lisp/ngit-branch.el= — branch: listing with ref-filter's built-in
@@ -220,7 +226,8 @@ networking disabled and image pulls disabled.
   observes the control pipe close, kills and reaps its descendants, and
   exits. Its own exit is reaped by the system's adopting process.
   =tools/transport-memory.py= remains a standalone measurement harness.
-- =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
+- =lisp/ngit-blame.el=, =lisp/ngit-grep.el= and =lisp/ngit-grep-options.el=
+  (with Perl-regexp mode and matching), =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
 - =lisp/ngit-blame-diff.el= (blame only): the diffs between successive
   versions of one file.  It cuts the common tail as git does for diffs
@@ -823,7 +830,7 @@ sh test/oneline-rev.sh      # :/TEXT and REV^{/TEXT}: search order, regexp synta
 sh test/bad-revisions.sh    # malformed revisions and object types compared with Git
 sh test/everyday-options.sh  # everyday fetch, push, reflog, describe and checkout options compared with Git
 sh test/inspection-options.sh  # inspection options, output, diagnostics and repository effects against Git
-python3 test/show-random.py /path/to/git --seeds 1-10 --cases 100 # random range-diff/format-patch comparisons
+python3 test/show-random.py /path/to/git --seeds 1-10 --cases 100 # random range-diff, format-patch, log -L, diff and grep comparisons
 sh test/cat-file-streaming.sh  # cat-file --batch answers each request while the input stays open
 sh test/name-bytes.sh  # UTF-8 and invalid bytes in names and messages, in the output of everyday commands
 sh test/worktree-add-failure.sh  # what a rejected worktree add leaves behind
