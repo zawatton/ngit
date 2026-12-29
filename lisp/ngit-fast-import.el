@@ -410,6 +410,7 @@
                (ngit-fast-import--check-ident repo input (substring line 10))
                (setq committer (ngit-fast-import--ident-date repo input (substring line 10))))
               ((string-prefix-p "original-oid " line))
+              ((string-prefix-p "#" line))
               ((string-prefix-p "encoding " line) (setq encoding (substring line 9)))
               ((string-prefix-p "from " line) (setq from (substring line 5)))
               ((string-prefix-p "data " line)
@@ -422,9 +423,10 @@
                (ngit-fast-import--fatal-crash
                 repo input "fatal: Expected 'data n' command, found: "))
               (t (if (not committer)
-                     (if (string-prefix-p ":" line)
+                     (if (string-prefix-p ":" (string-trim-left line))
                          (ngit-fast-import--fatal-crash
-                          repo input (format "fatal: Unsupported command: %s" line))
+                          repo input (format "fatal: Unsupported command: %s"
+                                             (string-trim-left line)))
                        (ngit-fast-import--fatal-crash
                         repo input "fatal: Expected committer but didn't get one"))
                    (ngit-fast-import--fatal-crash
@@ -547,6 +549,8 @@
                                      (ngit-fast-import--fatal-crash
                                       repo input (format "fatal: mark %s not declared" value))) value)))
                    (ngit-fast-import--atom-path path)
+                   (when (and (> mode 0) (< mode #o100000))
+                     (setq mode (logior mode #o100000)))
                    (puthash path (cons mode (ngit-unhex oid)) entries)))))
       (setq tree (ngit-hex (ngit-fast-import--tree-write-flat repo entries "")))
       (let* ((parents (append (and parent (list parent))
