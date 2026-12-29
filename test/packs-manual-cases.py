@@ -127,11 +127,20 @@ def prepare_server_packs(repo, case):
 
 
 def prepare_graph(repo, case):
-    if case in ("graph-filter-budget", "graph-filter-packed-budget"):
+    if case in ("graph-filter-budget", "graph-filter-packed-budget", "graph-replace-empty"):
         return
     if case == "graph-filter-reuse":
         run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
                         "--max-new-filters=1"]).check_returncode()
+        return
+    if case == "graph-verify-tree":
+        run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
+        path = Path(repo, ".git", "objects", "info", "commit-graph")
+        data = bytearray(path.read_bytes())
+        tree = int.from_bytes(data[36:44], "big")
+        data[tree] ^= 1
+        path.chmod(0o644)
+        path.write_bytes(data)
         return
     if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
@@ -270,7 +279,9 @@ def main():
         if command[0] == "maintenance" and command[1] in ("start", "stop"):
             continue
         executed += 1
-        if "--stdin-packs" in args:
+        if case == "graph-replace-empty":
+            data = b""
+        elif "--stdin-packs" in args:
             data = (idxname + "\n").encode()
         elif "--stdin-commits" in args:
             data = head + b"\n"

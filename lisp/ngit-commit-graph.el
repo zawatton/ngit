@@ -378,7 +378,7 @@
       (dolist (oid (nth 2 layer)) (puthash oid t old)))
     (let* ((new (seq-remove (lambda (entry) (gethash (car entry) old)) commits))
            (size (length new)))
-      (when new
+      (when (or new (eq split 'replace))
         (when (eq split 'merge)
           (while (and remaining
                       (or (<= (length (nth 2 (car remaining))) (* size multiple))
@@ -644,6 +644,31 @@
        (nreverse roots)))
     (_ (ngit-commit-graph--packed-commit-oids repo))))
 
+(defun ngit-commit-graph--verify-trees (repo path)
+  "Compare the root trees in a structurally valid graph with its commits."
+  (let* ((data (ngit-native-read-file path (ngit-native-file-size path)))
+         (width ngit-hash-raw)
+         names commits messages)
+    (dotimes (i (aref data 6))
+      (let ((at (+ 8 (* i 12))))
+        (pcase (substring data at (+ at 4))
+          ("OIDL" (setq names (ngit-commit-graph--read-u64 data (+ at 4))))
+          ("CDAT" (setq commits (ngit-commit-graph--read-u64 data (+ at 4)))))))
+    (when (and names commits)
+      (dotimes (i (/ (- commits names) width))
+        (let* ((name-at (+ names (* i width)))
+               (commit-at (+ commits (* i (+ width 16))))
+               (oid (substring data name-at (+ name-at width)))
+               (tree (ngit-hex (substring data commit-at (+ commit-at width))))
+               (obj (condition-case nil (ngit-read-object repo oid) (error nil)))
+               (actual (and (eq (car obj) 'commit)
+                            (ngit-header (ngit-parse-commit (cdr obj)) "tree"))))
+          (when (and actual (not (equal tree actual)))
+            (push (format "root tree OID for commit %s in commit-graph is %s != %s\n"
+                          (ngit-hex oid) tree actual)
+                  messages)))))
+    (apply #'concat (nreverse messages))))
+
 (defun ngit-cmd-commit-graph (repo args)
   "Handle the commit-graph subcommands supported by ngit."
   (let ((sub (pop args)))
@@ -777,7 +802,7 @@
                             layers)))
           (let ((commits (ngit-commit-graph--commits repo roots t))
                 (filters (and changed-paths (ngit-commit-graph--old-filters layers))))
-            (when commits
+            (when (or commits (eq split 'replace))
               (if split
                   (ngit-commit-graph--write-split
                    repo object-dir commits layers split size-multiple max-commits changed-paths
@@ -842,10 +867,13 @@
                                 (ngit-commit-graph--verify-file single))
                           (ngit-commit-graph--verify-split object-dir shallow))))
           (when failure
-            (ngit-native-write-stderr failure)
-            (ngit--die-with (cond ((string-match-p "one or more commit-graph chain files" failure) 3)
-                                  ((string-match-p "checksum" failure) 2)
-                                  (t 1)) "")))
+            (let* ((checksum (string-match-p "checksum" failure))
+                   (trees (and checksum (file-exists-p single)
+                               (ngit-commit-graph--verify-trees repo single))))
+              (ngit-native-write-stderr (concat failure trees))
+              (ngit--die-with (cond ((string-match-p "one or more commit-graph chain files" failure) 3)
+                                    ((and checksum (or (null trees) (string-empty-p trees))) 2)
+                                    (t 1)) ""))))
         0))
      (t (ngit--emit ngit-commit-graph--usage)
         (ngit--die-with 129 "")))))

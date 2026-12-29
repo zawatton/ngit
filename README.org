@@ -401,12 +401,17 @@ drivers, the apply backend of rebase
 (=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
 gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, blame -M/-C, grep -P, name-rev --all,
-pack compression defaults to level 1,
+pack compression defaults to level 1 in ngit's general pack writer,
 general MIME mail in am/apply, traditional (non-git) patches
 whose body lines look like a =+++= header line,
 delta-encoded binary hunks in output (format-patch always writes
 =literal= binary bodies where Git picks the smaller of delta and literal;
 apply and am read both forms).
+
+Some repacks still use a different delta layout from Git. Aggressive
+SHA-256 repacks can produce a different pack name, which also affects
+subsequent commands that accept Git's pack names on stdin.
+Maintenance runs tasks synchronously.
 
 Commit text is converted by its encoding header as Git does (=--encoding=,
 =i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the

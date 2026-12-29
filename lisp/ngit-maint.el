@@ -881,11 +881,11 @@ have to cross objects that were only promised."
         (ngit--die "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together")))
       (when (and geometric full)
         (ngit--die "fatal: options '--geometric' and '-A/-a' cannot be used together"))
-      (when (and geometric filter)
-        (ngit--die "fatal: cannot use --filter with --stdin-packs"))
       (when (and write-bitmap (not (or full write-midx)))
         (ngit--die
          "fatal: Incremental repacks are incompatible with bitmap indexes.  Use\n--no-write-bitmap-index or disable the pack.writeBitmaps configuration."))
+      (when (and geometric filter)
+        (ngit--die "fatal: cannot use --filter with --stdin-packs"))
       (when (and filter (not (equal filter "blob:none")))
         (ngit--die "fatal: invalid filter-spec '%s'" filter))
       (ignore window-memory threads max-pack-size)

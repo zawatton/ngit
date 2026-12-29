@@ -767,7 +767,7 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | unpack-objects | Read the checksum at the end of the last entry. A missing or bad checksum is diagnosed after writing entries. Write the bytes buffered past the checksum to stdout. |
 | update-server-info | List local pack/index pairs regardless of basename. Keep the old order for surviving entries when every entry still exists. Otherwise start with newest packs, breaking ties by index directory order. Force uses this fresh order and rewrites metadata even when the contents match. |
 | commit-graph write | Select one active source after option parsing. The default reads packed commits. Stdin packs name indexes. Include parents even if they are loose. Append also selects commits from the existing graph. |
-| commit-graph write | Split writes exclude commits already in a valid base. Merge tip layers while their size is at most the new layer size times the size multiple, or while the new layer exceeds the maximum. No-merge keeps the base layers, and replace rebuilds from the selected commits. |
+| commit-graph write | Split writes exclude commits already in a valid base. Merge tip layers while their size is at most the new layer size times the size multiple, or while the new layer exceeds the maximum. No-merge keeps the base layers, and replace rebuilds from the selected commits, including an empty list. |
 | commit-graph write | A split write with no new commits keeps the existing graph unless replace was requested. When retaining a monolithic base, publish it as the first chain layer. |
 | commit-graph write | Reuse existing changed-path filters without counting them against the limit. Allocate new filters in pack-offset order for packed inputs and in ascending corrected commit time for commit walks. Missing filters occupy zero bytes in the Bloom data chunk. |
 | merge-base | Warn on invalid graph fanout and still resolve ancestry using commit objects. |
@@ -786,7 +786,7 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | repack | -n skips server metadata. Updating the advertised list after a MIDX write can include an additional entry for each surviving pack already known to the repack. |
 | gc | Run the deleting full repack with cruft unless disabled. With immediate expiry use a normal full repack. With cruft disabled use an unpacking repack and pass the expiration date unless pruning is disabled. |
 | repack and gc | Diagnose invalid graph fanout when the pack and ref walks would consult it. Continue using commit objects. |
-| commit-graph write and verify | A decreasing fanout is a format error before checksum validation. A write reports the bad graph before rebuilding from commit objects. |
+| commit-graph write and verify | A decreasing fanout is a format error before checksum validation. A write reports the bad graph before rebuilding from commit objects. Verify reports root tree mismatches alongside a checksum failure when the tables are structurally usable. |
 | maintenance run | The pathless loose pack uses reference deltas. Search larger objects of the same type before smaller objects, and place the chosen base before its users in the output. |
 | repack | -f recomputes delta entries but can reuse compressed full objects. -F recompresses both. Both use the configured pack compression level. |
 | repack | An island-aware pass can reorder a complete source pack without recompressing it. Walk commits topologically, then write trees and blobs, keeping each delta family with its base and updating offset references. |
