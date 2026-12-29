@@ -116,9 +116,8 @@
         (_ "never"))))
 
 (defun ngit-maintenance--loose-objects (repo)
-  "Remove duplicate loose objects older than two weeks from REPO's packs."
-  (ngit-maint--prune-packed repo nil nil
-                            (- (floor (float-time)) (* 14 24 60 60))))
+  "Remove loose objects already present in a pack from REPO."
+  (ngit-maint--prune-packed repo nil))
 
 (defun ngit-maintenance--run (repo args)
   (catch 'ngit-maintenance-help

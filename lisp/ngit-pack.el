@@ -1319,10 +1319,6 @@ DEPTH BASE-OID CRC]."
               (progn
                 (ngit-pack--copy-stdin-raw fd)
                 (ngit-native-fd-close fd) (setq fd nil)
-                (when (and max-input-size
-                           (> (ngit-native-file-size tmp) max-input-size))
-                  (ngit--die "fatal: pack exceeds maximum allowed size (%d bytes)"
-                             max-input-size))
                 (when fix-thin (ngit-pack--fix-thin tmp repo))
                 ;; Validate and build the index entirely under temporary
                 ;; names before publishing either file.
@@ -1334,18 +1330,31 @@ DEPTH BASE-OID CRC]."
                              (if (and (string-match-p "inflate of .* failed (zlib -3)"
                                                       message)
                                       ngit-native--last-inflate-message)
-                                 (progn
-                                   (ngit-native-write-stderr
-                                    (format "error: inflate: data stream error (%s)\n"
-                                            ngit-native--last-inflate-message))
-                                   (ngit--die
-                                    "fatal: pack has bad object at offset %d: inflate returned -3"
-                                    (or ngit-pack--last-entry-offset 0)))
+                                 (if (and max-input-size
+                                          (> (ngit-native-file-size tmp) max-input-size))
+                                     (progn
+                                       (ngit-native-write-stderr
+                                        (format "error: inflate: data stream error (%s)\n"
+                                                ngit-native--last-inflate-message))
+                                       (ngit--die
+                                        "fatal: pack exceeds maximum allowed size (%d bytes)"
+                                        max-input-size))
+                                   (progn
+                                     (ngit-native-write-stderr
+                                      (format "error: inflate: data stream error (%s)\n"
+                                              ngit-native--last-inflate-message))
+                                     (ngit--die
+                                      "fatal: pack has bad object at offset %d: inflate returned -3"
+                                      (or ngit-pack--last-entry-offset 0))))
                                (signal (car failure) (cdr failure)))))))
                        (hex (car result))
                        (pack (expand-file-name (concat "pack-" hex ".pack") dir))
                        (idx (expand-file-name (concat "pack-" hex ".idx") dir))
                        (shared (ngit-repo-shared-mode repo)))
+                  (when (and max-input-size
+                             (> (ngit-native-file-size tmp) max-input-size))
+                    (ngit--die "fatal: pack exceeds maximum allowed size (%d bytes)"
+                               max-input-size))
                   (when shared
                     (dolist (file (list tmp tmp-idx))
                       (set-file-modes file (ngit-native-creation-mode #o444))
