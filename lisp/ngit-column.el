@@ -29,10 +29,11 @@
          (plain (replace-regexp-in-string "\x1b\\[[0-?]*[ -/]*[@-~]" "" decoded)))
     (string-width plain)))
 
-(defun ngit-column--layout-widths (items columns row-major dense)
+(defun ngit-column--layout-widths (items columns row-major dense &optional layout-rows)
   "Return column widths for ITEMS in the requested layout."
   (let* ((n (length items))
-         (rows (if (= columns 0) 0 (/ (+ n columns -1) columns)))
+         (rows (or layout-rows
+                   (if (= columns 0) 0 (/ (+ n columns -1) columns))))
          (global (if items (apply #'max (mapcar #'ngit-column--display-width items)) 0))
          (widths nil))
     (dotimes (col columns)
@@ -46,20 +47,40 @@
     (nreverse widths)))
 
 (defun ngit-column--columns (items width padding indent row-major dense &optional raw)
-  "Choose the most columns whose formatted cells fit in WIDTH."
+  "Return the selected column count and row count for ITEMS."
   (let* ((n (length items))
          (available (- width (ngit-column--display-width indent)))
          (columns (max 1 n))
          (done nil))
-    (while (and (> columns 1) (not done))
-      (let* ((widths (ngit-column--layout-widths items columns row-major dense))
-             ;; Git includes one padding cell per candidate column when
-             ;; deciding whether the layout fits, including the last one.
-             (used (+ (apply #'+ widths) (* padding columns))))
-        (if (<= used available)
-            (setq done t)
-          (setq columns (1- columns)))))
-    (min n columns)))
+    (if dense
+        ;; Dense column layout can use a different number of rows in each
+        ;; column.  Try the shortest layout first; when it does not fit,
+        ;; add a row before reducing the number of columns.  This lets a
+        ;; short final column sit beside a taller first column.
+        (let ((rows 1) result)
+          (while (and (<= rows n) (not result))
+            (let* ((candidate-columns (/ (+ n rows -1) rows))
+                   (candidate-rows (if row-major
+                                       (/ (+ n candidate-columns -1)
+                                          candidate-columns)
+                                     rows))
+                   (widths (ngit-column--layout-widths
+                            items candidate-columns row-major dense candidate-rows))
+                   ;; Git includes one padding cell per candidate column
+                   ;; when deciding whether the layout fits.
+                   (used (+ (apply #'+ widths) (* padding candidate-columns))))
+              (if (<= used available)
+                  (setq result (cons candidate-columns candidate-rows))
+                (setq rows (1+ rows)))))
+          (or result (cons 1 n)))
+      (while (and (> columns 1) (not done))
+        (let* ((widths (ngit-column--layout-widths items columns row-major nil))
+               (used (+ (apply #'+ widths) (* padding columns))))
+          (if (<= used available)
+              (setq done t)
+            (setq columns (1- columns)))))
+      (setq columns (min n columns))
+      (cons columns (if (= columns 0) 0 (/ (+ n columns -1) columns))))))
 
 (defun ngit-column--prefix-p (prefix text)
   "Return non-nil when TEXT starts with PREFIX."
@@ -98,9 +119,10 @@
   "Lay out ITEMS according to MODE and return the formatted string."
   (let* ((n (length items))
          (row-major (equal mode "row"))
-         (columns (ngit-column--columns items width padding indent row-major dense raw))
-         (widths (ngit-column--layout-widths items columns row-major dense))
-         (rows (if (= columns 0) 0 (/ (+ n columns -1) columns)))
+         (layout (ngit-column--columns items width padding indent row-major dense raw))
+         (columns (car layout))
+         (rows (cdr layout))
+         (widths (ngit-column--layout-widths items columns row-major dense rows))
          (out ""))
     (dotimes (row rows)
       (let ((line indent))
