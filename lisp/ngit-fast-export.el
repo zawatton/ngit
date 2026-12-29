@@ -353,7 +353,7 @@
         (reencode nil) (tag-filter-mode nil) (progress nil)
         (reference-excluded-parents nil)
         (fake-missing-tagger nil)
-        (rename-score nil) (copy-detection nil) (marks-file nil)
+        (rename-score nil) (copy-detection nil) (copy-source-count 0) (marks-file nil)
         (import-marks-files nil) (rest nil) (pathspecs nil) (path-mode nil))
     (while args
       (let ((arg (pop args)))
@@ -420,7 +420,8 @@
              (setq import-marks-files nil))
             ((equal arg "-M") (setq rename-score 30000))
             ((equal arg "-C") (setq rename-score (or rename-score 30000)
-                                      copy-detection t))
+                                      copy-detection t
+                                      copy-source-count (1+ copy-source-count)))
             ((and (string-match "\\`-M\\([0-9]+\\)%?\\'" arg)
                   (<= (string-to-number (match-string 1 arg)) 100))
              (setq rename-score (* 600 (string-to-number (match-string 1 arg)))))
@@ -579,7 +580,8 @@
                                  (not ngit-fast-export--reference-excluded-parents)))
              (path-changed (and path-items
                                 (ngit-fast-export--path-change-p repo hex path-items)))
-             (tree-lines nil))
+             (tree-lines nil) (copy-lines nil) (source-lines nil)
+             (copy-source-paths (make-hash-table :test 'equal)))
         (when (and copy-detection parent-parent-tree)
           (dolist (previous-change
                    (ngit-diff-trees repo (ngit-unhex parent-parent-tree)
@@ -599,8 +601,18 @@
                                           (ngit-unhex tree))))
             (when rename-score
               (require 'ngit-rename)
-              (setq changes (ngit-diffcore-rename repo changes nil rename-score copy-detection
-                                                   nil nil ignored-copy-sources)))
+              (let (copy-sources)
+                (when (and copy-detection (> copy-source-count 1) parent-tree)
+                  (ngit--flatten-tree
+                   repo (ngit-unhex parent-tree) ""
+                   (lambda (path mode bin)
+                     (unless (seq-some (lambda (change) (equal path (aref change 0))) changes)
+                       (let ((source (vector path ?M mode bin mode bin nil nil nil nil)))
+                         (push (vector (ngit--spec path mode bin) source 1) copy-sources))))))
+                (setq changes
+                      (ngit-diffcore-rename repo changes nil rename-score copy-detection
+                                            copy-sources nil
+                                            (and (<= copy-source-count 1) ignored-copy-sources)))))
             (when path-items
               (let (selected)
                 (dolist (change changes)
@@ -612,6 +624,9 @@
                            (push (vector (aref change 8) ?D (aref change 2)
                                          (aref change 3) 0 nil nil nil nil) selected)))))
                 (setq changes (nreverse selected))))
+            (dolist (change changes)
+              (when (and (= (aref change 1) ?C) (aref change 8))
+                (puthash (aref change 8) t copy-source-paths)))
             (dolist (change changes)
               (cond ((= (aref change 1) ?D)
                      (push (concat "D " (ngit-quote-path
@@ -631,15 +646,17 @@
                      (push (format "C %s %s\n"
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 8)))
                                    (ngit-quote-path (ngit-fast-export--anon-path (aref change 0))))
-                           tree-lines)
+                           copy-lines)
                      (when (or (/= (aref change 2) (aref change 4))
                                (not (equal (aref change 3) (aref change 5))))
                        (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
-                             tree-lines)))
+                             copy-lines)))
                     (t (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
-                             tree-lines)))))))
+                             (if (and (= (aref change 1) ?M)
+                                      (gethash (aref change 0) copy-source-paths))
+                                 source-lines tree-lines))))))))
         ;; Validate commit-specific encodings after its blobs, before writing
         ;; the commit header; Git may already have emitted those blobs on error.
         (ngit-fast-export--message parsed reencode hex)
@@ -676,7 +693,7 @@
           (let ((merge-mark (gethash (ngit--c-hex merge-parent) commit-mark)))
             (when merge-mark (ngit--emit "merge " merge-mark "\n"))))
         (when full-tree (ngit--emit "deleteall\n"))
-        (apply #'ngit--emit (nreverse tree-lines))
+        (apply #'ngit--emit (append (nreverse tree-lines) (nreverse copy-lines) (nreverse source-lines)))
         (ngit--emit "\n")
         (ngit-fast-export--progress-object))))
     (when all-refs

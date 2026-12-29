@@ -178,7 +178,8 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
                     (spec (ngit--spec path (aref c 2) (aref c 3))))
                (aset source 0 path)
                (push (vector spec source 1) copy-sources)))
-            ((= (aref c 1) ?A)
+            ((or (= (aref c 1) ?A)
+                 (and copies (= (aref c 1) ?M)))
              (let ((spec (ngit--spec (aref c 0) (aref c 4) (aref c 5))))
                ;; Work-tree hashes need not exist in the object database.
                (aset spec 3 (aref c 7))
