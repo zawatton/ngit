@@ -423,7 +423,11 @@
               ((string-prefix-p "original-oid " line))
               ((string-prefix-p "#" line))
               ((string-prefix-p "encoding " line) (setq encoding (substring line 9)))
-              ((string-prefix-p "from " line) (setq from (substring line 5)))
+              ((string-prefix-p "from " line)
+               (unless committer
+                 (ngit-fast-import--fatal-crash
+                  repo input "fatal: Expected committer but didn't get one"))
+               (setq from (substring line 5)))
               ((string-prefix-p "data " line)
                (unless committer
                  (ngit-fast-import--fatal-crash
@@ -549,6 +553,10 @@
                    (when value (puthash (cadr parts) value entries))
                    (when (string-prefix-p "R " line) (remhash (car parts) entries)))))
               ((string-prefix-p "M " line)
+               (when (and (string-match "\\`M \\([0-9]+\\) " line)
+                          (not (string-match-p "\\`[0-7]+\\'" (match-string 1 line))))
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Corrupt mode: %s" line)))
                (unless (string-match "\\`M \\([0-7]+\\) \\([^ ]+\\) \\(.+\\)\\'" line)
                  (ngit--die "fatal: malformed M command"))
                (let* ((mode (string-to-number (match-string 1 line) 8))
