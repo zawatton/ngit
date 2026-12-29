@@ -575,13 +575,6 @@
       (dolist (entry branch-tips)
         (unless (gethash (cdr entry) branch-destination)
           (puthash (cdr entry) (car entry) branch-destination)))
-      (setq walk-commits
-            (sort walk-commits
-                  (lambda (left right)
-                    (let ((left-ref (gethash (ngit--c-hex left) branch-destination))
-                          (right-ref (gethash (ngit--c-hex right) branch-destination)))
-                      (and (equal right-ref "refs/heads/main")
-                           (not (equal left-ref "refs/heads/main")))))))
       (dolist (commit walk-commits)
         (let ((ref (gethash (ngit--c-hex commit) branch-destination)))
           (when ref
