@@ -548,9 +548,16 @@
       (dolist (hex (nreverse imported-commits))
         (when (ngit-fast-export--path-change-p repo hex path-items)
           (puthash hex (gethash hex commit-mark) path-commit-mark))))
-    (setq commits (ngit-inspect--walk repo args t)
+    (setq commits
+          (ngit-inspect--walk
+           repo
+           (if (seq-some (lambda (option)
+                           (member option args))
+                         '("--date-order" "--author-date-order" "--topo-order"
+                           "--first-parent"))
+               args (append args '("--date-order"))) t)
           commits (seq-remove (lambda (c) (gethash (ngit--c-hex c) commit-mark)) commits))
-    (when (and use-done-feature commits) (ngit--emit "feature done\n"))
+    (when use-done-feature (ngit--emit "feature done\n"))
     (unless no-data
       (dolist (blob (delete-dups tag-blob-targets))
         (ngit-fast-export--blob repo (ngit-unhex blob) marks)))
@@ -565,8 +572,11 @@
               (let ((parent-hex (ngit--c-hex parent)))
                 (unless (gethash parent-hex branch-destination)
                   (puthash parent-hex ref branch-destination))))))))
-    (dolist (c (ngit-fast-export--topological-order
-                (if (member "--reverse" args) (reverse commits) commits)))
+    (dolist (c (cond ((member "--reverse" args) commits)
+                     ((seq-some (lambda (commit) (> (length (ngit--c-parents commit)) 1))
+                                commits)
+                      (ngit-fast-export--topological-order commits))
+                     (t (reverse commits))))
       (ngit-parse-commit-object repo c)
       (let* ((hex (ngit--c-hex c))
              (parsed (ngit-parse-commit
@@ -678,10 +688,10 @@
                     (t (push (ngit-fast-export--modify-command
                               repo (aref change 4) (aref change 5) (aref change 0) marks)
                              ordered-lines)))))))
-        ;; Validate commit-specific encodings after its blobs, before writing
-        ;; the commit header; Git may already have emitted those blobs on error.
-        (ngit-fast-export--message parsed reencode hex)
         (when (or (null pathspecs) path-changed)
+        ;; Git does not inspect commit encodings for path-filtered commits.
+        ;; For included commits it validates after their blobs, before headers.
+        (ngit-fast-export--message parsed reencode hex)
         (setq destination (ngit-fast-export--map-ref destination refspecs))
         (setq mark (format ":%d" (cl-incf ngit-fast-export--next-mark)))
         (puthash hex mark marks)
@@ -928,6 +938,14 @@
       (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
                   "\nfrom " ngit-hash-null "\n\n")
       (ngit-fast-export--progress-object))
+    (when (and (null commits) (not all-refs) (not pathspecs) destination-ref
+               (null ngit-fast-export--new-commit-marks)
+               (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
+                             emitted-refs))
+               (not range-request))
+      (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
+                  "\nfrom " ngit-hash-null "\n\n")
+      (ngit-fast-export--progress-object))
     (when (and marks-file ngit-fast-export--new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
                        (apply #'concat
@@ -937,7 +955,7 @@
                               ngit-fast-export--new-commit-marks
                                             (cdr existing)))
                                 ngit-fast-export--new-commit-marks))))
-    (when (and use-done-feature commits) (ngit--emit "done\n"))
+    (when use-done-feature (ngit--emit "done\n"))
     0)))
 
 (provide 'ngit-fast-export)
