@@ -74,10 +74,98 @@
     (require 'ngit-receive-pack)
     (ngit-receive-pack (list path))))
 
+(defun ngit-daemon--stdio (conn function)
+  "Run FUNCTION with CONN connected to standard input and output."
+  (let ((input (syscall-direct 32 0 0 0 0 0 0))
+        (output (syscall-direct 32 1 0 0 0 0 0)))
+    (when (or (< input 0) (< output 0))
+      (when (>= input 0) (ngit-native-fd-close input))
+      (when (>= output 0) (ngit-native-fd-close output))
+      (error "cannot save daemon standard descriptors"))
+    (unwind-protect
+        (progn
+          (when (or (< (syscall-direct 33 (aref conn 3) 0 0 0 0 0) 0)
+                    (< (syscall-direct 33 (aref conn 2) 1 0 0 0 0) 0))
+            (error "cannot connect daemon service descriptors"))
+          (funcall function))
+      (syscall-direct 33 input 0 0 0 0 0)
+      (syscall-direct 33 output 1 0 0 0 0)
+      (ngit-native-fd-close input)
+      (ngit-native-fd-close output))))
+
+(defun ngit-daemon--handle (conn base strict folders enabled export-all)
+  "Handle one request on CONN with the configured export policy."
+  (condition-case err
+      (let* ((request (ngit-daemon--read-request conn))
+             (space (string-search " " request))
+             (nul (string-search "\0" request)))
+        (unless (and space nul (> nul space)) (error "invalid daemon request"))
+        (let ((service (substring request 0 space))
+              (path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
+                                               strict folders)))
+          (ngit-daemon--stdio
+           conn (lambda () (ngit-daemon--serve service path conn enabled export-all))))
+        0)
+    (error
+     (condition-case nil
+         (ngit-daemon--reply-error conn (error-message-string err))
+       (error nil))
+     (ngit-native-write-stderr (concat "fatal: " (error-message-string err) "\n"))
+     1)))
+
+(defun ngit-daemon--sockaddr (host port)
+  "Return allocated sockaddr storage for IPv4 HOST and PORT."
+  (require 'ngit-transport-git)
+  (let* ((address (ngit-git--ipv4 host))
+         (parts (mapcar #'string-to-number (split-string address "\\.")))
+         (owner (nl-ffi-memory-allocate 16))
+         (addr (nl-ffi-memory-address owner)))
+    (unless (and (= (length parts) 4)
+                 (seq-every-p (lambda (n) (and (>= n 0) (<= n 255))) parts)
+                 (<= 1 port 65535))
+      (nl-ffi-memory-release owner)
+      (ngit--die "fatal: invalid daemon listen address"))
+    (ptr-write-u8 addr 0 2)
+    (ptr-write-u8 addr 1 0)
+    (ptr-write-u8 addr 2 (logand (ash port -8) 255))
+    (ptr-write-u8 addr 3 (logand port 255))
+    (dotimes (i 4) (ptr-write-u8 addr (+ 4 i) (nth i parts)))
+    owner))
+
+(defun ngit-daemon--listen (host port reuse base strict folders enabled export-all)
+  "Listen on HOST and PORT and serve requests sequentially."
+  (let* ((address (ngit-daemon--sockaddr host port))
+         (fd (syscall-direct 41 2 524289 0 0 0 0))
+         (option (nl-ffi-memory-allocate 4)))
+    (unwind-protect
+        (progn
+          (when (< fd 0) (ngit--die "fatal: daemon socket failed (errno %d)" (- fd)))
+          (when reuse
+            (ptr-write-u32 (nl-ffi-memory-address option) 0 1)
+            (let ((rc (syscall-direct 54 fd 1 2 (nl-ffi-memory-address option) 4 0)))
+              (when (< rc 0) (ngit--die "fatal: daemon reuseaddr failed (errno %d)" (- rc)))))
+          (let ((rc (syscall-direct 49 fd (nl-ffi-memory-address address) 16 0 0 0)))
+            (when (< rc 0) (ngit--die "fatal: daemon bind failed (errno %d)" (- rc))))
+          (let ((rc (syscall-direct 50 fd 16 0 0 0 0)))
+            (when (< rc 0) (ngit--die "fatal: daemon listen failed (errno %d)" (- rc))))
+          (while t
+            (let ((client (syscall-direct 43 fd 0 0 0 0 0)))
+              (cond ((= client -4) nil)
+                    ((< client 0) (ngit--die "fatal: daemon accept failed (errno %d)" (- client)))
+                    (t
+                     (ngit-daemon--handle
+                      (vector 'ngit-transport 0 client client nil nil nil nil nil)
+                      base strict folders enabled export-all)
+                     (ngit-native-fd-close client))))))
+      (nl-ffi-memory-release address)
+      (nl-ffi-memory-release option)
+      (when (>= fd 0) (ngit-native-fd-close fd)))))
+
 (defun ngit-cmd-daemon (_repo args)
-  "Serve a single Git daemon request in inetd mode."
+  "Serve Git daemon requests in inetd or loopback listener mode."
   (let ((base default-directory) (inetd nil) (strict nil) (export-all nil)
-        (enabled '("git-upload-pack")) (folders nil) (literal nil))
+        (enabled '("git-upload-pack")) (folders nil) (listen "0.0.0.0")
+        (port 9418) reuse)
     (while args
       (let ((arg (pop args)))
         (cond
@@ -87,11 +175,25 @@
          ((equal arg "--inetd") (setq inetd t))
          ((equal arg "--export-all") (setq export-all t))
          ((equal arg "--strict-paths") (setq strict t))
+         ((equal arg "--reuseaddr") (setq reuse t))
          ((equal arg "--base-path-relaxed") nil)
          ((equal arg "--base-path")
           (setq base (or (pop args) (ngit--option-missing "daemon" arg))))
          ((string-prefix-p "--base-path=" arg)
           (setq base (substring arg (length "--base-path="))))
+         ((equal arg "--listen")
+          (setq listen (or (pop args) (ngit--option-missing "daemon" arg))))
+         ((string-prefix-p "--listen=" arg)
+          (setq listen (substring arg (length "--listen="))))
+         ((equal arg "--port")
+          (setq port (string-to-number (or (pop args) (ngit--option-missing "daemon" arg)))))
+         ((string-prefix-p "--port=" arg)
+          (setq port (string-to-number (substring arg (length "--port=")))))
+         ((or (equal arg "--timeout") (equal arg "--init-timeout")
+              (equal arg "--max-connections"))
+          (pop args))
+         ((or (string-prefix-p "--timeout=" arg) (string-prefix-p "--init-timeout=" arg)
+              (string-prefix-p "--max-connections=" arg)) nil)
          ((equal arg "--enable=receive-pack")
           (cl-pushnew "git-receive-pack" enabled :test #'equal))
          ((equal arg "--enable=upload-pack")
@@ -106,26 +208,16 @@
          ((string-prefix-p "--forbid-override=" arg)
           (unless (member (substring arg 18) '("uploadpack" "receivepack"))
             (ngit--die "fatal: invalid daemon service '%s'" (substring arg 18))))
+         ((member arg '("--verbose" "--syslog")) nil)
          ((string-prefix-p "--" arg)
           (ngit--die-with 129 "error: unknown option `%s'" arg))
          (t (push arg folders)))))
-    (unless inetd (ngit--die "fatal: only --inetd mode is available"))
     (setq base (file-name-as-directory (file-truename base)))
-    (let* ((conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil))
-           (request (ngit-daemon--read-request conn))
-           (space (string-search " " request))
-           (nul (string-search "\0" request))
-           service path)
-      (unless (and space nul (> nul space)) (error "fatal: invalid daemon request"))
-      (setq service (substring request 0 space)
-            path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
-                                            strict folders))
-      (condition-case err
-          (ngit-daemon--serve service path conn enabled export-all)
-        (error
-         (let ((message (error-message-string err)))
-           (ngit-daemon--reply-error conn message)
-           (ngit--die "fatal: %s" message)))))))
+    (if inetd
+        (let ((conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
+          (unless (= 0 (ngit-daemon--handle conn base strict folders enabled export-all))
+            (ngit--die-with 1 "fatal: daemon request failed")))
+      (ngit-daemon--listen listen port reuse base strict folders enabled export-all))))
 
 (provide 'ngit-daemon)
 ;;; ngit-daemon.el ends here

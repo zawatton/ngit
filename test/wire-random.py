@@ -110,6 +110,7 @@ def directory_snapshot(root):
                     data = stream.read()
                 if rel.startswith((".git/logs/", "logs/")):
                     data = re.sub(rb" ([0-9]+) ([+-][0-9]{4})\t", rb" TIME TZ\t", data)
+                    data = data.replace(b"ref-remote.git", b"ngit-remote.git")
                 result[rel] = ("file", data)
             else:
                 result[rel] = ("dir", "")
@@ -125,11 +126,29 @@ def object_inventory(ngit, git, repo, home):
     return ref.returncode == native.returncode and ref.stdout == native.stdout
 
 
+def listener_ready(port, process):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return False
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            probe.close()
+            return True
+        probe.close()
+        time.sleep(0.02)
+    return False
+
+
 def one(seed, case, ngit, git, home, keep):
     rng = random.Random(seed * 1000003 + case)
     root, cleanup, branch, tag = setup_case(git, home, rng, keep)
     preserve = False
+    daemon = None
     try:
+        command = rng.choice(["ls-remote", "clone", "fetch", "push"])
         port_sock = socket.socket()
         port_sock.bind(("127.0.0.1", 0))
         port = port_sock.getsockname()[1]
@@ -139,16 +158,27 @@ def one(seed, case, ngit, git, home, keep):
         ready = os.path.join(root, "server-ready")
         server_log_path = os.path.join(root, "server.log")
         server_log = open(server_log_path, "wb")
-        daemon = subprocess.Popen([sys.executable, server, root, str(port), git, REAP,
-                                   ready, ngit],
-                                  env=dict(ENV, HOME=home),
+        mode = rng.choice(["inetd", "listener"])
+        if command == "push" and mode == "listener":
+            mode = "inetd"
+        if mode == "inetd":
+            argv = [sys.executable, server, root, str(port), git, REAP, ready, ngit]
+        else:
+            argv = [ngit, "daemon", "--reuseaddr", "--export-all", "--enable=receive-pack",
+                    "--base-path=" + root, "--listen=127.0.0.1", "--port=" + str(port)]
+        daemon = subprocess.Popen(argv, env=dict(ENV, HOME=home, NGIT_CLIENT="0",
+                                 NGIT_NO_IMAGE="1", NGIT_NO_ELC="1"),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=server_log)
         server_log.close()
-        ready_deadline = time.monotonic() + 5
-        while not os.path.exists(ready) and time.monotonic() < ready_deadline:
-            time.sleep(0.01)
-        if not os.path.exists(ready):
+        if mode == "inetd":
+            ready_deadline = time.monotonic() + 5
+            while not os.path.exists(ready) and time.monotonic() < ready_deadline:
+                time.sleep(0.01)
+            is_ready = os.path.exists(ready)
+        else:
+            is_ready = listener_ready(port, daemon)
+        if not is_ready:
             daemon.kill(); daemon.wait()
             preserve = keep
             detail = "server did not become ready"
@@ -156,7 +186,6 @@ def one(seed, case, ngit, git, home, keep):
                 detail += " folder=" + root
             return False, detail, "server"
         url = "git://127.0.0.1:%d/repo.git" % port
-        command = rng.choice(["ls-remote", "clone", "fetch", "push"])
         if command == "ls-remote":
             options = list(rng.choice(OPTIONS))
             ref = run([sys.executable, REAP, git, command, *options, url],
@@ -225,16 +254,22 @@ def one(seed, case, ngit, git, home, keep):
                           and object_inventory(ngit, git, ref_dir, home)
                           and object_inventory(ngit, git, ngit_dir, home))
         ref_error = git_stderr(ref)
-        try:
-            daemon.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            daemon.kill(); daemon.wait()
-            preserve = keep
-            detail = "server timed out"
-            if preserve:
-                detail += " folder=" + root
-            return False, detail, "server"
-        if daemon.returncode:
+        if command == "push":
+            ref_error = ref_error.replace(b"ref-remote.git", b"ngit-remote.git")
+        if mode == "listener":
+            daemon.terminate()
+            daemon.wait(timeout=5)
+        else:
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill(); daemon.wait()
+                preserve = keep
+                detail = "server timed out"
+                if preserve:
+                    detail += " folder=" + root
+                return False, detail, "server"
+        if mode == "inetd" and daemon.returncode:
             preserve = keep
             with open(server_log_path, "rb") as stream:
                 detail = "server exited %d: %r" % (daemon.returncode, stream.read(300))
@@ -250,8 +285,14 @@ def one(seed, case, ngit, git, home, keep):
         preserve = keep and not same
         if preserve:
             detail += " folder=" + root
-        return same, detail, command
+        return same, detail, mode + "/" + command
     finally:
+        if daemon is not None and daemon.poll() is None:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                daemon.kill(); daemon.wait()
         if not preserve:
             cleanup()
 
