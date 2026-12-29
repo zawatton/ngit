@@ -73,3 +73,28 @@ printf 'blob\nmark :2\ndata 6\nsecond\nget-mark :1\nget-mark :2\n' >mark-import-
   --export-marks=../ngit-out.marks <../mark-import-stream >../ngit-mark-output)
 cmp git-out.marks ngit-out.marks
 cmp git-mark-output ngit-mark-output
+
+mkdir git-atoms ngit-atoms
+git -C git-atoms init -q
+git -C ngit-atoms init -q
+cat >atoms-stream <<'EOF'
+blob
+mark :10
+data 1
+x
+commit refs/heads/main
+mark :1
+author A <a@x> 1 +0000
+committer C <c@x> 1 +0000
+data 1
+paths
+M 100644 :10 a
+M 100644 :10 d/b
+
+done
+EOF
+(cd git-atoms && git fast-import <../atoms-stream >/dev/null 2>../git-atoms.err)
+(cd ngit-atoms && "$ngit" fast-import <../atoms-stream >/dev/null 2>../ngit-atoms.err)
+grep '^      atoms:' git-atoms.err >git-atoms-count
+grep '^      atoms:' ngit-atoms.err >ngit-atoms-count
+cmp git-atoms-count ngit-atoms-count

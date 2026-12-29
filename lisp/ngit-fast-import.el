@@ -82,6 +82,11 @@
   (when (and ngit-fast-import--atoms (not (string-empty-p text)))
     (puthash text t ngit-fast-import--atoms)))
 
+(defun ngit-fast-import--atom-path (path)
+  "Record the distinct path components from PATH for import statistics."
+  (dolist (component (split-string path "/" t))
+    (ngit-fast-import--atom component)))
+
 (defun ngit-fast-import--write-object (repo type data)
   "Write one imported object and remember it for pack edge export."
   (let ((oid (ngit-write-object repo type data)))
@@ -151,8 +156,6 @@
 
 (defun ngit-fast-import--check-ident (repo input ident)
   "Validate the required angle-bracket form in imported identity IDENT."
-  (when (string-match "\\`\\(.*>\\) " ident)
-    (ngit-fast-import--atom (match-string 1 ident)))
   (unless (string-match "<" ident)
     (ngit-fast-import--fatal-crash
      repo input (format "fatal: Missing < in ident string: %s" ident))))
@@ -452,6 +455,7 @@
               ((string-match "\\`ls \"\\(.+\\)\"\\'" line)
                (let* ((path (ngit-fast-import--unquote-path (match-string 1 line)))
                       (value (gethash path entries)))
+                 (ngit-fast-import--atom-path path)
                  (ngit-fast-import--ls-entry
                   repo path (and value (list (car value) (cdr value))))))
               ((string-prefix-p "N " line)
@@ -467,10 +471,14 @@
                                 (ngit-fast-import--resolve-mark-or-revision repo target))))
                  (puthash commit (cons #o100644 (ngit-unhex blob)) entries)))
               ((string-prefix-p "D " line)
-               (remhash (ngit-fast-import--unquote-path (substring line 2)) entries))
+               (let ((path (ngit-fast-import--unquote-path (substring line 2))))
+                 (ngit-fast-import--atom-path path)
+                 (remhash path entries)))
               ((or (string-prefix-p "R " line) (string-prefix-p "C " line))
                (let ((parts (ngit-fast-import--path-pair line)))
                  (unless parts (ngit--die "fatal: malformed %s command" (substring line 0 1)))
+                 (ngit-fast-import--atom-path (car parts))
+                 (ngit-fast-import--atom-path (cadr parts))
                  (let ((value (gethash (car parts) entries)))
                    (when value (puthash (cadr parts) value entries))
                    (when (string-prefix-p "R " line) (remhash (car parts) entries)))))
@@ -483,6 +491,7 @@
                         (oid (if (string-prefix-p ":" value)
                                  (or (gethash value ngit-fast-import--marks)
                                      (ngit--die "fatal: mark %s not declared" value)) value)))
+                   (ngit-fast-import--atom-path path)
                    (puthash path (cons mode (ngit-unhex oid)) entries)))))
       (setq tree (ngit-hex (ngit-fast-import--tree-write-flat repo entries "")))
       (let* ((parents (append (and parent (list parent))
