@@ -7,6 +7,13 @@
 (require 'ngit-editor)
 (require 'seq)
 
+(defun ngit-replace--usage-error (message)
+  "Write MESSAGE followed by replace usage and exit with usage status."
+  (require 'ngit-cli-usage)
+  (ngit-native-write-stderr (concat message "\n\n" (ngit-cli--usage-text "replace")))
+  (ngit--die-with 129 "")
+  )
+
 (defun ngit-replace--type (repo hex)
   "Return the object type for HEX in REPO with replacements disabled."
   (let ((ngit--replace-stack (cons hex ngit--replace-stack))
@@ -32,7 +39,7 @@
 
 (defun ngit-replace--graft (repo args force)
   "Make a replacement commit for commit and parent ARGS in REPO."
-  (unless args (ngit--option-help "replace"))
+  (unless args (ngit-replace--usage-error "fatal: -g needs at least one argument"))
   (let* ((original (ngit-rev-parse repo (car args)))
          (parents (mapcar (lambda (rev) (ngit-rev-parse repo rev)) (cdr args)))
          (ref (concat "refs/replace/" original))
@@ -71,7 +78,8 @@
 
 (defun ngit-replace--edit (repo args force)
   "Edit the raw object named by ARGS and create its replacement ref."
-  (unless (= (length args) 1) (ngit--option-help "replace"))
+  (unless (= (length args) 1)
+    (ngit-replace--usage-error "fatal: -e needs exactly one argument"))
   (let* ((original (ngit-rev-parse repo (car args)))
          (raw (let ((ngit--replace-stack (cons original ngit--replace-stack)))
                 (ngit-read-object repo (ngit-unhex original))))
@@ -93,7 +101,7 @@
 
 (defun ngit-cmd-replace (repo args)
   "Implement REPLACE modes for REPO."
-  (let ((force nil) (delete nil) (list-mode nil) (edit nil) (graft nil)
+  (let ((force nil) (delete nil) (list-mode nil) (edit nil) (graft nil) (raw nil)
         (convert nil) (format "short") (positionals nil) (literal nil))
     (while args
       (let* ((arg (pop args))
@@ -109,8 +117,8 @@
          ((and (not literal) (member name '("-e" "--edit"))) (setq edit t))
          ((and (not literal) (member name '("-g" "--graft"))) (setq graft t))
          ((and (not literal) (equal name "--convert-graft-file")) (setq convert t))
-         ((and (not literal) (equal name "--raw")))
-         ((and (not literal) (equal name "--no-raw")))
+         ((and (not literal) (equal name "--raw")) (setq raw t))
+         ((and (not literal) (equal name "--no-raw")) (setq raw nil))
          ((and (not literal) (equal name "--format"))
           (setq format (or (and eqpos (substring arg (1+ eqpos)))
                            (pop args) (ngit--option-missing "replace" arg))))
@@ -126,6 +134,10 @@
        (concat "fatal: -d needs at least one argument\n\n"
                (ngit-cli--usage-text "replace")))
       (ngit--die-with 129 ""))
+    (when (and list-mode (> (length positionals) 1))
+      (ngit-replace--usage-error "fatal: only one pattern can be given with -l"))
+    (when (and raw (not edit))
+      (ngit-replace--usage-error "fatal: --raw only makes sense with --edit"))
     (when (and list-mode (not (member format '("short" "medium" "long"))))
       (ngit--die-with 255 "error: invalid replace format '%s'\nvalid formats are 'short', 'medium' and 'long'" format))
     (when (and (null args) (null positionals) (not (or list-mode delete edit graft convert)))
@@ -166,7 +178,7 @@
         (when (and (not force) (ngit-resolve-ref repo ref))
           (ngit--die-with 255 "error: replace ref '%s' already exists" ref))
         (ngit-cmd-update-ref repo (list ref replacement))))
-     (t (ngit--option-help "replace")))))
+     (t (ngit-replace--usage-error "fatal: bad number of arguments")))))
 
 (provide 'ngit-replace)
 ;;; ngit-replace.el ends here
