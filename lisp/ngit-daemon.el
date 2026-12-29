@@ -98,13 +98,20 @@
   (condition-case err
       (let* ((request (ngit-daemon--read-request conn))
              (space (string-search " " request))
-             (nul (string-search "\0" request)))
+             (nul (string-search "\0" request))
+             (version (and nul (string-match "version=\\([0-9]+\\)" request)
+                           (match-string 1 request))))
         (unless (and space nul (> nul space)) (error "invalid daemon request"))
         (let ((service (substring request 0 space))
               (path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
-                                               strict folders)))
-          (ngit-daemon--stdio
-           conn (lambda () (ngit-daemon--serve service path conn enabled export-all))))
+                                               strict folders))
+              (old-protocol (getenv "GIT_PROTOCOL")))
+          (unwind-protect
+              (progn
+                (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
+                (ngit-daemon--stdio
+                 conn (lambda () (ngit-daemon--serve service path conn enabled export-all))))
+            (setenv "GIT_PROTOCOL" old-protocol)))
         0)
     (error
      (condition-case nil

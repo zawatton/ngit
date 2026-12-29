@@ -431,12 +431,12 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
          (if (string-match-p "\\`https?://" url)
              (progn (require 'ngit-transport-http) (ngit-http-open repo url service))
            (let* ((parsed (ngit-transport--parse-url url))
+                  (version (ngit-transport-protocol-version repo service))
                   (_git (when (eq (car parsed) 'git)
                           (require 'ngit-transport-git)))
                   (_git-conn (when (eq (car parsed) 'git)
-                               (ngit-git-transport-open parsed service)))
+                               (ngit-git-transport-open parsed service version)))
                   (ssh (eq (car parsed) 'ssh))
-                  (version (ngit-transport-protocol-version repo service))
                   (argv (if (eq (car parsed) 'git) nil
                           (if ssh
                             (ngit-transport--ssh-command repo (cdr parsed) service version)

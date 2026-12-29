@@ -24,7 +24,7 @@
                 (ngit-transport--fail "fatal: unable to resolve host '%s'" host)))
         (ngit-transport-close conn)))))
 
-(defun ngit-git-transport-open (parsed service)
+(defun ngit-git-transport-open (parsed service &optional version)
   "Open the git:// endpoint PARSED for SERVICE and request its service."
   (let* ((host-field (nth 0 (cdr parsed)))
          (host (if (string-prefix-p "[" host-field)
@@ -57,7 +57,9 @@
                 (ngit-transport--fail "fatal: unable to connect to %s:%s (errno %d)"
                                       host port (- rc))))
             (setq conn (vector ngit-transport--tag 0 fd fd nil nil nil nil nil nil 'socket))
-            (let* ((request (concat service " " path "\0host=" host "\0"))
+            (let* ((request (concat service " " path "\0host=" host ":" port "\0"
+                                    (if (and version (> version 0))
+                                        (concat "\0version=" (number-to-string version) "\0") "")))
                    (packet (format "%04x%s" (+ 4 (string-bytes request)) request)))
               (ngit-transport-write conn packet))
             conn))

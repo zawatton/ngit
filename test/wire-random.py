@@ -186,12 +186,13 @@ def one(seed, case, ngit, git, home, keep):
                 detail += " folder=" + root
             return False, detail, "server"
         url = "git://127.0.0.1:%d/repo.git" % port
+        client_env = dict(ENV, HOME=home, GIT_TEST_PROTOCOL_VERSION=rng.choice(["0", "2"]))
+        native_env = dict(client_env, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0")
         if command == "ls-remote":
             options = list(rng.choice(OPTIONS))
             ref = run([sys.executable, REAP, git, command, *options, url],
-                      dict(ENV, HOME=home))
-            ngit_run = run([ngit, command, *options, url], dict(ENV, HOME=home,
-                             NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
+                      client_env)
+            ngit_run = run([ngit, command, *options, url], native_env)
             same_state = before == snapshot(root)
         elif command == "clone":
             options = list(rng.choice([[], ["-q"], ["--quiet"], ["--no-checkout"],
@@ -200,9 +201,8 @@ def one(seed, case, ngit, git, home, keep):
             ngit_dir = os.path.join(root, "ngit-run")
             os.mkdir(ref_dir); os.mkdir(ngit_dir)
             ref = run([sys.executable, REAP, git, command, *options, url, "clone"],
-                      dict(ENV, HOME=home), cwd=ref_dir)
-            ngit_run = run([ngit, command, *options, url, "clone"], dict(ENV, HOME=home,
-                             NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"),
+                      client_env, cwd=ref_dir)
+            ngit_run = run([ngit, command, *options, url, "clone"], native_env,
                            cwd=ngit_dir)
             ref_clone = os.path.join(ref_dir, "clone")
             ngit_clone = os.path.join(ngit_dir, "clone")
@@ -221,11 +221,10 @@ def one(seed, case, ngit, git, home, keep):
             ref_dir = os.path.join(root, "ref-fetch")
             ngit_dir = os.path.join(root, "ngit-fetch")
             ref = run([sys.executable, REAP, git, "-C", ref_dir, command, *options,
-                       url, "+refs/heads/*:refs/remotes/origin/*"], dict(ENV, HOME=home))
+                       url, "+refs/heads/*:refs/remotes/origin/*"], client_env)
             ngit_run = run([ngit, "-C", ngit_dir, command, *options,
                             url, "+refs/heads/*:refs/remotes/origin/*"],
-                           dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
-                                NGIT_CLIENT="0"))
+                           native_env)
             ref_index = run([sys.executable, REAP, git, "-C", ref_dir,
                              "ls-files", "--stage", "-z"], dict(ENV, HOME=home))
             ngit_index = run([ngit, "-C", ngit_dir, "ls-files", "--stage", "-z"],
@@ -243,11 +242,10 @@ def one(seed, case, ngit, git, home, keep):
             work = os.path.join(root, "work")
             ref = run([sys.executable, REAP, git, "-C", work, command, *options,
                        ref_url, "refs/heads/" + branch + ":refs/heads/" + branch],
-                      dict(ENV, HOME=home))
+                      client_env)
             ngit_run = run([ngit, "-C", work, command, *options,
                             ngit_url, "refs/heads/" + branch + ":refs/heads/" + branch],
-                           dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
-                                NGIT_CLIENT="0"))
+                           native_env)
             ref_dir = os.path.join(root, "ref-remote.git")
             ngit_dir = os.path.join(root, "ngit-remote.git")
             same_state = (directory_snapshot(ref_dir) == directory_snapshot(ngit_dir)
