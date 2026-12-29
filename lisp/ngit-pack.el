@@ -743,9 +743,10 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 (defvar ngit-pack--ordered-reuse nil
   "Compressed source records used when writing explicit object order.")
 
-(defun ngit-pack--plan-ordered-reuse (oids sources)
+(defun ngit-pack--plan-ordered-reuse (oids sources &optional full-only)
   "Return OIDS in delta-family order and reusable source records from SOURCES.
-SOURCES maps each selected name to the pack that supplies it."
+SOURCES maps each selected name to the pack that supplies it.
+With FULL-ONLY, discard old deltas and reuse only compressed full objects."
   (let ((packs (make-hash-table :test 'eq))
         (records (make-hash-table :test 'equal))
         (children (make-hash-table :test 'equal))
@@ -770,7 +771,7 @@ SOURCES maps each selected name to the pack that supplies it."
                               ('ofs-delta (gethash (aref header 3) by-offset))
                               ('ref-delta (ngit-hex (aref header 3)))))
                       (delta (memq type '(ofs-delta ref-delta))))
-                 (when (or (not delta) (gethash base sources))
+                 (when (or (not delta) (and (not full-only) (gethash base sources)))
                    (puthash oid (vector path offset end header base (aref entry 1)) records))))
              (setq end offset)))))
      packs)

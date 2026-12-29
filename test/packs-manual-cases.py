@@ -252,7 +252,19 @@ def main():
                 run(GIT, repo, ["-c", "pack.compression=1", "pack-objects", "--delta-base-offset",
                                 ".git/objects/pack/pack"], base.stdout + target.stdout).check_returncode()
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
-        if case in ("gc-aggressive-deltas", "repack-island-retained-order"):
+        if case == "repack-force-delta-limit":
+            for repo in (ref, ngit):
+                Path(repo, "d").mkdir()
+                for name, content in (("hé", b"q" * 75), ("b c", b"q" * 75 + b"z" * 25),
+                                      ("d/f", b"q" * 50)):
+                    Path(repo, name).write_bytes(content)
+                run(GIT, repo, ["add", "-A"]).check_returncode()
+                date = "@1600000200 +0000"
+                run(GIT, repo, ["commit", "-qm", "delta size boundary"],
+                    env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
+                run(GIT, repo, ["repack", "-adq"]).check_returncode()
+            shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case in ("gc-aggressive-deltas", "repack-island-retained-order", "repack-force-full"):
             blob = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(64))
             for repo in (ref, ngit):
                 for i in range(4):
@@ -265,7 +277,7 @@ def main():
                     run(GIT, repo, ["commit", "-qm", "delta source"],
                         env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
                 run(GIT, repo, ["repack", "-adq"]).check_returncode()
-                if case == "repack-island-retained-order":
+                if case in ("repack-island-retained-order", "repack-force-full"):
                     run(GIT, repo, ["gc", "--aggressive", "--quiet"]).check_returncode()
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
         if case in ("midx-preferred-noop", "midx-bitmap-keep", "midx-bitmap-upgrade",

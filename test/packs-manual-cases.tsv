@@ -218,3 +218,5 @@ repack-geometric-midx-advertise	repack --geometric=2 --write-midx -q	advertise t
 repack-geometric-midx-no-output	repack --geometric=2 --write-midx -q	advertise the existing packs twice when no new geometric pack is produced
 repack-geometric-midx-rollup	repack --geometric=20 --write-midx -q	advertise each pack once when existing packs are rolled up
 repack-island-retained-order	repack -a -k -i --depth=3 -q	retain the packed object order for a full repack with no tag targets
+repack-force-full	repack -a -l -f -i -q	search deltas separately from writing full reachable objects
+repack-force-delta-limit	repack -a -l -f -i -q	allow a first delta exactly at half the object size minus the hash width

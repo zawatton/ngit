@@ -37,7 +37,7 @@
               (dolist (base recent)
                 (let* ((base-depth (aref base 2))
                        (limit (/ (* (if best (length best) max-size) (- depth base-depth))
-                                 (1+ (- depth (if winner (1+ (aref winner 2)) 0)))))
+                                 (1+ (- depth (if winner (1+ (aref winner 2)) 1)))))
                        (delta (and (> limit 0) (< (- size (length (aref base 1))) limit)
                                    (ngit-pack--create-delta (aref base 1) data limit))))
                   (when (and delta

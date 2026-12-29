@@ -540,10 +540,20 @@ Missing promised commits, trees, and tags have no local outgoing edges."
   (if (not ngit-maint--plan-reachable-deltas)
       (ngit-pack-write repo oids base window depth t)
     (require 'ngit-pack-planning)
-    (let* ((plan (ngit-pack-planning--reachable repo oids window depth))
+    (let* ((plan (ngit-pack-planning--reachable repo oids (or window 10) (or depth 50)))
            (ngit-pack--delta-plan (cdr plan))
            (ngit-pack--plan-offsets t)
-           (ngit-pack--no-reuse-objects t))
+           (ngit-pack--no-reuse-objects t)
+           (ngit-pack--ordered-reuse
+            (when (eq ngit-maint--plan-reachable-deltas 'reuse-full)
+              (let ((sources (make-hash-table :test 'equal))
+                    full)
+                (dolist (oid (car plan))
+                  (unless (gethash oid ngit-pack--delta-plan)
+                    (when-let* ((entry (ngit--find-packed repo (ngit-unhex oid))))
+                      (puthash oid (car entry) sources)
+                      (push oid full))))
+                (cdr (ngit-pack--plan-ordered-reuse full sources t))))))
       (ngit-pack-write repo (car plan) base window depth t))))
 
 (defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size all delete)
@@ -757,6 +767,11 @@ have to cross objects that were only promised."
                       (ngit-maint--object-mtimes
                        repo oids ngit-maint--record-mtimes)))
          (ngit-pack--entry-ranks (and all (ngit-maint--island-ranks repo oids)))
+         (ngit-maint--plan-reachable-deltas
+          (or ngit-maint--plan-reachable-deltas
+              (and all (eq ngit-maint--force-repack 'deltas)
+                   (not ngit-maint--keep-unreachable) (not ngit-maint--repack-filter)
+                   'reuse-full)))
          (sha nil))
     (if (null oids)
         (progn
