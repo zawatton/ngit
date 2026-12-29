@@ -10,6 +10,8 @@
 (defconst ngit-cli--usage-texts
   '(
     ("credential" "usage: git credential (fill|approve|reject)\n")
+    ("credential-store"
+     "usage: git credential-store [<options>] <action>\n\n    --[no-]file <path>    fetch and store credentials in <path>\n\n")
     ("range-diff"
      "usage: git range-diff [<options>] <old-base>..<old-tip> <new-base>..<new-tip>\n"
      "   or: git range-diff [<options>] <old-tip>...<new-tip>\n"

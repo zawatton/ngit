@@ -7,6 +7,7 @@ import argparse
 import os
 import random
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -33,10 +34,20 @@ def one_seed(seed, ngit, keep, count):
     env = dict(os.environ, HOME=home, GIT_CONFIG_GLOBAL="/dev/null",
                GIT_CONFIG_NOSYSTEM="1", LC_ALL="C", GIT_PAGER="cat",
                GIT_TERMINAL_PROMPT="0", NGIT_NO_IMAGE="1")
+    helper = os.path.join(top, "helper")
+    with open(helper, "w", encoding="utf-8") as stream:
+        stream.write("#!/bin/sh\nif [ \"$1\" = get ]; then\n"
+                     "  printf '%s\\n' 'username=fixture-user' 'password=made-up-password'\n"
+                     "fi\n")
+    os.chmod(helper, 0o700)
+    helper_command = ["-c", "credential.helper=" + helper, "credential", "fill"]
     cases = [(["credential", "capability"], b""),
              (["credential", "-h"], b""),
              (["credential", "capability", rng.choice(["x", "--wat", "fill"])], b""),
-             (["credential", rng.choice(["bad", "", "--unknown"])], b"")]
+             (["credential", rng.choice(["bad", "", "--unknown"])], b""),
+             (["credential-store", "-h"], b""),
+             (["credential-store", rng.choice(["bad", "--wat", "--file"])], b""),
+             (helper_command, b"protocol=https\nhost=helper.invalid\n\n")]
     for _ in range(max(0, count - len(cases))):
         operation = rng.choice(["fill", "approve", "reject"])
         host = rng.choice(["example.invalid", "localhost", "a.b.invalid"])
@@ -71,11 +82,84 @@ def one_seed(seed, ngit, keep, count):
                      expected_keys, actual_keys, len(expected.stderr), len(actual.stderr)))
             if safe_expected_error != safe_actual_error:
                 print("  stderr git=%r ngit=%r" % (safe_expected_error, safe_actual_error))
+    store_request = (b"protocol=https\nhost=store.invalid\nusername=fixture-user\n"
+                     b"password=made-up-password\n\n")
+    git_file = os.path.join(top, "git-credentials")
+    ngit_file = os.path.join(top, "ngit-credentials")
+    file_option = rng.choice(["--file", "--fil", "--file="])
+    for offset, operation in enumerate(("store", "get", "erase"), len(cases) + 1):
+        git_opts = ([file_option + git_file] if file_option.endswith("=") else
+                    [file_option, git_file])
+        ngit_opts = ([file_option + ngit_file] if file_option.endswith("=") else
+                     [file_option, ngit_file])
+        expected = command([git, "credential-store", *git_opts, operation],
+                           top, env, store_request)
+        actual = command([ngit, "credential-store", *ngit_opts, operation],
+                         top, env, store_request)
+        def state(path):
+            if not os.path.exists(path):
+                return None, None
+            return open(path, "rb").read(), stat.S_IMODE(os.stat(path).st_mode)
+        if ((expected.returncode, expected.stdout, expected.stderr, state(git_file)) !=
+                (actual.returncode, actual.stdout, actual.stderr, state(ngit_file))):
+            failures += 1
+            print("FAIL seed=%d case=%d command=credential-store-%s" %
+                  (seed, offset, operation))
+            print("  status=%d/%d stdout-bytes=%d/%d state=%s/%s"
+                  % (expected.returncode, actual.returncode, len(expected.stdout),
+                     len(actual.stdout),
+                     None if state(git_file)[0] is None else
+                     (len(state(git_file)[0]), state(git_file)[1]),
+                     None if state(ngit_file)[0] is None else
+                     (len(state(ngit_file)[0]), state(ngit_file)[1])))
+            if expected.stderr != actual.stderr:
+                print("  stderr git=%r ngit=%r" % (expected.stderr.decode("utf-8", "replace"),
+                                                      actual.stderr.decode("utf-8", "replace")))
+    multi_git = [os.path.join(top, "git-multi-%d" % n) for n in (1, 2)]
+    multi_ngit = [os.path.join(top, "ngit-multi-%d" % n) for n in (1, 2)]
+    multi_git_args = [git, "credential-store", "--file", multi_git[0], "--file", multi_git[1], "store"]
+    multi_ngit_args = [ngit, "credential-store", "--file", multi_ngit[0], "--file", multi_ngit[1], "store"]
+    expected = command(multi_git_args, top, env, store_request)
+    actual = command(multi_ngit_args, top, env, store_request)
+    if ((expected.returncode, expected.stdout, expected.stderr,
+         [state(path) for path in multi_git]) !=
+            (actual.returncode, actual.stdout, actual.stderr,
+             [state(path) for path in multi_ngit])):
+        failures += 1
+        print("FAIL seed=%d case=%d command=credential-store-multiple-files" %
+              (seed, len(cases) + 4))
+        print("  status=%d/%d files=%s/%s" %
+              (expected.returncode, actual.returncode,
+               [None if state(path)[0] is None else (len(state(path)[0]), state(path)[1]) for path in multi_git],
+               [None if state(path)[0] is None else (len(state(path)[0]), state(path)[1]) for path in multi_ngit]))
+    xdg_git = os.path.join(top, "xdg-git")
+    xdg_ngit = os.path.join(top, "xdg-ngit")
+    for xdg_root in (xdg_git, xdg_ngit):
+        os.makedirs(os.path.join(xdg_root, "git"), mode=0o700)
+        credentials = os.path.join(xdg_root, "git", "credentials")
+        fd = os.open(credentials, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+    expected_env = dict(env, XDG_CONFIG_HOME=xdg_git)
+    actual_env = dict(env, XDG_CONFIG_HOME=xdg_ngit)
+    expected = command([git, "credential-store", "store"], top, expected_env, store_request)
+    actual = command([ngit, "credential-store", "store"], top, actual_env, store_request)
+    expected_files = [state(os.path.join(xdg_git, "git", "credentials")),
+                      state(os.path.join(home, ".git-credentials"))]
+    actual_files = [state(os.path.join(xdg_ngit, "git", "credentials")),
+                    state(os.path.join(home, ".git-credentials"))]
+    if ((expected.returncode, expected.stdout, expected.stderr, expected_files) !=
+            (actual.returncode, actual.stdout, actual.stderr, actual_files)):
+        failures += 1
+        print("FAIL seed=%d case=%d command=credential-store-xdg" %
+              (seed, len(cases) + 5))
+        print("  status=%d/%d files=%s/%s" % (expected.returncode, actual.returncode,
+                                             [(None if b is None else (len(b), m)) for b, m in expected_files],
+                                             [(None if b is None else (len(b), m)) for b, m in actual_files]))
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:
         shutil.rmtree(top)
-    return len(cases), failures
+    return len(cases) + 5, failures
 
 
 def main():
