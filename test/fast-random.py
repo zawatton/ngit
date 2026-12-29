@@ -288,8 +288,10 @@ random_stream += (b"reset refs/heads/random-reset\nfrom :%d\n\n" % last_mark
                   + b"tag random-tag-%d\n" % seed
                   + b"from :%d\n" % last_mark
                   + b"tagger Fast Import <import@example.com> 1700003199 +0000\n"
-                  + b"data 12\nrandom-tag!\n\n")
-stream += random_stream
+                  + b"data 12\nrandom-tag!\n\n"
+                  + b"alias\nmark :%d\nto :%d\n\nget-mark :%d\n"
+                    % (last_mark + 1, last_mark, last_mark + 1))
+stream = b"feature alias\n" + stream + random_stream
 import_results = []
 for folder, importer in (("git-copy", "git"), ("ngit-copy", ngit)):
     p = subprocess.run([importer, "fast-import", "--quiet", "--force"], cwd=folder,
