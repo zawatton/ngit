@@ -155,6 +155,21 @@ def prepare_graph(repo, case):
         if case == "graph-fsck-disabled":
             run(GIT, repo, ["config", "core.commitGraph", "false"]).check_returncode()
         return
+    if case in ("graph-verify-pruned", "graph-verify-pruned-split"):
+        date = "@1600000300 +0000"
+        dated = dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+        commit = run(GIT, repo, ["commit-tree", "HEAD^{tree}"], b"orphan commit\n", dated)
+        commit.check_returncode()
+        args = ["commit-graph", "write", "--stdin-commits"]
+        if case.endswith("-split"):
+            args.append("--split=no-merge")
+        run(GIT, repo, args, commit.stdout).check_returncode()
+        oid = commit.stdout.decode().strip()
+        path = Path(repo, ".git", "objects", oid[:2], oid[2:])
+        os.utime(path, (1, 1))
+        run(GIT, repo, ["prune", "--expire=now"]).check_returncode()
+        assert not path.exists()
+        return
     if case == "graph-split-replace-invalid-parent":
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")

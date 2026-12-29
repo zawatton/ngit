@@ -669,27 +669,40 @@
                (obj (condition-case nil (ngit-read-object repo oid) (error nil)))
                (actual (and (eq (car obj) 'commit)
                             (ngit-header (ngit-parse-commit (cdr obj)) "tree"))))
-          (when (and actual (not (equal tree actual)))
+          (cond
+           ((not obj)
+            (let ((hex (ngit-hex oid)))
+              (push (format (concat "error: Could not read %s\n"
+                                    "failed to parse commit %s from object database for commit-graph\n")
+                            hex hex)
+                    messages)))
+           ((and actual (not (equal tree actual)))
             (push (format "root tree OID for commit %s in commit-graph is %s != %s\n"
                           (ngit-hex oid) tree actual)
-                  messages)))))
+                  messages))))))
     (apply #'concat (nreverse messages))))
 
 (defun ngit-commit-graph-verify (repo object-dir &optional shallow)
   "Report graph verification errors in OBJECT-DIR, returning their exit code."
   (let* ((single (expand-file-name "info/commit-graph" object-dir))
-         (failure (if (file-exists-p single)
+         (has-single (file-exists-p single))
+         (failure (if has-single
                       (or (ngit-commit-graph--fanout-diagnostic single)
                           (ngit-commit-graph--verify-file single))
-                    (ngit-commit-graph--verify-split object-dir shallow))))
-    (if (null failure) 0
-      (let* ((checksum (string-match-p "checksum" failure))
-             (trees (and checksum (file-exists-p single)
-                         (ngit-commit-graph--verify-trees repo single))))
-        (ngit-native-write-stderr (concat failure trees))
-        (cond ((string-match-p "one or more commit-graph chain files" failure) 3)
-              ((and checksum (string-empty-p (or trees ""))) 2)
-              (t 1))))))
+                    (ngit-commit-graph--verify-split object-dir shallow)))
+         (checksum (and failure (string-match-p "checksum" failure)))
+         (paths (cond ((and has-single (or (not failure) checksum)) (list single))
+                      ((not failure)
+                       (let ((layers (ngit-commit-graph--layers object-dir)))
+                         (mapcar #'cadr (if shallow (last layers) layers))))))
+         (objects (mapconcat (lambda (path) (ngit-commit-graph--verify-trees repo path))
+                             paths "")))
+    (unless (and (null failure) (string-empty-p objects))
+      (ngit-native-write-stderr (concat failure objects)))
+    (cond ((and (null failure) (string-empty-p objects)) 0)
+          ((and failure (string-match-p "one or more commit-graph chain files" failure)) 3)
+          ((and checksum (string-empty-p objects)) 2)
+          (t 1))))
 
 (declare-function ngit--subcommand-error "ngit-cli" (subcommand usage))
 
