@@ -83,7 +83,7 @@
                               "\n" message))))
       (when sign
         (require 'ngit-sign)
-        (setq data (ngit-sign--commit-data repo data sign-key t)))
+        (setq data (ngit-sign--commit-data repo data sign-key 'commit-tree)))
       (ngit--emit (ngit-hex (ngit-write-object repo "commit" data)) "\n"))
     0))
 
