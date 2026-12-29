@@ -78,7 +78,8 @@
          (version (ngit-transport-protocol-version repo service))
          (conn
           (cond
-           ((or (ngit-windows-p) (null parsed) (and (not program) (not native)))
+           ((or (ngit-windows-p) (null parsed) (eq (car parsed) 'git)
+                (and (not program) (not native)))
             (ngit-transport-open repo url service))
            ((eq (car parsed) 'ssh)
             (if program

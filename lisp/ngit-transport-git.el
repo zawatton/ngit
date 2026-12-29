@@ -1,0 +1,68 @@
+;;; ngit-transport-git.el --- native git:// connections -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(require 'ngit-transport-process)
+
+(defconst ngit-git--socket-syscall 41)
+(defconst ngit-git--connect-syscall 42)
+(defconst ngit-git--shutdown-syscall 48)
+
+(defun ngit-git--ipv4 (host)
+  "Resolve HOST to an IPv4 address string."
+  (if (string-match-p "\\`[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\'" host)
+      host
+    (let ((conn (ngit-transport--spawn
+                 (list (ngit-transport--executable "getent") "ahostsv4" host)
+                 process-environment nil)))
+      (unwind-protect
+          (let (line byte)
+            (while (and (setq byte (ngit-transport-read conn 1))
+                        (not (= (aref byte 0) ?\n)))
+              (setq line (concat line byte)))
+            (or (car (split-string (or line "")))
+                (ngit-transport--fail "fatal: unable to resolve host '%s'" host)))
+        (ngit-transport-close conn)))))
+
+(defun ngit-git-transport-open (parsed service)
+  "Open the git:// endpoint PARSED for SERVICE and request its service."
+  (let* ((host-field (nth 0 (cdr parsed)))
+         (host (if (string-prefix-p "[" host-field)
+                   (substring host-field 1 -1) host-field))
+         (port (or (nth 1 (cdr parsed)) "9418"))
+         (path (nth 2 (cdr parsed)))
+         (address (ngit-git--ipv4 host))
+         (parts (mapcar #'string-to-number (split-string address "\\.")))
+         (sockaddr (nl-ffi-memory-allocate 16))
+         (fd -1) (conn nil))
+    (unless (and (= (length parts) 4)
+                 (seq-every-p (lambda (n) (and (>= n 0) (<= n 255))) parts)
+                 (string-match-p "\\`[0-9]+\\'" port)
+                 (<= 1 (string-to-number port) 65535))
+      (ngit-transport--fail "fatal: invalid git URL address: %s" host-field))
+    (unwind-protect
+        (progn
+          (let* ((addr (nl-ffi-memory-address sockaddr))
+                 (number (string-to-number port)))
+            (ptr-write-u8 addr 0 2)
+            (ptr-write-u8 addr 1 0)
+            (ptr-write-u8 addr 2 (logand (ash number -8) 255))
+            (ptr-write-u8 addr 3 (logand number 255))
+            (dotimes (i 4) (ptr-write-u8 addr (+ 4 i) (nth i parts)))
+            (setq fd (syscall-direct ngit-git--socket-syscall 2 524289 0 0 0 0))
+            (when (< fd 0)
+              (ngit-transport--fail "fatal: git socket failed (errno %d)" (- fd)))
+            (let ((rc (syscall-direct ngit-git--connect-syscall fd addr 16 0 0 0)))
+              (when (< rc 0)
+                (ngit-transport--fail "fatal: unable to connect to %s:%s (errno %d)"
+                                      host port (- rc))))
+            (setq conn (vector ngit-transport--tag 0 fd fd nil nil nil nil nil nil 'socket))
+            (let* ((request (concat service " " path "\0host=" host "\0"))
+                   (packet (format "%04x%s" (+ 4 (string-bytes request)) request)))
+              (ngit-transport-write conn packet))
+            conn))
+      (nl-ffi-memory-release sockaddr)
+      (when (and (>= fd 0) (null conn)) (ngit-native-fd-close fd)))))
+
+(provide 'ngit-transport-git)
+;;; ngit-transport-git.el ends here
