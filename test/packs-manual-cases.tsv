@@ -243,6 +243,7 @@ midx-corrupt-fanout-write	multi-pack-index write	refuse to overwrite an index wi
 index-pack-version-3	index-pack .git/objects/pack/truncated.pack	accept a version 3 pack
 index-pack-bad-version	index-pack .git/objects/pack/truncated.pack	name the unsupported pack version
 index-pack-no-entry	index-pack .git/objects/pack/truncated.pack	report early EOF when an object header is missing
+midx-corrupt-fanout-gc	gc --no-cruft -q	report the failing pack-refs stage after the MIDX error
 midx-corrupt-fanout-repack-cruft	repack -k --cruft -q	reject conflicting unreachable-object modes before preparing the index
 midx-corrupt-fanout-repack	repack -a --geometric=2 -q	validate fanout before rejecting conflicting repack modes
 midx-corrupt-fanout-fsck	fsck --connectivity-only	validate fanout before checking object connectivity
@@ -258,6 +259,9 @@ index-pack-bad-type	index-pack .git/objects/pack/truncated.pack	report the offse
 midx-repack-empty-batch	multi-pack-index repack --batch-size=32	write an empty pack when the selected packs own no index entries
 midx-corrupt-pack-id	multi-pack-index verify --no-progress	report the checksum and reject an out-of-range pack ID without reading it
 graph-midx-bitmap-fanout	multi-pack-index write --bitmap	diagnose invalid commit-graph fanout while computing bitmap reachability
+graph-maintenance-auto-fanout	maintenance run --task=commit-graph --auto	report an invalid graph during the positive threshold check
+graph-prune-root-fanout	prune --dry-run HEAD	report graph load errors when a revision is provided explicitly
+count-objects-midx-companions	count-objects -v	ignore MIDX bitmap and reverse-index companions while counting garbage
 graph-fsck-bad-offset	fsck --connectivity-only	report the bad graph chunk on load and again during verification
 graph-verify-bad-signature	commit-graph verify	report the invalid monolithic graph signature
 graph-pack-bad-signature	pack-objects --revs --incremental -q --stdout	report the invalid graph signature and walk real objects

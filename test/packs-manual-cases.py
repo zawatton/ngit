@@ -220,7 +220,8 @@ def prepare_graph(repo, case):
     if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged",
                 "graph-pack-invalid-revision", "graph-server-info-fanout",
                 "graph-server-info-force-fanout", "graph-midx-bitmap-fanout",
-                "graph-filtered-repack-fanout"):
+                "graph-filtered-repack-fanout", "graph-maintenance-auto-fanout",
+                "graph-prune-root-fanout"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
@@ -488,8 +489,17 @@ def main():
                 for index, content in enumerate((b"earlier\n", b"boundary\n", b"earlier\n")):
                     Path(repo, "boundary").write_bytes(content)
                     run(GIT, repo, ["add", "boundary"]).check_returncode()
-                    run(GIT, repo, ["commit", "-qm", "boundary %d" % index]).check_returncode()
+                    date = f"@160000010{index} +0000"
+                    dated = dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+                    run(GIT, repo, ["commit", "-qm", "boundary %d" % index],
+                        env=dated).check_returncode()
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case == "count-objects-midx-companions":
+            for repo in (ref, ngit):
+                packdir = Path(repo, ".git", "objects", "pack")
+                run(GIT, repo, ["multi-pack-index", "write", "--bitmap"]).check_returncode()
+                (packdir / "multi-pack-index-local.rev").touch()
+                (packdir / "multi-pack-index-local.lock").touch()
         if case == "pack-objects-unpacked-duplicate":
             for repo in (ref, ngit):
                 obj = run(GIT, repo, ["cat-file", "commit", "HEAD"])

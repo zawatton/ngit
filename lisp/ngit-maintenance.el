@@ -67,8 +67,13 @@
            (and (> threshold 0)
                 (progn
                   (require 'ngit-commit-graph)
-                  (let ((covered (make-hash-table :test 'equal)))
-                    (dolist (layer (ngit-commit-graph--layers (ngit--objects-dir repo)))
+                  (let* ((objects (ngit--objects-dir repo))
+                         (message (and (ngit-config-bool repo "core.commitGraph" t)
+                                       (ngit-commit-graph--load-diagnostic
+                                        (expand-file-name "info/commit-graph" objects))))
+                         (covered (make-hash-table :test 'equal)))
+                    (when message (ngit-native-write-stderr message))
+                    (dolist (layer (ngit-commit-graph--layers objects))
                       (dolist (oid (nth 2 layer)) (puthash oid t covered)))
                     (>= (seq-count (lambda (entry) (not (gethash (car entry) covered)))
                                     (ngit-commit-graph--commits repo))

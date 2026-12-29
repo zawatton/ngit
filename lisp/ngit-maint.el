@@ -1489,8 +1489,7 @@ have to cross objects that were only promised."
       (dolist (hex loose)
         (let* ((path (ngit-maint--loose-path repo hex))
                (stat (ngit-maint--stat path)))
-          (when (and stat (<= (aref stat 3) cutoff) (not (gethash hex seen))
-                     (not (ngit--find-packed repo (ngit-unhex hex))))
+          (when (and stat (<= (aref stat 3) cutoff) (not (gethash hex seen)))
             (when (or dry verbose)
               (let ((type (condition-case nil
                               (symbol-name (car (ngit-read-object repo (ngit-unhex hex))))
@@ -1532,6 +1531,7 @@ have to cross objects that were only promised."
               ((string-prefix-p "-" a)
                (ngit--die-with 129 "error: unsupported prune option %s" a))
               (t (push (ngit-rev-parse repo a) roots)))))
+    (when roots (ngit-maint--report-graph-fanout repo))
     (ngit-ref-check-all repo "fatal: unable to parse object: %s")
     (let ((ngit-maint--gc-reachable nil))
       (ngit-maint--prune repo cutoff dry verbose (nreverse roots)))
@@ -1553,6 +1553,9 @@ have to cross objects that were only promised."
                      (stat (ngit-maint--stat path)))
                 (unless (and (ngit-hex-p name (- ngit-hash-hex 2)) stat
                              (ngit-maint--regular-p stat))
+                  (ngit-native-write-stderr
+                   (format "warning: garbage found: %s\n"
+                           (ngit-maint--prune-packed-display-path repo path)))
                   (setq count (1+ (or count 0))
                         size (+ (or size 0) (if stat (aref stat 1) 0))))))))))
     (when (file-directory-p dir)
@@ -1568,12 +1571,21 @@ have to cross objects that were only promised."
                (base (if ext (substring path 0 (- (length ext))) path))
                (both (gethash base bases))
                (name (file-name-nondirectory path))
+               (pack-file (member ext '(".pack" ".idx" ".rev" ".bitmap" ".mtimes" ".keep" ".promisor")))
                (paired (and (member ".pack" both) (member ".idx" both))))
-          (unless (or (and paired (member ext '(".pack" ".idx" ".rev" ".bitmap"
-                                                ".mtimes" ".keep" ".promisor")))
+          (unless (or (and paired pack-file)
                       (string= name "multi-pack-index")
+                      (and (string-prefix-p "multi-pack-index-" name)
+                           (member ext '(".bitmap" ".rev")))
                       (string= name "packs"))
-            (let ((stat (ngit-maint--stat path)))
+            (let ((stat (ngit-maint--stat path))
+                  (reason (cond ((equal ext ".pack") "no corresponding .idx")
+                                ((equal ext ".idx") "no corresponding .pack")
+                                (pack-file "no corresponding .idx or .pack")
+                                (t "garbage found"))))
+              (ngit-native-write-stderr
+               (format "warning: %s: %s\n" reason
+                       (ngit-maint--prune-packed-display-path repo path)))
               (setq count (1+ (or count 0))
                     size (+ (or size 0) (if stat (aref stat 1) 0))))))))
     (cons (or count 0) (or size 0))))
@@ -1748,9 +1760,13 @@ have to cross objects that were only promised."
                      (cond ((null pack-refs) t)
                            ((equal pack-refs "notbare") (ngit-repo-toplevel repo))
                            (t (ngit-config-bool repo "gc.packrefs" t))))
-            (ngit-maint--pack-refs repo t))
+            (condition-case failure
+                (ngit-maint--pack-refs repo t)
+              (ngit-fatal (ngit--die "%s\nfatal: failed to run pack-refs" (cadr failure)))))
           (ngit-maint--report-graph-fanout repo)
-          (ngit-maint--reflog-expire repo '("--all"))
+          (condition-case failure
+              (ngit-maint--reflog-expire repo '("--all"))
+            (ngit-fatal (ngit--die "%s\nfatal: failed to run reflog" (cadr failure))))
           (ngit-ref-check-all repo "fatal: bad object %s\nfatal: failed to run repack")
           (let ((cutoff (ngit-maint--expiry prune now)))
             (cond
