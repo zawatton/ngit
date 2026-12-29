@@ -1282,7 +1282,10 @@ have to cross objects that were only promised."
         (cruft-set nil) (max-cruft-size nil) (now (floor (float-time)))
         (had-midx (file-exists-p
                    (expand-file-name "pack/multi-pack-index"
-                                     (ngit--objects-dir repo)))))
+                                     (ngit--objects-dir repo))))
+        (old-pack-files (directory-files
+                         (expand-file-name "pack" (ngit--objects-dir repo))
+                         nil "\\.pack\\'" t)))
     (dolist (a args)
       (cond ((string= a "--auto") (setq auto t))
             ((member a '("-q" "--quiet")) (setq quiet t))
@@ -1362,9 +1365,18 @@ have to cross objects that were only promised."
                   (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable))))))
           (require 'ngit-update-server-info)
           (ngit-cmd-update-server-info repo nil)
-          (when (and had-midx (ngit-repo-packs repo))
-            (require 'ngit-multi-pack-index)
-            (ngit-cmd-multi-pack-index repo '("write")))
+          (when (and had-midx
+                     (not (equal old-pack-files
+                                 (directory-files
+                                  (expand-file-name "pack" (ngit--objects-dir repo))
+                                  nil "\\.pack\\'" t))))
+            (let ((packdir (expand-file-name "pack" (ngit--objects-dir repo))))
+              (when (file-exists-p
+                     (expand-file-name "multi-pack-index" packdir))
+                (ngit-delete-file (expand-file-name "multi-pack-index" packdir)))
+              (dolist (path (directory-files packdir t
+                                             "\\`multi-pack-index-.*\\.bitmap\\'"))
+                (ngit-delete-file path))))
           (when (ngit-rerere-enabled-p repo)
             (require 'ngit-rerere)
             (ngit-rerere-gc repo))
