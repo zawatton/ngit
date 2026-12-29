@@ -112,8 +112,8 @@ done
 EOF
 (cd git-atoms && git fast-import <../atoms-stream >/dev/null 2>../git-atoms.err)
 (cd ngit-atoms && "$ngit" fast-import <../atoms-stream >/dev/null 2>../ngit-atoms.err)
-grep '^      atoms:' git-atoms.err >git-atoms-count
-grep '^      atoms:' ngit-atoms.err >ngit-atoms-count
+grep -E '^      atoms:|^Memory total:|^       pools:|^     objects:' git-atoms.err >git-atoms-count
+grep -E '^      atoms:|^Memory total:|^       pools:|^     objects:' ngit-atoms.err >ngit-atoms-count
 cmp git-atoms-count ngit-atoms-count
 
 mkdir git-capacity ngit-capacity
@@ -133,8 +133,8 @@ print("done")
 PY
 (cd git-capacity && git fast-import <../capacity-stream >/dev/null 2>../git-capacity.err)
 (cd ngit-capacity && "$ngit" fast-import <../capacity-stream >/dev/null 2>../ngit-capacity.err)
-grep -E "^Alloc'd objects:|^      marks:" git-capacity.err >git-capacities
-grep -E "^Alloc'd objects:|^      marks:" ngit-capacity.err >ngit-capacities
+grep -E "^Alloc'd objects:|^      marks:|^      trees  :|^Memory total:|^       pools:|^     objects:" git-capacity.err >git-capacities
+grep -E "^Alloc'd objects:|^      marks:|^      trees  :|^Memory total:|^       pools:|^     objects:" ngit-capacity.err >ngit-capacities
 cmp git-capacities ngit-capacities
 
 mkdir git-duplicates ngit-duplicates

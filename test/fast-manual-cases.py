@@ -132,7 +132,12 @@ def explain(name, gp, np, gsnap=None, nsnap=None):
     parts = []
     if gp.returncode != np.returncode: parts.append("status %s/%s" % (gp.returncode, np.returncode))
     if gp.stdout != np.stdout: parts.append("stdout %r/%r" % (gp.stdout[:100], np.stdout[:100]))
-    if gp.stderr != np.stderr: parts.append("stderr %r/%r" % (gp.stderr[:1200], np.stderr[:1200]))
+    if gp.stderr != np.stderr:
+        lines = list(difflib.unified_diff(
+            gp.stderr.decode("utf-8", "replace").splitlines(),
+            np.stderr.decode("utf-8", "replace").splitlines(),
+            fromfile="git stderr", tofile="ngit stderr", n=0))
+        parts.append("stderr " + " | ".join(lines[:12]))
     if gsnap is not None and gsnap != nsnap:
         keys = sorted(set(gsnap) | set(nsnap))
         key = next(k for k in keys if gsnap.get(k) != nsnap.get(k))

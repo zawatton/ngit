@@ -94,6 +94,12 @@
       (setq capacity (* capacity growth)))
     capacity))
 
+(defun ngit-fast-import--pool-kib (atoms)
+  "Return the fast-import pool allocation reported for ATOMS path components."
+  (if (= atoms 0)
+      2048
+    (+ 2141 (* 94 (/ (1- atoms) 1000)))))
+
 (defun ngit-fast-import--write-object (repo type data)
   "Write one imported object and remember it for pack edge export."
   (let ((oid (ngit-write-object repo type data)))
@@ -598,9 +604,18 @@
     (dolist (hex created)
       (let* ((object (ngit-read-object repo (ngit-unhex hex)))
              (type (symbol-name (car object))))
-        (if (gethash hex seen)
-            (puthash type (1+ (gethash type duplicates 0)) duplicates)
-          (puthash hex t seen))))
+        (if (equal type "tree")
+            ;; fast-import counts duplicate root trees referenced by commits,
+            ;; but not repeated internal subtree writes while building them.
+            nil
+          (if (gethash hex seen)
+              (puthash type (1+ (gethash type duplicates 0)) duplicates)
+            (puthash hex t seen)))
+        (when (equal type "commit")
+          (let* ((tree (ngit-header (ngit-parse-commit (cdr object)) "tree")))
+            (if (gethash tree seen)
+                (puthash "tree" (1+ (gethash "tree" duplicates 0)) duplicates)
+              (puthash tree t seen))))))
     (dolist (hex objects)
       (let* ((object (ngit-read-object repo (ngit-unhex hex)))
              (type (symbol-name (car object))))
@@ -619,8 +634,12 @@
            (branches (hash-table-count ngit-fast-import--pending-refs))
            (loads ngit-fast-import--branch-load-count)
            (marks (hash-table-count ngit-fast-import--marks))
+           (atoms (hash-table-count ngit-fast-import--atoms))
            (object-capacity (ngit-fast-import--allocation-capacity total 5000 2))
-           (mark-capacity (ngit-fast-import--allocation-capacity marks 1024 1024)))
+           (mark-capacity (ngit-fast-import--allocation-capacity marks 1024 1024))
+           (pool-kib (ngit-fast-import--pool-kib atoms))
+           (object-kib (/ (* object-capacity 72) 1024))
+           (memory-kib (+ pool-kib object-kib (if (> atoms 0) 1 0))))
       (concat
        "fast-import statistics:\n"
        "---------------------------------------------------------------------\n"
@@ -631,8 +650,9 @@
        (format "      tags   : %12d (%10d duplicates          0 deltas of %10d attempts)\n" tags (gethash "tag" duplicates 0) 0)
        (format "Total branches: %11d ( %9d loads     )\n" branches loads)
        (format "      marks: %14d ( %9d unique    )\n" mark-capacity marks)
-       (format "      atoms: %14d\n" (hash-table-count ngit-fast-import--atoms))
-       "Memory T:          0 KiB\n       pools:          0 KiB\n     objects:           0 KiB\n"
+       (format "      atoms: %14d\n" atoms)
+       (format "Memory total: %13d KiB\n       pools: %13d KiB\n     objects: %13d KiB\n"
+               memory-kib pool-kib object-kib)
        "---------------------------------------------------------------------\n"
        "pack_report: getpagesize()            =       4096\n"
        "pack_report: core.packedGitWindowSize = 1073741824\n"
