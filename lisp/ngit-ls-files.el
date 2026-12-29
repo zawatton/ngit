@@ -250,7 +250,13 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
             (aref entry 4) (aref entry 5) (and (> (length entry) 6) (aref entry 6))
             tag)))
 
-(defun ngit-ls-files--format-entry (repo spec path entry)
+(defun ngit-ls-files--name (repo entry abbrev)
+  "The object name of ENTRY, cut as ABBREV, a length, t or nil, asks."
+  (let ((hex (ngit-hex (aref entry 1))))
+    (if (null abbrev) hex
+      (ngit-abbrev repo hex (if (eq abbrev t) (ngit-default-abbrev repo) abbrev)))))
+
+(defun ngit-ls-files--format-entry (repo spec path entry &optional abbrev)
   "Expand supported ls-files SPEC atoms for PATH and ENTRY."
   (let ((open (string-match "%(" spec)))
     (when (and open (not (string-match ")" spec (+ open 2))))
@@ -273,7 +279,7 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                   ((string= atom "stage") (number-to-string (if entry (aref entry 3) 0)))
                   ((string= atom "objectmode") (if entry (ngit--octal6 (aref entry 2)) "000000"))
                   ((string= atom "objectname") (if (and entry (aref entry 1))
-                                                     (ngit-hex (aref entry 1))
+                                                     (ngit-ls-files--name repo entry abbrev)
                                                    (make-string (* 2 ngit-hash-raw) ?0)))
                   ((string= atom "objecttype") (if entry (if (= (aref entry 2) ngit-mode-gitlink) "commit" "blob") "missing"))
                   ((member atom '("objectsize" "objectsize:padded"))
@@ -574,14 +580,12 @@ Under -v the letter is lower case for an assume-unchanged entry of INDEX."
                                   (let ((value (ngit--octal6 mode)))
                                     (push (cons mode value) modes) value))))
                   (ngit--emit octal " "
-                              (cond ((null abbrev) (ngit-hex (aref entry 1)))
-                                    (t (ngit-abbrev repo (ngit-hex (aref entry 1))
-                                                    (if (eq abbrev t) (ngit-default-abbrev repo) abbrev))))
+                              (ngit-ls-files--name repo entry abbrev)
                               (format " %d\t" (aref entry 3)))))
               (when eol (ngit-ls-files--eol repo top entries (car pair) entry))
               (if format-spec
                   (ngit--emit (ngit-ls-files--format-entry repo format-spec
-                                                           (aref display i) entry)
+                                                           (aref display i) entry abbrev)
                               (if nul (string 0) "\n"))
                 (ngit--emit (aref quoted i) (if nul (string 0) "\n")))
               (when (and debug entry (aref entry 1) (not (nthcdr 8 (append entry nil))))
