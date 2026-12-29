@@ -382,7 +382,7 @@
          (failure (ngit-multi-pack-index--verify-file path))
          (data (ngit-native-read-file path (ngit-native-file-size path)))
          (chunks (aref data 6)) (entries (make-hash-table :test 'equal))
-         (i 0) (used (make-hash-table :test 'eql)) (names nil))
+         (i 0) (used (make-hash-table :test 'eql)) names removed)
     (when failure (error "%s" (string-trim-right failure)))
     (while (< i chunks)
       (let ((at (+ 12 (* i 12))))
@@ -402,14 +402,15 @@
                  (stem (and index-name (substring index-name 0 -4)))
                  (keep (and stem (file-exists-p (expand-file-name (concat stem ".keep") dir)))))
             (unless keep
-              (dolist (suffix '(".idx" ".pack" ".rev" ".bitmap" ".promisor"))
+              (dolist (suffix '(".idx" ".pack" ".rev" ".bitmap" ".promisor" ".mtimes"))
                 (let ((target (expand-file-name (concat stem suffix) dir)))
-                  (when (file-exists-p target) (ngit-delete-file target)))))))))
-    (let ((lock (ngit-repo-lock repo path)))
-      (unwind-protect
-          (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
-        (ngit-unlock lock)))
-    (ngit--midx-forget repo)
+                  (when (file-exists-p target)
+                    (ngit-delete-file target)
+                    (setq removed t)))))))))
+    (when removed
+      (aset repo 3 nil)
+      (ngit--midx-forget repo)
+      (ngit-multi-pack-index--write-packs repo nil nil nil nil))
     0))
 
 (defun ngit-multi-pack-index--global-options (repo args)

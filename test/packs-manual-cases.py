@@ -210,8 +210,9 @@ def main():
             prepare_graph(ref, case)
             prepare_graph(ngit, case)
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
-        if case in ("midx-preferred-noop", "midx-bitmap-keep", "midx-bitmap-upgrade"):
-            opts = ["--bitmap"] if case == "midx-bitmap-keep" else []
+        if case in ("midx-preferred-noop", "midx-bitmap-keep", "midx-bitmap-upgrade",
+                    "midx-expire-bitmap-noop"):
+            opts = ["--bitmap"] if case in ("midx-bitmap-keep", "midx-expire-bitmap-noop") else []
             run(GIT, ref, ["multi-pack-index", "write", *opts]).check_returncode()
             run(GIT, ngit, ["multi-pack-index", "write", *opts]).check_returncode()
         if case in ("maint-strategy-unscheduled", "maint-schedule-hourly"):
