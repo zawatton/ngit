@@ -408,10 +408,9 @@ delta-encoded binary hunks in output (format-patch always writes
 =literal= binary bodies where Git picks the smaller of delta and literal;
 apply and am read both forms).
 
-Some repacks still use a different delta layout from Git. Aggressive
-SHA-256 repacks can produce a different pack name, which also affects
-subsequent commands that accept Git's pack names on stdin.
-Maintenance runs tasks synchronously.
+Repack can choose a different delta layout from Git. Pack names depend on
+the encoded pack, so commands that read pack names on stdin require names
+from the current object store. Maintenance runs tasks synchronously.
 
 Commit text is converted by its encoding header as Git does (=--encoding=,
 =i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the

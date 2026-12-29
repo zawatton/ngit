@@ -7,6 +7,7 @@ import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -231,7 +232,8 @@ def prepare_graph(repo, case):
 
 def main():
     command_inputs = show_index_inputs() | unpack_inputs()
-    outer = os.getcwd()
+    outer = tempfile.mkdtemp(prefix="ngit-pack-hands-")
+    os.chdir(outer)
     base = os.path.join(outer, "base")
     commit_pack = make_fixture(base)
     sha256 = os.path.join(outer, "sha256")

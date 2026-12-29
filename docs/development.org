@@ -776,10 +776,10 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | multi-pack-index write | The bitmap's pseudo-pack lists the preferred pack first, then the remaining pack IDs in order, with objects in pack-offset order within each pack. |
 | maintenance run | Explicit tasks run in reverse option order and bypass enabled flags. Reject duplicate and unknown tasks before running any. Without explicit tasks, use enabled tasks in built-in order, defaulting to GC for unscheduled runs. |
 | maintenance run | Reject simultaneous auto and scheduled runs. A scheduled run selects tasks at its frequency or more often, using configured schedules or the incremental strategy defaults. Automatic runs use per-task thresholds. |
-| maintenance run | Incremental repack writes the MIDX, expires redundant packs, then repacks with a batch limit one byte larger than the second-largest remaining pack. A failed task reports its name and later selected tasks still run. |
+| maintenance run | Automatic incremental repack counts only packs outside the current MIDX. Write the MIDX, expire redundant packs, and repack with a batch limit one byte larger than the second-largest pack. A positive auto threshold opens the unindexed packs first. Surviving packs from that check count again as indexed packs when sizing the batch. Automatic pack-refs uses the files backend's loose-ref threshold. |
 | maintenance run | Loose-object maintenance prunes already-packed copies, then packs the remaining loose objects. It leaves the newly packed loose files for the next run. |
 | repack | The incremental walk includes refs, reflogs and staged objects, then selects objects available loose and missing from packs. A full walk includes packed objects. Only a deleting full repack sweeps obsolete packs. Protected packs survive the sweep. |
-| repack | -A with deletion unpacks unreachable objects from retiring packs. -k with full deletion packs reachable and unreachable objects together. Cruft writes unreachable objects with mtimes in a separate pack. Without deletion retain the old packs and loose copies. |
+| repack | =-A -d= writes unreachable objects from retiring packs loose before removing their source pack. The pack's modification time controls the cutoff and becomes the loose object's modification time. =-k= with full deletion packs reachable and unreachable objects together. |
 | repack | For a geometric repack, order unprotected packs by object count. Roll up through the last pair that violates the factor, then include more packs until the next one can accommodate the combined size. Add unpacked loose objects even when there is no rollup. |
 | repack | Resolve incompatible -A, -k and cruft options before choosing a pack mode. Geometric conflicts with a full rewrite and with filter-based partitioning. A pack bitmap requires a full repack, unless writing a MIDX bitmap. |
 | repack | A filtered write makes a second pack from old objects missing from the first pack. Choose output packs for the MIDX before removing inputs. Without a MIDX write, retain an existing index until one of its input packs is removed. |
@@ -788,13 +788,20 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | repack and gc | Diagnose invalid graph fanout when the pack and ref walks would consult it. Continue using commit objects. |
 | commit-graph write and verify | A decreasing fanout is a format error before checksum validation. A write reports the bad graph before rebuilding from commit objects. Verify reports root tree mismatches alongside a checksum failure when the tables are structurally usable. |
 | maintenance run | The pathless loose pack uses reference deltas. Search larger objects of the same type before smaller objects, and place the chosen base before its users in the output. |
-| repack | -f recomputes delta entries but can reuse compressed full objects. -F recompresses both. Both use the configured pack compression level. |
+| repack | =-f= recomputes deltas and can reuse compressed full objects. =-F= recompresses both. An explicit depth limit prevents reuse of deeper delta chains. The cruft pass retains reusable entries even with =-f= or =-F= and honors the requested window and depth. |
 | repack | An island-aware pass can reorder a complete source pack without recompressing it. Walk commits topologically, then write trees and blobs, keeping each delta family with its base and updating offset references. |
-| multi-pack-index repack | Form a batch from indexed packs. For a bounded batch use oldest packs first and estimate bytes from the share of objects owned by each pack in the MIDX. Keep the inputs on disk for a later expire. |
-| multi-pack-index repack and expire | Reject decreasing fanout before acting on the index's pack and offset mappings. |
-| unpack-objects | Apply the input-size limit as the pack is consumed. An input limit or a later damaged entry still leaves earlier objects that were successfully resolved. |
-| index-pack | If inflation consumes all the remaining input and still needs bytes, report early EOF. |
-| bitmap writes | Check that every selected commit has full object closure before publishing the bitmap. Pack bitmaps use pack-offset order and the pack checksum. |
+| multi-pack-index repack | Form a batch from indexed packs. A bounded batch considers the oldest eligible packs first and estimates their sizes from the objects they own in the index. Zero-ownership packs can form a batch that writes an empty pack. A nonempty output becomes the preferred pack. Write objects in index OID order, moving delta bases ahead of dependents. |
+| multi-pack-index | Reject decreasing fanout before checksum verification or object lookup. Verification rejects out-of-range pack IDs after reporting a checksum error. An expire with no redundant pack keeps the MIDX and bitmap. An expire that removes a pack removes its companions and rewrites the index. |
+| unpack-objects | Apply the input-size limit as the pack is consumed. Earlier objects stay loose after a later error. Recovery can continue after a corrupt compressed record or an unknown type. In strict mode, validate a structured object and write its dependencies before publishing it. A dry run skips link validation. |
+| index-pack | Accept pack versions 2 and 3. Report early EOF for a missing entry or incomplete checksum and reject trailing junk in a named pack. Count bytes as the parser consumes them. Preserve existing keep markers. For explicit stdin destinations, refuse to overwrite an existing pack. |
+| bitmap writes | Check full closure before publishing a filtered single pack. List objects in pack-offset or MIDX pseudo-pack order. Resolve ties in bitmap commit timestamps using the revision queue. |
+
+| commit-graph write and verify | Report an invalid parent position for a commit selected for writing. Skip unknown bounded chunks. Verification reports commits named by the graph that cannot be read from the object database. |
+| repack and garbage collection | A full partial-clone repack compacts the objects already held in promisor packs and preserves the promisor marker. With a cruft filter, objects omitted from the primary pack can enter the cruft pack. Advertise the primary pack, cruft packs, and the filtered pack in that order. |
+
+The hand matrix in =test/packs-manual-cases.tsv= compares exit status,
+stdout, stderr, and published files. It reports Git's unpublished temporary
+files separately when the bitmap build fails.
 
 * Tests
 
