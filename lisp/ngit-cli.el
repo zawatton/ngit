@@ -106,7 +106,7 @@ already written what precedes the failure."
                             "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "name-rev" "help" "diagnose" "bugreport" "replace" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
-                            "stash" "diff" "symbolic-ref" "refs"))
+                            "stash" "diff" "symbolic-ref" "refs" "fast-export"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
     (setq command "diff --no-index"))
@@ -1090,7 +1090,9 @@ Each object is also verified against its SHA-1 before it is printed."
     ("stash" . ngit-cmd-stash)
     ("branch" . ngit-cmd-branch)
     ("tag" . ngit-cmd-tag)
-    ("for-each-ref" . ngit-cmd-for-each-ref)))
+    ("for-each-ref" . ngit-cmd-for-each-ref)
+    ("fast-export" . ngit-cmd-fast-export)
+    ("fast-import" . ngit-cmd-fast-import)))
 
 (defun ngit-cli-list-files (repo args)
   "Load the index listing implementation only for ls-files."
@@ -1342,7 +1344,7 @@ before status prints anything."
                             "reset" "switch" "checkout" "branch" "tag" "clean" "column"
                                    "stash" "merge" "rebase" "cherry-pick" "fetch"
                                    "push" "clone" "remote" "config" "init" "worktree"
-                                   "for-each-ref" "commit-tree" "write-tree" "mktree"
+                                   "for-each-ref" "fast-export" "commit-tree" "write-tree" "mktree"
                                    "mktag" "unpack-file" "read-tree" "update-ref"
                                    "merge-tree" "archive" "check-ignore" "check-ref-format"
                                    "interpret-trailers" "notes" "stripspace" "symbolic-ref" "var"))))

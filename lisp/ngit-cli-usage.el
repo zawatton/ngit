@@ -1849,6 +1849,40 @@
      "    -s, --strip-comments  skip and remove all lines starting with comment character\n"
      "    -c, --comment-lines   prepend comment character and space to each line\n"
      "\n")
+    ("fast-export"
+     "usage: git fast-export [<rev-list-opts>]\n\n"
+     "    --[no-]progress <n>   show progress after <n> objects\n"
+     "    --[no-]signed-tags <mode>\n"
+     "                          select handling of signed tags\n"
+     "    --[no-]tag-of-filtered-object <mode>\n"
+     "                          select handling of tags that tag filtered objects\n"
+     "    --[no-]reencode <mode>\n"
+     "                          select handling of commit messages in an alternate encoding\n"
+     "    --[no-]export-marks <file>\n"
+     "                          dump marks to this file\n"
+     "    --[no-]import-marks <file>\n"
+     "                          import marks from this file\n"
+     "    --[no-]import-marks-if-exists <file>\n"
+     "                          import marks from this file if it exists\n"
+     "    --[no-]fake-missing-tagger\n"
+     "                          fake a tagger when tags lack one\n"
+     "    --[no-]full-tree      output full tree for each commit\n"
+     "    --[no-]use-done-feature\n"
+     "                          use the done feature to terminate the stream\n"
+     "    --no-data             skip output of blob data\n"
+     "    --data                opposite of --no-data\n"
+     "    --[no-]refspec <refspec>\n"
+     "                          apply refspec to exported refs\n"
+     "    --[no-]anonymize      anonymize output\n"
+     "    --anonymize-map <from:to>\n"
+     "                          convert <from> to <to> in anonymized output\n"
+     "    --[no-]reference-excluded-parents\n"
+     "                          reference parents which are not in fast-export stream by object id\n"
+     "    --[no-]show-original-ids\n"
+     "                          show original object ids of blobs/commits\n"
+     "    --[no-]mark-tags      label tags with mark ids\n\n")
+    ("fast-import"
+     "usage: git fast-import [--date-format=<f>] [--max-pack-size=<n>] [--big-file-threshold=<n>] [--depth=<n>] [--active-branches=<n>] [--export-marks=<marks.file>]\n")
     ("var"
      "usage: git var (-l | <variable>)\n")
     ("for-each-ref"
@@ -3530,6 +3564,7 @@
     ("switch" . stdout)
     ("checkout" . stdout)
     ("for-each-ref" . stdout)
+    ("fast-export" . stdout)
     ("branch" . stderr)
     ("tag" . stdout)
     ("rerere" . stdout)
@@ -3615,6 +3650,15 @@
     ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("format-patch" "--range-diff=" "--no-range-diff" "--interdiff=" "--no-interdiff")
     ("range-diff" "--creation-factor=" "--no-creation-factor" "--no-dual-color" "--dual-color" "--color" "--notes" "--no-notes" "--left-only" "--no-left-only" "--right-only" "--no-right-only")
+    ("fast-export" "--no-data" "--data" "--full-tree" "--no-full-tree"
+     "--show-original-ids" "--no-show-original-ids" "--use-done-feature"
+     "--no-use-done-feature" "--mark-tags" "--no-mark-tags" "--signed-tags="
+     "--refspec=" "--no-refspec" "--reencode=" "--tag-of-filtered-object="
+     "--anonymize" "--no-anonymize" "--anonymize-map="
+     "--export-marks="
+     "--no-export-marks" "--import-marks=" "--import-marks-if-exists="
+     "--no-import-marks" "--all")
+    ("fast-import" "--quiet" "--stats" "--force" "--allow-unsafe-features")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")

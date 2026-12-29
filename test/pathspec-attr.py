@@ -60,6 +60,7 @@ SOURCE_POLICY = {
 # from the acceptance ledger.
 NO_SELECTOR = {
     'cherry': 'commits only, no paths',
+    'fast-export': 'paths limit history through the shared matcher; not compared here',
     'show-branch': 'revisions and ref globs, no paths',
     'blame': 'one literal filename, not a pathspec',
     'annotate': 'one literal filename, not a pathspec',
@@ -84,7 +85,7 @@ NO_SELECTOR = {
                      'column', 'check-mailmap', 'for-each-repo', 'hook', 'request-pull',
                      'help', 'refs', 'bugreport', 'diagnose', 'replace',
                      'mailsplit', 'mailinfo', 'patch-id', 'quiltimport', 'range-diff',
-                     'get-tar-commit-id'),
+                     'get-tar-commit-id', 'fast-import'),
                     'no file-selection pathspec in the implemented CLI'),
 }
 SOURCE_POLICY['literal_or_no_selector'] = NO_SELECTOR
