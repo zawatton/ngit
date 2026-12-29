@@ -276,11 +276,13 @@ for index in range(chain_count):
         record += (b"M 100644 :%d " % first_mark) + quoted_path + b"\n"
     else:
         source_path = json.dumps(previous_path, ensure_ascii=False).encode("utf-8")
+        record += b"ls :" + str(last_mark).encode() + b" " + source_path + b"\n"
         record += (b"C " + source_path + b" copied-" + str(index).encode() + b"\n"
                    + b"R " + source_path + b" renamed-" + str(index).encode() + b"\n"
                    + b"D renamed-" + str(index).encode() + b"\n")
         record += (b"M 100644 inline " + quoted_path + b"\n"
                    + b"data %d\n" % len(payload) + payload + b"\n")
+    record += b"ls " + quoted_path + b"\n"
     random_stream += record + (b"checkpoint\n" if index == 0 else b"") + b"\n"
     previous_path = path
     last_mark = mark
@@ -289,6 +291,7 @@ random_stream += (b"reset refs/heads/random-reset\nfrom :%d\n\n" % last_mark
                   + b"from :%d\n" % last_mark
                   + b"tagger Fast Import <import@example.com> 1700003199 +0000\n"
                   + b"data 12\nrandom-tag!\n\n"
+                  + b"cat-blob :%d\n" % first_mark
                   + b"alias\nmark :%d\nto :%d\n\nget-mark :%d\n"
                     % (last_mark + 1, last_mark, last_mark + 1))
 stream = b"feature alias\n" + stream + random_stream
@@ -298,8 +301,9 @@ for folder, importer in (("git-copy", "git"), ("ngit-copy", ngit)):
                        env=os.environ.copy(), input=stream, capture_output=True, timeout=30)
     import_results.append((p.returncode, p.stdout, p.stderr))
 if import_results[0] != import_results[1]:
-    sys.stderr.write("seed=%d fast-import statuses=%d/%d stderr=%r/%r\n" %
+    sys.stderr.write("seed=%d fast-import statuses=%d/%d stdout=%r/%r stderr=%r/%r\n" %
                      (seed, import_results[0][0], import_results[1][0],
+                      import_results[0][1], import_results[1][1],
                       import_results[0][2], import_results[1][2]))
     sys.exit(1)
 snapshots = []
