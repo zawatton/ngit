@@ -28,7 +28,7 @@ def snapshot(repo):
         for name in sorted(files):
             path = os.path.join(root, name)
             rel = os.path.relpath(path, gitdir)
-            if rel.startswith("objects/") or rel.startswith("refs/") or rel in ("HEAD", "packed-refs"):
+            if rel.startswith("objects/") or rel.startswith("refs/") or rel in ("HEAD", "packed-refs", "TAG_EDITMSG"):
                 with open(path, "rb") as f:
                     data = f.read()
                 result[".git/" + rel] = zlib.decompress(data) if rel.startswith("objects/") else data
@@ -84,10 +84,13 @@ def one(seed, case, ngit, keep):
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
     message = rng.choice(messages)
-    command = rng.choice(["commit-tree", "commit"])
+    command = rng.choice(["commit-tree", "commit", "tag"])
     sign_config = rng.choice(["false", "true"])
+    force_annotated = rng.choice(["false", "true"])
     for repo in repos:
         run(["git", "-C", repo, "config", "commit.gpgSign", sign_config], top, env)
+        run(["git", "-C", repo, "config", "tag.gpgSign", sign_config], top, env)
+        run(["git", "-C", repo, "config", "tag.forceSignAnnotated", force_annotated], top, env)
     env["SIGN_FAIL"] = "1" if rng.randrange(8) == 0 else "0"
     if command == "commit":
         for repo in repos:
@@ -97,6 +100,16 @@ def one(seed, case, ngit, keep):
         args = ["commit", "-q", option, "-m", message]
         if not message:
             args.insert(2, "--allow-empty-message")
+    elif command == "tag":
+        tag_opts = ["-s", "--sign", "-uTESTKEY", "--local-user=TESTKEY", "--no-sign", "-a"]
+        tag_opt = rng.choice(tag_opts)
+        for repo in repos:
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false",
+                 "commit", "--allow-empty", "-qm", "base"], top, env)
+        args = ["tag", tag_opt]
+        if tag_opt == "-uTESTKEY":
+            args = ["tag", "-u", "TESTKEY"]
+        args += ["-m", message, "v1"]
     else:
         args = ["commit-tree", option, "-m", message, tree]
     g = run(["git", "-C", repos[0]] + args, top, env)
@@ -110,6 +123,10 @@ def one(seed, case, ngit, keep):
             if left.get(path) != right.get(path):
                 print("state differs: %s (%s, %s)" %
                       (path, len(left.get(path, b"")), len(right.get(path, b""))))
+                if path.startswith(".git/refs/"):
+                    print("  git=%r ngit=%r" % (left.get(path), right.get(path)))
+        if keep:
+            print("kept %s" % top)
         return False, top
     shutil.rmtree(top)
     return True, top

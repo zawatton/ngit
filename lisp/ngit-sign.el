@@ -5,22 +5,25 @@
 (require 'ngit-transport-process)
 (require 'ngit-hook)
 
-(defun ngit-sign--failure (status-text &optional tree-plumbing)
+(defun ngit-sign--failure (status-text &optional kind)
   "Report a signing failure using the captured signer STATUS-TEXT."
-  (let (lines)
+  (let (lines diagnostic)
     (dolist (line (split-string status-text "\n" t))
       (unless (string-prefix-p "[GNUPG:] " line) (push line lines)))
-    (let ((diagnostic (mapconcat #'identity (nreverse lines) "\n")))
+    (setq diagnostic (mapconcat #'identity (nreverse lines) "\n"))
     (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
     (ngit-native-write-stderr (if (string-empty-p diagnostic)
                                   "(no gpg output)\n"
                                 (concat diagnostic "\n")))
       (ngit-native-write-stderr "\n")
-      (if tree-plumbing
-          (ngit--die-with 1 "")
-        (ngit--die-with 128 "fatal: failed to write commit object")))))
+      (cond ((eq kind 'commit-tree) (ngit--die-with 1 ""))
+            ((eq kind 'tag)
+             (ngit-native-write-stderr
+              "error: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
+             (ngit--die-with 128 ""))
+            (t (ngit--die-with 128 "fatal: failed to write commit object")))))
 
-(defun ngit-sign--gpg (repo payload &optional key tree-plumbing)
+(defun ngit-sign--gpg (repo payload &optional key kind)
   "Return an OpenPGP detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
   (let* ((program (or (ngit-config-get repo "gpg.program") "gpg"))
@@ -44,7 +47,7 @@ KEY overrides user.signingKey in REPO."
                                         (ngit-native-file-size status-path))))
           (unless (and (zerop status)
                        (string-match-p "\\[GNUPG:\\] SIG_CREATED " status-text))
-            (ngit-sign--failure status-text tree-plumbing))
+            (ngit-sign--failure status-text kind))
           (ngit-native-read-bytes path 0 (ngit-native-file-size path)))
       (ngit-native-close path)
       (remhash path ngit-native--sizes)
@@ -53,10 +56,10 @@ KEY overrides user.signingKey in REPO."
       (remhash status-path ngit-native--sizes)
       (ngit-delete-file status-path))))
 
-(defun ngit-sign--commit-data (repo data &optional key tree-plumbing)
+(defun ngit-sign--commit-data (repo data &optional key kind)
   "Add a Git gpgsig header signing commit DATA in REPO."
   (let* ((split (string-match "\n\n" data))
-         (signature (ngit-sign--gpg repo data key tree-plumbing))
+         (signature (ngit-sign--gpg repo data key kind))
          (signature (string-trim-right signature "\n"))
          (folded (replace-regexp-in-string "\n" "\n " signature t t)))
     (unless split (ngit--die "fatal: invalid commit data"))
