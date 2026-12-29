@@ -80,20 +80,21 @@
              (ngit-cmd-multi-pack-index repo '("write"))
              (when (> (length packs) threshold)
                (ngit-cmd-multi-pack-index repo '("repack"))))
-         (let ((loose (ngit-pack-loose-oids repo)))
-           (when loose
-             (let* ((base (expand-file-name "pack/loose"
-                                            (ngit--objects-dir repo)))
-                    (sha (ngit-pack-write repo loose base))
-                    (idx (concat base "-" sha ".idx")))
-               (ngit-pack--write-reverse-index repo idx)
-               (require 'ngit-multi-pack-index)
-               (ngit-cmd-multi-pack-index repo '("write")))
-           (when (and (null loose)
-                      (equal (ngit-config-get repo "maintenance.strategy")
-                             "incremental"))
-             (ngit--die-with
-              1 "error: no pack files to index.\nerror: failed to write multi-pack-index\nerror: task 'incremental-repack' failed")))))))
+         (unless auto
+           (let ((loose (ngit-pack-loose-oids repo)))
+             (when loose
+               (let* ((base (expand-file-name "pack/loose"
+                                              (ngit--objects-dir repo)))
+                      (sha (ngit-pack-write repo loose base))
+                      (idx (concat base "-" sha ".idx")))
+                 (ngit-pack--write-reverse-index repo idx)
+                 (require 'ngit-multi-pack-index)
+                 (ngit-cmd-multi-pack-index repo '("write")))
+             (when (and (null loose)
+                        (equal (ngit-config-get repo "maintenance.strategy")
+                               "incremental"))
+               (ngit--die-with
+                1 "error: no pack files to index.\nerror: failed to write multi-pack-index\nerror: task 'incremental-repack' failed"))))))))
     ("pack-refs"
      ;; The task's automatic mode leaves repositories with only a small
      ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
