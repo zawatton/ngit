@@ -1111,7 +1111,20 @@ DEPTH BASE-OID CRC]."
 (defun ngit-pack--fix-thin (path repo)
   "Append missing REF_DELTA bases to thin pack PATH from REPO."
   (let ((ngit-pack--thin-bases nil))
-    (ngit-pack--scan path nil repo)
+    (condition-case failure
+        (ngit-pack--scan path nil repo)
+      (error
+       (let ((message (error-message-string failure)))
+         (if (and (string-match-p "inflate of .* failed (zlib -3)" message)
+                  ngit-native--last-inflate-message)
+             (progn
+               (ngit-native-write-stderr
+                (format "error: inflate: data stream error (%s)\n"
+                        ngit-native--last-inflate-message))
+               (ngit--die
+                "fatal: pack has bad object at offset %d: inflate returned -3"
+                (or ngit-pack--last-entry-offset 0)))
+           (signal (car failure) (cdr failure))))))
     (when ngit-pack--thin-bases
       (let* ((size (ngit-native-file-size path))
              (header (ngit-native-read-bytes path 0 12))
