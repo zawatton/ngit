@@ -62,11 +62,13 @@
             (ngit--die "fatal: line is badly quoted"))
           (push (decode-coding-string (if quoted (car quoted) line) 'utf-8) paths)))
       (setq paths (nreverse paths)))
+    (setq source (or source (getenv "GIT_ATTR_SOURCE")))
     (let ((top (ngit-repo-toplevel repo))
           (query (if all 'all (delete-dups (copy-sequence names))))
           (ngit--attr-source-tree
            (when source
-             (let* ((hex (ngit-rev-parse repo source))
+             (let* ((hex (condition-case nil (ngit-rev-parse repo source) (error nil)))
+                    (_ (unless hex (ngit--die "fatal: %s: not a valid tree-ish source" source)))
                     (tree (ngit-rev-lookup-tree repo hex)))
                (unless tree (ngit--die "error: '%s' does not resolve to a tree" source))
                (if (= (length tree) ngit-hash-hex) (ngit-unhex tree) tree)))))
