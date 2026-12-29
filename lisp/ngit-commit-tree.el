@@ -24,7 +24,7 @@
                   file (or (nth 2 err) "No such file or directory")))))))
 
 (defun ngit-cmd-commit-tree (repo args)
-  (let (tree parents message options-ended sign)
+  (let (tree parents message options-ended sign sign-key)
     (while args
       (let ((arg (pop args)))
         (cond
@@ -54,7 +54,13 @@
          ((and (not options-ended)
                (or (string-prefix-p "-S" arg) (equal arg "--gpg-sign")
                    (string-prefix-p "--gpg-sign=" arg) (equal arg "--no-gpg-sign")))
-          (setq sign (not (equal arg "--no-gpg-sign"))))
+          (if (equal arg "--no-gpg-sign")
+              (setq sign nil sign-key nil)
+            (setq sign t
+                  sign-key (cond ((string-prefix-p "--gpg-sign=" arg)
+                                  (substring arg (length "--gpg-sign=")))
+                                 ((and (string-prefix-p "-S" arg) (> (length arg) 2))
+                                  (substring arg 2))))))
          ((and (not options-ended) (string-prefix-p "-" arg) (not (equal arg "-")))
           (ngit--option-error "commit-tree" arg "error: unknown option `%s'"
                               (string-remove-prefix "--" arg)))
@@ -64,21 +70,21 @@
     (unless tree
       (ngit-native-write-stderr (ngit-cli--usage-text "commit-tree"))
       (ngit--die-with 129 ""))
-    (when sign (ngit--die "ngit: commit-tree does not support commit signing"))
     (when (= (length message) 0)
       (setq message (ngit-native-read-stdin)))
     (when (string-search "\0" message)
       (ngit--die-with 1 "error: a NUL byte in commit log message not allowed."))
-    (ngit--emit (ngit-hex (ngit-write-object
-                          repo "commit"
-                          (ngit-i18n-commit-object
-                           repo (concat "tree " tree "\n"
-                                        (mapconcat (lambda (p) (concat "parent " p "\n"))
-                                                   (nreverse parents) "")
-                                        "author " (ngit-ident repo "AUTHOR") "\n"
-                                        "committer " (ngit-ident repo "COMMITTER") "\n"
-                                        "\n" message))))
-                "\n")
+    (let ((data (ngit-i18n-commit-object
+                 repo (concat "tree " tree "\n"
+                              (mapconcat (lambda (p) (concat "parent " p "\n"))
+                                         (nreverse parents) "")
+                              "author " (ngit-ident repo "AUTHOR") "\n"
+                              "committer " (ngit-ident repo "COMMITTER") "\n"
+                              "\n" message))))
+      (when sign
+        (require 'ngit-sign)
+        (setq data (ngit-sign--commit-data repo data sign-key)))
+      (ngit--emit (ngit-hex (ngit-write-object repo "commit" data)) "\n"))
     0))
 
 (provide 'ngit-commit-tree)
