@@ -312,7 +312,12 @@
   (let* ((head (ngit-read-ref repo "HEAD"))
          (head-ref (and (stringp head) (string-prefix-p "ref: " head)
                         (substring head 5)))
-         (revision (car (last (seq-remove (lambda (a) (equal a "--all")) args))))
+         (revision
+          (let ((remaining args) (positive nil))
+            (while (and remaining (not (equal (car remaining) "--not")))
+              (push (pop remaining) positive))
+            (car (last (seq-remove (lambda (a) (equal a "--all"))
+                                   (nreverse positive))))))
          (revision (and revision
                         (if (string-match "\\.\\.\\(.+\\)\\'" revision)
                             (match-string 1 revision) revision)))
