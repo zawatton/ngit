@@ -203,16 +203,18 @@
   (maphash
    (lambda (ref hex)
      (let ((old (ngit-read-ref repo ref)))
-       (if (and (not ngit-fast-import--force)
-                (string-prefix-p "refs/heads/" ref)
-                old
-                (not (ngit-fast-import--ancestor-p repo old hex)))
-           (progn
-             (setq ngit-fast-import--failed t)
-             (ngit-native-write-stderr
-              (format "warning: Not updating %s (new tip %s does not contain %s)\n"
-                      ref hex old)))
-         (ngit-cmd-update-ref repo (list ref hex)))))
+       (cond
+        ((null hex)
+         (when old (ngit-cmd-update-ref repo (list "-d" ref))))
+        ((and (not ngit-fast-import--force)
+              (string-prefix-p "refs/heads/" ref)
+              old
+              (not (ngit-fast-import--ancestor-p repo old hex)))
+         (setq ngit-fast-import--failed t)
+         (ngit-native-write-stderr
+          (format "warning: Not updating %s (new tip %s does not contain %s)\n"
+                  ref hex old)))
+        (t (ngit-cmd-update-ref repo (list ref hex))))))
    ngit-fast-import--pending-refs)
   (maphash (lambda (ref hex) (ngit-cmd-update-ref repo (list ref hex)))
            ngit-fast-import--pending-tags))
@@ -296,11 +298,16 @@
       (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
         (setq pos (cdr item))
         (cond ((string-match "\\`mark \\(:[0-9]+\\)\\'" line)
+               (when mark
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Expected 'data n' command, found: %s"
+                                     (ngit-fast-import--command-text line))))
                (setq mark (match-string 1 line)))
               ((string-prefix-p "original-oid " line)
                (when original-oid-seen
                  (ngit-fast-import--fatal-crash
-                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
+                  repo input (format "fatal: Expected 'data n' command, found: %s"
+                                     (ngit-fast-import--command-text line))))
                (setq original-oid-seen t))
               ((string-prefix-p "data " line)
                (let ((payload (ngit-fast-import--data repo input start)))
@@ -309,7 +316,8 @@
                (ngit-fast-import--fatal-crash
                 repo input "fatal: Expected 'data n' command, found: "))
               (t (ngit-fast-import--fatal-crash
-                  repo input (format "fatal: Expected 'data n' command, found: %s" line))))))
+                  repo input (format "fatal: Expected 'data n' command, found: %s"
+                                     (ngit-fast-import--command-text line)))))))
     (unless data (ngit-fast-import--fatal-crash repo input "fatal: stream ends early"))
     (let* ((oid (ngit-fast-import--write-object repo "blob" data))
            (hex (ngit-hex oid)))
@@ -414,20 +422,23 @@
         (cond ((string-match "\\`mark \\(:[0-9]+\\)\\'" line)
                (when committer
                  (ngit-fast-import--fatal-crash
-                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
+                  repo input (format "fatal: Expected 'data n' command, found: %s"
+                                     (ngit-fast-import--command-text line))))
                (setq mark (match-string 1 line)))
               ((string-prefix-p "author " line)
                (when (or committer author)
                  (ngit-fast-import--fatal-crash
                   repo input (if (not committer)
                                  "fatal: Expected committer but didn't get one"
-                               (format "fatal: Expected 'data n' command, found: %s" line))))
+                               (format "fatal: Expected 'data n' command, found: %s"
+                                       (ngit-fast-import--command-text line)))))
                (ngit-fast-import--check-ident repo input (substring line 7))
                (setq author (ngit-fast-import--ident-date repo input (substring line 7))))
               ((string-prefix-p "committer " line)
                (when committer
                  (ngit-fast-import--fatal-crash
-                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
+                  repo input (format "fatal: Expected 'data n' command, found: %s"
+                                     (ngit-fast-import--command-text line))))
                (ngit-fast-import--check-ident repo input (substring line 10))
                (setq committer (ngit-fast-import--ident-date repo input (substring line 10))))
               ((string-prefix-p "original-oid " line)
@@ -435,7 +446,8 @@
                  (ngit-fast-import--fatal-crash
                   repo input (if (not committer)
                                  "fatal: Expected committer but didn't get one"
-                               (format "fatal: Expected 'data n' command, found: %s" line))))
+                               (format "fatal: Expected 'data n' command, found: %s"
+                                       (ngit-fast-import--command-text line)))))
                (setq original-oid-seen t))
               ((string-prefix-p "#" line))
               ((string-prefix-p "encoding " line) (setq encoding (substring line 9)))
@@ -444,7 +456,8 @@
                  (ngit-fast-import--fatal-crash
                   repo input "fatal: Expected committer but didn't get one"))
                (ngit-fast-import--fatal-crash
-                repo input (format "fatal: Expected 'data n' command, found: %s" line)))
+                repo input (format "fatal: Expected 'data n' command, found: %s"
+                                   (ngit-fast-import--command-text line))))
               ((string-prefix-p "data " line)
                (unless committer
                  (ngit-fast-import--fatal-crash
@@ -465,7 +478,8 @@
                        (ngit-fast-import--fatal-crash
                         repo input "fatal: Expected committer but didn't get one"))
                    (ngit-fast-import--fatal-crash
-                    repo input (format "fatal: Expected 'data n' command, found: %s" line)))))))
+                    repo input (format "fatal: Expected 'data n' command, found: %s"
+                                       (ngit-fast-import--command-text line))))))))
     (let (end)
       (while (and (< pos (length input)) (not end))
         (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
@@ -573,28 +587,37 @@
                  (ngit-fast-import--atom-path (car parts))
                  (ngit-fast-import--atom-path (cadr parts))
                  (let ((value (gethash (car parts) entries)))
-                   (when value (puthash (cadr parts) value entries))
+                   (unless value
+                     (ngit-fast-import--fatal-crash
+                      repo input (format "fatal: Path %s not in branch" (car parts))))
+                   (puthash (cadr parts) value entries)
                    (when (string-prefix-p "R " line) (remhash (car parts) entries)))))
               ((string-prefix-p "M " line)
-               (when (string-match "\\`M \\([0-9]+\\) " line)
-                 (let ((mode-text (match-string 1 line)))
-                   (unless (and (string-match-p "\\`[0-7]+\\'" mode-text)
-                                (memq (logand (string-to-number mode-text 8) #o170000)
-                                      '(#o040000 #o100000 #o120000 #o160000)))
-                     (ngit-fast-import--fatal-crash
-                      repo input (format "fatal: Corrupt mode: %s" line)))))
-               (unless (string-match "\\`M \\([0-7]+\\) \\([^ ]+\\) \\(.+\\)\\'" line)
-                 (ngit--die "fatal: malformed M command"))
-               (let* ((mode (string-to-number (match-string 1 line) 8))
+               (unless (string-match "\\`M \\([^ ]+\\) \\([^ ]+\\) \\(.+\\)\\'" line)
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Corrupt mode: %s" line)))
+               (let* ((mode-text (match-string 1 line))
                         (value (match-string 2 line))
                         (path (ngit-fast-import--unquote-path (match-string 3 line)))
                         (oid (if (string-prefix-p ":" value)
                                  (or (gethash value ngit-fast-import--marks)
                                      (ngit-fast-import--fatal-crash
-                                      repo input (format "fatal: mark %s not declared" value))) value)))
+                                      repo input (format "fatal: mark %s not declared" value))) value))
+                        (mode (progn
+                                (unless (string-match-p "\\`[0-7]+\\'" mode-text)
+                                  (ngit-fast-import--fatal-crash
+                                   repo input (format "fatal: Corrupt mode: %s" line)))
+                                (string-to-number mode-text 8))))
                    (ngit-fast-import--atom-path path)
-                   (unless (memq mode '(#o100644 #o100755 #o120000 #o160000))
-                     (setq mode (if (/= 0 (logand mode #o111)) #o100755 #o100644)))
+                   (let ((type (logand mode #o170000)))
+                     (unless (memq type '(0 #o100000 #o120000 #o160000))
+                       (ngit-fast-import--fatal-crash
+                        repo input (format "fatal: Corrupt mode: %s" line)))
+                     (setq mode
+                           (cond ((= type #o120000) #o120000)
+                                 ((= type #o160000) #o160000)
+                                 ((/= 0 (logand mode #o111)) #o100755)
+                                 (t #o100644))))
                    (puthash path (cons mode (ngit-unhex oid)) entries)))))
       (setq tree (ngit-hex (ngit-fast-import--tree-write-flat repo entries "")))
       (let* ((parents (append (and parent (list parent))
@@ -626,6 +649,8 @@
       (let ((value (substring (car item) 5)))
         (puthash ref (ngit-fast-import--resolve-mark-or-revision repo value input)
                  ngit-fast-import--pending-refs)))
+    (unless (string-prefix-p "from " (car item))
+      (puthash ref nil ngit-fast-import--pending-refs))
     (let ((separator (ngit-fast-import--line input pos)))
       (when (string-empty-p (car separator))
         (setq pos (cdr separator))))
@@ -639,7 +664,8 @@
         (setq pos (cdr item))
         (cond ((string-empty-p line) (setq done t))
               ((string-prefix-p "mark " line) (setq mark (substring line 5)))
-              ((string-prefix-p "to " line) (setq target (substring line 3)))
+              ((string-prefix-p "to " line)
+               (setq target (substring line 3) done t))
               (t (ngit-fast-import--fatal-crash
                   repo input (format "fatal: Unsupported alias command: %s" line))))))
     (unless (and mark target)
@@ -686,14 +712,15 @@
                                  (format "fatal: Expected 'data n' command, found: %s" line)
                                (format "fatal: Expected from command, got %s" line)))))))
     (unless message (ngit-fast-import--fatal-crash repo input "fatal: stream ends early"))
-    (unless (and target tagger) (ngit--die "fatal: incomplete tag record"))
+    (unless target (ngit--die "fatal: incomplete tag record"))
     (let* ((oid (if (string-prefix-p ":" target)
                     (or (gethash target ngit-fast-import--marks)
                         (ngit-fast-import--fatal-crash
                          repo input (format "fatal: mark %s not declared" target))) target))
            (object (ngit-read-object repo (ngit-unhex oid)))
            (type (symbol-name (car object)))
-           (data (concat "object " oid "\ntype " type "\ntag " name "\ntagger " tagger "\n\n" message))
+           (data (concat "object " oid "\ntype " type "\ntag " name "\n"
+                         (if tagger (concat "tagger " tagger "\n") "") "\n" message))
            (hex (ngit-hex (ngit-fast-import--write-object repo "tag" data))))
       (puthash (concat "refs/tags/" name) hex ngit-fast-import--pending-tags)
       (when mark (puthash mark hex ngit-fast-import--marks))
