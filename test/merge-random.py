@@ -67,6 +67,20 @@ def make_template(root, rng, number):
     git(repo, "config", "user.email", "a@x")
     git(repo, "config", "rerere.enabled", rng.choice(["true", "true", "false"]))
     git(repo, "config", "rerere.autoupdate", rng.choice(["true", "false"]))
+    for key, values in {
+        "merge.conflictStyle": ["merge", "diff3", "zdiff3"],
+        "merge.stat": ["true", "false"],
+        "merge.log": ["true", "false", "3"],
+        "merge.ff": ["true", "false", "only"],
+        "merge.verbosity": ["0", "1", "5"],
+        "merge.branchdesc": ["true", "false"],
+        "merge.suppressDest": ["main", "topic/*"],
+        "merge.renormalize": ["true", "false"],
+        "merge.renames": ["true", "false"],
+        "merge.renameLimit": ["1", "20"],
+        "merge.directoryRenames": ["true", "false", "conflict"],
+    }.items():
+        git(repo, "config", key, rng.choice(values))
     driver = rng.choice(["none", "attribute", "set", "unset", "default"])
     if driver != "none":
         commands = ["cp %B %A", "printf %P >/dev/null; cp %B %A",
@@ -120,7 +134,14 @@ def compare(ngit, template, root, seed, case, rng):
                                  ["-s", "ort", "-s", "ours"],
                                  ["--strategy=ort", "--strategy=ort"],
                                  ["-s", "recursive", "-s", "ort"]])
-        merge_args = ["merge", *rrflag, *strategies, "side"]
+        xopts = rng.choice([[], [], ["-X", "ours"], ["-Xtheirs"],
+                            ["-X", "no-renames"], ["-Xfind-renames=20%"],
+                            ["-Xrename-threshold=50%"], ["-X", "patience"],
+                            ["-X", "renormalize"], ["-Xno-renormalize"],
+                            ["-Xdiff-algorithm=histogram"], ["-Xignore-space-change"],
+                            ["-Xignore-all-space"], ["-Xignore-space-at-eol"],
+                            ["-Xignore-cr-at-eol"]])
+        merge_args = ["merge", *rrflag, *strategies, *xopts, "side"]
         expected = run(["git", *merge_args], gitrepo, env)
         actual = run([ngit, *merge_args], ngitrepo, env)
         if expected != actual:
@@ -131,10 +152,10 @@ def compare(ngit, template, root, seed, case, rng):
             changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
             return "merge state " + changed, merge_args, expected, actual
         return None
-    rc, _, err = run(["git", "merge", "side"], gitrepo, env)
+    rc, _, err = run(["git", "-c", "merge.ff=false", "merge", "side"], gitrepo, env)
     if rc not in (0, 1):
         return "fixture git merge", ["merge", "side"], (rc, b"", err), (0, b"", b"")
-    rc, _, err = run(["git", "merge", "side"], ngitrepo, env)
+    rc, _, err = run(["git", "-c", "merge.ff=false", "merge", "side"], ngitrepo, env)
     if rc not in (0, 1):
         return "fixture ngit merge", ["merge", "side"], (0, b"", b""), (rc, b"", err)
     verb = rng.choice(["", "clear", "forget", "diff", "status", "remaining", "gc",
@@ -204,7 +225,7 @@ def main():
                     if result[0] == "merge command":
                         for label, value in (("git", result[2]), ("ngit", result[3])):
                             print("  %s rc=%d out=%r err=%r" %
-                                  (label, value[0], value[1][:300], value[2][:500]), flush=True)
+                                  (label, value[0], value[1][:600], value[2][:300]), flush=True)
                     if args.keep:
                         print("kept=%s" % root, flush=True)
                         kept = True
