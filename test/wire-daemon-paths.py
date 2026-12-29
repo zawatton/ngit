@@ -101,19 +101,25 @@ printf '%s\n' "$PWD"
         return 1
     root = made.stdout.decode().strip()
     cases = {
-        "traversal": packet(b"git-upload-pack /../outside/repo.git\0host=127.0.0.1\0"),
-        "absolute": packet(("git-upload-pack " + os.path.join(root, "outside/repo.git") +
-                            "\0host=127.0.0.1\0").encode()),
-        "symlink": packet(b"git-upload-pack /link.git\0host=127.0.0.1\0"),
-        "bad-hex": b"zzzz",
-        "oversized": b"ffff",
-        "truncated": b"0010git",
+        "traversal": (packet(b"git-upload-pack /../outside/repo.git\0host=127.0.0.1\0"), False),
+        "absolute": (packet(("git-upload-pack " + os.path.join(root, "outside/repo.git") +
+                             "\0host=127.0.0.1\0").encode()), False),
+        "symlink": (packet(b"git-upload-pack /link.git\0host=127.0.0.1\0"), False),
+        "relative": (packet(b"git-upload-pack repo.git\0host=127.0.0.1\0"), False),
+        "relative-relaxed": (packet(b"git-upload-pack repo.git\0"), True),
+        "bad-hex": (b"zzzz", False),
+        "oversized": (b"ffff", False),
+        "truncated": (b"0010git", False),
     }
     failures = []
-    for name, message in cases.items():
-        common = ["daemon", "--inetd", "--base-path=" + os.path.join(root, "base"),
-                  "--strict-paths", os.path.join(root, "base/repo.git"), "--export-all",
-                  "--timeout=0", "--init-timeout=0", "--max-connections=2"]
+    for name, (message, relaxed) in cases.items():
+        common = ["daemon", "--inetd"]
+        if relaxed:
+            common.append("--base-path-relaxed")
+        common.extend(["--base-path=" + os.path.join(root, "base"),
+                       "--export-all", "--timeout=0", "--init-timeout=0", "--max-connections=2"])
+        if not relaxed:
+            common.extend(["--strict-paths", os.path.join(root, "base/repo.git")])
         ref = subprocess.run([sys.executable, REAP, git, *common], env=dict(ENV, HOME=home),
                              input=message, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=10)

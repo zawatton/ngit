@@ -54,13 +54,14 @@
   (or (equal base path)
       (string-prefix-p (file-name-as-directory base) (file-name-as-directory path))))
 
-(defun ngit-daemon--resolve-path (base request strict folders)
+(defun ngit-daemon--resolve-path (base request strict folders relaxed)
   "Resolve REQUEST under BASE and enforce STRICT and FOLDERS."
   (let* ((raw (decode-coding-string request 'utf-8))
          (_absolute (when (and (string-prefix-p "/" raw) (file-exists-p raw)
                        (not (ngit-daemon--inside-p base (file-truename raw))))
               (error "absolute path denied")))
          (_bad (when (or (string-empty-p raw) (string-prefix-p "//" raw)
+                         (not (string-prefix-p "/" raw))
                       (member ".." (split-string raw "/")))
               (error "access denied or repository not exported: %s" raw)))
          (relative (if (string-prefix-p "/" raw) (substring raw 1) raw))
@@ -121,7 +122,7 @@
       (ngit-native-fd-close input)
       (ngit-native-fd-close output))))
 
-(defun ngit-daemon--handle (conn base strict folders enabled export-all
+(defun ngit-daemon--handle (conn base strict folders enabled export-all relaxed
                                 &optional init-timeout timeout)
   "Handle one request on CONN with the configured export policy."
   (let (request-parsed)
@@ -139,7 +140,7 @@
           (ngit-daemon--set-timeout (aref conn 2) timeout)
           (let ((service (substring request 0 space))
                 (path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
-                                                 strict folders))
+                                                 strict folders relaxed))
                 (old-protocol (getenv "GIT_PROTOCOL")))
             (unwind-protect
                 (progn
@@ -176,7 +177,7 @@
     (dotimes (i 4) (ptr-write-u8 addr (+ 4 i) (nth i parts)))
     owner))
 
-(defun ngit-daemon--listen (host port reuse pid-file base strict folders enabled export-all
+(defun ngit-daemon--listen (host port reuse pid-file base strict folders enabled export-all relaxed
                                  init-timeout timeout)
   "Listen on HOST and PORT and serve requests sequentially."
   (let* ((address (ngit-daemon--sockaddr host port))
@@ -203,7 +204,7 @@
                         (t
                          (ngit-daemon--handle
                           (vector 'ngit-transport 0 client client nil nil nil nil nil)
-                          base strict folders enabled export-all init-timeout timeout)
+                          base strict folders enabled export-all relaxed init-timeout timeout)
                          (ngit-native-fd-close client)))))
             (when (and pid-file (file-exists-p pid-file)) (delete-file pid-file))))
       (nl-ffi-memory-release address)
@@ -214,7 +215,7 @@
   "Serve Git daemon requests in inetd or loopback listener mode."
   (let ((base default-directory) (inetd nil) (strict nil) (export-all nil)
         (enabled '("git-upload-pack")) (overrides '("receivepack"))
-        (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file
+        (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file relaxed
         (init-timeout 30) (timeout 0) max-connections)
     (while args
       (let ((arg (pop args)))
@@ -230,7 +231,7 @@
           (setq pid-file (or (pop args) (ngit--option-missing "daemon" arg))))
          ((string-prefix-p "--pid-file=" arg)
           (setq pid-file (substring arg (length "--pid-file="))))
-         ((equal arg "--base-path-relaxed") nil)
+         ((equal arg "--base-path-relaxed") (setq relaxed t))
          ((equal arg "--base-path")
           (setq base (or (pop args) (ngit--option-missing "daemon" arg))))
          ((string-prefix-p "--base-path=" arg)
@@ -296,9 +297,9 @@
     (if inetd
         (let ((conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
           (ngit-daemon--handle conn base strict folders enabled export-all
-                               init-timeout timeout))
+                               relaxed init-timeout timeout))
       (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all
-                           init-timeout timeout))))
+                           relaxed init-timeout timeout))))
 
 (provide 'ngit-daemon)
 ;;; ngit-daemon.el ends here
