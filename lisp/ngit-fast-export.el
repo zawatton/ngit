@@ -755,7 +755,7 @@
                  (push (list tag oid target (if (equal tag-filter-mode "rewrite")
                                                 (or mark target) exact-mark)
                              (and outer-tag (ngit-header outer-tag "tag"))
-                             (substring name 10))
+                             (substring name 10) nested-tag)
                        all-tag-records))
                 ((and (not tag)
                       (or (not (equal name (gethash target branch-destination)))
@@ -797,6 +797,7 @@
                     (and emitted-mark (not (equal emitted-mark (nth 3 record))))))
                 all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
+               (nested-tag (nth 6 record))
                (message (ngit-fast-export--tag-message
                          (ngit-fast-export--anon-message
                           (ngit-fast-export--message tag reencode oid) "tag")
@@ -814,6 +815,9 @@
             (ngit--emit "tagger " (ngit-fast-export--anon-ident
                                     (ngit-header tag "tagger")) "\n"))
           (ngit--emit (ngit-fast-export--data-text message) "\n")
+          (when (and nested-tag (not mark-tags)
+                     (equal tag-filter-mode "rewrite"))
+            (ngit--die "fatal: Error: Cannot export nested tags unless --mark-tags is specified."))
           (when (and all-tag-error (equal oid (car all-tag-error)))
             (ngit--die "fatal: tag %s tags unexported object; use --tag-of-filtered-object=<mode> to handle it"
                        oid))))))
