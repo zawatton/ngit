@@ -973,8 +973,9 @@
                (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
                              emitted-refs))
                (not range-request))
-      (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
-                  "\nfrom " ngit-hash-null "\n\n"))
+      (let ((tip (and reference-excluded-parents (ngit-read-ref repo destination-ref))))
+        (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
+                    "\nfrom " (or tip ngit-hash-null) "\n\n")))
     (when (and marks-file ngit-fast-export--new-commit-marks)
       (ngit-write-file (expand-file-name marks-file)
                        (apply #'concat
