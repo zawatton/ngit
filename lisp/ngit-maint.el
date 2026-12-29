@@ -593,7 +593,6 @@ Missing promised commits, trees, and tags have no local outgoing edges."
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
          new sha primary)
-    (dolist (hex reachable-all) (puthash hex t reachable-set))
     (dolist (hex (ngit-pack-loose-oids repo))
       (unless (ngit--find-packed repo (ngit-unhex hex))
         (puthash hex t loose-set)))
@@ -603,6 +602,10 @@ Missing promised commits, trees, and tags have no local outgoing edges."
               (ngit-maint--without-protected-packs repo all-oids))))
     (unless all
       (setq reachable (seq-filter (lambda (hex) (gethash hex loose-set)) reachable)))
+    ;; The cruft pass excludes objects covered by the primary pack. A
+    ;; reachable object excluded by the primary filter may still enter cruft.
+    (dolist (hex (if ngit-maint--repack-filter reachable reachable-all))
+      (puthash hex t reachable-set))
     (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex reachable-set))) all-oids))
            (mtimes (ngit-maint--object-mtimes repo unreachable (floor (float-time))))
            (cruft (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
@@ -620,6 +623,8 @@ Missing promised commits, trees, and tags have no local outgoing edges."
         (ngit-pack--write-reverse-index repo (concat base "-" sha ".idx"))
         (when ngit-maint--write-pack-bitmap
           (ngit-maint--write-repack-bitmap repo (concat base "-" sha ".idx"))))
+      (when (and (> cutoff 0) cruft)
+        (ngit-maint--report-graph-fanout repo cruft))
       (dolist (batch batches)
         (when batch
           ;; Cruft packing keeps reusable entries even when the reachable
@@ -870,12 +875,17 @@ have to cross objects that were only promised."
 
 (declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
 
-(defun ngit-maint--report-graph-fanout (repo)
+(defun ngit-maint--report-graph-fanout (repo &optional commits-from)
   (let ((path (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
     (when (and (file-exists-p path) (ngit-config-bool repo "core.commitgraph" t))
       (require 'ngit-commit-graph)
       (let ((message (ngit-commit-graph--fanout-diagnostic path)))
-        (when message (ngit-native-write-stderr message))))))
+        (when (and message
+                   (or (not commits-from)
+                       (seq-some (lambda (oid)
+                                   (eq 'commit (car (ngit-read-object repo (ngit-unhex oid)))))
+                                 commits-from)))
+          (ngit-native-write-stderr message))))))
 
 (defun ngit-maint--repack-server-info (repo duplicate-packs &optional existing written)
   (require 'ngit-update-server-info)
@@ -1084,8 +1094,9 @@ have to cross objects that were only promised."
                   old-names)
                old-names)
              (mapcar (lambda (base) (concat (file-name-nondirectory base) ".pack"))
-                     (delete-dups (delq nil (append (list main filtered (and write-midx (car geometry)))
-                                                   ngit-maint--repack-produced))))))))
+                     (delete-dups (delq nil (append (list main)
+                                                   (reverse ngit-maint--repack-produced)
+                                                   (list filtered (and write-midx (car geometry)))))))))))
       0)))
 
 (defun ngit-maint--packable-ref-p (name)

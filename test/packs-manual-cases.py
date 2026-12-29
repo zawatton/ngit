@@ -271,12 +271,15 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
-        if case == "repack-incomplete-pack-bitmap":
+        if case in ("repack-incomplete-pack-bitmap", "repack-cruft-filtered-blobs"):
             Path(ref, "one file").write_bytes(b"replacement content\n")
             run(GIT, ref, ["add", "one file"]).check_returncode()
             date = "@1600000200 +0000"
             run(GIT, ref, ["commit", "-qm", "replace tracked content"],
                 env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
+            if case == "repack-cruft-filtered-blobs":
+                run(GIT, ref, ["prune-packed", "-q"]).check_returncode()
+                run(GIT, ref, ["repack", "-a", "-d", "-q"]).check_returncode()
             shutil.rmtree(ngit)
             shutil.copytree(ref, ngit)
         if case == "repack-cruft-reuse-compressed":

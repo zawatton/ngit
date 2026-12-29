@@ -258,3 +258,4 @@ repack-unpack-retiring-cruft	repack -A -d --write-midx --unpack-unreachable=1600
 repack-cruft-reuse-compressed	repack -F --cruft -q	reuse compressed cruft entries while regenerating the reachable pack
 repack-depth-zero	repack -a -d -n --depth=0 -q	replace an existing pack with deltas and discard its obsolete multi-pack-index
 repack-incomplete-pack-bitmap	repack -a --filter=blob:none --write-bitmap-index -q	fail before publishing a pack whose bitmap cannot cover its commits
+repack-cruft-filtered-blobs	repack -a --cruft --pack-kept-objects --filter=blob:none -q	include filtered historical blobs in the cruft pass before the filtered pass
