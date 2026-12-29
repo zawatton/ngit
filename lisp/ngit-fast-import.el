@@ -407,6 +407,9 @@
       (let* ((start pos) (item (ngit-fast-import--line input pos)) (line (car item)))
         (setq pos (cdr item))
         (cond ((string-match "\\`mark \\(:[0-9]+\\)\\'" line)
+               (when committer
+                 (ngit-fast-import--fatal-crash
+                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
                (setq mark (match-string 1 line)))
               ((string-prefix-p "author " line)
                (when (or committer author)
