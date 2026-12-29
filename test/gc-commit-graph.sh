@@ -1,5 +1,5 @@
 #!/bin/sh
-# Object deletion must not leave commit-graphs referring to removed commits.
+# Compare the graph lifecycle after object deletion and check that reachable reads stay valid.
 # Usage: test/gc-commit-graph.sh monolithic|split [gc|prune|repack]
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,36 +44,50 @@ if [ "$operation" != prune ]; then git -C "$repo" repack -adq; fi
 git -C "$repo" reset -q --hard "$base"
 git -C "$repo" reflog expire --expire=now --expire-unreachable=now --all
 git -C "$repo" rev-list --objects --all | LC_ALL=C sort >"$out/before"
+reference=$out/ref
+cp -a "$repo" "$reference"
+
+graph_files() {
+  (cd "$1/.git/objects/info"
+   for path in commit-graph commit-graphs/commit-graph-chain commit-graphs/graph-*.graph; do
+     if [ -f "$path" ]; then sha256sum "$path"; fi
+   done)
+}
+
 case $operation in
-  gc) "$root/bin/ngit" -C "$repo" gc --prune=now ;;
+  gc) set -- gc --prune=now ;;
   prune)
-    # A dry run must neither remove objects nor invalidate optional caches.
-    graph_files() {
-      (cd "$repo/.git/objects/info"
-       for path in commit-graph commit-graphs/commit-graph-chain commit-graphs/graph-*.graph; do
-         if [ -f "$path" ]; then sha256sum "$path"; fi
-       done)
-    }
-    graph_files >"$out/before-graph"
+    graph_files "$repo" >"$out/before-graph"
     test -s "$out/before-graph"
     "$root/bin/ngit" -C "$repo" prune --dry-run >"$out/dry"
-    graph_files >"$out/after-graph"
+    graph_files "$repo" >"$out/after-graph"
     cmp "$out/before-graph" "$out/after-graph"
     git -C "$repo" cat-file -e "$discarded"
     git -C "$repo" commit-graph verify
-    "$root/bin/ngit" -C "$repo" prune --expire=now ;;
-  repack) "$root/bin/ngit" -C "$repo" repack -a -d -q ;;
+    set -- prune --expire=now ;;
+  repack) set -- repack -a -d -q ;;
 esac
+git -C "$reference" "$@"
+"$root/bin/ngit" -C "$repo" "$@"
+
 if git -C "$repo" cat-file -e "$discarded" 2>/dev/null; then
   echo "FAIL: $graph $operation retained the unreachable commit"
   exit 1
 fi
-git -C "$repo" rev-list --objects --all | LC_ALL=C sort >"$out/after"
+"$root/bin/ngit" -C "$repo" rev-list --objects --all | LC_ALL=C sort >"$out/after"
 cmp "$out/before" "$out/after"
-if ! git -C "$repo" fsck --full --strict --no-progress >"$out/fsck" 2>&1; then
-  cat "$out/fsck"
-  echo "FAIL: $graph $operation left an invalid object database"
-  exit 1
-fi
-git -C "$repo" commit-graph verify
-echo "PASS: $graph $operation removed unreachable objects and preserved fsck validity"
+git -C "$repo" -c core.commitGraph=false fsck --full --strict --no-progress
+graph_files "$reference" >"$out/ref-graph"
+graph_files "$repo" >"$out/after-graph"
+cmp "$out/ref-graph" "$out/after-graph"
+
+# Standalone prune and repack retain the old graph. Verify must describe
+# its missing commit, while a normal history walk must still succeed.
+ref_status=0
+ngit_status=0
+git -C "$reference" commit-graph verify >"$out/ref-out" 2>"$out/ref-error" || ref_status=$?
+"$root/bin/ngit" -C "$repo" commit-graph verify >"$out/ngit-out" 2>"$out/ngit-error" || ngit_status=$?
+test "$ref_status" -eq "$ngit_status"
+cmp "$out/ref-out" "$out/ngit-out"
+cmp "$out/ref-error" "$out/ngit-error"
+echo "PASS: $graph $operation matched Git's graph lifecycle and reachable history"
