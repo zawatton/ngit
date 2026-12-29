@@ -187,14 +187,17 @@ filter destination is specified."
      (t (concat (file-relative-name common (file-name-as-directory top))
                 "objects/" relative)))))
 
-(defun ngit-maint--prune-packed (repo dry-run &optional known)
+(defun ngit-maint--prune-packed (repo dry-run &optional known cutoff)
   "Remove loose objects already present in a pack.
-KNOWN is a membership table for a pack successfully written by this command."
+KNOWN is a membership table for a pack successfully written by this command.
+When CUTOFF is non-nil, remove only objects at or before that mtime."
   (let (dirs)
     (dolist (hex (ngit-pack-loose-oids repo t))
-      (when (or (and known (gethash hex known))
-                (ngit--find-packed repo (ngit-unhex hex)))
-        (let ((path (ngit-maint--loose-path repo hex)))
+      (let* ((path (ngit-maint--loose-path repo hex))
+             (stat (and cutoff (ngit-maint--stat path))))
+        (when (and (or (null cutoff) (and stat (<= (aref stat 3) cutoff)))
+                   (or (and known (gethash hex known))
+                       (ngit--find-packed repo (ngit-unhex hex))))
           (if dry-run
               (ngit--emit "rm -f " (ngit-maint--prune-packed-display-path repo path) "\n")
             ;; The loose listing already supplied PATH.  Unlink directly;
@@ -1071,7 +1074,6 @@ have to cross objects that were only promised."
 (defun ngit-maint--prune (repo cutoff dry verbose &optional extra-roots reachable)
   ;; Prune is local-only: a missing promised object is not itself a candidate
   ;; for deletion, and local loose objects can still be checked against roots.
-  (unless dry (ngit-maint--invalidate-commit-graphs repo))
   (let ((loose (ngit-pack-loose-oids repo)))
     ;; A recent unreachable object protects the objects reachable from it.
     (unless reachable

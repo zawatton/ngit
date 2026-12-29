@@ -76,9 +76,15 @@
          (require 'ngit-multi-pack-index)
          (ngit-cmd-multi-pack-index repo '("write"))
          (ngit-cmd-multi-pack-index repo '("repack")))
-       (unless (or auto (ngit-config-get repo "maintenance.incremental-repack.auto"))
-         (ngit--die-with
-          1 "error: no pack files to index.\nerror: failed to write multi-pack-index\nerror: task 'incremental-repack' failed"))))
+       (let ((loose (ngit-pack-loose-oids repo)))
+         (when loose
+           (let* ((base (expand-file-name "pack/loose"
+                                          (ngit--objects-dir repo)))
+                  (sha (ngit-pack-write repo loose base))
+                  (idx (concat base "-" sha ".idx")))
+             (ngit-pack--write-reverse-index repo idx)
+             (require 'ngit-multi-pack-index)
+             (ngit-cmd-multi-pack-index repo '("write")))))))
     ("pack-refs"
      ;; The task's automatic mode leaves repositories with only a small
      ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
@@ -109,8 +115,9 @@
         (_ "never"))))
 
 (defun ngit-maintenance--loose-objects (repo)
-  "Remove duplicate loose objects from REPO's packs."
-  (ngit-maint--prune-packed repo nil))
+  "Remove duplicate loose objects older than two weeks from REPO's packs."
+  (ngit-maint--prune-packed repo nil nil
+                            (- (floor (float-time)) (* 14 24 60 60))))
 
 (defun ngit-maintenance--run (repo args)
   (catch 'ngit-maintenance-help
