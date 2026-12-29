@@ -14,6 +14,9 @@
 (defvar ngit-fast-import--force nil)
 (defvar ngit-fast-import--failed nil)
 (defvar ngit-fast-import--pending-refs nil)
+(defvar ngit-fast-import--pending-tags nil)
+(defvar ngit-fast-import--loaded-branches nil)
+(defvar ngit-fast-import--branch-load-count 0)
 (defvar ngit-fast-import--date-format "raw")
 (defvar ngit-fast-import--created-objects nil)
 (defvar ngit-fast-import--collect-objects nil)
@@ -140,7 +143,7 @@
   "Report an invalid fast-import command line like Git."
   (if (string-prefix-p "-" arg)
       (ngit-fast-import--die-with-crash
-       repo (ngit-native-read-stdin) (format "fatal: unknown option %s" arg) 129)
+       repo (ngit-native-read-stdin) (format "fatal: unknown option %s" arg) 128)
     (require 'ngit-cli-usage)
     (ngit-native-write-stderr (ngit-cli--usage-text "fast-import"))
     (ngit--die-with 129 "")))
@@ -168,7 +171,9 @@
               (format "warning: Not updating %s (new tip %s does not contain %s)\n"
                       ref hex old)))
          (ngit-cmd-update-ref repo (list ref hex)))))
-   ngit-fast-import--pending-refs))
+   ngit-fast-import--pending-refs)
+  (maphash (lambda (ref hex) (ngit-cmd-update-ref repo (list ref hex)))
+           ngit-fast-import--pending-tags))
 
 (defun ngit-fast-import--line (input pos)
   (let ((end (string-match "\n" input pos)))
@@ -362,9 +367,14 @@
       (ngit-fast-import--fatal-crash repo input
                                      "fatal: commit is missing author, committer, or data"))
     (unless author (setq author committer))
+    (when (and (string-prefix-p "refs/heads/" ref)
+               (or (ngit-read-ref repo ref)
+                   (gethash ref ngit-fast-import--pending-refs))
+               (not (gethash ref ngit-fast-import--loaded-branches)))
+      (puthash ref t ngit-fast-import--loaded-branches)
+      (setq ngit-fast-import--branch-load-count (1+ ngit-fast-import--branch-load-count)))
     (let* ((parent (or (and from (ngit-fast-import--resolve-mark-or-revision repo from))
-                       (and (not from)
-                            (gethash ref ngit-fast-import--pending-refs))))
+                       (and (not from) (gethash ref ngit-fast-import--pending-refs))))
            (entries (make-hash-table :test 'equal))
            (parent-object (and parent (ngit-read-object repo (ngit-unhex parent))))
            (parent-tree (and parent-object (ngit-header (ngit-parse-commit (cdr parent-object)) "tree")))
@@ -474,7 +484,7 @@
            (type (symbol-name (car object)))
            (data (concat "object " oid "\ntype " type "\ntag " name "\ntagger " tagger "\n\n" message))
            (hex (ngit-hex (ngit-fast-import--write-object repo "tag" data))))
-      (ngit-cmd-update-ref repo (list (concat "refs/tags/" name) hex))
+      (puthash (concat "refs/tags/" name) hex ngit-fast-import--pending-tags)
       pos)))
 
 (defun ngit-fast-import--marks-read (repo input file marks optional)
@@ -508,6 +518,7 @@
            (blob-attempts (max 0 (1- (gethash "blob" eligible 0))))
            (tree-attempts (max 0 (1- (gethash "tree" eligible 0))))
            (branches (hash-table-count ngit-fast-import--pending-refs))
+           (loads ngit-fast-import--branch-load-count)
            (marks (hash-table-count ngit-fast-import--marks)))
       (concat
        "fast-import statistics:\n"
@@ -517,7 +528,7 @@
        (format "      trees  : %12d (         0 duplicates %10d deltas of %10d attempts)\n" trees (max 0 (1- tree-attempts)) tree-attempts)
        (format "      commits: %12d (         0 duplicates          0 deltas of %10d attempts)\n" commits 0)
        (format "      tags   : %12d (         0 duplicates          0 deltas of %10d attempts)\n" tags 0)
-       (format "Total branches: %11d ( %9d loads     )\n" branches branches)
+       (format "Total branches: %11d ( %9d loads     )\n" branches loads)
        (format "      marks: %14d ( %9d unique    )\n" 1024 marks)
        (format "      atoms: %14d\n" (hash-table-count ngit-fast-import--atoms))
        "Memory T:          0 KiB\n       pools:          0 KiB\n     objects:           0 KiB\n"
@@ -552,11 +563,14 @@
               ((equal arg "--stats") (setq stats t))
               ((string-prefix-p "--cat-blob-fd=" arg))
               ((equal arg "--cat-blob-fd")
-               (unless args (ngit--die-with 128 "fatal: unknown option %s" arg))
+               (unless args
+                 (ngit-fast-import--die-with-crash
+                  repo (ngit-native-read-stdin) (format "fatal: unknown option %s" arg) 128))
                (pop args))
               ((equal arg "--import-marks")
                (if (or (null args) (string-prefix-p "-" (car args)))
-                   (ngit--die-with 128 "fatal: unknown option %s" arg)
+                   (ngit-fast-import--die-with-crash
+                    repo (ngit-native-read-stdin) (format "fatal: unknown option %s" arg) 128)
                  (setq import-marks (pop args))))
               ((string-prefix-p "--import-marks-if-exists=" arg)
                (setq import-marks (substring arg 25) optional-marks t))
@@ -564,7 +578,8 @@
               ((string-prefix-p "--export-marks=" arg) (setq export-marks (substring arg 15)))
               ((equal arg "--export-pack-edges")
                (when (or (null args) (string-prefix-p "-" (car args)))
-                 (ngit--die-with 128 "fatal: unknown option %s" arg))
+                 (ngit-fast-import--die-with-crash
+                  repo (ngit-native-read-stdin) (format "fatal: unknown option %s" arg) 128))
                (setq pack-edges (pop args)))
               ((string-prefix-p "--export-pack-edges=" arg)
                (setq pack-edges (substring arg 20)))
@@ -595,6 +610,9 @@
            (ngit-fast-import--force force)
            (ngit-fast-import--failed nil)
            (ngit-fast-import--pending-refs (make-hash-table :test 'equal))
+           (ngit-fast-import--pending-tags (make-hash-table :test 'equal))
+           (ngit-fast-import--loaded-branches (make-hash-table :test 'equal))
+           (ngit-fast-import--branch-load-count 0)
            (ngit-fast-import--atoms (make-hash-table :test 'equal))
            (ngit-fast-import--created-objects nil)
            (ngit-fast-import--collect-objects t)
@@ -608,7 +626,9 @@
           (setq pos (cdr item))
           (unless (string-empty-p line) (setq seen-command t))
           (cond ((string-empty-p line)
-                 (unless seen-command (ngit--die-with 128 "fatal: Unsupported command: %s" line)))
+                 (unless seen-command
+                   (ngit-fast-import--fatal-crash
+                    repo input (format "fatal: Unsupported command: %s" line))))
                 ((equal line "blob") (setq pos (ngit-fast-import--store-blob repo input pos)))
                 ((string-prefix-p "commit " line)
                  (setq pos (ngit-fast-import--store-commit repo input pos (substring line 7))))
@@ -680,7 +700,10 @@
           (setq command-count (1+ command-count))
           (when (and (= (% command-count 128) 0) (fboundp 'garbage-collect))
             (garbage-collect)))))
-      (ngit-fast-import--finish-refs repo)
+      ;; A failed stream does not publish its staged ref updates.  Git applies
+      ;; these only after a clean end (apart from explicit checkpoints).
+      (unless ngit-fast-import--failed
+        (ngit-fast-import--finish-refs repo))
       (when export-marks (ngit-fast-import--marks-write export-marks ngit-fast-import--marks))
       (when pack-edges
         (require 'ngit-pack)

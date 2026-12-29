@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sixty differential cases from the fast-export/import command synopses."""
-import difflib, os, shutil, subprocess, sys
+import difflib, os, re, shutil, subprocess, sys
 
 NGIT, GIT = sys.argv[1:3]
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
@@ -15,6 +15,10 @@ def run(args, cwd, data=None):
 
 def must(p):
     if p.returncode: raise RuntimeError(p.stderr.decode("utf-8", "replace"))
+
+def comparable_stderr(data):
+    # Git and ngit each include their process ID in this generated filename.
+    return re.sub(rb"fast_import_crash_[0-9]+", b"fast_import_crash_PID", data)
 
 def snapshot(path):
     result = {}
@@ -108,6 +112,7 @@ imports = [
     ("I29", ["--quiet", "--date-format=rfc2822"], rfc_stream),
     ("I30", ["--quiet", "--import-marks"], stream),
     ("I31", ["--quiet", "--export-pack-edges"], stream),
+    ("I32", ["extra"], stream),
 ]
 
 failures = []
@@ -130,7 +135,8 @@ for name, args in exports:
     gp = run([GIT, "-C", g, "fast-export"]+args, g)
     np = run([NGIT, "-C", n, "fast-export"]+args, n)
     gsnap, nsnap = snapshot(g), snapshot(n)
-    if (gp.returncode, gp.stdout, gp.stderr, gsnap) != (np.returncode, np.stdout, np.stderr, nsnap):
+    if ((gp.returncode, gp.stdout, comparable_stderr(gp.stderr), gsnap) !=
+        (np.returncode, np.stdout, comparable_stderr(np.stderr), nsnap)):
         failures.append(name)
         explain(name, gp, np, gsnap, nsnap)
         if name == "E19":
@@ -161,8 +167,10 @@ for name, args, data in imports:
     gs = run([GIT, "-C", g, "show-ref"], g)
     ns = run([GIT, "-C", n, "show-ref"], n)
     gsnap, nsnap = snapshot(g), snapshot(n)
-    if ((gp.returncode, gp.stdout, gp.stderr, gs.returncode, gs.stdout, gs.stderr, gsnap) !=
-        (np.returncode, np.stdout, np.stderr, ns.returncode, ns.stdout, ns.stderr, nsnap)):
+    if ((gp.returncode, gp.stdout, comparable_stderr(gp.stderr),
+         gs.returncode, gs.stdout, comparable_stderr(gs.stderr), gsnap) !=
+        (np.returncode, np.stdout, comparable_stderr(np.stderr),
+         ns.returncode, ns.stdout, comparable_stderr(ns.stderr), nsnap)):
         failures.append(name)
         explain(name, gp, np, gsnap, nsnap)
         if name == "I11":
