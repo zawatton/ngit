@@ -1744,7 +1744,13 @@ resolving or installing objects."
                     (ngit--die "fatal: unable to create '%s': No such file or directory" index-output))
                   (unless path
                     (if (file-exists-p pack) (ngit-delete-file tmp) (ngit-rename-file tmp pack)))
-                  (ngit-rename-file tmp-idx idx t)
+                  (if index-output
+                      (ngit-rename-file tmp-idx idx t)
+                    ;; A repository pack already has its canonical index. Keep
+                    ;; that file and its metadata when another writer won.
+                    (condition-case nil
+                        (ngit-rename-file tmp-idx idx)
+                      (file-already-exists nil)))
                   (when rev-index (ngit-pack--write-reverse-index repo idx))
                   (ngit--emit (if (ngit-pack--keep pack keep-message) "keep\t" "pack\t")
                               hex "\n")))

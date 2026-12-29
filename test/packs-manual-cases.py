@@ -494,6 +494,10 @@ def main():
                     run(GIT, repo, ["commit", "-qm", "boundary %d" % index],
                         env=dated).check_returncode()
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case == "index-pack-stdin-existing-index":
+            for repo in (ref, ngit):
+                idx = Path(repo, ".git", "objects", "pack", idxname)
+                os.utime(idx, (1600002000, 1600002000))
         if case == "count-objects-midx-companions":
             for repo in (ref, ngit):
                 packdir = Path(repo, ".git", "objects", "pack")
@@ -589,6 +593,8 @@ def main():
             data = head + b"\n"
         elif case in command_inputs:
             data = command_inputs[case]
+        elif case == "index-pack-stdin-existing-index":
+            data = pack
         elif command[0] in ("show-index", "unpack-objects"):
             data = (sha_index if command[0] == "show-index" and
                     any("sha256" in arg for arg in args) else index) if command[0] == "show-index" else pack
@@ -625,6 +631,12 @@ def main():
                 ref_state = ([item for item in ref_state[0] if item not in staging], ref_state[1])
         same = ((a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr)
                 and ref_state == ngit_state)
+        if case == "index-pack-stdin-existing-index":
+            for repo in (ref, ngit):
+                idx = Path(repo, ".git", "objects", "pack", idxname)
+                if idx.stat().st_mtime != 1600002000:
+                    same = False
+                    print("rewritten pack index: " + str(idx), file=sys.stderr)
         if case == "repack-unpack-retiring-cruft":
             paths = [Path(repo, ".git", "objects", oid[:2], oid[2:]) for repo in (ref, ngit)]
             mtimes = [path.stat().st_mtime if path.is_file() else None for path in paths]
