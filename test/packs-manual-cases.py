@@ -290,15 +290,33 @@ def main():
                 data[at:at + 4] = (400).to_bytes(4, "big")
                 path.chmod(0o644)
                 path.write_bytes(data)
+        if case == "midx-repack-empty-batch":
+            shutil.rmtree(Path(ref, ".git"))
+            run(GIT, ref, ["init", "-q"]).check_returncode()
+            common = run(GIT, ref, ["hash-object", "-w", "--stdin"], b"pattern\n" * 128)
+            common.check_returncode()
+            other = run(GIT, ref, ["hash-object", "-w", "--stdin"], b"other input")
+            other.check_returncode()
+            for level in ("0", "9"):
+                run(GIT, ref, ["-c", "pack.compression=" + level, "pack-objects",
+                                "--no-reuse-object", ".git/objects/pack/pack"],
+                    common.stdout).check_returncode()
+            preferred = run(GIT, ref, ["pack-objects", ".git/objects/pack/pack"],
+                            common.stdout + other.stdout)
+            preferred.check_returncode()
+            name = "pack-" + preferred.stdout.decode().strip() + ".idx"
+            run(GIT, ref, ["multi-pack-index", "write", "--preferred-pack=" + name]).check_returncode()
+            shutil.rmtree(Path(ngit, ".git"))
+            shutil.copytree(Path(ref, ".git"), Path(ngit, ".git"))
         if case == "midx-repack-delta-order":
             data = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(128))
             for repo in (ref, ngit):
-                base = run(GIT, repo, ["hash-object", "-w", "--stdin"], data)
-                base.check_returncode()
+                base_object = run(GIT, repo, ["hash-object", "-w", "--stdin"], data)
+                base_object.check_returncode()
                 target = run(GIT, repo, ["hash-object", "-w", "--stdin"], data + b"related\n")
                 target.check_returncode()
                 run(GIT, repo, ["-c", "pack.compression=1", "pack-objects", "--delta-base-offset",
-                                ".git/objects/pack/pack"], base.stdout + target.stdout).check_returncode()
+                                ".git/objects/pack/pack"], base_object.stdout + target.stdout).check_returncode()
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
         if case == "repack-force-delta-limit":
             for repo in (ref, ngit):
