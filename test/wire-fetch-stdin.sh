@@ -26,6 +26,14 @@ if [ "$gs" != "$ns" ] || ! cmp -s git.out ngit.out || ! cmp -s git.err ngit.err;
   diff -u git.err ngit.err >&2 || true
   exit 1
 fi
+python3 /tmp/reap.py "$GIT" -C ref fetch -q --prefetch origin >prefetch.git.out 2>prefetch.git.err
+"$NGIT" -C ng fetch -q --prefetch origin >prefetch.ngit.out 2>prefetch.ngit.err
+sed -i '/^reap.py: collected [0-9][0-9]* orphans$/d' prefetch.git.err
+if ! cmp -s prefetch.git.out prefetch.ngit.out || ! cmp -s prefetch.git.err prefetch.ngit.err; then
+  echo "fetch --prefetch output mismatch" >&2
+  diff -u prefetch.git.err prefetch.ngit.err >&2 || true
+  exit 1
+fi
 python3 /tmp/reap.py "$GIT" -C ref show-ref >refs.git
 python3 /tmp/reap.py "$GIT" -C ng show-ref >refs.ngit
 sed 's/refs.git/refs/' refs.git >expected

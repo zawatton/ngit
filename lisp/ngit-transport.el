@@ -1764,6 +1764,15 @@ A tag that is only the source of a refspec is still followed, as in git."
       (when (nth 2 item) (puthash (nth 2 item) t table)))
     table))
 
+(defun ngit-tr--prefetch-refspec (spec)
+  "Return SPEC with its destination moved below refs/prefetch/."
+  (let* ((force (and (string-prefix-p "+" spec) "+"))
+         (body (if force (substring spec 1) spec))
+         (colon (string-search ":" body)))
+    (if (not colon) spec
+      (concat force (substring body 0 (1+ colon)) "refs/prefetch/"
+              (string-remove-prefix "refs/" (substring body (1+ colon)))))))
+
 (defun ngit-tr--fetch-map (refs specs tracking explicit tags)
   "Return (SOURCE OID DEST FORCE MERGE IGNORE-HEAD) entries in fetch order."
   (let (out seen)
@@ -2010,7 +2019,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  (concat "fetch" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
-        all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs
+        all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
         atomic jobs keep update-head-ok progress
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
@@ -2056,6 +2065,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((equal a "--set-upstream") (setq upstream t))
               ((equal a "--no-set-upstream") (setq upstream nil))
               ((equal a "--stdin") (setq stdin-refspecs t))
+              ((equal a "--prefetch") (setq prefetch t))
+              ((equal a "--no-prefetch") (setq prefetch nil))
               ((equal a "--no-write-fetch-head") (setq no-write t))
               ((equal a "--write-fetch-head") (setq no-write nil))
               ((equal a "--atomic") (setq atomic t))
@@ -2161,6 +2172,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                      (cond (tags '("--tags")) (no-tags '("--no-tags")))
                      (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
                      (when no-write '("--no-write-fetch-head"))
+                     (when prefetch '("--prefetch"))
                      (when porcelain '("--porcelain")))))
        (t
         (let ((status
@@ -2168,7 +2180,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                 repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
                 (ngit-tr--tag-refspecs specs t)
                 prune prune-tags tags no-tags quiet force append verbose dry-run
-                porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress))
+                porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch))
               (top (ngit-repo-toplevel repo)))
           ;; Nothing is loaded for a repository that shows no sign of submodules.
           (if (and (= status 0) (not (eq submodules 'no)) top
@@ -2197,7 +2209,7 @@ A tag that is only the source of a refspec is still followed, as in git."
 
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
-          dry-run porcelain upstream no-write refmap atomic update-head-ok progress)
+          dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch)
     (let* ((remote-key (concat "remote." remote "."))
            (url (let (first)
                   (dolist (value (ngit-config-get-all repo (concat remote-key "url")))
@@ -2211,7 +2223,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                             (if prune-tags (eq prune-tags t)
                               (ngit-config-bool repo (concat remote-key "pruneTags")
                                                 (ngit-config-bool repo "fetch.pruneTags" nil)))))
-           (tracking (append (ngit-tr--config-all repo (concat remote-key "fetch"))
+           (tracking (append (mapcar (lambda (spec)
+                                       (if prefetch (ngit-tr--prefetch-refspec spec) spec))
+                                     (ngit-tr--config-all repo (concat remote-key "fetch")))
                              (when prune-tags '("refs/tags/*:refs/tags/*"))))
            (explicit (not (null specs)))
            (specs (or specs tracking '("HEAD")))
