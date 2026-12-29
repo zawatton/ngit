@@ -180,3 +180,6 @@ graph-pack-invalid-revision	pack-objects --revs -q --stdout	reject invalid stdin
 midx-expire-bitmap-noop	multi-pack-index expire	keep the index and bitmap when every pack owns objects
 unpack-recover-checksum	unpack-objects -r -q	recover a later object after a bad zlib checksum
 unpack-cruft-object	unpack-objects -q	write a loose copy of an object already in a cruft pack
+graph-fsck-tree	fsck --full	verify the commit graph root tree against the commit object
+graph-fsck-connectivity	fsck --connectivity-only	verify the commit graph even in connectivity-only mode
+graph-fsck-disabled	fsck --full	skip commit graph verification when core.commitGraph is false

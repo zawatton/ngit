@@ -136,14 +136,17 @@ def prepare_graph(repo, case):
         run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
                         "--max-new-filters=1"]).check_returncode()
         return
-    if case == "graph-verify-tree":
+    if case in ("graph-verify-tree", "graph-fsck-tree", "graph-fsck-connectivity",
+                "graph-fsck-disabled"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
         tree = int.from_bytes(data[36:44], "big")
-        data[tree] ^= 1
+        data[-1 if case == "graph-fsck-connectivity" else tree] ^= 1
         path.chmod(0o644)
         path.write_bytes(data)
+        if case == "graph-fsck-disabled":
+            run(GIT, repo, ["config", "core.commitGraph", "false"]).check_returncode()
         return
     if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged",
                 "graph-pack-invalid-revision"):

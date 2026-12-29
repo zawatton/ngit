@@ -11,10 +11,14 @@
 (require 'ngit-objects)
 (require 'ngit-pack)
 
+(declare-function ngit-commit-graph-verify "ngit-commit-graph"
+                  (repo object-dir &optional shallow))
+
 (defconst ngit-fsck--error-object 1)
 (defconst ngit-fsck--error-reachable 2)
 (defconst ngit-fsck--error-pack 4)
 (defconst ngit-fsck--error-refs 8)
+(defconst ngit-fsck--error-graph 16)
 (defvar ngit-fsck--bad-commits nil)
 (defvar ngit-fsck--unreadable nil)
 
@@ -610,6 +614,15 @@ before traversing trees."
             (ngit--emit "unreachable " (symbol-name type) " " hex "\n"))
            ((and show-dangling (not (gethash hex used)))
             (ngit--emit "dangling " (symbol-name type) " " hex "\n")))))))
+    (when (ngit-config-bool repo "core.commitGraph" t)
+      (dolist (store (cons repo (ngit--repo-alternates repo)))
+        (let ((objects (ngit--objects-dir store)))
+          (when (or (file-exists-p (expand-file-name "info/commit-graph" objects))
+                    (file-exists-p (expand-file-name
+                                    "info/commit-graphs/commit-graph-chain" objects)))
+            (require 'ngit-commit-graph)
+            (unless (zerop (ngit-commit-graph-verify repo objects))
+              (setq status (logior status ngit-fsck--error-graph)))))))
     status)))
 
 (provide 'ngit-fsck)

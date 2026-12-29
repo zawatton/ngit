@@ -669,6 +669,22 @@
                   messages)))))
     (apply #'concat (nreverse messages))))
 
+(defun ngit-commit-graph-verify (repo object-dir &optional shallow)
+  "Report graph verification errors in OBJECT-DIR, returning their exit code."
+  (let* ((single (expand-file-name "info/commit-graph" object-dir))
+         (failure (if (file-exists-p single)
+                      (or (ngit-commit-graph--fanout-diagnostic single)
+                          (ngit-commit-graph--verify-file single))
+                    (ngit-commit-graph--verify-split object-dir shallow))))
+    (if (null failure) 0
+      (let* ((checksum (string-match-p "checksum" failure))
+             (trees (and checksum (file-exists-p single)
+                         (ngit-commit-graph--verify-trees repo single))))
+        (ngit-native-write-stderr (concat failure trees))
+        (cond ((string-match-p "one or more commit-graph chain files" failure) 3)
+              ((and checksum (string-empty-p (or trees ""))) 2)
+              (t 1))))))
+
 (defun ngit-cmd-commit-graph (repo args)
   "Handle the commit-graph subcommands supported by ngit."
   (let ((sub (pop args)))
@@ -861,20 +877,7 @@
                      (ngit--die-with 129 "")))))
         (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
           (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
-        (let* ((single (expand-file-name "info/commit-graph" object-dir))
-               (failure (if (file-exists-p single)
-                            (or (ngit-commit-graph--fanout-diagnostic single)
-                                (ngit-commit-graph--verify-file single))
-                          (ngit-commit-graph--verify-split object-dir shallow))))
-          (when failure
-            (let* ((checksum (string-match-p "checksum" failure))
-                   (trees (and checksum (file-exists-p single)
-                               (ngit-commit-graph--verify-trees repo single))))
-              (ngit-native-write-stderr (concat failure trees))
-              (ngit--die-with (cond ((string-match-p "one or more commit-graph chain files" failure) 3)
-                                    ((and checksum (or (null trees) (string-empty-p trees))) 2)
-                                    (t 1)) ""))))
-        0))
+        (ngit-commit-graph-verify repo object-dir shallow)))
      (t (ngit--emit ngit-commit-graph--usage)
         (ngit--die-with 129 "")))))
 
