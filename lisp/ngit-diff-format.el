@@ -324,50 +324,38 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
     text))
 
 (defun ngit-diff-format--line-prefix-zero-text (text prefix args)
-  "Prefix each -z output record in TEXT with PREFIX, following ARGS format.
-Names following a name-status, raw, or numstat record are fields of that
-record and do not receive a separate line prefix."
-  (let* ((format (cond ((member "--name-status" args) 'name-status)
-                       ((member "--name-only" args) 'name-only)
-                       ((member "--numstat" args) 'numstat)
-                       ((member "--raw" args) 'raw)
-                       (t 'name-only)))
-         (size (length text)) (pos 0) (parts nil))
-    (cl-labels ((field ()
-                  (let ((end (or (string-search "\0" text pos) size)))
-                    (prog1 (substring text pos (min size (1+ end)))
-                      (setq pos (min size (1+ end)))))))
-      (while (< pos size)
-        (let ((record (field)))
-          (push prefix parts)
-          (push record parts)
-          (pcase format
-            ('name-only nil)
-            ('name-status
-             (let ((status (string-remove-suffix "\0" record)))
-               (setq record (field)) (push record parts)
-               (when (and (> (length status) 0)
-                          (memq (aref status 0) '(?R ?C)))
-                 (setq record (field)) (push record parts))))
-            ('raw
-             (let* ((header (string-remove-suffix "\0" record))
-                    (status (car (last (split-string header " ")))))
-               (setq record (field)) (push record parts)
-               (when (and status (> (length status) 0)
-                          (memq (aref status 0) '(?R ?C)))
-                 (setq record (field)) (push record parts))))
-            ('numstat
-             (when (string-suffix-p "\t\0" record)
-               (setq record (field)) (push record parts)
-               (setq record (field)) (push record parts))))))
-      (apply #'concat (nreverse parts)))))
+  "Prepend PREFIX to the lines of TEXT, the output of ARGS with -z.
+Names that follow a record in fields of their own have no prefix."
+  (let ((raw (member "--raw" args)) (status (member "--name-status" args))
+        (numbers (member "--numstat" args)) (pos 0) (size (length text)) (names 0) (parts nil))
+    (while (< pos size)
+      (let* ((end (string-search "\0" text pos))
+             (field (substring text pos (or end size)))
+             (last (substring field (let ((at (string-match "[^\n]*\\'" field))) at))))
+        (setq pos (if end (1+ end) size))
+        (if (> names 0) (progn (push field parts) (setq names (1- names)))
+          (push (ngit-diff-format--line-prefix-text field prefix) parts)
+          ;; The NUL alone between the records and a patch.
+          (when (and (string-empty-p field) (> pos 1) (eq (aref text (- pos 2)) 0)
+                     (eq (string-search "diff --" text pos) pos))
+            (push prefix parts))
+          (setq names
+                (cond ((and raw (string-match "\\`:.* [A-Z]\\([0-9]*\\)\\'" last))
+                       (if (string-empty-p (match-string 1 last)) 1 2))
+                      ((and status (string-match "\\`[A-Z]\\([0-9]*\\)\\'" last))
+                       (if (string-empty-p (match-string 1 last)) 1 2))
+                      ((and numbers (string-match-p "\\`[-0-9]+\t[-0-9]+\t\\'" last)) 2)
+                      (t 0))))
+        (when end (push "\0" parts))))
+    (apply #'concat (nreverse parts))))
 
 (defun ngit-diff-format--line-prefix-text (text prefix)
   "Prepend PREFIX to every newline-terminated or unterminated TEXT line."
   (let ((start 0) (length (length text)) (parts nil))
     (while (< start length)
       (let ((end (or (string-match "\n" text start) length)))
-        (push prefix parts)
+        ;; git prints this one line without the prefix.
+        (unless (eq (string-search "* Unmerged path " text start) start) (push prefix parts))
         (push (substring text start (if (< end length) (1+ end) end)) parts)
         (setq start (if (< end length) (1+ end) length)))
     )

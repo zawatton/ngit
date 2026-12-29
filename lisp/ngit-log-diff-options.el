@@ -268,9 +268,9 @@ With --reverse the commits are counted before they are selected."
            (status (car captured))
            (text (cdr captured)))
       (when prefix
-        ;; log-tree.c puts the prefix after a -z record's NUL.
-        (ngit-diff-format--check-nul-prefix text prefix)
-        (setq text (ngit-diff-format--line-prefix-text text prefix)))
+        (setq text (if (string-search "\0" text)
+                       (ngit-diff-format--line-prefix-zero-text text prefix args)
+                     (ngit-diff-format--line-prefix-text text prefix))))
       (if output
           (progn
             (require 'ngit-history-output)

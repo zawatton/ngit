@@ -265,6 +265,12 @@ Git does not know that of a wildcard or of attributes before it looks inside."
                                        wm wb flags data) changes)))
              ((and ita ngit-diff--ita-visible (= wm 0))
               (when prior (push (ngit-dp--change path om ob 0 nil) changes)))
+             ((and ngit-dp--merge prior (not files-only) (not ngit-dp--cached) (/= wm 0)
+                   (not (and (equal ob bin) (equal bin wb) (not dirty) (not flags))))
+              ;; HEAD, the index and the file are not all the same.
+              (ngit-dp--show-combined repo (ngit-change path ?M om ob wm wb nil
+                                                         (or data (and content wb (ngit--diff-blob repo wm wb))))
+                                      e (vector path ob om 0 nil)))
              (t
               (when (and ita (not ngit-dp--cached) (not ngit-diff--ita-visible) files-only)
                 (setq om 0 ob nil))
@@ -409,31 +415,7 @@ Git does not know that of a wildcard or of attributes before it looks inside."
             (seq-remove
              (lambda (c)
                (when (ngit--combined-change-p c)
-                 (setq ngit-dp--changed t)
-                 (unless ngit-dp--quiet
-                   (let* ((stages (aref c 6))
-                          (pairs (mapcar (lambda (stage)
-                                           (let ((e (aref stages stage)))
-                                             (ngit-change (aref c 0) ?M (aref e 2) (aref e 1)
-                                                          (aref c 4) nil)))
-                                         '(2 3)))
-                          (body (and (memq 'patch ngit-dp--formats)
-                                     (not (memq 'raw ngit-dp--formats))
-                                     (let ((ngit--out nil)
-                                           (ngit-diff-format--dense-combined
-                                            (not (eq ngit-dp--merge 'combined))))
-                                       (ngit--emit-combined repo c (aref stages 2) (aref stages 3)
-                                                            ngit-dp--context)
-                                       (apply #'concat (nreverse ngit--out))))))
-                     (cond
-                      ((cl-intersection ngit-dp--formats '(raw name-only name-status))
-                       (ngit-dp--combined-record repo pairs))
-                      ((memq 'patch ngit-dp--formats)
-                       (when ngit-dp--all-paths
-                         (setq body (replace-regexp-in-string "^--- .*\n" (lambda (line) (concat line line)) body)))
-                       (ngit--emit (if (eq ngit-dp--merge 'combined)
-                                       (replace-regexp-in-string "^diff --cc " "diff --combined " body)
-                                     body))))))
+                 (ngit-dp--show-combined repo c (aref (aref c 6) 2) (aref (aref c 6) 3))
                  t))
              changes)))
     (ngit-dp--emit-queue repo (ngit-dp--prepare repo changes nil))))
@@ -496,43 +478,26 @@ Git does not know that of a wildcard or of attributes before it looks inside."
     (unless tree (ngit--die "fatal: %s is not a tree" hex))
     (ngit-unhex tree)))
 
-(defun ngit-dp--index-combined (repo old)
-  "Emit combined diff-index output for unmerged index entries in REPO."
-  (let ((changes (ngit-dp--index-changes repo nil t))
-        (head-changes (ngit-diff-tree-index repo old))
-        (ngit-diff-format--dense-combined (eq ngit-dp--merge 'dense)))
-    (if ngit-dp--cached
-        (ngit-dp--emit-queue
-         repo (ngit-dp--prepare repo (ngit-diff-tree-index repo old) old))
-      (dolist (change changes)
-      (let* ((path (aref change 0))
-             (stages (aref change 6))
-             (head-change (seq-find (lambda (item) (equal (aref item 0) path))
-                                    head-changes))
-             (first (if stages (aref stages 1)
-                      (vector path (aref change 3) (aref change 2) 0 nil)))
-             (second (if stages (aref stages 2)
-                       (vector path (if head-change (aref head-change 3)
-                                      (aref change 3))
-                               (if head-change (aref head-change 2)
-                                 (aref change 2)) 0 nil))))
-        (when (and first second)
-          (let* ((new-mode (aref change 4))
-                 (new-bin (aref change 5))
-                 (pairs (mapcar (lambda (entry)
-                                  (ngit-change path ?M (aref entry 2) (aref entry 1)
-                                               new-mode new-bin))
-                                (list first second))))
-            (when (cl-intersection ngit-dp--formats '(raw name-only name-status))
-              (ngit-dp--combined-record repo pairs))
-            (when (memq 'patch ngit-dp--formats)
-              (let ((body (let ((ngit--out nil))
-                            (ngit--emit-combined repo change first second ngit-dp--context)
-                            (apply #'concat (nreverse ngit--out)))))
-                (ngit--emit (if (eq ngit-dp--merge 'combined)
-                                (replace-regexp-in-string "^diff --cc " "diff --combined " body)
-                              body))))
-            (setq ngit-dp--changed t))))))))
+(defun ngit-dp--show-combined (repo change first second)
+  "Show CHANGE as a combined diff against the index entries FIRST and SECOND."
+  (setq ngit-dp--changed t)
+  (unless ngit-dp--quiet
+    (cond
+     ((cl-intersection ngit-dp--formats '(raw name-only name-status))
+      (ngit-dp--combined-record
+       repo (mapcar (lambda (e)
+                      (ngit-change (aref change 0) ?M (aref e 2) (aref e 1) (aref change 4) nil))
+                    (list first second))))
+     ((memq 'patch ngit-dp--formats)
+      (let ((body (let ((ngit--out nil)
+                        (ngit-diff-format--dense-combined (not (eq ngit-dp--merge 'combined))))
+                    (ngit--emit-combined repo change first second ngit-dp--context)
+                    (apply #'concat (nreverse ngit--out)))))
+        (when ngit-dp--all-paths
+          (setq body (replace-regexp-in-string "^--- .*\n" (lambda (line) (concat line line)) body)))
+        (ngit--emit (if (eq ngit-dp--merge 'combined)
+                        (replace-regexp-in-string "^diff --cc " "diff --combined " body)
+                      body)))))))
 
 (defun ngit-dp--combined-record (repo pairs)
   (let ((fmt ngit-dp--formats))
@@ -916,9 +881,7 @@ Git does not know that of a wildcard or of attributes before it looks inside."
                      (ngit-dp--base repo (car revs) (ngit-rev-parse repo "HEAD"))
                    (car revs)))
              (old (ngit-dp--tree repo id)))
-        (if ngit-dp--merge
-            (ngit-dp--index-combined repo old)
-          (ngit-dp--emit-queue repo (ngit-dp--prepare repo (ngit-dp--index-changes repo old nil) old)))))
+        (ngit-dp--emit-queue repo (ngit-dp--prepare repo (ngit-dp--index-changes repo old nil) old))))
      (t
       (cond
        ((cddr revs) nil)

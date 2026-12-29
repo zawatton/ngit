@@ -271,6 +271,8 @@ enters it when its literal start agrees with PATH."
     (cond
      ((and key (not eq-pos))
       (cons (plist-put opts key (if (eq key :exclude) (if unset 'no 'yes) (not unset))) args))
+     ((and (member name '("-r" "--recursive" "--no-recursive")) (not eq-pos))
+      (cons (plist-put opts :depth (if (equal name "--no-recursive") 0 -1)) args))
      ((equal name "--no-threads")
       (when eq-pos (ngit--die-with 129 "error: option `no-threads' takes no value"))
       (cons (plist-put opts :threads 0) args))
