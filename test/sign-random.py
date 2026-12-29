@@ -143,14 +143,20 @@ def one(seed, case, ngit, keep):
     env["SIGN_FAIL"] = "1" if rng.randrange(8) == 0 else "0"
     if command == "merge-verify":
         merge_option = rng.choice(["--verify-signatures", "--no-verify-signatures", None])
+        head_count = rng.choice([1, 2])
+        names = ["topic" + str(i) for i in range(head_count)]
+        signs = [rng.choice([[], ["-S"]]) for _ in names]
         for repo in repos:
             empty_tree = run(["git", "-C", repo, "write-tree"], top, env)[1].strip().decode()
             base = run(["git", "-C", repo, "commit-tree", empty_tree, "-m", "base"], top, env)[1].strip().decode()
-            topic = run(["git", "-C", repo, "commit-tree", empty_tree, "-p", base, "-m", "topic"], top, env)[1].strip().decode()
             run(["git", "-C", repo, "update-ref", "refs/heads/master", base], top, env)
-            run(["git", "-C", repo, "update-ref", "refs/heads/topic", topic], top, env)
+            for name, sign in zip(names, signs):
+                env["SIGN_FAIL"] = "0"
+                topic = run(["git", "-C", repo, "commit-tree"] + sign +
+                            [empty_tree, "-p", base, "-m", name], top, env)[1].strip().decode()
+                run(["git", "-C", repo, "update-ref", "refs/heads/" + name, topic], top, env)
             run(["git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/master"], top, env)
-        args = ["merge"] + ([merge_option] if merge_option else []) + ["topic"]
+        args = ["merge"] + ([merge_option] if merge_option else []) + names
     elif command == "merge-sign":
         merge_option = rng.choice(["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign", None])
         for repo in repos:
