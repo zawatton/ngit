@@ -533,6 +533,7 @@
          (new-commit-ids (make-hash-table :test 'equal))
          (all-tag-records nil)
          (all-tag-resets nil)
+         (all-tag-empty-resets nil)
          (all-tag-error nil)
          (all-signed-tag-error nil)
          (walk-commits nil)
@@ -873,8 +874,7 @@
                 ((and tag
                       (or exact-mark
                           (and (not (equal tag-filter-mode "drop"))
-                               (or mark mark-tags
-                                   (equal tag-filter-mode "rewrite")))))
+                               (or mark mark-tags))))
                  (if (and nested-tag mark-tags)
                      (progn
                        (push (list outer-tag oid direct-target nil
@@ -891,14 +891,17 @@
                                (and outer-tag (ngit-header outer-tag "tag"))
                                (substring name 10) nested-tag direct-target)
                          all-tag-records)))
-                ((and (not tag)
+                ((and (or (not tag)
+                          (and (equal tag-filter-mode "rewrite")
+                               (not mark-tags) (not mark) (not exact-mark)))
                       (not (and mark (equal mark (gethash name emitted-refs))))
                       (or (not (equal name (gethash target branch-destination)))
                           (not (gethash target commit-mark))))
-                 (push (concat "reset " (ngit-fast-export--map-ref name refspecs)
-                               "\nfrom " (or mark ngit-hash-null) "\n\n") all-tag-resets))))))
+                 (push (cons name (or mark ngit-hash-null))
+                       (if tag all-tag-empty-resets all-tag-resets)))))))
       (dolist (reset all-tag-resets)
-        (ngit--emit reset)
+        (ngit--emit "reset " (ngit-fast-export--map-ref (car reset) refspecs)
+                    "\nfrom " (cdr reset) "\n\n")
         (ngit-fast-export--progress-object))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let* ((ref (car entry)) (hex (cdr entry))
@@ -917,6 +920,10 @@
                            (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
+      (dolist (reset (nreverse all-tag-empty-resets))
+        (ngit--emit "reset " (ngit-fast-export--map-ref (car reset) refspecs)
+                    "\nfrom " (cdr reset) "\n\n")
+        (ngit-fast-export--progress-object))
       (when export-tags
       (dolist (record
                (seq-remove
