@@ -475,6 +475,7 @@
                                   (or (gethash target ngit-fast-import--marks)
                                       (ngit--die "fatal: mark %s not declared" target))
                                 (ngit-fast-import--resolve-mark-or-revision repo target))))
+                 (ngit-fast-import--atom commit)
                  (puthash commit (cons #o100644 (ngit-unhex blob)) entries)))
               ((string-prefix-p "D " line)
                (let ((path (ngit-fast-import--unquote-path (substring line 2))))

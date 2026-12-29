@@ -59,6 +59,14 @@ git -C ngit-notes init -q
 git -C git-notes show-ref >git-note-refs
 git -C ngit-notes show-ref >ngit-note-refs
 cmp git-note-refs ngit-note-refs
+mkdir git-note-stats ngit-note-stats
+git -C git-note-stats init -q
+git -C ngit-note-stats init -q
+(cd git-note-stats && git fast-import <../note-stream >/dev/null 2>../git-note-stats.err)
+(cd ngit-note-stats && "$ngit" fast-import <../note-stream >/dev/null 2>../ngit-note-stats.err)
+grep '^      atoms:' git-note-stats.err >git-note-atoms
+grep '^      atoms:' ngit-note-stats.err >ngit-note-atoms
+cmp git-note-atoms ngit-note-atoms
 
 mkdir git-mark-import ngit-mark-import
 git -C git-mark-import init -q
