@@ -95,7 +95,7 @@ def one(seed, case, ngit, keep):
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
     message = rng.choice(messages)
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign"])
     sign_config = rng.choice(["false", "true"])
     merge_sign_config = rng.choice(["false", "true"])
     force_annotated = rng.choice(["false", "true"])
@@ -198,6 +198,10 @@ def one(seed, case, ngit, keep):
             if command == "pull-sign":
                 run(["git", "-C", repo, "config", "merge.verifySignatures", "false"], top, env)
         args = ["pull", "--no-rebase", "--no-edit"] + ([merge_option] if merge_option else []) + ["origin", "topic"]
+    elif command == "ref-sign":
+        for repo in repos:
+            run(["git", "-C", repo, "commit", "--allow-empty", "-q", "-S", "-m", "signed"], top, env)
+        args = ["for-each-ref", "--format=%(refname) %(signature:grade) %(signature:signer) %(signature:key) %(signature:fingerprint) %(signature:primarykeyfingerprint) %(signature:trustlevel) %(signature)", "refs/heads"]
     elif command == "commit":
         for repo in repos:
             with open(os.path.join(repo, "input"), "w", encoding="utf-8") as f:
