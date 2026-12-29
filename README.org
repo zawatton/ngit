@@ -402,8 +402,7 @@ drivers, the apply backend of rebase
 gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
-compression defaults to level 1), grep -P,
-format-patch =--range-diff=.
+compression defaults to level 1).
 
 Commit text is converted by its encoding header as Git does (=--encoding=,
 =i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the

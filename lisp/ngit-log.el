@@ -1108,6 +1108,12 @@ This follows revision.c:limit_left_right after cherry selection."
 
 ;;;; Commit selection (get_commit_action, simplify_commit)
 
+(defvar ngit--rv-lines nil "The arguments of -L, for the history of lines.")
+(declare-function ngit-log-line-start "ngit-log-line" (repo starts))
+(declare-function ngit-log-line-filter "ngit-log-line" (repo commits))
+(declare-function ngit-log-line-wanted-p "ngit-log-line" (repo commit))
+(declare-function ngit-log-line-show "ngit-log-line" (repo commit))
+
 (defun ngit--want-ancestry () ngit--rv-rewrite-parents)
 
 (defun ngit--commit-action (c)
@@ -1115,6 +1121,10 @@ This follows revision.c:limit_left_right after cherry selection."
   (cond
    ((ngit--has c ngit-shown) 'ignore)
    ((ngit--has c ngit-uninteresting) 'ignore)
+   ;; This comes first: an ignored commit still hands its lines on.
+   ((and ngit--rv-lines (not (ngit--want-ancestry))
+         (not (ngit-log-line-wanted-p ngit--rv-repo c)))
+    'ignore)
    ((and ngit--rv-min-age (> (ngit--c-date c) ngit--rv-min-age)) 'ignore)
    ((let ((n (length (ngit--c-parents c))))
       (or (< n ngit--rv-min-parents)
@@ -1216,6 +1226,7 @@ An excluded commit named after the option turns the walk on again
 (defun ngit-walk-prepare (repo starts)
   "Start a walk in REPO from STARTS, a list of (COMMIT . FLAGS)."
   (setq ngit--rv-repo repo)
+  (when ngit--rv-lines (ngit-log-line-start repo starts))
   (let ((list nil))
     (dolist (s starts)
       (let ((c (car s)))
@@ -1238,7 +1249,9 @@ An excluded commit named after the option turns the walk on again
     (ngit--history-left-right)
     (ngit--history-simplify-merges)
     (when ngit--rv-topo
-      (setq ngit--rv-commits (ngit--topo-sort ngit--rv-commits)))))
+      (setq ngit--rv-commits (ngit--topo-sort ngit--rv-commits))))
+  (when (and ngit--rv-lines (ngit--want-ancestry))
+    (setq ngit--rv-commits (ngit-log-line-filter repo ngit--rv-commits))))
 
 (defun ngit--boundary-next ()
   "Emit the parents of shown commits after the normal walk is exhausted."
@@ -1264,6 +1277,18 @@ An excluded commit named after the option turns the walk on again
 ;;;; Grep filter (--author, --committer, --grep)
 
 (defvar ngit--grep-icase nil)
+(defvar ngit--grep-pcre-cache nil
+  "Per-invocation cache of compiled log Perl regular expressions.")
+
+(defun ngit--grep-pcre-pattern (pattern icase)
+  "Return compiled Perl PATTERN with case-folding mode ICASE."
+  (require 'ngit-grep-options)
+  (unless ngit--grep-pcre-cache
+    (setq ngit--grep-pcre-cache (make-hash-table :test 'equal)))
+  (let ((key (cons pattern icase)))
+    (or (gethash key ngit--grep-pcre-cache)
+        (puthash key (ngit-grep-pcre--compile pattern icase t)
+                 ngit--grep-pcre-cache))))
 
 (defun ngit--grep-compile (opts)
   "OPTS is a plist (:author LIST :committer LIST :grep LIST :all-match B
@@ -1306,10 +1331,14 @@ Emacs regexp."
                 (let ((any nil))
                   (dolist (p pats)
                     ;; The runtime matches characters, not high bytes.
-                    (when (if (string-match-p "[^\000-\177]" p)
-                              (string-match-p (ngit--grep-re (ngit--grep-chars p) fixed)
-                                              (ngit--grep-chars text))
-                            (string-match-p (ngit--grep-re p fixed) text))
+                    (when (if (eq fixed 'perl)
+                              (ngit-grep-pcre--match
+                               (ngit--grep-pcre-pattern p (plist-get opts :icase))
+                               text 0 nil)
+                            (if (string-match-p "[^\000-\177]" p)
+                                (string-match-p (ngit--grep-re (ngit--grep-chars p) fixed)
+                                                (ngit--grep-chars text))
+                              (string-match-p (ngit--grep-re p fixed) text)))
                       (setq any t)))
                   any)))
          (authors (plist-get opts :author))
@@ -3352,11 +3381,17 @@ cmd_whatchanged).")
   ;; Bare --stat has always been handled by the common log path.  Do not
   ;; load the option support layer for it; parameterized stat options still
   ;; need that layer to preserve their newer parsing behavior.
-  (let ((diff-option nil) (rest args))
-    (while (and rest (not diff-option) (not (ngit--option-stop-p (car rest))))
-      (setq diff-option (ngit--log-diff-option-candidate-p (car rest))
-            rest (cdr rest)))
-  (if (or diff-option
+  (let ((line-range (cl-loop for arg in args
+                             while (not (ngit--option-stop-p arg))
+                             thereis (or (string= arg "-L")
+                                         (string-prefix-p "-L" arg))))
+        (diff-option nil) (rest args))
+    (if (and line-range (null ngit--rv-lines))
+        (progn (require 'ngit-log-line) (ngit-log-line--run repo args))
+      (while (and rest (not diff-option) (not (ngit--option-stop-p (car rest))))
+        (setq diff-option (ngit--log-diff-option-candidate-p (car rest))
+              rest (cdr rest)))
+      (if (or diff-option
           ;; These settings alter HEAD's stat layout and are interpreted by
           ;; the extended stat renderer, so retain that path when configured.
           (and (member "--stat" args)
@@ -3375,7 +3410,7 @@ cmd_whatchanged).")
              (if needed
                  (ngit-log-diff-options--run repo args)
                (ngit--cmd-log-impl repo args))))
-    (ngit--cmd-log-impl repo args))))
+      (ngit--cmd-log-impl repo args)))))
 
 (defun ngit--cmd-log-impl (repo args)
   (let* ((ngit--attr-skip-index t)
@@ -3414,7 +3449,7 @@ cmd_whatchanged).")
                           ((member cfg '("short" "true" "yes" "on" "1")) 'short)
                           (t nil))))
         (decorate-given nil)
-        (grep nil) (grep-mode 'basic)
+        (grep nil) (grep-mode 'basic) (ngit--grep-pcre-cache nil)
         (print-parents nil) (graph nil)
         (ngit--rv-follow nil) (ngit--rv-follow-state nil)
         (ngit--rv-follow-changes nil)
@@ -3786,6 +3821,10 @@ cmd_whatchanged).")
          ((member a '("-E" "--extended-regexp")) (setq grep-mode 'extended))
          ((member a '("-F" "--fixed-strings")) (setq grep-mode 'fixed))
          ((member a '("-G" "--basic-regexp")) (setq grep-mode 'basic))
+         ((member a '("-P" "--perl-regexp"))
+          (setq grep-mode 'perl))
+         ((string= a "--no-perl-regexp")
+          (when (eq grep-mode 'perl) (setq grep-mode 'basic)))
          ((string= a "--topo-order") (setq ngit--rv-author-date-order nil ngit--rv-topo 'graph))
          ((string= a "--date-order") (setq ngit--rv-author-date-order nil ngit--rv-topo 'date))
          ((string= a "--author-date-order") (setq ngit--rv-author-date-order t ngit--rv-topo 'date))
@@ -4120,6 +4159,7 @@ cmd_whatchanged).")
                  (when (and terminator (not (and user (string= user ""))))
                    (unless missing-newline (ngit-graph-show-padding))
                    (ngit--emit (if ngit-diff--zero "\0" "\n")))))
+              (when ngit--rv-lines (ngit-log-line-show repo c))
               (when (and (or changes combined) ngit--ld-formats)
                 ;; log_tree_diff_flush: a separator after a verbose header,
                 ;; then the diff, each line behind the graph padding.

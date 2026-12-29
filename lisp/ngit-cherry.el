@@ -47,14 +47,15 @@
     (unless commit (ngit--die "fatal: unknown commit %s" name))
     commit))
 
-(defun ngit-cherry--walk (repo include exclude)
+(defun ngit-cherry--walk (repo include exclude &optional paths)
   "The non-merge commits of INCLUDE not reachable from EXCLUDE, oldest first.
-INCLUDE is a commit name in hex and EXCLUDE a list of them."
+INCLUDE is a commit name in hex and EXCLUDE a list of them.  PATHS, when
+non-nil, is a compiled log pathspec."
   ;; A fresh commit table, so that one walk's flags do not reach another.
   (let ((ngit--commit-table (make-hash-table :test 'equal))
         (ngit--rv-repo repo)
         (ngit--rv-commits nil) (ngit--rv-limited nil) (ngit--rv-first-parent nil)
-        (ngit--rv-paths nil) (ngit--rv-dense t) (ngit--rv-simplify-history t)
+        (ngit--rv-paths paths) (ngit--rv-dense t) (ngit--rv-simplify-history t)
         (ngit--rv-rewrite-parents nil) (ngit--rv-topo nil) (ngit--rv-max-age nil)
         (ngit--rv-min-age nil) (ngit--rv-min-parents 0) (ngit--rv-max-parents 1)
         (ngit--rv-grep nil) (ngit--rv-max-count -1) (ngit--rv-skip 0)

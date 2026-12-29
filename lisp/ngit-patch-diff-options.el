@@ -102,7 +102,9 @@
                     "--dirstat-by-file" "--cumulative" "--compact-summary"
                     "--no-compact-summary" "-M" "--find-renames"
                     "--no-renames" "-C" "--find-copies"
-                    "--find-copies-harder" "-p"))
+                    "--find-copies-harder" "--word-diff" "--color-words" "-p"))
+      (string-prefix-p "--word-diff=" arg)
+      (string-prefix-p "--color-words=" arg)
       (string-prefix-p "-U" arg)
       (string-prefix-p "--unified=" arg)
       (string-prefix-p "--full-index" arg)
@@ -271,6 +273,12 @@ diff_addremove do before rename detection."
    ((ngit-xdiff--whitespace-option arg)
     (push (ngit-xdiff--whitespace-option arg) ngit-xdiff--whitespace-options)
     (cons t args))
+   ((or (string= arg "--word-diff") (string-prefix-p "--word-diff=" arg)
+        (string= arg "--word-diff-regex")
+        (string-prefix-p "--word-diff-regex=" arg)
+        (string= arg "--color-words") (string-prefix-p "--color-words=" arg))
+    (require 'ngit-diff-options)
+    (ngit-diff-options--parse arg args "format-patch"))
    ((ngit-diff-format--shared-option-p arg)
     (when (string= arg "--check")
       (ngit--die "fatal: --check does not make sense"))

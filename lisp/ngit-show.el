@@ -217,8 +217,19 @@ marked so that log shows no commit among them; PATHS as in
     (nreverse out)))
 
 ;;;###autoload
+(declare-function ngit-log-line--run "ngit-log-line" (repo args))
+
 (defun ngit-cmd-show (repo args)
   "Display objects in command-line order, or walk an explicit range."
+  (if (seq-some (lambda (arg) (string-prefix-p "-L" arg))
+                (seq-take args (or (seq-position args "--") (length args))))
+      (progn (require 'ngit-log-line)
+             (ngit-log-line--run repo (if (member "--do-walk" args) (remove "--do-walk" args)
+                                        (cons "--no-walk" args))))
+    (ngit-show--objects repo args)))
+
+(defun ngit-show--objects (repo args)
+  "Run show with ARGS in REPO."
   (let ((ngit--attr-skip-index t)
         (opts nil) (objects nil) (paths nil) (diff-given nil) (dashdash nil)
         (ngit-show--resolved nil)

@@ -300,44 +300,15 @@ As in Git, a file does not come from a symbolic link or the reverse."
                 "\n")
     (when (aref origin 5) (ngit--emit "boundary\n"))))
 
-(defun ngit-blame--range-pos (spec lines start)
-  "Resolve a numeric or /regexp/ range endpoint, returning a one-based line."
-  (cond ((string= spec "") nil)
-        ((string-prefix-p "/" spec)
-         (let* ((case-fold-search nil)
-                (end (if (string-suffix-p "/" spec) (1- (length spec)) (length spec)))
-                (re (ngit--grep-re (substring spec 1 end) 'basic)) (i start) (found nil))
-           (while (and (< i (length lines)) (not found))
-             (when (string-match-p re (aref lines i)) (setq found (1+ i)))
-             (setq i (1+ i)))
-           (or found
-               (ngit--die "fatal: -L parameter '%s' starting at line %d: No match"
-                          (substring spec 1 end) (1+ start)))))
-        (t (string-to-number spec))))
-
-(defun ngit-blame--ranges (specs lines &optional path)
-  (let ((ranges nil) (anchor 0) (n (length lines)))
-    (dolist (spec specs)
-      (let* ((comma (if (string-prefix-p "/" spec)
-                        (let ((close (string-search "/," spec))) (and close (1+ close)))
-                      (string-search "," spec)))
-             (left (if comma (substring spec 0 comma) spec))
-             (right (and comma (substring spec (1+ comma))))
-             (a (or (ngit-blame--range-pos left lines anchor) 1))
-             (open (or (null right) (string= right "")))
-             (b (cond (open n)
-                      ((string-prefix-p "+" right) (+ a (string-to-number right) -1))
-                      ((string-prefix-p "-" right) (prog1 a (setq a (+ a (string-to-number right) 1))))
-                      (t (ngit-blame--range-pos
-                          right lines (if (string-prefix-p "/" right) a (1- a)))))))
-        (when (and (> a b) (not open)) (let ((tmp a)) (setq a b b tmp)))
-        (when (< a 1) (ngit--die "fatal: -L invalid line number: %d" a))
-        (when (and (< b 1) (not open)) (ngit--die "fatal: -L invalid line number: %d" b))
-        (when (> a n)
-          (ngit--die "fatal: file %s has only %d %s" (or path "") n
-                     (if (= n 1) "line" "lines")))
-        (push (cons (1- a) (min n b)) ranges) (setq anchor (min n b))))
-    (or ranges (list (cons 0 n)))))
+(defun ngit-blame--ranges (repo specs lines path)
+  "The ranges that SPECS, the arguments of -L, select in LINES of PATH."
+  (require 'ngit-line-range)
+  (let ((anchor 1))
+    (mapcar (lambda (spec)
+              (let ((range (ngit-line-range-parse repo spec path lines anchor)))
+                (setq anchor (1+ (cdr range)))
+                range))
+            (or specs '("")))))
 
 (declare-function ngit-cli-options--usage-error "ngit-cli-options" (command fmt &rest args))
 
@@ -684,7 +655,7 @@ As in Git, a file does not come from a symbolic link or the reverse."
                                            (1+ (ngit-default-abbrev repo))))
              (show-path nil) (seen (make-hash-table :test 'equal))
              (files (make-hash-table :test 'equal)) (metadata (make-hash-table :test 'equal)))
-        (dolist (range (ngit-blame--ranges (nreverse ranges) lines path))
+        (dolist (range (ngit-blame--ranges repo (nreverse ranges) lines path))
           (let ((i (car range)))
             (while (< i (cdr range))
               (unless (aref chosen i) (aset chosen i t) (push (cons i i) selected))
