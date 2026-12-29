@@ -11,14 +11,10 @@
 
 (defun ngit-fast-export--data (data &optional delimiter)
   (ngit--emit (format "data %d\n" (string-bytes data)) data
-              (when (or delimiter
-                        (not (and (> (length data) 0)
-                                  (= (aref data (1- (length data))) ?\n))))
-                "\n")))
+              (when delimiter "\n")))
 
 (defun ngit-fast-export--data-text (data)
-  (concat (format "data %d\n" (string-bytes data)) data
-          (unless (and (> (length data) 0) (= (aref data (1- (length data))) ?\n)) "\n")))
+  (concat (format "data %d\n" (string-bytes data)) data))
 
 (defun ngit-fast-export--tag-message (message mode oid)
   (if (not (string-match "-----BEGIN PGP SIGNATURE-----" message)) message
@@ -36,28 +32,33 @@
           (t (ngit--die "fatal: encountered signed tag %s; use --signed-tags=<mode> to handle it" oid)))))
 
 (defun ngit-fast-export--map-ref (ref refspecs)
-  (when ngit-fast-export--anonymize
-    (let* ((parts (split-string ref "/"))
-           (prefix (if (and (>= (length parts) 3) (equal (car parts) "refs"))
-                       (concat (nth 0 parts) "/" (nth 1 parts) "/") "")))
-      (setq ref (concat prefix "ref"
-                        (ngit-fast-export--anon-number ngit-fast-export--anon-refs ref)))))
-  (or (seq-some
-       (lambda (spec)
-         (let* ((split (string-match ":" spec))
-                (from (substring spec 0 split)) (to (substring spec (1+ split)))
-                (star (string-match "\\*" from))
-                (prefix (if star (substring from 0 star) from))
-                (suffix (if star (substring from (1+ star)) "")))
-           (when (and split (string-prefix-p prefix ref)
-                      (string-suffix-p suffix ref)
-                      (>= (length ref) (+ (length prefix) (length suffix))))
-             (concat (if star (substring to 0 (or (string-match "\\*" to) (length to))) to)
-                     (if star (substring ref (length prefix) (- (length ref) (length suffix))) "")
-                     (if (and star (string-match "\\*" to))
-                         (substring to (1+ (string-match "\\*" to))) "")))))
-       refspecs)
-      ref))
+  (let ((mapped
+         (or (seq-some
+              (lambda (spec)
+                (let* ((split (string-match ":" spec))
+                       (from (substring spec 0 split)) (to (substring spec (1+ split)))
+                       (star (string-match "\\*" from))
+                       (prefix (if star (substring from 0 star) from))
+                       (suffix (if star (substring from (1+ star)) "")))
+                  (when (and split (string-prefix-p prefix ref)
+                             (string-suffix-p suffix ref)
+                             (>= (length ref) (+ (length prefix) (length suffix))))
+                    (concat (if star (substring to 0 (or (string-match "\\*" to) (length to))) to)
+                            (if star (substring ref (length prefix) (- (length ref) (length suffix))) "")
+                            (if (and star (string-match "\\*" to))
+                                (substring to (1+ (string-match "\\*" to))) "")))))
+              refspecs)
+             ref)))
+    (if (not ngit-fast-export--anonymize) mapped
+      (let* ((parts (split-string mapped "/"))
+             (prefix (if (and (>= (length parts) 3) (equal (car parts) "refs"))
+                         (concat (nth 0 parts) "/" (nth 1 parts) "/") "")))
+        (concat prefix
+                (mapconcat
+                 (lambda (part)
+                   (concat "ref"
+                           (ngit-fast-export--anon-number ngit-fast-export--anon-refs part)))
+                 (if (string-empty-p prefix) parts (nthcdr 2 parts)) "/"))))))
 
 (defun ngit-fast-export--map-tag-name (name refspecs)
   (let ((ref (ngit-fast-export--map-ref (concat "refs/tags/" name) refspecs)))
@@ -438,9 +439,12 @@
   (unless (or (null tag-filter-mode) (member tag-filter-mode '("abort" "drop" "rewrite")))
     (ngit-fast-export--usage-error))
   (let ((bad (seq-find (lambda (a) (and (string-prefix-p "-" a)
-                                        (not (member a '("--all" "--reverse"
-                                                         "--topo-order" "--date-order"
-                                                         "--author-date-order"))))) args)))
+                                        (not (or (member a '("--all" "--reverse"
+                                                             "--topo-order" "--date-order"
+                                                             "--author-date-order" "--first-parent"
+                                                             "--no-merges" "--not" "--branches"
+                                                             "--tags"))
+                                                 (string-match-p "\\`-[0-9]+\\'" a))))) args)))
     (when bad (ngit-fast-export--usage-error)))
   (let* ((ngit-fast-export--no-data no-data)
          (ngit-fast-export--show-original-ids show-original-ids)
@@ -461,7 +465,10 @@
          (tag-info (cadr ref-info))
          (tag-name (caddr ref-info))
          (tag-target (nth 3 ref-info))
-         (all-refs (member "--all" args))
+         (export-all (member "--all" args))
+         (export-branches (or export-all (member "--branches" args)))
+         (export-tags (or export-all (member "--tags" args)))
+         (all-refs (or export-branches export-tags))
          (range-request (seq-some (lambda (arg) (string-match-p "\\.\\." arg)) args))
          (use-done-feature use-done-feature)
          (branch-tips nil)
@@ -482,22 +489,24 @@
     (setq ngit-fast-export--next-mark 0)
     (when use-done-feature (ngit--emit "feature done\n"))
     (when all-refs
-      (dolist (prefix '("refs/heads/" "refs/remotes/"))
-        (dolist (ref (ngit-list-refs repo prefix))
-          (let* ((name (car ref)) (hex (cadr ref))
-                 (object (ngit-read-object repo (ngit-unhex hex))))
-            (when (eq (car object) 'commit)
-              (push (cons name hex) branch-tips)))))
+      (when export-branches
+        (dolist (prefix '("refs/heads/" "refs/remotes/"))
+          (dolist (ref (ngit-list-refs repo prefix))
+            (let* ((name (car ref)) (hex (cadr ref))
+                   (object (ngit-read-object repo (ngit-unhex hex))))
+              (when (eq (car object) 'commit)
+                (push (cons name hex) branch-tips))))))
       (setq branch-tips (nreverse branch-tips))
-      (dolist (ref (ngit-list-refs repo "refs/tags/"))
-        (let* ((object (ngit-read-object repo (ngit-unhex (cadr ref))))
-               (tag (and (eq (car object) 'tag)
-                         (ngit-parse-commit (cdr object))))
-               (payload (and tag (ngit-fast-export--tag-payload repo tag)))
-               (target (if payload (cdr payload) (cadr ref)))
-               (target-object (ngit-read-object repo (ngit-unhex target))))
-          (when (eq (car target-object) 'commit)
-            (setq branch-tips (append branch-tips (list (cons (car ref) target)))))))
+      (when export-tags
+        (dolist (ref (ngit-list-refs repo "refs/tags/"))
+          (let* ((object (ngit-read-object repo (ngit-unhex (cadr ref))))
+                 (tag (and (eq (car object) 'tag)
+                           (ngit-parse-commit (cdr object))))
+                 (payload (and tag (ngit-fast-export--tag-payload repo tag)))
+                 (target (if payload (cdr payload) (cadr ref)))
+                 (target-object (ngit-read-object repo (ngit-unhex target))))
+            (when (eq (car target-object) 'commit)
+              (setq branch-tips (append branch-tips (list (cons (car ref) target))))))))
       (dolist (entry branch-tips)
         (let ((pending (list (cons (cdr entry) 0)))
               (seen (make-hash-table :test 'equal)))
@@ -532,7 +541,7 @@
                     (max ngit-fast-export--next-mark (string-to-number (substring mark 1)))))))))
     ;; fast-export --all streams blobs referenced directly by tags before the
     ;; commit walk, so later tree entries reuse those marks in the same order.
-    (when all-refs
+    (when export-tags
       (dolist (ref (ngit-list-refs repo "refs/tags/"))
         (let* ((object (ngit-read-object repo (ngit-unhex (cadr ref))))
                (tag (and (eq (car object) 'tag)
@@ -697,6 +706,7 @@
         (ngit--emit "\n")
         (ngit-fast-export--progress-object))))
     (when all-refs
+      (when export-tags
       (dolist (ref (ngit-list-refs repo "refs/tags/"))
         (let* ((name (car ref))
                (oid (cadr ref))
@@ -738,7 +748,7 @@
                              "\nfrom " mark "\n\n"))
                 ((not tag)
                  (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
-                             "\nfrom " ngit-hash-null "\n\n")))))
+                             "\nfrom " ngit-hash-null "\n\n"))))))
       (dolist (entry (if path-items (reverse branch-tips) branch-tips))
         (let* ((ref (car entry)) (hex (cdr entry))
               (tag-ref-p (string-prefix-p "refs/tags/" ref))
@@ -754,6 +764,7 @@
                            (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
+      (when export-tags
       (dolist (record (nreverse all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (message (ngit-fast-export--tag-message
@@ -774,7 +785,7 @@
                                     (ngit-header tag "tagger")) "\n"))
           (ngit--emit (ngit-fast-export--data-text message)
                      (when (and (> (length message) 0)
-                                (= (aref message (1- (length message))) ?\n)) "\n")))))
+                                (= (aref message (1- (length message))) ?\n)) "\n"))))))
       (when all-tag-error
         (let ((oid (car all-tag-error)) (tag (cadr all-tag-error))
               (name (caddr all-tag-error)))
@@ -865,9 +876,9 @@
                               (if imported-commit-marks
                                   (let ((existing (nreverse imported-commit-marks)))
                                     (append (list (car existing))
-                                            ngit-fast-export--new-commit-marks
+                                            (nreverse ngit-fast-export--new-commit-marks)
                                             (cdr existing)))
-                                ngit-fast-export--new-commit-marks))))
+                                (nreverse ngit-fast-export--new-commit-marks)))))
     (when use-done-feature (ngit--emit "done\n"))
     0)))
 
