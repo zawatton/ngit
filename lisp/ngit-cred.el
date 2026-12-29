@@ -56,6 +56,16 @@
         (princ (concat key "=" (ngit-credential--safe (cdr entry)) "\n")))))
   nil)
 
+(defun ngit-cred--prompt-disabled (context)
+  "Report Git's terminal-disabled prompt error for credential CONTEXT."
+  (when (equal (getenv "GIT_TERMINAL_PROMPT") "0")
+    (let* ((parts (aref context 0))
+           (fields (aref context 1))
+           (prompt (if (assoc "username" fields) "Password" "Username"))
+           (url (concat (car parts) "://" (cadr parts))))
+      (ngit--die-with 128 "fatal: could not read %s for '%s': terminal prompts disabled"
+                      prompt url))))
+
 (defun ngit-cmd-credential (_repo args)
   "Run credential plumbing ARGS."
   (cond
@@ -65,7 +75,11 @@
     (let* ((operation (car args)) (fields (ngit-cred--read-request))
            (context (ngit-cred--context fields)))
       (cond ((equal operation "fill")
-             (ngit-credential-fill context)
+             (condition-case err
+                 (ngit-credential-fill context)
+               (ngit-credential-error
+                (ngit-cred--prompt-disabled context)
+                (signal (car err) (cdr err))))
              (ngit-cred--print-context context))
             ((equal operation "approve") (ngit-credential-approve context))
             ((equal operation "reject") (ngit-credential-reject context)))
