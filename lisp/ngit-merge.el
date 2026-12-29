@@ -332,7 +332,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (ngit--emit-stat (ngit--stat-entries repo changes))
     (ngit--emit-summary changes)))
 
-(defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup)
+(defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup sign-option sign-key)
   "Write an automatic merge commit and update HEAD.
 REMOTE is a commit or a list of commits."
   (let* ((message (if (or edit (equal cleanup "verbatim")) message (ngit-stripspace message)))
@@ -388,8 +388,14 @@ REMOTE is a commit or a list of commits."
                        (mapconcat (lambda (p) (concat "\nparent " p))
                                   (if ngit-merge--drop-head remotes (cons head remotes)) "")
                        "\nauthor " author "\ncommitter " committer "\n\n" message))
+             (body (if (if (eq sign-option 'no) nil
+                         (or (eq sign-option 'yes)
+                             (ngit-config-bool repo "commit.gpgSign" nil)))
+                       (progn (require 'ngit-sign)
+                              (ngit-sign--commit-data repo data sign-key 'merge))
+                     data))
              (hex (ngit-hex (ngit-write-object
-                             repo "commit" (ngit-i18n-commit-object repo data)))))
+                             repo "commit" (ngit-i18n-commit-object repo body)))))
         (ngit-update-head repo hex head committer
                           (concat action ": Merge made by the '" ngit-merge--strategy "' strategy."))
         (ngit-commit-clear-merge-state repo nil t)
@@ -540,7 +546,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
         (abort nil) (continue nil) (explicit-commit nil) (snapshot nil) (names nil)
-        (no-verify nil) (verify-signatures (ngit-config-bool repo "merge.verifySignatures" nil))
+         (no-verify nil) (verify-signatures (ngit-config-bool repo "merge.verifySignatures" nil))
+        (sign-option nil) (sign-key nil)
         (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
         (strategy nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil))
@@ -549,7 +556,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
       (cond ((equal config "false") (setq ff 'no))
             ((equal config "only") (setq ff 'only))))
     (while args
-      (setq args (ngit--short-options args "merge" "qnev" "msFX" nil))
+      (setq args (ngit--short-options args "merge" "qnev" "msFX"
+                                     '((?S . "--gpg-sign"))))
       (let ((a (pop args)))
         (cond
          ((member a '("-q" "--quiet")) (setq quiet t))
@@ -612,6 +620,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
          ((string= a "--verify") (setq no-verify nil))
          ((string= a "--verify-signatures") (setq verify-signatures t))
          ((string= a "--no-verify-signatures") (setq verify-signatures nil))
+         ((member a '("-S" "--gpg-sign")) (setq sign-option 'yes sign-key nil))
+         ((string-prefix-p "-S" a) (setq sign-option 'yes sign-key (substring a 2)))
+         ((string-prefix-p "--gpg-sign=" a)
+          (setq sign-option 'yes sign-key (substring a (length "--gpg-sign="))))
+         ((string= a "--no-gpg-sign") (setq sign-option 'no sign-key nil))
          ((string= a "--rerere-autoupdate") (setq rerere t))
          ((string= a "--no-rerere-autoupdate") (setq rerere 'no))
          ((string= a "--no-edit") (setq edit nil))
@@ -819,6 +832,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              repo head remote (plist-get result :tree) conflicts conflicted message ours
              (list :strategy (if (equal strategy "recursive") strategy "ort")
                    :no-ff (eq ff 'no) :squash squash :no-commit no-commit
+                   :sign-option sign-option :sign-key sign-key
                    :quiet quiet :stat stat :no-verify no-verify :edit edit :cleanup cleanup
                    :rerere rerere :name name))))))))))))
 
@@ -855,7 +869,9 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
             (ngit--emit "When finished, apply stashed changes with `git stash pop`\n")))
       (if (not (ngit--merge-commit repo head remotes tree message name no-ff
                                    (plist-get options :no-verify) (plist-get options :edit)
-                                   (plist-get options :cleanup)))
+                                   (plist-get options :cleanup)
+                                   (plist-get options :sign-option)
+                                   (plist-get options :sign-key)))
           (progn
             (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
             1)
