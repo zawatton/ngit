@@ -384,24 +384,23 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 (defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size all delete)
   "Write reachable and unexpired unreachable objects to separate packs."
   (let* ((reachable-all (ngit-maint--reachable repo t))
-         ;; Cruft repacking always folds already packed objects back into the
-         ;; reachable and cruft outputs.  Without this, a repository that has
-         ;; no loose objects would incorrectly treat `--cruft' as a no-op.
          (all-oids (ngit-maint--filter-repack-oids repo (ngit-pack-all-oids repo)))
          (reachable-set (make-hash-table :test 'equal))
          (reachable (seq-filter (lambda (hex) (member hex reachable-all)) all-oids))
-         (seen (make-hash-table :test 'equal))
+         (loose-set (make-hash-table :test 'equal))
          (old (ngit-maint--pack-files repo))
          (base (expand-file-name "objects/pack/pack" (ngit-repo-commondir repo)))
          new sha)
-    (dolist (hex all-oids) (puthash hex t reachable-set))
+    (dolist (hex reachable-all) (puthash hex t reachable-set))
+    (dolist (hex (ngit-pack-loose-oids repo)) (puthash hex t loose-set))
     (unless ngit-maint--pack-kept-objects
       (let ((filtered (ngit-maint--without-protected-packs repo reachable)))
         (setq reachable filtered all-oids
               (seq-filter (lambda (hex) (gethash hex reachable-set))
                           (ngit-maint--without-protected-packs repo all-oids)))))
-    (dolist (hex reachable) (puthash hex t seen))
-    (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex seen))) all-oids))
+    (unless all
+      (setq reachable (seq-filter (lambda (hex) (gethash hex loose-set)) reachable)))
+    (let* ((unreachable (seq-filter (lambda (hex) (not (gethash hex reachable-set))) all-oids))
            (mtimes (ngit-maint--object-mtimes repo unreachable (floor (float-time))))
            (cruft (seq-filter (lambda (hex) (> (gethash hex mtimes 0) cutoff)) unreachable))
            (batches (ngit-maint--cruft-batches repo cruft max-size)))
@@ -665,10 +664,10 @@ have to cross objects that were only promised."
                         (ngit-maint--expiry (or cruft-expiration unpack-unreachable)
                                             (floor (float-time))))))
       (cond
-       (geometric
+       ((and geometric (not cruft-expiration))
         (require 'ngit-multi-pack-index)
         (ngit-cmd-multi-pack-index repo (list "repack" (concat "--batch-size=" (number-to-string geometric)))))
-       (cruft
+       ((or cruft cruft-expiration)
         (ngit-maint--repack-cruft repo (or cutoff 0) quiet window depth nil all delete))
        ((eq all-mode 'unpack)
         (ngit-maint--repack-no-cruft repo (or cutoff -1) quiet window depth delete))
