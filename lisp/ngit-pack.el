@@ -732,6 +732,79 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 (defvar ngit-pack--no-reuse-objects nil
   "Non-nil when pack writing must materialize existing packed objects.")
 
+(defvar ngit-pack--ordered-reuse nil
+  "Compressed source records used when writing explicit object order.")
+
+(defun ngit-pack--plan-ordered-reuse (oids sources)
+  "Return OIDS in delta-family order and reusable source records from SOURCES.
+SOURCES maps each selected name to the pack that supplies it."
+  (let ((packs (make-hash-table :test 'eq))
+        (records (make-hash-table :test 'equal))
+        (children (make-hash-table :test 'equal))
+        (seen (make-hash-table :test 'equal))
+        ordered)
+    (dolist (oid oids) (puthash (gethash oid sources) t packs))
+    (maphash
+     (lambda (pack _)
+       (ngit-pack--validate-source pack)
+       (let* ((path (aref pack 0))
+              (end (- (ngit-native-file-size path) ngit-hash-raw))
+              (entries (sort (ngit-pack--idx-info pack)
+                             (lambda (a b) (> (aref a 2) (aref b 2)))))
+              (by-offset (make-hash-table :test 'eql)))
+         (dolist (entry entries) (puthash (aref entry 2) (aref entry 3) by-offset))
+         (dolist (entry entries)
+           (let ((offset (aref entry 2)) (oid (aref entry 3)))
+             (when (eq pack (gethash oid sources))
+               (let* ((header (ngit-pack--parse-header path offset))
+                      (type (aref header 0))
+                      (base (pcase type
+                              ('ofs-delta (gethash (aref header 3) by-offset))
+                              ('ref-delta (ngit-hex (aref header 3)))))
+                      (delta (memq type '(ofs-delta ref-delta))))
+                 (when (or (not delta) (gethash base sources))
+                   (puthash oid (vector path offset end header base (aref entry 1)) records))))
+             (setq end offset)))))
+     packs)
+    (dolist (oid (reverse oids))
+      (when-let* ((raw (gethash oid records))
+                  (base (aref raw 4)))
+        (push oid (gethash base children))))
+    (dolist (oid oids)
+      (unless (gethash oid seen)
+        (let ((root oid) (ancestors (make-hash-table :test 'equal)) raw)
+          (while (and (not (gethash root seen))
+                      (setq raw (gethash root records))
+                      (aref raw 4))
+            (when (gethash root ancestors) (error "fatal: delta cycle in pack"))
+            (puthash root t ancestors)
+            (setq root (aref raw 4)))
+          (let ((queue (list (if (gethash root seen) oid root))))
+            (while queue
+              (let ((next (pop queue)))
+                (unless (gethash next seen)
+                  (puthash next t seen)
+                  (push next ordered)
+                  (setq queue (nconc queue (copy-sequence (gethash next children)))))))))))
+    (cons (nreverse ordered) records)))
+
+(defun ngit-pack--emit-ordered-reuse (fd hex position offsets)
+  (when-let* ((raw (gethash hex ngit-pack--ordered-reuse)))
+    (let* ((path (aref raw 0)) (start (aref raw 1)) (end (aref raw 2))
+           (header (aref raw 3)) (base (aref raw 4))
+           (len (- end start)) (crc (aref raw 5)))
+      (if (null base)
+          (ngit-pack--copy-range path fd start len)
+        (let* ((base-offset (gethash base offsets))
+               (head (concat (ngit-pack--entry-header 'ofs-delta (aref header 1))
+                             (ngit-pack--ofs-bytes (- position base-offset))))
+               (payload (aref header 2))
+               (size (- end payload)))
+          (ngit-pack--write-bytes fd head)
+          (setq crc (ngit-pack--copy-range path fd payload size (ngit-pack--crc-bytes head))
+                len (+ (length head) size))))
+      (list (vector (ngit-unhex hex) crc position) nil len))))
+
 (defun ngit-pack-write (repo hex-list base-name &optional window depth trusted destination)
   "Pack HEX-LIST and write BASE-NAME-SHA.pack/.idx; return SHA.
 WINDOW defaults to 10 and DEPTH to 50.  The exact unique input set is
@@ -771,6 +844,7 @@ for one whose index is not needed either."
           (setq ngit-pack--hash-stream (ngit-pack--sha1-stream-open))
           (ngit-pack--write-bytes fd (concat "PACK" (ngit-pack--u32 2) (ngit-pack--u32 count)))
           (dolist (pack (when (and ordered (not ngit-pack--loose-only)
+                                  (not ngit-pack--ordered-reuse)
                                   (not ngit-pack--no-reuse-objects))
                           (let ((packs (ngit--all-packs repo)))
                             (if small-set
@@ -947,14 +1021,17 @@ for one whose index is not needed either."
           ;; Objects not owned by a source pack (normally loose objects).
           (dolist (hex ordered)
             (unless (gethash hex out-offset)
-              ;; Every pack index has already been visited.  An unwritten
-              ;; object must therefore be loose; avoid searching all packs
-              ;; twice before reading it.
-              (let* ((path (ngit--find-loose-path repo hex))
-                     (obj (if ngit-pack--no-reuse-objects
-                              (ngit-read-object repo (ngit-unhex hex))
-                            (and path (ngit--read-loose repo hex path))))
-                     (r (or (and (not ngit-pack--no-reuse-objects)
+              ;; The ordinary path has already visited every pack index.
+              ;; Ordered writes may still need to materialize a packed delta
+              ;; whose base was excluded.
+              (let* ((raw (and ngit-pack--ordered-reuse
+                               (ngit-pack--emit-ordered-reuse fd hex position out-offset)))
+                     (materialize (or ngit-pack--ordered-reuse ngit-pack--no-reuse-objects))
+                     (path (unless materialize (ngit--find-loose-path repo hex)))
+                     (obj (unless raw
+                            (if materialize (ngit-read-object repo (ngit-unhex hex))
+                              (and path (ngit--read-loose repo hex path)))))
+                     (r (or raw (and (not materialize)
                                  (ngit-pack--emit-large-loose
                                   fd hex path position level))
                             (cond
@@ -964,7 +1041,8 @@ for one whose index is not needed either."
                              (t
                               (ngit-pack--emit-materialized
                                fd repo hex position recent window depth level obj))))))
-                (push (car r) records) (push (cadr r) recent)
+                (push (car r) records)
+                (when (cadr r) (push (cadr r) recent))
                 (when (> (length recent) window) (setq recent (butlast recent)))
                 (puthash hex position out-offset)
                 (setq position (+ position (nth 2 r))))))

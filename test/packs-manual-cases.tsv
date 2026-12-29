@@ -205,3 +205,5 @@ index-pack-stdin-existing-output	index-pack --stdin present.pack	preserve an exi
 index-pack-stdin-missing-output	index-pack --stdin -o absent/output.idx target.pack	leave the received pack when the explicit index directory is missing
 index-pack-strict-missing	index-pack --strict .git/objects/pack/truncated.pack	reject a packed tree with a missing child object
 index-pack-strict-malformed	index-pack --strict .git/objects/pack/truncated.pack	reject a truncated packed tree object
+midx-repack-oid-order	multi-pack-index repack --batch-size=0	write selected entries in object name order across source packs
+midx-repack-delta-order	multi-pack-index repack --batch-size=0	retain compressed entries and put selected delta bases before their children

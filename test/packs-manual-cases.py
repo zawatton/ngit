@@ -222,8 +222,18 @@ def main():
             prepare_graph(ref, case)
             prepare_graph(ngit, case)
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
+        if case == "midx-repack-delta-order":
+            data = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(128))
+            for repo in (ref, ngit):
+                base = run(GIT, repo, ["hash-object", "-w", "--stdin"], data)
+                base.check_returncode()
+                target = run(GIT, repo, ["hash-object", "-w", "--stdin"], data + b"related\n")
+                target.check_returncode()
+                run(GIT, repo, ["-c", "pack.compression=1", "pack-objects", "--delta-base-offset",
+                                ".git/objects/pack/pack"], base.stdout + target.stdout).check_returncode()
+                run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
         if case in ("midx-preferred-noop", "midx-bitmap-keep", "midx-bitmap-upgrade",
-                    "midx-expire-bitmap-noop"):
+                    "midx-expire-bitmap-noop", "midx-repack-oid-order"):
             opts = ["--bitmap"] if case in ("midx-bitmap-keep", "midx-expire-bitmap-noop") else []
             run(GIT, ref, ["multi-pack-index", "write", *opts]).check_returncode()
             run(GIT, ngit, ["multi-pack-index", "write", *opts]).check_returncode()
