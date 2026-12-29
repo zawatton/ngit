@@ -219,6 +219,10 @@ def main():
                 payload = b"".join(f"sample line {i:03d}\n".encode() for i in range(120))
                 for size in (700, 1100, 1700):
                     run(GIT, repo, ["hash-object", "-w", "--stdin"], payload[:size]).check_returncode()
+        if case == "repack-island-layout":
+            for repo in (ref, ngit):
+                run(GIT, repo, ["repack", "-adq"]).check_returncode()
+                run(GIT, repo, ["prune", "--expire=now"]).check_returncode()
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

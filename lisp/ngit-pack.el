@@ -723,6 +723,9 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
 
 (defvar ngit-pack--loose-only nil
   "Non-nil when the caller has verified every selected object is loose.")
+(defvar ngit-pack--entry-ranks nil
+  "Preferred output positions when relaying entries from an input pack.")
+
 (defvar ngit-pack--no-reuse-deltas nil
   "Recompute delta entries even when reusing compressed full objects.")
 
@@ -827,7 +830,7 @@ for one whose index is not needed either."
                         (setq position (+ position (nth 2 r))))))))
                ;; Whole-pack bulk path.  All raw entry bytes and OFS distances
                ;; remain identical after a constant offset translation.
-               ((and (> chosen-count 0) (= chosen-count (aref pack 2)))
+               ((and (not ngit-pack--entry-ranks) (> chosen-count 0) (= chosen-count (aref pack 2)))
                 (let* ((path (aref pack 0))
                        (body (- (ngit-native-file-size path) (+ 12 ngit-hash-raw)))
                        (shift (- position 12)))
@@ -871,6 +874,12 @@ for one whose index is not needed either."
                                 (push cur chosen)))
                             (setq xs (cdr xs))))
                         (setq chosen (nreverse chosen))
+                        (when ngit-pack--entry-ranks
+                          (setq chosen
+                                (sort chosen
+                                      (lambda (a b)
+                                        (< (gethash (aref a 3) ngit-pack--entry-ranks count)
+                                           (gethash (aref b 3) ngit-pack--entry-ranks count))))))
                         (dolist (info chosen)
                           (let* ((hex (aref info 3))
                                  (old (aref info 2))

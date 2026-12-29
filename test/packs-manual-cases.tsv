@@ -165,3 +165,4 @@ graph-replace-damaged	commit-graph write --reachable --split	replace a damaged g
 graph-verify-damaged	commit-graph verify --no-progress	invalid fanout takes precedence over the checksum
 maint-loose-delta	maintenance run --task=loose-objects	pathless pack uses reference deltas from larger bases before smaller objects
 repack-filter-incremental	repack --filter=blob:none -q	incremental filtering also writes a pack from old objects
+repack-island-layout	repack -i --cruft --write-midx -q	relay compressed entries when the island walk changes pack order
