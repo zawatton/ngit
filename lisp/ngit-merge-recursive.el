@@ -44,7 +44,10 @@
             (ngit-merge-trees repo base-tree ours-tree theirs-tree
                               (ngit-abbrev repo head-hex)
                               (ngit-abbrev repo remote-hex)))
-      (ngit-merge-apply repo result ours-tree)
+      ;; The standalone helper is invoked after its caller has staged the
+      ;; common base. Refuse an ordinary branch checkout whose index is still
+      ;; the head tree, as git-merge-recursive does.
+      (ngit-merge-apply repo result base-tree nil 128)
       (if (or (plist-get result :conflicts) (plist-get result :conflicted)) 1 0))))
 
 (defun ngit-cmd-merge-recursive (repo args)
