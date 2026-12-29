@@ -837,7 +837,7 @@
                            (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
-      (when export-tags
+      (when (and export-tags (not (and path-items all-tag-error)))
       (dolist (record
                (seq-remove
                 (lambda (record)
