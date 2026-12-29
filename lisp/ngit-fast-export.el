@@ -702,7 +702,7 @@
                       "-----BEGIN PGP SIGNATURE-----"
                       (ngit-fast-export--message outer-tag reencode oid)))
             (setq all-signed-tag-error (or all-signed-tag-error (cons oid outer-tag))))
-          (when (and (or nested-tag (and path-items (not exact-mark)))
+          (when (and (or nested-tag (and path-items (not mark)))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
             (setq all-tag-error (cons oid tag)))
           (cond ((and tag
@@ -712,7 +712,8 @@
                       (or exact-mark (equal tag-filter-mode "rewrite")))
                  (push (list tag oid target (if (equal tag-filter-mode "rewrite")
                                                 (or mark target) exact-mark)
-                             (and outer-tag (ngit-header outer-tag "tag")))
+                             (and outer-tag (ngit-header outer-tag "tag"))
+                             (substring name 10))
                        all-tag-records))
                  ((and (not tag) mark)
                  (ngit--emit "reset " (ngit-fast-export--map-ref name refspecs)
@@ -743,7 +744,7 @@
                          signed-tags oid)))
           (ngit-fast-export--progress-object)
           (ngit--emit "tag " (ngit-fast-export--map-tag-name
-                              (or (nth 4 record) (ngit-header tag "tag")) refspecs) "\n")
+                              (or (nth 4 record) (ngit-header tag "tag") (nth 5 record)) refspecs) "\n")
           (when mark-tags
             (ngit--emit "mark :" (number-to-string
                                    (cl-incf ngit-fast-export--next-mark)) "\n"))
@@ -819,7 +820,8 @@
                                   (ngit-fast-export--parent-mark
                                    repo path-commit-mark tag-target))
                              (gethash tag-target commit-mark)))))
-      (when (and tag-mark (not tag-info) (not (gethash tag-target new-commit-ids))
+      (when (and tag-mark destination-ref (not tag-info)
+                 (not (gethash tag-target new-commit-ids))
                  (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
                                emitted-refs)))
         (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs) "\nfrom "
