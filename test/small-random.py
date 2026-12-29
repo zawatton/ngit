@@ -341,6 +341,9 @@ def command_case(rng, root, number, commands, forced=None):
         args = rng.choice([["--format=%(path)"],
                            ["--format=%(path)|%(stage)|%(objectmode)|%(objectname)"],
                            ["--format", "%(objecttype) %(path)"],
+                           ["--format=%(objectsize) %(objectsize:padded) %(path)"],
+                           ["--format=%(eolinfo:index) %(eolinfo:worktree) %(eolattr) %(path)"],
+                           ["--format=%(path)%x41%%"],
                            ["--format=%(unknown)"]])
     elif command == "name-rev-all":
         args = rng.choice([["--all"], ["--name-only", "--all"]])
