@@ -617,12 +617,17 @@ have to cross objects that were only promised."
          ((string-prefix-p "-" a)
           (ngit--die-with 129 "error: unsupported repack option %s" a))
          (t (ngit--die-with 129 "usage: git repack [<options>]")))))
+    (when (and keep-unreachable cruft)
+      (ngit--die-with
+       128 (if (eq all-mode 'unpack)
+               "fatal: options '-A', '-k/--keep-unreachable', and '--cruft' cannot be used together"
+             "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together")))
+    (when (and geometric write-bitmap)
+      (ngit--die-with 128 "fatal: Incremental repacks are incompatible with bitmap indexes.  Use\n--no-write-bitmap-index or disable the pack.writeBitmaps configuration."))
     (when (and keep-unreachable (or (eq all-mode 'unpack) unpack-unreachable))
       (ngit--die-with 128 "fatal: options '-A' and '-k/--keep-unreachable' cannot be used together"))
     (when (and cruft (eq all-mode 'unpack))
       (ngit--die-with 128 "fatal: options '-A' and '--cruft' cannot be used together"))
-    (when (and keep-unreachable cruft)
-      (ngit--die-with 128 "fatal: options '-k/--keep-unreachable' and '--cruft' cannot be used together"))
     (when (and geometric all)
       (ngit--die-with 128 "fatal: options '--geometric' and '-A/-a' cannot be used together"))
     (when (and geometric cruft)
@@ -637,9 +642,7 @@ have to cross objects that were only promised."
     (let* ((packdir (expand-file-name "pack" (ngit--objects-dir repo)))
            (midx-path (expand-file-name "multi-pack-index" packdir))
            (had-midx (file-exists-p midx-path))
-           (had-bitmap (and had-midx
-                            (directory-files packdir nil
-                                             "\\`multi-pack-index-.*\\.bitmap\\'")))
+           (old-pack-files (directory-files packdir nil "\\.pack\\'" t))
            (ngit-maint--gc-reachable nil)
            (ngit-maint--pack-kept-objects pack-kept-objects)
            (ngit-maint--keep-unreachable keep-unreachable)
@@ -672,10 +675,18 @@ have to cross objects that were only promised."
                                    (ngit-pack-write repo nil base 10 50))))
           (ngit-pack--write-reverse-index repo (concat empty-pack ".idx"))))
       (ignore window-memory threads max-pack-size delta-islands)
-      (when (and (or write-midx had-midx) (ngit-repo-packs repo))
-        (require 'ngit-multi-pack-index)
-        (ngit-cmd-multi-pack-index
-         repo '("write")))
+      (let ((current-pack-files (directory-files packdir nil "\\.pack\\'" t)))
+        (cond
+         ((and write-midx current-pack-files)
+          (require 'ngit-multi-pack-index)
+          (ngit-cmd-multi-pack-index repo '("write")))
+         ((and had-midx (not (equal old-pack-files current-pack-files)))
+          ;; A changed pack set invalidates the old MIDX unless the caller
+          ;; asked repack to write a replacement explicitly.
+          (when (file-exists-p midx-path) (ngit-delete-file midx-path))
+          (dolist (path (directory-files packdir t
+                                         "\\`multi-pack-index-.*\\.bitmap\\'"))
+            (ngit-delete-file path)))))
     (unless no-server-info
       (require 'ngit-update-server-info)
       (let* ((objects (ngit--objects-dir repo))
@@ -1268,7 +1279,10 @@ have to cross objects that were only promised."
 
 (defun ngit-cmd-gc (repo args)
   (let ((auto nil) (quiet nil) (prune nil) (keep-largest nil) (cruft nil)
-        (cruft-set nil) (max-cruft-size nil) (now (floor (float-time))))
+        (cruft-set nil) (max-cruft-size nil) (now (floor (float-time)))
+        (had-midx (file-exists-p
+                   (expand-file-name "pack/multi-pack-index"
+                                     (ngit--objects-dir repo)))))
     (dolist (a args)
       (cond ((string= a "--auto") (setq auto t))
             ((member a '("-q" "--quiet")) (setq quiet t))
@@ -1348,6 +1362,9 @@ have to cross objects that were only promised."
                   (ngit-maint--prune repo cutoff nil nil nil ngit-maint--gc-reachable))))))
           (require 'ngit-update-server-info)
           (ngit-cmd-update-server-info repo nil)
+          (when (and had-midx (ngit-repo-packs repo))
+            (require 'ngit-multi-pack-index)
+            (ngit-cmd-multi-pack-index repo '("write")))
           (when (ngit-rerere-enabled-p repo)
             (require 'ngit-rerere)
             (ngit-rerere-gc repo))
