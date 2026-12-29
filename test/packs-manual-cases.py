@@ -224,6 +224,14 @@ def main():
         if case in ("maint-strategy-unscheduled", "maint-schedule-hourly"):
             for repo in (ref, ngit):
                 run(GIT, repo, ["config", "maintenance.strategy", "incremental"]).check_returncode()
+        if case == "maint-auto-all-packs-indexed":
+            for repo in (ref, ngit):
+                run(GIT, repo, ["pack-objects", ".git/objects/pack/pack"],
+                    head + b"\n").check_returncode()
+                run(GIT, repo, ["multi-pack-index", "write",
+                                "--preferred-pack=" + commit_pack]).check_returncode()
+                run(GIT, repo, ["config", "maintenance.incremental-repack.auto",
+                                "1"]).check_returncode()
         if case == "unpack-cruft-object":
             for repo in (ref, ngit):
                 run(GIT, repo, ["hash-object", "-w", "--stdin"], b"abc").check_returncode()

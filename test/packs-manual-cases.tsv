@@ -183,3 +183,4 @@ unpack-cruft-object	unpack-objects -q	write a loose copy of an object already in
 graph-fsck-tree	fsck --full	verify the commit graph root tree against the commit object
 graph-fsck-connectivity	fsck --connectivity-only	verify the commit graph even in connectivity-only mode
 graph-fsck-disabled	fsck --full	skip commit graph verification when core.commitGraph is false
+maint-auto-all-packs-indexed	maintenance run --auto --task=incremental-repack	skip when no pack lies outside the multi-pack-index

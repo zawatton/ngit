@@ -63,7 +63,15 @@
            (and (> threshold 0) (>= (length (ngit-pack-loose-oids repo t)) threshold)))))
     ("incremental-repack"
      (let ((threshold (ngit-maintenance--threshold repo task 10)))
-       (or (< threshold 0) (and (> threshold 0) (>= (length (ngit-repo-packs repo)) threshold)))))
+       (or (< threshold 0)
+           (and (> threshold 0)
+                (let* ((midx (ngit--midx-table repo))
+                       (indexed (and midx (aref midx 0))))
+                  (>= (seq-count
+                       (lambda (pack)
+                         (not (member (file-name-nondirectory (aref pack 1)) indexed)))
+                       (ngit-repo-packs repo))
+                      threshold))))))
     ("commit-graph"
      (let ((threshold (ngit-maintenance--threshold repo task 100)))
        (or (< threshold 0)
