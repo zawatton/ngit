@@ -98,6 +98,7 @@ def unpack_inputs():
     trailer = hashlib.sha1(body).digest()
     damaged = header + first[:-1] + bytes([first[-1] ^ 1]) + last
     return {
+        "unpack-cruft-object": body + trailer,
         "unpack-recover-checksum": damaged + hashlib.sha1(damaged).digest(),
         "unpack-prefix": header + first + last[:-4],
         "unpack-no-trailer": body,
@@ -220,6 +221,11 @@ def main():
         if case in ("maint-strategy-unscheduled", "maint-schedule-hourly"):
             for repo in (ref, ngit):
                 run(GIT, repo, ["config", "maintenance.strategy", "incremental"]).check_returncode()
+        if case == "unpack-cruft-object":
+            for repo in (ref, ngit):
+                run(GIT, repo, ["hash-object", "-w", "--stdin"], b"abc").check_returncode()
+                run(GIT, repo, ["repack", "--cruft", "-d", "-q"]).check_returncode()
+                assert list(Path(repo, ".git", "objects", "pack").glob("*.mtimes"))
         if case == "verify-pack-missing-idx":
             for repo in (ref, ngit):
                 packdir = Path(repo, ".git", "objects", "pack")

@@ -179,3 +179,4 @@ graph-verify-tree	commit-graph verify --no-progress	report a mismatched root tre
 graph-pack-invalid-revision	pack-objects --revs -q --stdout	reject invalid stdin revision before consulting corrupt graph
 midx-expire-bitmap-noop	multi-pack-index expire	keep the index and bitmap when every pack owns objects
 unpack-recover-checksum	unpack-objects -r -q	recover a later object after a bad zlib checksum
+unpack-cruft-object	unpack-objects -q	write a loose copy of an object already in a cruft pack
