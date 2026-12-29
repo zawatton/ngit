@@ -87,9 +87,7 @@
               (ngit--die "fatal: unable to read crc %d/%d"
                          (max 0 (/ (- len names-end) 4)) count))
             (when (< len offset-end)
-              (ngit--die (if (= hash-size 32)
-                            "fatal: unable to read 32b offset %d/%d"
-                          "fatal: unable to read offset %d/%d")
+              (ngit--die "fatal: unable to read 32b offset %d/%d"
                          (max 0 (/ (- len crc-end) 4)) count)))
           (while (< i count)
             (let ((word (ngit-show-index--u32 data (+ offset-at (* i 4)))))
