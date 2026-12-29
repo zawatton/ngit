@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Compare commit-tree OpenPGP signing against Git on random inputs.
+
+Usage: sign-random.py NGIT --seeds S[,S2|A-B] [--seconds N] [--keep]
+"""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+
+def run(argv, cwd, env):
+    p = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def snapshot(repo):
+    result = {}
+    gitdir = os.path.join(repo, ".git")
+    for root, dirs, files in os.walk(gitdir):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, gitdir)
+            if rel.startswith("objects/") or rel.startswith("refs/") or rel in ("HEAD", "packed-refs", "index"):
+                with open(path, "rb") as f:
+                    data = f.read()
+                result[".git/" + rel] = zlib.decompress(data) if rel.startswith("objects/") else data
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            with open(path, "rb") as f:
+                result[os.path.relpath(path, repo)] = f.read()
+    return result
+
+
+def one(seed, case, ngit, keep):
+    rng = random.Random((seed << 20) + case)
+    top = tempfile.mkdtemp(prefix="ngit-sign-")
+    os.chdir(top)
+    signer = os.path.join(top, "fake-gpg")
+    with open(signer, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \\\n"
+                " '-----BEGIN PGP SIGNATURE-----' 'fixed-test-signature' \\\n"
+                " '-----END PGP SIGNATURE-----'\nprintf '%s\\n' \\\n"
+                " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
+    os.chmod(signer, 0o755)
+    repos = [os.path.join(top, n) for n in ("git", "ngit")]
+    env = dict(os.environ, HOME=os.path.join(top, "home"),
+               GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+               LC_ALL="C", GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+               GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com",
+               GIT_AUTHOR_DATE="@1700000000 +0000", GIT_COMMITTER_DATE="@1700000000 +0000")
+    os.makedirs(env["HOME"])
+    for repo in repos:
+        os.mkdir(repo)
+        init = run(["git", "init", "-q", repo], top, env)
+        if init[0]:
+            print("seed %d case %d: init failed: %r" % (seed, case, init))
+            return False, top
+        for key, value in (("user.name", "Test"), ("user.email", "test@example.com"),
+                           ("user.signingKey", "TESTKEY"), ("gpg.program", signer)):
+            if run(["git", "-C", repo, "config", key, value], top, env)[0]:
+                return False, top
+    trees = [run(["git", "-C", repo, "write-tree"], top, env)[1].strip().decode()
+             for repo in repos]
+    if trees[0] != trees[1]:
+        print("seed %d case %d: initial tree mismatch" % (seed, case))
+        return False, top
+    tree = trees[0]
+    options = ["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign"]
+    option = rng.choice(options)
+    messages = ["signed", "", "line one\nline two", "café 日本語"]
+    args = ["commit-tree", option, "-m", rng.choice(messages), tree]
+    g = run(["git", "-C", repos[0]] + args, top, env)
+    n = run([ngit, "-C", repos[1]] + args, top, dict(env, NGIT_NO_IMAGE="1"))
+    left, right = snapshot(repos[0]), snapshot(repos[1])
+    if g != n or left != right:
+        print("seed %d case %d: %r" % (seed, case, args))
+        for label, value in (("git", g), ("ngit", n)):
+            print("%s status=%d stdout=%r stderr=%r" % (label, value[0], value[1], value[2]))
+        for path in sorted(set(left) | set(right)):
+            if left.get(path) != right.get(path):
+                print("state differs: %s (%s, %s)" %
+                      (path, len(left.get(path, b"")), len(right.get(path, b""))))
+        return False, top
+    shutil.rmtree(top)
+    return True, top
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", default="1")
+    parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--cases", type=int, default=10)
+    parser.add_argument("--keep", action="store_true")
+    a = parser.parse_args()
+    seeds = []
+    for part in a.seeds.split(","):
+        lo, _, hi = part.partition("-")
+        seeds.extend(range(int(lo), int(hi or lo) + 1))
+    ngit = os.path.abspath(a.ngit)
+    start, total, failed, n = time.time(), 0, 0, 0
+    while n < len(seeds) or (a.seconds and time.time() - start < a.seconds):
+        seed = seeds[n] if n < len(seeds) else seeds[-1] + n - len(seeds) + 1
+        for case in range(a.cases):
+            ok, top = one(seed, case, ngit, a.keep)
+            total += 1
+            if not ok:
+                failed += 1
+                if not a.keep:
+                    shutil.rmtree(top, ignore_errors=True)
+        n += 1
+    print("%d seeds, %d cases, %d differences" % (n, total, failed))
+    return 1 if not total or failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
