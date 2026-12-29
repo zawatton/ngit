@@ -1216,7 +1216,15 @@ DEPTH BASE-OID CRC]."
       (ngit-native-write-stderr ngit-pack--index-pack-usage)
       (ngit--die-with 129 ""))
     (if stdin
-        (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
+        (let* ((top (ngit-repo-toplevel repo))
+               ;; Git's index-pack uses a local .git directory when invoked
+               ;; from below a worktree root, even though repository discovery
+               ;; found the parent worktree for object validation.
+               (dir (if (and top
+                             (not (equal (file-name-as-directory top)
+                                         (file-name-as-directory default-directory))))
+                        (expand-file-name ".git/objects/pack/" default-directory)
+                      (expand-file-name "objects/pack/" (ngit-repo-commondir repo))))
                (_ (ngit-repo-make-directory repo dir))
                (tmp (expand-file-name (concat "pack-tmp-" (number-to-string (emacs-pid))) dir))
                (tmp-idx (concat tmp ".idx"))

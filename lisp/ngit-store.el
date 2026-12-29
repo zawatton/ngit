@@ -184,7 +184,8 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
     "stripspace" "interpret-trailers" "merge-file" "merge-tree" "unpack-file"
     "version" "sparse-checkout" "test-cat-all" "whatchanged" "cherry"
     "show-branch" "show-index" "unpack-objects" "prune-packed"
-    "pack-redundant" "update-server-info" "commit-graph")
+    "pack-redundant" "update-server-info" "commit-graph"
+    "multi-pack-index" "maintenance")
   "Commands that handle every file format of a SHA-256 repository.")
 
 (declare-function ngit--die "ngit-cli" (fmt &rest args))

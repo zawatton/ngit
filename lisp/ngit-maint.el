@@ -151,6 +151,20 @@
       (let ((path (concat base ext)))
         (when (file-exists-p path) (ngit-delete-file path))))))
 
+(defun ngit-maint--prune-packed-display-path (repo path)
+  "Return PATH as Git displays a loose-object path for REPO."
+  (let* ((objects (ngit--objects-dir repo))
+         (relative (file-relative-name path objects))
+         (top (ngit-repo-toplevel repo))
+         (common (ngit-repo-commondir repo)))
+    (cond
+     ((null top) (concat "./objects/" relative))
+     ((not (equal (file-truename (ngit-repo-gitdir repo))
+                  (file-truename common)))
+      path)
+     (t (concat (file-relative-name common (file-name-as-directory top))
+                "objects/" relative)))))
+
 (defun ngit-maint--prune-packed (repo dry-run &optional known)
   "Remove loose objects already present in a pack.
 KNOWN is a membership table for a pack successfully written by this command."
@@ -160,7 +174,7 @@ KNOWN is a membership table for a pack successfully written by this command."
                 (ngit--find-packed repo (ngit-unhex hex)))
         (let ((path (ngit-maint--loose-path repo hex)))
           (if dry-run
-              (ngit--emit "rm -f " (file-relative-name path default-directory) "\n")
+              (ngit--emit "rm -f " (ngit-maint--prune-packed-display-path repo path) "\n")
             ;; The loose listing already supplied PATH.  Unlink directly;
             ;; another process removing it first is harmless (ENOENT).
             (let ((rc (if (ngit-windows-p) -38
