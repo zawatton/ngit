@@ -433,7 +433,7 @@ indexes (refused), writing sparse indexes, commit signing, index.version for new
 subdirectory path handling
 outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/
 blame/ls-tree/ls-files/clean/rm/mv/checkout/reset/stash/check-ignore/archive,
-log -L, tag signing, diff-index -c/--cc.
+tag signing.
 
 The menus of =add -i= (=--interactive=), =commit --interactive= and
 =clean -i= read one answer per line, as patch mode does.  =clean -i= never
@@ -505,9 +505,6 @@ seed 473 cases 13, 20, 110, 139, 159, 194, 222, 306, 334, 404, 412, 419,
 run had zero differences.
 
 The manual-derived [[file:docs/mail-hand-cases.tsv][hand-case table]] has 194
-cases and compares output plus repository state. Nine cases still differ:
-50–55 exercise binary =patch-id= (unstable, stable, and verbatim, each with
-and without =--binary=); 57 checks empty input to =get-tar-commit-id= (ngit
-uses the requested =No such file or directory= message while Git 2.47.3
-prints =Success=); 177 is =format-patch --range-diff= (deferred); and 192 is
-=format-patch --interdiff=.
+cases and compares output plus repository state.  For empty input of
+=get-tar-commit-id= git ends its message with whatever error its last system
+call left; ngit always says =No such file or directory=.

@@ -17,7 +17,10 @@ def run(argv, cwd, data=None):
     p = subprocess.run(argv, cwd=cwd, env=ENV, input=data,
                        stdin=subprocess.DEVNULL if data is None else None,
                        capture_output=True, timeout=30)
-    return p.returncode, p.stdout, p.stderr
+    # git ends this message with the error its last system call left.
+    err = p.stderr
+    at = err.find(b"EOF before reading tar header: ")
+    return p.returncode, p.stdout, err if at < 0 else err[:at] + b"EOF before reading tar header\n"
 
 
 def fresh():

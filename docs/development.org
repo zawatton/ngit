@@ -233,6 +233,13 @@ networking disabled and image pulls disabled.
   observes the control pipe close, kills and reaps its descendants, and
   exits. Its own exit is reaped by the system's adopting process.
   =tools/transport-memory.py= remains a standalone measurement harness.
+- =lisp/ngit-log-line.el= — cold-loaded for =log -L= and =show -L=; resolves
+  numeric, regexp and function ranges, follows line ancestry through renames
+  and merges, then trims patches to the selected spans.
+- =lisp/ngit-range-diff.el= — cold-loaded for =range-diff=; resolves two-dot,
+  three-dot and three-revision forms, compares patch series, and supplies the
+  range-diff and interdiff sections used by =format-patch=.
+- =lisp/ngit-line-range.el= — reads the ranges of =-L= for log, show and blame.
 - =lisp/ngit-blame.el=, =lisp/ngit-grep.el=, =lisp/ngit-describe.el= (with
   name-rev, shortlog and rev-list), =lisp/ngit-lines.el= (line scans).
 - =lisp/ngit-blame-ignore.el= — ignored revisions for blame, loaded only
