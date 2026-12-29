@@ -272,12 +272,13 @@
          (preferred-id
           (or explicit-id
               (and bitmap packs
-                   (let ((ids (number-sequence 0 (1- (length packs)))))
-                     (car (sort ids (lambda (a b)
-                                      (let ((ta (nth a pack-times)) (tb (nth b pack-times)))
-                                        (if (= ta tb)
-                                            (< (nth a ranks) (nth b ranks))
-                                          (< ta tb))))))))))
+                   (if preferred-pack 0
+                     (let ((ids (number-sequence 0 (1- (length packs)))))
+                       (car (sort ids (lambda (a b)
+                                        (let ((ta (nth a pack-times)) (tb (nth b pack-times)))
+                                          (if (= ta tb)
+                                              (< (nth a ranks) (nth b ranks))
+                                            (< ta tb)))))))))))
          (rows nil) objects (fanout (make-string 1024 0))
          (oidl (make-string 0 0)) (ooff (make-string 0 0))
          (pnam (make-string 0 0)) (count 0))

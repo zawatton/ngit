@@ -217,7 +217,7 @@ def prepare_graph(repo, case):
         path.chmod(0o644)
         path.write_bytes(data)
         return
-    if case == "graph-split-replace-invalid-parent":
+    if case in ("graph-split-replace-invalid-parent", "graph-pack-invalid-parent"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
@@ -384,6 +384,18 @@ def main():
                         run(GIT, repo, ["unpack-objects", "-q"], packfile.read_bytes()).check_returncode()
                     packdir.rmdir()
                     saved.rename(packdir)
+        if case == "repack-bitmap-includes-kept":
+            dated = dict(ENV, GIT_AUTHOR_DATE="@1600003000 +0000",
+                         GIT_COMMITTER_DATE="@1600003000 +0000")
+            for repo in (ref, ngit):
+                shutil.rmtree(repo)
+                Path(repo).mkdir()
+                run(GIT, repo, ["init", "-q", "-b", "main"]).check_returncode()
+                run(GIT, repo, ["-c", "maintenance.auto=false", "commit", "--allow-empty",
+                                "-qm", "kept bitmap root"], env=dated).check_returncode()
+                run(GIT, repo, ["repack", "-adq"]).check_returncode()
+                packdir = Path(repo, ".git", "objects", "pack")
+                next(packdir.glob("*.pack")).with_suffix(".keep").touch()
         if case == "midx-expire-cruft-duplicate":
             for repo in (ref, ngit):
                 packdir = Path(repo, ".git", "objects", "pack")
@@ -394,6 +406,11 @@ def main():
                 (packdir / (duplicate + ".mtimes")).touch()
                 run(GIT, repo, ["multi-pack-index", "write",
                                 "--preferred-pack=" + commit_pack[:-5] + ".idx"]).check_returncode()
+        if case == "midx-bitmap-unknown-preferred-order":
+            for repo in (ref, ngit):
+                packdir = Path(repo, ".git", "objects", "pack")
+                for i, packfile in enumerate(reversed(sorted(packdir.glob("*.pack")))):
+                    os.utime(packfile, (1600000400 + i, 1600000400 + i))
         if case == "midx-bitmap-date-ties":
             tied = dict(ENV, GIT_AUTHOR_DATE="@1600000600 +0000",
                         GIT_COMMITTER_DATE="@1600000600 +0000")
@@ -629,7 +646,7 @@ def main():
                       "pack-objects-full-alias"):
             data = b"HEAD\n^HEAD~1\n"
         elif case in ("graph-pack-with-unknown-chunk", "graph-pack-bad-signature",
-                      "graph-pack-missing-tree"):
+                      "graph-pack-missing-tree", "graph-pack-invalid-parent"):
             data = head + b"\n"
         elif "--stdin-packs" in args:
             data = (idxname + "\n").encode()

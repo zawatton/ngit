@@ -247,6 +247,9 @@ midx-missing-object-dir	multi-pack-index write --object-dir=nope	reject a path t
 midx-corrupt-fanout-log-loose	log -1 --oneline	check the index even when the commit can be read loose
 midx-corrupt-fanout-status-loose	status --short	check the index even when the index and HEAD refer to loose objects
 graph-split-keep-corrupt-existing	commit-graph write --reachable --split	keep the current monolithic graph when its commit set already covers the split write
+graph-pack-invalid-parent	pack-objects --revs -q --stdout	reject an invalid parent position in the graph for a selected commit
+repack-bitmap-includes-kept	repack -a --write-bitmap-index -q	include kept pack objects by default when making a standalone bitmap
+midx-bitmap-unknown-preferred-order	multi-pack-index write --preferred-pack=nope --bitmap	use the first index name when the explicit bitmap preference is unknown
 graph-pack-missing-tree	pack-objects --revs -q --window=0 --filter=blob:none --stdout	reject a selected commit with a missing graph tree before emitting a pack
 midx-corrupt-fanout-verify	multi-pack-index verify	stop at the first decreasing object fanout before the checksum test
 midx-corrupt-fanout-log	log -1 --oneline	stop commit traversal when the index has decreasing fanout

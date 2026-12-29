@@ -411,6 +411,9 @@ apply and am read both forms).
 Repack can choose a different delta layout from Git. Pack names depend on
 the encoded pack, so commands that read pack names on stdin require names
 from the current object store. Maintenance runs tasks synchronously.
+Commit-graph replacement derives root trees from commit objects. A graph
+whose cached tree IDs disagree with those objects can produce different
+replacement bytes from Git.
 
 Commit text is converted by its encoding header as Git does (=--encoding=,
 =i18n.logOutputEncoding=, =i18n.commitEncoding=), except that of the

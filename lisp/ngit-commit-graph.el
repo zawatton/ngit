@@ -726,6 +726,7 @@ ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
     (when (and failure (string-match-p "incorrect checksum" failure))
       (let ((selected (make-hash-table :test 'equal)))
         (dolist (oid oids) (puthash oid t selected))
+        (ngit-commit-graph--verify-file path nil nil nil selected)
         (ngit-commit-graph--each-tree
          path
          (lambda (oid tree parents)
