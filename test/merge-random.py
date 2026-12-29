@@ -17,7 +17,9 @@ import time
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
            LC_ALL="C", GIT_PAGER="cat", PAGER="cat",
            GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@x",
-           GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x")
+           GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@x",
+           GIT_AUTHOR_DATE="1700000000 +0000",
+           GIT_COMMITTER_DATE="1700000000 +0000")
 
 
 def run(argv, cwd, env):
@@ -29,11 +31,17 @@ def run(argv, cwd, env):
 def snapshot(root):
     """Capture refs, objects, index, and work tree from the complete repo."""
     result = {}
+    rc, index, err = run(["git", "ls-files", "--stage", "-z"], root, ENV)
+    if rc:
+        raise RuntimeError("git ls-files: " + err.decode("utf-8", "replace"))
+    result["<index-entries>"] = index
     for base, dirs, files in os.walk(root, topdown=True, followlinks=False):
         relbase = os.path.relpath(base, root)
         for name in dirs + files:
             path = os.path.join(base, name)
             rel = os.path.normpath(os.path.join(relbase, name))
+            if rel == os.path.join(".git", "index"):
+                continue
             if os.path.islink(path):
                 result[rel] = ("link", os.readlink(path))
             elif os.path.isfile(path):
@@ -57,7 +65,26 @@ def make_template(root, rng, number):
     git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.name", "A")
     git(repo, "config", "user.email", "a@x")
-    git(repo, "config", "rerere.enabled", "true")
+    git(repo, "config", "rerere.enabled", rng.choice(["true", "true", "false"]))
+    git(repo, "config", "rerere.autoupdate", rng.choice(["true", "false"]))
+    driver = rng.choice(["none", "attribute", "set", "unset", "default"])
+    if driver != "none":
+        commands = ["cp %B %A", "printf %P >/dev/null; cp %B %A",
+                    "test %L -gt 0 && cp %B %A", "cp %B %A; exit 1"]
+        git(repo, "config", "merge.custom.driver", rng.choice(commands))
+        git(repo, "config", "merge.custom.name", "random custom driver")
+        git(repo, "config", "merge.custom.recursive", rng.choice(["text", "binary", "union"]))
+        if driver == "attribute":
+            with open(os.path.join(repo, ".gitattributes"), "w", encoding="utf-8") as f:
+                f.write("f merge=custom\n")
+        elif driver == "set":
+            with open(os.path.join(repo, ".gitattributes"), "w", encoding="utf-8") as f:
+                f.write("f merge\n")
+        elif driver == "unset":
+            with open(os.path.join(repo, ".gitattributes"), "w", encoding="utf-8") as f:
+                f.write("f -merge\n")
+        elif driver == "default":
+            git(repo, "config", "merge.default", "custom")
     paths = ["f", "space name", "utf8-é", "sub/file"]
     for path in paths:
         full = os.path.join(repo, path)
@@ -76,9 +103,6 @@ def make_template(root, rng, number):
         with open(os.path.join(repo, path), "w", encoding="utf-8") as f:
             f.write("ours-%d\n" % number)
     git(repo, "commit", "-qam", "ours")
-    rc, _, err = git(repo, "merge", "side", check=False)
-    if rc != 1:
-        raise RuntimeError("fixture did not conflict: %s" % err.decode("utf-8", "replace"))
     return repo
 
 
@@ -90,6 +114,24 @@ def compare(ngit, template, root, seed, case, rng):
     home = os.path.join(root, "home-%d" % case)
     os.mkdir(home)
     env = dict(ENV, HOME=home)
+    if rng.random() < 0.4:
+        rrflag = rng.choice([[], ["--rerere-autoupdate"], ["--no-rerere-autoupdate"]])
+        expected = run(["git", "merge", *rrflag, "side"], gitrepo, env)
+        actual = run([ngit, "merge", *rrflag, "side"], ngitrepo, env)
+        if expected != actual:
+            return "merge command", ["merge", *rrflag, "side"], expected, actual
+        left, right = snapshot(gitrepo), snapshot(ngitrepo)
+        if left != right:
+            names = sorted(set(left) | set(right))
+            changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
+            return "merge state " + changed, ["merge", *rrflag, "side"], expected, actual
+        return None
+    rc, _, err = run(["git", "merge", "side"], gitrepo, env)
+    if rc not in (0, 1):
+        return "fixture git merge", ["merge", "side"], (rc, b"", err), (0, b"", b"")
+    rc, _, err = run(["git", "merge", "side"], ngitrepo, env)
+    if rc not in (0, 1):
+        return "fixture ngit merge", ["merge", "side"], (0, b"", b""), (rc, b"", err)
     verb = rng.choice(["", "clear", "forget", "diff", "status", "remaining", "gc",
                        "unknown", "status extra"])
     opts = rng.choice([[], ["--rerere-autoupdate"], ["--no-rerere-autoupdate"],
