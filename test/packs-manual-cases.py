@@ -142,7 +142,8 @@ def prepare_graph(repo, case):
         path.chmod(0o644)
         path.write_bytes(data)
         return
-    if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged"):
+    if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged",
+                "graph-pack-invalid-revision"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
@@ -281,6 +282,8 @@ def main():
         executed += 1
         if case == "graph-replace-empty":
             data = b""
+        elif case == "graph-pack-invalid-revision":
+            data = b"--all\n"
         elif "--stdin-packs" in args:
             data = (idxname + "\n").encode()
         elif "--stdin-commits" in args:

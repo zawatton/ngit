@@ -1257,6 +1257,23 @@ trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed."
 (defun ngit-pack--stdin-lines ()
   (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8) "[\r\n]+" t))
 
+(defun ngit-pack--check-revision-metadata (repo)
+  "Report damaged metadata before walking resolved pack revisions."
+  (require 'ngit-commit-graph)
+  (let* ((graph (expand-file-name
+                 "info/commit-graph"
+                 (expand-file-name "objects" (ngit-repo-commondir repo))))
+         (offset-error (ngit-commit-graph--improper-offset-message graph))
+         (fanout-error (and (null offset-error)
+                            (ngit-commit-graph--fanout-diagnostic graph)))
+         (midx (expand-file-name
+                "pack/multi-pack-index"
+                (expand-file-name "objects" (ngit-repo-commondir repo)))))
+    (cond (offset-error (ngit-native-write-stderr offset-error))
+          (fanout-error (ngit-native-write-stderr fanout-error)))
+    (require 'ngit-multi-pack-index)
+    (ngit-multi-pack-index--check-existing-fanout midx)))
+
 (defun ngit-pack--revision-set (repo lines all)
   (let (positive negative (negative-mode nil))
     (when all (setq positive (ngit-pack-roots repo)))
@@ -1273,6 +1290,7 @@ trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed."
           (if (if negative-mode (not caret) caret)
               (push hex negative)
             (push hex positive))))))
+    (when (or positive negative) (ngit-pack--check-revision-metadata repo))
     (let ((drop (make-hash-table :test 'equal)) out)
       (dolist (hex (ngit-pack-reachable repo negative)) (puthash hex t drop))
       (dolist (hex (ngit-pack-reachable repo positive))
@@ -1309,20 +1327,6 @@ trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed."
     (unless (or stdout base) (ngit--die "fatal: pack-objects requires a base name or --stdout"))
     (when (and thin (not stdout))
       (ngit--die "fatal: --thin cannot be used to build an indexable pack"))
-    (require 'ngit-commit-graph)
-    (let* ((graph (expand-file-name
-                   "info/commit-graph"
-                   (expand-file-name "objects" (ngit-repo-commondir repo))))
-           (offset-error (ngit-commit-graph--improper-offset-message graph))
-           (fanout-error (and (null offset-error)
-                              (ngit-commit-graph--fanout-diagnostic graph)))
-           (midx (expand-file-name
-                  "pack/multi-pack-index"
-                  (expand-file-name "objects" (ngit-repo-commondir repo)))))
-      (cond (offset-error (ngit-native-write-stderr offset-error))
-            (fanout-error (ngit-native-write-stderr fanout-error)))
-      (require 'ngit-multi-pack-index)
-      (ngit-multi-pack-index--check-existing-fanout midx))
     (let* ((lines (ngit-pack--stdin-lines))
            ;; --all names all refs for the revision walker even when the
            ;; redundant --revs spelling is omitted; unreachable objects are

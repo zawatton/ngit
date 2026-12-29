@@ -176,3 +176,4 @@ repack-midx-before-expire	repack -ad --filter=blob:none --write-midx -q	failed p
 graph-replace-empty	commit-graph write --stdin-packs --split=replace	replace publishes an empty graph when the explicit input has no commits
 repack-bitmap-priority	repack --geometric=2 --filter=blob:none --write-bitmap-index	incremental bitmap conflict is diagnosed before the filter conflict
 graph-verify-tree	commit-graph verify --no-progress	report a mismatched root tree alongside a bad checksum
+graph-pack-invalid-revision	pack-objects --revs -q --stdout	reject invalid stdin revision before consulting corrupt graph
