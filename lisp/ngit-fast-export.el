@@ -142,11 +142,16 @@
 
 (defun ngit-fast-export--anon-message (message kind)
   (if (not ngit-fast-export--anonymize) message
-    (let* ((table (if (equal kind "tag") ngit-fast-export--anon-tag-messages
-                    ngit-fast-export--anon-messages))
-           (number (number-to-string (hash-table-count table))))
-      (puthash number t table)
-      (if (equal kind "tag") (format "tag message %s" number)
+    (if (equal kind "tag")
+        (let* ((table ngit-fast-export--anon-tag-messages)
+               (number (gethash message table)))
+          (unless number
+            (setq number (number-to-string (hash-table-count table)))
+            (puthash message number table))
+          (format "tag message %s" number))
+      (let* ((table ngit-fast-export--anon-messages)
+             (number (number-to-string (hash-table-count table))))
+        (puthash number t table)
         (format "subject %s\n\nbody\n" number)))))
 
 (defun ngit-fast-export--anon-path (path)
