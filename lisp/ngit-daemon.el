@@ -30,7 +30,7 @@
           (error "fatal: truncated daemon request")))))
 
 (defun ngit-daemon--reply-error (conn message)
-  (ngit-transport-write conn (ngit-tr--pkt (concat "ERR " message "\n"))))
+  (ngit-transport-write conn (ngit-tr--pkt (concat "ERR " message))))
 
 (defun ngit-daemon--inside-p (base path)
   (or (equal base path)
@@ -39,13 +39,16 @@
 (defun ngit-daemon--resolve-path (base request strict folders)
   "Resolve REQUEST under BASE and enforce STRICT and FOLDERS."
   (let* ((raw (decode-coding-string request 'utf-8))
-         (_ (when (or (string-empty-p raw) (string-prefix-p "//" raw)
+         (_absolute (when (and (string-prefix-p "/" raw) (file-exists-p raw)
+                       (not (ngit-daemon--inside-p base (file-truename raw))))
+              (error "absolute path denied")))
+         (_bad (when (or (string-empty-p raw) (string-prefix-p "//" raw)
                       (member ".." (split-string raw "/")))
-              (error "access denied")))
+              (error "access denied or repository not exported: %s" raw)))
          (relative (if (string-prefix-p "/" raw) (substring raw 1) raw))
          (candidate (expand-file-name relative base))
          (resolved (condition-case nil (file-truename candidate)
-                     (file-error (error "repository does not exist"))))
+                     (file-error (error "access denied or repository not exported: %s" raw))))
          (allowed (or (null folders)
                       (seq-some (lambda (folder)
                                   (ngit-daemon--inside-p
@@ -54,7 +57,7 @@
     (unless (and (ngit-daemon--inside-p base resolved)
                  (file-directory-p resolved)
                  (or (not strict) allowed))
-      (error "access denied"))
+      (error "access denied or repository not exported: %s" raw))
     resolved))
 
 (defun ngit-daemon--exported-p (path export-all)
@@ -66,9 +69,9 @@
   (unless (member service '("git-upload-pack" "git-receive-pack"))
     (error "service not supported"))
   (unless (member service enabled)
-    (error "service not enabled"))
+    (error "access denied or service not enabled: %s" service))
   (unless (ngit-daemon--exported-p path export-all)
-    (error "repository not exported"))
+    (error "access denied or repository not exported: %s" path))
   (if (equal service "git-upload-pack")
       (progn (require 'ngit-upload-pack) (ngit-upload-pack (list path)))
     (require 'ngit-receive-pack)
@@ -102,30 +105,34 @@
 
 (defun ngit-daemon--handle (conn base strict folders enabled export-all)
   "Handle one request on CONN with the configured export policy."
-  (condition-case err
-      (let* ((request (ngit-daemon--read-request conn))
-             (space (string-search " " request))
-             (nul (string-search "\0" request))
-             (version (and nul (string-match "version=\\([0-9]+\\)" request)
-                           (match-string 1 request))))
-        (unless (and space nul (> nul space)) (error "invalid daemon request"))
-        (let ((service (substring request 0 space))
-              (path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
-                                               strict folders))
-              (old-protocol (getenv "GIT_PROTOCOL")))
-          (unwind-protect
-              (progn
-                (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
-                (ngit-daemon--stdio
-                 conn (lambda () (ngit-daemon--serve service path conn enabled export-all))))
-            (setenv "GIT_PROTOCOL" old-protocol)))
-        0)
-    (error
-     (condition-case nil
-         (ngit-daemon--reply-error conn (error-message-string err))
-       (error nil))
-     (ngit-native-write-stderr (concat "fatal: " (error-message-string err) "\n"))
-     1)))
+  (let (request-parsed)
+    (condition-case err
+        (let* ((request (ngit-daemon--read-request conn))
+               (space (and request (string-search " " request)))
+               (nul (and request (string-search "\0" request)))
+               (version (and nul (string-match "version=\\([0-9]+\\)" request)
+                             (match-string 1 request))))
+          (unless (and space nul (> nul space)) (error "invalid daemon request"))
+          (setq request-parsed t)
+          (let ((service (substring request 0 space))
+                (path (ngit-daemon--resolve-path base (substring request (1+ space) nul)
+                                                 strict folders))
+                (old-protocol (getenv "GIT_PROTOCOL")))
+            (unwind-protect
+                (progn
+                  (setenv "GIT_PROTOCOL" (and version (concat "version=" version)))
+                  (ngit-daemon--stdio
+                   conn (lambda () (ngit-daemon--serve service path conn enabled export-all))))
+              (setenv "GIT_PROTOCOL" old-protocol)))
+          0)
+      (error
+       (when (and request-parsed (not (equal (error-message-string err) "absolute path denied")))
+         (condition-case nil
+             (ngit-daemon--reply-error conn (error-message-string err))
+           (error nil)))
+       (if (and request-parsed (not (equal (error-message-string err) "absolute path denied")))
+           255
+         1)))))
 
 (defun ngit-daemon--sockaddr (host port)
   "Return allocated sockaddr storage for IPv4 HOST and PORT."
@@ -253,8 +260,7 @@
     (setq base (file-name-as-directory (file-truename base)))
     (if inetd
         (let ((conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
-          (unless (= 0 (ngit-daemon--handle conn base strict folders enabled export-all))
-            (ngit--die-with 1 "fatal: daemon request failed")))
+          (ngit-daemon--handle conn base strict folders enabled export-all))
       (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all))))
 
 (provide 'ngit-daemon)
