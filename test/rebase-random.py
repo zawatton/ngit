@@ -31,23 +31,34 @@ def git(args, cwd, env):
 def make_repo(path, rng, env, mode):
     os.mkdir(path)
     assert git(["init", "-q", "-b", "main"], path, env)[0] == 0
+    assert git(["config", "rebase.backend", "apply"], path, env)[0] == 0
     full = os.path.join(path, "base")
     with open(full, "w") as f:
-        f.write("base\n")
+        f.write("".join("%d\n" % n for n in range(1, 11)))
     assert git(["add", "-A"], path, env)[0] == 0
     assert git(["commit", "-qm", "base"], path, env)[0] == 0
-    if mode == "replay":
+    if mode in ("replay", "overlap"):
         assert git(["switch", "-qc", "topic"], path, env)[0] == 0
-        for commit in range(rng.randrange(1, 4)):
-            name = "topic-%d" % commit
-            with open(os.path.join(path, name), "w") as f:
-                f.write("%d-%d%s\n" % (commit, rng.randrange(1000),
-                                       "  " if rng.randrange(2) else ""))
+        if mode == "overlap":
+            with open(full) as f: text = f.read()
+            with open(full, "w") as f: f.write(text.replace("5\n", "five-topic\n"))
             assert git(["add", "-A"], path, env)[0] == 0
-            assert git(["commit", "-qm", "t%d" % commit], path, env)[0] == 0
+            assert git(["commit", "-qm", "topic"], path, env)[0] == 0
+        else:
+            for commit in range(rng.randrange(1, 4)):
+                name = "topic-%d" % commit
+                with open(os.path.join(path, name), "w") as f:
+                    f.write("%d-%d%s\n" % (commit, rng.randrange(1000),
+                                           "  " if rng.randrange(2) else ""))
+                assert git(["add", "-A"], path, env)[0] == 0
+                assert git(["commit", "-qm", "t%d" % commit], path, env)[0] == 0
         assert git(["switch", "-q", "main"], path, env)[0] == 0
-        with open(os.path.join(path, "upstream"), "w") as f:
-            f.write("upstream\n")
+        if mode == "overlap":
+            with open(full) as f: text = f.read()
+            with open(full, "w") as f: f.write(text.replace("7\n", "seven-up\n"))
+        else:
+            with open(os.path.join(path, "upstream"), "w") as f:
+                f.write("upstream\n")
         assert git(["add", "-A"], path, env)[0] == 0
         assert git(["commit", "-qm", "upstream"], path, env)[0] == 0
         assert git(["switch", "-q", "topic"], path, env)[0] == 0
@@ -99,13 +110,14 @@ def main():
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             source = os.path.join(root, "source")
-            mode = "replay" if cases % 2 == 0 else "noop"
+            mode = ("overlap" if cases % 12 in (10, 11) else
+                    "replay" if cases % 2 == 0 else "noop")
             make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
             shutil.copytree(source, gd); shutil.copytree(source, nd)
             upstream = "main" if mode == "replay" else "HEAD"
             opts = [["--apply"], ["--apply", "--whitespace=nowarn"],
-                    ["--whitespace=nowarn"], ["--whitespace=fix"]][(cases % 8) // 2]
+                    ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"]][(cases % 12) // 2]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1

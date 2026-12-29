@@ -459,6 +459,9 @@ when the command fails before committing; return 2."
          (result nil))
     (when (and rebase (equal ngit-rebase-whitespace "fix"))
       (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
+    (when (and rebase ngit-rebase-apply-backend ngit-rebase-apply-context
+               (> ngit-rebase-apply-context 3))
+      (ngit-rebase-apply-fallback-message repo base ours next))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
       (ngit--die-with
@@ -1181,6 +1184,26 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-whitespace nil
   "Whitespace policy selected for an apply-backend rebase.")
 
+(defvar ngit-rebase-apply-context nil
+  "Minimum context selected by rebase's apply backend.")
+
+(defun ngit-rebase-apply-fallback-message (repo base ours next)
+  "Report apply's three-way fallback for paths changed on both sides."
+  (let ((ours-paths (mapcar (lambda (c) (aref c 0))
+                            (ngit-diff-trees repo base ours))) overlap)
+    (dolist (change (ngit-diff-trees repo base next))
+      (when (member (aref change 0) ours-paths)
+        (push change overlap)))
+    (when overlap
+      (ngit--emit "Using index info to reconstruct a base tree...\n")
+      (dolist (change (nreverse overlap))
+        (ngit--emit (char-to-string (aref change 1)) "\t"
+                    (decode-coding-string (aref change 0) 'utf-8) "\n"))
+      (ngit--emit "Falling back to patching base and 3-way merge...\n")
+      (dolist (change overlap)
+        (ngit--emit "Auto-merging "
+                    (decode-coding-string (aref change 0) 'utf-8) "\n")))))
+
 (defun ngit-rebase-tree-collect-objects (repo tree seen)
   (unless (gethash tree seen)
     (puthash tree t seen)
@@ -1577,11 +1600,12 @@ TODO is the list as it was before LINE was taken from it."
         (force nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
+        (apply-context nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
         (interactive nil) (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
-      (setq args (ngit--short-options args "rebase" "qvnfmi" "sXx" '((?r . "--rebase-merges"))))
+      (setq args (ngit--short-options args "rebase" "qvnfmi" "sXxC" '((?r . "--rebase-merges"))))
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "rebase"))
               ((equal arg "--onto") (setq onto-name (or (pop args) (ngit--option-missing "rebase" "--onto"))))
@@ -1660,6 +1684,14 @@ TODO is the list as it was before LINE was taken from it."
                          (or (pop args) (ngit--option-missing "rebase" arg))
                        (substring arg 13))
                      apply-backend t))
+              ((string-prefix-p "-C" arg)
+               (let ((value (if (equal arg "-C")
+                                (or (pop args) (ngit--option-missing "rebase" arg))
+                              (substring arg 2))))
+                 (unless (string-match-p "\\`[0-9]+\\'" value)
+                   (ngit--die-with 128 "fatal: invalid number: %s" value))
+                 (setq apply-context (string-to-number value)
+                       apply-backend t)))
               ((member arg '("-s" "--strategy"))
                (setq strategy (or (pop args) (ngit--option-missing "rebase" arg))))
               ((string-prefix-p "--strategy=" arg) (setq strategy (substring arg 11)))
@@ -2010,7 +2042,8 @@ TODO is the list as it was before LINE was taken from it."
           (setq started t)
           (ngit-hook-run repo "post-checkout" (list old base "1"))
           (let ((ngit-rebase-apply-backend apply-backend)
-                (ngit-rebase-whitespace whitespace))
+                (ngit-rebase-whitespace whitespace)
+                (ngit-rebase-apply-context apply-context))
             (when (and apply-backend
                        (or todo-lines (equal whitespace "fix")))
               (ngit--emit
