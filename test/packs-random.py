@@ -478,6 +478,21 @@ def one_case(ngit, seed, number, keep):
             return False
         pack_names = sorted(name for name in os.listdir(os.path.join(path_ref, ".git/objects/pack"))
                             if name.endswith(".idx"))
+        preferred = pack_names[0]
+        a = subprocess.run(["git", "multi-pack-index", "write",
+                            "--preferred-pack=" + preferred], cwd=path_ref,
+                           env=ENV, capture_output=True, timeout=60)
+        b = subprocess.run([ngit, "multi-pack-index", "write",
+                            "--preferred-pack=" + preferred], cwd=path_ngit,
+                           env=ENV, capture_output=True, timeout=60)
+        if ((a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr) or
+                open(os.path.join(path_ref, midx), "rb").read() !=
+                open(os.path.join(path_ngit, midx), "rb").read()):
+            print("seed=%d case=%d multi-pack-index-preferred-pack" % (seed, number), file=sys.stderr)
+            print("git:  %d %r %r" % (a.returncode, a.stdout[:300], a.stderr[:300]), file=sys.stderr)
+            print("ngit: %d %r %r" % (b.returncode, b.stdout[:300], b.stderr[:300]), file=sys.stderr)
+            print("kept=" + root, file=sys.stderr)
+            return False
         if len(pack_names) > 1:
             selected = pack_names[0] + "\n"
             a = subprocess.run(["git", "multi-pack-index", "write", "--stdin-packs"],

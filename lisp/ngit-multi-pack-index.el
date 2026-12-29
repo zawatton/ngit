@@ -155,7 +155,7 @@
       (let ((data (concat bitmap-header body)))
         (concat data (ngit-native-hash data))))))
 
-(defun ngit-multi-pack-index--write-data (repo &optional selected selected-p bitmap)
+(defun ngit-multi-pack-index--write-data (repo &optional selected selected-p bitmap preferred-pack)
   (let* ((packs (ngit-repo-packs repo))
          (packs (if selected-p
                     (seq-filter (lambda (pack)
@@ -169,6 +169,15 @@
                                (floor (float-time
                                        (file-attribute-modification-time
                                         (file-attributes (aref pack 0)))))) packs))
+         (preferred-id
+          (and preferred-pack
+               (cl-position preferred-pack packs
+                            :test #'equal
+                            :key (lambda (pack)
+                                   (or (let ((path (aref pack 1)))
+                                         (and path (file-name-nondirectory path)))
+                                       (let ((path (aref pack 0)))
+                                         (and path (file-name-nondirectory path))))))))
          (rows nil) objects (fanout (make-string 1024 0))
          (oidl (make-string 0 0)) (ooff (make-string 0 0))
          (pnam (make-string 0 0)) (count 0))
@@ -195,11 +204,15 @@
                 (lambda (a b)
                   (or (string< (car a) (car b))
                       (and (equal (car a) (car b))
-                           (let ((ta (nth (cadr a) pack-times))
-                                 (tb (nth (cadr b) pack-times)))
-                             (if (= ta tb)
-                                 (< (cadr a) (cadr b))
-                               (> ta tb))))))))
+                           (cond
+                            ((and preferred-id (= (cadr a) preferred-id)) t)
+                            ((and preferred-id (= (cadr b) preferred-id)) nil)
+                            (t
+                             (let ((ta (nth (cadr a) pack-times))
+                                   (tb (nth (cadr b) pack-times)))
+                               (if (= ta tb)
+                                   (< (cadr a) (cadr b))
+                                 (> ta tb))))))))))
     (let ((last nil))
       (dolist (row rows)
         (unless (equal last (car row))
@@ -370,13 +383,14 @@
       (ngit--die-with 129 ""))
     (cond
      ((equal sub "write")
-      (let ((stdin-packs nil) (selected nil) (preferred-pack nil) (bitmap nil))
+      (let ((stdin-packs nil) (selected nil) (preferred-pack nil)
+            (bitmap nil) (bitmap-set nil))
         (while args
           (let ((arg (pop args)))
             (cond ((equal arg "--stdin-packs") (setq stdin-packs t))
                   ((equal arg "--no-stdin-packs") (setq stdin-packs nil))
-                  ((equal arg "--bitmap") (setq bitmap t))
-                  ((equal arg "--no-bitmap") (setq bitmap nil))
+                  ((equal arg "--bitmap") (setq bitmap t bitmap-set t))
+                  ((equal arg "--no-bitmap") (setq bitmap nil bitmap-set t))
                   ((string-prefix-p "--preferred-pack=" arg)
                    (setq preferred-pack (substring arg 17)))
                   ((equal arg "--preferred-pack")
@@ -386,15 +400,27 @@
                   ((or (equal arg "--progress") (equal arg "--no-progress")))
                   (t (ngit--die-with 129 "error: unknown option `%s'" arg)))))
         (when (and preferred-pack
-                   (not (member preferred-pack
-                                (mapcar (lambda (pack)
-                                          (let ((base (file-name-sans-extension
-                                                       (file-name-nondirectory (aref pack 1)))))
-                                            (if (string-prefix-p "pack-" base)
-                                                (substring base 5) base)))
-                                        (ngit-repo-packs repo)))))
+                   (not (seq-some
+                         (lambda (pack)
+                           (member preferred-pack
+                                   (list (file-name-nondirectory (aref pack 0))
+                                         (file-name-nondirectory (aref pack 1)))))
+                         (ngit-repo-packs repo))))
           (ngit-native-write-stderr
            (format "warning: unknown preferred pack: '%s'\n" preferred-pack)))
+        (unless bitmap-set
+          (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
+                 (midx (expand-file-name "multi-pack-index" dir)))
+            (when (file-exists-p midx)
+              (let* ((size (ngit-native-file-size midx))
+                     (data (ngit-native-read-file midx size))
+                     (checksum (and (>= size ngit-hash-raw)
+                                    (ngit-hex (substring data (- size ngit-hash-raw)))))
+                     (bitmap-file (and checksum
+                                       (expand-file-name
+                                        (concat "multi-pack-index-" checksum ".bitmap") dir))))
+                (setq bitmap (and (not stdin-packs) bitmap-file
+                                  (file-exists-p bitmap-file)))))))
         (when stdin-packs
           (setq selected
                 (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8)
@@ -402,7 +428,7 @@
         (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
                (path (expand-file-name "multi-pack-index" dir))
                (written (ngit-multi-pack-index--write-data
-                         repo selected stdin-packs bitmap))
+                         repo selected stdin-packs bitmap preferred-pack))
                (data (if bitmap (car written) written))
                (bitmap-data (and bitmap (cdr written)))
                (bitmap-path (and bitmap
