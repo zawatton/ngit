@@ -692,7 +692,8 @@
                           (ngit-header parsed "committer")))
               (author (ngit-fast-export--anon-ident (ngit-header parsed "author"))))
           (ngit--emit "author " author "\n" "committer " committer "\n"))
-        (when (and (equal reencode "no") (ngit-header parsed "encoding"))
+        (when (and (equal reencode "no") (not ngit-fast-export--anonymize)
+                   (ngit-header parsed "encoding"))
           (ngit--emit "encoding " (ngit-header parsed "encoding") "\n"))
         (ngit-fast-export--data
          (ngit-fast-export--anon-message
