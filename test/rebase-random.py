@@ -52,12 +52,17 @@ def make_repo(path, rng, env, mode):
         f.write("".join("%d\n" % n for n in range(1, 11)))
     assert git(["add", "-A"], path, env)[0] == 0
     assert git(["commit", "-qm", "base"], path, env)[0] == 0
-    if mode in ("replay", "overlap", "conflict", "same"):
+    if mode in ("replay", "overlap", "conflict", "same", "empty"):
         assert git(["switch", "-qc", "topic"], path, env)[0] == 0
         if mode == "same":
             with open(os.path.join(path, "same"), "w") as f: f.write("same\n")
             assert git(["add", "-A"], path, env)[0] == 0
             assert git(["commit", "-qm", "same-topic"], path, env)[0] == 0
+        elif mode == "empty":
+            assert git(["commit", "--allow-empty", "-qm", "empty-topic"], path, env)[0] == 0
+            with open(os.path.join(path, "topic-file"), "w") as f: f.write("topic\n")
+            assert git(["add", "-A"], path, env)[0] == 0
+            assert git(["commit", "-qm", "topic"], path, env)[0] == 0
         elif mode in ("overlap", "conflict"):
             with open(full) as f: text = f.read()
             with open(full, "w") as f: f.write(text.replace("5\n", "five-topic\n"))
@@ -134,14 +139,15 @@ def main():
                        GIT_AUTHOR_DATE="1700000000 +0000",
                        GIT_COMMITTER_DATE="1700000000 +0000")
             source = os.path.join(root, "source")
-            mode = ("same" if cases % 32 in (12, 13, 14, 15) else
+            mode = ("empty" if cases % 32 in (16, 17, 18) else
+                    "same" if cases % 32 in (12, 13, 14, 15) else
                     "overlap" if cases % 16 in (10, 11) else
                     "conflict" if cases % 32 in (28, 29) else
                     "replay" if cases % 2 == 0 else "noop")
             make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
             shutil.copytree(source, gd); shutil.copytree(source, nd)
-            upstream = "main" if mode in ("replay", "overlap", "conflict", "same") else "HEAD"
+            upstream = "main" if mode in ("replay", "overlap", "conflict", "same", "empty") else "HEAD"
             opts = [["--apply"], ["--apply", "--whitespace=nowarn"],
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
@@ -168,6 +174,8 @@ def main():
                         if cases % 32 == 15 else
                         ["--reapply-cherry-picks", "--empty=" +
                          ("drop" if cases % 32 == 12 else "keep" if cases % 32 == 13 else "stop")])
+            elif mode == "empty":
+                opts = ["--no-keep-empty" if cases % 32 == 16 else "--keep-empty"]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1

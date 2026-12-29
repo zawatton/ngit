@@ -1634,6 +1634,7 @@ TODO is the list as it was before LINE was taken from it."
         (apply-context nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
         (interactive nil) (fork-point nil) (apply-explicit nil) (empty-explicit nil)
+        (keep-empty-explicit nil)
         (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
@@ -1704,8 +1705,8 @@ TODO is the list as it was before LINE was taken from it."
                  (unless empty
                    (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
                               value))))
-              ((equal arg "--keep-empty") (setq keep-empty t))
-              ((equal arg "--no-keep-empty") (setq keep-empty nil))
+              ((equal arg "--keep-empty") (setq keep-empty t keep-empty-explicit t))
+              ((equal arg "--no-keep-empty") (setq keep-empty nil keep-empty-explicit t))
               ((equal arg "--reapply-cherry-picks") (setq reapply t))
               ((equal arg "--no-reapply-cherry-picks") (setq reapply nil))
               ((equal arg "--ignore-whitespace") (setq ignore-space t))
@@ -1772,6 +1773,11 @@ TODO is the list as it was before LINE was taken from it."
     (when (and apply-backend empty-explicit)
       (if apply-explicit
           (ngit--die-with 128 "fatal: --empty requires the merge backend")
+        (setq apply-backend nil)))
+    (when (and apply-backend keep-empty-explicit)
+      (if apply-explicit
+          (ngit--die-with 128 "fatal: %s requires the merge backend"
+                          (if keep-empty "--keep-empty" "--no-keep-empty"))
         (setq apply-backend nil)))
     (when (and root apply-backend)
       (if apply-explicit
