@@ -17,6 +17,7 @@
 (declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
 (declare-function ngit-history-replay-object-error "ngit-history-diagnostics"
                   (repo action object))
+(declare-function ngit-rev-try-merge-base "ngit-log" (repo name))
 
 (defun ngit-rebase-action ()
   (or (getenv "GIT_REFLOG_ACTION") "rebase"))
@@ -1782,7 +1783,15 @@ TODO is the list as it was before LINE was taken from it."
                                        upstream-name))
                           (car bases))
                          (onto-name
-                          (ngit-seq-resolve repo onto-name "fatal: Does not point to a valid commit '%s'"))
+                          (let ((hex (if (string-search "..." onto-name)
+                                         (progn
+                                           (require 'ngit-log)
+                                           (ngit-rev-try-merge-base repo onto-name))
+                                       (ngit-rev-try repo onto-name))))
+                            (or (and hex (ngit-rev-lookup-commit repo hex))
+                                (ngit-seq-resolve
+                                 repo onto-name
+                                 "fatal: Does not point to a valid commit '%s'"))))
                          (t (or upstream squash-onto))))
              (raw (if branch-name
                       (if (ngit-resolve-ref repo target-ref) (concat "ref: " target-ref) original)

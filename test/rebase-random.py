@@ -123,6 +123,8 @@ def main():
             opts = [["--apply"], ["--apply", "--whitespace=nowarn"],
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
+            if mode == "replay" and cases % 32 == 0:
+                opts = ["--onto", "main...topic"]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1
