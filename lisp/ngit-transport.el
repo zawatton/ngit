@@ -1412,7 +1412,8 @@ then lets a repository of another format go on."
                               (or worktree dest)
                               (if (string-empty-p dest) "No such file or directory" "Permission denied"))))))
             (unless quiet
-              (ngit-native-write-stderr (concat "Cloning into " (if bare "bare repository " "") "'" dest "'...\n")))
+              (ngit-native-write-stderr
+               (concat "Cloning into " (if bare "bare repository " "") "'" dest "'...")))
             (when (and also-filter (not filter))
               (ngit--die "fatal: the option '--also-filter-submodules' requires '--filter'"))
             (when (and (not separate) (not (file-directory-p gitdir))

@@ -34,10 +34,10 @@ def seeds(value):
     return result
 
 
-def run(argv, env=ENV, timeout=20):
+def run(argv, env=ENV, timeout=20, cwd=None):
     return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          timeout=timeout)
+                          timeout=timeout, cwd=cwd)
 
 
 def git_stderr(result):
@@ -62,6 +62,7 @@ gitcmd -C "$work" commit --quiet -m initial || exit 1
 gitcmd -C "$work" tag "$WIRE_TAG" || exit 1
 gitcmd -C "$work" push --quiet "$repo" "HEAD:refs/heads/$WIRE_BRANCH" || exit 1
 gitcmd -C "$work" push --quiet --tags "$repo" || exit 1
+gitcmd --git-dir="$repo" symbolic-ref HEAD "refs/heads/$WIRE_BRANCH" || exit 1
 printf '%s\n' "$PWD"
 '''
     env = dict(ENV, HOME=home, REAP=REAP, WIRE_GIT=git, WIRE_BRANCH=branch,
@@ -71,7 +72,7 @@ printf '%s\n' "$PWD"
     if result.returncode:
         raise RuntimeError("repository setup failed: " + result.stderr.decode("utf-8", "replace"))
     root = result.stdout.decode().strip()
-    return root, (lambda: shutil.rmtree(root, ignore_errors=True))
+    return root, (lambda: shutil.rmtree(root, ignore_errors=True)), branch, tag
 
 
 def snapshot(root):
@@ -86,9 +87,31 @@ def snapshot(root):
     return result
 
 
+def directory_snapshot(root):
+    result = {}
+    for base, dirs, files in os.walk(root):
+        dirs.sort(); files.sort()
+        for name in dirs + files:
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root)
+            if rel == ".git/index":
+                continue
+            if os.path.islink(path):
+                result[rel] = ("link", os.readlink(path))
+            elif os.path.isfile(path):
+                with open(path, "rb") as stream:
+                    data = stream.read()
+                if rel.startswith(".git/logs/"):
+                    data = re.sub(rb" ([0-9]+) ([+-][0-9]{4})\t", rb" TIME TZ\t", data)
+                result[rel] = ("file", data)
+            else:
+                result[rel] = ("dir", "")
+    return result
+
+
 def one(seed, case, ngit, git, home, keep):
     rng = random.Random(seed * 1000003 + case)
-    root, cleanup = setup_case(git, home, rng, keep)
+    root, cleanup, branch, tag = setup_case(git, home, rng, keep)
     preserve = False
     try:
         port_sock = socket.socket()
@@ -107,24 +130,56 @@ def one(seed, case, ngit, git, home, keep):
             time.sleep(0.01)
         if not os.path.exists(ready):
             daemon.kill(); daemon.wait()
-            return False, "server did not become ready"
+            preserve = keep
+            detail = "server did not become ready"
+            if preserve:
+                detail += " folder=" + root
+            return False, detail
         url = "git://127.0.0.1:%d/repo.git" % port
-        options = list(rng.choice(OPTIONS))
-        ref = run([sys.executable, REAP, git, "ls-remote", *options, url],
-                  dict(ENV, HOME=home))
+        command = rng.choice(["ls-remote", "clone"])
+        if command == "ls-remote":
+            options = list(rng.choice(OPTIONS))
+            ref = run([sys.executable, REAP, git, command, *options, url],
+                      dict(ENV, HOME=home))
+            ngit_run = run([ngit, command, *options, url], dict(ENV, HOME=home,
+                             NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
+            same_state = before == snapshot(root)
+        else:
+            options = list(rng.choice([[], ["-q"], ["--quiet"], ["--no-checkout"],
+                                       ["--branch", branch], ["--branch", tag]]))
+            ref_dir = os.path.join(root, "ref-run")
+            ngit_dir = os.path.join(root, "ngit-run")
+            os.mkdir(ref_dir); os.mkdir(ngit_dir)
+            ref = run([sys.executable, REAP, git, command, *options, url, "clone"],
+                      dict(ENV, HOME=home), cwd=ref_dir)
+            ngit_run = run([ngit, command, *options, url, "clone"], dict(ENV, HOME=home,
+                             NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"),
+                           cwd=ngit_dir)
+            ref_clone = os.path.join(ref_dir, "clone")
+            ngit_clone = os.path.join(ngit_dir, "clone")
+            ref_index = run([sys.executable, REAP, git, "-C", ref_clone,
+                             "ls-files", "--stage", "-z"], dict(ENV, HOME=home))
+            ngit_index = run([ngit, "-C", ngit_clone, "ls-files", "--stage", "-z"],
+                             dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
+                                  NGIT_CLIENT="0"))
+            same_state = (directory_snapshot(ref_clone) == directory_snapshot(ngit_clone)
+                          and ref_index.returncode == ngit_index.returncode
+                          and ref_index.stdout == ngit_index.stdout)
         ref_error = git_stderr(ref)
-        ngit_run = run([ngit, "ls-remote", *options, url], dict(ENV, HOME=home,
-                         NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
         try:
             daemon.wait(timeout=10)
         except subprocess.TimeoutExpired:
             daemon.kill(); daemon.wait()
-            return False, "server timed out"
+            preserve = keep
+            detail = "server timed out"
+            if preserve:
+                detail += " folder=" + root
+            return False, detail
         after = snapshot(root)
         same = (ref.returncode == ngit_run.returncode and ref.stdout == ngit_run.stdout
-                and ref_error == ngit_run.stderr and before == after)
-        detail = ("options=%r git=(%d,%r,%r) ngit=(%d,%r,%r)" %
-                  (options, ref.returncode, ref.stdout[:120], ref_error[:160],
+                and ref_error == ngit_run.stderr and same_state and before == after)
+        detail = ("command=%s options=%r git=(%d,%r,%r) ngit=(%d,%r,%r)" %
+                  (command, options, ref.returncode, ref.stdout[:120], ref_error[:160],
                    ngit_run.returncode, ngit_run.stdout[:120], ngit_run.stderr[:160]))
         preserve = keep and not same
         if preserve:
