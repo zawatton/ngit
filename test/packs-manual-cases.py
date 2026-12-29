@@ -261,6 +261,7 @@ def main():
         command = shlex.split(invocation)
         rows.append((case, command, condition))
     failures = 0
+    unpublished_differences = 0
     executed = 0
     for case, command, condition in rows:
         wanted = os.environ.get("PACKS_HAND_ONLY")
@@ -270,6 +271,14 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
+        if case == "repack-incomplete-pack-bitmap":
+            Path(ref, "one file").write_bytes(b"replacement content\n")
+            run(GIT, ref, ["add", "one file"]).check_returncode()
+            date = "@1600000200 +0000"
+            run(GIT, ref, ["commit", "-qm", "replace tracked content"],
+                env=dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).check_returncode()
+            shutil.rmtree(ngit)
+            shutil.copytree(ref, ngit)
         if case == "repack-cruft-reuse-compressed":
             for extra in (b"one", b"two"):
                 run(GIT, ref, ["hash-object", "-w", "--stdin"],
@@ -544,6 +553,15 @@ def main():
         b = run(NGIT, ngit, [command[0]] + ngit_args, data, ngit_env)
         ref_state = state(ref)
         ngit_state = state(ngit)
+        if case == "repack-incomplete-pack-bitmap":
+            # Git can leave process-specific staging files after the pack
+            # writer fails. Neither side should publish a new pack.
+            staging = [item for item in ref_state[0]
+                       if item[0].startswith((".git/objects/pack/.tmp-",
+                                              ".git/objects/pack/tmp_idx_"))]
+            if staging:
+                unpublished_differences += 1
+                ref_state = ([item for item in ref_state[0] if item not in staging], ref_state[1])
         same = ((a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr)
                 and ref_state == ngit_state)
         if case == "repack-unpack-retiring-cruft":
@@ -592,7 +610,11 @@ def main():
         print("FAIL maintenance-start-stop-fake-scheduler", file=sys.stderr)
         print(scheduler.stdout.decode(errors="replace")[:180], file=sys.stderr)
         print(scheduler.stderr.decode(errors="replace")[:180], file=sys.stderr)
-    print("packs-manual-cases: %d hand cases, %d differences" % (executed + 2, failures))
+    if unpublished_differences:
+        print("packs-manual-cases: %d difference in unpublished bitmap-failure staging files"
+              % unpublished_differences)
+    print("packs-manual-cases: %d hand cases, %d differences in command results or published files"
+          % (executed + 2, failures))
     return 1 if failures else 0
 
 

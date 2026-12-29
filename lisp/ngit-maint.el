@@ -556,8 +556,13 @@ Missing promised commits, trees, and tags have no local outgoing edges."
                    (ngit-maint--repack-depth-exceeded-p repo oids depth))
                'reuse-full)))))
 
+(declare-function ngit-multi-pack-index--check-pack-bitmap "ngit-multi-pack-index" (repo oids))
+
 (defun ngit-maint--write-reachable-pack (repo oids base window depth)
   "Write OIDS, using path-aware packing when deltas are recomputed."
+  (when (and ngit-maint--write-pack-bitmap ngit-maint--repack-filter)
+    (require 'ngit-multi-pack-index)
+    (ngit-multi-pack-index--check-pack-bitmap repo oids))
   (if (not ngit-maint--plan-reachable-deltas)
       (ngit-pack-write repo oids base window depth t)
     (require 'ngit-pack-planning)

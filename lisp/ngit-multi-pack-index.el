@@ -106,7 +106,39 @@
                            (ngit-pack--u32 (if range (cdr range) 0))))))
     (cons ridx btmp)))
 
-(defun ngit-multi-pack-index--bitmap (repo packs objects pseudo midx-data)
+(defun ngit-multi-pack-index--bitmap-missing-object (oid single-pack)
+  (ngit-native-write-stderr
+   (format "warning: Failed to write bitmap index. Packfile doesn't have full closure (object %s is missing)\n"
+           oid))
+  (if single-pack
+      (ngit--die "fatal: failed to write bitmap index")
+    (ngit--die-with 1 "error: could not write multi-pack bitmap")))
+
+(defun ngit-multi-pack-index--bitmap-commit-time (repo bin)
+  (let* ((obj (ngit-read-object repo bin))
+         (committer (ngit-header (ngit-parse-commit (cdr obj)) "committer"))
+         (words (split-string committer " " t)))
+    (string-to-number (nth (- (length words) 2) words))))
+
+(defun ngit-multi-pack-index--check-pack-bitmap (repo oids)
+  "Reject incomplete closure before writing a filtered pack and bitmap."
+  (let ((selected (make-hash-table :test 'equal))
+        (reachable (make-hash-table :test 'equal))
+        commits)
+    (dolist (oid oids) (puthash oid t selected))
+    (dolist (oid (ngit-pack-reachable repo (delq nil (mapcar #'cadr (ngit-list-refs repo)))))
+      (puthash oid t reachable))
+    (dolist (oid (sort (copy-sequence oids) #'string<))
+      (when (gethash oid reachable)
+        (let ((bin (ngit-unhex oid)))
+          (when (eq 'commit (car (ngit-read-object repo bin)))
+            (push (cons oid (ngit-multi-pack-index--bitmap-commit-time repo bin)) commits)))))
+    (dolist (commit (sort (nreverse commits) (lambda (a b) (> (cdr a) (cdr b)))))
+      (dolist (oid (ngit-pack-reachable repo (list (car commit))))
+        (unless (gethash oid selected)
+          (ngit-multi-pack-index--bitmap-missing-object oid t))))))
+
+(defun ngit-multi-pack-index--bitmap (repo packs objects pseudo midx-data &optional single-pack)
   "Build the bitmap for PACKS using the PSEUDO order encoded in MIDX-DATA."
   (let* ((types (ngit-multi-pack-index--object-type-map packs))
          (pseudo-at (make-hash-table :test 'equal))
@@ -133,10 +165,7 @@
         (when row (push row commits))))
     (let ((times (make-hash-table :test 'equal)))
       (dolist (row commits)
-        (let* ((obj (ngit-read-object repo (car row)))
-               (committer (ngit-header (ngit-parse-commit (cdr obj)) "committer"))
-               (words (split-string committer " " t)))
-          (puthash (car row) (string-to-number (nth (- (length words) 2) words)) times)))
+        (puthash (car row) (ngit-multi-pack-index--bitmap-commit-time repo (car row)) times))
       (setq commits (sort (nreverse commits)
                           (lambda (a b) (> (gethash (car a) times)
                                            (gethash (car b) times))))))
@@ -157,10 +186,7 @@
           (dolist (oid closure)
             (let ((at (gethash (ngit-unhex oid) pseudo-at)))
               (unless at
-                (ngit-native-write-stderr
-                 (format "warning: Failed to write bitmap index. Packfile doesn't have full closure (object %s is missing)\n"
-                         oid))
-                (ngit--die-with 1 "error: could not write multi-pack bitmap"))
+                (ngit-multi-pack-index--bitmap-missing-object oid single-pack))
               (push at positions)))
           (setq positions (nreverse positions)
                 body (concat body
@@ -183,7 +209,7 @@
          (pseudo (ngit-multi-pack-index--pseudo-pack objects 0))
          (checksum (ngit-native-read-bytes path (- (ngit-native-file-size path) ngit-hash-raw)
                                             ngit-hash-raw))
-         (data (ngit-multi-pack-index--bitmap repo (list pack) objects pseudo checksum))
+         (data (ngit-multi-pack-index--bitmap repo (list pack) objects pseudo checksum t))
          (target (concat (file-name-sans-extension index) ".bitmap"))
          (lock (ngit-repo-lock repo target)))
     (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))))
