@@ -161,6 +161,21 @@ def main():
             print("git:  %d %r %r" % (a.returncode, a.stdout[:500], a.stderr[:500]), file=sys.stderr)
             print("ngit: %d %r %r" % (b.returncode, b.stdout[:500], b.stderr[:500]), file=sys.stderr)
             if ref_state != ngit_state:
+                ref_files = {item[0]: item for item in ref_state[0]}
+                ngit_files = {item[0]: item for item in ngit_state[0]}
+                for path in sorted(set(ref_files) | set(ngit_files)):
+                    if ref_files.get(path) != ngit_files.get(path):
+                        left, right = ref_files.get(path), ngit_files.get(path)
+                        left_data = left[2] if left and left[1] == "file" else b""
+                        right_data = right[2] if right and right[1] == "file" else b""
+                        print("file %s: git=%s ngit=%s" %
+                              (path, len(left_data), len(right_data)), file=sys.stderr)
+                        if len(left_data) == len(right_data) and left_data != right_data:
+                            offset = next(i for i, pair in enumerate(zip(left_data, right_data))
+                                          if pair[0] != pair[1])
+                            print("first byte difference at %d: git=%s ngit=%s" %
+                                  (offset, left_data[offset:offset + 16].hex(),
+                                   right_data[offset:offset + 16].hex()), file=sys.stderr)
                 print("state files differ: " + repr([x[0] for x in ref_state[0]
                                                        if x not in ngit_state[0]][:8]),
                       file=sys.stderr)
