@@ -608,7 +608,10 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
               ;; Git's MIDX repack creates a reverse index for the new pack.
               ;; Keep the generated pack family complete before rewriting the
               ;; multi-pack-index that advertises it.
-              (ngit-pack--write-reverse-index repo idx-path))
+              (ngit-pack--write-reverse-index repo idx-path)
+              ;; The pack list may have been cached before this repack wrote
+              ;; its new pack.  Rebuild it before serializing the new MIDX.
+              (aset repo 3 nil))
             (let ((lock (ngit-repo-lock repo path)))
               (unwind-protect
                   (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
