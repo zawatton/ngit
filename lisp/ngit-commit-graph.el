@@ -211,6 +211,17 @@
             (concat "error: commit-graph fanout values out of order\n"
                     "error: commit-graph required OID fanout chunk missing or corrupted\n")))))))
 
+(defun ngit-commit-graph--load-diagnostic (path)
+  "Return a graph header, chunk table, or fanout diagnostic for PATH."
+  (when (file-exists-p path)
+    (let ((header (ngit-native-read-bytes path 0 4)))
+      (or (and (= (length header) 4)
+               (not (equal header "CGPH"))
+               (format "error: commit-graph signature %x does not match signature 43475048\n"
+                       (ngit-commit-graph--read-u32 header 0)))
+          (ngit-commit-graph--improper-offset-message path)
+          (ngit-commit-graph--fanout-diagnostic path)))))
+
 (defun ngit-commit-graph--verify-file
     (path &optional base-count parent-count expected-base-hashes write-commits)
   "Verify a commit graph at PATH and return an error message or nil."
@@ -688,7 +699,7 @@
   (let* ((single (expand-file-name "info/commit-graph" object-dir))
          (has-single (file-exists-p single))
          (failure (if has-single
-                      (or (ngit-commit-graph--fanout-diagnostic single)
+                      (or (ngit-commit-graph--load-diagnostic single)
                           (ngit-commit-graph--verify-file single))
                     (ngit-commit-graph--verify-split object-dir shallow)))
          (checksum (and failure (string-match-p "checksum" failure)))

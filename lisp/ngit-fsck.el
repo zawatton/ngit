@@ -11,6 +11,7 @@
 (require 'ngit-objects)
 (require 'ngit-pack)
 
+(declare-function ngit-commit-graph--load-diagnostic "ngit-commit-graph" (path))
 (declare-function ngit-commit-graph-verify "ngit-commit-graph"
                   (repo object-dir &optional shallow))
 
@@ -624,6 +625,10 @@ before traversing trees."
                     (file-exists-p (expand-file-name
                                     "info/commit-graphs/commit-graph-chain" objects)))
             (require 'ngit-commit-graph)
+            ;; Git reports load errors during connectivity and again in verification.
+            (let ((message (ngit-commit-graph--load-diagnostic
+                            (expand-file-name "info/commit-graph" objects))))
+              (when message (ngit-native-write-stderr message)))
             (unless (zerop (ngit-commit-graph-verify repo objects))
               (setq status (logior status ngit-fsck--error-graph)))))))
     status)))

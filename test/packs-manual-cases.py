@@ -185,12 +185,16 @@ def prepare_graph(repo, case):
         run(GIT, repo, ["prune", "--expire=now"]).check_returncode()
         assert not path.exists()
         return
-    if case in ("graph-stdin-packs-bad-offset", "graph-pack-with-unknown-chunk"):
+    if case in ("graph-stdin-packs-bad-offset", "graph-fsck-bad-offset",
+                "graph-verify-bad-signature", "graph-pack-bad-signature",
+                "graph-pack-with-unknown-chunk"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
+        if case.endswith("bad-signature"):
+            data[0] ^= 0x40
         for at in range(8, 8 + 12 * data[6], 12):
-            if case == "graph-stdin-packs-bad-offset" and data[at:at + 4] == b"CDAT":
+            if case.endswith("bad-offset") and data[at:at + 4] == b"CDAT":
                 data[at + 5] ^= 1
                 break
             if case == "graph-pack-with-unknown-chunk" and data[at:at + 4] == b"GDA2":
@@ -558,7 +562,7 @@ def main():
             data = b""
         elif case == "graph-pack-invalid-revision":
             data = b"--all\n"
-        elif case == "graph-pack-with-unknown-chunk":
+        elif case in ("graph-pack-with-unknown-chunk", "graph-pack-bad-signature"):
             data = head + b"\n"
         elif "--stdin-packs" in args:
             data = (idxname + "\n").encode()

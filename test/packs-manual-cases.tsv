@@ -257,6 +257,9 @@ index-pack-bad-type	index-pack .git/objects/pack/truncated.pack	report the offse
 midx-repack-empty-batch	multi-pack-index repack --batch-size=32	write an empty pack when the selected packs own no index entries
 midx-corrupt-pack-id	multi-pack-index verify --no-progress	report the checksum and reject an out-of-range pack ID without reading it
 graph-midx-bitmap-fanout	multi-pack-index write --bitmap	diagnose invalid commit-graph fanout while computing bitmap reachability
+graph-fsck-bad-offset	fsck --connectivity-only	report the bad graph chunk on load and again during verification
+graph-verify-bad-signature	commit-graph verify	report the invalid monolithic graph signature
+graph-pack-bad-signature	pack-objects --revs --incremental -q --stdout	report the invalid graph signature and walk real objects
 graph-stdin-packs-bad-offset	commit-graph write --stdin-packs --split	report an out-of-bounds graph chunk before rebuilding
 graph-pack-with-unknown-chunk	pack-objects --revs --incremental --stdout	accept an unknown graph chunk when its offsets are valid
 graph-filtered-repack-fanout	repack -a --cruft --pack-kept-objects --filter=blob:none -q	report bad fanout for each pack pass

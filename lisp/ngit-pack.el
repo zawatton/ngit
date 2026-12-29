@@ -1275,6 +1275,7 @@ resolving or installing objects."
                        (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))))
       (if unpack-entry (cons position records) records))))
 
+(declare-function ngit-commit-graph--load-diagnostic "ngit-commit-graph" (path))
 (declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
 
 (defun ngit-pack--checked-links (hex obj)
@@ -1470,14 +1471,12 @@ resolving or installing objects."
   (let* ((graph (expand-file-name
                  "info/commit-graph"
                  (expand-file-name "objects" (ngit-repo-commondir repo))))
-         (offset-error (ngit-commit-graph--improper-offset-message graph))
-         (fanout-error (and (null offset-error)
-                            (ngit-commit-graph--fanout-diagnostic graph)))
+         (message (and (ngit-config-bool repo "core.commitGraph" t)
+                       (ngit-commit-graph--load-diagnostic graph)))
          (midx (expand-file-name
                 "pack/multi-pack-index"
                 (expand-file-name "objects" (ngit-repo-commondir repo)))))
-    (cond (offset-error (ngit-native-write-stderr offset-error))
-          (fanout-error (ngit-native-write-stderr fanout-error)))
+    (when message (ngit-native-write-stderr message))
     (require 'ngit-multi-pack-index)
     (ngit-multi-pack-index--check-existing-fanout midx)))
 
