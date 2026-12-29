@@ -71,20 +71,24 @@
        (ngit-cmd-fetch repo '("--all" "--prefetch" "--quiet"))))
     ("loose-objects" (ngit-maintenance--loose-objects repo))
     ("incremental-repack"
-     (if (ngit-repo-packs repo)
-       (progn
-         (require 'ngit-multi-pack-index)
-         (ngit-cmd-multi-pack-index repo '("write"))
-         (ngit-cmd-multi-pack-index repo '("repack")))
-       (let ((loose (ngit-pack-loose-oids repo)))
-         (when loose
-           (let* ((base (expand-file-name "pack/loose"
-                                          (ngit--objects-dir repo)))
-                  (sha (ngit-pack-write repo loose base))
-                  (idx (concat base "-" sha ".idx")))
-             (ngit-pack--write-reverse-index repo idx)
+     (let* ((packs (ngit-repo-packs repo))
+            (configured (ngit-config-get repo "maintenance.incremental-repack.auto"))
+            (threshold (if configured (string-to-number configured) 10)))
+       (if packs
+           (progn
              (require 'ngit-multi-pack-index)
-             (ngit-cmd-multi-pack-index repo '("write")))))))
+             (ngit-cmd-multi-pack-index repo '("write"))
+             (when (> (length packs) threshold)
+               (ngit-cmd-multi-pack-index repo '("repack"))))
+         (let ((loose (ngit-pack-loose-oids repo)))
+           (when loose
+             (let* ((base (expand-file-name "pack/loose"
+                                            (ngit--objects-dir repo)))
+                    (sha (ngit-pack-write repo loose base))
+                    (idx (concat base "-" sha ".idx")))
+               (ngit-pack--write-reverse-index repo idx)
+               (require 'ngit-multi-pack-index)
+               (ngit-cmd-multi-pack-index repo '("write"))))))))
     ("pack-refs"
      ;; The task's automatic mode leaves repositories with only a small
      ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
