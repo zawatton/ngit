@@ -41,7 +41,7 @@
 
 (defun ngit-sign--tag-parts (data)
   "Return (PAYLOAD SIGNATURE) from signed tag DATA, or nil."
-  (let ((start (string-match "\n-----BEGIN \\(?:PGP\\|SSH\\) SIGNATURE-----" data)))
+  (let ((start (string-match "\n-----BEGIN \\(?:PGP\\|SSH\\) SIGNATURE-----\\|\n-----BEGIN SIGNED MESSAGE-----" data)))
     (when start
       (setq start (1+ start))
       (list (substring data 0 start) (substring data start)))))
@@ -97,7 +97,11 @@
 When RAW is non-nil, emit the machine status to stderr."
   (if (equal (ngit-config-get repo "gpg.format") "ssh")
       (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
-    (let* ((program (or (ngit-config-get repo "gpg.program") "gpg"))
+    (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
+           (program (or (ngit-config-get repo
+                                         (if (equal format "openpgp") "gpg.program"
+                                           (concat "gpg." format ".program")))
+                        (if (equal format "x509") "gpgsm" "gpg")))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
          (sigpath (make-temp-file "ngit-verify-sig-"))
