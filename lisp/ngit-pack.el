@@ -1171,7 +1171,67 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                    (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))
       (if unpack-entry (cons position records) records))))
 
-(defun ngit-pack--index-pack (path idx-path)
+(declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
+
+(defun ngit-pack--check-index-links (repo records)
+  "Verify the object references of RECORDS before publishing their index."
+  (let ((types (make-hash-table :test 'equal))
+        (received (make-hash-table :test 'equal))
+        (graph-checked nil)
+        pending)
+    (dolist (record records)
+      (let* ((hex (ngit-hex (aref record 8)))
+             (type (aref record 6))
+             (known (gethash hex types)))
+        (when (and known (not (eq known type)))
+          (ngit-native-write-stderr
+           (format "error: object %s is a %s, not a %s\n" hex known type))
+          (ngit--die "fatal: invalid %s object %s" type hex))
+        (when (and repo (eq type 'commit) (not graph-checked))
+          (setq graph-checked t)
+          (let ((graph (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
+            (when (and (ngit-config-bool repo "core.commitGraph" t) (file-exists-p graph))
+              (require 'ngit-commit-graph)
+              (when-let* ((diagnostic (ngit-commit-graph--fanout-diagnostic graph)))
+                (ngit-native-write-stderr diagnostic)))))
+        (puthash hex type types)
+        (puthash hex t received)
+        (let ((edges (condition-case failure
+                         (ngit-object-links (cons type (aref record 7)))
+                       (error
+                        (if (eq type 'tree)
+                            (progn
+                              (ngit-native-write-stderr
+                               (format (concat "error: too-short tree object\n"
+                                               "error: object %s: badTree: cannot be parsed as a tree\n")
+                                       hex))
+                              (ngit--die "fatal: fsck error in packed object"))
+                          (signal (car failure) (cdr failure)))))))
+          (dolist (edge edges)
+            (let* ((target (cdr edge))
+                   (expected (car edge))
+                   (actual (gethash target types)))
+              (when (and expected actual (not (eq actual expected)))
+                (ngit-native-write-stderr
+                 (format "error: object %s is a %s, not a %s\n" target actual expected))
+                (ngit--die "fatal: Not all child objects of %s are reachable" hex))
+              (unless actual
+                (puthash target expected types)
+                (push edge pending)))))))
+    (dolist (edge (nreverse pending))
+      (let ((expected (car edge)) (hex (cdr edge)))
+        (unless (gethash hex received)
+          (let* ((obj (and repo (ngit-hex-p hex (* 2 ngit-hash-raw))
+                           (condition-case nil (ngit-read-object repo (ngit-unhex hex))
+                             (error nil))))
+                 (actual (car-safe obj)))
+            (unless actual
+              (ngit--die "fatal: did not receive expected object %s" hex))
+            (when (and expected (not (eq actual expected)))
+              (ngit--die "fatal: object %s: expected type %s, found %s"
+                         hex expected actual))))))))
+
+(defun ngit-pack--index-pack (path idx-path &optional repo strict)
   "Index PATH at IDX-PATH; return its hexadecimal checksum and records."
   (let* ((records (condition-case failure
                       (ngit-pack--scan path)
@@ -1184,6 +1244,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
          (size (ngit-native-file-size path))
          (sum (ngit-native-read-bytes path (- size ngit-hash-raw) ngit-hash-raw))
          index)
+    (when strict (ngit-pack--check-index-links repo records))
     (dolist (r records)
       (push (vector (aref r 8) (aref r 11) (aref r 0)) index))
     (let ((tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid))))
@@ -1445,7 +1506,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
     (ngit-native-write-stderr ngit-pack--index-pack-usage)
     (ngit--die-with 129 ""))
   (let ((stdin nil) (fix-thin nil) (rev-index t) (keep-message nil)
-        (max-input-size nil) path index-output)
+        (max-input-size nil) strict path index-output)
     (while args
       (let ((a (pop args)))
         (cond ((string= a "--")
@@ -1468,7 +1529,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
             ((member a '("-v" "--verbose")) nil)
             ((member a '("--no-rev-index" "--rev-index"))
              (setq rev-index (string= a "--rev-index")))
-            ((member a '("--strict")) nil)
+            ((equal a "--strict") (setq strict t))
             ((string-prefix-p "-" a)
              (ngit-native-write-stderr ngit-pack--index-pack-usage)
              (ngit--die-with 129 ""))
@@ -1513,7 +1574,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
                 (let* ((result
                         (condition-case failure
                             (let ((ngit-pack--index-input-limit (and (not fix-thin) max-input-size)))
-                              (ngit-pack--index-pack tmp tmp-idx))
+                              (ngit-pack--index-pack tmp tmp-idx repo strict))
                           (error
                            (let ((message (error-message-string failure)))
                              (if (string-match-p "inflate of .* failed (zlib -5)"
@@ -1559,7 +1620,7 @@ UNPACK-RECOVER may handle an inflate error and resume at the consumed offset."
         (unless (file-directory-p (file-name-directory idx))
           (ngit--die "fatal: unable to create '%s': No such file or directory" index-output))
         (let ((ngit-pack--index-input-limit max-input-size))
-          (let ((result (ngit-pack--index-pack (expand-file-name path) idx)))
+          (let ((result (ngit-pack--index-pack (expand-file-name path) idx repo strict)))
             (when rev-index (ngit-pack--write-reverse-index repo idx))
             (ngit-pack--keep (expand-file-name path) keep-message)
             (ngit--emit (car result) "\n")))))

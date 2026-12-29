@@ -88,6 +88,9 @@ def unpack_inputs():
     body = header + first + last
     trailer = hashlib.sha1(body).digest()
     damaged = header + first[:-1] + bytes([first[-1] ^ 1]) + last
+    missing_tree = b"100644 file\0" + b"p" * 20
+    missing = b"PACK" + struct.pack(">II", 2, 1) + b"\xa0\x02" + zlib.compress(missing_tree)
+    malformed = b"PACK" + struct.pack(">II", 2, 1) + b"\x23" + zlib.compress(b"bad")
     return {
         "unpack-cruft-object": body + trailer,
         "unpack-recover-checksum": damaged + hashlib.sha1(damaged).digest(),
@@ -101,6 +104,8 @@ def unpack_inputs():
         "index-pack-keep": body + trailer,
         "index-pack-keep-message": body + trailer,
         "index-pack-keep-existing": body + trailer,
+        "index-pack-strict-missing": missing + hashlib.sha1(missing).digest(),
+        "index-pack-strict-malformed": malformed + hashlib.sha1(malformed).digest(),
         "index-pack-limit-trailer": body + trailer,
         "index-pack-limit-corrupt": damaged + hashlib.sha1(damaged).digest(),
         "index-pack-short-trailer": body + trailer[:-1],
@@ -293,7 +298,8 @@ def main():
                 run(GIT, repo, ["index-pack", "--stdin", "--keep=existing"],
                     command_inputs[case]).check_returncode()
         if case in ("index-pack-prefix", "index-pack-short-trailer", "index-pack-extra-bytes",
-                    "index-pack-limit-trailer", "index-pack-limit-corrupt"):
+                    "index-pack-limit-trailer", "index-pack-limit-corrupt",
+                    "index-pack-strict-missing", "index-pack-strict-malformed"):
             for repo in (ref, ngit):
                 Path(repo, ".git", "objects", "pack", "truncated.pack").write_bytes(command_inputs[case])
         if case == "midx-bitmap-incomplete":

@@ -203,3 +203,5 @@ index-pack-stdin-named-output	index-pack --stdin -o output.idx target.pack	write
 index-pack-stdin-named-index	index-pack --stdin -o output.idx	store the pack in the object database with a separate index path
 index-pack-stdin-existing-output	index-pack --stdin present.pack	preserve an existing pack at the explicit destination
 index-pack-stdin-missing-output	index-pack --stdin -o absent/output.idx target.pack	leave the received pack when the explicit index directory is missing
+index-pack-strict-missing	index-pack --strict .git/objects/pack/truncated.pack	reject a packed tree with a missing child object
+index-pack-strict-malformed	index-pack --strict .git/objects/pack/truncated.pack	reject a truncated packed tree object
