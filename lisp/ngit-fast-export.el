@@ -934,7 +934,10 @@
                            (concat "refs/tags/"
                                    (or (nth 4 record) (nth 5 record))) refspecs)
                           emitted-refs)))
-                    (and emitted-mark (not (equal emitted-mark (nth 3 record))))))
+                    (or (and emitted-mark (not (equal emitted-mark (nth 3 record))))
+                        (and all-tag-error
+                             (equal (nth 1 record) (car all-tag-error))
+                             (not (nth 4 all-tag-error))))))
                 all-tag-records))
         (let* ((tag (nth 0 record)) (oid (nth 1 record))
                (nested-tag (nth 6 record))
