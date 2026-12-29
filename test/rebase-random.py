@@ -125,6 +125,10 @@ def main():
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "replay" and cases % 32 == 0:
                 opts = ["--onto", "main...topic"]
+            elif mode == "replay" and cases % 32 == 2:
+                opts = ["--fork-point"]
+            elif mode == "noop" and cases % 32 == 3:
+                opts = ["--no-fork-point"]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1

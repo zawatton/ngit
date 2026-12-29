@@ -18,6 +18,7 @@
 (declare-function ngit-history-replay-object-error "ngit-history-diagnostics"
                   (repo action object))
 (declare-function ngit-rev-try-merge-base "ngit-log" (repo name))
+(declare-function ngit-merge-base--fork-point "ngit-merge-base" (repo refname derived))
 
 (defun ngit-rebase-action ()
   (or (getenv "GIT_REFLOG_ACTION") "rebase"))
@@ -1616,7 +1617,8 @@ TODO is the list as it was before LINE was taken from it."
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
         (apply-context nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
-        (interactive nil) (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
+        (interactive nil) (fork-point nil)
+        (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
       (setq args (ngit--short-options args "rebase" "qvnfmi" "sXxC" '((?r . "--rebase-merges"))))
@@ -1663,6 +1665,8 @@ TODO is the list as it was before LINE was taken from it."
               ((member arg '("--no-reset-author-date" "--no-ignore-date")) (setq idate nil))
               ((equal arg "--root") (setq root t))
               ((equal arg "--no-root") (setq root nil))
+              ((equal arg "--fork-point") (setq fork-point t))
+              ((equal arg "--no-fork-point") (setq fork-point nil))
               ((equal arg "--keep-base") (setq keep-base t))
               ((equal arg "--no-keep-base") (setq keep-base nil))
               ;; The merge backend is the only one ngit has.
@@ -1777,6 +1781,11 @@ TODO is the list as it was before LINE was taken from it."
                          (mapcar (lambda (c) (ngit--c-hex c))
                                  (ngit-merge-bases repo (ngit-commit upstream)
                                                    (list (ngit-commit original))))))
+             (fork-point-base
+              (and fork-point upstream-name
+                   (progn (require 'ngit-merge-base)
+                          (ngit-merge-base--fork-point repo upstream-name
+                                                       (ngit-commit original)))))
              (onto (cond (keep-base
                           (unless (and bases (not (cdr bases)))
                             (ngit--die "fatal: '%s': need exactly one merge base with branch"
@@ -1864,7 +1873,10 @@ TODO is the list as it was before LINE was taken from it."
         (unwind-protect
             (condition-case err
             (progn
-        (setq all (ngit-seq-commits repo (list (concat (or upstream onto) ".." original)) nil))
+        (setq all (ngit-seq-commits
+                   repo (list (concat (or (and fork-point-base (ngit--c-hex fork-point-base))
+                                          upstream onto)
+                                      ".." original)) nil))
         (setq commits (if rebase-merges all
                         (seq-remove (lambda (hex) (cdr (ngit-commit-parents repo hex))) all)))
         (unless keep-empty
