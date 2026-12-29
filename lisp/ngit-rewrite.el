@@ -23,12 +23,7 @@
             (push (vector spec c (if allow-renames 0 1)) sources)))
          ((and (= status ?M)
                (not (and ignored-modified-sources
-                         (gethash (aref c 0) ignored-modified-sources)))
-               (< (ngit--estimate-similarity
-                   repo (ngit--spec (aref c 0) (aref c 2) (aref c 3))
-                   (ngit--spec (aref c 0) (aref c 4) (aref c 5))
-                   (/ ngit-max-score 2))
-                  (/ ngit-max-score 2)))
+                         (gethash (aref c 0) ignored-modified-sources))))
           (let* ((path (or (aref c 8) (aref c 0)))
                  (source (copy-sequence c))
                  (spec (ngit--spec path (aref c 2) (aref c 3))))

@@ -178,6 +178,15 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
                     (spec (ngit--spec path (aref c 2) (aref c 3))))
                (aset source 0 path)
                (push (vector spec source 1) copy-sources)))
+            ((and copies (= (aref c 1) ?M))
+             (let* ((path (or (aref c 8) (aref c 0)))
+                    (source (copy-sequence c))
+                    (spec (ngit--spec path (aref c 2) (aref c 3))))
+               ;; A changed file is a copy source in its preimage.  Keep it
+               ;; separate from the M record so a copied destination cannot
+               ;; consume the modification itself.
+               (aset source 0 path)
+               (push (vector spec source 1) copy-sources)))
             ;; Copy detection rewrites added paths.  An existing path whose
             ;; contents happen to match another file remains a modification;
             ;; Git does not turn that M into C, even with --find-copies-harder.
