@@ -17,8 +17,8 @@
     "    --[no-]into-name <name>\n"
     "                          use <name> instead of the real target branch\n"
     "    -F, --[no-]file <file>\n"
-    "                          file to read from\n"))
-  0)
+    "                          file to read from\n\n"))
+  (ngit--die-with 129 ""))
 
 (defun ngit-fmt-merge-msg--records (text)
   "Return mergeable (HEX DESCRIPTION) records from FETCH_HEAD TEXT."
