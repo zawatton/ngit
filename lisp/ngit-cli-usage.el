@@ -9,6 +9,19 @@
 
 (defconst ngit-cli--usage-texts
   '(
+    ("daemon"
+     "usage: git daemon [--verbose] [--syslog] [--export-all]\n"
+     "           [--timeout=<n>] [--init-timeout=<n>] [--max-connections=<n>]\n"
+     "           [--strict-paths] [--base-path=<path>] [--base-path-relaxed]\n"
+     "           [--user-path | --user-path=<path>]\n"
+     "           [--interpolated-path=<path>]\n"
+     "           [--reuseaddr] [--pid-file=<file>]\n"
+     "           [--(enable|disable|allow-override|forbid-override)=<service>]\n"
+     "           [--access-hook=<path>]\n"
+     "           [--inetd | [--listen=<host_or_ipaddr>] [--port=<n>]\n"
+     "                      [--detach] [--user=<user> [--group=<group>]]\n"
+     "           [--log-destination=(stderr|syslog|none)]\n"
+     "           [<directory>...]\n")
     ("range-diff"
      "usage: git range-diff [<options>] <old-base>..<old-tip> <new-base>..<new-tip>\n"
      "   or: git range-diff [<options>] <old-tip>...<new-tip>\n"
@@ -3561,6 +3574,7 @@
 
 (defconst ngit-cli--captured-usage-streams
   '(
+    ("daemon" . stderr)
     ("am" . stderr)
     ("apply" . stdout)
     ("format-patch" . stdout)

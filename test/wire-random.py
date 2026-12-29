@@ -137,10 +137,14 @@ def one(seed, case, ngit, git, home, keep):
         before = snapshot(root)
         server = os.path.join(os.path.dirname(__file__), "wire-daemon-once.py")
         ready = os.path.join(root, "server-ready")
-        daemon = subprocess.Popen([sys.executable, server, root, str(port), git, REAP, ready],
+        server_log_path = os.path.join(root, "server.log")
+        server_log = open(server_log_path, "wb")
+        daemon = subprocess.Popen([sys.executable, server, root, str(port), git, REAP,
+                                   ready, ngit],
                                   env=dict(ENV, HOME=home),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
+                                  stderr=server_log)
+        server_log.close()
         ready_deadline = time.monotonic() + 5
         while not os.path.exists(ready) and time.monotonic() < ready_deadline:
             time.sleep(0.01)
@@ -227,6 +231,13 @@ def one(seed, case, ngit, git, home, keep):
             daemon.kill(); daemon.wait()
             preserve = keep
             detail = "server timed out"
+            if preserve:
+                detail += " folder=" + root
+            return False, detail, "server"
+        if daemon.returncode:
+            preserve = keep
+            with open(server_log_path, "rb") as stream:
+                detail = "server exited %d: %r" % (daemon.returncode, stream.read(300))
             if preserve:
                 detail += " folder=" + root
             return False, detail, "server"

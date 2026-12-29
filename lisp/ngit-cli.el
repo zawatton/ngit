@@ -921,6 +921,7 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-merge-tree "ngit-merge-tree-cmd")
 (autoload 'ngit-cmd-submodule "ngit-submodule")
 (autoload 'ngit-cmd-bundle "ngit-bundle")
+(autoload 'ngit-cmd-daemon "ngit-daemon")
 
 (declare-function ngit-update-index-command "ngit-update-index" (repo args))
 
@@ -1044,6 +1045,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("push" . ngit-cmd-push)
     ("remote" . ngit-cmd-remote)
     ("ls-remote" . ngit-cmd-ls-remote)
+    ("daemon" . ngit-cmd-daemon)
     ("upload-pack" . ngit-cli-upload-pack)
     ("receive-pack" . ngit-cli-receive-pack)
     ("test-cat-all" . ngit-cmd-test-cat-all)
@@ -1419,7 +1421,7 @@ before status prints anything."
                                         '("ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
-                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"
+                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "daemon" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"
                                           "diagnose" "bugreport"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
