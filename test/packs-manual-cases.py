@@ -483,6 +483,13 @@ def main():
             for repo in (ref, ngit):
                 packdir = Path(repo, ".git", "objects", "pack")
                 shutil.copyfile(packdir / commit_pack, packdir / "only.pack")
+        if case == "pack-objects-excluded-history":
+            for repo in (ref, ngit):
+                for index, content in enumerate((b"earlier\n", b"boundary\n", b"earlier\n")):
+                    Path(repo, "boundary").write_bytes(content)
+                    run(GIT, repo, ["add", "boundary"]).check_returncode()
+                    run(GIT, repo, ["commit", "-qm", "boundary %d" % index]).check_returncode()
+            shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
         if case == "pack-objects-unpacked-duplicate":
             for repo in (ref, ngit):
                 obj = run(GIT, repo, ["cat-file", "commit", "HEAD"])
@@ -562,6 +569,8 @@ def main():
             data = b""
         elif case == "graph-pack-invalid-revision":
             data = b"--all\n"
+        elif case == "pack-objects-excluded-history":
+            data = b"HEAD\n^HEAD~1\n"
         elif case in ("graph-pack-with-unknown-chunk", "graph-pack-bad-signature"):
             data = head + b"\n"
         elif "--stdin-packs" in args:
