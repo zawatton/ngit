@@ -215,7 +215,7 @@
   (let ((base default-directory) (inetd nil) (strict nil) (export-all nil)
         (enabled '("git-upload-pack")) (overrides '("receivepack"))
         (folders nil) (listen "0.0.0.0") (port 9418) reuse pid-file
-        (init-timeout 30) (timeout 0))
+        (init-timeout 30) (timeout 0) max-connections)
     (while args
       (let ((arg (pop args)))
         (cond
@@ -253,8 +253,11 @@
          ((string-prefix-p "--init-timeout=" arg)
           (setq init-timeout (ngit-daemon--seconds (substring arg 15) "--init-timeout")))
          ((equal arg "--max-connections")
-          (or (pop args) (ngit--option-missing "daemon" arg)))
-         ((string-prefix-p "--max-connections=" arg) nil)
+          (setq max-connections
+                (ngit-daemon--seconds (or (pop args) (ngit--option-missing "daemon" arg)) arg)))
+         ((string-prefix-p "--max-connections=" arg)
+          (setq max-connections
+                (ngit-daemon--seconds (substring arg 18) "--max-connections")))
          ((equal arg "--enable=receive-pack")
           (setq enabled (cons "git-receive-pack" (delete "git-receive-pack" enabled))))
          ((equal arg "--enable=upload-pack")

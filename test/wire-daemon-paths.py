@@ -112,7 +112,8 @@ printf '%s\n' "$PWD"
     failures = []
     for name, message in cases.items():
         common = ["daemon", "--inetd", "--base-path=" + os.path.join(root, "base"),
-                  "--strict-paths", os.path.join(root, "base/repo.git"), "--export-all"]
+                  "--strict-paths", os.path.join(root, "base/repo.git"), "--export-all",
+                  "--timeout=0", "--init-timeout=0", "--max-connections=2"]
         ref = subprocess.run([sys.executable, REAP, git, *common], env=dict(ENV, HOME=home),
                              input=message, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=10)
