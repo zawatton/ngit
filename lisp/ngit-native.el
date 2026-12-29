@@ -592,6 +592,10 @@ See `ngit-native-lisp-copy': callers parse these files byte by byte."
 (defvar ngit-native--last-inflate-message nil
   "Last diagnostic returned by zlib for a failed inflate operation.")
 
+(defvar ngit-native--last-inflate-consumed nil)
+(defvar ngit-native--last-inflate-end nil)
+(defvar ngit-native--last-inflate-at-eof nil)
+
 (defun ngit-native--inflate-error-message (source length destination capacity)
   "Return zlib's diagnostic for SOURCE inflated into DESTINATION.
 The addresses point to the existing native buffers and are valid for this
@@ -635,11 +639,15 @@ call.  This path is used only after `uncompress2' reports malformed input."
             (if (= rc 0)
                 (cons 0 (cons (ngit-native--read-out da (ptr-read-u64 lens 0))
                               (ptr-read-u64 lens 8)))
-              (setq ngit-native--last-inflate-message
+              (setq ngit-native--last-inflate-consumed (ptr-read-u64 lens 8)
+                    ngit-native--last-inflate-message
                     (ngit-native--inflate-error-message
                      sa src-len da dst-cap))
               (list (ngit-native--signed-status rc)))))
       (let ((r (ngit-native-inflate-pointer sa src-len da dst-cap)))
+        (unless (= (car r) ngit-native--z-ok)
+          (setq ngit-native--last-inflate-consumed (nth 1 r)
+                ngit-native--last-inflate-message nil))
         (cons (car r)
               (and (= (car r) ngit-native--z-ok)
                    (cons (ngit-native--read-out da (nth 2 r)) (nth 1 r))))))))
@@ -667,8 +675,11 @@ Return (DATA . CONSUMED-COMPRESSED-BYTES)."
                      (and size (= rc ngit-native--z-buf-error)))
                  (< src-len avail))
             (setq src-len (min avail (* 2 src-len))))
-           (t (error "ngit: inflate of %s at %d failed (zlib %d)"
-                     path offset rc))))))
+           (t
+            (setq ngit-native--last-inflate-end (+ offset (or ngit-native--last-inflate-consumed 0))
+                  ngit-native--last-inflate-at-eof (>= ngit-native--last-inflate-end (+ offset avail)))
+            (error "ngit: inflate of %s at %d failed (zlib %d)"
+                   path offset rc))))))
     (when (and size (/= (length (car result)) size))
       (error "ngit: inflated %d bytes, expected %d (%s at %d)"
              (length (car result)) size path offset))

@@ -102,6 +102,9 @@ def unpack_inputs():
         "unpack-bad-trailer": body + b"Z" * 20,
         "unpack-extra-bytes": body + trailer + b"extra",
         "unpack-prefix-dry-run": header + first + last[:-4],
+        "unpack-limit-suffix": body + trailer + b"x" * 200,
+        "unpack-limit-prefix": body + trailer,
+        "index-pack-prefix": header + first + last[:-4],
     }
 
 
@@ -232,6 +235,9 @@ def main():
                 struct.pack_into(">I", data, fanout, 0x7FFFFFFF)
                 midx.chmod(0o644)
                 midx.write_bytes(data)
+        if case == "index-pack-prefix":
+            for repo in (ref, ngit):
+                Path(repo, ".git", "objects", "pack", "truncated.pack").write_bytes(command_inputs[case])
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")

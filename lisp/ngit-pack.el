@@ -1017,13 +1017,26 @@ for one whose index is not needed either."
 (defvar ngit-pack--last-entry-offset nil
   "Pack entry offset whose payload is being decoded by `ngit-pack--scan'.")
 
-(defun ngit-pack--scan (path &optional object-format repo unpack-entry)
+(defun ngit-pack--install-record (record algorithm by-oid &optional unpack-entry base)
+  "Resolve RECORD and announce it once when unpacking a stream."
+  (let ((resolved (aref record 8)))
+    (unless resolved
+      (aset record 6 (if base (aref base 6) (aref record 2)))
+      (aset record 7 (if base (ngit--apply-delta (aref base 7) (aref record 4))
+                       (aref record 4)))
+      (aset record 8 (ngit-pack--object-id (aref record 6) (aref record 7) algorithm))
+      (aset record 9 (if base (1+ (aref base 9)) 0))
+      (when base (aset record 10 (aref base 8)))
+      (puthash (aref record 8) record by-oid)
+      (when unpack-entry (funcall unpack-entry (aref record 6) (aref record 7))))))
+
+(defun ngit-pack--scan (path &optional object-format repo unpack-entry unpack-limit)
   "Validate PATH and return resolved entry records in pack order.
 Records are [OFF END STORED-TYPE STORED-SIZE PAYLOAD BASE TYPE DATA OID
 DEPTH BASE-OID CRC].
 When UNPACK-ENTRY is supplied, call it with each direct entry's type
-and data as they are read.  Return (TRAILER-OFFSET . RECORDS), leaving
-trailer validation to the caller."
+and data as they are resolved.  Return (TRAILER-OFFSET . RECORDS), leaving
+trailer validation to the caller.  UNPACK-LIMIT bounds bytes consumed."
   (let* ((algorithm (or object-format ngit-hash-name))
          (hash-width (ngit-pack--hash-width algorithm))
          (size (ngit-native-file-size path))
@@ -1039,6 +1052,8 @@ trailer validation to the caller."
       (unless (and (string= (substring head 0 4) "PACK")
                    (= (ngit--be32 head 4) 2))
         (error "fatal: pack is not a version 2 pack file")))
+    (when (and unpack-limit (< unpack-limit 12))
+      (ngit--die "fatal: pack exceeds maximum allowed size"))
     (let* ((count (ngit--be32 head 8)) (position 12) records
            (by-offset (make-hash-table :test 'eql))
            (by-oid (make-hash-table :test 'equal)))
@@ -1046,12 +1061,23 @@ trailer validation to the caller."
         (let* ((off position) (h (ngit-pack--parse-header path off hash-width))
                (type (aref h 0)) (stored-size (aref h 1)) (data-at (aref h 2))
                (_ (setq ngit-pack--last-entry-offset off))
+               (_ (when (and unpack-limit (> data-at unpack-limit))
+                    (ngit--die "fatal: pack exceeds maximum allowed size")))
                (inflated (ngit-native-inflate-file path data-at stored-size))
                (payload (car inflated)) (end (+ data-at (cdr inflated)))
                (r (vector off end type stored-size payload (aref h 3)
                           nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
-          (when (and unpack-entry (memq type '(commit tree blob tag)))
-            (funcall unpack-entry type payload))
+          (when (and unpack-limit (> end unpack-limit))
+            (ngit--die "fatal: pack exceeds maximum allowed size"))
+          (when unpack-entry
+            (cond
+             ((memq type '(commit tree blob tag))
+              (ngit-pack--install-record r algorithm by-oid unpack-entry))
+             (t
+              (let ((base (cond ((eq type 'ofs-delta) (gethash (aref r 5) by-offset))
+                                ((eq type 'ref-delta) (gethash (aref r 5) by-oid)))))
+                (when (and base (aref base 8))
+                  (ngit-pack--install-record r algorithm by-oid unpack-entry base))))))
           (push r records) (puthash off r by-offset) (setq position end)))
       (setq records (nreverse records))
       (unless unpack-entry
@@ -1097,11 +1123,7 @@ trailer validation to the caller."
                             (gethash (aref r 5) by-oid))))
                 (when base
                   (when (aref base 8)
-                    (aset r 6 (aref base 6))
-                    (aset r 7 (ngit--apply-delta (aref base 7) (aref r 4)))
-                    (aset r 8 (ngit-pack--object-id (aref r 6) (aref r 7) algorithm))
-                    (aset r 9 (1+ (aref base 9))) (aset r 10 (aref base 8))
-                    (puthash (aref r 8) r by-oid)
+                    (ngit-pack--install-record r algorithm by-oid unpack-entry base)
                     (setq progress t)))))))
         (dolist (r records)
           (unless (aref r 8)
@@ -1111,7 +1133,14 @@ trailer validation to the caller."
 
 (defun ngit-pack--index-pack (path idx-path)
   "Index PATH at IDX-PATH; return its hexadecimal checksum and records."
-  (let* ((records (ngit-pack--scan path))
+  (let* ((records (condition-case failure
+                      (ngit-pack--scan path)
+                    (error
+                     (if (and ngit-native--last-inflate-at-eof
+                              (string-match-p "inflate of .* failed (zlib -5)"
+                                              (error-message-string failure)))
+                         (ngit--die "fatal: early EOF")
+                       (signal (car failure) (cdr failure))))))
          (size (ngit-native-file-size path))
          (sum (ngit-native-read-bytes path (- size ngit-hash-raw) ngit-hash-raw))
          index)
@@ -1166,9 +1195,11 @@ trailer validation to the caller."
       (error
        (let ((message (error-message-string failure)))
          (if (string-match-p "inflate of .* failed (zlib -5)" message)
-             (ngit--die
-              "fatal: pack has bad object at offset %d: inflate returned -5"
-              (or ngit-pack--last-entry-offset 0))
+             (if ngit-native--last-inflate-at-eof
+                 (ngit--die "fatal: early EOF")
+               (ngit--die
+                "fatal: pack has bad object at offset %d: inflate returned -5"
+                (or ngit-pack--last-entry-offset 0)))
            (if (string-match-p "inflate of .* failed (zlib -3)" message)
                (if ngit-native--last-inflate-message
              (progn
@@ -1401,9 +1432,11 @@ trailer validation to the caller."
                            (let ((message (error-message-string failure)))
                              (if (string-match-p "inflate of .* failed (zlib -5)"
                                                  message)
-                                 (ngit--die
-                                  "fatal: pack has bad object at offset %d: inflate returned -5"
-                                  (or ngit-pack--last-entry-offset 0))
+                                 (if ngit-native--last-inflate-at-eof
+                                     (ngit--die "fatal: early EOF")
+                                   (ngit--die
+                                    "fatal: pack has bad object at offset %d: inflate returned -5"
+                                    (or ngit-pack--last-entry-offset 0)))
                                (if (string-match-p "inflate of .* failed (zlib -3)"
                                                    message)
                                    (if ngit-native--last-inflate-message

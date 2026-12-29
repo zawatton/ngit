@@ -168,3 +168,6 @@ repack-filter-incremental	repack --filter=blob:none -q	incremental filtering als
 repack-island-layout	repack -i --cruft --write-midx -q	relay compressed entries when the island walk changes pack order
 midx-repack-damaged	multi-pack-index repack --batch-size=1k	decreasing fanout is fatal before a batch can be selected
 midx-repack-unknown-geometry	multi-pack-index repack --geometric=2	geometric is a repack option rather than a MIDX repack option
+unpack-limit-suffix	unpack-objects -q --max-input-size=100	input limit counts consumed pack bytes and excludes the suffix
+unpack-limit-prefix	unpack-objects -q --max-input-size=28	input limit preserves earlier complete entries
+index-pack-prefix	index-pack --strict .git/objects/pack/truncated.pack	a truncated final zlib stream reports early EOF

@@ -101,18 +101,18 @@ SEEN prevents revisiting shared tree and commit objects."
             (ngit-pack--copy-stdin-raw fd)
             (ngit-native-fd-close fd)
             (setq fd nil)
-            (let ((size (ngit-native-file-size tmp)))
-              (when (and max-input (> size max-input))
-                (ngit--die "fatal: pack exceeds maximum allowed size")))
+            (when (equal max-input 0) (setq max-input nil))
             (let* ((ngit-native--last-inflate-message nil)
+                   (ngit-pack--thin-bases nil)
                    (result
                     (condition-case failure
                         (ngit-pack--scan
-                         tmp nil nil
+                         tmp nil repo
                          (lambda (type data)
                            (when (or (not strict) (eq type 'blob))
                              (ngit-write-object repo (symbol-name type)
-                                                (string-as-unibyte data) dry-run))))
+                                                (string-as-unibyte data) dry-run)))
+                         max-input)
                       (args-out-of-range (ngit--die "fatal: early EOF"))
                       (error
                        (let ((message (error-message-string failure)))
@@ -121,22 +121,27 @@ SEEN prevents revisiting shared tree and commit objects."
                            (unless ngit-native--last-inflate-message
                              (ngit--die "fatal: early EOF"))
                            (ngit-native-write-stderr
-                            (format "error: inflate: data stream error (%s)\nerror: inflate returned -3\n"
+                            (format "error: inflate: data stream error (%s)\n"
                                     ngit-native--last-inflate-message))
+                           (when (and max-input (> ngit-native--last-inflate-end max-input))
+                             (ngit--die "fatal: pack exceeds maximum allowed size"))
+                           (ngit-native-write-stderr "error: inflate returned -3\n")
                            (if recover
                                (ngit--die "fatal: final %s did not match" ngit-hash-name)
                              (ngit--die-with 1 "")))
                           ((string-match-p "inflate of .* failed (zlib -5)" message)
-                           (ngit--die "fatal: early EOF"))
+                           (if ngit-native--last-inflate-at-eof
+                               (ngit--die "fatal: early EOF")
+                             (ngit--die-with 1 "error: inflate returned -5")))
                           (t (signal (car failure) (cdr failure))))))))
                    (end (car result))
                    (records (cdr result)))
-              (dolist (record records)
-                (let ((type (aref record 6)))
-                  (when (or (memq (aref record 2) '(ofs-delta ref-delta))
-                            (and strict (not (eq type 'blob))))
-                    (ngit-write-object repo (symbol-name type)
-                                       (string-as-unibyte (aref record 7)) dry-run))))
+              (when strict
+                (dolist (record records)
+                  (let ((type (aref record 6)))
+                    (unless (eq type 'blob)
+                      (ngit-write-object repo (symbol-name type)
+                                         (string-as-unibyte (aref record 7)) dry-run)))))
               (when strict
                 (let ((seen (make-hash-table :test 'equal)))
                   (dolist (record records)
@@ -145,6 +150,8 @@ SEEN prevents revisiting shared tree and commit objects."
               (let ((expected (ngit-native-read-bytes tmp end ngit-hash-raw)))
                 (when (< (length expected) ngit-hash-raw)
                   (ngit--die "fatal: early EOF"))
+                (when (and max-input (> (+ end ngit-hash-raw) max-input))
+                  (ngit--die "fatal: pack exceeds maximum allowed size"))
                 (unless (equal expected
                                (if (equal ngit-hash-name "sha1")
                                    (ngit-pack--sha1-file tmp end)
