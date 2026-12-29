@@ -214,6 +214,8 @@ networking disabled and image pulls disabled.
   and indexing, repack/gc/prune/pack-refs/reflog, and fsck.
 - =lisp/ngit-remote.el= (init, remotes), =lisp/ngit-transport.el= (smart
   protocol client, fetch/pull/push and clone) with
+  =lisp/ngit-transport-git.el= (git:// client sockets) and
+  =lisp/ngit-daemon.el= (git daemon inetd and sequential listener modes),
   =ngit-transport-process.el= (local and ssh subprocesses),
   =ngit-transport-http.el= (smart HTTP(S) discovery and RPCs),
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl

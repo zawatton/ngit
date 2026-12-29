@@ -65,6 +65,7 @@ gitcmd -C "$work" tag "$WIRE_TAG" || exit 1
 gitcmd -C "$work" push --quiet "$repo" "HEAD:refs/heads/$WIRE_BRANCH" || exit 1
 gitcmd -C "$work" push --quiet --tags "$repo" || exit 1
 gitcmd --git-dir="$repo" symbolic-ref HEAD "refs/heads/$WIRE_BRANCH" || exit 1
+touch "$repo/git-daemon-export-ok"
 cp -a "$repo" "$PWD/ref-remote.git" || exit 1
 cp -a "$repo" "$PWD/ngit-remote.git" || exit 1
 printf '%s\n' second >> "$work/file"
@@ -158,12 +159,21 @@ def one(seed, case, ngit, git, home, keep):
         ready = os.path.join(root, "server-ready")
         server_log_path = os.path.join(root, "server.log")
         server_log = open(server_log_path, "wb")
+        export_all = rng.choice([True, False])
+        strict = rng.choice([True, False])
         mode = rng.choice(["inetd", "listener"])
         if mode == "inetd":
-            argv = [sys.executable, server, root, str(port), git, REAP, ready, ngit]
+            argv = [sys.executable, server, root, str(port), git, REAP, ready, ngit,
+                    "1" if export_all else "0", "1" if strict else "0"]
         else:
-            argv = [ngit, "daemon", "--reuseaddr", "--export-all", "--enable=receive-pack",
+            argv = [ngit, "daemon", "--reuseaddr", "--enable=receive-pack",
                     "--base-path=" + root, "--listen=127.0.0.1", "--port=" + str(port)]
+            if export_all:
+                argv.append("--export-all")
+            if strict:
+                argv.extend(["--strict-paths", os.path.join(root, "repo.git"),
+                             os.path.join(root, "ref-remote.git"),
+                             os.path.join(root, "ngit-remote.git")])
         daemon = subprocess.Popen(argv, env=dict(ENV, HOME=home, NGIT_CLIENT="0",
                                  NGIT_NO_IMAGE="1", NGIT_NO_ELC="1"),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

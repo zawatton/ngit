@@ -3679,6 +3679,11 @@
 
 (defconst ngit-cli--completion-options
   '(
+    ("daemon" "--verbose" "--syslog" "--export-all" "--timeout=" "--init-timeout="
+     "--max-connections=" "--strict-paths" "--base-path=" "--base-path-relaxed"
+     "--user-path" "--interpolated-path=" "--reuseaddr" "--pid-file=" "--enable="
+     "--disable=" "--allow-override=" "--forbid-override=" "--access-hook=" "--inetd"
+     "--listen=" "--port=" "--detach" "--user=" "--group=" "--log-destination=")
     ("check-mailmap" "--stdin" "--mailmap-file=" "--mailmap-blob=" "--no-stdin" "--no-mailmap-file" "--no-mailmap-blob")
     ("for-each-repo" "--config=" "--keep-going" "--no-keep-going")
     ("hook run" "--ignore-missing" "--no-ignore-missing" "--to-stdin=")
