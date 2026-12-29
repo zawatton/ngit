@@ -545,19 +545,6 @@
                 (push (concat mark " " hex "\n") imported-commit-marks))
               (setq ngit-fast-export--next-mark
                     (max ngit-fast-export--next-mark (string-to-number (substring mark 1)))))))))
-    ;; fast-export --all streams blobs referenced directly by tags before the
-    ;; commit walk, so later tree entries reuse those marks in the same order.
-    (when export-tags
-      (dolist (ref (ngit-list-refs repo "refs/tags/"))
-        (let* ((object (ngit-read-object repo (ngit-unhex (cadr ref))))
-               (tag (and (eq (car object) 'tag)
-                         (ngit-parse-commit (cdr object))))
-               (payload (and tag (ngit-fast-export--tag-payload repo tag)))
-               (target (if payload (cdr payload) (cadr ref)))
-               (target-object (ngit-read-object repo (ngit-unhex target))))
-          (when (eq (car target-object) 'blob)
-            (ngit-fast-export--blob repo (ngit-unhex target) marks))
-          )))
     (when path-items
       (dolist (hex (nreverse imported-commits))
         (when (ngit-fast-export--path-change-p repo hex path-items)
