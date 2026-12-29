@@ -221,6 +221,8 @@ def main():
                     print("seed %d case %d: apply backend marker missing before continue" %
                           (seed, cases), file=sys.stderr)
                 if args.keep:
+                    shutil.copytree(os.path.join(gd, ".git", "rebase-apply"),
+                                    os.path.join(root, "git-state-before-continue"))
                     shutil.copytree(os.path.join(nd, ".git", "rebase-merge"),
                                     os.path.join(root, "ngit-state-before-continue"))
                 abort_g, abort_n = os.path.join(root, "abort-g"), os.path.join(root, "abort-n")
