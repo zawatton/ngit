@@ -47,13 +47,16 @@
 
 (defun ngit-cred--print-context (context)
   "Print fields from credential CONTEXT in protocol order."
-  (dolist (key '("protocol" "host" "path" "username" "password"
-                 "password_expiry_utc" "oauth_refresh_token" "authtype"
-                 "credential" "ephemeral" "continue" "state[]" "wwwauth[]"
-                 "capability[]"))
+  (dolist (key '("capability[]" "authtype" "credential" "ephemeral"
+                 "protocol" "host" "path" "username" "password"
+                 "password_expiry_utc" "oauth_refresh_token"))
+    (let ((seen nil))
     (dolist (entry (aref context 1))
-      (when (equal (car entry) key)
-        (princ (concat key "=" (ngit-credential--safe (cdr entry)) "\n")))))
+      (when (and (equal (car entry) key)
+                 (not (and (equal key "capability[]")
+                           (member (cdr entry) seen))))
+        (push (cdr entry) seen)
+        (princ (concat key "=" (ngit-credential--safe (cdr entry)) "\n"))))))
   nil)
 
 (defun ngit-cred--prompt-disabled (context)

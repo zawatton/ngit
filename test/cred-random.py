@@ -40,14 +40,24 @@ def one_seed(seed, ngit, keep, count):
                      "  printf '%s\\n' 'username=fixture-user' 'password=made-up-password'\n"
                      "fi\n")
     os.chmod(helper, 0o700)
+    extended_helper = os.path.join(top, "extended-helper")
+    with open(extended_helper, "w", encoding="utf-8") as stream:
+        stream.write("#!/bin/sh\nif [ \"$1\" = get ]; then\n"
+                     "  printf '%s\\n' 'capability[]=authtype' 'authtype=Bearer' "
+                     "'credential=fixture-token' 'oauth_refresh_token=made-up-refresh' "
+                     "'ephemeral=1' 'continue=1' 'state[]=state-one' 'wwwauth[]=Bearer'\n"
+                     "fi\n")
+    os.chmod(extended_helper, 0o700)
     helper_command = ["-c", "credential.helper=" + helper, "credential", "fill"]
+    extended_command = ["-c", "credential.helper=" + extended_helper, "credential", "fill"]
     cases = [(["credential", "capability"], b""),
              (["credential", "-h"], b""),
              (["credential", "capability", rng.choice(["x", "--wat", "fill"])], b""),
              (["credential", rng.choice(["bad", "", "--unknown"])], b""),
              (["credential-store", "-h"], b""),
              (["credential-store", rng.choice(["bad", "--wat", "--file"])], b""),
-             (helper_command, b"protocol=https\nhost=helper.invalid\n\n")]
+             (helper_command, b"protocol=https\nhost=helper.invalid\n\n"),
+             (extended_command, b"protocol=https\nhost=extended.invalid\ncapability[]=authtype\n\n")]
     for _ in range(max(0, count - len(cases))):
         operation = rng.choice(["fill", "approve", "reject"])
         host = rng.choice(["example.invalid", "localhost", "a.b.invalid"])
@@ -82,8 +92,10 @@ def one_seed(seed, ngit, keep, count):
                      expected_keys, actual_keys, len(expected.stderr), len(actual.stderr)))
             if safe_expected_error != safe_actual_error:
                 print("  stderr git=%r ngit=%r" % (safe_expected_error, safe_actual_error))
-    store_request = (b"protocol=https\nhost=store.invalid\nusername=fixture-user\n"
-                     b"password=made-up-password\n\n")
+    store_user = rng.choice(["fixture-user", "name with space", "caf\u00e9", "u%name", "u:ser@x"])
+    store_password = "made-up-" + str(rng.randrange(100000))
+    store_request = ("protocol=https\nhost=store.invalid\nusername=" + store_user +
+                     "\npassword=" + store_password + "\n\n").encode("utf-8")
     git_file = os.path.join(top, "git-credentials")
     ngit_file = os.path.join(top, "ngit-credentials")
     file_option = rng.choice(["--file", "--fil", "--file="])
@@ -100,6 +112,19 @@ def one_seed(seed, ngit, keep, count):
             if not os.path.exists(path):
                 return None, None
             return open(path, "rb").read(), stat.S_IMODE(os.stat(path).st_mode)
+        def redacted_state(path):
+            data, mode = state(path)
+            if data is None:
+                return None
+            lines = []
+            for line in data.decode("utf-8", "replace").splitlines():
+                if "://" in line and "@" in line:
+                    prefix, rest = line.split("://", 1)
+                    userinfo, suffix = rest.split("@", 1)
+                    user, colon, _ = userinfo.partition(":")
+                    line = prefix + "://" + user + (colon + "<password>" if colon else "") + "@" + suffix
+                lines.append(line)
+            return lines, mode
         if ((expected.returncode, expected.stdout, expected.stderr, state(git_file)) !=
                 (actual.returncode, actual.stdout, actual.stderr, state(ngit_file))):
             failures += 1
@@ -112,6 +137,7 @@ def one_seed(seed, ngit, keep, count):
                      (len(state(git_file)[0]), state(git_file)[1]),
                      None if state(ngit_file)[0] is None else
                      (len(state(ngit_file)[0]), state(ngit_file)[1])))
+            print("  redacted=%s/%s" % (redacted_state(git_file), redacted_state(ngit_file)))
             if expected.stderr != actual.stderr:
                 print("  stderr git=%r ngit=%r" % (expected.stderr.decode("utf-8", "replace"),
                                                       actual.stderr.decode("utf-8", "replace")))
@@ -155,11 +181,28 @@ def one_seed(seed, ngit, keep, count):
         print("  status=%d/%d files=%s/%s" % (expected.returncode, actual.returncode,
                                              [(None if b is None else (len(b), m)) for b, m in expected_files],
                                              [(None if b is None else (len(b), m)) for b, m in actual_files]))
+    fallback_git_home = os.path.join(top, "fallback-git-home")
+    fallback_ngit_home = os.path.join(top, "fallback-ngit-home")
+    os.mkdir(fallback_git_home, 0o700)
+    os.mkdir(fallback_ngit_home, 0o700)
+    fallback_git_env = dict(env, HOME=fallback_git_home,
+                            XDG_CONFIG_HOME=os.path.join(top, "xdg-no-file-git"))
+    fallback_ngit_env = dict(env, HOME=fallback_ngit_home,
+                             XDG_CONFIG_HOME=os.path.join(top, "xdg-no-file-ngit"))
+    expected = command([git, "credential-store", "store"], top, fallback_git_env, store_request)
+    actual = command([ngit, "credential-store", "store"], top, fallback_ngit_env, store_request)
+    fallback_git_file = os.path.join(fallback_git_home, ".git-credentials")
+    fallback_ngit_file = os.path.join(fallback_ngit_home, ".git-credentials")
+    if ((expected.returncode, expected.stdout, expected.stderr, state(fallback_git_file)) !=
+            (actual.returncode, actual.stdout, actual.stderr, state(fallback_ngit_file))):
+        failures += 1
+        print("FAIL seed=%d case=%d command=credential-store-home-fallback" %
+              (seed, len(cases) + 6))
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:
         shutil.rmtree(top)
-    return len(cases) + 5, failures
+    return len(cases) + 6, failures
 
 
 def main():

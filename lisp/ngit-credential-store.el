@@ -17,7 +17,7 @@
                       (and (>= c ?0) (<= c ?9))
                       (memq c '(?- ?. ?_ ?~))
                       (and path (= c ?/)))
-                  (char-to-string c) (format "%%%02X" c)) out))
+                  (char-to-string c) (format "%%%02x" c)) out))
       (setq i (1+ i)))
     (mapconcat #'identity (nreverse out) "")))
 

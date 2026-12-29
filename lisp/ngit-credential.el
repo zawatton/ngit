@@ -153,15 +153,22 @@ Kill only this invocation's owned process group, including pipe descendants."
         (when owner (nl-ffi-memory-release owner)))))))
 
 (defun ngit-credential--decode (value)
-  (let ((pos 0))
-    (while (string-match "%" value pos)
-      (setq pos (match-beginning 0))
-      (unless (and (< (+ pos 2) (length value))
+  (let ((pos 0) (parts nil))
+    (while (< pos (length value))
+      (if (= (aref value pos) ?%)
+          (if (and (< (+ pos 2) (length value))
                    (ngit-transport--hex (aref value (1+ pos)))
                    (ngit-transport--hex (aref value (+ pos 2))))
-        (ngit-credential--fail))
-      (setq pos (+ pos 3))))
-  (ngit-credential--safe (ngit-transport--percent-decode value)))
+              (progn
+                (push (unibyte-string
+                       (+ (* 16 (ngit-transport--hex (aref value (1+ pos))))
+                          (ngit-transport--hex (aref value (+ pos 2))))) parts)
+                (setq pos (+ pos 3)))
+            (ngit-credential--fail))
+        (push (encode-coding-string (char-to-string (aref value pos)) 'utf-8) parts)
+        (setq pos (1+ pos))))
+    (ngit-credential--safe
+     (decode-coding-string (apply #'concat (nreverse parts)) 'utf-8))))
 
 (defun ngit-credential--url (url)
   "Parse URL without exposing secret text in a diagnostic."
@@ -291,11 +298,15 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                      (unless (equal value (cdr (assoc key (aref context 1))))
                        (ngit-credential--fail)))
                     ((equal key "quit") (setq quit (member (downcase value) '("1" "true" "yes" "on"))))
-                    ((or (member key '("username" "password" "password_expiry_utc"))
-                         (and (assoc "capability[]" (aref context 1))
-                              (member key '("authtype" "credential" "ephemeral"))))
-                     (let ((entry (assoc key (aref context 1))))
-                       (if entry (setcdr entry value) (aset context 1 (append (aref context 1) (list (cons key value))))))))))))))
+                    ((member key '("username" "password" "password_expiry_utc"
+                                   "oauth_refresh_token" "authtype" "credential"
+                                   "ephemeral" "continue" "capability[]" "state[]"
+                                   "wwwauth[]"))
+                     (if (member key '("capability[]" "state[]" "wwwauth[]"))
+                         (aset context 1 (append (aref context 1) (list (cons key value))))
+                       (let ((entry (assoc key (aref context 1))))
+                         (if entry (setcdr entry value)
+                           (aset context 1 (append (aref context 1) (list (cons key value)))))))))))))))
     quit))
 
 (defun ngit-credential--deadline (context)
