@@ -1288,6 +1288,145 @@
      "    -x                    remove ignored files, too\n"
      "    -X                    remove only ignored files\n"
      "\n")
+    ("for-each-repo"
+     "usage: git for-each-repo --config=<config> [--] <arguments>\n"
+     "\n"
+     "    --[no-]config <config>\n"
+     "                          config key storing a list of repository paths\n"
+     "    --[no-]keep-going     keep going even if command fails in a repository\n"
+     "\n")
+    ("hook run"
+     "usage: git hook run [--ignore-missing] [--to-stdin=<path>] <hook-name> [-- <hook-args>]\n"
+     "\n"
+     "    --[no-]ignore-missing silently ignore missing requested <hook-name>\n"
+     "    --[no-]to-stdin <path>\n"
+     "                          file to read into hooks' stdin\n"
+     "\n")
+    ("request-pull"
+     "usage: git request-pull [options] start url [end]\n"
+     "\n"
+     "    -p                    show patch text as well\n"
+     "\n")
+    ("help"
+     "usage: git help [-a|--all] [--[no-]verbose] [--[no-]external-commands] [--[no-]aliases]\n"
+     "   or: git help [[-i|--info] [-m|--man] [-w|--web]] [<command>|<doc>]\n"
+     "   or: git help [-g|--guides]\n"
+     "   or: git help [-c|--config]\n"
+     "   or: git help [--user-interfaces]\n"
+     "   or: git help [--developer-interfaces]\n"
+     "\n"
+     "    -a, --all             print all available commands\n"
+     "    --[no-]external-commands\n"
+     "                          show external commands in --all\n"
+     "    --[no-]aliases        show aliases in --all\n"
+     "    -m, --[no-]man        show man page\n"
+     "    -w, --[no-]web        show manual in web browser\n"
+     "    -i, --[no-]info       show info page\n"
+     "    -v, --[no-]verbose    print command description\n"
+     "    -g, --guides          print list of useful guides\n"
+     "    --user-interfaces     print list of user-facing repository, command and file interfaces\n"
+     "    --developer-interfaces\n"
+     "                          print list of file formats, protocols and other developer interfaces\n"
+     "    -c, --config          print all configuration variable names\n"
+     "\n")
+    ("refs"
+     "usage: git refs migrate --ref-format=<format> [--dry-run]\n"
+     "   or: git refs verify [--strict] [--verbose]\n"
+     "\n")
+    ("refs verify"
+     "usage: git refs verify [--strict] [--verbose]\n"
+     "\n"
+     "    --[no-]verbose        be verbose\n"
+     "    --[no-]strict         enable strict checking\n"
+     "\n")
+    ("refs migrate"
+     "usage: git refs migrate --ref-format=<format> [--dry-run]\n"
+     "\n"
+     "    --ref-format <format> specify the reference format to convert to\n"
+     "    --[no-]dry-run        perform a non-destructive dry-run\n"
+     "\n")
+    ("bugreport"
+     "usage: git bugreport [(-o | --output-directory) <path>]\n"
+     "                     [(-s | --suffix) <format> | --no-suffix]\n"
+     "                     [--diagnose[=<mode>]]\n"
+     "\n"
+     "    --[no-]diagnose[=<mode>]\n"
+     "                          create an additional zip archive of detailed diagnostics (default 'stats')\n"
+     "    -o, --[no-]output-directory <path>\n"
+     "                          specify a destination for the bugreport file(s)\n"
+     "    -s, --[no-]suffix <format>\n"
+     "                          specify a strftime format suffix for the filename(s)\n"
+     "\n")
+    ("diagnose"
+     "usage: git diagnose [(-o | --output-directory) <path>] [(-s | --suffix) <format>]\n"
+     "                    [--mode=<mode>]\n"
+     "\n"
+     "    -o, --[no-]output-directory <path>\n"
+     "                          specify a destination for the diagnostics archive\n"
+     "    -s, --[no-]suffix <format>\n"
+     "                          specify a strftime format suffix for the filename\n"
+     "    --mode (stats|all)    specify the content of the diagnostic archive\n"
+     "\n")
+    ("replace"
+     "usage: git replace [-f] <object> <replacement>\n"
+     "   or: git replace [-f] --edit <object>\n"
+     "   or: git replace [-f] --graft <commit> [<parent>...]\n"
+     "   or: git replace [-f] --convert-graft-file\n"
+     "   or: git replace -d <object>...\n"
+     "   or: git replace [--format=<format>] [-l [<pattern>]]\n"
+     "\n"
+     "    -l, --list            list replace refs\n"
+     "    -d, --delete          delete replace refs\n"
+     "    -e, --edit            edit existing object\n"
+     "    -g, --graft           change a commit's parents\n"
+     "    --convert-graft-file  convert existing graft file\n"
+     "    -f, --[no-]force      replace the ref if it exists\n"
+     "    --[no-]raw            do not pretty-print contents for --edit\n"
+     "    --[no-]format <format>\n"
+     "                          use this format\n"
+     "\n")
+    ("check-mailmap"
+     "usage: git check-mailmap [<options>] <contact>...\n"
+     "\n"
+     "    --[no-]stdin          also read contacts from stdin\n"
+     "    --[no-]mailmap-file <file>\n"
+     "                          read additional mailmap entries from file\n"
+     "    --[no-]mailmap-blob <blob>\n"
+     "                          read additional mailmap entries from blob\n"
+     "\n")
+    ("column"
+     "usage: git column [<options>]\n"
+     "\n"
+     "    --[no-]command <name> lookup config vars\n"
+     "    --[no-]mode[=<style>] layout to use\n"
+     "    --[no-]raw-mode <n>   layout to use\n"
+     "    --[no-]width <n>      maximum width\n"
+     "    --[no-]indent <string>\n"
+     "                          padding space on left border\n"
+     "    --[no-]nl <string>    padding space on right border\n"
+     "    --[no-]padding <n>    padding space between columns\n"
+     "\n")
+    ("fsck"
+     "usage: git fsck [--tags] [--root] [--unreachable] [--cache] [--no-reflogs]\n"
+     "                [--[no-]full] [--strict] [--verbose] [--lost-found]\n"
+     "                [--[no-]dangling] [--[no-]progress] [--connectivity-only]\n"
+     "                [--[no-]name-objects] [<object>...]\n"
+     "\n"
+     "    -v, --[no-]verbose    be verbose\n"
+     "    --[no-]unreachable    show unreachable objects\n"
+     "    --[no-]dangling       show dangling objects\n"
+     "    --[no-]tags           report tags\n"
+     "    --[no-]root           report root nodes\n"
+     "    --[no-]cache          make index objects head nodes\n"
+     "    --[no-]reflogs        make reflogs head nodes (default)\n"
+     "    --[no-]full           also consider packs and alternate objects\n"
+     "    --[no-]connectivity-only\n"
+     "                          check only connectivity\n"
+     "    --[no-]strict         enable more strict checking\n"
+     "    --[no-]lost-found     write dangling objects in .git/lost-found\n"
+     "    --[no-]progress       show progress\n"
+     "    --[no-]name-objects   show verbose names for reachable objects\n"
+     "\n")
     ("init"
      "usage: git init [-q | --quiet] [--bare] [--template=<template-directory>]\n"
      "                [--separate-git-dir <git-dir>] [--object-format=<format>]\n"
@@ -1417,6 +1556,22 @@
     ("check-ref-format"
      "usage: git check-ref-format [--normalize] [<options>] <refname>\n"
      "   or: git check-ref-format --branch <branchname-shorthand>\n")
+    ("name-rev"
+     "usage: git name-rev [<options>] <commit>...\n"
+     "   or: git name-rev [<options>] --all\n"
+     "   or: git name-rev [<options>] --annotate-stdin\n"
+     "\n"
+     "    --[no-]name-only      print only ref-based names (no object names)\n"
+     "    --[no-]tags           only use tags to name the commits\n"
+     "    --[no-]refs <pattern> only use refs matching <pattern>\n"
+     "    --[no-]exclude <pattern>\n"
+     "                          ignore refs matching <pattern>\n"
+     "\n"
+     "    --[no-]all            list all commits reachable from all refs\n"
+     "    --[no-]annotate-stdin annotate text from stdin\n"
+     "    --[no-]undefined      allow to print `undefined` names (default)\n"
+     "    --[no-]always         show abbreviated commit object as fallback\n"
+     "\n")
     ("interpret-trailers"
      "usage: git interpret-trailers [--in-place] [--trim-empty]\n"
      "                              [(--trailer (<key>|<key-alias>)[(=|:)<value>])...]\n"
@@ -3085,12 +3240,38 @@
     ("push" . stdout)
     ("clone" . stdout)
     ("init" . stdout)
+    ("column" . stdout)
+    ("check-mailmap" . stdout)
+    ("for-each-repo" . stdout)
+    ("hook run" . stdout)
+    ("request-pull" . stdout)
+    ("help" . stdout)
+    ("refs" . stdout)
+    ("refs verify" . stdout)
+    ("refs migrate" . stdout)
+    ("check-attr" . stdout)
+    ("name-rev" . stdout)
+    ("bugreport" . stdout)
+    ("diagnose" . stdout)
+    ("replace" . stdout)
+    ("fsck" . stdout)
     ("config" . stdout)
     )
   "Standard stream used by Git 2.47.3 when each command prints -h.")
 
 (defconst ngit-cli--completion-options
   '(
+    ("check-mailmap" "--stdin" "--mailmap-file=" "--mailmap-blob=" "--no-stdin" "--no-mailmap-file" "--no-mailmap-blob")
+    ("for-each-repo" "--config=" "--keep-going" "--no-keep-going")
+    ("hook run" "--ignore-missing" "--no-ignore-missing" "--to-stdin=")
+    ("request-pull" "-p")
+    ("help" "-a" "--all" "--verbose" "--no-verbose" "--external-commands" "--no-external-commands" "--aliases" "--no-aliases" "-m" "--man" "--no-man" "-w" "--web" "--no-web" "-i" "--info" "--no-info" "-v" "-g" "--guides" "-c" "--config" "--user-interfaces" "--developer-interfaces")
+    ("refs verify" "--verbose" "--no-verbose" "--strict" "--no-strict")
+    ("refs migrate" "--ref-format=" "--dry-run" "--no-dry-run")
+    ("bugreport" "-o" "--output-directory=" "-s" "--suffix=" "--no-suffix" "--diagnose" "--diagnose=")
+    ("diagnose" "-o" "--output-directory=" "-s" "--suffix=" "--no-suffix" "--mode=")
+    ("replace" "-f" "--force" "--no-force" "-d" "--delete" "-l" "--list" "-e" "--edit" "-g" "--graft" "--convert-graft-file" "--raw" "--no-raw" "--format=")
+    ("column" "--command=" "--mode" "--mode=" "--raw-mode=" "--width=" "--indent=" "--nl=" "--padding=")
     ("commit-tree" "--gpg-sign" "--no-gpg-sign")
     ("write-tree" "--missing-ok" "--prefix=" "--no-missing-ok" "--no-prefix")
     ("mktree" "--missing" "--batch" "--no-missing" "--no-batch")
@@ -3107,7 +3288,7 @@
     ("rerere" "--rerere-autoupdate" "--no-rerere-autoupdate")
     ("merge-base" "--all" "--octopus" "--independent" "--is-ancestor" "--fork-point" "--no-all")
     ("status" "--verbose" "--short" "--branch" "--show-stash" "--ahead-behind" "--porcelain" "--long" "--null" "--untracked-files" "--ignored" "--ignore-submodules" "--column" "--no-renames" "--find-renames" "--renames" "--no-verbose" "--no-short" "--no-branch" "--no-show-stash" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-untracked-files" "--no-ignored" "--no-ignore-submodules" "--no-column")
-    ("commit" "--quiet" "--verbose" "--file=" "--author=" "--date=" "--message=" "--reedit-message=" "--reuse-message=" "--fixup=" "--squash=" "--reset-author" "--trailer=" "--signoff" "--template=" "--edit" "--cleanup=" "--status" "--gpg-sign" "--all" "--include" "--interactive" "--patch" "--only" "--no-verify" "--dry-run" "--short" "--branch" "--ahead-behind" "--porcelain" "--long" "--null" "--amend" "--no-post-rewrite" "--untracked-files" "--pathspec-from-file=" "--pathspec-file-nul" "--allow-empty" "--allow-empty-message" "--verify" "--post-rewrite" "--no-quiet" "--no-verbose" "--no-file" "--no-author" "--no-date" "--no-message" "--no-reedit-message" "--no-reuse-message" "--no-fixup" "--no-squash" "--no-reset-author" "--no-signoff" "--no-template" "--no-edit" "--no-cleanup" "--no-status" "--no-gpg-sign" "--no-all" "--no-include" "--no-interactive" "--no-patch" "--no-only" "--no-dry-run" "--no-short" "--no-branch" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-amend" "--no-untracked-files" "--no-pathspec-from-file" "--no-pathspec-file-nul" "--no-allow-empty" "--no-allow-empty-message")
+    ("commit" "--quiet" "--null" "--verify" "--post-rewrite" "--no-post-rewrite" "--verbose" "--file=" "--author=" "--date=" "--message=" "--reedit-message=" "--reuse-message=" "--fixup=" "--squash=" "--reset-author" "--trailer=" "--signoff" "--template=" "--edit" "--cleanup=" "--status" "--gpg-sign" "--all" "--include" "--interactive" "--patch" "--only" "--no-verify" "--dry-run" "--short" "--branch" "--ahead-behind" "--porcelain" "--long" "--null" "--amend" "--no-post-rewrite" "--untracked-files" "--pathspec-from-file=" "--pathspec-file-nul" "--allow-empty" "--allow-empty-message" "--verify" "--post-rewrite" "--no-quiet" "--no-verbose" "--no-file" "--no-author" "--no-date" "--no-message" "--no-reedit-message" "--no-reuse-message" "--no-fixup" "--no-squash" "--no-reset-author" "--no-signoff" "--no-template" "--no-edit" "--no-cleanup" "--no-status" "--no-gpg-sign" "--no-all" "--no-include" "--no-interactive" "--no-patch" "--no-only" "--no-dry-run" "--no-short" "--no-branch" "--no-ahead-behind" "--no-porcelain" "--no-long" "--no-null" "--no-amend" "--no-untracked-files" "--no-pathspec-from-file" "--no-pathspec-file-nul" "--no-allow-empty" "--no-allow-empty-message")
     ("add" "--dry-run" "--verbose" "--interactive" "--patch" "--edit" "--force" "--update" "--renormalize" "--intent-to-add" "--all" "--ignore-removal" "--refresh" "--ignore-errors" "--ignore-missing" "--sparse" "--chmod=" "--warn-embedded-repo" "--pathspec-from-file=" "--pathspec-file-nul" "--no-dry-run" "--no-verbose" "--no-interactive" "--no-patch" "--no-edit" "--no-force" "--no-update" "--no-renormalize" "--no-intent-to-add" "--no-all" "--no-ignore-removal" "--no-refresh" "--no-ignore-errors" "--no-ignore-missing" "--no-sparse" "--no-chmod" "--no-warn-embedded-repo" "--no-pathspec-from-file" "--no-pathspec-file-nul")
     ("rm" "--dry-run" "--quiet" "--cached" "--force" "--ignore-unmatch" "--sparse" "--pathspec-from-file=" "--pathspec-file-nul" "--no-dry-run" "--no-quiet" "--no-cached" "--no-force" "--no-ignore-unmatch" "--no-sparse" "--no-pathspec-from-file" "--no-pathspec-file-nul")
     ("mv" "--verbose" "--dry-run" "--force" "--sparse" "--no-verbose" "--no-dry-run" "--no-force" "--no-sparse")
@@ -3649,8 +3830,14 @@
     "--format")
   "Git 2.47.3 log/rev-list/diff option names extracted from local manuals.")
 
+(defun ngit-cli--usage-name (command)
+  "The command whose usage COMMAND, maybe an older name, shows."
+  (or (cdr (assoc command '(("init-db" . "init") ("stage" . "add") ("fsck-objects" . "fsck"))))
+      command))
+
 (defun ngit-cli--usage-text (command)
   "Return static Git usage text for COMMAND, or nil when Git emits none."
+  (setq command (ngit-cli--usage-name command))
   (if (equal command "annotate")
       (replace-regexp-in-string "^usage: git blame" "usage: git annotate"
                                 (ngit-cli--usage-text "blame") t t)
@@ -3660,11 +3847,16 @@
 
 (defun ngit-cli--usage-stream (command)
   "Return `stdout' or `stderr' for COMMAND's Git -h output."
+  (setq command (ngit-cli--usage-name command))
   (cdr (assoc (if (equal command "annotate") "blame" command)
               ngit-cli--captured-usage-streams)))
 
 (defun ngit-cli--completion-option-names (command)
   "Return Git's static long-option completion names for COMMAND."
+  (setq command (or (cdr (assoc command '(("init-db" . "init")
+                                          ("stage" . "add")
+                                          ("fsck-objects" . "fsck"))))
+                    command))
   (append (if (equal command "rev-parse")
               (delete "--git-completion-helper-all"
                       (copy-sequence (cdr (assoc command ngit-cli--completion-options))))

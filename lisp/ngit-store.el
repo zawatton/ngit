@@ -170,20 +170,21 @@ takes `log --format=%h' on 49 packs from 1.8 to 1.1 s."
   "The command being run, to refuse those not ready for SHA-256.")
 
 (defconst ngit-sha256-commands
-  '("init" "hash-object" "cat-file" "rev-parse" "add" "commit" "status" "log"
+  '("init" "init-db" "hash-object" "cat-file" "rev-parse" "add" "stage" "commit" "status" "log"
     "show" "diff" "ls-files" "ls-tree" "write-tree" "commit-tree" "update-ref"
     "symbolic-ref" "show-ref" "for-each-ref" "rev-list" "branch" "tag" "config"
     "checkout" "switch" "restore" "reset" "rm" "mv" "clean" "merge" "merge-base"
     "cherry-pick" "revert" "rebase" "stash" "notes" "describe" "blame" "annotate" "grep"
     "mktag" "mktree" "update-index" "read-tree" "apply" "diff-tree" "diff-index"
     "diff-files" "reflog" "name-rev" "shortlog" "format-patch" "am"
-    "gc" "repack" "pack-refs" "pack-objects" "index-pack" "verify-pack" "fsck"
+    "gc" "repack" "pack-refs" "pack-objects" "index-pack" "verify-pack" "fsck" "fsck-objects"
     "count-objects" "prune" "worktree" "submodule" "clone" "fetch" "push" "pull"
     "ls-remote" "remote" "upload-pack" "receive-pack" "bundle" "archive" "bisect"
     "rerere" "check-attr" "check-ignore" "checkout-index" "check-ref-format" "var"
     "stripspace" "interpret-trailers" "merge-file" "merge-tree" "unpack-file"
     "version" "sparse-checkout" "test-cat-all" "whatchanged" "cherry"
-    "show-branch")
+    "show-branch" "column" "check-mailmap" "for-each-repo" "hook"
+    "request-pull" "help" "refs" "bugreport" "diagnose" "replace")
   "Commands that handle every file format of a SHA-256 repository.")
 
 (declare-function ngit--die "ngit-cli" (fmt &rest args))
@@ -989,6 +990,50 @@ table in NeLisp, so callers look lists up instead of iterating)."
                     (and (file-exists-p candidate) candidate)))
                 (ngit--repo-alternates repo)))))
 
+(defvar ngit--replace-disabled nil
+  "Non-nil when objects are read as they are stored.")
+
+(defvar ngit--replace-map nil
+  "The replacements of the repository read last, as (COMMONDIR . TABLE).
+TABLE maps object names to the names of their replacements; it is nil when
+there are none.")
+
+(defun ngit--replace-read-map (repo)
+  "Read the replacements of REPO into `ngit--replace-map'."
+  (let* ((common (ngit-repo-commondir repo))
+         (base (file-name-as-directory (or (getenv "GIT_REPLACE_REF_BASE") "refs/replace")))
+         (packed (expand-file-name "packed-refs" common))
+         (table nil))
+    ;; Most repositories have none, and looking for the refs costs more.
+    (when (and (not (getenv "GIT_NO_REPLACE_OBJECTS"))
+               (or (file-directory-p (expand-file-name base common))
+                   (and (file-exists-p packed)
+                        (string-search (concat " " base) (ngit--read-file packed))))
+               (ngit-config-bool repo "core.useReplaceRefs" t))
+      (dolist (entry (ngit-list-refs repo base))
+        (when (string-prefix-p base (car entry))
+          (unless table (setq table (make-hash-table :test 'equal)))
+          (puthash (substring (car entry) (length base)) (cadr entry) table))))
+    (setq ngit--replace-map (cons common table))))
+
+(defun ngit--replace-cache-invalidate (_repo ref)
+  "Forget the replacements when REF is one."
+  (when (string-prefix-p (file-name-as-directory (or (getenv "GIT_REPLACE_REF_BASE") "refs/replace")) ref)
+    (setq ngit--replace-map nil)))
+
+(defun ngit--replacement (repo hex)
+  "The name of the object that stands in for HEX in REPO, or nil."
+  (let* ((map (if (and ngit--replace-map (equal (car ngit--replace-map) (ngit-repo-commondir repo)))
+                  ngit--replace-map
+                ;; Reading the refs may read objects.
+                (let ((ngit--replace-disabled t)) (ngit--replace-read-map repo))))
+         (table (cdr map)) (next (and table (gethash hex table))) (found nil) (depth 0))
+    (while next
+      (setq depth (1+ depth) found next)
+      (when (> depth 5) (ngit--die "fatal: replace depth too high for object %s" hex))
+      (setq next (gethash next table)))
+    found))
+
 (defun ngit-read-object (repo bin)
   "Return (TYPE . DATA) for object BIN in REPO, or signal an error.
 Packs are searched before loose objects, as in git; the order only
@@ -999,7 +1044,10 @@ affects speed, since an object's content is fixed."
          ;; A listed loose object skips probing every pack.
          (loose (and (gethash (substring hex 2) (ngit-loose-names repo (substring hex 0 2)))
                      (ngit--read-loose repo hex))))
-    (or memory loose
+    (or (and (not ngit--replace-disabled)
+             (let ((by (ngit--replacement repo hex)))
+               (and by (let ((ngit--replace-disabled t)) (ngit-read-object repo (ngit-unhex by))))))
+        memory loose
         (let ((hit (ngit--find-packed repo bin)))
           (and hit (ngit--pack-entry repo (car hit) (ngit--pack-offset (car hit) (cdr hit)))))
         (ngit--read-loose repo hex)

@@ -402,7 +402,7 @@ drivers, the apply backend of rebase
 gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, =--fix-thin=, git's delta search depth
 (new deltas are limited to 4 KiB targets and 32 KiB per run; pack
-compression defaults to level 1), grep -P, name-rev --all,
+compression defaults to level 1), grep -P,
 general MIME mail in am/apply, traditional (non-git) patches
 whose body lines look like a =+++= header line,
 delta-encoded binary hunks in output (format-patch always writes
@@ -418,6 +418,15 @@ Git damages a name in ISO-2022-JP when it splits the author line (=log
 --encoding=, =commit -C=, =--amend=); ngit keeps it whole.
 =git archive='s =$Format$= expansion and bundle listings are not checked, and
 =%w= counts columns differently in text that is not valid UTF-8.
+
+The small-command hand matrix records the remaining scoped differences:
+=help -a= and =help -g= list ngit's command and guide names and point to the
+installed manuals instead of reproducing Git's catalog descriptions;
+=help --config= points to =git-config=; =refs migrate --ref-format=reftable=
+fails clearly because ngit stores files refs; and =bugreport= and =diagnose=
+write ngit's own report text. The hand matrix also records that reference
+Git 2.47.3 crashes for =diagnose --mode=all --no-suffix=; ngit does not copy
+that crash.
 
 Global options other than -c, -C, --config-env, -P/--no-pager/-p/--paginate,
 --git-dir, --work-tree and --bare (the last three only set GIT_DIR and
@@ -470,8 +479,8 @@ SHA-256 repositories (=extensions.objectFormat=sha256=) work with every
 command except the internal =status-server=, over local paths and smart
 HTTP, and with version 3 bundles.  A command outside that list stops with
 "ngit: COMMAND is not supported in a SHA-256 repository" before it changes
-anything.  =git add= accepts an embedded repository of another object
-format; ngit refuses it.  SHA-256 needs GnuTLS for packs and is not
+anything.  Git stores a cross-format gitlink at the superproject's hash
+width; ngit follows that projection.  SHA-256 needs GnuTLS for packs and is not
 available on Windows.
 
 Sparse checkouts differ from Git in these ways. With a sparse index, =status=

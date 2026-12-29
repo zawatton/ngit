@@ -519,11 +519,29 @@ when it matches only what follows one of REF's slashes, else nil."
               found (ngit-wildmatch pattern (substring ref start))))
       (and found 'suffix))))
 
+(defun ngit-inspect--name-annotate (text name-only naming)
+  "Emit TEXT with the names of the objects in it.
+NAMING returns the name of a hexadecimal object name, or nil.  A name follows
+the object name in parentheses or, with NAME-ONLY, takes its place."
+  (let ((at 0) (i 0) (run 0) (size (length text)))
+    (while (< i size)
+      (setq run (if (string-match-p "[0-9a-f]" (substring text i (1+ i))) (1+ run) 0)
+            i (1+ i))
+      (when (and (= run ngit-hash-hex)
+                 (or (= i size) (not (string-match-p "[0-9a-f]" (substring text i (1+ i))))))
+        (setq run 0)
+        (let ((name (funcall naming (substring text (- i ngit-hash-hex) i))))
+          (when name
+            (ngit--emit (substring text at (if name-only (- i ngit-hash-hex) i))
+                        (if name-only name (concat " (" name ")")))
+            (setq at i)))))
+    (ngit--emit (substring text at) "\n")))
+
 (defun ngit-cmd-name-rev (repo args &optional describe-contains)
   "Implement name-rev for REPO using ARGS.
 DESCRIBE-CONTAINS makes --no-undefined, which `describe --contains' passes,
 ignore the date cutoff."
-  (let ((name-only nil) (tags-only nil) (no-undefined nil) (always nil)
+  (let ((name-only nil) (tags-only nil) (all-refs nil) (stdin nil) (no-undefined nil) (always nil)
         (peel-tag nil) (revs nil) (resolved nil)
         (include-refs nil) (exclude-refs nil) (literal nil) (cutoff most-positive-fixnum)
         (names (make-hash-table :test 'equal)) (exact (make-hash-table :test 'equal)))
@@ -531,10 +549,20 @@ ignore the date cutoff."
       (let ((a (pop args)))
         (cond (literal (push a revs))
               ((ngit--option-stop-p a) (setq literal t))
+              ((string= a "-h") (ngit--option-help "name-rev"))
               ((string= a "--name-only") (setq name-only t))
               ((string= a "--no-name-only") (setq name-only nil))
               ((string= a "--tags") (setq tags-only t))
               ((string= a "--no-tags") (setq tags-only nil))
+              ((string= a "--all") (setq all-refs t))
+              ((string= a "--no-all") (setq all-refs nil))
+              ((string= a "--annotate-stdin") (setq stdin t))
+              ((string= a "--no-annotate-stdin") (setq stdin nil))
+              ((string= a "--stdin")
+               (setq stdin t)
+               (ngit-native-write-stderr
+                (concat "warning: --stdin is deprecated. Please use --annotate-stdin instead, which is functionally equivalent.\n"
+                        "This option will be removed in a future release.\n")))
               ((string= a "--undefined") (setq no-undefined nil))
               ((string= a "--no-undefined") (setq no-undefined t))
               ((string= a "--always") (setq always t))
@@ -551,8 +579,17 @@ ignore the date cutoff."
                  (if (equal option "refs")
                      (push (ngit-refname-bytes value) include-refs)
                    (push (ngit-refname-bytes value) exclude-refs))))
-              ((and (not (equal a "-")) (string-prefix-p "-" a)) (ngit--die "unsupported name-rev option %s" a))
+              ((and (not (equal a "-")) (string-prefix-p "-" a))
+               (ngit--option-error "name-rev" a "error: unknown option `%s'"
+                                   (if (string-prefix-p "--" a)
+                                       (substring a 2) (substring a 1)))
+               (ngit--die-with 129 ""))
               (t (push a revs)))))
+    (when (> (+ (if all-refs 1 0) (if stdin 1 0) (if revs 1 0)) 1)
+      (require 'ngit-cli-usage)
+      (ngit-native-write-stderr (concat "error: Specify either a list, or --all, not both!\n"
+                                        (ngit-cli--usage-text "name-rev")))
+      (ngit--die-with 129 ""))
     (dolist (rev (nreverse revs))
       (let ((raw (ngit-rev-try repo rev)))
         (cond
@@ -569,7 +606,7 @@ ignore the date cutoff."
               (let ((c (ngit-commit hex)))
                 (ngit-parse-commit-object repo c)
                 (setq cutoff (min cutoff (ngit--c-date c))))))))))
-    (setq cutoff (if (and no-undefined describe-contains) 0 (max 0 (- cutoff 86400))))
+    (setq cutoff (if (or all-refs stdin (and no-undefined describe-contains)) 0 (max 0 (- cutoff 86400))))
     (dolist (r (ngit-inspect--name-refs repo))
       (let* ((tagp (string-prefix-p "refs/tags/" (car r)))
              (hex (nth 1 r)) (obj (ngit-read-object repo (ngit-unhex hex)))
@@ -613,15 +650,38 @@ ignore the date cutoff."
                                                         "^" (number-to-string i))
                                                 0 (+ (aref name 2) 65535) date tagp))) next))
                         (setq todo (append (nreverse next) todo))))))))))))
-    (dolist (entry (nreverse resolved))
-      (let* ((rev (car entry))
-             (raw (cdr entry))
-             (raw-object (ngit-read-object repo (ngit-unhex raw)))
-             (hex (if (and peel-tag (eq (car raw-object) 'tag))
-                      (ngit-peel repo raw 'commit) raw))
-             (n (gethash hex names)))
-        (unless name-only (ngit--emit rev " "))
-        (let ((name (or (and n (ngit-inspect--name-string n)) (gethash hex exact))))
+    (let ((naming (lambda (hex)
+                    (let ((n (gethash hex names)))
+                      (or (and n (ngit-inspect--name-string n)) (gethash hex exact)))))
+          (seen (make-hash-table :test 'equal)))
+      (when all-refs
+        ;; Every commit read on the way has a line: the named ones, and the
+        ;; tips and their parents.
+        (let ((add (lambda (hex)
+                     (unless (gethash hex seen) (puthash hex t seen) (push (cons hex hex) resolved)))))
+          (dolist (r (ngit-inspect--name-refs repo))
+            (let ((hex (nth 1 r)) (type nil) (tagged nil))
+              (while (eq (setq type (car (ngit-read-object repo (ngit-unhex hex)))) 'tag)
+                (setq hex (ngit-header (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex)))) "object")
+                      tagged t))
+              (when (eq type 'commit)
+                (funcall add hex)
+                (unless (and tagged (not (gethash hex names)))
+                  (let ((c (ngit-commit hex)))
+                    (ngit-parse-commit-object repo c)
+                    (dolist (p (ngit--c-orig-parents c)) (funcall add (ngit--c-hex p))))))))
+          (maphash (lambda (hex _) (funcall add hex)) names)))
+      (when stdin
+        (dolist (line (let ((lines (split-string (ngit-native-read-stdin) "\n")))
+                        (if (equal (car (last lines)) "") (butlast lines) lines)))
+          (ngit-inspect--name-annotate
+           line name-only (lambda (hex) (let ((name (funcall naming hex))) (and name (ngit-refname-text name)))))))
+      (dolist (entry (nreverse resolved))
+        (let* ((raw (cdr entry))
+               (hex (if (and peel-tag (eq (car (ngit-read-object repo (ngit-unhex raw))) 'tag))
+                        (ngit-peel repo raw 'commit) raw))
+               (name (funcall naming hex)))
+          (unless name-only (ngit--emit (car entry) " "))
           (unless name
             (setq name (cond ((not no-undefined) "undefined")
                              (always (ngit-abbrev repo hex nil))

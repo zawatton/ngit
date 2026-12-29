@@ -98,18 +98,19 @@ already written what precedes the failure."
 (defvar ngit-cli--option-dispatch-command nil
   "Name of the command whose parser may request a prefix retry.")
 
+
 (defun ngit-cli--option-retry-label (command args)
   "Return the option parser label for COMMAND and ARGS."
   (unless (member command '("add" "commit" "rm" "mv" "status" "reset"
                             "restore" "switch" "checkout" "branch" "tag"
-                            "clean" "grep" "blame" "describe" "for-each-ref" "cat-file"
+                            "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "name-rev" "help" "diagnose" "bugreport" "replace" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
                             "remote" "merge" "rebase" "fetch" "push" "clone"
-                            "stash" "diff" "symbolic-ref"))
+                            "stash" "diff" "symbolic-ref" "refs"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
     (setq command "diff --no-index"))
-  (let* ((sub (and (member command '("stash" "config" "remote" "worktree"))
+  (let* ((sub (and (member command '("stash" "config" "remote" "worktree" "refs"))
                    (car args)))
          (label (and sub (concat command " " sub))))
     (cond
@@ -120,7 +121,8 @@ already written what precedes the failure."
                              "config remove-section" "config edit" "remote add"
                              "remote remove" "remote rename" "remote get-url"
                              "remote set-url" "worktree add" "worktree list"
-                             "worktree remove" "worktree prune" "diff --no-index")))
+                             "worktree remove" "worktree prune" "refs verify" "refs migrate"
+                             "diff --no-index")))
       label)
      ((and (equal command "stash") (member sub '("show" "list"))) nil)
      ((equal command "stash") "stash push")
@@ -930,8 +932,62 @@ Each object is also verified against its SHA-1 before it is printed."
   (require 'ngit-receive-pack)
   (ngit-receive-pack args))
 
+(defun ngit-cli-column (_repo args)
+  (require 'ngit-column)
+  (let ((repo (condition-case nil (ngit-discover) (error nil))))
+    (ngit-cmd-column repo args)))
+
+(defun ngit-cli-check-mailmap (repo args)
+  (require 'ngit-check-mailmap)
+  (ngit-cmd-check-mailmap repo args))
+
+(defun ngit-cli-for-each-repo (repo args)
+  (require 'ngit-for-each-repo)
+  (ngit-cmd-for-each-repo repo args))
+
+(defun ngit-cli-hook (repo args)
+  (require 'ngit-hook-command)
+  (ngit-cmd-hook repo args))
+
+(defun ngit-cli-request-pull (repo args)
+  (require 'ngit-request-pull)
+  (ngit-cmd-request-pull repo args))
+
+(defun ngit-cli-help (repo args)
+  (require 'ngit-help)
+  (ngit-cmd-help repo args))
+
+(defun ngit-cli-refs (repo args)
+  (require 'ngit-refs-command)
+  (ngit-cmd-refs repo args))
+
+(defun ngit-cli-diagnose (repo args)
+  (require 'ngit-diagnostics)
+  (ngit-cmd-diagnose repo args))
+
+(defun ngit-cli-bugreport (repo args)
+  (require 'ngit-diagnostics)
+  (ngit-cmd-bugreport repo args))
+
+(defun ngit-cli-replace (repo args)
+  (require 'ngit-replace)
+  (ngit-cmd-replace repo args))
+
 (defconst ngit--commands
   '(("version" . ngit-cli-version)
+    ("column" . ngit-cli-column)
+    ("check-mailmap" . ngit-cli-check-mailmap)
+    ("for-each-repo" . ngit-cli-for-each-repo)
+    ("hook" . ngit-cli-hook)
+    ("request-pull" . ngit-cli-request-pull)
+    ("help" . ngit-cli-help)
+    ("refs" . ngit-cli-refs)
+    ("diagnose" . ngit-cli-diagnose)
+    ("bugreport" . ngit-cli-bugreport)
+    ("replace" . ngit-cli-replace)
+    ("init-db" . ngit-cmd-init)
+    ("stage" . ngit-cmd-add)
+    ("fsck-objects" . ngit-cmd-fsck)
     ("init" . ngit-cmd-init)
     ("clone" . ngit-cmd-clone)
     ("fetch" . ngit-cmd-fetch)
@@ -1251,6 +1307,7 @@ before status prints anything."
           (if (numberp args) args
             (let ((cmd (assoc (car args) ngit--commands)))
               (if (null cmd)
+                  (if (null args) (progn (require 'ngit-help) (ngit-help-overview) 1)
                   (if (progn
                         (require 'ngit-exec-path)
                         (ngit-cli--external-command-path (car args)))
@@ -1260,7 +1317,7 @@ before status prints anything."
                     (progn
                       (ngit-native-write-stderr
                        (format "ngit: unsupported command: %s\n" (car args)))
-                      1))
+                      1)))
                 (if (and (member (cdr args) '(("-h") ("--git-completion-helper")))
                          (member (car cmd)
                                  (if (equal (cadr args) "--git-completion-helper")
@@ -1271,7 +1328,7 @@ before status prints anything."
                                    "blame" "annotate" "grep" "rev-parse" "cat-file" "ls-tree"
                                    "diff-tree" "diff-index" "diff-files"
                                    "status" "commit" "add" "rm" "mv" "restore"
-                                   "reset" "switch" "checkout" "branch" "tag" "clean"
+                            "reset" "switch" "checkout" "branch" "tag" "clean" "column"
                                    "stash" "merge" "rebase" "cherry-pick" "fetch"
                                    "push" "clone" "remote" "config" "init" "worktree"
                                    "for-each-ref" "commit-tree" "write-tree" "mktree"
@@ -1287,7 +1344,7 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "clone" "upload-pack" "receive-pack"))
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "column"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)
@@ -1297,7 +1354,8 @@ before status prints anything."
                                         '("ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
-                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle"))
+                                          "stripspace" "symbolic-ref" "interpret-trailers" "bundle"
+                                          "diagnose" "bugreport"))
                                 ;; Only "not a repository" is optional.
                                 (condition-case err (ngit-discover)
                                   (error

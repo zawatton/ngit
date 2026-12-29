@@ -863,7 +863,7 @@ Git's repository setup reads the local primary config without following includes
            ;; ngit's ref and attribute code honors neither a namespace nor
            ;; an alternate attribute tree, so accepting these would silently
            ;; give non-namespaced refs or worktree attributes.
-           ((member name '("--namespace" "--attr-source"))
+           ((string= name "--namespace")
             (ngit--die "ngit: unsupported option %s" name))
            ((string= name "--exec-path")
             (setq ngit--exec-path-option value)

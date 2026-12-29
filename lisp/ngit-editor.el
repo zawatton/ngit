@@ -43,7 +43,7 @@
   (ngit-exec-path-setup)
   (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
       (let ((conn (ngit-win-process-spawn argv process-environment
-                                           (or (ngit-repo-toplevel repo) default-directory)
+                                           (or (and repo (ngit-repo-toplevel repo)) default-directory)
                                            'inherit 'inherit nil)))
         (cons (ngit-win-process-close conn) nil))
   (let* ((program (or (and (string-search "/" (car argv)) (car argv))
@@ -52,7 +52,7 @@
          (ev (ngit-transport--cstring-vector process-environment))
          (pv (ngit-transport--cstring-vector (list program)))
          (sv (ngit-transport--cstring-vector (append (list "/bin/sh" program) (cdr argv))))
-         (cv (ngit-transport--cstring-vector (list (or (ngit-repo-toplevel repo) default-directory))))
+         (cv (ngit-transport--cstring-vector (list (or (and repo (ngit-repo-toplevel repo)) default-directory))))
          (pipe (ngit-transport--pipe))
          (memory (nl-ffi-memory-allocate 4))
          (addr (nl-ffi-memory-address memory))

@@ -322,12 +322,21 @@ have to cross objects that were only promised."
           (ngit-maint--invalidate-packs repo))
         sha))))
 
+(defvar ngit-maint--server-info t
+  "Whether a repack may write the files for clients of a dumb server.")
+
 (defun ngit-maint--repack (repo all delete quiet &optional objects window depth)
   "Perform a supported repack and return its new pack checksum, or nil."
-  (if (ngit--partial-p repo)
-      (if all (ngit-maint--repack-promisor repo delete window depth)
-        (ngit--die "ngit: repack without -a in a partial clone is not supported"))
-    (ngit-maint--repack-full repo all delete quiet objects window depth)))
+  (let ((result
+         (if (ngit--partial-p repo)
+             (if all (ngit-maint--repack-promisor repo delete window depth)
+               (ngit--die "ngit: repack without -a in a partial clone is not supported"))
+           (ngit-maint--repack-full repo all delete quiet objects window depth))))
+    (when (and ngit-maint--server-info (ngit-config-bool repo "repack.updateServerInfo" t))
+      (require 'ngit-clone-local)
+      (aset repo 3 nil)
+      (ngit-clone-local--server-info repo))
+    result))
 
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
@@ -380,13 +389,14 @@ have to cross objects that were only promised."
     sha))
 
 (defun ngit-cmd-repack (repo args)
-  (let ((all nil) (delete nil) (quiet nil) (window nil) (depth nil))
+  (let ((ngit-maint--server-info t) (all nil) (delete nil) (quiet nil) (window nil) (depth nil))
     (while args
-      (setq args (ngit--short-options args "repack" "adql" "" nil))
+      (setq args (ngit--short-options args "repack" "adqln" "" nil))
       (let ((a (pop args)))
         (cond
          ((or (string= a "-a") (string= a "--all")) (setq all t))
          ((string= a "-d") (setq delete t))
+         ((string= a "-n") (setq ngit-maint--server-info nil))
          ((or (string= a "-q") (string= a "--quiet")) (setq quiet t))
          ((or (string= a "-l") (string= a "--local")) nil)
          ((string-prefix-p "--window=" a) (setq window (string-to-number (substring a 9))))
@@ -473,8 +483,11 @@ have to cross objects that were only promised."
                                                   nil (list ref-lock)))
                     (ngit-delete-file (cdr item))
                     (ngit-unlock ref-lock)
-                    (ngit-maint--delete-empty-parents
-                     (file-name-directory (cdr item)) (expand-file-name "refs" common))
+                    ;; refs/heads and its like stay, as in git.
+                    (when (string-match "\\`refs/[^/]+/" (car item))
+                      (ngit-maint--delete-empty-parents
+                       (file-name-directory (cdr item))
+                       (expand-file-name (match-string 0 (car item)) common)))
                     (ngit-ref-finish repo input))
                 (ngit-unlock ref-lock)))))))
     (aset repo 4 nil)))

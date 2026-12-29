@@ -300,7 +300,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
               (_ "object of unknown type"))
             ")")))
 
-(defun ngit--tag-create (repo names annotate given message file force cleanup &optional edit create-reflog)
+(defun ngit--tag-create (repo names annotate given message file force cleanup &optional edit create-reflog trailers)
   (when (cddr names) (ngit--die "fatal: too many arguments"))
   (when (and given file)
     (ngit--die "fatal: options '-F' and '-m' cannot be used together"))
@@ -354,6 +354,18 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
           (ngit--die-with 1 "Please supply the message using either -m or -F option."))
         (setq message (ngit--read-file message-path)))
       (setq message (if (multibyte-string-p message) (encode-coding-string message 'utf-8) message))
+      (when trailers
+        (require 'ngit-trailers)
+        (let ((temporary (make-temp-file "ngit-tag-trailer-")))
+          (unwind-protect
+              (progn
+                (ngit-write-file temporary message)
+                (ngit-cmd-interpret-trailers
+                 repo (append '("--in-place")
+                              (mapcar (lambda (value) (concat "--trailer=" value)) trailers)
+                              (list temporary)))
+                (setq message (ngit--read-file temporary)))
+            (when (file-exists-p temporary) (delete-file temporary)))))
       (when (string= cleanup "strip")
         (let ((comment "#"))
           ;; config.c's auto assignment sets a flag without replacing the
@@ -401,6 +413,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
   (let ((list nil) (list-explicit nil) (delete nil) (annotate nil) (force nil) (icase nil)
         (given nil) (message "") (file nil) (lines nil) (keys nil) (create-reflog nil) (no-sort nil)
         (filters nil) (names nil) (cleanup "strip") (edit nil) (format nil) (column nil) (color 'default)
+        (trailers nil)
         (omit-empty nil))
     (while args
       (setq args (ngit--short-options args "tag" "adfil" "mF" '((?n . nil))))
@@ -460,6 +473,11 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
          ((string= a "--create-reflog") (setq create-reflog t))
          ((string= a "--no-create-reflog") (setq create-reflog nil))
          ((string= a "--no-edit") (setq edit nil))
+         ((or (string= a "--trailer") (string-prefix-p "--trailer=" a))
+          (let ((value (if (string= a "--trailer") (pop args) (substring a 10))))
+            (unless value (ngit--option-missing "tag" a))
+            (setq annotate t)
+            (setq trailers (append trailers (list value)))))
          ((member a '("--no-sign" "--no-local-user")))
          ((string= a "--no-cleanup") (setq cleanup "strip"))
          ((string= a "--no-force") (setq force nil))
@@ -499,7 +517,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
              (ngit--die "ngit: tag: incompatible options with --list"))
            (ngit--tag-list repo names lines (or keys (and no-sort '("refname")))
                              icase filters format column color omit-empty))
-     (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog)))))
+     (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog trailers)))))
 
 (provide 'ngit-tag)
 

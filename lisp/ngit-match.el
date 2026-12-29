@@ -453,6 +453,21 @@ first, then info/exclude and core.excludesFile."
     (ngit--parse-attr-data (ngit--read-file path) base path)))
 
 (defvar ngit--attr-index-only nil)
+(defvar ngit--attr-source-tree nil
+  "Tree object used by check-attr --source, when non-nil.")
+
+(defun ngit--attr-source-object (repo tree path)
+  "Return the source tree's object at PATH, traversing binary object IDs."
+  (let ((current tree) (parts (split-string path "/")) entry)
+    (while (and current parts)
+      (let* ((obj (ngit-read-object repo current))
+             (part (pop parts)))
+        (setq entry (and (eq (car obj) 'tree)
+                         (seq-find (lambda (e) (string= (nth 1 e) part))
+                                   (ngit-parse-tree (cdr obj)))))
+        (setq current (and entry (nth 2 entry))))
+      (when (null entry) (setq current nil)))
+    (and current (null parts) (ngit-read-object repo current))))
 
 (defun ngit--read-worktree-attr-file (repo base)
   "Read BASE's .gitattributes, falling back to the index when absent.
@@ -546,15 +561,26 @@ apply to them.  This also spares them reading the index.")
     (or (gethash key cache)
         (puthash
          key
-         (if (string= dir "")
+         (if ngit--attr-source-tree
              (let* ((global (ngit-read-attr-file (ngit--attr-global-file repo) ""))
-                    (root (ngit--read-worktree-attr-file repo ""))
                     (info (ngit-read-attr-file
-                           (expand-file-name "info/attributes" (ngit-repo-commondir repo)) "")))
-               (ngit--attr-make-stack info root global))
-           (let* ((parent-dir (or (file-name-directory (substring dir 0 -1)) ""))
-                  (parent (ngit-attr-stack repo parent-dir)))
-             (ngit--attr-extend-stack parent (ngit--read-worktree-attr-file repo dir))))
+                           (expand-file-name "info/attributes" (ngit-repo-commondir repo)) ""))
+                    (name (concat dir ".gitattributes"))
+                    (object (ngit--attr-source-object repo ngit--attr-source-tree name))
+                    (root (and object (eq (car object) 'blob)
+                               (ngit--parse-attr-data (cdr object) dir name))))
+               (if (string= dir "") (ngit--attr-make-stack info root global)
+                 (ngit--attr-extend-stack (ngit-attr-stack repo
+                                      (or (file-name-directory (substring dir 0 -1)) "")) root)))
+           (if (string= dir "")
+               (let* ((global (ngit-read-attr-file (ngit--attr-global-file repo) ""))
+                      (root (ngit--read-worktree-attr-file repo ""))
+                      (info (ngit-read-attr-file
+                             (expand-file-name "info/attributes" (ngit-repo-commondir repo)) "")))
+                 (ngit--attr-make-stack info root global))
+             (let* ((parent-dir (or (file-name-directory (substring dir 0 -1)) ""))
+                    (parent (ngit-attr-stack repo parent-dir)))
+               (ngit--attr-extend-stack parent (ngit--read-worktree-attr-file repo dir)))))
          cache))))
 
 (defun ngit--attr-fill (state result macros)

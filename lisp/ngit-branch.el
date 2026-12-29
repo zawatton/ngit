@@ -178,9 +178,13 @@ UNCHECKED corresponds to a NULL old OID in Git's reference transaction."
         (aset repo 4 nil)))))
 
 (defun ngit--remove-empty-dirs (dir stop)
-  "Remove DIR and its empty parents up to (not including) STOP."
+  "Remove DIR and its empty parents up to (not including) STOP.
+When STOP is the directory of all refs, the ones in it, like refs/heads,
+stay too, as in git."
   (let ((d (directory-file-name dir)) (stop (directory-file-name stop)))
     (while (and (string-prefix-p (concat stop "/") d)
+                (or (not (equal (file-name-nondirectory stop) "refs"))
+                    (string-search "/" d (1+ (length stop))))
                 (file-directory-p d)
                 (null (directory-files d nil "\\`[^.]\\|\\`\\.[^.]")))
       (ngit-delete-directory d)
@@ -1044,13 +1048,14 @@ else_atom_handler(), end_atom_handler(), and align_atom_handler()."
   (ngit--display-width
    (replace-regexp-in-string "\e\\[[0-9;]*m\\|[\001-\037\177]" "" s)))
 
-(defun ngit--print-columns (lines options padding &optional indent)
+(defun ngit--print-columns (lines options padding &optional indent width nl)
   "Print LINES using Git's column geometry, including dense layouts.
-Each row starts with INDENT."
+Each row starts with INDENT and ends with NL, by default a newline.  WIDTH is
+the room for a row, by default that of the terminal."
   (let* ((v (vconcat lines)) (n (length v))
          (lens (vconcat (mapcar #'ngit--column-width lines)))
-         (width (- (max 1 (string-to-number (or (getenv "COLUMNS") "80")))
-                   1 (length indent)))
+         (width (- (or width (1- (max 1 (string-to-number (or (getenv "COLUMNS") "80")))))
+                   (length indent)))
          (maxwidth (if lines (apply #'max (append lens nil)) 0))
          (cols (max 1 (min n (/ width (max 1 (+ maxwidth padding))))))
          (rows (/ (+ n cols -1) cols))
@@ -1078,7 +1083,7 @@ Each row starts with INDENT."
                 (when (and indent (= x 0)) (ngit--emit indent))
                 (ngit--emit (aref v i))
                 (if (or (= x (1- cols)) (>= (if row (1+ i) (+ i rows)) n))
-                    (ngit--emit "\n")
+                    (ngit--emit (or nl "\n"))
                   (ngit--emit (make-string (+ padding (- (if dense (aref widths x) maxwidth) (aref lens i))) ?\s)))))))))))
 
 (defun ngit--branch-formatted-list (repo opts items head-ref)

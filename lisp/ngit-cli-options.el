@@ -577,6 +577,8 @@ and may be C-quoted."
     ("gc" "" ("quiet" ?q) ("aggressive") ("auto") ("force") ("keep-largest-pack"))
     ("tag" "muF" ("annotate" ?a) ("file" ?F t) ("edit" ?e))
     ("reset" "" ("patch" ?p))
+    ("column" "" ("mode" nil optional) ("command" nil t) ("width" nil t)
+     ("padding" nil t) ("indent" nil t) ("nl" nil t) ("raw-mode" nil t))
     ("ls-files" "xX" ("abbrev" nil optional))
     ("ls-tree" "" ("full-name") ("full-tree") ("abbrev" nil optional))
     ("for-each-ref" "" ("format" nil t))
