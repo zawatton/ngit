@@ -571,6 +571,10 @@ ignore the date cutoff."
                                        (substring a 2) (substring a 1)))
                (ngit--die-with 129 ""))
               (t (push a revs)))))
+    (when (and all-refs revs)
+      (require 'ngit-cli-usage)
+      (ngit--die-with 129 "error: Specify either a list, or --all, not both!\n%s"
+                      (ngit-cli--usage-text "name-rev")))
     (when (and all-refs (null revs))
       (let ((seen (make-hash-table :test 'equal)))
         (dolist (ref (ngit-inspect--name-refs repo))
@@ -647,8 +651,9 @@ ignore the date cutoff."
                       (ngit-peel repo raw 'commit) raw))
              (n (gethash hex names)))
         (unless name-only (ngit--emit rev " "))
-        (let ((name (or (and all-refs (null revs) (ngit-inspect--name-all-ref repo hex))
-                        (and n (ngit-inspect--name-string n)) (gethash hex exact))))
+        (let ((name (or (and n (ngit-inspect--name-string n))
+                        (gethash hex exact)
+                        (and all-refs (null revs) (ngit-inspect--name-all-ref repo hex)))))
           (unless name
             (setq name (cond ((not no-undefined) "undefined")
                              (always (ngit-abbrev repo hex nil))
