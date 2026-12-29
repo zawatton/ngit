@@ -596,8 +596,13 @@
             (when commits
               (if split
                   (let ((existing (ngit-commit-graph--file-oids graph-path)))
-                    (unless (and existing (not append-graph) (not split-replace)
-                                 (seq-every-p (lambda (entry) (member (car entry) existing)) commits))
+                    (unless (or (and append-graph
+                                     (null (ngit-commit-graph--split-hashes object-dir))
+                                     (null existing))
+                                (and existing (not split-replace)
+                                     (seq-every-p
+                                      (lambda (entry) (member (car entry) existing))
+                                      commits)))
                       (ngit-commit-graph--write-split
                        repo object-dir commits changed-paths split-replace)))
                 (ngit-commit-graph--write-locked repo graph-path data)))))
