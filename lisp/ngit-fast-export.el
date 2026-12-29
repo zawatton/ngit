@@ -1061,7 +1061,9 @@
                (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
                              emitted-refs)))
       (ngit--emit "reset " (ngit-fast-export--map-ref destination-ref refspecs)
-                  "\nfrom " ngit-hash-null "\n\n"))
+                  "\nfrom " (or (and reference-excluded-parents
+                                    (ngit-read-ref repo destination-ref))
+                               ngit-hash-null) "\n\n"))
     (when (and (null commits) (not all-refs) (not pathspecs) destination-ref
                (null ngit-fast-export--new-commit-marks)
                (not (gethash (ngit-fast-export--map-ref destination-ref refspecs)
