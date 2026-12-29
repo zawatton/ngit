@@ -765,6 +765,7 @@ cache-hit measurements. See =docs/status-config-cache.org=.
 | show-index | Version 1 emits each complete record as it reads it. Version 2 reads the name, CRC and 32-bit offset tables before emitting rows, and reads 64-bit offsets in ordinal order as needed. Both versions ignore the checksum trailer. |
 | unpack-objects | Write complete entries as they arrive. A truncated stream reports early EOF, leaving earlier objects loose except in a dry run. |
 | unpack-objects | Read the checksum at the end of the last entry. A missing or bad checksum is diagnosed after writing entries. Write the bytes buffered past the checksum to stdout. |
+| update-server-info | List local pack/index pairs regardless of basename. Keep the old order for surviving entries when every entry still exists. Otherwise start with newest packs, breaking ties by index directory order. Force uses this fresh order and rewrites metadata even when the contents match. |
 
 * Tests
 

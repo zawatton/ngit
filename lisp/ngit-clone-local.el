@@ -154,9 +154,56 @@
             (ngit-write-file reverse-file (concat data (ngit-native-hash data)) t nil mode)
             (ngit-repo-adjust-shared-permissions repo reverse-file)))))))
 
-(defun ngit-clone-local--server-info (repo)
-  (let ((info (expand-file-name "info/" (ngit-repo-commondir repo)))
-        (packdir (expand-file-name "pack" (ngit--objects-dir repo))) refs)
+(defun ngit-clone-local--server-pack-list (packdir previous)
+  "List indexed packs in PACKDIR for objects/info/packs.
+PREVIOUS is the old contents, or nil when rebuilding the list."
+  (let ((times (make-hash-table :test 'equal))
+        (positions (make-hash-table :test 'equal))
+        names)
+    (dolist (index (and (file-directory-p packdir)
+                        (directory-files packdir nil "\\.idx\\'" t)))
+      (let* ((name (concat (substring index 0 -4) ".pack"))
+             (attrs (file-attributes (expand-file-name name packdir))))
+        (when attrs
+          (push name names)
+          (puthash name (time-convert (file-attribute-modification-time attrs)
+                                      'integer)
+                   times))))
+    (when previous
+      (let ((position 0)
+            (missing nil))
+        (dolist (line (split-string previous "\n" t))
+          (if (string-prefix-p "P " line)
+              (let ((name (substring line 2)))
+                (if (gethash name times)
+                    (puthash name position positions)
+                  (setq missing t))
+                (setq position (1+ position)))
+            (ngit-native-write-stderr (format "error: unrecognized: %s\n" line))))
+        (when missing (clrhash positions))))
+    (sort names
+          (lambda (a b)
+            (let ((pa (gethash a positions)) (pb (gethash b positions)))
+              (cond ((and pa pb) (< pa pb))
+                    (pa t)
+                    (pb nil)
+                    (t (> (gethash a times) (gethash b times)))))))))
+
+(defun ngit-clone-local--write-server-file (path data force)
+  "Write metadata DATA at PATH, preserving the file when it is unchanged."
+  (when (or force (not (file-exists-p path))
+            (not (equal (ngit-refname-bytes data)
+                        (ngit-native-read-file path (ngit-native-file-size path)))))
+    (ngit-write-file path data)))
+
+(defun ngit-clone-local--server-info (repo &optional force)
+  (let* ((info (expand-file-name "info/" (ngit-repo-commondir repo)))
+         (objects (ngit--objects-dir repo))
+         (packdir (expand-file-name "pack" objects))
+         (packs-path (expand-file-name "info/packs" objects))
+         (previous (and (not force) (file-exists-p packs-path)
+                        (ngit-native-read-file packs-path (ngit-native-file-size packs-path))))
+         refs)
     (dolist (ref (ngit-list-refs repo))
       (let ((name (car ref)) (oid (nth 1 ref)))
         (when oid
@@ -165,13 +212,14 @@
             (when (and peeled (not (equal peeled oid)))
               (push (concat peeled "\t" name "^{}\n") refs))))))
     (ngit-create-directory info t)
-    (ngit-write-file (expand-file-name "refs" info) (apply #'concat (nreverse refs)))
-    (ngit-write-file
-     (expand-file-name "info/packs" (ngit--objects-dir repo))
-     (concat (mapconcat (lambda (path) (concat "P " (file-name-nondirectory path) "\n"))
-                        (nreverse (directory-files packdir t "\\`pack-.*\\.pack\\'" t))
-                        "")
-             "\n"))))
+    (ngit-clone-local--write-server-file
+     (expand-file-name "refs" info) (apply #'concat (nreverse refs)) force)
+    (ngit-clone-local--write-server-file
+     packs-path
+     (concat (mapconcat (lambda (name) (concat "P " name "\n"))
+                        (ngit-clone-local--server-pack-list packdir previous) "")
+             "\n")
+     force)))
 
 (defun ngit-clone-local-dissociate (repo roots)
   "Store the objects reachable from ROOTS and detach REPO's alternates."

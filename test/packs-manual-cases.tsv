@@ -52,6 +52,10 @@ update-server-info-02	update-server-info --force	force rewrite
 update-server-info-03	update-server-info --fo	option prefix
 update-server-info-04	update-server-info --no-force	negated option
 update-server-info-05	update-server-info extra	wrong argument
+server-info-fresh	update-server-info	list indexed packs including nonstandard names in descending mtime
+server-info-keep	update-server-info	keep the relative order of packs from the old list
+server-info-stale	update-server-info	resort packs when the old list names a missing pack
+server-info-force	update-server-info -f	force discards old pack ordering
 commit-graph-01	commit-graph write	several commits and files
 commit-graph-02	commit-graph write --reachable	reachable commits
 commit-graph-03	commit-graph write --stdin-packs	pack names on stdin

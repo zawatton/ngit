@@ -9,7 +9,7 @@
 
 (defun ngit-cmd-update-server-info (repo args)
   "Update the dumb HTTP metadata for REPO."
-  (let ((seen nil))
+  (let ((force nil))
     (while args
       (let ((arg (pop args)))
         (cond
@@ -19,7 +19,7 @@
                             (string-prefix-p (substring arg 2) "force"))
                        (and (string-prefix-p "--no-" arg)
                             (string-prefix-p (substring arg 5) "force")))))
-          (push arg seen))
+          (setq force (not (string-prefix-p "--no-" arg))))
          ((equal arg "-h")
           (ngit--emit ngit-update-server-info--usage)
           (ngit--die-with 129 ""))
@@ -51,7 +51,7 @@
                           (ngit-commit-graph--improper-offset-message graph)))
                     (ngit-commit-graph--improper-offset-message graph))))))
       (when diagnostic (ngit-native-write-stderr diagnostic)))
-    (ngit-clone-local--server-info repo)
+    (ngit-clone-local--server-info repo force)
     0))
 
 (provide 'ngit-update-server-info)

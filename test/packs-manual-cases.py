@@ -105,6 +105,24 @@ def unpack_inputs():
     }
 
 
+def prepare_server_packs(repo, case):
+    objects = Path(repo, ".git", "objects")
+    packdir = objects / "pack"
+    index = next(packdir.glob("*.idx"))
+    pack = index.with_suffix(".pack")
+    for old in packdir.iterdir():
+        os.utime(old, (100, 100))
+    shutil.copyfile(index, packdir / "loose-alias.idx")
+    shutil.copyfile(pack, packdir / "loose-alias.pack")
+    os.utime(packdir / "loose-alias.pack", (200, 200))
+    (packdir / "pack-no-index.pack").touch()
+    if case != "server-info-fresh":
+        old_info = f"P {pack.name}\nP loose-alias.pack\n\n"
+        if case == "server-info-stale":
+            old_info = "P missing.pack\n" + old_info
+        (objects / "info" / "packs").write_text(old_info, encoding="ascii")
+
+
 def main():
     command_inputs = show_index_inputs() | unpack_inputs()
     outer = os.getcwd()
@@ -146,6 +164,9 @@ def main():
         ngit = os.path.join(outer, "ngit-" + case)
         shutil.copytree(base, ref)
         shutil.copytree(base, ngit)
+        if case.startswith("server-info-"):
+            prepare_server_packs(ref, case)
+            prepare_server_packs(ngit, case)
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")
