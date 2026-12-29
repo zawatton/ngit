@@ -510,7 +510,8 @@ QUIET drops what it has to say."
         (setq committer (concat (substring committer 0 (1+ (string-search ">" committer)))
                                 (substring author (1+ (string-search ">" author))))))
       (ngit--finish-commit repo head (and head (list head)) tree message nil t nil
-                           (ngit-index-file repo) committer author nil t nil t))
+                           (ngit-index-file repo) committer author nil t nil t
+                           (ngit-am--get :sign-option) (ngit-am--get :sign-key)))
     (ngit-hook-run repo "post-applypatch")))
 
 (defun ngit-am--reply ()
@@ -729,7 +730,7 @@ RESUME takes the current one's message, author and patch from the session."
     ("rerere-autoupdate" (ngit-am--set :rerere (if on t 'no)) t)
     ("resolvemsg" (unless on (ngit-am--set :resolvemsg nil) t))
     ("patch-format" (unless on (ngit-am--set :format nil) t))
-    ("gpg-sign" (if on (ngit--die "ngit: am: --gpg-sign is not supported") t))
+    ("gpg-sign" (ngit-am--set :sign-option (if on 'yes 'no)) t)
     ((or "ignore-space-change" "ignore-whitespace" "reject")
      (ngit-am--pass (concat (if on "--" "--no-") name)) t)
     ((or "whitespace" "directory" "exclude" "include")
@@ -785,8 +786,10 @@ RESUME takes the current one's message, author and patch from the session."
           (ngit-am--set :empty (funcall choice name value '(("stop" . stop) ("drop" . drop) ("keep" . keep)))))
          ((string= name "--show-current-patch")
           (ngit-am--mode (if value (funcall choice name value '(("raw" . raw) ("diff" . diff))) 'raw) arg))
-         (equals (if (string= name "--gpg-sign") (ngit--die "ngit: am: --gpg-sign is not supported")
-                   (ngit--die "ngit: am: unsupported argument %s" arg)))
+         ((string= name "--gpg-sign")
+          (ngit-am--set :sign-option 'yes)
+          (ngit-am--set :sign-key value))
+         (equals (ngit--die "ngit: am: unsupported argument %s" arg))
          ((member long '("--continue" "--resolved")) (ngit-am--mode 'resolved arg))
          ((string= long "--skip") (ngit-am--mode 'skip arg))
          ((string= long "--abort") (ngit-am--mode 'abort arg))
