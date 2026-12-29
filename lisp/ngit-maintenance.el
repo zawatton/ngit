@@ -31,6 +31,12 @@
 
 (defvar ngit-maintenance--midx-created-in-run nil
   "Non-nil when a MIDX was created during the current maintenance run.")
+(defvar ngit-maintenance--gc-ran-in-run nil
+  "Non-nil when gc already ran in this maintenance invocation.")
+(defvar ngit-maintenance--incremental-ran-in-run nil
+  "Non-nil when incremental-repack already ran in this invocation.")
+(defvar ngit-maintenance--incremental-before-gc nil
+  "Non-nil when incremental-repack ran before gc in this invocation.")
 
 (defun ngit-maintenance--error (message &optional status)
   (ngit-native-write-stderr message)
@@ -78,7 +84,8 @@
             (configured (ngit-config-get repo "maintenance.incremental-repack.auto"))
             (threshold (if configured (string-to-number configured) 10)))
        (if packs
-           (when (and (> (length packs) 1)
+           (when (and (not (and ngit-maintenance--gc-ran-in-run
+                                (= (length packs) 1)))
                       (or (not auto) (> (length packs) threshold)))
              (require 'ngit-multi-pack-index)
              (ngit-cmd-multi-pack-index repo '("write"))
@@ -119,7 +126,10 @@
        ;; the pack set left by gc, not the repository's pre-gc cached indexes.
        (aset repo 3 nil)
        (ngit--midx-forget repo)
-       (clrhash ngit-native--sizes)))
+       (clrhash ngit-native--sizes)
+       (when ngit-maintenance--incremental-ran-in-run
+         (setq ngit-maintenance--incremental-before-gc t))
+       (setq ngit-maintenance--gc-ran-in-run t)))
     (_ (ngit--die-with 129 "error: '%s' is not a valid task" task))))
 
 (defun ngit-maintenance--enabled-tasks (repo)
@@ -177,7 +187,10 @@
           (midx-at-start
            (file-exists-p (expand-file-name "pack/multi-pack-index"
                                             (ngit--objects-dir repo))))
-          (ngit-maintenance--midx-created-in-run nil))
+          (ngit-maintenance--midx-created-in-run nil)
+          (ngit-maintenance--gc-ran-in-run nil)
+          (ngit-maintenance--incremental-ran-in-run nil)
+          (ngit-maintenance--incremental-before-gc nil))
     (while args
       (let ((arg (ngit-maintenance--expand-option
                   (pop args)
@@ -218,8 +231,7 @@
     (when schedule
       (unless (member schedule '("hourly" "daily" "weekly" "monthly" "on-ac" "never"))
         (ngit--die-with 129 "fatal: invalid schedule: %s" schedule)))
-    (let ((selected (or (seq-filter (lambda (task) (member task tasks))
-                                    ngit-maintenance--tasks)
+    (let ((selected (or (seq-uniq (nreverse tasks) #'equal)
                         (ngit-maintenance--enabled-tasks repo)))
           ran)
       (dolist (task selected)
@@ -236,10 +248,19 @@
           (ngit-maintenance--task
            repo task (or auto (and schedule (equal task "incremental-repack")))
            quiet)
+          (when (equal task "incremental-repack")
+            (setq ngit-maintenance--incremental-ran-in-run t))
           (when (and (not midx-at-start)
                      (file-exists-p (expand-file-name "pack/multi-pack-index"
                                                       (ngit--objects-dir repo))))
             (setq ngit-maintenance--midx-created-in-run t))))
+      (when (and ngit-maintenance--incremental-before-gc
+                 (not (file-exists-p
+                       (expand-file-name "pack/multi-pack-index"
+                                         (ngit--objects-dir repo))))
+                 (ngit-repo-packs repo))
+        (require 'ngit-multi-pack-index)
+        (ngit-cmd-multi-pack-index repo '("write")))
       0)))))
 
 (defun ngit-maintenance--config-env (path function)
