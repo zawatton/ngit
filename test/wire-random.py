@@ -65,6 +65,11 @@ gitcmd -C "$work" tag "$WIRE_TAG" || exit 1
 gitcmd -C "$work" push --quiet "$repo" "HEAD:refs/heads/$WIRE_BRANCH" || exit 1
 gitcmd -C "$work" push --quiet --tags "$repo" || exit 1
 gitcmd --git-dir="$repo" symbolic-ref HEAD "refs/heads/$WIRE_BRANCH" || exit 1
+cp -a "$repo" "$PWD/ref-remote.git" || exit 1
+cp -a "$repo" "$PWD/ngit-remote.git" || exit 1
+printf '%s\n' second >> "$work/file"
+gitcmd -C "$work" add file || exit 1
+gitcmd -C "$work" commit --quiet -m second || exit 1
 printf '%s\n' "$PWD"
 '''
     env = dict(ENV, HOME=home, REAP=REAP, WIRE_GIT=git, WIRE_BRANCH=branch,
@@ -96,14 +101,14 @@ def directory_snapshot(root):
         for name in dirs + files:
             path = os.path.join(base, name)
             rel = os.path.relpath(path, root)
-            if rel == ".git/index" or rel.startswith(".git/objects/"):
+            if (rel in (".git/index", "index") or rel.startswith((".git/objects/", "objects/"))):
                 continue
             if os.path.islink(path):
                 result[rel] = ("link", os.readlink(path))
             elif os.path.isfile(path):
                 with open(path, "rb") as stream:
                     data = stream.read()
-                if rel.startswith(".git/logs/"):
+                if rel.startswith((".git/logs/", "logs/")):
                     data = re.sub(rb" ([0-9]+) ([+-][0-9]{4})\t", rb" TIME TZ\t", data)
                 result[rel] = ("file", data)
             else:
@@ -145,9 +150,9 @@ def one(seed, case, ngit, git, home, keep):
             detail = "server did not become ready"
             if preserve:
                 detail += " folder=" + root
-            return False, detail
+            return False, detail, "server"
         url = "git://127.0.0.1:%d/repo.git" % port
-        command = rng.choice(["ls-remote", "clone", "fetch"])
+        command = rng.choice(["ls-remote", "clone", "fetch", "push"])
         if command == "ls-remote":
             options = list(rng.choice(OPTIONS))
             ref = run([sys.executable, REAP, git, command, *options, url],
@@ -178,7 +183,7 @@ def one(seed, case, ngit, git, home, keep):
                           and ref_index.stdout == ngit_index.stdout
                           and object_inventory(ngit, git, ref_clone, home)
                           and object_inventory(ngit, git, ngit_clone, home))
-        else:
+        elif command == "fetch":
             options = list(rng.choice([[], ["--quiet"], ["-q"], ["--no-tags"]]))
             ref_dir = os.path.join(root, "ref-fetch")
             ngit_dir = os.path.join(root, "ngit-fetch")
@@ -198,6 +203,23 @@ def one(seed, case, ngit, git, home, keep):
                           and ref_index.stdout == ngit_index.stdout
                           and object_inventory(ngit, git, ref_dir, home)
                           and object_inventory(ngit, git, ngit_dir, home))
+        else:
+            options = list(rng.choice([[], ["--quiet"], ["-q"], ["--force"]]))
+            ref_url = "git://127.0.0.1:%d/ref-remote.git" % port
+            ngit_url = "git://127.0.0.1:%d/ngit-remote.git" % port
+            work = os.path.join(root, "work")
+            ref = run([sys.executable, REAP, git, "-C", work, command, *options,
+                       ref_url, "refs/heads/" + branch + ":refs/heads/" + branch],
+                      dict(ENV, HOME=home))
+            ngit_run = run([ngit, "-C", work, command, *options,
+                            ngit_url, "refs/heads/" + branch + ":refs/heads/" + branch],
+                           dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
+                                NGIT_CLIENT="0"))
+            ref_dir = os.path.join(root, "ref-remote.git")
+            ngit_dir = os.path.join(root, "ngit-remote.git")
+            same_state = (directory_snapshot(ref_dir) == directory_snapshot(ngit_dir)
+                          and object_inventory(ngit, git, ref_dir, home)
+                          and object_inventory(ngit, git, ngit_dir, home))
         ref_error = git_stderr(ref)
         try:
             daemon.wait(timeout=10)
@@ -207,7 +229,7 @@ def one(seed, case, ngit, git, home, keep):
             detail = "server timed out"
             if preserve:
                 detail += " folder=" + root
-            return False, detail
+            return False, detail, "server"
         after = snapshot(root)
         same = (ref.returncode == ngit_run.returncode and ref.stdout == ngit_run.stdout
                 and ref_error == ngit_run.stderr and same_state and before == after)
@@ -217,7 +239,7 @@ def one(seed, case, ngit, git, home, keep):
         preserve = keep and not same
         if preserve:
             detail += " folder=" + root
-        return same, detail
+        return same, detail, command
     finally:
         if not preserve:
             cleanup()
@@ -241,6 +263,7 @@ def main():
     start = time.monotonic()
     cases = 0
     failures = 0
+    counts = {}
     next_seed = 0
     try:
         while time.monotonic() - start < args.seconds:
@@ -248,15 +271,17 @@ def main():
             next_seed += 1
             cases += 1
             try:
-                same, detail = one(seed, cases, ngit, git, home, args.keep)
+                same, detail, command = one(seed, cases, ngit, git, home, args.keep)
             except Exception as error:
-                same, detail = False, str(error)
+                same, detail, command = False, str(error), "error"
+            counts[command] = counts.get(command, 0) + 1
             if not same:
                 failures += 1
                 print("seed=%d case=%d %s" % (seed, cases, detail), flush=True)
                 if not args.keep:
                     break
-        print("wire-random: %d cases, %d differences" % (cases, failures))
+        print("wire-random: %d cases, %d differences; commands=%s" %
+              (cases, failures, ",".join("%s:%d" % pair for pair in sorted(counts.items()))))
         return 1 if not cases or failures else 0
     finally:
         shutil.rmtree(home, ignore_errors=True)

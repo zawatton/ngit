@@ -23,7 +23,7 @@ for _ in range(2):
     with client:
         process = subprocess.Popen(
             [sys.executable, reap, git, "daemon", "--inetd", "--export-all",
-             "--base-path=" + root], stdin=client, stdout=client,
+             "--enable=receive-pack", "--base-path=" + root], stdin=client, stdout=client,
             stderr=subprocess.DEVNULL, cwd=root, env=env)
         process.wait()
 listener.close()
