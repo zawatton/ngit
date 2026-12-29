@@ -749,14 +749,14 @@
                 (setq changes
                       (append
                        (cl-stable-sort
+                        (seq-filter (lambda (change) (= (aref change 1) ?R)) changes)
+                        (lambda (left right) (string< (aref left 8) (aref right 8))))
+                       (cl-stable-sort
                         (seq-filter (lambda (change) (= (aref change 1) ?C)) changes)
                         (lambda (left right) (string< (aref left 0) (aref right 0))))
                        (cl-stable-sort
                         (seq-remove (lambda (change) (memq (aref change 1) '(?C ?R))) changes)
-                        (lambda (left right) (string< (aref left 0) (aref right 0))))
-                       (cl-stable-sort
-                        (seq-filter (lambda (change) (= (aref change 1) ?R)) changes)
-                        (lambda (left right) (string< (aref left 8) (aref right 8))))))
+                        (lambda (left right) (string< (aref left 0) (aref right 0))))))
               (when (or (seq-some (lambda (change) (= (aref change 1) ?R)) changes)
                         (and rename-score (not copy-detection)))
                 (setq changes
@@ -895,8 +895,7 @@
           (when (and (or (and nested-tag (not mark-tags))
                          (and tag path-items (or (not mark) (not exact-mark))))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
-            (let ((nested-mark (and nested-tag exact-mark
-                                    (not reference-excluded-parents))))
+            (let ((nested-mark (and nested-tag exact-mark)))
               (when (or (null all-tag-error)
                         (and nested-mark (not (nth 4 all-tag-error)))
                         (and (not (nth 4 all-tag-error))
