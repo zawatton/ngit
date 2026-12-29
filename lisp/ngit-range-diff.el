@@ -112,6 +112,12 @@
          (all-lines (split-string left "\n" t))
          (path-lines (seq-filter (lambda (line) (string-prefix-p "@@ path: " line))
                                  all-lines))
+         (right-path-lines
+          (seq-filter (lambda (line) (string-prefix-p "@@ path: " line))
+                      (split-string right "\n" t)))
+         (right-path-labels (mapcar (lambda (line) (substring line 9))
+                                    right-path-lines))
+         (left-path-labels (mapcar (lambda (line) (substring line 9)) path-lines))
          (context-lines
           (seq-filter (lambda (line)
                         (or (string-prefix-p "@@ context:" line)
@@ -137,10 +143,18 @@
                            "    -    " old-subject "\n"
                            "    +    " new-subject "\n"
                            "     \n"
-                           (mapconcat (lambda (label)
-                                        (concat "      ## " label " ##\n"
-                                                "     @@\n"))
-                                      path-labels ""))
+                           (if (equal left-path-labels right-path-labels)
+                               (mapconcat (lambda (label)
+                                            (concat "      ## " label " ##\n"
+                                                    (unless header-changed "     @@\n")))
+                                          path-labels "")
+                             (concat
+                              (mapconcat (lambda (label)
+                                           (concat "    - ## " label " ##\n"))
+                                         path-labels "")
+                              (mapconcat (lambda (label)
+                                           (concat "    + ## " label " ##\n"))
+                                         right-path-labels ""))))
                         (if path-labels
                             (let ((context-count
                                    (length (seq-filter
@@ -224,7 +238,7 @@
                            (seq-some (lambda (line) (string-prefix-p "-" line)) right))))
       (max 0 (- 100 (* (if replacement 5 25) shared))))))
 
-(defun ngit-range-diff--emit-comparison (repo old-range new-range &optional paths color left-only right-only dual-color creation-factor suppress-patch context require-both)
+(defun ngit-range-diff--emit-comparison-ordered (repo old-range new-range &optional paths color left-only right-only dual-color creation-factor suppress-patch context require-both)
   "Emit patch-equivalent matches and unmatched commits for two ranges."
   (let* ((old (let ((commits (ngit-cherry--walk repo (cadr old-range)
                                                 (list (car old-range)))))
@@ -343,6 +357,139 @@
             (push line out)))
         (setq j (1+ j)))))
     (dolist (line (nreverse out)) (ngit--emit line))))
+
+(defun ngit-range-diff--emit-comparison-unordered
+    (repo old-range new-range &optional paths color left-only right-only dual-color
+          creation-factor suppress-patch context require-both)
+  "Compare patch ranges with global matching for high CREATION-FACTOR."
+  (let* ((old (let ((commits (ngit-cherry--walk repo (cadr old-range)
+                                                (list (car old-range)))))
+                (if paths
+                    (seq-filter (lambda (commit)
+                                  (not (string-empty-p
+                                        (ngit-range-diff--patch-text repo commit paths))))
+                                commits)
+                  commits)))
+         (new (let ((commits (ngit-cherry--walk repo (cadr new-range)
+                                                (list (car new-range)))))
+                (if paths
+                    (seq-filter (lambda (commit)
+                                  (not (string-empty-p
+                                        (ngit-range-diff--patch-text repo commit paths))))
+                                commits)
+                  commits)))
+         (old-count (length old)) (new-count (length new))
+         (old-keys (make-vector (length old) nil))
+         (new-keys (make-vector (length new) nil))
+         (old-subjects (make-vector (length old) nil))
+         (new-subjects (make-vector (length new) nil))
+         (pairs (make-vector (length new) nil))
+         (used-old (make-vector (length old) nil))
+         (abbrev (ngit-default-abbrev repo)) (out nil))
+    (when (and require-both (or (null old) (null new)))
+      (ngit-range-diff--usage nil "fatal: need two commit ranges\n\n"))
+    (dotimes (i old-count)
+      (let ((commit (nth i old)))
+        (ngit-parse-commit-object repo commit)
+        (aset old-keys i (ngit-commit-patch-key repo commit))
+        (aset old-subjects i (ngit-pretty-builtin commit 'oneline nil))))
+    (dotimes (j new-count)
+      (let ((commit (nth j new)))
+        (ngit-parse-commit-object repo commit)
+        (aset new-keys j (ngit-commit-patch-key repo commit))
+        (aset new-subjects j (ngit-pretty-builtin commit 'oneline nil))))
+    ;; Reserve exact patch matches first, then same-subject rewrites.
+    (dotimes (j new-count)
+      (let ((i 0))
+        (while (and (< i old-count)
+                    (or (aref used-old i)
+                        (not (equal (aref old-keys i) (aref new-keys j)))))
+          (setq i (1+ i)))
+        (when (< i old-count)
+          (aset pairs j i)
+          (aset used-old i t))))
+    (dotimes (j new-count)
+      (unless (aref pairs j)
+        (let ((i 0) (chosen nil))
+          (while (and (< i old-count) (not chosen))
+            (when (and (not (aref used-old i))
+                       (equal (aref old-subjects i) (aref new-subjects j))
+                       (<= (ngit-range-diff--patch-similarity
+                            repo (nth i old) (nth j new) paths)
+                           creation-factor))
+              (setq chosen i))
+            (setq i (1+ i)))
+          (when chosen
+            (aset pairs j chosen)
+            (aset used-old chosen t)))))
+    ;; Match the remaining commits by their closest patch text. This permits
+    ;; a rewritten series to move a commit across an inserted patch.
+    (dotimes (j new-count)
+      (unless (aref pairs j)
+        (let ((best nil) (best-score nil))
+          (dotimes (i old-count)
+            (unless (aref used-old i)
+              (let ((score (ngit-range-diff--patch-similarity
+                            repo (nth i old) (nth j new) paths)))
+                (when (and (<= score creation-factor)
+                           (or (null best-score) (< score best-score)))
+                  (setq best i best-score score)))))
+          (when best
+            (aset pairs j best)
+            (aset used-old best t)))))
+    (dotimes (j new-count)
+      (let ((i (aref pairs j)))
+        (if (numberp i)
+            (let* ((left (nth i old)) (right (nth j new))
+                   (same-patch (and (equal (aref old-keys i) (aref new-keys j))
+                                    (equal (aref old-subjects i)
+                                           (aref new-subjects j))))
+                   (line (format "%d:  %s %s %d:  %s %s"
+                                 (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
+                                 (if same-patch "=" "!")
+                                 (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
+                                 (aref old-subjects i)))
+                   (patch-diff (and (not suppress-patch) (not same-patch)
+                                    (let ((ngit-range-diff--context (or context 3)))
+                                      (ngit-range-diff--patch-comparison
+                                       repo left right paths color dual-color))))
+                   (colored-line
+                    (if (and color same-patch)
+                        (concat "\033[33m" line "\033[m\n")
+                      (if color
+                          (format "\033[31m%d:  %s \033[m\033[33m%s\033[m\033[32m %d:  %s\033[m\033[33m %s\033[m\n"
+                                  (1+ i) (ngit-abbrev repo (ngit--c-hex left) abbrev)
+                                  (if same-patch "=" "!")
+                                  (1+ j) (ngit-abbrev repo (ngit--c-hex right) abbrev)
+                                  (aref old-subjects i))
+                        (concat line "\n")))))
+              (push colored-line out)
+              (when (and patch-diff (not (string-empty-p patch-diff)))
+                (push patch-diff out)))
+          (unless left-only
+            (let* ((commit (nth j new))
+                   (line (format "-:  ------- > %d:  %s %s"
+                                 (1+ j) (ngit-abbrev repo (ngit--c-hex commit) abbrev)
+                                 (aref new-subjects j)))
+                   (line (if color (concat "\033[32m" line "\033[m\n")
+                           (concat line "\n"))))
+              (push line out))))))
+    (dotimes (i old-count)
+      (when (and (not (aref used-old i)) (not right-only))
+        (let* ((commit (nth i old))
+               (line (format "%d:  %s < -:  ------- %s"
+                             (1+ i) (ngit-abbrev repo (ngit--c-hex commit) abbrev)
+                             (aref old-subjects i)))
+               (line (if color (concat "\033[31m" line "\033[m\n")
+                       (concat line "\n"))))
+          (push line out))))
+    (dolist (line (nreverse out)) (ngit--emit line))))
+
+(defun ngit-range-diff--emit-comparison (&rest args)
+  "Emit a patch comparison, allowing global matches at high factors."
+  (if (> (or (nth 8 args) 60) 100)
+      (apply #'ngit-range-diff--emit-comparison-unordered args)
+    (apply #'ngit-range-diff--emit-comparison-ordered args)))
 
 (defun ngit-cmd-range-diff (repo args)
   "Compare two patch ranges in REPO."

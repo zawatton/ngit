@@ -364,7 +364,11 @@ means that many columns of the first line are already used."
          (ngit--out nil))
     (ngit-cmd-range-diff
      repo (list (format "--creation-factor=%d" (or creation-factor 200)) old-range current))
-    (concat "Range-diff:\n" (apply #'concat (nreverse ngit--out)))))
+    (concat (if ngit-patch--reroll
+                (format "Range-diff against v%d:\n"
+                        (max 0 (1- (string-to-number ngit-patch--reroll))))
+              "Range-diff:\n")
+            (apply #'concat (nreverse ngit--out)))))
 
 (defun ngit-format-patch--interdiff-text (repo previous commits &optional indent)
   "Return the interdiff between PREVIOUS and one patch in COMMITS."
