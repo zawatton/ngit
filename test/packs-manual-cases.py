@@ -194,7 +194,8 @@ def prepare_graph(repo, case):
         path.write_bytes(data)
         return
     if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged",
-                "graph-pack-invalid-revision", "graph-server-info-fanout", "graph-server-info-force-fanout"):
+                "graph-pack-invalid-revision", "graph-server-info-fanout",
+                "graph-server-info-force-fanout", "graph-midx-bitmap-fanout"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
@@ -280,13 +281,14 @@ def main():
             prepare_graph(ref, case)
             prepare_graph(ngit, case)
             shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
-        if case.startswith("midx-corrupt-fanout-"):
+        if case.startswith("midx-corrupt-fanout-") or case == "midx-corrupt-pack-id":
+            chunk = b"OOFF" if case == "midx-corrupt-pack-id" else b"OIDF"
             for repo in (ref, ngit):
                 run(GIT, repo, ["multi-pack-index", "write"]).check_returncode()
                 path = Path(repo, ".git", "objects", "pack", "multi-pack-index")
                 data = bytearray(path.read_bytes())
                 at = next(int.from_bytes(data[i + 4:i + 12], "big")
-                          for i in range(12, 12 + 12 * data[6], 12) if data[i:i + 4] == b"OIDF")
+                          for i in range(12, 12 + 12 * data[6], 12) if data[i:i + 4] == chunk)
                 data[at:at + 4] = (400).to_bytes(4, "big")
                 path.chmod(0o644)
                 path.write_bytes(data)

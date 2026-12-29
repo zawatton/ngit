@@ -247,3 +247,5 @@ unpack-bad-type	unpack-objects -q	report an unknown packed object type
 unpack-recover-bad-type	unpack-objects -r -q	resume at the bad object's payload and report a trailer mismatch
 index-pack-bad-type	index-pack .git/objects/pack/truncated.pack	report the offset and unknown packed object type
 midx-repack-empty-batch	multi-pack-index repack --batch-size=32	write an empty pack when the selected packs own no index entries
+midx-corrupt-pack-id	multi-pack-index verify --no-progress	report the checksum and reject an out-of-range pack ID without reading it
+graph-midx-bitmap-fanout	multi-pack-index write --bitmap	diagnose invalid commit-graph fanout while computing bitmap reachability

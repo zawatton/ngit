@@ -324,10 +324,15 @@
            (data (concat header table pnam fanout oidl ooff ridx btmp))
            (data (concat data (ngit-native-hash data))))
       (if bitmap
-          (cons data (ngit-multi-pack-index--bitmap repo packs objects pseudo data))
+          (progn
+            (when (ngit-config-bool repo "core.commitGraph" t)
+              (let ((path (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
+                (when-let* ((diagnostic (ngit-commit-graph--fanout-diagnostic path)))
+                  (ngit-native-write-stderr diagnostic))))
+            (cons data (ngit-multi-pack-index--bitmap repo packs objects pseudo data)))
         data))))
 
-(defun ngit-multi-pack-index--verify-file (path)
+(defun ngit-multi-pack-index--verify-file (path &optional check-pack-ids)
   (when (file-exists-p path)
     (let* ((size (ngit-native-file-size path))
            (data (ngit-native-read-file path size))
@@ -371,10 +376,19 @@
             "error: multi-pack-index file is invalid\n")
            ((not (= (length (split-string (substring data pnam fanout) "\0" t)) packs))
             "error: multi-pack-index file is invalid\n")
-           ((not (equal (ngit-native-hash (substring data 0 payload))
-                        (substring data payload)))
-            "error: multi-pack-index file has incorrect checksum\n")
-           (t nil))))))))
+           (t
+            (let ((checksum-error
+                   (unless (equal (ngit-native-hash (substring data 0 payload))
+                                  (substring data payload))
+                     (if check-pack-ids "incorrect checksum\n"
+                       "error: multi-pack-index file has incorrect checksum\n"))))
+              (when check-pack-ids
+                (dotimes (i count)
+                  (let ((id (ngit--be32 data (+ ooff (* 8 i)))))
+                    (when (>= id packs)
+                      (when checksum-error (ngit-native-write-stderr checksum-error))
+                      (ngit--die "fatal: bad pack-int-id: %d (%d total packs)" id packs)))))
+              checksum-error)))))))))
 
 (defun ngit-multi-pack-index--expire (repo)
   (let* ((dir (expand-file-name "pack" (ngit--objects-dir repo)))
@@ -636,7 +650,7 @@
                      ngit-multi-pack-index--verify-usage "\n"))
             (ngit--die-with 129 ""))))
       (let ((failure (ngit-multi-pack-index--verify-file
-                      (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))))
+                      (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)) t)))
         (when failure
           (ngit-native-write-stderr failure)
           (ngit--die-with 1 ""))
