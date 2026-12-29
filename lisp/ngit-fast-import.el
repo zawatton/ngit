@@ -411,7 +411,9 @@
               ((string-prefix-p "author " line)
                (when (or committer author)
                  (ngit-fast-import--fatal-crash
-                  repo input (format "fatal: Expected 'data n' command, found: %s" line)))
+                  repo input (if (not committer)
+                                 "fatal: Expected committer but didn't get one"
+                               (format "fatal: Expected 'data n' command, found: %s" line))))
                (ngit-fast-import--check-ident repo input (substring line 7))
                (setq author (ngit-fast-import--ident-date repo input (substring line 7))))
               ((string-prefix-p "committer " line)
