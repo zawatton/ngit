@@ -63,9 +63,17 @@
   oids)
 
 (defun ngit-maint--filter-repack-oids (repo oids)
-  "Return the explicit OID list; rev-walk filtering is handled at its roots."
-  (ignore repo ngit-maint--repack-filter)
-  oids)
+  "Apply the supported object filter, retaining explicit index roots."
+  (if (equal ngit-maint--repack-filter "blob:none")
+      (let ((explicit (make-hash-table :test 'equal)))
+        (dolist (hex (ngit-pack-roots repo nil t))
+          (puthash hex t explicit))
+        (seq-filter
+         (lambda (hex)
+           (not (and (not (gethash hex explicit))
+                     (eq (car (ngit-read-object repo (ngit-unhex hex))) 'blob))))
+         oids))
+    oids))
 
 (defun ngit-maint--write-c-string (text)
   "Write TEXT as a NUL-terminated native string and return its address."
@@ -525,8 +533,12 @@ have to cross objects that were only promised."
 
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
-  (let* ((reachable (or objects
-                        (ngit-maint--reachable repo (not ngit-maint--repack-filter))))
+  (let* ((head (and (not all) (not objects) (not ngit-maint--repack-filter)
+                    (ngit-resolve-ref repo "HEAD")))
+         (reachable (or objects
+                        (if (or all ngit-maint--repack-filter)
+                            (ngit-maint--reachable repo t)
+                          (and head (ngit-pack-reachable repo (list head))))))
          (oids (if (and objects (not ngit-maint--keep-unreachable))
                    objects
                  (if all
@@ -681,7 +693,7 @@ have to cross objects that were only promised."
            (ngit-maint--gc-reachable nil)
            (ngit-maint--pack-kept-objects pack-kept-objects)
            (ngit-maint--keep-unreachable keep-unreachable)
-           (ngit-maint--repack-filter (and write-midx keep-pack filter))
+           (ngit-maint--repack-filter filter)
            (ngit-maint--write-pack-bitmap write-bitmap)
            (ngit-maint--force-repack force-repack)
            (ngit-maint--kept-pack
