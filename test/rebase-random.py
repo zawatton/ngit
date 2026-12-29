@@ -14,7 +14,8 @@ def tree_digest(root):
     for base, dirs, files in os.walk(root):
         dirs.sort(); files.sort()
         for name in files:
-            if os.path.relpath(os.path.join(base, name), root) == os.path.join(".git", "index"):
+            relpath = os.path.relpath(os.path.join(base, name), root)
+            if relpath == os.path.join(".git", "index") or relpath.startswith(os.path.join(".git", "objects") + os.sep):
                 continue
             path = os.path.join(base, name)
             rel = os.path.relpath(path, root).encode()
@@ -26,6 +27,20 @@ def tree_digest(root):
 
 def git(args, cwd, env):
     return run([GIT] + args, cwd, env)
+
+
+def object_inventory(exe, cwd, env):
+    status, out, err = run([exe, "cat-file", "--batch-all-objects", "--batch-check"], cwd, env)
+    # Git treats the canonical empty tree as an implicit object and does not
+    # list it here; ngit may materialize it while applying a root rebase.
+    lines = [line for line in out.splitlines()
+             if not line.endswith(b" tree 0")]
+    return status, tuple(sorted(lines)), err
+
+
+def ref_inventory(exe, cwd, env):
+    status, out, err = run([exe, "show-ref"], cwd, env)
+    return status, tuple(sorted(out.splitlines())), err
 
 
 def make_repo(path, rng, env, mode):
@@ -129,23 +144,36 @@ def main():
                 opts = ["--fork-point"]
             elif mode == "noop" and cases % 32 == 3:
                 opts = ["--no-fork-point"]
+            elif mode == "replay" and cases % 32 == 4:
+                opts = ["--keep-base"]
+            elif mode == "replay" and cases % 32 == 6:
+                opts = ["--root"]
+                upstream = "topic"
+            elif mode == "replay" and cases % 32 == 8:
+                opts = ["--apply", "--root"]
+                upstream = "topic"
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1
             indexes = [run([GIT, "ls-files", "--stage"], path, env)
                        for path in (gd, nd)]
+            objects = [object_inventory(exe, path, env)
+                       for exe, path in ((GIT, gd), (ngit, nd))]
+            refs = [ref_inventory(exe, path, env)
+                    for exe, path in ((GIT, gd), (ngit, nd))]
             mismatch = (outputs[0] != outputs[1] or tree_digest(gd) != tree_digest(nd)
-                        or indexes[0] != indexes[1])
+                        or indexes[0] != indexes[1] or objects[0] != objects[1]
+                        or refs[0] != refs[1])
             if mismatch:
                 differences += 1
                 print("seed %d case %d: rebase %s %s%s" %
                       (seed, cases, " ".join(opts), upstream, " (kept %s)" % root if args.keep else ""), file=sys.stderr)
                 print("git stdout=%r ngit stdout=%r" % (outputs[0][1], outputs[1][1]), file=sys.stderr)
                 print("git stderr=%r ngit stderr=%r" % (outputs[0][2], outputs[1][2]), file=sys.stderr)
-                print("exit git=%d ngit=%d; stdout_equal=%s stderr_equal=%s tree_equal=%s index_equal=%s" %
+                print("exit git=%d ngit=%d; stdout_equal=%s stderr_equal=%s tree_equal=%s index_equal=%s objects_equal=%s refs_equal=%s" %
                       (outputs[0][0], outputs[1][0], outputs[0][1] == outputs[1][1],
                        outputs[0][2] == outputs[1][2], tree_digest(gd) == tree_digest(nd),
-                       indexes[0] == indexes[1]), file=sys.stderr)
+                       indexes[0] == indexes[1], objects[0] == objects[1], refs[0] == refs[1]), file=sys.stderr)
                 if args.keep:
                     print(root, file=sys.stderr)
                 else:
