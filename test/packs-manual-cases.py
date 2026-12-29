@@ -155,6 +155,20 @@ def prepare_graph(repo, case):
         if case == "graph-fsck-disabled":
             run(GIT, repo, ["config", "core.commitGraph", "false"]).check_returncode()
         return
+    if case == "graph-split-replace-invalid-parent":
+        run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
+        path = Path(repo, ".git", "objects", "info", "commit-graph")
+        data = bytearray(path.read_bytes())
+        chunks = {bytes(data[i:i + 4]): int.from_bytes(data[i + 4:i + 12], "big")
+                  for i in range(8, 8 + 12 * data[6], 12)}
+        oid = bytes.fromhex(run(GIT, repo, ["rev-parse", "HEAD"]).stdout.decode().strip())
+        oidl = chunks[b"OIDL"]
+        position = (data.index(oid, oidl, chunks[b"CDAT"]) - oidl) // len(oid)
+        at = chunks[b"CDAT"] + position * (len(oid) + 16) + len(oid)
+        data[at:at + 4] = (0x70010000).to_bytes(4, "big")
+        path.chmod(0o644)
+        path.write_bytes(data)
+        return
     if case in ("graph-damaged-reader", "graph-replace-damaged", "graph-verify-damaged",
                 "graph-pack-invalid-revision"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()

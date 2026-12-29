@@ -220,3 +220,4 @@ repack-geometric-midx-rollup	repack --geometric=20 --write-midx -q	advertise eac
 repack-island-retained-order	repack -a -k -i --depth=3 -q	retain the packed object order for a full repack with no tag targets
 repack-force-full	repack -a -l -f -i -q	search deltas separately from writing full reachable objects
 repack-force-delta-limit	repack -a -l -f -i -q	allow a first delta exactly at half the object size minus the hash width
+graph-split-replace-invalid-parent	commit-graph write --reachable --split=replace	diagnose the invalid parent position of a selected graph commit

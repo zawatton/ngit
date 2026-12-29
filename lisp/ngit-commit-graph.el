@@ -210,7 +210,8 @@
             (concat "error: commit-graph fanout values out of order\n"
                     "error: commit-graph required OID fanout chunk missing or corrupted\n")))))))
 
-(defun ngit-commit-graph--verify-file (path &optional base-count parent-count expected-base-hashes)
+(defun ngit-commit-graph--verify-file
+    (path &optional base-count parent-count expected-base-hashes write-commits)
   "Verify a commit graph at PATH and return an error message or nil."
   (when (file-exists-p path)
     (let* ((size (ngit-native-file-size path))
@@ -270,8 +271,9 @@
                  (not (equal (substring data base-at next)
                              (mapconcat #'ngit-unhex expected-base-hashes ""))))
             "error: commit-graph base graph list is invalid\n")
-           ((not (equal (ngit-native-hash (substring data 0 payload))
-                        (substring data payload)))
+           ((and (not write-commits)
+                 (not (equal (ngit-native-hash (substring data 0 payload))
+                             (substring data payload))))
             "the commit-graph file has incorrect checksum and is likely corrupt\n")
            (t
             (let ((last nil) (j 0) (bad-parent nil))
@@ -281,10 +283,14 @@
                        (p1 (ngit-commit-graph--read-u32 data (+ cdat-at (* j (+ ngit-hash-raw 16)) ngit-hash-raw)))
                        (p2 (ngit-commit-graph--read-u32 data (+ cdat-at (* j (+ ngit-hash-raw 16)) ngit-hash-raw 4))))
                   (when (and last (not (string< last oid))) (setq bad-parent 'oid))
-                  (when (or (and (/= p1 #x70000000) (>= p1 (+ (or parent-count 0) count)))
-                            (and (/= p2 #x70000000) (< p2 #x80000000)
-                                 (>= p2 (+ (or parent-count 0) count))))
-                    (setq bad-parent 'parent))
+                  (let* ((limit (+ (or parent-count 0) count))
+                         (invalid (cond ((and (/= p1 #x70000000) (>= p1 limit)) p1)
+                                        ((and (/= p2 #x70000000) (< p2 #x80000000)
+                                              (>= p2 limit)) p2))))
+                    (when invalid
+                      (when (and write-commits (gethash (ngit-hex oid) write-commits))
+                        (ngit--die "fatal: invalid parent position %d" invalid))
+                      (setq bad-parent 'parent)))
                   (setq last oid j (1+ j))))
               (cond ((eq bad-parent 'oid) "error: commit-graph OID order is invalid\n")
                     (bad-parent "error: commit-graph parent position is invalid\n")
@@ -818,6 +824,11 @@
                             layers)))
           (let ((commits (ngit-commit-graph--commits repo roots t))
                 (filters (and changed-paths (ngit-commit-graph--old-filters layers))))
+            (when (and commits (not diagnostic) (null layers)
+                       (file-exists-p graph-path) (ngit-config-bool repo "core.commitGraph" t))
+              (let ((selected (make-hash-table :test 'equal)))
+                (dolist (entry commits) (puthash (car entry) t selected))
+                (ngit-commit-graph--verify-file graph-path nil nil nil selected)))
             (when (or commits (eq split 'replace))
               (if split
                   (ngit-commit-graph--write-split
