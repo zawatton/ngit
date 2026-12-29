@@ -161,6 +161,7 @@ verify-pack-missing-stat	verify-pack -s .git/objects/pack/missing	stat-only repo
 verify-pack-missing-idx	verify-pack -v .git/objects/pack/only.pack	missing index reports its path and a bad pack
 pack-objects-excluded-history	pack-objects --revs -q --window=0 --stdout	include reused historical objects absent from the excluded boundary tree
 pack-objects-unpacked-duplicate	pack-objects --revs --all --unpacked --stdout	loose copies of packed objects are excluded
+graph-filter-newer-pack-budget	commit-graph write --changed-paths --max-new-filters=1	spend a limited filter budget on commits in newer packs first
 graph-filter-packed-budget	commit-graph write --changed-paths --max-new-filters=1	spend the filter budget in packed input order
 graph-replace-damaged	commit-graph write --reachable --split	replace a damaged graph after reporting its bad fanout
 graph-verify-damaged	commit-graph verify --no-progress	invalid fanout takes precedence over the checksum
@@ -244,6 +245,7 @@ midx-corrupt-fanout-write	multi-pack-index write	refuse to overwrite an index wi
 index-pack-version-3	index-pack .git/objects/pack/truncated.pack	accept a version 3 pack
 index-pack-bad-version	index-pack .git/objects/pack/truncated.pack	name the unsupported pack version
 index-pack-no-entry	index-pack .git/objects/pack/truncated.pack	report early EOF when an object header is missing
+midx-corrupt-fanout-maintenance	maintenance run --task=commit-graph --quiet	report both the graph write and maintenance task failures
 midx-corrupt-fanout-gc	gc --no-cruft -q	report the failing pack-refs stage after the MIDX error
 midx-corrupt-fanout-repack-cruft	repack -k --cruft -q	reject conflicting unreachable-object modes before preparing the index
 midx-corrupt-fanout-repack	repack -a --geometric=2 -q	validate fanout before rejecting conflicting repack modes

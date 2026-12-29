@@ -154,6 +154,18 @@ def prepare_server_packs(repo, case):
 def prepare_graph(repo, case):
     if case in ("graph-filter-budget", "graph-filter-packed-budget", "graph-replace-empty"):
         return
+    if case == "graph-filter-newer-pack-budget":
+        dated = dict(ENV, GIT_AUTHOR_DATE="@1600000100 +0000",
+                     GIT_COMMITTER_DATE="@1600000100 +0000")
+        orphan = run(GIT, repo, ["commit-tree", "HEAD^{tree}", "-m", "separate graph input"],
+                     env=dated)
+        orphan.check_returncode()
+        run(GIT, repo, ["pack-objects", ".git/objects/pack/pack"], orphan.stdout).check_returncode()
+        packs = sorted(Path(repo, ".git", "objects", "pack").glob("*.pack"))
+        assert len(packs) == 3
+        for i, pack in enumerate(packs):
+            os.utime(pack, (1600002000 + i, 1600002000 + i))
+        return
     if case == "graph-filter-reuse":
         run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
                         "--max-new-filters=1"]).check_returncode()

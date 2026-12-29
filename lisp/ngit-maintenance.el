@@ -129,7 +129,10 @@
     (pcase task
       ("commit-graph"
        (require 'ngit-commit-graph)
-       (ngit-cmd-commit-graph repo '("write" "--reachable" "--split" "--no-progress")))
+       (condition-case failure
+           (ngit-cmd-commit-graph repo '("write" "--reachable" "--split" "--no-progress"))
+         (ngit-fatal
+          (ngit--die "%s\nerror: failed to write commit-graph" (cadr failure)))))
       ("prefetch"
        (when (seq-some (lambda (entry)
                          (string-match-p "\\`remote\\.[^.]+\\.url\\'" (car entry)))

@@ -483,10 +483,22 @@
                 (when target (push target pending)))))))))
     (sort commits (lambda (a b) (string< (car a) (car b))))))
 
-(defun ngit-commit-graph--packed-commit-oids (repo)
-  "Return commit object IDs stored in REPO's existing packs."
-  (let (oids)
-    (dolist (pack (ngit-repo-packs repo))
+(defun ngit-commit-graph--packed-commit-oids (repo &optional recent-first)
+  "Return commit IDs stored in REPO's packs, newest pack first if RECENT-FIRST."
+  (let ((packs (ngit-repo-packs repo)) oids)
+    (when recent-first
+      (setq packs
+            (mapcar #'cdr
+                    (sort (mapcar (lambda (pack)
+                                    (let ((attrs (file-attributes (aref pack 0))))
+                                      (cons (if attrs
+                                                (time-convert
+                                                 (file-attribute-modification-time attrs) 'integer)
+                                              0)
+                                            pack)))
+                                  packs)
+                          (lambda (a b) (> (car a) (car b)))))))
+    (dolist (pack packs)
       (dolist (record (ngit-pack--scan (aref pack 0)))
         (when (eq (aref record 6) 'commit)
           (push (ngit-hex (aref record 8)) oids))))
@@ -630,7 +642,7 @@
              (data (concat header table fanout oidl cdat gda bidx bdat base-data)))
         (concat data (ngit-native-hash data))))))
 
-(defun ngit-commit-graph--write-roots (repo object-dir source)
+(defun ngit-commit-graph--write-roots (repo object-dir source &optional recent-first)
   (pcase source
     ('reachable (delq nil (mapcar (lambda (ref) (nth 1 ref)) (ngit-list-refs repo))))
     ((or 'stdin-commits 'stdin-packs)
@@ -660,7 +672,7 @@
                (when (eq (aref record 6) 'commit)
                  (push (ngit-hex (aref record 8)) roots))))))
        (nreverse roots)))
-    (_ (ngit-commit-graph--packed-commit-oids repo))))
+    (_ (ngit-commit-graph--packed-commit-oids repo recent-first))))
 
 (defun ngit-commit-graph--verify-trees (repo path)
   "Compare the root trees in a structurally valid graph with its commits."
@@ -837,7 +849,7 @@
           (when (and (file-exists-p midx) (ngit-config-bool repo "core.multipackindex" t))
             (require 'ngit-multi-pack-index)
             (ngit-multi-pack-index--check-existing-fanout midx))
-          (setq roots (ngit-commit-graph--write-roots repo object-dir source))
+          (setq roots (ngit-commit-graph--write-roots repo object-dir source max-new-filters))
           (when (and max-new-filters (memq source '(nil stdin-packs)))
             (setq ngit-commit-graph--filter-ranks (make-hash-table :test 'equal))
             (let ((rank 0))
