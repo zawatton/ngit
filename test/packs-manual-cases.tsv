@@ -156,3 +156,6 @@ repack-bitmap-incremental	repack --write-bitmap-index	a pack bitmap needs a full
 repack-cruft-priority	repack -A -k --cruft	report the combined three-option conflict
 repack-geometry-no-delete	repack --geometric=2 -q	keep old packs when a geometric rollup omits deletion
 repack-midx-advertise	repack -a --write-midx -q	advertise surviving old packs and the new pack after writing the MIDX
+verify-pack-missing	verify-pack .git/objects/pack/missing.idx	missing pack is a per-input failure
+verify-pack-missing-stat	verify-pack -s .git/objects/pack/missing	stat-only reports the bad normalized pack path
+verify-pack-missing-idx	verify-pack -v .git/objects/pack/only.pack	missing index reports its path and a bad pack

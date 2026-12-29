@@ -204,6 +204,10 @@ def main():
         if case in ("maint-strategy-unscheduled", "maint-schedule-hourly"):
             for repo in (ref, ngit):
                 run(GIT, repo, ["config", "maintenance.strategy", "incremental"]).check_returncode()
+        if case == "verify-pack-missing-idx":
+            for repo in (ref, ngit):
+                packdir = Path(repo, ".git", "objects", "pack")
+                shutil.copyfile(packdir / commit_pack, packdir / "only.pack")
         args = command[1:]
         args = [a.replace("<pack-size>", str(len(pack)))
                  .replace("<dir>", "no-such-objects")
