@@ -41,7 +41,7 @@ def run(argv, env=ENV, timeout=20, cwd=None):
 
 
 def git_stderr(result):
-    return re.sub(rb"(?:^|\n)reap\.py: collected [0-9]+ orphans\n?$", b"", result.stderr)
+    return re.sub(rb"(?m)^reap\.py: collected [0-9]+ orphans\n?$", b"", result.stderr)
 
 
 def setup_case(git, home, rng, keep):
@@ -53,6 +53,8 @@ repo="$PWD/repo.git"
 work="$PWD/work"
 gitcmd() { python3 "$REAP" "$WIRE_GIT" "$@"; }
 gitcmd init --bare --quiet "$repo" || exit 1
+gitcmd init --quiet -b main "$PWD/ref-fetch" || exit 1
+gitcmd init --quiet -b main "$PWD/ngit-fetch" || exit 1
 gitcmd init --quiet -b "$WIRE_BRANCH" "$work" || exit 1
 gitcmd -C "$work" config user.name "Wire Test" || exit 1
 gitcmd -C "$work" config user.email wire@example.invalid || exit 1
@@ -94,7 +96,7 @@ def directory_snapshot(root):
         for name in dirs + files:
             path = os.path.join(base, name)
             rel = os.path.relpath(path, root)
-            if rel == ".git/index":
+            if rel == ".git/index" or rel.startswith(".git/objects/"):
                 continue
             if os.path.islink(path):
                 result[rel] = ("link", os.readlink(path))
@@ -107,6 +109,15 @@ def directory_snapshot(root):
             else:
                 result[rel] = ("dir", "")
     return result
+
+
+def object_inventory(ngit, git, repo, home):
+    args = ["cat-file", "--batch-all-objects",
+            "--batch-check=%(objectname) %(objecttype) %(objectsize)"]
+    ref = run([sys.executable, REAP, git, "-C", repo, *args], dict(ENV, HOME=home))
+    native = run([ngit, "-C", repo, *args], dict(ENV, HOME=home,
+                 NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
+    return ref.returncode == native.returncode and ref.stdout == native.stdout
 
 
 def one(seed, case, ngit, git, home, keep):
@@ -136,7 +147,7 @@ def one(seed, case, ngit, git, home, keep):
                 detail += " folder=" + root
             return False, detail
         url = "git://127.0.0.1:%d/repo.git" % port
-        command = rng.choice(["ls-remote", "clone"])
+        command = rng.choice(["ls-remote", "clone", "fetch"])
         if command == "ls-remote":
             options = list(rng.choice(OPTIONS))
             ref = run([sys.executable, REAP, git, command, *options, url],
@@ -144,7 +155,7 @@ def one(seed, case, ngit, git, home, keep):
             ngit_run = run([ngit, command, *options, url], dict(ENV, HOME=home,
                              NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
             same_state = before == snapshot(root)
-        else:
+        elif command == "clone":
             options = list(rng.choice([[], ["-q"], ["--quiet"], ["--no-checkout"],
                                        ["--branch", branch], ["--branch", tag]]))
             ref_dir = os.path.join(root, "ref-run")
@@ -164,7 +175,29 @@ def one(seed, case, ngit, git, home, keep):
                                   NGIT_CLIENT="0"))
             same_state = (directory_snapshot(ref_clone) == directory_snapshot(ngit_clone)
                           and ref_index.returncode == ngit_index.returncode
-                          and ref_index.stdout == ngit_index.stdout)
+                          and ref_index.stdout == ngit_index.stdout
+                          and object_inventory(ngit, git, ref_clone, home)
+                          and object_inventory(ngit, git, ngit_clone, home))
+        else:
+            options = list(rng.choice([[], ["--quiet"], ["-q"], ["--no-tags"]]))
+            ref_dir = os.path.join(root, "ref-fetch")
+            ngit_dir = os.path.join(root, "ngit-fetch")
+            ref = run([sys.executable, REAP, git, "-C", ref_dir, command, *options,
+                       url, "+refs/heads/*:refs/remotes/origin/*"], dict(ENV, HOME=home))
+            ngit_run = run([ngit, "-C", ngit_dir, command, *options,
+                            url, "+refs/heads/*:refs/remotes/origin/*"],
+                           dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
+                                NGIT_CLIENT="0"))
+            ref_index = run([sys.executable, REAP, git, "-C", ref_dir,
+                             "ls-files", "--stage", "-z"], dict(ENV, HOME=home))
+            ngit_index = run([ngit, "-C", ngit_dir, "ls-files", "--stage", "-z"],
+                             dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1",
+                                  NGIT_CLIENT="0"))
+            same_state = (directory_snapshot(ref_dir) == directory_snapshot(ngit_dir)
+                          and ref_index.returncode == ngit_index.returncode
+                          and ref_index.stdout == ngit_index.stdout
+                          and object_inventory(ngit, git, ref_dir, home)
+                          and object_inventory(ngit, git, ngit_dir, home))
         ref_error = git_stderr(ref)
         try:
             daemon.wait(timeout=10)
