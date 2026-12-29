@@ -24,6 +24,8 @@
             ((memq kind '(cherry-pick revert))
              (ngit--die-with 128 "error: failed to write commit object\nfatal: %s failed"
                              (symbol-name kind)))
+            ((eq kind 'rebase)
+             (ngit--die-with 1 "error: failed to write commit object"))
             (t (ngit--die-with 128 "fatal: failed to write commit object")))))
 
 (defun ngit-sign--gpg (repo payload &optional key kind)
