@@ -842,6 +842,10 @@
                              (ngit-fast-export--tag-payload repo outer-tag)))
                (tag (car payload))
                (target (if payload (cdr payload) oid))
+               (target-object (and target
+                                   (ngit-read-object repo (ngit-unhex target))))
+               (target-date (and (eq (car target-object) 'commit)
+                                 (ngit--c-date (ngit-commit target))))
                (exact-mark (gethash target marks))
                (unexpected (not (memq (car object) '(commit tag))))
                (mark (or exact-mark
@@ -855,7 +859,16 @@
           (when (and (or (and nested-tag (not mark-tags))
                          (and tag path-items (or (not mark) (not exact-mark))))
                      (or (null tag-filter-mode) (equal tag-filter-mode "abort")))
-            (setq all-tag-error (or all-tag-error (list oid tag (substring name 10)))))
+            (let ((nested-mark (and nested-tag mark)))
+              (when (or (null all-tag-error)
+                        (and nested-mark (not (nth 4 all-tag-error)))
+                        (and (not (nth 4 all-tag-error))
+                             (or (not (nth 3 all-tag-error))
+                                 (and target-date (> target-date (nth 3 all-tag-error)))))
+                        (and nested-mark (nth 4 all-tag-error)
+                             (not (equal oid (car all-tag-error)))))
+                (setq all-tag-error
+                      (list oid tag (substring name 10) target-date nested-mark)))))
           (cond (unexpected nil)
                 ((and tag
                       (or exact-mark
@@ -904,7 +917,7 @@
                            (not (equal ref (gethash hex branch-destination))))))
             (ngit--emit "reset " mapped-ref
                         "\nfrom " (or mark ngit-hash-null) "\n\n"))))
-      (when (and export-tags (not (and path-items all-tag-error)))
+      (when export-tags
       (dolist (record
                (seq-remove
                 (lambda (record)
