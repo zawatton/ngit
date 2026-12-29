@@ -438,7 +438,9 @@
                  (setq message (car payload) pos (cdr payload) done t)))
               ((string-empty-p line)
                (ngit-fast-import--fatal-crash
-                repo input "fatal: Expected 'data n' command, found: "))
+                repo input (if (not committer)
+                               "fatal: Expected committer but didn't get one"
+                             "fatal: Expected 'data n' command, found: ")))
               (t (if (not committer)
                      (if (string-prefix-p ":" (string-trim-left line))
                          (ngit-fast-import--fatal-crash
