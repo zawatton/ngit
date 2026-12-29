@@ -229,9 +229,11 @@ def one(seed, case, ngit, keep):
         args += ["-m", message, "v1"]
     elif command in ("verify-commit", "verify-tag", "tag-verify"):
         env["SIGN_FAIL"] = "0"
+        trust_level = rng.choice(["undefined", "never", "marginal", "fully", "ultimate"])
         for repo in repos:
             run(["git", "-C", repo, "-c", "commit.gpgSign=false",
                  "commit", "--allow-empty", "-qS", "-m", "signed"], top, env)
+            run(["git", "-C", repo, "config", "gpg.minTrustLevel", trust_level], top, env)
         if command != "verify-commit":
             for repo in repos:
                 run(["git", "-C", repo, "tag", "-s", "-m", "signed", "v1"], top, env)
