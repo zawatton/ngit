@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Compare ngit's rebase options with Git on reproducible repositories."""
+import argparse, hashlib, os, random, shutil, subprocess, sys, tempfile, time
+
+
+def run(argv, cwd, env):
+    p = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def tree_digest(root):
+    h = hashlib.sha256()
+    for base, dirs, files in os.walk(root):
+        dirs.sort(); files.sort()
+        for name in files:
+            if os.path.relpath(os.path.join(base, name), root) == os.path.join(".git", "index"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).encode()
+            h.update(rel + b"\0")
+            with open(path, "rb") as f:
+                h.update(f.read())
+    return h.digest()
+
+
+def git(args, cwd, env):
+    return run([GIT] + args, cwd, env)
+
+
+def make_repo(path, rng, env):
+    os.mkdir(path)
+    assert git(["init", "-q", "-b", "main"], path, env)[0] == 0
+    for commit in range(rng.randrange(1, 8)):
+        name = rng.choice(["a", "b", "sub/c"])
+        full = os.path.join(path, name)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "a") as f:
+            f.write("%d-%d\n" % (commit, rng.randrange(1000)))
+        assert git(["add", "-A"], path, env)[0] == 0
+        assert git(["commit", "-qm", "c%d" % commit], path, env)[0] == 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", default="1")
+    parser.add_argument("--seconds", type=float, default=10)
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    if args.seconds <= 0:
+        parser.error("--seconds must be positive")
+    ngit = os.path.abspath(args.ngit)
+    global GIT
+    GIT = shutil.which("git")
+    if not GIT:
+        parser.error("git not found in PATH")
+    seeds = []
+    for part in args.seeds.split(","):
+        if "-" in part:
+            a, b = map(int, part.split("-", 1)); seeds.extend(range(a, b + 1))
+        else:
+            seeds.append(int(part))
+    cases = differences = 0
+    started = time.monotonic()
+    for seed in seeds:
+        rng = random.Random(seed)
+        seed_cases = 0
+        while time.monotonic() - started < args.seconds or seed_cases == 0:
+            root = subprocess.check_output(
+                ["sh", "-c", 'cd "$(mktemp -d)" || exit 1; pwd'], text=True).strip()
+            home = os.path.join(root, "home"); os.mkdir(home)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(HOME=home, LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
+                       GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example",
+                       GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example",
+                       GIT_AUTHOR_DATE="1700000000 +0000",
+                       GIT_COMMITTER_DATE="1700000000 +0000")
+            source = os.path.join(root, "source")
+            make_repo(source, rng, env)
+            gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
+            shutil.copytree(source, gd); shutil.copytree(source, nd)
+            outputs = [run([GIT, "rebase", "--apply", "HEAD"], gd, env),
+                       run([ngit, "rebase", "--apply", "HEAD"], nd, env)]
+            cases += 1; seed_cases += 1
+            indexes = [run([GIT, "ls-files", "--stage"], path, env)
+                       for path in (gd, nd)]
+            mismatch = (outputs[0] != outputs[1] or tree_digest(gd) != tree_digest(nd)
+                        or indexes[0] != indexes[1])
+            if mismatch:
+                differences += 1
+                print("seed %d case %d: rebase --apply HEAD%s" %
+                      (seed, cases, " (kept %s)" % root if args.keep else ""), file=sys.stderr)
+                if args.keep:
+                    print(root, file=sys.stderr)
+                else:
+                    shutil.rmtree(root)
+                break
+            shutil.rmtree(root)
+            if time.monotonic() - started >= args.seconds:
+                break
+        if differences:
+            break
+    print("%d cases, %d differences" % (cases, differences))
+    return 1 if differences or cases == 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
