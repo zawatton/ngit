@@ -129,6 +129,8 @@
 (defvar ngit-tr--shallow-oids nil)
 (defvar ngit-tr--update-shallow nil)
 (defvar ngit-tr--negotiation-tips nil)
+(defvar ngit-tr--negotiate-only nil)
+(defvar ngit-tr--negotiated-common nil)
 (defvar ngit-tr--filter nil "Object filter to request, or nil.")
 (defvar ngit-tr--filter-option nil
   "What fetch was told about filtering: a spec, `none' or nil.")
@@ -391,7 +393,7 @@ then lets a repository of another format go on."
 (defun ngit-tr--v2-server-options (conn)
   "Encode server options for a v2 command, as in Git 2.47.3."
   (when ngit-tr--server-options
-    (unless (assoc "server-option" (aref conn 8))
+    (unless (and (> (length conn) 8) (assoc "server-option" (aref conn 8)))
       (ngit-native-write-stderr "fatal: server doesn't support 'server-option'\n")
       (ngit--die ""))
     (mapconcat (lambda (value) (ngit-tr--pkt (concat "server-option=" value)))
@@ -399,7 +401,8 @@ then lets a repository of another format go on."
 
 (defun ngit-tr--v2-capabilities (conn &optional fetch)
   "Encode Git's command capabilities, without trailing newlines."
-  (let* ((caps (aref conn 8)) (format (assoc "object-format" caps)))
+  (let* ((caps (and (> (length conn) 8) (aref conn 8)))
+         (format (assoc "object-format" caps)))
     (concat (when (assoc "agent" caps) (ngit-tr--pkt (concat "agent=" ngit-tr--agent)))
             (when fetch (ngit-tr--v2-server-options conn))
             (when (cdr format)
@@ -715,6 +718,8 @@ then lets a repository of another format go on."
       (push (ngit-tr--pkt "command=fetch") parts)
       (push (ngit-tr--v2-capabilities conn t) parts)
       (push "0001" parts)
+      (when ngit-tr--negotiate-only
+        (push (ngit-tr--pkt "wait-for-done") parts))
       (push (ngit-tr--pkt "thin-pack") parts)
       (unless progress (push (ngit-tr--pkt "no-progress") parts))
       (when (eq ngit-tr--include-tag t) (push (ngit-tr--pkt "include-tag") parts))
@@ -790,7 +795,8 @@ then lets a repository of another format go on."
           (setq count (1+ count)))
         (setq batch (ngit-neg-next-flush t batch) in-vain (+ in-vain count)
               done (or (= count 0) (and seen-ack (>= in-vain ngit-neg--max-in-vain))))
-        (when done (push (ngit-tr--pkt "done\n") parts))
+        (when (and done (not ngit-tr--negotiate-only))
+          (push (ngit-tr--pkt "done\n") parts))
         (ngit-transport-write conn (concat header (apply #'concat (nreverse parts)) "0000"))
         (if done (setq finished t)
           (setq packet (ngit-tr--chomp (ngit-tr--read conn)))
@@ -819,7 +825,8 @@ then lets a repository of another format go on."
             (setq finished t))
            (t
             (unless (eq packet 'flush)
-              (ngit--die "fatal: expected no other sections to be sent after no 'ready'")))))))))
+              (ngit--die "fatal: expected no other sections to be sent after no 'ready'")))))))
+    (aref common 0)))
 
 (defun ngit-tr--read-ack (conn)
   "Return (KIND . OID) for a v0 ACK or NAK."
@@ -865,6 +872,8 @@ then lets a repository of another format go on."
             (let (ack)
               (while (not (eq (car (setq ack (ngit-tr--read-ack conn))) 'nak))
                 (let ((kind (car ack)) (hex (cdr ack)))
+                  (when (and ngit-tr--negotiate-only (not (member hex ngit-tr--negotiated-common)))
+                    (push hex ngit-tr--negotiated-common))
                   (when (eq kind 'ack)
                     (setq flushes 0 multi 0 got-ack t)
                     (throw 'negotiated t))
@@ -879,15 +888,24 @@ then lets a repository of another format go on."
             (setq flushes (1- flushes))
             (when (or got-ready (and got-continue (> in-vain ngit-neg--max-in-vain)))
               (throw 'negotiated t)))))))
-    (unless (and got-ready no-done)
-      (ngit-transport-write conn (concat request (ngit-tr--pkt "done\n"))))
-    (unless got-ack (setq multi 0 flushes (1+ flushes)))
-    (catch 'acked
-      (while (or (> flushes 0) (> multi 0))
-        (let ((ack (ngit-tr--read-ack conn)))
-          (cond ((eq (car ack) 'ack) (throw 'acked t))
-                ((eq (car ack) 'nak) (setq flushes (1- flushes)))
-                (t (setq multi 1))))))))
+    (if ngit-tr--negotiate-only
+        (progn
+          (when (and request (not (equal request replay)))
+            (ngit-transport-write conn (concat request "0000")))
+          (let (ack)
+            (while (not (eq (car (setq ack (ngit-tr--read-ack conn))) 'nak))
+              (when (and (cdr ack) (not (member (cdr ack) ngit-tr--negotiated-common)))
+                (push (cdr ack) ngit-tr--negotiated-common))))
+          (nreverse ngit-tr--negotiated-common))
+      (unless (and got-ready no-done)
+        (ngit-transport-write conn (concat request (ngit-tr--pkt "done\n"))))
+      (unless got-ack (setq multi 0 flushes (1+ flushes)))
+      (catch 'acked
+        (while (or (> flushes 0) (> multi 0))
+          (let ((ack (ngit-tr--read-ack conn)))
+            (cond ((eq (car ack) 'ack) (throw 'acked t))
+                  ((eq (car ack) 'nak) (setq flushes (1- flushes)))
+                  (t (setq multi 1)))))))))
 
 (defun ngit-tr--packet-status (packet)
   "Return Git's packet_read_status number for a control PACKET."
@@ -974,9 +992,11 @@ then lets a repository of another format go on."
 (defun ngit-tr--receive-wire (repo conn adv wants &optional check sought)
   "Negotiate WANTS and feed the resulting sideband pack to the installer."
   (let* ((ngit--commit-table (make-hash-table :test 'equal))
+         (ngit-tr--negotiated-common nil)
          (before (ngit-shallow-oids repo))
          (state (unless (or (null wants)
-                            (and (not ngit-tr--clone) (not before) (not ngit-tr--refetch)
+                            (and (not ngit-tr--negotiate-only)
+                                 (not ngit-tr--clone) (not before) (not ngit-tr--refetch)
                                  (not (ngit-tr--deepening-p)) (ngit-tr--known-wants-p repo wants)))
                   ;; A refetch offers no haves, so the server sends everything.
                   (if ngit-tr--refetch (vector repo (ngit--pq-new t) 0)
@@ -985,7 +1005,8 @@ then lets a repository of another format go on."
          (seen (make-hash-table :test 'equal)) needed)
     (dolist (oid wants)
       (when (and state oid (or ngit-tr--clone (not (gethash oid seen)))
-                 (or ngit-tr--refetch (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
+                 (or ngit-tr--negotiate-only ngit-tr--refetch
+                     (ngit-tr--deepening-p) (not (ngit-neg-complete-p oid))))
         (puthash oid t seen) (push oid needed)))
     (if (null needed)
         (progn
@@ -1001,14 +1022,20 @@ then lets a repository of another format go on."
              (tmp (if check (make-temp-file "ngit-pull-")
                     (expand-file-name (concat "objects/pack/incoming-" (number-to-string (emacs-pid)))
                                       (ngit-repo-commondir repo)))) fd)
-        (if v2 (ngit-tr--negotiate-v2 conn state header)
-          (ngit-tr--negotiate-v0 conn state adv header stateless))
-        (when v2
-          (ngit-tr--pack-sections
-           conn (or sought (seq-filter (lambda (ref) (member (nth 1 ref) wants)) (car adv)))))
-        (ngit-create-directory (file-name-directory tmp) t)
-        (setq fd (ngit-pack--open-output tmp))
-        (unwind-protect
+        (let ((common (if v2 (ngit-tr--negotiate-v2 conn state header)
+                        (ngit-tr--negotiate-v0 conn state adv header stateless))))
+          (if ngit-tr--negotiate-only
+              (if (vectorp common)
+                  (dotimes (i (length common))
+                    (let ((oid (aref common i)))
+                      (when oid (ngit--emit (concat oid "\n")))))
+                (dolist (oid common) (ngit--emit (concat oid "\n"))))
+            (when v2
+              (ngit-tr--pack-sections
+               conn (or sought (seq-filter (lambda (ref) (member (nth 1 ref) wants)) (car adv)))))
+            (ngit-create-directory (file-name-directory tmp) t)
+            (setq fd (ngit-pack--open-output tmp))
+            (unwind-protect
             (let (packet finished)
               (while (not finished)
                 (setq packet (ngit-tr--read conn fd))
@@ -1040,7 +1067,7 @@ then lets a repository of another format go on."
           (when check
             (ngit-native-close tmp)
             (when (file-exists-p (concat tmp ".idx")) (ngit-delete-file (concat tmp ".idx"))))
-          (when (file-exists-p tmp) (ngit-delete-file tmp)))))))
+              (when (file-exists-p tmp) (ngit-delete-file tmp)))))))))
 
 (defun ngit-cmd-ls-remote (repo args)
   (let (heads tags symrefs refs-only quiet exit-code names remote sort-key literal
@@ -2021,7 +2048,7 @@ A tag that is only the source of a refspec is still followed, as in git."
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
         all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
-        atomic jobs keep update-head-ok progress
+        atomic jobs keep update-head-ok progress negotiate-only
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
@@ -2075,6 +2102,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((equal a "--no-atomic") (setq atomic nil))
               ((equal a "--update-shallow") (setq ngit-tr--update-shallow t))
               ((equal a "--no-update-shallow") (setq ngit-tr--update-shallow nil))
+              ((equal a "--negotiate-only") (setq negotiate-only t))
+              ((equal a "--no-negotiate-only") (setq negotiate-only nil))
               ((equal a "--negotiation-tip")
                (push (or (pop args) (ngit--option-missing "fetch" a))
                      ngit-tr--negotiation-tips))
@@ -2162,6 +2191,11 @@ A tag that is only the source of a refspec is still followed, as in git."
         (unless (or append no-write)
           (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
         0)
+       (negotiate-only
+        (when batch
+          (ngit--die "fatal: --negotiate-only cannot be used with multiple remotes"))
+        (ngit-tr--fetch-negotiate-only
+         repo (or remote (ngit-tr--default-remote repo)) specs))
        (batch
             (when atomic
               (ngit--die "fatal: --atomic can only be used when fetching from one remote"))
@@ -2215,6 +2249,23 @@ A tag that is only the source of a refspec is still followed, as in git."
                               (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
                               (when (and no-write (not dry-run)) '("--no-write-fetch-head"))))))
             status)))))))
+
+(defun ngit-tr--fetch-negotiate-only (repo remote specs)
+  "Report common ancestors with REMOTE without installing a pack."
+  (let* ((key (concat "remote." remote "."))
+         (url (or (car (ngit-config-get-all repo (concat key "url"))) remote))
+         (ngit-tr--negotiate-only t)
+         (conn (ngit-tr--open-upload repo url)))
+    (unwind-protect
+        (let* ((adv (ngit-tr--advertise conn))
+               (refs (car adv))
+               (mapping (and specs (ngit-tr--fetch-map refs specs nil t nil)))
+               (wants (if specs (mapcar #'cadr mapping)
+                        (mapcar #'cadr (seq-remove (lambda (ref) (string-suffix-p "^{}" (car ref))) refs)))))
+          (ngit-tr--receive-wire repo conn adv wants)
+          0)
+      (ngit-tr--finish-write conn)
+      (ngit-tr--close conn))))
 
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
