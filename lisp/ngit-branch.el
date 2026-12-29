@@ -702,10 +702,28 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
          (name (if colon (substring atom 0 colon) atom))
          (mod (and colon (substring atom (1+ colon)))))
     (when (and mod (not (string-prefix-p "*" name))
-               (not (member name '("refname" "symref" "upstream" "push" "color" "objectname" "contents")))
+               (not (member name '("refname" "symref" "upstream" "push" "color" "objectname" "contents" "signature")))
                (not (string-suffix-p "date" name)))
       (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod))
+    (when (and (equal name "signature") mod
+               (not (member mod '("grade" "signer" "key" "fingerprint"
+                                   "primarykeyfingerprint" "trustlevel"))))
+      (ngit--die "fatal: unrecognized %%(signature) argument: %s" mod))
     (cond
+     ((string= name "signature")
+      (require 'ngit-verify-sign)
+      (let* ((object (ngit-rev-read repo hex))
+             (parts (and (eq (car object) 'commit)
+                         (ngit-sign--commit-parts (cdr object)))))
+        (cond
+         ((null mod) (if parts (ngit-sign--format-field repo hex ?G) ""))
+         (parts
+          (ngit-sign--format-field
+           repo hex
+           (cdr (assoc mod '(("grade" . ??) ("signer" . ?S) ("key" . ?K)
+                             ("fingerprint" . ?F) ("primarykeyfingerprint" . ?P)
+                             ("trustlevel" . ?T))))))
+         (t ""))))
      ((string= name "HEAD")
       (if (or (and (equal ref "HEAD") ngit--ref-detached-description)
               (equal (ngit-read-ref repo "HEAD") (concat "ref: " ref))) "*" " "))
@@ -868,14 +886,14 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
                 (ngit--die "fatal: malformed field name: %s" (if (string= atom "*") "*" "")))
               (unless (or (member name '("HEAD" "refname" "symref" "upstream" "push" "color"
                                          "objectname" "objecttype" "objectsize" "subject" "body"
-                                         "contents" "tree" "parent" "tag" "type" "object"
+                                         "contents" "tree" "parent" "tag" "type" "object" "signature"
                                          "worktreepath" "numparent"))
                           (string-prefix-p "*" name)
                           (string-match-p "\\`\\(author\\|committer\\|tagger\\|creator\\)\\(name\\|email\\|date\\)?\\'" name))
                 (ngit--die "fatal: unknown field name: %s" atom))
               (when (and mod (not (string-prefix-p "*" name))
                          (not (member name '("refname" "symref" "upstream" "push" "color"
-                                             "objectname" "contents")))
+                                             "objectname" "contents" "signature")))
                          (not (string-suffix-p "date" name)))
                 (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod))
               (when (and for-each-ref (string= name "color"))
