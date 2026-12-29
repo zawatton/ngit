@@ -70,8 +70,9 @@ def one(seed, case, ngit, keep):
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
     os.chmod(signer, 0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify", "x509-sign", "x509-verify"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
     ssh_mode = command in ("ssh-sign", "ssh-verify")
+    ssh_default_mode = command == "ssh-default"
     x509_mode = command in ("x509-sign", "x509-verify")
     ssh_key = os.path.join(top, "ssh-key")
     ssh_allowed = os.path.join(top, "allowed-signers")
@@ -81,13 +82,18 @@ def one(seed, case, ngit, keep):
                GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com",
                GIT_AUTHOR_DATE="@1700000000 +0000", GIT_COMMITTER_DATE="@1700000000 +0000")
     os.makedirs(env["HOME"])
-    if ssh_mode:
+    if ssh_mode or ssh_default_mode:
         if run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", ssh_key], top, env)[0]:
             return False, top
         with open(ssh_key + ".pub", encoding="utf-8") as f:
             public = f.read().split()
         with open(ssh_allowed, "w", encoding="utf-8") as f:
             f.write("test@example.com %s %s\n" % (public[0], public[1]))
+    ssh_default_command = os.path.join(top, "ssh-default-key")
+    if ssh_default_mode:
+        with open(ssh_default_command, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nprintf 'key::'\ncat %s\n" % repr(ssh_key + ".pub"))
+        os.chmod(ssh_default_command, 0o755)
     for repo in repos:
         os.mkdir(repo)
         init_args = ["git", "init", "-q"]
@@ -98,15 +104,19 @@ def one(seed, case, ngit, keep):
             print("seed %d case %d: init failed: %r" % (seed, case, init))
             return False, top
         for key, value in (("user.name", "Test"), ("user.email", "test@example.com"),
-                           ("user.signingKey", ssh_key if ssh_mode else "TESTKEY"),
+                           ("user.signingKey", ssh_key if ssh_mode else (None if ssh_default_mode else "TESTKEY")),
                            ("gpg.program", signer)):
+            if value is None:
+                continue
             if run(["git", "-C", repo, "config", key, value], top, env)[0]:
                 return False, top
-        if ssh_mode:
+        if ssh_mode or ssh_default_mode:
             for key, value in (("gpg.format", "ssh"),
                                ("gpg.ssh.allowedSignersFile", ssh_allowed)):
                 if run(["git", "-C", repo, "config", key, value], top, env)[0]:
                     return False, top
+            if ssh_default_mode and run(["git", "-C", repo, "config", "gpg.ssh.defaultKeyCommand", ssh_default_command], top, env)[0]:
+                return False, top
         elif x509_mode:
             for key, value in (("gpg.format", "x509"), ("gpg.x509.program", signer)):
                 if run(["git", "-C", repo, "config", key, value], top, env)[0]:
@@ -268,12 +278,34 @@ def one(seed, case, ngit, keep):
             if rng.randrange(2):
                 args.append("--format=%(refname)")
             args.append("v1")
-    elif command in ("ssh-sign", "x509-sign"):
+    elif command in ("ssh-sign", "ssh-default", "x509-sign"):
         args = ["commit-tree", "-S", "-m", message, tree]
     else:
         args = ["commit-tree", option, "-m", message, tree]
+    agent_env = None
+    if ssh_default_mode:
+        agent = subprocess.run(["ssh-agent", "-s"], cwd=top, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, timeout=10)
+        agent_env = dict(env)
+        for line in agent.stdout.splitlines():
+            if line.startswith("SSH_AUTH_SOCK="):
+                agent_env["SSH_AUTH_SOCK"] = line.split("=", 1)[1].split(";", 1)[0]
+            elif line.startswith("SSH_AGENT_PID="):
+                agent_env["SSH_AGENT_PID"] = line.split("=", 1)[1].split(";", 1)[0]
+        added = run(["ssh-add", "-q", ssh_key], top, agent_env)
+        if added[0]:
+            subprocess.run(["ssh-agent", "-k"], cwd=top, env=agent_env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=10)
+            return False, top
+        env.update({k: agent_env[k] for k in ("SSH_AUTH_SOCK", "SSH_AGENT_PID") if k in agent_env})
     g = run(["git", "-C", repos[0]] + args, top, env)
     n = run([ngit, "-C", repos[1]] + args, top, dict(env, NGIT_NO_IMAGE="1"))
+    if agent_env:
+        subprocess.run(["ssh-agent", "-k"], cwd=top, env=agent_env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=10)
     left, right = snapshot(repos[0]), snapshot(repos[1])
     if g != n or left != right:
         print("seed %d case %d: %r" % (seed, case, args))
