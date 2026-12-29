@@ -223,7 +223,7 @@
           (ngit-commit-graph--fanout-diagnostic path)))))
 
 (defun ngit-commit-graph--verify-file
-    (path &optional base-count parent-count expected-base-hashes write-commits)
+    (path &optional base-count parent-count expected-base-hashes write-commits layout-only)
   "Verify a commit graph at PATH and return an error message or nil."
   (when (file-exists-p path)
     (let* ((size (ngit-native-file-size path))
@@ -287,6 +287,7 @@
                  (not (equal (ngit-native-hash (substring data 0 payload))
                              (substring data payload))))
             "the commit-graph file has incorrect checksum and is likely corrupt\n")
+           (layout-only nil)
            (t
             (let ((last nil) (j 0) (bad-parent nil))
               (while (< j count)
@@ -308,22 +309,26 @@
                     (bad-parent "error: commit-graph parent position is invalid\n")
                     (t nil))))))))))))
 
-(defun ngit-commit-graph--file-oids (path &optional base-count parent-count base-hashes)
-  "Return OIDs in a valid graph at PATH, or nil when it is absent or damaged."
-  (when (null (ngit-commit-graph--verify-file path base-count parent-count base-hashes))
-    (when (file-exists-p path)
-      (let* ((data (ngit-native-read-file path (ngit-native-file-size path)))
-             (chunks (aref data 6)) (oid-at nil) (fanout-at nil))
-        (dotimes (i chunks)
-          (let ((at (+ 8 (* i 12)))
-                (id (substring data (+ 8 (* i 12)) (+ 12 (* i 12)))))
-            (cond ((equal id "OIDL") (setq oid-at (ngit-commit-graph--read-u64 data (+ at 4))))
-                  ((equal id "OIDF") (setq fanout-at (ngit-commit-graph--read-u64 data (+ at 4)))))))
-        (let ((count (ngit-commit-graph--read-u32 data (+ fanout-at 1020))) out)
-          (dotimes (i count)
-            (push (ngit-hex (substring data (+ oid-at (* i ngit-hash-raw))
-                                      (+ oid-at (* (1+ i) ngit-hash-raw)))) out))
-          (nreverse out))))))
+(defun ngit-commit-graph--file-oids
+    (path &optional base-count parent-count base-hashes allow-bad-checksum)
+  "Read OIDs in a structurally valid graph at PATH.
+ALLOW-BAD-CHECKSUM permits a caller to test whether a write is redundant."
+  (let ((failure (ngit-commit-graph--verify-file path base-count parent-count base-hashes)))
+    (when (or (null failure)
+              (and allow-bad-checksum (string-match-p "incorrect checksum" failure)))
+      (when (file-exists-p path)
+        (let* ((data (ngit-native-read-file path (ngit-native-file-size path)))
+               (chunks (aref data 6)) (oid-at nil) (fanout-at nil))
+          (dotimes (i chunks)
+            (let ((at (+ 8 (* i 12)))
+                  (id (substring data (+ 8 (* i 12)) (+ 12 (* i 12)))))
+              (cond ((equal id "OIDL") (setq oid-at (ngit-commit-graph--read-u64 data (+ at 4))))
+                    ((equal id "OIDF") (setq fanout-at (ngit-commit-graph--read-u64 data (+ at 4)))))))
+          (let ((count (ngit-commit-graph--read-u32 data (+ fanout-at 1020))) out)
+            (dotimes (i count)
+              (push (ngit-hex (substring data (+ oid-at (* i ngit-hash-raw))
+                                        (+ oid-at (* (1+ i) ngit-hash-raw)))) out))
+            (nreverse out)))))))
 
 (defun ngit-commit-graph--write-locked (repo path data)
   (ngit-create-directory (file-name-directory path) t)
@@ -372,17 +377,21 @@
                     total (+ total (length oids)))))
           (nreverse layers))))))
 
+(declare-function ngit-maint--expiry "ngit-maint" (value now &optional error-description))
+
 (defun ngit-commit-graph--expire-layers (dir keep expire-time)
   (when (file-directory-p dir)
-    (let ((cutoff (cond ((equal expire-time "never") nil)
-                        ((or (null expire-time) (equal expire-time "now")) (current-time))
-                        (t (condition-case nil (date-to-time expire-time)
-                             (error (current-time)))))))
+    (let* ((now (float-time))
+           (cutoff (cond ((equal expire-time "never") nil)
+                         ((or (null expire-time) (equal expire-time "now")) now)
+                         (t (require 'ngit-maint)
+                            (ngit-maint--expiry expire-time (floor now))))))
       (when cutoff
         (dolist (path (directory-files dir t "\\`graph-[0-9a-f]+\\.graph\\'"))
           (when (and (not (member path keep))
-                     (not (time-less-p cutoff
-                                       (file-attribute-modification-time (file-attributes path)))))
+                     (<= (float-time (file-attribute-modification-time
+                                      (file-attributes path)))
+                         cutoff))
             (ngit-delete-file path)))))))
 
 (defun ngit-commit-graph--write-split (repo object-dir commits layers split multiple max-commits
@@ -486,18 +495,30 @@
 (defun ngit-commit-graph--packed-commit-oids (repo &optional recent-first)
   "Return commit IDs stored in REPO's packs, newest pack first if RECENT-FIRST."
   (let ((packs (ngit-repo-packs repo)) oids)
-    (when recent-first
-      (setq packs
-            (mapcar #'cdr
-                    (sort (mapcar (lambda (pack)
-                                    (let ((attrs (file-attributes (aref pack 0))))
-                                      (cons (if attrs
-                                                (time-convert
-                                                 (file-attribute-modification-time attrs) 'integer)
-                                              0)
-                                            pack)))
-                                  packs)
-                          (lambda (a b) (> (car a) (car b)))))))
+    (when (and recent-first packs)
+      (let ((rank (make-hash-table :test 'equal))
+            (i 0)
+            (directory (expand-file-name "pack" (ngit--objects-dir repo))))
+        ;; NeLisp's unsorted directory-files returns the last entry read first,
+        ;; the same order Git gets by prepending each discovered pack.
+        (dolist (index (directory-files directory t "\\.idx\\'" t))
+          (puthash index i rank)
+          (setq i (1+ i)))
+        (setq packs
+              (mapcar #'cdr
+                      (sort (mapcar (lambda (pack)
+                                      (let ((attrs (file-attributes (aref pack 0))))
+                                        (cons (if attrs
+                                                  (floor (float-time
+                                                          (file-attribute-modification-time attrs)))
+                                                0)
+                                              pack)))
+                                    packs)
+                            (lambda (a b)
+                              (if (= (car a) (car b))
+                                  (< (gethash (aref (cdr a) 1) rank i)
+                                     (gethash (aref (cdr b) 1) rank i))
+                                (> (car a) (car b)))))))))
     (dolist (pack packs)
       (dolist (record (ngit-pack--scan (aref pack 0)))
         (when (eq (aref record 6) 'commit)
@@ -674,11 +695,11 @@
        (nreverse roots)))
     (_ (ngit-commit-graph--packed-commit-oids repo recent-first))))
 
-(defun ngit-commit-graph--verify-trees (repo path)
-  "Compare the root trees in a structurally valid graph with its commits."
+(defun ngit-commit-graph--each-tree (path visit)
+  "Call VISIT with the binary commit, tree, and direct parent IDs."
   (let* ((data (ngit-native-read-file path (ngit-native-file-size path)))
          (width ngit-hash-raw)
-         names commits messages)
+         names commits)
     (dotimes (i (aref data 6))
       (let ((at (+ 8 (* i 12))))
         (pcase (substring data at (+ at 4))
@@ -689,8 +710,44 @@
         (let* ((name-at (+ names (* i width)))
                (commit-at (+ commits (* i (+ width 16))))
                (oid (substring data name-at (+ name-at width)))
-               (tree (ngit-hex (substring data commit-at (+ commit-at width))))
-               (obj (condition-case nil (ngit-read-object repo oid) (error nil)))
+               (tree (substring data commit-at (+ commit-at width))))
+          (let ((parents nil))
+            (dotimes (slot 2)
+              (let ((position (ngit-commit-graph--read-u32
+                               data (+ commit-at width (* slot 4)))))
+                (when (< position (/ (- commits names) width))
+                  (let ((at (+ names (* position width))))
+                    (push (substring data at (+ at width)) parents)))))
+            (funcall visit oid tree (nreverse parents))))))))
+
+(defun ngit-commit-graph--check-pack-trees (repo path oids)
+  "Reject a missing cached tree named by a commit selected for packing."
+  (let ((failure (ngit-commit-graph--verify-file path nil nil nil nil t)))
+    (when (and failure (string-match-p "incorrect checksum" failure))
+      (let ((selected (make-hash-table :test 'equal)))
+        (dolist (oid oids) (puthash oid t selected))
+        (ngit-commit-graph--each-tree
+         path
+         (lambda (oid tree parents)
+           (when (gethash (ngit-hex oid) selected)
+             (dolist (parent parents)
+               (unless (ngit-object-exists-p repo parent)
+                 (ngit--die "fatal: unable to read %s" (ngit-hex parent))))
+             (let* ((name (ngit-hex tree))
+                    (type (condition-case err (ngit--object-type repo name)
+                            (ngit-fatal (signal 'ngit-fatal (cdr err)))
+                            (error nil))))
+               (unless (eq type 'tree)
+                 (ngit--die "fatal: bad tree object %s" name))))))))))
+
+(defun ngit-commit-graph--verify-trees (repo path)
+  "Compare the root trees in a structurally valid graph with its commits."
+  (let (messages)
+    (ngit-commit-graph--each-tree
+     path
+     (lambda (oid binary-tree _parents)
+       (let* ((tree (ngit-hex binary-tree))
+              (obj (condition-case nil (ngit-read-object repo oid) (error nil)))
                (actual (and (eq (car obj) 'commit)
                             (ngit-header (ngit-parse-commit (cdr obj)) "tree"))))
           (cond
@@ -845,10 +902,10 @@
                (midx (expand-file-name "pack/multi-pack-index" object-dir))
                (ngit-commit-graph--filter-ranks nil)
                roots)
-          (when diagnostic (ngit-native-write-stderr diagnostic))
           (when (and (file-exists-p midx) (ngit-config-bool repo "core.multipackindex" t))
             (require 'ngit-multi-pack-index)
             (ngit-multi-pack-index--check-existing-fanout midx))
+          (when diagnostic (ngit-native-write-stderr diagnostic))
           (setq roots (ngit-commit-graph--write-roots repo object-dir source max-new-filters))
           (when (and max-new-filters (memq source '(nil stdin-packs)))
             (setq ngit-commit-graph--filter-ranks (make-hash-table :test 'equal))
@@ -871,6 +928,14 @@
               (let ((selected (make-hash-table :test 'equal)))
                 (dolist (entry commits) (puthash (car entry) t selected))
                 (ngit-commit-graph--verify-file graph-path nil nil nil selected)))
+            (when (and commits split (not (eq split 'replace)) (not changed-paths)
+                       (null layers) (null diagnostic))
+              ;; Preserve an existing structurally readable graph when the
+              ;; split write has neither new commits nor new filters.
+              (let ((previous (ngit-commit-graph--file-oids graph-path nil nil nil t)))
+                (when (and previous
+                           (seq-every-p (lambda (entry) (member (car entry) previous)) commits))
+                  (setq commits nil))))
             (when (or commits (eq split 'replace))
               (if split
                   (ngit-commit-graph--write-split

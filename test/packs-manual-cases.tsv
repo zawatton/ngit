@@ -159,8 +159,11 @@ repack-midx-advertise	repack -a --write-midx -q	advertise surviving old packs an
 verify-pack-missing	verify-pack .git/objects/pack/missing.idx	missing pack is a per-input failure
 verify-pack-missing-stat	verify-pack -s .git/objects/pack/missing	stat-only reports the bad normalized pack path
 verify-pack-missing-idx	verify-pack -v .git/objects/pack/only.pack	missing index reports its path and a bad pack
+pack-objects-sparse-alias	pack-objects --revs -q --sparse --window=0 --stdout	keep a blob reused at a new path from a subtree skipped by sparse traversal
+pack-objects-full-alias	pack-objects --revs -q --no-sparse --window=0 --stdout	exclude the blob everywhere when the negative tree walk is complete
 pack-objects-excluded-history	pack-objects --revs -q --window=0 --stdout	include reused historical objects absent from the excluded boundary tree
 pack-objects-unpacked-duplicate	pack-objects --revs --all --unpacked --stdout	loose copies of packed objects are excluded
+graph-filter-tied-packs-budget	commit-graph write --changed-paths --max-new-filters=1	break equal pack modification times by pack discovery order
 graph-filter-newer-pack-budget	commit-graph write --changed-paths --max-new-filters=1	spend a limited filter budget on commits in newer packs first
 graph-filter-packed-budget	commit-graph write --changed-paths --max-new-filters=1	spend the filter budget in packed input order
 graph-replace-damaged	commit-graph write --reachable --split	replace a damaged graph after reporting its bad fanout
@@ -179,6 +182,7 @@ graph-replace-empty	commit-graph write --stdin-packs --split=replace	replace pub
 repack-bitmap-priority	repack --geometric=2 --filter=blob:none --write-bitmap-index	incremental bitmap conflict is diagnosed before the filter conflict
 graph-verify-tree	commit-graph verify --no-progress	report a mismatched root tree alongside a bad checksum
 graph-pack-invalid-revision	pack-objects --revs -q --stdout	reject invalid stdin revision before consulting corrupt graph
+midx-expire-cruft-duplicate	multi-pack-index expire	retain a cruft pack even when all its objects are assigned to another pack
 midx-expire-bitmap-noop	multi-pack-index expire	keep the index and bitmap when every pack owns objects
 unpack-dry-run-unresolved-delta	unpack-objects -n -r -q	check compressed bytes without resolving a delta with an invalid base
 unpack-dry-run-unresolved-trailer	unpack-objects -n -r -q	check the trailer even when recovery leaves a delta without a base
@@ -194,6 +198,7 @@ index-pack-extra-bytes	index-pack .git/objects/pack/truncated.pack	report junk a
 index-pack-keep	index-pack --stdin --keep	create an empty keep marker and report keep on stdout
 index-pack-keep-message	index-pack --stdin --keep=why	write the supplied keep message and a newline
 index-pack-keep-existing	index-pack --stdin --keep=replacement	preserve an existing keep marker and report pack on stdout
+index-pack-limit-stdin	index-pack --stdin --fix-thin --max-input-size=100	retain an unflushed pack staging file when the stdin limit fails
 index-pack-limit-trailer	index-pack --max-input-size=35 .git/objects/pack/truncated.pack	count the checksum against the input limit
 index-pack-limit-corrupt	index-pack --max-input-size=23 .git/objects/pack/truncated.pack	report an inflate error before the input limit when both occur during the same entry
 repack-filter-no-server-list	repack --filter=blob:none -q	advertise previously loaded packs before new packs when there is no previous server list
@@ -238,6 +243,11 @@ prune-invalid-expiration	prune --expire=bad	reject a malformed expiration date b
 maintenance-invalid-scheduler	maintenance start --scheduler=bogus	reject an invalid scheduler without invoking it
 graph-verify-pruned	commit-graph verify --no-progress	report a missing commit named by an intact graph
 graph-verify-pruned-split	commit-graph verify --shallow --no-progress	report a pruned commit in the tip graph layer
+midx-missing-object-dir	multi-pack-index write --object-dir=nope	reject a path that is not a known object store
+midx-corrupt-fanout-log-loose	log -1 --oneline	check the index even when the commit can be read loose
+midx-corrupt-fanout-status-loose	status --short	check the index even when the index and HEAD refer to loose objects
+graph-split-keep-corrupt-existing	commit-graph write --reachable --split	keep the current monolithic graph when its commit set already covers the split write
+graph-pack-missing-tree	pack-objects --revs -q --window=0 --filter=blob:none --stdout	reject a selected commit with a missing graph tree before emitting a pack
 midx-corrupt-fanout-verify	multi-pack-index verify	stop at the first decreasing object fanout before the checksum test
 midx-corrupt-fanout-log	log -1 --oneline	stop commit traversal when the index has decreasing fanout
 midx-corrupt-fanout-status	status --short	stop status when the index has decreasing fanout
@@ -263,6 +273,7 @@ midx-repack-empty-batch	multi-pack-index repack --batch-size=32	write an empty p
 midx-corrupt-pack-id	multi-pack-index verify --no-progress	report the checksum and reject an out-of-range pack ID without reading it
 graph-midx-bitmap-fanout	multi-pack-index write --bitmap	diagnose invalid commit-graph fanout while computing bitmap reachability
 graph-maintenance-auto-fanout	maintenance run --task=commit-graph --auto	report an invalid graph during the positive threshold check
+graph-log-path-fanout	log --oneline -- 'one file'	report invalid fanout and continue a history walk from commit objects
 graph-prune-root-fanout	prune --dry-run HEAD	report graph load errors when a revision is provided explicitly
 count-objects-midx-companions	count-objects -v	ignore MIDX bitmap and reverse-index companions while counting garbage
 graph-fsck-bad-offset	fsck --connectivity-only	report the bad graph chunk on load and again during verification

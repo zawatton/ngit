@@ -185,7 +185,29 @@ when it matches, since NeLisp reads nl-ffi.el in 9 ms against 4 ms."
 (defconst ngit-native--sys-memfd-create 319)
 (defconst ngit-native--sys-getpid 39)
 (defconst ngit-native--sys-umask 95)
+(defconst ngit-native--sys-utimensat 280)
 (defconst ngit-native--o-rdonly-cloexec #o2000000)
+
+(defun ngit-native-set-file-times (path seconds)
+  "Set PATH's access and modification times to SECONDS since the epoch.
+Return nil if setting timestamps is unsupported or fails."
+  (cond
+   ((fboundp 'set-file-times)
+    (condition-case nil
+        (progn (set-file-times path seconds) t)
+      (file-error nil)))
+   ((eq system-type 'gnu/linux)
+    (let ((name (nl-ffi-memory-cstring (encode-coding-string path 'utf-8)))
+          (times (ngit-native--buffer 0 32)))
+      (unwind-protect
+          (let ((address (nl-ffi-memory-address times)))
+            (ptr-write-u64 address 0 seconds)
+            (ptr-write-u64 address 8 0)
+            (ptr-write-u64 address 16 seconds)
+            (ptr-write-u64 address 24 0)
+            (zerop (syscall-direct ngit-native--sys-utimensat
+                                   -100 (nl-ffi-memory-address name) address 0 0 0)))
+        (nl-ffi-memory-release name))))))
 
 (defun ngit-native--windows-errno-result (result)
   "Convert a failed CRT RESULT into Linux-style negative errno."

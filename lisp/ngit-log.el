@@ -411,9 +411,20 @@ A split graph (commit-graphs/) or one with base graphs is not used."
                 (oidl (cdr (assoc "OIDL" chunks)))
                 (cdat (cdr (assoc "CDAT" chunks)))
                 (edge (cdr (assoc "EDGE" chunks))))
-            (when (and fan oidl cdat (<= (+ fan 1024) n))
-              (let ((count (ngit--be32 s (+ fan 1020))))
-                (when (and (<= (+ oidl (* ngit-hash-raw count)) n)
+            (when (and fan oidl cdat (<= 0 fan) (<= (+ fan 1024) n))
+              (let ((count (ngit--be32 s (+ fan 1020)))
+                    (previous 0)
+                    (valid t))
+                (dotimes (bucket 256)
+                  (let ((entries (ngit--be32 s (+ fan (* bucket 4)))))
+                    (when (< entries previous) (setq valid nil))
+                    (setq previous entries)))
+                (unless valid
+                  (ngit-native-write-stderr
+                   (concat "error: commit-graph fanout values out of order\n"
+                           "error: commit-graph required OID fanout chunk missing or corrupted\n")))
+                (when (and valid
+                           (<= (+ oidl (* ngit-hash-raw count)) n)
                            (<= (+ cdat (* (+ ngit-hash-raw 16) count)) n))
                   ;; Parent positions are trusted by the graph walker below.
                   ;; Reject a damaged position before it can index another
@@ -3366,6 +3377,8 @@ cmd_whatchanged).")
 
 (defun ngit-cmd-log (repo args)
   "Run log, loading shared diff-format support only when requested."
+  (when (ngit-config-bool repo "core.multiPackIndex" t)
+    (ngit--midx-table repo))
   ;; Bare --stat has always been handled by the common log path.  Do not
   ;; load the option support layer for it; parameterized stat options still
   ;; need that layer to preserve their newer parsing behavior.

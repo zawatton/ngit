@@ -154,7 +154,7 @@ def prepare_server_packs(repo, case):
 def prepare_graph(repo, case):
     if case in ("graph-filter-budget", "graph-filter-packed-budget", "graph-replace-empty"):
         return
-    if case == "graph-filter-newer-pack-budget":
+    if case in ("graph-filter-newer-pack-budget", "graph-filter-tied-packs-budget"):
         dated = dict(ENV, GIT_AUTHOR_DATE="@1600000100 +0000",
                      GIT_COMMITTER_DATE="@1600000100 +0000")
         orphan = run(GIT, repo, ["commit-tree", "HEAD^{tree}", "-m", "separate graph input"],
@@ -164,13 +164,15 @@ def prepare_graph(repo, case):
         packs = sorted(Path(repo, ".git", "objects", "pack").glob("*.pack"))
         assert len(packs) == 3
         for i, pack in enumerate(packs):
-            os.utime(pack, (1600002000 + i, 1600002000 + i))
+            stamp = 1600002000 + (i if case == "graph-filter-newer-pack-budget" else 0)
+            os.utime(pack, (stamp, stamp))
         return
     if case == "graph-filter-reuse":
         run(GIT, repo, ["commit-graph", "write", "--reachable", "--changed-paths",
                         "--max-new-filters=1"]).check_returncode()
         return
-    if case in ("graph-verify-tree", "graph-fsck-tree", "graph-fsck-connectivity",
+    if case in ("graph-split-keep-corrupt-existing", "graph-pack-missing-tree",
+                "graph-verify-tree", "graph-fsck-tree", "graph-fsck-connectivity",
                 "graph-fsck-disabled"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
@@ -233,7 +235,7 @@ def prepare_graph(repo, case):
                 "graph-pack-invalid-revision", "graph-server-info-fanout",
                 "graph-server-info-force-fanout", "graph-midx-bitmap-fanout",
                 "graph-filtered-repack-fanout", "graph-maintenance-auto-fanout",
-                "graph-prune-root-fanout"):
+                "graph-prune-root-fanout", "graph-log-path-fanout"):
         run(GIT, repo, ["commit-graph", "write", "--reachable"]).check_returncode()
         path = Path(repo, ".git", "objects", "info", "commit-graph")
         data = bytearray(path.read_bytes())
@@ -285,7 +287,6 @@ def main():
         command = shlex.split(invocation)
         rows.append((case, command, condition))
     failures = 0
-    unpublished_differences = 0
     executed = 0
     for case, command, condition in rows:
         wanted = os.environ.get("PACKS_HAND_ONLY")
@@ -374,6 +375,25 @@ def main():
                 data[at:at + 4] = (400).to_bytes(4, "big")
                 path.chmod(0o644)
                 path.write_bytes(data)
+                if case.endswith("-loose"):
+                    packdir = path.parent
+                    saved = Path(repo, "saved-packs")
+                    packdir.rename(saved)
+                    packdir.mkdir()
+                    for packfile in sorted(saved.glob("*.pack")):
+                        run(GIT, repo, ["unpack-objects", "-q"], packfile.read_bytes()).check_returncode()
+                    packdir.rmdir()
+                    saved.rename(packdir)
+        if case == "midx-expire-cruft-duplicate":
+            for repo in (ref, ngit):
+                packdir = Path(repo, ".git", "objects", "pack")
+                duplicate = "pack-" + "1" * 40
+                for extension in (".pack", ".idx"):
+                    shutil.copyfile(packdir / (commit_pack[:-5] + extension),
+                                    packdir / (duplicate + extension))
+                (packdir / (duplicate + ".mtimes")).touch()
+                run(GIT, repo, ["multi-pack-index", "write",
+                                "--preferred-pack=" + commit_pack[:-5] + ".idx"]).check_returncode()
         if case == "midx-bitmap-date-ties":
             tied = dict(ENV, GIT_AUTHOR_DATE="@1600000600 +0000",
                         GIT_COMMITTER_DATE="@1600000600 +0000")
@@ -496,6 +516,16 @@ def main():
             for repo in (ref, ngit):
                 packdir = Path(repo, ".git", "objects", "pack")
                 shutil.copyfile(packdir / commit_pack, packdir / "only.pack")
+        if case.startswith("pack-objects-sparse-alias") or case == "pack-objects-full-alias":
+            for repo in (ref, ngit):
+                (Path(repo) / "nested").mkdir()
+                for i, name in enumerate(("nested/source", "alias")):
+                    Path(repo, name).write_bytes(b"same content\n")
+                    date = f"@160000020{i} +0000"
+                    dated = dict(ENV, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+                    run(GIT, repo, ["add", name]).check_returncode()
+                    run(GIT, repo, ["commit", "-qm", name], env=dated).check_returncode()
+            shutil.copyfile(Path(ref, ".git", "index"), Path(ngit, ".git", "index"))
         if case == "pack-objects-excluded-history":
             for repo in (ref, ngit):
                 for index, content in enumerate((b"earlier\n", b"boundary\n", b"earlier\n")):
@@ -595,9 +625,11 @@ def main():
             data = b""
         elif case == "graph-pack-invalid-revision":
             data = b"--all\n"
-        elif case == "pack-objects-excluded-history":
+        elif case in ("pack-objects-excluded-history", "pack-objects-sparse-alias",
+                      "pack-objects-full-alias"):
             data = b"HEAD\n^HEAD~1\n"
-        elif case in ("graph-pack-with-unknown-chunk", "graph-pack-bad-signature"):
+        elif case in ("graph-pack-with-unknown-chunk", "graph-pack-bad-signature",
+                      "graph-pack-missing-tree"):
             data = head + b"\n"
         elif "--stdin-packs" in args:
             data = (idxname + "\n").encode()
@@ -632,15 +664,44 @@ def main():
         b = run(NGIT, ngit, [command[0]] + ngit_args, data, ngit_env)
         ref_state = state(ref)
         ngit_state = state(ngit)
-        if case == "repack-incomplete-pack-bitmap":
-            # Git can leave process-specific staging files after the pack
-            # writer fails. Neither side should publish a new pack.
-            staging = [item for item in ref_state[0]
-                       if item[0].startswith((".git/objects/pack/.tmp-",
-                                              ".git/objects/pack/tmp_idx_"))]
-            if staging:
-                unpublished_differences += 1
-                ref_state = ([item for item in ref_state[0] if item not in staging], ref_state[1])
+        if case == "midx-missing-object-dir":
+            a.stderr = a.stderr.replace(os.fsencode(ref), b"<repo>")
+            b.stderr = b.stderr.replace(os.fsencode(ngit), b"<repo>")
+        if case in ("repack-incomplete-pack-bitmap", "index-pack-limit-stdin"):
+            # Temporary names differ by process. Compare the staged bytes too.
+            def normalize_staging(files, objects):
+                names = []
+                bitmap = {}
+                for name, kind, data in files:
+                    directory, basename = os.path.split(name)
+                    if directory == ".git/objects/pack":
+                        if basename.startswith(".tmp-"):
+                            basename = "staged" + os.path.splitext(basename)[1]
+                            bitmap[basename] = data
+                            continue
+                        if basename.startswith("tmp_idx_"):
+                            bitmap["staged.idx"] = data
+                            continue
+                        if basename.startswith("tmp_pack_"):
+                            basename = "staged.input"
+                    names.append((os.path.join(directory, basename), kind, data))
+                if bitmap:
+                    assert set(bitmap) == {"staged.pack", "staged.idx", "staged.rev"}
+                    with tempfile.TemporaryDirectory(dir=outer) as verify:
+                        for name, data in bitmap.items():
+                            Path(verify, name).write_bytes(data)
+                        run(GIT, verify, ["verify-pack", "staged.idx"]).check_returncode()
+                        index = run(GIT, verify, ["show-index", "--object-format=sha1"],
+                                    bitmap["staged.idx"])
+                        index.check_returncode()
+                        ids = b"\n".join(sorted(line.split()[1] for line in index.stdout.splitlines()))
+                    reverse = bitmap["staged.rev"]
+                    assert reverse[-40:-20] == bitmap["staged.pack"][-20:]
+                    assert hashlib.sha1(reverse[:-20]).digest() == reverse[-20:]
+                    names.append((".git/objects/pack/staged-bitmap-objects", "file", ids))
+                return sorted(names), objects
+            ref_state = normalize_staging(*ref_state)
+            ngit_state = normalize_staging(*ngit_state)
         same = ((a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr)
                 and ref_state == ngit_state)
         if case == "index-pack-stdin-existing-index":
@@ -695,9 +756,6 @@ def main():
         print("FAIL maintenance-start-stop-fake-scheduler", file=sys.stderr)
         print(scheduler.stdout.decode(errors="replace")[:180], file=sys.stderr)
         print(scheduler.stderr.decode(errors="replace")[:180], file=sys.stderr)
-    if unpublished_differences:
-        print("packs-manual-cases: %d difference in unpublished bitmap-failure staging files"
-              % unpublished_differences)
     print("packs-manual-cases: %d hand cases, %d differences in command results or published files"
           % (executed + 2, failures))
     return 1 if failures else 0

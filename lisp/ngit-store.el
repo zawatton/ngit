@@ -438,11 +438,12 @@ Honors GIT_DIR.  Signals an error outside a repository."
                        (1- i) previous current i))
           (setq previous current))))))
 
-(defun ngit--midx-table (repo)
-  "Return REPO's checked MIDX table, or nil when it is absent or unsafe."
+(defun ngit--midx-table (repo &optional diagnostic)
+  "Return REPO's checked MIDX table, or nil when it is absent or unsafe.
+DIAGNOSTIC can inspect a structurally valid table without trusting its checksum."
   (condition-case failure
       (let* ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
-         (cached (gethash path ngit--midx-cache :uncached)))
+         (cached (if diagnostic :uncached (gethash path ngit--midx-cache :uncached))))
     (if (not (eq cached :uncached))
         (unless (eq cached :missing) cached)
       (let ((table
@@ -458,10 +459,15 @@ Honors GIT_DIR.  Signals an error outside a repository."
                               (equal (substring data 0 4) "MIDX")
                               (= (aref data 4) 1)
                               (= (aref data 5) (if (= ngit-hash-raw 32) 2 1))
-                              (memq chunks '(4 6)) (<= table-end payload))
+                              (<= table-end payload))
                      (dotimes (i chunks)
-                       (let ((at (+ 12 (* i 12))))
-                         (push (cons (substring data at (+ at 4))
+                       (let* ((at (+ 12 (* i 12)))
+                              (id (substring data at (+ at 4))))
+                         (when (equal id "\0\0\0\0")
+                           (ngit-native-write-stderr
+                            "error: terminating chunk id appears earlier than expected\n")
+                           (error "Invalid multi-pack-index chunk table"))
+                         (push (cons id
                                      (+ (* (ngit--be32 data (+ at 4)) #x100000000)
                                         (ngit--be32 data (+ at 8)))) entries)))
                      (setq entries (nreverse entries))
@@ -487,22 +493,23 @@ Honors GIT_DIR.  Signals an error outside a repository."
                                   (= (- oidl fanout) 1024)
                                   (= (- ooff oidl) (* count ngit-hash-raw))
                                   payload-ok
-                                  (equal (ngit-native-hash (substring data 0 payload))
-                                         (substring data payload)))
+                                  (or diagnostic
+                                      (equal (ngit-native-hash (substring data 0 payload))
+                                             (substring data payload))))
                          (let ((pack-names (split-string (substring data pnam fanout) "\0" t)))
                            (and (= (length pack-names) pack-count)
                                 (vector pack-names oidl ooff count data)))))))
                (ngit-fatal (signal (car failure) (cdr failure)))
                (error nil))))
-        (puthash path (or table :missing) ngit--midx-cache)
+        (unless diagnostic (puthash path (or table :missing) ngit--midx-cache))
         table)))
     (ngit-fatal (signal (car failure) (cdr failure)))
     (error nil)))
 
-(defun ngit--midx-find-local-packed (repo bin)
+(defun ngit--midx-find-local-packed (repo bin &optional checked-table)
   "Return (PACK . INDEX-POS) for BIN via REPO's MIDX, or nil.
 Confirm the selected location against the pack's ordinary index."
-  (let ((table (ngit--midx-table repo)))
+  (let ((table (or checked-table (ngit--midx-table repo))))
     (when table
       (let* ((pack-names (aref table 0)) (oidl (aref table 1))
              (ooff (aref table 2)) (count (aref table 3)) (data (aref table 4))

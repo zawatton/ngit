@@ -107,6 +107,11 @@
                               (lambda (message data-at)
                                 (cond
                                  ((eq message 'bad-type) (setq recovered t))
+                                 ((and (string-match-p "inflate of .* failed (zlib -5)" message)
+                                       (not ngit-native--last-inflate-at-eof)
+                                       (>= ngit-native--last-inflate-end data-at))
+                                  (ngit-native-write-stderr "error: inflate returned -5\n")
+                                  (setq recovered t))
                                  ((and (string-match-p "inflate of .* failed (zlib -3)" message)
                                        ngit-native--last-inflate-message
                                        (> ngit-native--last-inflate-end data-at))
@@ -130,6 +135,12 @@
                    (end (car result))
                    (records (cdr result)))
               (when (and strict (not dry-run))
+                (when (and (ngit-config-bool repo "core.commitGraph" t)
+                           (seq-some (lambda (record) (eq (aref record 6) 'commit)) records))
+                  (require 'ngit-commit-graph)
+                  (let ((message (ngit-commit-graph--fanout-diagnostic
+                                  (expand-file-name "info/commit-graph" (ngit--objects-dir repo)))))
+                    (when message (ngit-native-write-stderr message))))
                 (let ((pending (make-hash-table :test 'equal))
                       (seen (make-hash-table :test 'equal)))
                   (dolist (record records)

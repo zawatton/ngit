@@ -306,6 +306,44 @@ Missing promised commits, trees, and tags have no local outgoing edges."
                  repo (ngit-pack-roots repo reflogs t))
               (ngit-pack-reachable repo (ngit-pack-roots repo reflogs t))))))
 
+(defun ngit-maint--check-repack-metadata (repo oids)
+  (when (and (ngit-config-bool repo "core.multiPackIndex" t)
+             (file-exists-p (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo)))
+             (null (ngit--midx-table repo)))
+    (let ((table (ngit--midx-table repo t)))
+      (when table
+        ;; A bad checksum does not license a writer to discard objects.
+        ;; Diagnose missing parent entries before retiring any source pack.
+        (let* ((names (aref table 0))
+               (packs (seq-filter (lambda (pack)
+                                    (member (file-name-nondirectory (aref pack 1)) names))
+                                  (ngit-repo-packs repo)))
+               (missing (make-hash-table :test 'equal)) bad-parent)
+          (dolist (oid oids)
+            (let ((bin (ngit-unhex oid)))
+              (when (and (not (ngit--midx-find-local-packed repo bin table))
+                         (not (ngit--find-loose-path repo oid))
+                         (seq-some (lambda (pack) (ngit--pack-find pack bin)) packs))
+                (puthash oid t missing))))
+          (when (> (hash-table-count missing) 0)
+            (dolist (oid oids)
+              (when (and (not bad-parent) (not (gethash oid missing))
+                         (eq (ngit--object-type repo oid) 'commit))
+                (setq bad-parent (seq-find (lambda (parent) (gethash parent missing))
+                                          (ngit-commit-parents repo oid)))))
+            (when bad-parent
+              (dolist (log (ngit-object-log-files repo))
+                (when (seq-some
+                       (lambda (line)
+                         (let ((columns (split-string line " " t)))
+                           (or (gethash (car columns) missing)
+                               (gethash (cadr columns) missing))))
+                       (split-string (ngit--read-file (cdr log)) "\n" t))
+                  (ngit-native-write-stderr
+                   (format "warning: reflog of '%s' references pruned commits\n" (car log)))))
+              (ngit--die "error: Could not read %s\nfatal: revision walk setup failed" bad-parent)))))))
+  (ngit-pack--check-selected-graph repo oids))
+
 (defun ngit-maint--protected-reachable (repo cutoff)
   "Return normal reachability plus recent loose objects and their closure."
   (let ((roots (ngit-pack-roots repo t t)) recent)
@@ -563,7 +601,21 @@ Missing promised commits, trees, and tags have no local outgoing edges."
   "Write OIDS, using path-aware packing when deltas are recomputed."
   (when (and ngit-maint--write-pack-bitmap ngit-maint--repack-filter)
     (require 'ngit-multi-pack-index)
-    (ngit-multi-pack-index--check-pack-bitmap repo oids))
+    (condition-case failure
+        (ngit-multi-pack-index--check-pack-bitmap repo oids)
+      (ngit-fatal
+       ;; Keep the staged pack, reverse index and temporary index on bitmap
+       ;; failure. Canonical pack names and advertisements remain untouched.
+       (let* ((ngit-maint--write-pack-bitmap nil)
+              (directory (file-name-directory base))
+              (stage (expand-file-name
+                      (format ".tmp-%d-%s" (emacs-pid) (file-name-nondirectory base))
+                      directory))
+              (hash (ngit-maint--write-reachable-pack repo oids stage window depth))
+              (index (concat stage "-" hash ".idx")))
+         (ngit-pack--write-reverse-index repo index)
+         (ngit-rename-file index (ngit-pack--staging-file directory "tmp_idx_") t))
+       (signal (car failure) (cdr failure)))))
   (if (not ngit-maint--plan-reachable-deltas)
       (ngit-pack-write repo oids base window depth t)
     (require 'ngit-pack-planning)
@@ -586,6 +638,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 (defun ngit-maint--repack-cruft (repo cutoff quiet window depth &optional max-size all delete)
   "Write reachable and unexpired unreachable objects to separate packs."
   (let* ((reachable-all (ngit-maint--reachable repo t))
+         (_ (ngit-maint--check-repack-metadata repo reachable-all))
          (all-oids (ngit-pack-all-oids repo))
          (reachable-set (make-hash-table :test 'equal))
          (reachable (ngit-maint--filter-repack-oids
@@ -653,6 +706,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
 (defun ngit-maint--repack-no-cruft (repo cutoff quiet window depth &optional delete)
   "Write unreachable objects from retiring packs loose if newer than CUTOFF."
   (let* ((reachable (ngit-maint--reachable repo t))
+         (_ (ngit-maint--check-repack-metadata repo reachable))
          (retiring (ngit-maint--pack-files repo))
          (live (make-hash-table :test 'equal))
          (explode (make-hash-table :test 'equal))
@@ -676,7 +730,7 @@ Missing promised commits, trees, and tags have no local outgoing edges."
                      (seq-some (lambda (pack) (ngit--pack-find pack bin)) survivors))
            (let ((object (ngit-read-object repo bin)))
              (ngit-write-object repo (symbol-name (car object)) (cdr object) nil t)
-             (set-file-times (ngit--loose-path repo oid) (seconds-to-time time))))))
+             (ngit-native-set-file-times (ngit--loose-path repo oid) time)))))
      explode)
     (ngit-maint--repack repo t delete quiet reachable window depth)))
 
@@ -789,6 +843,7 @@ have to cross objects that were only promised."
 (defun ngit-maint--repack-full (repo all delete quiet objects window depth)
   "Repack a repository that holds every object it refers to."
   (let* ((reachable (or objects (ngit-maint--reachable repo t)))
+         (_ (ngit-maint--check-repack-metadata repo reachable))
          (oids (if (and objects (not ngit-maint--keep-unreachable))
                    objects
                  (if all
@@ -1088,8 +1143,15 @@ have to cross objects that were only promised."
             (unless stage-filter (ngit-maint--report-graph-fanout repo))
             (ngit-maint--repack-server-info
              repo (cond (write-midx (unless (cadr geometry) write-midx-advertisements))
-                        (prior (mapcar (lambda (name) (concat (substring name 0 -4) ".pack"))
-                                       (aref prior 0))))
+                        (t
+                         (let ((names (if prior (aref prior 0)
+                                        (when (file-exists-p
+                                               (expand-file-name "pack/multi-pack-index"
+                                                                 (ngit--objects-dir repo)))
+                                          (require 'ngit-multi-pack-index)
+                                          (ngit-multi-pack-index--advertised-packs repo current)))))
+                           (mapcar (lambda (name) (concat (substring name 0 -4) ".pack"))
+                                   names))))
              (if (and write-midx (cadr geometry))
                  (seq-remove
                   (lambda (name)
@@ -1704,7 +1766,9 @@ have to cross objects that were only promised."
                    (and ngit-maint--kept-pack
                         (list (concat "--keep-pack="
                                       (file-name-nondirectory ngit-maint--kept-pack) ".pack"))))))
-    (ngit-cmd-repack repo options)))
+    (condition-case failure
+        (ngit-cmd-repack repo options)
+      (ngit-fatal (ngit--die "%s\nfatal: failed to run repack" (cadr failure))))))
 
 (defun ngit-cmd-gc (repo args)
   (let ((auto nil) (quiet nil) (prune nil) (keep-largest nil) (cruft nil)

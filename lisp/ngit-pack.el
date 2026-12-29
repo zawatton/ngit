@@ -67,6 +67,17 @@
       (setq distance (ash distance -7)))
     (apply #'unibyte-string bytes)))
 
+(defun ngit-pack--staging-file (directory prefix)
+  "Reserve a uniquely named staging file in DIRECTORY with PREFIX."
+  (let* ((path (make-temp-file (expand-file-name prefix directory)))
+         (name (file-name-nondirectory path))
+         (normalized (string-replace "-" "_" name)))
+    (if (equal normalized name)
+        path
+      (let ((target (expand-file-name normalized directory)))
+        (ngit-rename-file path target)
+        target))))
+
 (defun ngit-pack--open-output (path)
   (let* ((bytes (encode-coding-string path 'utf-8))
          (owner (ngit-native--buffer 3 (1+ (length bytes))))
@@ -1117,14 +1128,38 @@ for one whose index is not needed either."
       (puthash (aref record 8) record by-oid)
       (when unpack-entry (funcall unpack-entry (aref record 6) (aref record 7))))))
 
+(defvar ngit-pack--index-commit-hook nil
+  "Optional one-shot check when strict indexing sees a complete commit entry.")
+
 (defvar ngit-pack--index-input-limit nil
   "Limit on bytes consumed while indexing the original pack input.")
 
+(defvar ngit-pack--index-staged-input nil
+  "Private input spool for an index-pack writing to the object store.")
+
 (defun ngit-pack--check-index-input-limit (position)
   (when (and ngit-pack--index-input-limit (> position ngit-pack--index-input-limit))
-    (ngit--die "fatal: pack exceeds maximum allowed size (%d %s)"
-               ngit-pack--index-input-limit
-               (if (= ngit-pack--index-input-limit 1) "byte" "bytes"))))
+    (when ngit-pack--index-staged-input
+      (let* ((input ngit-pack--index-staged-input)
+             (size (ngit-native-file-size input))
+             (limit ngit-pack--index-input-limit)
+             ;; Leave only the bytes flushed to pack staging before the
+             ;; input limit was discovered, never the unvalidated suffix.
+             (prefix (if (= position size)
+                         (max 0 (min limit (- size ngit-hash-raw)))
+                       (* 8192 (/ (min size limit) 8192))))
+             (path (ngit-pack--staging-file (file-name-directory input) "tmp_pack_"))
+             (fd (ngit-pack--open-output path)))
+        (unwind-protect
+            (ngit-pack--copy-range input fd 0 prefix)
+          (ngit-native-fd-close fd))))
+    (let ((limit ngit-pack--index-input-limit))
+      (ngit--die "fatal: pack exceeds maximum allowed size (%s)"
+                 (cond ((>= limit 1073741824) (format "%.2f GiB" (/ limit 1073741824.0)))
+                       ((>= limit 1048576) (format "%.2f MiB" (/ limit 1048576.0)))
+                       ((>= limit 1024) (format "%.2f KiB" (/ limit 1024.0)))
+                       ((= limit 1) "1 byte")
+                       (t (format "%d bytes" limit)))))))
 
 (defun ngit-pack--inflate-index-entry (path offset size)
   (condition-case failure
@@ -1207,6 +1242,9 @@ resolving or installing objects."
                   (r (vector off end type stored-size payload (aref h 3)
                              nil nil nil nil nil (ngit-pack--crc-range path off (- end off)))))
               (ngit-pack--check-index-input-limit end)
+              (when (and ngit-pack--index-commit-hook (eq type 'commit))
+                (funcall ngit-pack--index-commit-hook)
+                (setq ngit-pack--index-commit-hook nil))
               (when (and unpack-limit (> end unpack-limit))
                 (ngit--die "fatal: pack exceeds maximum allowed size"))
               (when (and unpack-entry (not unpack-dry-run))
@@ -1275,6 +1313,7 @@ resolving or installing objects."
                        (if (stringp (aref r 5)) (ngit-hex (aref r 5)) (aref r 5))))))))
       (if unpack-entry (cons position records) records))))
 
+(declare-function ngit-commit-graph--check-pack-trees "ngit-commit-graph" (repo path oids))
 (declare-function ngit-commit-graph--load-diagnostic "ngit-commit-graph" (path))
 (declare-function ngit-commit-graph--fanout-diagnostic "ngit-commit-graph" (path))
 
@@ -1290,11 +1329,17 @@ resolving or installing objects."
               hex))
      (ngit--die "fatal: fsck error in packed object"))))
 
-(defun ngit-pack--check-index-links (repo records)
+(defun ngit-pack--report-index-graph (repo)
+  (let ((graph (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
+    (when (and (ngit-config-bool repo "core.commitGraph" t) (file-exists-p graph))
+      (require 'ngit-commit-graph)
+      (let ((diagnostic (ngit-commit-graph--fanout-diagnostic graph)))
+        (when diagnostic (ngit-native-write-stderr diagnostic))))))
+
+(defun ngit-pack--check-index-links (repo records &optional graph-checked)
   "Verify the object references of RECORDS before publishing their index."
   (let ((types (make-hash-table :test 'equal))
         (received (make-hash-table :test 'equal))
-        (graph-checked nil)
         pending)
     (dolist (record records)
       (let* ((hex (ngit-hex (aref record 8)))
@@ -1306,11 +1351,7 @@ resolving or installing objects."
           (ngit--die "fatal: invalid %s object %s" type hex))
         (when (and repo (eq type 'commit) (not graph-checked))
           (setq graph-checked t)
-          (let ((graph (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
-            (when (and (ngit-config-bool repo "core.commitGraph" t) (file-exists-p graph))
-              (require 'ngit-commit-graph)
-              (when-let* ((diagnostic (ngit-commit-graph--fanout-diagnostic graph)))
-                (ngit-native-write-stderr diagnostic)))))
+          (ngit-pack--report-index-graph repo))
         (puthash hex type types)
         (puthash hex t received)
         (let ((edges (ngit-pack--checked-links hex (cons type (aref record 7)))))
@@ -1340,7 +1381,9 @@ resolving or installing objects."
 
 (defun ngit-pack--index-pack (path idx-path &optional repo strict)
   "Index PATH at IDX-PATH; return its hexadecimal checksum and records."
-  (let* ((records (condition-case failure
+  (let* ((ngit-pack--index-commit-hook
+          (and strict repo (lambda () (ngit-pack--report-index-graph repo))))
+         (records (condition-case failure
                       (ngit-pack--scan path)
                     (error
                      (if (and ngit-native--last-inflate-at-eof
@@ -1351,7 +1394,8 @@ resolving or installing objects."
          (size (ngit-native-file-size path))
          (sum (ngit-native-read-bytes path (- size ngit-hash-raw) ngit-hash-raw))
          index)
-    (when strict (ngit-pack--check-index-links repo records))
+    (when strict
+      (ngit-pack--check-index-links repo records (null ngit-pack--index-commit-hook)))
     (dolist (r records)
       (push (vector (aref r 8) (aref r 11) (aref r 0)) index))
     (let ((tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid))))
@@ -1480,11 +1524,37 @@ resolving or installing objects."
     (require 'ngit-multi-pack-index)
     (ngit-multi-pack-index--check-existing-fanout midx)))
 
-(defun ngit-pack--revision-exclusions (repo positive negative)
+(defun ngit-pack--exclude-sparse-trees (repo positive negative excluded)
+  "Mark NEGATIVE objects only at tree paths visited from POSITIVE."
+  (let ((pending (list (cons positive negative))))
+    (while pending
+      (let* ((pair (pop pending))
+             (included (delete-dups (car pair)))
+             (omitted (delete-dups (cdr pair))))
+        (dolist (tree omitted) (puthash tree t excluded))
+        (when (and omitted (seq-some (lambda (tree) (not (member tree omitted))) included))
+          (let ((paths (make-hash-table :test 'equal)))
+            (dotimes (side 2)
+              (dolist (tree (if (= side 0) included omitted))
+                (dolist (entry (ngit-parse-tree (cdr (ngit-read-object repo (ngit-unhex tree)))))
+                  (let ((mode (car entry)) (name (cadr entry)) (id (ngit-hex (nth 2 entry))))
+                    (cond
+                     ((string= mode "40000")
+                      (let ((children (or (gethash name paths) (vector nil nil))))
+                        (aset children side (cons id (aref children side)))
+                        (puthash name children paths)))
+                     ((and (= side 1) (not (string= mode "160000")))
+                      (puthash id t excluded)))))))
+            (maphash (lambda (_ children)
+                       (when (aref children 1)
+                         (push (cons (aref children 0) (aref children 1)) pending)))
+                     paths)))))))
+
+(defun ngit-pack--revision-exclusions (repo positive negative sparse)
   "Mark negative commits and the objects at the edges of POSITIVE history."
   (let ((excluded (make-hash-table :test 'equal))
         (seen (make-hash-table :test 'equal))
-        commits trees endpoints)
+        commits trees endpoints positive-trees boundary-trees)
     (dolist (oid negative)
       (while (and (not (gethash oid excluded)) (eq (ngit--object-type repo oid) 'tag))
         (puthash oid t excluded)
@@ -1504,16 +1574,30 @@ resolving or installing objects."
           (puthash oid t seen)
           (if (gethash oid excluded)
               (push oid endpoints)
+            (when sparse (push (ngit-peel repo oid 'tree) positive-trees))
             (setq commits (nconc (ngit-commit-parents repo oid) commits))))))
     (dolist (oid (delete-dups endpoints))
-      (push (ngit-peel repo oid 'tree) trees))
-    (dolist (oid (ngit-pack-reachable repo trees))
+      (push (ngit-peel repo oid 'tree) boundary-trees))
+    (when sparse
+      (dolist (oid positive)
+        (let ((tip (ngit-peel repo oid nil)))
+          (when (eq (ngit--object-type repo tip) 'tree) (push tip positive-trees))))
+      (ngit-pack--exclude-sparse-trees repo positive-trees boundary-trees excluded))
+    (dolist (oid (ngit-pack-reachable repo (if sparse trees (append trees boundary-trees))))
       (puthash oid t excluded))
     excluded))
 
-(defun ngit-pack--revision-set (repo lines all)
+(defun ngit-pack--check-selected-graph (repo oids)
+  (let ((graph (expand-file-name "info/commit-graph" (ngit--objects-dir repo))))
+    (when (and oids (ngit-config-bool repo "core.commitGraph" t) (file-exists-p graph))
+      (require 'ngit-commit-graph)
+      (ngit-commit-graph--check-pack-trees repo graph oids))))
+
+(defun ngit-pack--revision-set (repo lines all sparse)
   (let (positive negative (negative-mode nil))
-    (when all (setq positive (ngit-pack-roots repo)))
+    (when all
+      (setq positive (ngit-pack-roots repo))
+      (when positive (ngit-pack--check-revision-metadata repo)))
     (dolist (line lines)
       (cond
        ((equal line "--not") (setq negative-mode (not negative-mode)))
@@ -1527,19 +1611,25 @@ resolving or installing objects."
           (if (if negative-mode (not caret) caret)
               (push hex negative)
             (push hex positive))))))
-    (when (or positive negative) (ngit-pack--check-revision-metadata repo))
-    (ngit-pack-reachable repo positive
-                         (and negative (ngit-pack--revision-exclusions repo positive negative)))))
+    (when (and (not all) (or positive negative))
+      (ngit-pack--check-revision-metadata repo))
+    (let ((oids (ngit-pack-reachable
+                 repo positive (and negative (ngit-pack--revision-exclusions repo positive negative sparse)))))
+      (ngit-pack--check-selected-graph repo oids)
+      oids)))
 
 (defun ngit-cmd-pack-objects (repo args)
   (let ((stdout nil) (revs nil) (all nil) (window 10) (depth 50)
         (thin nil) (unpacked nil) (filter nil) (include-tag nil)
-        (non-empty nil) (no-reuse-delta nil) base)
+        (non-empty nil) (no-reuse-delta nil)
+        (sparse (ngit-config-bool repo "pack.useSparse" t)) base)
     (while args
       (let ((a (pop args)))
         (cond ((string= a "--stdout") (setq stdout t))
               ((string= a "--revs") (setq revs t))
               ((string= a "--all") (setq all t))
+              ((string= a "--sparse") (setq sparse t))
+              ((string= a "--no-sparse") (setq sparse nil))
               ((string= a "-q") nil)
               ((string= a "--thin") (setq thin t))
               ((member a '("--unpacked" "--incremental")) (setq unpacked t))
@@ -1565,7 +1655,7 @@ resolving or installing objects."
            ;; --all names all refs for the revision walker even when the
            ;; redundant --revs spelling is omitted; unreachable objects are
            ;; not selected.
-           (oids (if (or revs all) (ngit-pack--revision-set repo lines all) lines))
+           (oids (if (or revs all) (ngit-pack--revision-set repo lines all sparse) lines))
            (_ (when unpacked
                 (setq oids (seq-remove (lambda (oid)
                                          (ngit--find-packed repo (ngit-unhex oid)))
@@ -1694,6 +1784,7 @@ resolving or installing objects."
                (_ (unless path (ngit-repo-make-directory repo dir)))
                (tmp (if path (expand-file-name path)
                       (expand-file-name (concat "pack-tmp-" (number-to-string (emacs-pid))) dir)))
+               (ngit-pack--index-staged-input (unless path tmp))
                (tmp-idx (concat tmp ".ngit-idx-" (number-to-string (emacs-pid))))
                (fd (if path (ngit-pack--open-named-input tmp path)
                      (ngit-pack--open-output tmp))))

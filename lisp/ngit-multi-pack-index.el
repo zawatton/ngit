@@ -461,7 +461,9 @@
         (unless (gethash n used)
           (let* ((index-name (nth n names))
                  (stem (and index-name (substring index-name 0 -4)))
-                 (keep (and stem (file-exists-p (expand-file-name (concat stem ".keep") dir)))))
+                 (keep (and stem
+                            (or (file-exists-p (expand-file-name (concat stem ".keep") dir))
+                                (file-exists-p (expand-file-name (concat stem ".mtimes") dir))))))
             (unless keep
               (dolist (suffix '(".idx" ".pack" ".rev" ".bitmap" ".promisor" ".mtimes"))
                 (let ((target (expand-file-name (concat stem suffix) dir)))
@@ -473,6 +475,24 @@
       (ngit--midx-forget repo)
       (ngit-multi-pack-index--write-packs repo nil nil nil nil))
     0))
+
+(defun ngit-multi-pack-index--advertised-packs (repo available)
+  "Read a bounded PNAM chunk for advertisements only.
+AVAILABLE contains local index names. Never use unchecked names for I/O."
+  (let ((path (expand-file-name "pack/multi-pack-index" (ngit--objects-dir repo))))
+    (when (file-exists-p path)
+      (let* ((size (ngit-native-file-size path))
+             (data (ngit-native-read-file path size))
+             (chunks (and (>= size 24) (aref data 6)))
+             (end (and chunks (+ 12 (* 12 (1+ chunks))))))
+        (when (and chunks (> chunks 0) (<= end (- size ngit-hash-raw))
+                   (equal (substring data 0 5) "MIDX\1")
+                   (equal (substring data 12 16) "PNAM"))
+          (let ((start (ngit-commit-graph--read-u64 data 16))
+                (limit (ngit-commit-graph--read-u64 data 28)))
+            (when (and (<= end start limit) (<= limit (- size ngit-hash-raw)))
+              (seq-filter (lambda (name) (member name available))
+                          (split-string (substring data start limit) "\0" t)))))))))
 
 (defun ngit-multi-pack-index--global-options (repo args)
   "Return REPO and ARGS after extracting multi-pack-index global options."
@@ -491,9 +511,17 @@
     (when (and object-dir (string= object-dir ""))
       (ngit--die-with 129 "error: option `--object-dir' requires a value"))
     (when object-dir
-      (setq repo (copy-sequence repo))
-      (aset repo 3 nil)
-      (aset repo 5 (file-name-as-directory (expand-file-name object-dir))))
+      (let* ((path (directory-file-name
+                    (expand-file-name object-dir (ngit-repo-toplevel repo))))
+             (store (seq-find
+                     (lambda (candidate)
+                       (equal (file-truename path)
+                              (file-truename
+                               (directory-file-name (ngit--objects-dir candidate)))))
+                     (cons repo (ngit--repo-alternates repo)))))
+        (unless store
+          (ngit--die "fatal: could not find object directory matching %s" path))
+        (setq repo store)))
     (cons repo (nreverse rest))))
 
 (defun ngit-multi-pack-index--batch-size (value)
