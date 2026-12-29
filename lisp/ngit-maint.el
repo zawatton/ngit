@@ -1519,18 +1519,32 @@ have to cross objects that were only promised."
           (require 'ngit-update-server-info)
           (ngit-cmd-update-server-info repo nil)
           (when (and had-midx
-                     (not (equal old-pack-files
-                                 (directory-files
-                                  (expand-file-name "pack" (ngit--objects-dir repo))
-                                  nil "\\.pack\\'" t))))
-            (let ((packdir (expand-file-name "pack" (ngit--objects-dir repo))))
+                     (or (not (file-exists-p
+                               (expand-file-name "pack/multi-pack-index"
+                                                 (ngit--objects-dir repo))))
+                         (not (equal old-pack-files
+                                     (directory-files
+                                      (expand-file-name "pack" (ngit--objects-dir repo))
+                                      nil "\\.pack\\'" t)))))
+            (let* ((packdir (expand-file-name "pack" (ngit--objects-dir repo)))
+                   (current-pack-files
+                    (directory-files packdir nil "\\.pack\\'" t))
+                   (midx-path (expand-file-name "multi-pack-index" packdir)))
               (ignore keep-largest)
-              (when (file-exists-p
-                     (expand-file-name "multi-pack-index" packdir))
-                (ngit-delete-file (expand-file-name "multi-pack-index" packdir)))
-              (dolist (path (directory-files packdir t
-                                             "\\`multi-pack-index-.*\\.bitmap\\'"))
-                (ngit-delete-file path))))
+              (if (and (not (equal old-pack-files current-pack-files))
+                       (<= (length current-pack-files) 1)
+                       (not (and (boundp 'ngit-maintenance--midx-created-in-run)
+                                 ngit-maintenance--midx-created-in-run)))
+                  (progn
+                    (when (file-exists-p midx-path) (ngit-delete-file midx-path))
+                    (dolist (path (directory-files packdir t
+                                                   "\\`multi-pack-index-.*\\.bitmap\\'"))
+                      (ngit-delete-file path)))
+                (when (and current-pack-files
+                           (or (not (equal old-pack-files current-pack-files))
+                               (not (file-exists-p midx-path))))
+                  (require 'ngit-multi-pack-index)
+                  (ngit-cmd-multi-pack-index repo '("write"))))))
           (when (ngit-rerere-enabled-p repo)
             (require 'ngit-rerere)
             (ngit-rerere-gc repo))

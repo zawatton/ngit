@@ -505,6 +505,7 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
                                           ".bitmap") dir)))
                (lock (ngit-repo-lock repo path)))
           (unwind-protect (ngit-commit-lock lock data #o444) (ngit-unlock lock))
+          (clrhash ngit-native--sizes)
           (when bitmap
             (let ((bitmap-lock (ngit-repo-lock repo bitmap-path)))
               (unwind-protect
@@ -655,6 +656,7 @@ PACK-TIMES and PREFERRED-ID determine the pseudo-pack priority used by Git."
               (unwind-protect
                   (ngit-commit-lock lock (ngit-multi-pack-index--write-data repo) #o444)
                 (ngit-unlock lock))
+              (clrhash ngit-native--sizes)
               (ngit--midx-forget repo)))
           0))))))
      (t (ngit--emit ngit-multi-pack-index--usage)

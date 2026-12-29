@@ -29,6 +29,9 @@
   '("commit-graph" "prefetch" "loose-objects" "incremental-repack"
     "pack-refs" "gc"))
 
+(defvar ngit-maintenance--midx-created-in-run nil
+  "Non-nil when a MIDX was created during the current maintenance run.")
+
 (defun ngit-maintenance--error (message &optional status)
   (ngit-native-write-stderr message)
   (or status 129))
@@ -91,13 +94,19 @@
          (unless auto
            (let ((loose (ngit-pack-loose-oids repo)))
              (when loose
-               (let* ((base (expand-file-name "pack/loose"
-                                              (ngit--objects-dir repo)))
-                      (sha (ngit-pack-write repo loose base))
-                      (idx (concat base "-" sha ".idx")))
-                 (ngit-pack--write-reverse-index repo idx)
-                 (require 'ngit-multi-pack-index)
-                 (ngit-cmd-multi-pack-index repo '("write")))))))))
+               ;; Git's incremental-repack task doesn't turn loose objects
+               ;; into a pack when there are no existing packs.  It still
+               ;; attempts to write the MIDX, which reports the empty-pack
+               ;; error and leaves the repository untouched.
+               (require 'ngit-multi-pack-index)
+               (condition-case err
+                   (ngit-cmd-multi-pack-index repo '("write"))
+                 (ngit-fatal
+                  (ngit-native-write-stderr
+                   "error: failed to write multi-pack-index\n")
+                  (ngit-native-write-stderr
+                   "error: task 'incremental-repack' failed\n")
+                  (signal (car err) (cdr err))))))))))
     ("pack-refs"
      ;; The task's automatic mode leaves repositories with only a small
      ;; loose ref set alone, matching pack-refs --auto's threshold behavior.
@@ -118,20 +127,45 @@
 (defun ngit-maintenance--task-schedule (repo task)
   "Return TASK's configured schedule or Git's task-specific default."
   (or (ngit-config-get repo (concat "maintenance." task ".schedule"))
-      (pcase task
-        ("prefetch" "hourly")
-        ("incremental-repack" "daily")
-        ((or "commit-graph" "loose-objects") "daily")
-        ((or "pack-refs" "gc") "weekly")
-        (_ "never"))))
+      (let ((incremental (equal (ngit-config-get repo "maintenance.strategy")
+                                "incremental")))
+        (pcase task
+          ("prefetch" "hourly")
+          ("incremental-repack" "daily")
+          ("commit-graph" (if incremental "hourly" "daily"))
+          ("loose-objects" (if incremental "daily" "weekly"))
+          ((or "pack-refs" "gc") "weekly")
+          (_ "never")))))
+
+(defun ngit-maintenance--schedule-rank (frequency)
+  "Return the ordering of a regular maintenance FREQUENCY, or nil."
+  (cdr (assoc frequency '(("hourly" . 0) ("daily" . 1)
+                          ("weekly" . 2) ("monthly" . 3)))))
 
 (defun ngit-maintenance--loose-objects (repo)
-  "Remove loose objects already present in a pack from REPO."
-  (ngit-maint--prune-packed repo nil))
+  "Pack loose objects and remove loose duplicates already in packs."
+  (let* ((objects (ngit--objects-dir repo))
+         (packs (expand-file-name "pack" objects)))
+    ;; Prune duplicates from existing packs before writing the new loose pack;
+    ;; Git leaves those newly packed loose files in place for a later run.
+    (ngit-maint--prune-packed repo nil)
+    (let ((loose (ngit-pack-loose-oids repo)))
+    (when loose
+      (require 'ngit-pack)
+      (let* ((base (expand-file-name "pack/loose" objects))
+             (sha (ngit-pack-write repo loose base))
+             (idx (concat base "-" sha ".idx")))
+        (ngit-pack--write-reverse-index repo idx)
+        (aset repo 3 nil)
+        (ngit--midx-forget repo))))))
 
 (defun ngit-maintenance--run (repo args)
   (catch 'ngit-maintenance-help
-    (let ((auto nil) (quiet nil) (detach nil) tasks schedule)
+    (let ((auto nil) (quiet nil) (detach nil) tasks schedule
+          (midx-at-start
+           (file-exists-p (expand-file-name "pack/multi-pack-index"
+                                            (ngit--objects-dir repo))))
+          (ngit-maintenance--midx-created-in-run nil))
     (while args
       (let ((arg (ngit-maintenance--expand-option
                   (pop args)
@@ -179,11 +213,22 @@
       (dolist (task selected)
         (unless (member task ngit-maintenance--tasks)
           (ngit--die-with 129 "error: '%s' is not a valid task" task))
-        (when (or (null schedule)
-                  (equal schedule (ngit-maintenance--task-schedule repo task)))
+        (let* ((task-schedule (ngit-maintenance--task-schedule repo task))
+               (task-rank (ngit-maintenance--schedule-rank task-schedule))
+               (schedule-rank (and schedule
+                                   (ngit-maintenance--schedule-rank schedule))))
+          (when (or (null schedule)
+                    (and task-rank schedule-rank (<= task-rank schedule-rank))
+                    (and (equal schedule "on-ac") (equal task-schedule "on-ac")))
           (push task ran)
-          (ngit-maintenance--task repo task (or auto schedule) quiet)))
-      0))))
+          (ngit-maintenance--task
+           repo task (or auto (and schedule (equal task "incremental-repack")))
+           quiet)
+          (when (and (not midx-at-start)
+                     (file-exists-p (expand-file-name "pack/multi-pack-index"
+                                                      (ngit--objects-dir repo))))
+            (setq ngit-maintenance--midx-created-in-run t))))
+      0)))))
 
 (defun ngit-maintenance--config-env (path function)
   "Call FUNCTION while PATH selects the global config file."
