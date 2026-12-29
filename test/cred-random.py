@@ -58,6 +58,9 @@ def one_seed(seed, ngit, keep, count):
              (["credential-store", rng.choice(["bad", "--wat", "--file"])], b""),
              (["credential-store", "--no-fi", "store"],
               b"protocol=https\nhost=disabled.invalid\nusername=fixture-user\npassword=made-up-password\n\n"),
+             (["credential-cache", "-h"], b""),
+             (["credential-cache", "--wat", "get"], b""),
+             (["credential-cache"], b""),
              (helper_command, b"protocol=https\nhost=helper.invalid\n\n"),
              (extended_command, b"protocol=https\nhost=extended.invalid\ncapability[]=authtype\n\n")]
     for _ in range(max(0, count - len(cases))):
@@ -90,7 +93,7 @@ def one_seed(seed, ngit, keep, count):
                         safe_expected_error = safe_expected_error.replace(value, "<field>")
                         safe_actual_error = safe_actual_error.replace(value, "<field>")
             print("FAIL seed=%d case=%d command=%s status=%d/%d keys=%s/%s stderr-bytes=%d/%d"
-                  % (seed, number, args[1], expected.returncode, actual.returncode,
+                  % (seed, number, args[1] if len(args) > 1 else "<no-action>", expected.returncode, actual.returncode,
                      expected_keys, actual_keys, len(expected.stderr), len(actual.stderr)))
             if safe_expected_error != safe_actual_error:
                 print("  stderr git=%r ngit=%r" % (safe_expected_error, safe_actual_error))

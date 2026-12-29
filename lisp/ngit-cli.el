@@ -1036,6 +1036,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("replace" . ngit-cli-replace)
     ("init-db" . ngit-cmd-init)
     ("credential" . ngit-cmd-credential)
+    ("credential-cache" . ngit-cmd-credential-cache)
     ("credential-store" . ngit-cmd-credential-store)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)
@@ -1418,7 +1419,7 @@ before status prints anything."
                                                '("--sq-quote" "--local-env-vars"))))
                               nil
                             (if (member (car cmd)
-                                        '("credential" "credential-store" "ls-remote" "merge-file" "grep" "shortlog"
+                                        '("credential" "credential-cache" "credential-store" "ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
                                           "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"

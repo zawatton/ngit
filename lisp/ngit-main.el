@@ -26,6 +26,7 @@
 (defconst ngit-main--lazy-modules
   '(("status-server" "ngit-status-watch" "ngit-status-session")
     ("credential" "ngit-cred")
+    ("credential-cache" "ngit-credential-cache")
     ("credential-store" "ngit-credential-store")
     ("init" "ngit-init")
     ("init-db" "ngit-init")
