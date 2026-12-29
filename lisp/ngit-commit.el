@@ -743,6 +743,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (edit nil) (reedit nil) (reuse-seen nil) (reedit-seen nil)
         (cleanup nil) (template nil) (author nil) (date nil)
         (fixup nil) (squash nil) (trailers nil) (signoff nil)
+        (sign-option nil) (sign-key nil)
         (pathspec-file nil) (pathspec-file-nul nil)
         (paths nil) (only nil) (include nil) (forward nil)
         (reset-author nil) (ahead-behind nil) (status-option 'default)
@@ -751,7 +752,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
       (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
                  (member (substring (car args) 2) '("all" "normal" "no")))
         (setq args (cons (concat "--untracked-files=" (substring (car args) 2)) (cdr args))))
-      (setq args (ngit--short-options args "commit" "qaenoisp" "mFCct" nil))
+      (setq args (ngit--short-options args "commit" "qaenoisp" "mFCct"
+                                      '((?S . "--gpg-sign"))))
       (let* ((start args) (a (pop args)) (path-option nil))
         (cond ((member a '("-m" "--message")) (push (or (pop args)
                             (progn (require 'ngit-cli-options)
@@ -827,6 +829,10 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                  (if (string= a "--fixup") (setq fixup value) (setq squash value))))
               ((string-prefix-p "--fixup=" a) (setq fixup (substring a 8)))
               ((string-prefix-p "--squash=" a) (setq squash (substring a 9)))
+              ((member a '("-S" "--gpg-sign")) (setq sign-option 'yes sign-key nil))
+              ((string-prefix-p "--gpg-sign=" a)
+               (setq sign-option 'yes sign-key (substring a (length "--gpg-sign="))))
+              ((string= a "--no-gpg-sign") (setq sign-option 'no sign-key nil))
               ((member a '("-s" "--signoff")) (setq signoff t))
               ((string= a "--no-signoff") (setq signoff nil))
               ((string= a "--trailer")
@@ -1323,7 +1329,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                            (and (not ngit-commit-index-publish) entries)))
                       (aset repo 7 nil)
                       (prog1 (ngit--finish-commit repo head parents tree message amend quiet lock
-                                                  index-file committer author no-post-rewrite)
+                                                  index-file committer author no-post-rewrite
+                                                  nil nil nil sign-option sign-key)
                         (when (file-exists-p (expand-file-name "MERGE_AUTOSTASH" (ngit-repo-gitdir repo)))
                           (require 'ngit-autostash)
                           (ngit-autostash-finish-merge repo))))
@@ -1373,7 +1380,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 
 (defun ngit--finish-commit (repo head parents tree message amend quiet lock index-file
                                    committer author &optional no-post-rewrite no-post-commit
-                                   no-hook-author no-state-cleanup)
+                                   no-hook-author no-state-cleanup sign-option sign-key)
   (let* ((body (concat "tree " (ngit-hex tree) "\n"
                        (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
                        "author " author "\n"
@@ -1381,6 +1388,13 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                        message))
          (plain body)
          (body (ngit-i18n-commit-object repo body))
+         (body (if (if (eq sign-option 'no) nil
+                     (or (eq sign-option 'yes)
+                         (ngit-config-bool repo "commit.gpgSign" nil)))
+                   (progn
+                     (require 'ngit-sign)
+                     (ngit-sign--commit-data repo body sign-key))
+                 body))
          (hex (ngit-hex (ngit-write-object repo "commit" body)))
          (first-line (substring message 0 (or (ngit--byte-pos message ?\n 0) (length message))))
          (ref (ngit-update-head repo hex head (or ngit-commit-reflog-ident committer)

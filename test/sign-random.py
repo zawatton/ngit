@@ -28,10 +28,13 @@ def snapshot(repo):
         for name in sorted(files):
             path = os.path.join(root, name)
             rel = os.path.relpath(path, gitdir)
-            if rel.startswith("objects/") or rel.startswith("refs/") or rel in ("HEAD", "packed-refs", "index"):
+            if rel.startswith("objects/") or rel.startswith("refs/") or rel in ("HEAD", "packed-refs"):
                 with open(path, "rb") as f:
                     data = f.read()
                 result[".git/" + rel] = zlib.decompress(data) if rel.startswith("objects/") else data
+    staged = run(["git", "-C", repo, "ls-files", "--stage", "-z"], repo,
+                 dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C"))
+    result[".git/index"] = staged[1] if staged[0] == 0 else b"<index read failed>"
     for root, dirs, files in os.walk(repo):
         dirs[:] = sorted(d for d in dirs if d != ".git")
         for name in sorted(files):
@@ -47,7 +50,9 @@ def one(seed, case, ngit, keep):
     os.chdir(top)
     signer = os.path.join(top, "fake-gpg")
     with open(signer, "w", encoding="utf-8") as f:
-        f.write("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \\\n"
+        f.write("#!/bin/sh\ncat >/dev/null\n"
+                "if test \"${SIGN_FAIL-}\" = 1; then printf 'fake failure\\n' >&2; exit 2; fi\n"
+                "printf '%s\\n' \\\n"
                 " '-----BEGIN PGP SIGNATURE-----' 'fixed-test-signature' \\\n"
                 " '-----END PGP SIGNATURE-----'\nprintf '%s\\n' \\\n"
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
@@ -78,7 +83,22 @@ def one(seed, case, ngit, keep):
     options = ["-S", "-STESTKEY", "--gpg-sign", "--gpg-sign=TESTKEY", "--no-gpg-sign"]
     option = rng.choice(options)
     messages = ["signed", "", "line one\nline two", "café 日本語"]
-    args = ["commit-tree", option, "-m", rng.choice(messages), tree]
+    message = rng.choice(messages)
+    command = rng.choice(["commit-tree", "commit"])
+    sign_config = rng.choice(["false", "true"])
+    for repo in repos:
+        run(["git", "-C", repo, "config", "commit.gpgSign", sign_config], top, env)
+    env["SIGN_FAIL"] = "1" if rng.randrange(8) == 0 else "0"
+    if command == "commit":
+        for repo in repos:
+            with open(os.path.join(repo, "input"), "w", encoding="utf-8") as f:
+                f.write("seed %d case %d\n" % (seed, case))
+            run(["git", "-C", repo, "add", "input"], top, env)
+        args = ["commit", "-q", option, "-m", message]
+        if not message:
+            args.insert(2, "--allow-empty-message")
+    else:
+        args = ["commit-tree", option, "-m", message, tree]
     g = run(["git", "-C", repos[0]] + args, top, env)
     n = run([ngit, "-C", repos[1]] + args, top, dict(env, NGIT_NO_IMAGE="1"))
     left, right = snapshot(repos[0]), snapshot(repos[1])
