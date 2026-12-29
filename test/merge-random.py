@@ -128,6 +128,19 @@ def compare(ngit, template, root, seed, case, rng):
     home = os.path.join(root, "home-%d" % case)
     os.mkdir(home)
     env = dict(ENV, HOME=home)
+    if rng.random() < 0.1:
+        helper_args = rng.choice([[], ["-h"], ["base", "--", "HEAD", "side"],
+                                  ["unknown-option"], ["base", "--", "HEAD"]])
+        expected = run(["git", "merge-ours", *helper_args], gitrepo, env)
+        actual = run([ngit, "merge-ours", *helper_args], ngitrepo, env)
+        if expected != actual:
+            return "merge-ours helper", helper_args, expected, actual
+        left, right = snapshot(gitrepo), snapshot(ngitrepo)
+        if left != right:
+            names = sorted(set(left) | set(right))
+            changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
+            return "merge-ours state " + changed, helper_args, expected, actual
+        return None
     if rng.random() < 0.4:
         rrflag = rng.choice([[], ["--rerere-autoupdate"], ["--no-rerere-autoupdate"]])
         strategies = rng.choice([[], [], ["-s", "ours", "-s", "ort"],
