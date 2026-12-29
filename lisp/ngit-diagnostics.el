@@ -4,6 +4,9 @@
 
 (require 'ngit-version)
 
+(defconst ngit-diagnostics--bugreport-usage
+  "usage: git bugreport [(-o | --output-directory) <path>]\n              [(-s | --suffix) <format> | --no-suffix]\n              [--diagnose[=<mode>]]\n")
+
 (defun ngit-diagnostics--loose-count (repo)
   "Return the number of loose objects currently in REPO."
   (let ((objects (expand-file-name "objects" (ngit-repo-commondir repo)))
@@ -11,6 +14,15 @@
     (dolist (fanout (directory-files objects nil "\\`[0-9a-f][0-9a-f]\\'"))
       (setq count (+ count (hash-table-count (ngit-loose-names repo fanout)))))
     count))
+
+(defun ngit-diagnostics--program-line (program &rest args)
+  "Return the first output line from PROGRAM with ARGS, or nil."
+  (when (executable-find program)
+    (with-temp-buffer
+      (condition-case nil
+          (when (zerop (apply #'call-process program nil t nil args))
+            (car (split-string (buffer-string) "\n" t)))
+        (error nil)))))
 
 (defun ngit-diagnostics--parse (command args)
   "Parse COMMAND's output options from ARGS."
@@ -40,35 +52,50 @@
           (ngit--option-error command arg "error: unknown option `%s'"
                               (if (string-prefix-p "--" arg)
                                   (substring arg 2) (substring arg 1))))
-         (t (ngit--die-with 129 "error: unknown argument `%s'" arg)))))
+         ((equal command "bugreport")
+          (require 'ngit-cli-usage)
+          (ngit-native-write-stderr
+           (format "error: unknown argument `%s'\n%s" arg
+                   ngit-diagnostics--bugreport-usage))
+          (ngit--die-with 129 ""))
+         (t nil))))
     (unless (member mode '("stats" "all"))
       (ngit--die-with 129 "error: invalid --mode value '%s'" mode))
     (list directory suffix mode diagnose)))
 
 (defun ngit-diagnostics--summary (repo mode)
-  "Return local diagnostic text for REPO and MODE."
+  "Return diagnostic text for REPO and MODE."
   (let* ((refs (ngit-list-refs repo "refs/"))
          (packs (ngit-repo-packs repo))
          (head (ngit-read-ref repo "HEAD"))
-         (text (format (concat "ngit diagnostics\n"
-                               "Generated: %s\n"
-                               "ngit version: %s\n"
-                               "Runtime: %s\n"
-                               "System: %s (%s)\n"
-                               "Repository: %s\n"
-                               "Git directory: %s\n"
-                               "Common directory: %s\n"
-                               "Object format: %s\n"
-                               "HEAD: %s\n"
-                               "Reference count: %d\n"
-                               "Pack count: %d\n"
-                               "Mode: %s\n")
-                       (format-time-string "%Y-%m-%d %H:%M:%S %z")
-                       ngit-version-string emacs-version system-name system-type
-                       (expand-file-name default-directory)
-                       (ngit-repo-gitdir repo) (ngit-repo-commondir repo)
-                       (or (ngit-config-get repo "extensions.objectformat") "sha1")
-                       (or head "(unborn or detached)") (length refs) (length packs) mode)))
+         (curl (ngit-diagnostics--program-line "curl" "--version"))
+         (openssl (let ((line (ngit-diagnostics--program-line "openssl" "version")))
+                    (if (and line (string-match " (Library:" line))
+                        (substring line 0 (match-beginning 0))
+                      line)))
+         (zlib (and (fboundp 'ngit-version--zlib-version)
+                    (ngit-version--zlib-version)))
+         (root (directory-file-name (expand-file-name default-directory)))
+         (text (format (concat "git version %s\n"
+                               "cpu: %s\n"
+                               "no commit associated with this build\n"
+                               "sizeof-long: %d\n"
+                               "sizeof-size_t: %d\n"
+                               "shell-path: %s\n"
+                               "%s%s%s"
+                               "Repository root: %s\n"
+                               "Available space on '%s': unavailable\n")
+                       ngit-version-string
+                       (ngit-version--cpu)
+                       (ngit-version--long-size) (ngit-version--pointer-size)
+                       (if (eq system-type 'windows-nt) "sh" "/bin/sh")
+                       (if curl
+                           (if (string-match "\\bcurl[ \t]+\\([0-9.]+\\)" curl)
+                               (format "libcurl: %s\n" (match-string 1 curl)) "")
+                         "")
+                       (if openssl (concat "OpenSSL: " openssl "\n") "")
+                       (if zlib (format "zlib: %s\n" zlib) "")
+                       root root)))
     (if (equal mode "all")
         (concat text "\nReferences:\n"
                 (mapconcat (lambda (ref) (format "%s %s\n" (nth 1 ref) (car ref))) refs ""))
@@ -118,6 +145,7 @@
                                (ngit-diagnostics--summary repo mode)
                                "\nPlease describe what you expected and what happened.\n")))
     (ngit--emit "Collecting diagnostic info\n\n")
+    (ngit--emit (ngit-diagnostics--summary repo mode))
     (ngit-native-write-stderr
      (format "\nDiagnostics complete.\nAll of the gathered info is captured in '%s'\n"
              (file-relative-name archive default-directory)))
