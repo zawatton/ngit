@@ -7,6 +7,8 @@
 
 ;;; Code:
 
+(defvar ngit-sign--rebase-line nil)
+
 (declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
 (declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
@@ -391,7 +393,11 @@ COMMITTER is nil unless it takes the author's date."
           1)
       (let ((ngit-commit-reflog-ident
              (and (cdr dates) (not continued) (ngit-ident repo "COMMITTER"))))
-      (ngit--finish-commit repo head
+       (let ((ngit-sign--rebase-line
+              (and rebase
+                   (concat "pick " hex " "
+                           (ngit--subject (ngit--c-message (ngit-seq-commit-object repo hex)))))))
+       (ngit--finish-commit repo head
                            ;; git gives a stopped pick the stand-in commit as
                            ;; its parent when it is continued.
                            (unless (and rebase (not continued) (ngit-rebase-onto-root-p repo head))
@@ -400,7 +406,7 @@ COMMITTER is nil unless it takes the author's date."
                            nil quiet nil index-file
                            (or (cdr dates) (ngit-ident repo "COMMITTER")) author
                            nil (and continued rebase) (not continued) (not continued)
-                           sign-option sign-key sign-kind))
+                           sign-option sign-key sign-kind)))
       (when (and continued rebase)
         (ngit-seq-run-rebase-commit-hook repo "post-commit" index-file author))
       (if continued

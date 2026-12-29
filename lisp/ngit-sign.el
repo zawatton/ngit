@@ -5,6 +5,8 @@
 (require 'ngit-transport-process)
 (require 'ngit-hook)
 
+(defvar ngit-sign--rebase-line nil)
+
 (defun ngit-sign--failure (status-text &optional kind)
   "Report a signing failure using the captured signer STATUS-TEXT."
   (let (lines diagnostic)
@@ -25,7 +27,11 @@
              (ngit--die-with 128 "error: failed to write commit object\nfatal: %s failed"
                              (symbol-name kind)))
             ((eq kind 'rebase)
-             (ngit--die-with 1 "error: failed to write commit object"))
+             (ngit-native-write-stderr "error: failed to write commit object\n")
+             (when (and ngit-sign--rebase-line
+                        (fboundp 'ngit-rebase-reschedule-hint))
+               (ngit-rebase-reschedule-hint ngit-sign--rebase-line))
+             (ngit--die-with 1 ""))
             (t (ngit--die-with 128 "fatal: failed to write commit object")))))
 
 (defun ngit-sign--gpg (repo payload &optional key kind)
