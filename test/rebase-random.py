@@ -227,6 +227,8 @@ def main():
                                     os.path.join(root, "ngit-state-before-continue"))
                 abort_g, abort_n = os.path.join(root, "abort-g"), os.path.join(root, "abort-n")
                 shutil.copytree(gd, abort_g); shutil.copytree(nd, abort_n)
+                skip_g, skip_n = os.path.join(root, "skip-g"), os.path.join(root, "skip-n")
+                shutil.copytree(gd, skip_g); shutil.copytree(nd, skip_n)
                 # Resolve the same conflicted path in each copy and continue.
                 # The apply backend keeps this behavior across the command
                 # boundary, so this also exercises persisted backend state.
@@ -260,6 +262,20 @@ def main():
                 # A stopped apply rebase must still be abortable.  Compare
                 # the command and the complete repository after that step;
                 # this catches state that is invisible in the initial output.
+                show_before = [tree_digest(abort_g), tree_digest(abort_n)]
+                shown = [run([GIT, "rebase", "--show-current-patch"], abort_g, env),
+                         run([ngit, "rebase", "--show-current-patch"], abort_n, env)]
+                show_unchanged = (show_before[0] == tree_digest(abort_g)
+                                  and show_before[1] == tree_digest(abort_n))
+                if shown[0] != shown[1] or not show_unchanged:
+                    differences += 1
+                    print("seed %d case %d: show-current-patch after conflict differs; exit %d/%d stdout=%s stderr=%s state_unchanged=%s" %
+                          (seed, cases, shown[0][0], shown[1][0],
+                           shown[0][1] == shown[1][1], shown[0][2] == shown[1][2],
+                           show_unchanged), file=sys.stderr)
+                    if shown[0][1] != shown[1][1]:
+                        print("show git=%r ngit=%r" % (shown[0][1][:160], shown[1][1][:160]),
+                              file=sys.stderr)
                 aborted = [run([GIT, "rebase", "--abort"], abort_g, env),
                            run([ngit, "rebase", "--abort"], abort_n, env)]
                 abort_indexes = [run([GIT, "ls-files", "--stage"], path, env)
@@ -276,6 +292,21 @@ def main():
                 if abort_mismatch:
                     differences += 1
                     print("seed %d case %d: abort after conflict differs" %
+                          (seed, cases), file=sys.stderr)
+                skipped = [run([GIT, "rebase", "--skip"], skip_g, env),
+                           run([ngit, "rebase", "--skip"], skip_n, env)]
+                skip_indexes = [run([GIT, "ls-files", "--stage"], path, env)
+                                for path in (skip_g, skip_n)]
+                skip_objects = [object_inventory(exe, path, env)
+                                for exe, path in ((GIT, skip_g), (ngit, skip_n))]
+                skip_refs = [ref_inventory(exe, path, env)
+                             for exe, path in ((GIT, skip_g), (ngit, skip_n))]
+                if (skipped[0] != skipped[1] or tree_digest(skip_g) != tree_digest(skip_n)
+                        or skip_indexes[0] != skip_indexes[1]
+                        or skip_objects[0] != skip_objects[1]
+                        or skip_refs[0] != skip_refs[1]):
+                    differences += 1
+                    print("seed %d case %d: skip after conflict differs" %
                           (seed, cases), file=sys.stderr)
             if not args.keep:
                 shutil.rmtree(root)
