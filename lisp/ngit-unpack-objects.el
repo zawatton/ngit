@@ -2,6 +2,7 @@
 
 ;;; Code:
 
+(defvar ngit--replace-disabled)
 (require 'ngit-pack)
 (require 'ngit-write)
 (require 'seq)
@@ -51,7 +52,7 @@
 
 (defun ngit-cmd-unpack-objects (repo args)
   "Read a pack from stdin and write its objects as loose objects."
-  (let ((dry-run nil) (quiet nil) (recover nil) (strict nil)
+  (let ((ngit--replace-disabled t) (dry-run nil) (quiet nil) (recover nil) (strict nil)
         (max-input nil) files recovered)
     (while args
       (let ((arg (pop args)))

@@ -2,6 +2,8 @@
 
 ;;; Code:
 
+(defvar ngit--replace-disabled)
+(require 'ngit-shallow)
 (require 'ngit-objects)
 (require 'ngit-pack)
 (require 'cl-lib)
@@ -865,7 +867,7 @@ read from their actual packs, and no pack can be retired on this path."
 
 (defun ngit-cmd-commit-graph (repo args)
   "Handle the commit-graph subcommands supported by ngit."
-  (let ((sub (pop args)))
+  (let ((ngit--replace-disabled t) (sub (pop args)))
     (when (equal sub "-h")
       (ngit--emit ngit-commit-graph--usage)
       (ngit--die-with 129 ""))
@@ -967,6 +969,8 @@ read from their actual packs, and no pack can be retired on this path."
           (ngit--die "fatal: use at most one of --reachable, --stdin-commits, or --stdin-packs"))
         (when (and object-dir-name (not (ngit-commit-graph--valid-object-dir-p repo object-dir)))
           (ngit--die "fatal: could not find object directory matching %s" object-dir-name))
+        ;; As in git, a graph cannot describe a history that a shallow file cuts.
+        (unless (ngit-shallow-oids repo)
         (let* ((graph-path (expand-file-name "info/commit-graph" object-dir))
                (diagnostic (or (ngit-commit-graph--improper-offset-message graph-path)
                                (ngit-commit-graph--fanout-diagnostic graph-path)))
@@ -1024,7 +1028,7 @@ read from their actual packs, and no pack can be retired on this path."
                 (let* ((dir (expand-file-name "info/commit-graphs" object-dir))
                        (chain (expand-file-name "commit-graph-chain" dir)))
                   (when (file-exists-p chain) (ngit-delete-file chain))
-                  (ngit-commit-graph--expire-layers dir nil expire-time))))))
+                  (ngit-commit-graph--expire-layers dir nil expire-time)))))))
         0))
      ((equal sub "verify")
       (let ((object-dir (expand-file-name "objects" (ngit-repo-commondir repo)))

@@ -161,6 +161,27 @@ Gitlinks point into another repository and are not graph edges here."
             (push (ngit--make-repo (file-name-as-directory path) nil) out)))))
     out))
 
+(defun ngit-object-index-extension-roots (repo index)
+  "The objects that the extensions of REPO's INDEX name and that exist.
+These are the trees of the cache-tree and the stages that resolve-undo
+keeps: git's cleaning commands keep them as well."
+  (let (out)
+    (when-let* ((table (ngit-index-cache-tree index)))
+      (maphash (lambda (_ node) (when (cdr node) (push (cdr node) out))) table))
+    (let* ((undo (or (aref index 8) "")) (pos 0) (n (length undo)))
+      (while (< pos n)
+        (let ((stages 0) (nul (ngit--byte-pos undo 0 pos)))
+          (setq pos (1+ nul))
+          (dotimes (_ 3)
+            (setq nul (ngit--byte-pos undo 0 pos))
+            (unless (= (string-to-number (substring undo pos nul) 8) 0) (setq stages (1+ stages)))
+            (setq pos (1+ nul)))
+          (dotimes (_ stages)
+            (push (substring undo pos (+ pos ngit-hash-raw)) out)
+            (setq pos (+ pos ngit-hash-raw))))))
+    (mapcar #'ngit-object--hex
+            (seq-filter (lambda (bin) (ngit-object-exists-p repo bin)) out))))
+
 (defun ngit-pack-roots (repo &optional reflogs index)
   "Return object names rooted by refs and HEAD in REPO.
 Include reflog old/new names with REFLOGS, and index objects with INDEX."
@@ -197,7 +218,8 @@ Include reflog old/new names with REFLOGS, and index objects with INDEX."
           (dotimes (i (length entries))
             (let ((e (aref entries i)))
               (unless (= (aref e 2) #o160000)
-                (push (ngit-object--hex (aref e 1)) roots)))))))
+                (push (ngit-object--hex (aref e 1)) roots))))
+          (dolist (hex (ngit-object-index-extension-roots view ix)) (push hex roots)))))
     (let (out)
       ;; Traverse refs before the index: their typed tree edges mark blobs
       ;; without reading them, including the usual clean index's contents.

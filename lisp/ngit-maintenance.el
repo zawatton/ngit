@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(defvar ngit--replace-disabled)
 (defconst ngit-maintenance--usage
   "usage: git maintenance <subcommand> [<options>]\n")
 
@@ -229,7 +230,8 @@
 (defun ngit-maintenance--loose-objects (repo)
   "Pack loose objects and remove loose duplicates already in packs."
   (require 'ngit-pack)
-  (let ((ngit-pack--compression-level-override
+  (let ((ngit--replace-disabled t)
+        (ngit-pack--compression-level-override
          (ngit-config-compression-level
           repo "pack.compression"
           (ngit-config-compression-level repo "core.compression" 6))))

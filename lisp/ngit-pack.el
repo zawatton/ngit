@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(defvar ngit--replace-disabled)
 (require 'ngit-objects)
 (require 'ngit-write)
 
@@ -1423,12 +1424,14 @@ resolving or installing objects."
       (ngit-rename-file tmp idx-path t))
     (cons (ngit-hex sum) records)))
 
-(defun ngit-pack--write-reverse-index (repo idx-path)
-  "Write IDX-PATH's reverse index if its pack does not already have one."
+(defun ngit-pack--write-reverse-index (repo idx-path &optional force)
+  "Write IDX-PATH's reverse index if its pack does not already have one.
+Do nothing when pack.writeReverseIndex is false, unless FORCE."
   (let* ((pack (ngit--open-pack idx-path))
          (count (aref pack 2))
          (reverse-path (concat (file-name-sans-extension idx-path) ".rev")))
-    (unless (file-exists-p reverse-path)
+    (unless (or (file-exists-p reverse-path)
+                (not (or force (ngit-config-bool repo "pack.writeReverseIndex" t))))
       (let* ((data (make-string (+ 12 ngit-hash-raw (* 4 count)) 0))
              (size (ngit-native-file-size idx-path))
              ordered)
@@ -1638,7 +1641,7 @@ resolving or installing objects."
       oids)))
 
 (defun ngit-cmd-pack-objects (repo args)
-  (let ((stdout nil) (revs nil) (all nil) (window 10) (depth 50)
+  (let ((ngit--replace-disabled t) (stdout nil) (revs nil) (all nil) (window 10) (depth 50)
         (thin nil) (unpacked nil) (filter nil) (include-tag nil)
         (non-empty nil) (no-reuse-delta nil)
         (sparse (ngit-config-bool repo "pack.useSparse" t)) base)
@@ -1861,7 +1864,7 @@ resolving or installing objects."
                     (condition-case nil
                         (ngit-rename-file tmp-idx idx)
                       (file-already-exists nil)))
-                  (when rev-index (ngit-pack--write-reverse-index repo idx))
+                  (when rev-index (ngit-pack--write-reverse-index repo idx t))
                   (ngit--emit (if (ngit-pack--keep pack keep-message) "keep\t" "pack\t")
                               hex "\n")))
             (when fd (ngit-native-fd-close fd))
@@ -1872,7 +1875,7 @@ resolving or installing objects."
           (ngit--die "fatal: unable to create '%s': No such file or directory" index-output))
         (let ((ngit-pack--index-input-limit max-input-size))
           (let ((result (ngit-pack--index-pack (expand-file-name path) idx repo strict)))
-            (when rev-index (ngit-pack--write-reverse-index repo idx))
+            (when rev-index (ngit-pack--write-reverse-index repo idx t))
             (ngit-pack--keep (expand-file-name path) keep-message)
             (ngit--emit (car result) "\n")))))
     0))

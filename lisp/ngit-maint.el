@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(defvar ngit--replace-disabled)
 (require 'ngit-objects)
 (require 'ngit-write)
 (require 'ngit-commit)
@@ -912,9 +913,11 @@ have to cross objects that were only promised."
       (let ((existing
              (seq-find
               (lambda (pack)
-                (equal oids
-                       (mapcar (lambda (info) (aref info 3))
-                               (ngit-pack--idx-info pack))))
+                ;; Not one that `maintenance' named loose-NAME.pack.
+                (and (string-prefix-p "pack-" (file-name-nondirectory (aref pack 0)))
+                     (equal oids
+                            (mapcar (lambda (info) (aref info 3))
+                                    (ngit-pack--idx-info pack)))))
               (ngit-repo-packs repo))))
         (setq sha
               (if (and existing (not ngit-maint--force-repack) (not ngit-pack--entry-ranks)
@@ -985,7 +988,7 @@ have to cross objects that were only promised."
                                     (if lines "\n\n" "\n"))))))
 
 (defun ngit-cmd-repack (repo args)
-  (let ((all nil) (all-mode nil) (delete nil) (quiet nil)
+  (let ((ngit--replace-disabled t) (all nil) (all-mode nil) (delete nil) (quiet nil)
         (no-server-info (not (ngit-config-bool repo "repack.updateServerInfo" t)))
         (window nil) (depth nil) (window-memory nil) (threads nil)
         (max-pack-size nil) (keep-unreachable nil) (pack-kept-objects 'default)
@@ -1079,6 +1082,7 @@ have to cross objects that were only promised."
       (when (and geometric filter)
         (ngit--die "fatal: cannot use --filter with --stdin-packs"))
       (ignore window-memory threads max-pack-size)
+      (ngit-ref-check-all repo "fatal: bad object %s")
       (unless geometric (ngit-maint--report-graph-fanout repo))
       (let* ((ngit-maint--gc-reachable nil)
              (ngit-maint--pack-kept-objects
@@ -1613,7 +1617,7 @@ have to cross objects that were only promised."
   (when (member "-h" args)
     (ngit--emit ngit-prune--usage)
     (ngit--die-with 129 ""))
-  (let ((dry nil) (verbose nil) (cutoff ngit-maint--max-time)
+  (let ((ngit--replace-disabled t) (dry nil) (verbose nil) (cutoff ngit-maint--max-time)
         (now (floor (float-time))) roots)
     (while args
       (setq args (ngit--short-options args "prune" "nv" "" nil))
@@ -1870,7 +1874,8 @@ have to cross objects that were only promised."
               (ngit-maint--reflog-expire repo '("--all"))
             (ngit-fatal (ngit--die "%s\nfatal: failed to run reflog" (cadr failure))))
           (ngit-ref-check-all repo "fatal: bad object %s\nfatal: failed to run repack")
-          (let ((cutoff (ngit-maint--expiry prune now)))
+          ;; Replacements must not hide the objects they stand in for.
+          (let ((ngit--replace-disabled t) (cutoff (ngit-maint--expiry prune now)))
             (cond
              ((ngit--partial-p repo)
               (ngit-maint--repack repo t t quiet)
@@ -1896,7 +1901,8 @@ have to cross objects that were only promised."
           (when (and auto (eq (ngit-maint--auto-needed repo) 'loose))
             (ngit-native-write-stderr
              "warning: There are too many unreachable loose objects; run 'git prune' to remove them.\n"))
-          (when (ngit-config-bool repo "gc.writecommitgraph" t)
+          (when (and (ngit-config-bool repo "gc.writecommitgraph" t)
+                     (not (ngit-replace-any-p repo)))
             (require 'ngit-commit-graph)
             (ngit-cmd-commit-graph repo '("write" "--reachable")))
           )))

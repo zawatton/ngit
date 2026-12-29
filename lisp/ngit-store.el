@@ -1161,6 +1161,11 @@ there are none.")
   (when (string-prefix-p (file-name-as-directory (or (getenv "GIT_REPLACE_REF_BASE") "refs/replace")) ref)
     (setq ngit--replace-map nil)))
 
+(defun ngit-replace-any-p (repo)
+  "Whether REPO has replacement objects."
+  (let ((table (cdr (let ((ngit--replace-disabled t)) (ngit--replace-read-map repo)))))
+    (and table (> (hash-table-count table) 0))))
+
 (defun ngit--replacement (repo hex)
   "The name of the object that stands in for HEX in REPO, or nil."
   (let* ((map (if (and ngit--replace-map (equal (car ngit--replace-map) (ngit-repo-commondir repo)))

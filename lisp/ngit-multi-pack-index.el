@@ -1,5 +1,6 @@
 ;;; ngit-multi-pack-index.el --- multi-pack indexes -*- lexical-binding: t; -*-
 
+(defvar ngit--replace-disabled)
 (require 'ngit-commit-graph)
 
 (defconst ngit-multi-pack-index--usage
@@ -700,7 +701,7 @@ AVAILABLE contains local index names. Never use unchecked names for I/O."
 
 (defun ngit-cmd-multi-pack-index (repo args)
   "Handle multi-pack-index operations in REPO."
-  (let* ((prepared (ngit-multi-pack-index--global-options repo args))
+  (let* ((ngit--replace-disabled t) (prepared (ngit-multi-pack-index--global-options repo args))
          (repo (car prepared)) (args (cdr prepared))
          (sub (pop args)))
     (when (equal sub "-h")

@@ -896,6 +896,7 @@ sh test/maintenance.sh (pack-write|gc|fsck)  # also run by compare.sh
 sh test/maintenance-scheduler.sh  # start/stop compared with fake systemd and crontab
 python3 test/packs-manual-cases.py [NGIT]  # command and option cases for pack, graph, MIDX and maintenance tools
 python3 test/packs-random.py NGIT SEED COUNT [WORKERS]  # random command lines for those tools, compared with git
+python3 test/gc-safety-random.py NGIT SEED COUNT [WORKERS]  # cleaning random repositories loses no object in use
 python3 test/packs-context-cases.py  # the same commands in a bare repository, a linked worktree and a subfolder
 sh test/merge-fuzz.sh      # merge-file against git on random inputs
 sh test/xdiff-fuzz.sh 300  # xdiff port against git diff --no-index
