@@ -478,7 +478,7 @@ QUIET drops what it has to say."
                 (ngit-am--say (string (aref change 1)) "\t" (ngit-quote-path (aref change 0)) "\n")))
             (when (ngit-am--apply repo patch '("--cached") nil)
               (ngit-am--forget-index repo)
-              (setq theirs (ngit-am--index-tree repo ngit-am-allow-rebase))))
+              (setq theirs (ngit-am--index-tree repo t))))
         (ngit-am--forget-index repo))
       (if (not theirs)
           (funcall error (concat "Did you hand edit your patch?\n"
