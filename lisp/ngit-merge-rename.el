@@ -242,9 +242,10 @@ consume a source even when two different sources meet at one destination."
                    (collision (if od (aref prior 3) (aref prior 2))))
               (ngit-merge-rename--clear dest)
               (cond
-               ;; A non-renamed addition at the destination competes with
-               ;; the renamed file after its own content merge.
-               ((and collision (not (and od td)))
+               ;; The legacy strategy resolves rename/delete before
+               ;; considering an unrelated addition at the destination.
+               ((and collision (not (and od td))
+                     (or (not ngit-merge-recursive-order) (and o th) replacement-o replacement-th))
                 (let* ((ngit-merge-marker-extra
                         (+ ngit-merge-marker-extra (if ngit-merge-recursive-order 0 1)))
                        (inner (ngit-merge-rename--merged repo d b o th ol tl depth t)))
