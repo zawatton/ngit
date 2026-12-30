@@ -364,6 +364,7 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
                            (13 . "Permission denied")
                            (20 . "Not a directory")
                            (21 . "Is a directory")
+                           (22 . "Invalid argument")
                            (98 . "Address already in use")
                            (99 . "Cannot assign requested address")
                            (101 . "Network is unreachable")

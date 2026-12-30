@@ -43,6 +43,16 @@
                 (ptr-read-bytes address 16))))
         (nl-ffi-memory-release name)))))
 
+(defun ngit-git--ipv6-text (address)
+  "Format the IPv6 bytes at ADDRESS."
+  (let ((inet-ntop (ngit-native--library-symbol "libc.so.6" "inet_ntop")))
+    (unless (zerop inet-ntop)
+      (ngit-native--with-memory (buffer 46)
+        (let ((pointer (nl-ffi-memory-address buffer)))
+          (unless (zerop (ptr-call inet-ntop 10 address pointer 46 0 0))
+            (let ((bytes (ptr-read-bytes pointer 46)))
+              (substring bytes 0 (string-search (string 0) bytes)))))))))
+
 (defun ngit-git--socket-address (address port)
   "Build an IPv4 or IPv6 socket address for a numeric ADDRESS and PORT."
   (let* ((ipv6 (string-search ":" address))

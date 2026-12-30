@@ -18,6 +18,9 @@
           "           [--log-destination=(stderr|syslog|none)]\n"
           "           [<directory>...]\n"))
 
+(declare-function ngit-git--socket-address "ngit-transport-git" (address port))
+(declare-function ngit-git--ipv6-text "ngit-transport-git" (address))
+
 (defvar ngit-daemon--inetd nil)
 (defvar ngit-daemon--overrides nil)
 (defvar ngit-daemon--interpolated-path nil)
@@ -236,17 +239,21 @@
           (string-join entries ":"))))))
 
 (defun ngit-daemon--peer-name (fd)
-  "Return the IPv4 address and port of the peer connected to FD."
-  (ngit-native--with-memory (peer 20)
-    (let ((address (nl-ffi-memory-address peer))
-          octets)
-      (ptr-write-u32 address 16 16)
-      (when (and (= 0 (syscall-direct 52 fd address (+ address 16) 0 0 0))
-                 (= (ptr-read-u8 address 0) 2))
-        (dotimes (i 4)
-          (push (ptr-read-u8 address (+ i 4)) octets))
-        (format "%s:%d" (mapconcat #'number-to-string (nreverse octets) ".")
-                (+ (ash (ptr-read-u8 address 2) 8) (ptr-read-u8 address 3)))))))
+  "Return the numeric address and port of the peer connected to FD."
+  (ngit-native--with-memory (peer 32)
+    (let ((address (nl-ffi-memory-address peer)))
+      (ptr-write-u32 address 28 28)
+      (when (= 0 (syscall-direct 52 fd address (+ address 28) 0 0 0))
+        (let ((port (+ (ash (ptr-read-u8 address 2) 8) (ptr-read-u8 address 3))))
+          (pcase (ptr-read-u8 address 0)
+            (2
+             (let (octets)
+               (dotimes (i 4) (push (ptr-read-u8 address (+ 4 i)) octets))
+               (format "%s:%d" (mapconcat #'number-to-string (nreverse octets) ".") port)))
+            (10
+             (require 'ngit-transport-git)
+             (let ((host (ngit-git--ipv6-text (+ address 8))))
+               (when host (format "[%s]:%d" host port))))))))))
 
 (defun ngit-daemon--serve (service repo conn enabled export-all request-path)
   (unless (and (member service '("git-upload-pack" "git-receive-pack" "git-upload-archive"))
@@ -343,23 +350,9 @@
 
 
 (defun ngit-daemon--sockaddr (host port)
-  "Return allocated sockaddr storage for IPv4 HOST and PORT."
+  "Return allocated socket address storage for HOST and PORT."
   (require 'ngit-transport-git)
-  (let* ((address (ngit-git--ipv4 host))
-         (parts (mapcar #'string-to-number (split-string address "\\.")))
-         (owner (nl-ffi-memory-allocate 16))
-         (addr (nl-ffi-memory-address owner)))
-    (unless (and (= (length parts) 4)
-                 (seq-every-p (lambda (n) (and (>= n 0) (<= n 255))) parts)
-                 (<= 1 port 65535))
-      (nl-ffi-memory-release owner)
-      (ngit--die "fatal: invalid daemon listen address"))
-    (ptr-write-u8 addr 0 2)
-    (ptr-write-u8 addr 1 0)
-    (ptr-write-u8 addr 2 (logand (ash port -8) 255))
-    (ptr-write-u8 addr 3 (logand port 255))
-    (dotimes (i 4) (ptr-write-u8 addr (+ 4 i) (nth i parts)))
-    owner))
+  (ngit-git--socket-address (if (string-search ":" host) host (ngit-git--ipv4 host)) port))
 
 (defun ngit-daemon--accept-loop (listeners max-connections serve)
   "Accept connections from LISTENERS, running SERVE once per child."
@@ -421,13 +414,18 @@
                            path (ngit-transport--errno-string (if (< written 0) (- written) 5)))))))
       (ngit-native-fd-close fd))))
 
-(defun ngit-daemon--open-listener (host port reuse)
+(cl-defun ngit-daemon--open-listener (host port reuse)
   "Return a listening socket, or nil when HOST could not be bound."
   (let* ((address (ngit-daemon--sockaddr host port))
-         (fd (syscall-direct 41 2 524289 0 0 0 0))
+         (pointer (nl-ffi-memory-address address))
+         (family (ptr-read-u8 pointer 0))
+         (ipv6 (= family 10))
+         (fd (syscall-direct 41 family 524289 0 0 0 0))
          ready)
     (unwind-protect
         (progn
+          (when (and ipv6 (= fd -97))
+            (cl-return-from ngit-daemon--open-listener nil))
           (when (< fd 0) (ngit--die "fatal: daemon socket failed (errno %d)" (- fd)))
           (when reuse
             (ngit-native--with-memory (option 4)
@@ -435,7 +433,12 @@
                 (ptr-write-u32 pointer 0 1)
                 (let ((rc (syscall-direct 54 fd 1 2 pointer 4 0)))
                   (when (< rc 0) (ngit--die "fatal: daemon reuseaddr failed (errno %d)" (- rc)))))))
-          (let ((rc (syscall-direct 49 fd (nl-ffi-memory-address address) 16 0 0 0)))
+          (when ipv6
+            (ngit-native--with-memory (option 4)
+              (let ((value (nl-ffi-memory-address option)))
+                (ptr-write-u32 value 0 1)
+                (syscall-direct 54 fd 41 26 value 4 0))))
+          (let ((rc (syscall-direct 49 fd pointer (if ipv6 28 16) 0 0 0)))
             (if (< rc 0)
                 (progn
                   (ngit-daemon--log
@@ -567,7 +570,7 @@
                   (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
               (ngit-daemon--handle conn base strict folders enabled export-all
                                    relaxed init-timeout timeout))
-          (ngit-daemon--listen (or (nreverse listen) '("0.0.0.0"))
+          (ngit-daemon--listen (or (nreverse listen) '("0.0.0.0" "::"))
                                port reuse pid-file base strict folders enabled export-all
                                relaxed init-timeout timeout max-connections))))))
 
