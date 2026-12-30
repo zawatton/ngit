@@ -120,8 +120,15 @@ networking disabled and image pulls disabled.
   each client's signatures, check dual signature headers and mergetags, and
   run both receivers over smart HTTP to check the nonce window and hook
   environment.
-  =test/sign-manual-cases.py= and the nonce tests cover command options and
-  local receive-pack nonce behavior.
+  =test/sign-manual-cases.py= follows the command synopses and tests paired
+  repositories against Git. It compares exit status, both output streams,
+  worktree files, objects, refs, reflogs and staged entries. The cases include
+  message and patch input on stdin, multiple operands, option terminators,
+  bare and linked worktrees, and SHA-256.
+  =test/sign-peer-random.py= compares each step of a command sequence.
+  For a reproducible raw OpenPGP comparison, give both clients' GnuPG
+  processes the same signing clock. The nonce tests cover local receive-pack
+  nonce behavior.
 - =lisp/ngit-tag.el= — tag: listing with filters and sorting, lightweight
   and annotated creation, -f and -d.
 - =lisp/ngit-checkout.el= — work-tree writes (entry.c write_entry with

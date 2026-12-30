@@ -396,7 +396,9 @@ local and smart HTTP transports. Local receive-pack sessions require the
 nonce advertised in that session. A smart HTTP receive-pack RPC accepts a
 previously advertised and authenticated nonce within =receive.certNonceSlop=
 seconds. =receive-pack --advertise-refs= and =--stateless-rpc= expose the
-receive-pack protocol for an HTTP frontend.
+receive-pack protocol for an HTTP frontend. OpenPGP signatures and raw
+verification records can vary with the signing time, including when two
+clients sign identical commit data.
 
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
