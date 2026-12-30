@@ -134,6 +134,20 @@ own search diagnostics."
                (t (ngit-merge-rename--content repo path b o th ol tl depth)))))
     (if details result (car result))))
 
+(defun ngit-merge-rename--split-peer (repo destination side original renames identities ol tl depth)
+  "Return the other side of a split rename at DESTINATION.
+A distinct rename arriving at the destination must first merge any edits
+from its own source. A plain addition has no source to merge."
+  (let* ((entry (aref (gethash destination original) side))
+         (identity (and entry (not ngit-merge-recursive-order)
+                        (gethash (car (rassoc destination renames)) identities))))
+    (if identity
+        (ngit-merge--copy
+         (ngit-merge-rename--merged repo destination (aref identity 0)
+                                   (aref identity 1) (aref identity 2) ol tl depth)
+         destination)
+      entry)))
+
 (defun ngit-merge-rename--identity (original source left right)
   "Normalize SOURCE from immutable ORIGINAL records and both rename maps.
 Return [BASE OURS THEIRS REPLACEMENT-OURS REPLACEMENT-THEIRS OURS-DEST
@@ -235,11 +249,11 @@ consume a source even when two different sources meet at one destination."
               (dolist (rec (list orec trec))
                 (ngit-merge-rename--clear rec)
                 (aset rec 5 t) (aset rec 7 'path-conflict))
-              ;; Opposite-side entries at either destination are independent
-              ;; additions.  Let the ordinary merge handle their collisions.
+              ;; Let the ordinary merge handle collisions after both
+              ;; identities have incorporated any edits to their sources.
               (aset orec 2 (ngit-merge--copy merged od))
-              (aset orec 3 (aref (gethash od original) 3))
-              (aset trec 2 (aref (gethash td original) 2))
+              (aset orec 3 (ngit-merge-rename--split-peer repo od 3 original right identities ol tl depth))
+              (aset trec 2 (ngit-merge-rename--split-peer repo td 2 original left identities ol tl depth))
               (aset trec 3 (ngit-merge--copy theirs-merged td))
               (when (and ngit-merge-recursive-order (= depth 0))
                 (let (destinations)

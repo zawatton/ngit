@@ -71,6 +71,26 @@ def fixture(root, name):
         packet.unlink()
         return repo
 
+    if name == "split-rename-shares-destination":
+        for path in ("left-source", "right-source"):
+            write(repo, path, "".join(f"{path} {line}\n" for line in range(12)).encode())
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "sources")
+        git(repo, "switch", "-qc", "side")
+        git(repo, "mv", "left-source", "shared")
+        source = repo / "right-source"
+        source.write_bytes(source.read_bytes().replace(b"right-source 6", b"edited on side"))
+        git(repo, "commit", "-qam", "rename one and edit the other")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "left-source", "left")
+        git(repo, "mv", "right-source", "shared")
+        git(repo, "commit", "-qm", "split rename and overlapping rename")
+        for first, second in (("main", "side"), ("side", "main")):
+            oid = git(repo, "commit-tree", f"{first}^{{tree}}", "-p", first, "-p", second,
+                      "-m", f"retain {first} tree").strip().decode()
+            git(repo, "branch", f"cross-{first}", oid)
+        return repo
+
     if name == "subtree-marker-paths":
         write(repo, "a", b"only base and side\n")
         write(repo, "café", b"shared root file\n")
@@ -903,6 +923,9 @@ def cases():
                ("merge-subtree", "base", "--", "HEAD", "side"), (("update-index", "--refresh"),))
     yield Case("merge-subtree-refuses-staged", "dirty",
                ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
+    yield Case("tree-split-rename-shares-destination", "split-rename-shares-destination",
+               ("merge-tree", "--stdin", "-z"),
+               stdin=b"main side\nside main\ncross-main cross-side\ncross-side cross-main\n")
     yield Case("merge-index-renamed-add-add-without-empty-blob", "two-source-renames-unmerged",
                ("merge-index", "-o", "-q", "git-merge-one-file", "-a"))
     yield Case("recursive-two-renames-share-destination", "two-source-renames",
