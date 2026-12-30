@@ -86,7 +86,18 @@
                (status (car verified))
                (status-text (concat (or (nth 1 verified) "")
                                     (or (nth 2 verified) "")))
-               (signer (nth 3 verified)) (key nil))
+               (signer (nth 3 verified)) (key nil)
+               (slop (max 0 (or (ngit-config-int repo "receive.certNonceSlop" 0) 0)))
+               (cert-stamp (and cert-nonce
+                                (string-match "\\`\\([0-9]+\\)-" cert-nonce)
+                                (string-to-number (match-string 1 cert-nonce))))
+               (now-date (progn (require 'ngit-commit) (ngit--now-date)))
+               (now-stamp (and (string-match "\\`\\([0-9]+\\)" now-date)
+                               (string-to-number (match-string 1 now-date))))
+               (nonce-status
+                (cond ((equal cert-nonce nonce) "OK")
+                      ((and (> slop 0) cert-stamp now-stamp
+                            (<= (abs (- now-stamp cert-stamp)) slop)) "SLOP"))))
           (when (string-match "\\`pusher \\(SHA256:[^ ]+\\) " payload)
             (setq key (match-string 1 payload)))
           (dolist (line (split-string (or status-text "") "\n" t))
@@ -95,7 +106,7 @@
               (setq key (match-string 1 line) signer (match-string 2 line)))
              ((string-match "Good .*signature for \\(.+\\) with [^ ]+ key \\(.*\\)\\'" line)
               (setq signer (match-string 1 line) key (match-string 2 line)))))
-          (unless (and (zerop status) (equal cert-nonce nonce))
+          (unless (and (zerop status) nonce-status)
             (when (nth 2 verified)
               (ngit-native-write-stderr (nth 2 verified)))
             (ngit--die "fatal: push certificate signature or nonce verification failed"))
@@ -106,7 +117,7 @@
                         (concat "GIT_PUSH_CERT_KEY=" (or key ""))
                         "GIT_PUSH_CERT_STATUS=G"
                         (concat "GIT_PUSH_CERT_NONCE=" cert-nonce)
-                        "GIT_PUSH_CERT_NONCE_STATUS=OK"))))
+                        (concat "GIT_PUSH_CERT_NONCE_STATUS=" nonce-status)))))
         (setq packets command-lines first t)))
     (unless push-cert (setq ngit-receive--push-cert-env nil))
     (dolist (packet packets)

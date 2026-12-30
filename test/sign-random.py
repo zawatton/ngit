@@ -282,6 +282,8 @@ def one(seed, case, ngit, keep):
             init_remote.append("--object-format=sha256")
         run(init_remote + [remote], top, env)
         run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "test-seed"], top, env)
+        run(["git", "--git-dir", remote, "config", "receive.certNonceSlop",
+             str(rng.choice([0, 1, 30]))], top, env)
         run(["git", "--git-dir", remote, "config", "gpg.program", signer], top, env)
         if push_ssh:
             run(["git", "--git-dir", remote, "config", "gpg.format", "ssh"], top, env)
@@ -390,6 +392,8 @@ def one(seed, case, ngit, keep):
             init_receiver.append("--object-format=sha256")
         run(init_receiver + [receiver], top, env)
         run(["git", "--git-dir", receiver, "config", "receive.certNonceSeed", "test-seed"], top, env)
+        run(["git", "--git-dir", receiver, "config", "receive.certNonceSlop",
+             str(rng.choice([0, 1, 30]))], top, env)
         run(["git", "--git-dir", receiver, "config", "gpg.program", signer], top, env)
         if push_ssh:
             run(["git", "--git-dir", receiver, "config", "gpg.format", "ssh"], top, env)
