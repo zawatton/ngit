@@ -32,12 +32,18 @@
 
 (defun ngit-sign--failure (status-text &optional kind)
   "Report a signing failure using the captured signer STATUS-TEXT."
-    (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
-    (ngit-native-write-stderr (if (string-empty-p status-text)
-                                  "(no gpg output)\n"
-                                (concat (string-trim-right status-text "\n") "\n")))
-      (ngit-native-write-stderr "\n")
-      (cond ((eq kind 'commit-tree) (ngit--die-with 1 ""))
+  (let ((missing (and (string-match
+                       "ngit-sign: 1: exec: \\(.*\\): not found" status-text)
+                      (match-string 1 status-text))))
+    (if missing
+        (ngit-native-write-stderr
+         (format "fatal: cannot exec '%s': No such file or directory\nerror: \n" missing))
+      (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
+      (ngit-native-write-stderr (if (string-empty-p status-text)
+                                    "(no gpg output)\n"
+                                  (concat (string-trim-right status-text "\n") "\n")))
+      (ngit-native-write-stderr "\n"))
+    (cond ((eq kind 'commit-tree) (ngit--die-with 1 ""))
             ((eq kind 'tag)
              (ngit-native-write-stderr
               "error: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
@@ -51,7 +57,7 @@
                         (fboundp 'ngit-rebase-reschedule-hint))
                (ngit-rebase-reschedule-hint ngit-sign--rebase-line))
              (ngit--die-with 1 ""))
-            (t (ngit--die-with 128 "fatal: failed to write commit object"))))
+          (t (ngit--die-with 128 "fatal: failed to write commit object")))))
 
 (defun ngit-sign--ssh-default-key (repo)
   "Run REPO's SSH default key command and return a temporary key path."
