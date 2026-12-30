@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import zlib
+from pathlib import Path
 
 _http_fixture_spec = importlib.util.spec_from_file_location(
     "sign_smart_http_fixture", os.path.join(os.path.dirname(__file__), "smart-http-fixture.py"))
@@ -771,6 +772,25 @@ esac
             if observed[0] != observed[1]:
                 failures += 1
                 print("%s rebase cherry-pick amend: Git %r, ngit %r" % (object_format, *observed))
+            os.rmdir(rebase_state)
+            git("-C", repo, "update-ref", "-d", "CHERRY_PICK_HEAD")
+
+            git("-C", repo, "switch", "-q", "one")
+            observed = []
+            for exe in ("git", ngit):
+                failure_env = dict(env, FAIL_SIGN="1")
+                rebase = run([exe, "rebase", "-f", "HEAD^", "-S"], repo, failure_env)
+                files = ("CHERRY_PICK_HEAD", "REBASE_HEAD", "rebase-merge/git-rebase-todo")
+                paths = [Path(repo) / ".git" / name for name in files]
+                state = tuple(path.read_bytes() if path.is_file() else None for path in paths)
+                index = git("-C", repo, "ls-files", "--stage")
+                amend = run([exe, *args], repo, failure_env)
+                observed.append((rebase, state, index, amend))
+                git("-C", repo, "rebase", "--abort")
+            count += 1
+            if observed[0] != observed[1]:
+                failures += 1
+                print("%s signed rebase failure: Git %r, ngit %r" % (object_format, *observed))
     return count, failures
 
 
