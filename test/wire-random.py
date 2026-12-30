@@ -355,6 +355,58 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def remote_fetch_jobs_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home, WIRE_GIT=git)
+    helper = os.path.join(root, "worker")
+    with open(helper, "w", encoding="utf-8") as stream:
+        stream.write("""#!/bin/sh
+case "$2" in
+one)
+    touch "$WIRE_SYNC/one"
+    remaining=300
+    until test -f "$WIRE_SYNC/three"; do
+        remaining=$((remaining - 1))
+        test "$remaining" -gt 0 || exit 88
+        sleep .01
+    done
+    touch "$WIRE_SYNC/witness"
+    ;;
+three) touch "$WIRE_SYNC/three" ;;
+esac
+exec "$WIRE_GIT" upload-pack "$1"
+""")
+    os.chmod(helper, 0o755)
+    remotes = ("one", "two", "three")
+    barrier = rng.choice([False, True])
+    quiet = barrier or rng.choice([False, True])
+    jobs = rng.choice(["0", "2"]) if barrier else rng.choice(["1", "2"])
+    values = {}
+    for remote in remotes:
+        source = os.path.join(root, remote + ".git")
+        if barrier or remote != "two":
+            shutil.copytree(os.path.join(root, "repo.git"), source)
+        values[remote] = f"ext::{helper} {source} {remote}" if barrier else source
+    states = []
+    for executable, folder in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, folder)
+        sync = os.path.join(root, folder + "-sync")
+        os.mkdir(sync)
+        run([git, "config", "protocol.ext.allow", "always"], env, cwd=path).check_returncode()
+        for remote in remotes:
+            run([git, "remote", "add", remote, values[remote]], env, cwd=path).check_returncode()
+        args = ["fetch", "--multiple", "--jobs=" + jobs, "--no-tags", "--no-write-fetch-head"]
+        if quiet:
+            args.append("--quiet")
+        result = run([executable, *args, *remotes], dict(env, WIRE_SYNC=sync), cwd=path)
+        witness = os.path.exists(os.path.join(sync, "witness"))
+        states.append(((result.returncode, result.stdout, result.stderr), directory_snapshot(path), witness))
+    expected, actual = states
+    return (expected == actual and (not barrier or actual[2]),
+            f"fetch jobs={jobs} quiet={quiet} barrier={barrier} witness={actual[2]} "
+            f"Git={expected[0]!r} ngit={actual[0]!r} files_equal={expected[1] == actual[1]}",
+            "fetch-remote-jobs")
+
+
 def fetch_refmap_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     url = "file://" + os.path.join(root, "repo.git")
@@ -929,6 +981,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 97 == 0:
+            return remote_fetch_jobs_case(root, rng, ngit, git, home)
         if seed % 89 == 0:
             return fetch_refmap_case(root, branch, rng, ngit, git, home)
         if seed % 83 == 0:
