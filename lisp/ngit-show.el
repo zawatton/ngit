@@ -308,6 +308,14 @@ marked so that log shows no commit among them; PATHS as in
             (when (ngit-cli-options--known-option-p "show" a)
               (ngit-cli-options--option-error
                "show" a "fatal: unrecognized argument: %s" a)))
+          ;; The revision parser requires full signature option names. Validate
+          ;; them before printing tag metadata or showing the tagged commit.
+          (when (and (not (member a '("--show-signature" "--no-show-signature")))
+                     (seq-some (lambda (name)
+                                 (or (and (> (length a) 2) (string-prefix-p a name))
+                                     (string-prefix-p (concat name "=") a)))
+                               '("--show-signature" "--no-show-signature")))
+            (ngit--die "fatal: unrecognized argument: %s" a))
           (push a opts)
           (when option-value (push option-value opts))
           (cond ((string= a "--graph") (setq graph-option t))
