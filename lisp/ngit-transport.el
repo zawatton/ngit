@@ -155,7 +155,7 @@
 (declare-function ngit-clone-bundle-open "ngit-clone-bundle" (path url))
 (declare-function ngit-clone-bundle-advertise "ngit-clone-bundle" (conn))
 (declare-function ngit-clone-bundle-receive "ngit-clone-bundle" (repo conn wants &optional check))
-(declare-function ngit-clone-bundle-bootstrap "ngit-clone-bundle" (repo uri))
+(declare-function ngit-clone-bundle-bootstrap "ngit-clone-bundle" (repo uri &optional refresh))
 
 (defun ngit-tr--open-bundle (repo url)
   "Return a connection when URL is a local bundle file, else nil."
@@ -1362,7 +1362,7 @@ then lets a repository of another format go on."
   (let (bare branch no-checkout no-local no-hardlinks quiet source dest template no-tags single
         (ngit--shared-mode-fixed 'unset)
         shared references dissociate mirror origin separate ref-format parameters reject-shallow
-        unsupported literal local family sparse bundle-uri
+        unsupported literal local family sparse bundle-uri bundle-settings
         recurse shallow-submodules remote-submodules also-filter jobs
         (ngit-tr--fetch-progress nil)
         (ngit-tr--clone t)
@@ -1646,7 +1646,7 @@ then lets a repository of another format go on."
                  (_bootstrap
                   (when bundle-uri
                     (require 'ngit-clone-bundle)
-                    (ngit-clone-bundle-bootstrap repo bundle-uri)))
+                    (setq bundle-settings (ngit-clone-bundle-bootstrap repo bundle-uri))))
                  (refs (car adv))
                  ;; The repository was made before the server told its
                  ;; object format; record it now, as Git orders the config.
@@ -1783,7 +1783,8 @@ then lets a repository of another format go on."
                 (ngit-config-set repo "extensions.objectformat" nil))
               (ngit-config-set-batch repo (nreverse writes))
               (when (= ngit-hash-raw 32)
-                (ngit-config-set repo "extensions.objectformat" "sha256")))
+                (ngit-config-set repo "extensions.objectformat" "sha256"))
+              (when bundle-settings (ngit-config-set-batch repo bundle-settings)))
             (dolist (ref (nreverse loose-tags))
               (ngit-ref-write repo (car ref) (nth 1 ref)))
             (when packed
@@ -2342,6 +2343,11 @@ A tag that is only the source of a refspec is still followed, as in git."
       (when (and ngit-tr--negotiation-tips (not batch))
         (setq ngit-tr--negotiation-tips
               (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
+      (unless negotiate-only
+        (let ((bundle-uri (ngit-config-get repo "fetch.bundleuri")))
+          (when bundle-uri
+            (require 'ngit-clone-bundle)
+            (ngit-clone-bundle-bootstrap repo bundle-uri t))))
       (cond
        (negotiate-only
         (ngit-tr--fetch-negotiate-only

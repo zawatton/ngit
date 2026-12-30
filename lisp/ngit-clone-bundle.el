@@ -151,8 +151,9 @@ unborn HEAD on the default branch which git assumes."
             (ngit-fatal nil)))
       (ngit-clone-bundle--open-uri repo resolved))))
 
-(defun ngit-clone-bundle--bootstrap-list (repo uri path)
-  "Import the bundles listed in PATH and resolve their URIs against URI."
+(defun ngit-clone-bundle--bootstrap-list (repo uri path &optional since)
+  "Import the bundles listed in PATH and resolve their URIs against URI.
+When SINCE is set, skip entries already covered by that creation token."
   (let* ((config (condition-case nil (ngit--config-parse (ngit--read-file path)) (error nil)))
          (mode (cdr (assoc "bundle.mode" config)))
          (token (equal (cdr (assoc "bundle.heuristic" config)) "creationToken"))
@@ -166,15 +167,21 @@ unborn HEAD on the default branch which git assumes."
               (push (cons (if (stringp creation) (string-to-number creation) 0) (cdr entry))
                     entries)))))
       (setq entries (nreverse entries))
-      (when token (setq entries (sort entries (lambda (left right) (< (car left) (car right))))))
-      (if (equal mode "any")
+      (when token
+        (when since
+          (setq entries (seq-filter (lambda (entry) (> (car entry) since)) entries)))
+        (setq entries (sort entries (lambda (left right) (< (car left) (car right))))))
+      (cond
+       ((and token since (null entries)) t)
+       ((equal mode "any")
           (seq-some (lambda (entry)
                       (let ((resource (ngit-clone-bundle--open-child repo uri (cdr entry))))
                         (when resource
                           (unwind-protect
                               (ngit-clone-bundle--bootstrap-file repo (car resource))
                             (ngit-clone-bundle--close-uri resource)))))
-                    entries)
+                    entries))
+       (t
         (let (resources pending complete)
           (setq complete (and entries t))
           (unwind-protect
@@ -198,27 +205,33 @@ unborn HEAD on the default branch which git assumes."
                                (setq advanced t)))
                            pending))))
                 (when (and complete (null pending))
-                  (when token
-                    (ngit-config-set-batch
-                     repo (list (cons "fetch.bundlecreationtoken"
-                                      (number-to-string (caar (last entries))))
-                                (cons "fetch.bundleuri" uri))))
-                  t))
-            (dolist (resource resources) (ngit-clone-bundle--close-uri resource))))))))
+                  (if token
+                      (list (cons "fetch.bundleCreationToken"
+                                  (number-to-string (caar (last entries))))
+                            (cons "fetch.bundleuri" uri))
+                    t)))
+            (dolist (resource resources) (ngit-clone-bundle--close-uri resource)))))))))
 
-(defun ngit-clone-bundle-bootstrap (repo uri)
-  "Import the objects and hidden branch tips from bundle URI into REPO."
+(defun ngit-clone-bundle-bootstrap (repo uri &optional refresh)
+  "Import the objects and hidden branch tips from bundle URI into REPO.
+Return any creation-token settings for clone to write.
+With REFRESH, import only newer entries and write their settings now."
   (let ((resource (ngit-clone-bundle--open-uri repo uri)))
     (unwind-protect
-        (progn
+        (let ((imported
+               (when resource
+                 (let* ((path (car resource)) (header (ngit-bundle-header path t)))
+                   (if header (ngit-clone-bundle--bootstrap-file repo path header)
+                     (ngit-clone-bundle--bootstrap-list
+                      repo uri path
+                      (when refresh (ngit-config-int repo "fetch.bundleCreationToken" 0))))))))
           (unless resource
             (ngit-native-write-stderr (format "warning: failed to download bundle from URI '%s'\n" uri)))
-          (unless (and resource
-                       (let* ((path (car resource)) (header (ngit-bundle-header path t)))
-                         (if header (ngit-clone-bundle--bootstrap-file repo path header)
-                           (ngit-clone-bundle--bootstrap-list repo uri path))))
+          (unless imported
             (ngit-native-write-stderr
-             (format "warning: failed to fetch objects from bundle URI '%s'\n" uri))))
+             (format "warning: failed to fetch objects from bundle URI '%s'\n" uri)))
+          (when (consp imported)
+            (if refresh (ngit-config-set-batch repo imported) imported)))
       (when resource (ngit-clone-bundle--close-uri resource)))))
 
 (provide 'ngit-clone-bundle)
