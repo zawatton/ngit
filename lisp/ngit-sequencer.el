@@ -1776,6 +1776,16 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit-hook-setenv (car entry) (cdr entry)))
               (unless (= status 0)
                 (ngit--die-with 1 "error: could not commit staged changes.")))))
+        (let ((hex (ngit-rebase-value repo "stopped-sha")))
+          (when (and hex ngit-rebase-apply-backend
+                     (not (ngit-diff-tree-index repo (ngit-seq-tree repo head))))
+            (ngit--emit (concat "Applying: " (ngit--subject-of repo hex) "\n"
+                                "No changes - did you forget to use 'git add'?\n"
+                                "If there is nothing left to stage, chances are that something else\n"
+                                "already introduced the same changes; you might want to skip this patch.\n"))
+            (let ((ngit-rebase-apply-backend nil))
+              (ngit-seq-conflict-hint repo "am" nil t))
+            (ngit--die-with 1 "")))
         ;; An empty pick halted by --empty=stop is dropped by continuing.
         (when (ngit-seq-value repo "CHERRY_PICK_HEAD")
           (ngit-ref-delete-state repo "CHERRY_PICK_HEAD")

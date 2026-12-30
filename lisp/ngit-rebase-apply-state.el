@@ -3,6 +3,7 @@
 ;;; Code:
 
 (declare-function ngit--cmd-format-patch-impl "ngit-format-patch" (repo args))
+(defvar ngit--commit-table)
 (declare-function ngit-rebase-command-hex "ngit-sequencer" (line))
 (declare-function ngit-seq-sq-quote "ngit-sequencer" (string))
 (declare-function ngit-seq-commit-object "ngit-sequencer" (repo hex))
@@ -29,10 +30,11 @@
 (defun ngit-rebase-apply-state--mail (repo hex)
   "Return the format-patch mail for HEX, using ngit's patch formatter."
   (require 'ngit-format-patch)
-  (let ((ngit--out nil))
+  (let ((ngit--out nil)
+        (ngit--commit-table (make-hash-table :test 'equal)))
     (ngit--cmd-format-patch-impl repo (list "--stdout" "--keep-subject"
-                                            "--full-index" "-1" hex))
-    (apply #'concat (nreverse ngit--out))))
+                                            "--full-index" "--no-renames" "-1" hex))
+    (apply #'concat (reverse ngit--out))))
 
 (defun ngit-rebase-apply-state--write (directory name data)
   (ngit-write-file (expand-file-name name directory) data))
@@ -57,6 +59,12 @@ OLD-INDEX is the parsed index saved before the patch was applied."
         (let ((hex (ngit-seq-resolve repo (ngit-rebase-command-hex line))))
           (when hex (push hex commits)))))
     (setq commits (nreverse commits))
+    ;; The apply backend's mail series omits commits with no tree change.
+    (setq commits
+          (seq-remove (lambda (hex)
+                        (equal (ngit-seq-parent-tree repo hex)
+                               (ngit-seq-tree repo hex)))
+                      commits))
     (dolist (hex commits)
       (let ((mail (ngit-rebase-apply-state--mail repo hex)))
         (push mail patches)
@@ -74,7 +82,9 @@ OLD-INDEX is the parsed index saved before the patch was applied."
     (let ((i 0))
       (dolist (mail patches)
         (setq i (1+ i))
-        (ngit-rebase-apply-state--write apply-dir (format "%04d" i) mail)))
+        (ngit-rebase-apply-state--write
+         apply-dir (format "%04d" i)
+         (if (< i (length patches)) (concat mail "\n") mail))))
     (let* ((diff-at (string-match "^diff --git " current-mail))
            (tail-at (and diff-at (string-match "^-- \n" current-mail diff-at)))
            (patch-text (if diff-at
@@ -94,17 +104,36 @@ OLD-INDEX is the parsed index saved before the patch was applied."
            (apply-opt (if opts
                           (concat " " (mapconcat #'ngit-seq-sq-quote opts " ") "\n")
                         "")))
-      (let* ((tree (ngit-unhex (ngit--c-tree c)))
-             (entries (vconcat (sort (ngit-rebase-apply-state--tree-entries repo tree "")
-                                     #'ngit--entry-less)))
+      (let* ((parent-tree (ngit-seq-parent-tree repo current))
+             (changed (mapcar (lambda (change) (aref change 0))
+                              (ngit-diff-trees repo (ngit-seq-parent-tree repo current)
+                                               (ngit-seq-tree repo current))))
+             (entries (vconcat
+                       (sort (seq-filter (lambda (entry)
+                                           (member (aref entry 0) changed))
+                                         (ngit-rebase-apply-state--tree-entries
+                                          repo parent-tree ""))
+                             #'ngit--entry-less)))
              (root (ngit-ct-new)))
         (ngit-ct-update repo root entries)
-        (let ((index-bytes (ngit-index-bytes repo old-index entries root)))
+        (let ((index-template (copy-sequence old-index)))
+          (aset index-template 8 nil)
+          (aset index-template 9 nil)
+          (let ((index-bytes (ngit-index-bytes repo index-template entries root)))
       (dolist (pair
                (list (cons "abort-safety" (concat head "\n"))
+                     (cons "allow_rerere_autoupdate"
+                           (or (ngit--read-file
+                                (expand-file-name "allow_rerere_autoupdate" merge-dir))
+                               (ngit--read-file
+                                (expand-file-name "allow_rerere_autoupdate" apply-dir)) ""))
                      (cons "apply-opt" apply-opt)
                      (cons "author-script" author-script)
-                     (cons "final-commit" (concat (ngit--subject-of repo current) "\n"))
+                     (cons "final-commit"
+                           (let ((message (concat (ngit--subject-of repo current) "\n")))
+                             (if signoff
+                                 (ngit-trailer-callers-signoff repo message)
+                               message)))
                      (cons "head-name" head-name)
                      (cons "keep" "f\n")
                      (cons "last" (format "%d\n" (length commits)))
@@ -118,11 +147,40 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                      (cons "quiet" "f\n")
                      (cons "quoted-cr" "")
                      (cons "rebasing" "")
+                     (cons "rerere-autoupdate"
+                           (if (equal (or (ngit--read-file
+                                           (expand-file-name "allow_rerere_autoupdate" merge-dir))
+                                          (ngit--read-file
+                                           (expand-file-name "allow_rerere_autoupdate" apply-dir)))
+                                      "--rerere-autoupdate\n")
+                               "t\n" ""))
+                     (cons "rewritten"
+                           (let* ((completed
+                                   (seq-remove (lambda (hex) (equal hex current))
+                                               (delq nil
+                                                     (mapcar
+                                                      (lambda (line)
+                                                        (when (string-prefix-p "pick " line)
+                                                          (ngit-rebase-command-hex line)))
+                                                      (split-string done "\n" t)))))
+                                  (rewritten nil) (cursor head))
+                             (dolist (_ completed)
+                               (when cursor
+                                 (push cursor rewritten)
+                                 (let ((parents (ngit-commit-parents repo cursor)))
+                                   (setq cursor (car parents)))))
+                             (setq rewritten (nreverse rewritten))
+                             (mapconcat (lambda (old)
+                                          (concat old " " (or (pop rewritten) "") "\n"))
+                                        completed "")))
                      (cons "scissors" "")
                      (cons "sign" (if signoff "t\n" "f\n"))
+                     (cons "signoff" (if signoff "--signoff\n" ""))
                      (cons "threeway" "t\n")
                      (cons "utf8" "t\n")))
-        (ngit-rebase-apply-state--write apply-dir (car pair) (cdr pair))))))
+        (unless (and (string-empty-p (cdr pair))
+                     (member (car pair) '("rewritten" "signoff")))
+          (ngit-rebase-apply-state--write apply-dir (car pair) (cdr pair))))))))
     ;; The regular sequencer accessors resolve rebase-merge paths through the
     ;; apply state directory while an apply-backend rebase is stopped.
     (when (file-directory-p merge-dir)
