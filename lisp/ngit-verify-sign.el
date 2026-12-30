@@ -398,8 +398,8 @@ When RAW is non-nil, emit the machine status to stderr."
           (setq format (if (equal arg "--format") (pop args) (substring arg 9)))
           (unless format
             (ngit-cli-options--missing-option-value command "--format")))
-         ((equal arg "--") (setq names (append (reverse args) names) args nil))
-         ((string-prefix-p "-" arg)
+         ((ngit--option-stop-p arg) (setq names (append (reverse args) names) args nil))
+         ((and (string-prefix-p "-" arg) (not (equal arg "-")))
           (or (ngit-cli-options--option-error command arg "error: unknown option '%s'" arg)
               (ngit--die "error: unknown option '%s'" arg)))
          (t (push arg names)))))
