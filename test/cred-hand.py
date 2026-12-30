@@ -163,6 +163,82 @@ CASES["http-backend"].extend(
                            ("bare HEAD", "/repo/HEAD"), ("linked HEAD", "/linked/HEAD"))
 )
 
+# Cover the same synopsis from different argument and request boundaries.
+CASES["credential"].extend(
+    (f"{action} with {fixture} record", action, fixture)
+    for action in ("fill", "approve", "reject")
+    for fixture in ("request", "host", "protocol", "blank", "duplicate-user", "skip-field", "crlf")
+)
+CASES["credential-store"].extend(
+    (f"{action} using {name}", f"{option} {action}", "secret")
+    for action in ("get", "erase", "store")
+    for name, option in (
+        ("prefix assignment", "--f=seeded"),
+        ("relative path with dot", "--file ./seeded"),
+        ("absolute path", "--file={case}/seeded"),
+        ("second existing file", "--file new --file seeded"),
+        ("second missing file", "--file seeded --file=new"),
+    )
+)
+CASES["credential-cache"].extend(
+    (f"{action} with timeout argument {timeout}",
+     f"--timeout {timeout} --socket {{case}}/absent/socket {action}", "request")
+    for action in ("get", "erase", "exit")
+    for timeout in ("+1", "00", "0002", "2147483647", "seconds", "1.5")
+)
+CASES["credential-cache--daemon"].extend(
+    (f"{label}: {socket_name}", f"{flags} {socket}".strip(), "")
+    for label, flags in (
+        ("positional socket", ""),
+        ("debug socket", "--debug"),
+        ("abbreviated debug socket", "--de"),
+        ("negative debug socket", "--no-debug"),
+        ("overridden debug socket", "--debug --no-debug"),
+        ("socket after option terminator", "--"),
+    )
+    for socket_name, socket in (
+        ("relative name", "socket"),
+        ("current directory", "."),
+        ("explicitly relative path", "./socket"),
+        ("nested relative path", "cache/socket"),
+        ("UTF-8 directory", "日本語/socket"),
+        ("parent-relative path", "../socket"),
+        ("empty socket argument", "{empty_arg}"),
+        ("option-looking socket name", "--socket-name"),
+    )
+)
+CASES["http-fetch"].extend(
+    (f"{name} from {label}", f"{flags} {target} {{url}}", "")
+    for name, flags in (
+        ("verbose tree", "-v -t"),
+        ("verbose commit", "-v -c"),
+        ("tree with recovery", "-t --recover"),
+        ("commit with recovery", "-c --recover"),
+        ("write tree to ref", "-t -w heads/tree"),
+        ("write commit to ref", "-c -w heads/commit"),
+    )
+    for label, target in (("tip", "{oid}"), ("parent", "{parent}"), ("named branch", "refs/heads/main"))
+)
+CASES["http-backend"].extend(
+    (f"{method} on {path}", "", f"cgi-resource:{method}:{path}")
+    for method in ("GET", "HEAD")
+    for path in (
+        "/repo/info/refs", "/repo/objects/info/alternates", "/repo/objects/info/http-alternates",
+        "/repo/objects/info/missing", "/repo/objects/not-an-object", "/empty/HEAD",
+        "/empty/info/refs", "/empty/objects/info/packs",
+    )
+)
+CASES["http-backend"].extend(
+    (f"{method} discovery for {service} protocol {version}", "", f"cgi-discovery:{method}:{service}:{version}")
+    for service in ("upload-pack", "receive-pack")
+    for method in ("GET", "HEAD")
+    for version in (0, 1, 2)
+)
+CASES["http-backend"].extend(
+    (f"{method} on info/refs", "", f"cgi-resource:{method}:/repo/info/refs")
+    for method in ("POST", "DELETE", "TRACE", "PATCH")
+)
+
 INPUTS = {
     "": b"", "blank": b"\n", "request": REQUEST, "secret": SECRET,
     "host": b"host=fixture.invalid\n\n", "protocol": b"protocol=https\n\n",
@@ -172,6 +248,9 @@ INPUTS = {
     "malformed": b"protocol=https\ninvalid line\nhost=fixture.invalid\n",
     "empty-pass": SECRET.replace(b"fictional-pass", b""),
     "seeded-password": SECRET.replace(b"fictional-pass", b"fictional-old"),
+    "duplicate-user": SECRET.replace(b"username=sample", b"username=other\nusername=sample"),
+    "skip-field": SECRET.replace(b"host=", b"unknown=value\nhost="),
+    "crlf": SECRET.replace(b"\n", b"\r\n"),
     "token": TOKEN, "token-other": TOKEN.replace(b"fixture-actual", b"fixture-other"),
 }
 
@@ -273,6 +352,10 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
         if fixture.startswith("cgi-resource:"):
             _, method, resource = fixture.split(":", 2)
             env.update(REQUEST_METHOD=method, PATH_INFO=resource)
+        elif fixture.startswith("cgi-discovery:"):
+            _, method, service, version = fixture.split(":")
+            env.update(REQUEST_METHOD=method, QUERY_STRING="service=git-" + service,
+                       HTTP_GIT_PROTOCOL="version=" + version, REMOTE_USER="fixture")
         if fixture == "cgi-unexported":
             env.pop("GIT_HTTP_EXPORT_ALL")
         elif fixture == "cgi-translated":
