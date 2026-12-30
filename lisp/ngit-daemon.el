@@ -91,20 +91,36 @@
           (ngit-transport-close conn))
         (and bytes (apply #'concat (nreverse bytes)))))))
 
+(defun ngit-daemon--sanitize-host-field (value)
+  "Remove directory separators and normalize the dots in VALUE."
+  (string-trim (replace-regexp-in-string "\\.+" "." (string-replace "/" "" value))
+               "\\." "\\."))
+
 (defun ngit-daemon--interpolate (format path metadata)
   "Expand the daemon path FORMAT for PATH and the request's METADATA."
-  (let* ((hostfield (and (string-match "\\`host=\\([^\0]*\\)" metadata)
-                         (match-string 1 metadata)))
-         (host (car (split-string (or hostfield "") ":")))
-         (port (cadr (split-string (or hostfield "") ":")))
-         (host (and host (string-match-p "\\`[A-Za-z0-9.][A-Za-z0-9._-]*\\'" host)
-                    (downcase host)))
-         directory-entry address canonical)
-    (unless host (error "access denied or repository not exported: %s" path))
+  (let* ((end (string-search "\0" metadata))
+         (hostfield (substring metadata 5 end))
+         (colon (cl-position ?: hostfield :from-end t))
+         (close (and (string-prefix-p "[" hostfield) (string-search "]" hostfield)))
+         (host (cond (close (substring hostfield 1 close))
+                     (colon (substring hostfield 0 colon))
+                     (t hostfield)))
+         (port (if (and colon (or (null close) (> colon close)))
+                   (substring hostfield (1+ colon))
+                 ""))
+         (host (downcase (ngit-daemon--sanitize-host-field host)))
+         (port (ngit-daemon--sanitize-host-field port))
+         address canonical)
     (when (string-match-p "%\\(?:IP\\|CH\\)" format)
-      (setq directory-entry (split-string (or (ngit-daemon--lookup "ahostsv4" host) "") nil t)
-            address (car directory-entry)
-            canonical (nth 2 directory-entry)))
+      (cond
+       ((string-match-p "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$" host)
+        (setq address host canonical host))
+       ((string-search ":" host) (setq address "0.0.0.0" canonical host))
+       ((not (string-empty-p host))
+        (let ((entry (split-string (or (ngit-daemon--lookup "hosts" host) "") nil t)))
+          (when entry
+            (setq address (if (string-search ":" (car entry)) "0.0.0.0" (car entry))
+                  canonical (cadr entry)))))))
     (replace-regexp-in-string
      "%\\(?:CH\\|IP\\|[HPD%]\\)"
      (lambda (code)
@@ -112,7 +128,7 @@
          ("%H" host)
          ("%CH" (or canonical host))
          ("%IP" (or address ""))
-         ("%P" (if (and port (string-match-p "\\`[0-9]+\\'" port)) port ""))
+         ("%P" port)
          ("%D" path)
          (_ "%")))
      format t t)))
@@ -166,7 +182,7 @@
       (error "access denied or repository not exported: %s" raw))
     (let ((candidate
            (cond (user-path (ngit-daemon--user-directory raw))
-                 (ngit-daemon--interpolated-path
+                 ((and ngit-daemon--interpolated-path (string-prefix-p "host=" metadata t))
                   (ngit-daemon--interpolate ngit-daemon--interpolated-path raw metadata))
                  (base (concat (directory-file-name ngit-daemon--base-path) raw))
                  (t raw))))
@@ -180,7 +196,7 @@
           (if (and base (not user-path) (file-exists-p raw)
                    (not (ngit-daemon--inside-p base (file-truename raw))))
               (signal 'ngit-daemon-unreachable-path nil)
-            (when (and ngit-daemon--verbose candidate (not (file-exists-p candidate)))
+            (when candidate
               (ngit-daemon--log (format "'%s' does not appear to be a git repository" candidate)))
             (error "access denied or repository not exported: %s" raw))))))
 
