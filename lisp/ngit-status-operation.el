@@ -8,12 +8,13 @@
   (let ((file (expand-file-name name directory)))
     (when (file-exists-p file) (ngit--read-file file))))
 
-(defun ngit-status-rebase--commands (directory name)
-  (let ((lines (split-string (or (ngit-status-rebase--read directory name) "") "\n" t))
+(defun ngit-status-rebase--commands (repo directory name)
+  (let ((comment (or (and (require 'ngit-editor nil t) (ngit-editor-comment repo)) "#"))
+        (lines (split-string (or (ngit-status-rebase--read directory name) "") "\n" t))
         (commands nil))
     (dolist (line lines (nreverse commands))
       (let ((line (string-trim line)))
-        (unless (or (string-empty-p line) (string-prefix-p "#" line))
+        (unless (or (string-empty-p line) (string-prefix-p comment line))
           (push line commands))))))
 
 (defun ngit-status-rebase--emit-command (repo line)
@@ -43,8 +44,8 @@
       (ngit--emit (if interactive "interactive rebase in progress" "rebase in progress")
                   (if onto (concat "; onto " onto) "") "\n"))
     (when interactive
-      (let* ((done (ngit-status-rebase--commands directory "done"))
-             (todo (ngit-status-rebase--commands directory "git-rebase-todo"))
+      (let* ((done (ngit-status-rebase--commands repo directory "done"))
+             (todo (ngit-status-rebase--commands repo directory "git-rebase-todo"))
              (completed (length done))
              (remaining (length todo)))
         (unless done (ngit--emit "No commands done.\n"))
