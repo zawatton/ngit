@@ -2,19 +2,22 @@
 
 (require 'ngit-transport-process)
 (require 'ngit-config)
+(require 'ngit-write)
 
 (declare-function ngit-ident "ngit-commit" (repo who &optional allow-default))
 (declare-function ngit--split-ident "ngit-cli" (ident))
 (declare-function ngit-tr--pkt "ngit-transport" (text))
 
+(defun ngit-push-certificate--program (repo format)
+  (pcase format
+    ("openpgp" (or (ngit-config-get repo "gpg.openpgp.program")
+                   (ngit-config-get repo "gpg.program") "gpg"))
+    ("x509" (or (ngit-config-get repo "gpg.x509.program") "gpgsm"))
+    (_ (ngit--die "fatal: unsupported push signing format '%s'" format))))
+
 (defun ngit-push-certificate--signature (repo body key)
   (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
-         (program (pcase format
-                    ("openpgp" (or (ngit-config-get repo "gpg.openpgp.program")
-                                   (ngit-config-get repo "gpg.program") "gpg"))
-                    ("x509" (or (ngit-config-get repo "gpg.x509.program") "gpgsm"))
-                    (_ (ngit--die "fatal: unsupported push signing format '%s'" format))))
-         (executable (ngit-transport--executable program))
+         (executable (ngit-transport--executable (ngit-push-certificate--program repo format)))
          (directory (make-temp-file "ngit-push-sign-" t))
          (input (expand-file-name "certificate" directory))
          (output (expand-file-name "signature" directory))
@@ -55,6 +58,102 @@
      (mapcar (lambda (line) (ngit-tr--pkt (concat line "\n")))
              (split-string (string-remove-suffix "\n" (concat body signature)) "\n" nil))
      (list (ngit-tr--pkt "push-cert-end\n")))))
+
+(defun ngit-push-certificate-nonce (repo seed)
+  "Return a timestamped nonce scoped to the repository and configured SEED."
+  (let* ((stamp (number-to-string (floor (float-time))))
+         (input (ngit-refname-bytes (concat (ngit-repo-gitdir repo) ":" stamp)))
+         (key (ngit-refname-bytes seed))
+         (inner (make-string 64 #x36))
+         (outer (make-string 64 #x5c)))
+    (when (> (length key) 64)
+      (setq key (secure-hash 'sha1 key nil nil t)))
+    (dotimes (i (length key))
+      (aset inner i (logxor (aref inner i) (aref key i)))
+      (aset outer i (logxor (aref outer i) (aref key i))))
+    (concat stamp "-"
+            (secure-hash 'sha1 (concat outer (secure-hash 'sha1 (concat inner input) nil nil t))))))
+
+(defun ngit-push-certificate-decode (lines)
+  "Separate an incoming certificate's headers, updates and detached signature."
+  (let* ((separator (cl-position "" lines :test #'equal))
+         (signature (cl-position-if
+                     (lambda (line)
+                       (member line '("-----BEGIN PGP SIGNATURE-----" "-----BEGIN SIGNED MESSAGE-----")))
+                     lines))
+         (headers (and separator (cl-subseq lines 1 separator)))
+         (nonce (seq-find (lambda (line) (string-prefix-p "nonce " line)) headers)))
+    (unless (and (equal (car lines) "certificate version 0.1")
+                 separator signature (> signature separator)
+                 (seq-some (lambda (line) (string-prefix-p "pusher " line)) headers))
+      (ngit--die "fatal: invalid push certificate"))
+    (list :signed-data (mapconcat (lambda (line) (concat line "\n"))
+                                  (cl-subseq lines 0 signature) "")
+          :signature (mapconcat (lambda (line) (concat line "\n")) (nthcdr signature lines) "")
+          :commands (cl-subseq lines (1+ separator) signature)
+          :options (delq nil (mapcar (lambda (line)
+                                      (when (string-prefix-p "push-option " line) (substring line 12)))
+                                    headers))
+          :nonce (and nonce (substring nonce 6)))))
+
+(defun ngit-push-certificate--verify (repo data signature)
+  "Return the signature status, key and signer reported by GPG."
+  (let* ((format (if (string-prefix-p "-----BEGIN PGP" signature) "openpgp" "x509"))
+         (program (ngit-push-certificate--program repo format))
+         (directory (make-temp-file "ngit-push-verify-" t))
+         (input (expand-file-name "certificate" directory))
+         (signature-file (expand-file-name "signature" directory))
+         (status-file (expand-file-name "status" directory))
+         status)
+    (unwind-protect
+        (progn
+          (ngit-write-file input data)
+          (ngit-write-file signature-file signature)
+          (condition-case nil
+              (ngit-transport-run-command
+               (list "/bin/sh" "-c" "out=$1; shift; exec \"$@\" >\"$out\" 2>/dev/null"
+                     "ngit-verify" status-file (ngit-transport--executable program)
+                     "--status-fd=1" "--verify" signature-file input)
+               process-environment default-directory nil)
+            (ngit-fatal nil))
+          (setq status (if (file-exists-p status-file) (ngit--read-file status-file) "")))
+      (ngit-delete-directory directory t))
+    (let (key signer)
+      (when (string-match "^\\[GNUPG:\\] \\(GOODSIG\\|BADSIG\\|EXPSIG\\|EXPKEYSIG\\|REVKEYSIG\\) \\([^ ]+\\) \\(.*\\)$" status)
+        (setq key (match-string 2 status) signer (match-string 3 status)))
+      (list
+       (cond ((string-match-p "^\\[GNUPG:\\] BADSIG " status) "B")
+             ((string-match-p "^\\[GNUPG:\\] REVKEYSIG " status) "R")
+             ((string-match-p "^\\[GNUPG:\\] EXPKEYSIG " status) "Y")
+             ((string-match-p "^\\[GNUPG:\\] EXPSIG " status) "X")
+             ((string-match-p "^\\[GNUPG:\\] VALIDSIG " status)
+              (if (string-match-p "^\\[GNUPG:\\] TRUST_\\(ULTIMATE\\|FULLY\\) " status) "G" "U"))
+             (t "E"))
+       key signer))))
+
+(defun ngit-push-certificate-hook-env (repo certificate quarantine expected-nonce)
+  "Verify CERTIFICATE and expose its blob and status to receive-pack hooks."
+  (let* ((signed-data (plist-get certificate :signed-data))
+         (signature (plist-get certificate :signature))
+         (nonce (plist-get certificate :nonce))
+         (nonce-status (cond ((not nonce) "MISSING")
+                             ((not expected-nonce) "UNSOLICITED")
+                             ((equal nonce expected-nonce) "OK")
+                             (t "BAD")))
+         (verified (ngit-push-certificate--verify repo signed-data signature))
+         (store (file-name-as-directory quarantine))
+         (loose (copy-sequence repo))
+         (ngit--alternate-stores (make-hash-table :test 'equal)))
+    (aset loose 3 nil)
+    (aset loose 5 store)
+    (puthash store nil ngit--alternate-stores)
+    (list (concat "GIT_PUSH_CERT=" (ngit-hex (ngit-write-object loose "blob"
+                                                               (concat signed-data signature))))
+          (concat "GIT_PUSH_CERT_STATUS=" (car verified))
+          (concat "GIT_PUSH_CERT_KEY=" (nth 1 verified))
+          (concat "GIT_PUSH_CERT_SIGNER=" (nth 2 verified))
+          (concat "GIT_PUSH_CERT_NONCE=" expected-nonce)
+          (concat "GIT_PUSH_CERT_NONCE_STATUS=" nonce-status))))
 
 (provide 'ngit-push-certificate)
 ;;; ngit-push-certificate.el ends here

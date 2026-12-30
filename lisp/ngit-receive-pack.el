@@ -69,10 +69,26 @@
       (ngit--die "fatal: expected receive-pack flush packet"))
     (nreverse lines)))
 
+(declare-function ngit-push-certificate-nonce "ngit-push-certificate" (repo seed))
+(declare-function ngit-push-certificate-decode "ngit-push-certificate" (lines))
+(declare-function ngit-push-certificate-hook-env "ngit-push-certificate"
+                  (repo certificate quarantine expected-nonce))
+
 (defun ngit-receive--commands (conn)
-  (let ((first t) caps commands shallow
-        (seen (make-hash-table :test 'equal)))
-    (dolist (packet (ngit-receive--read-lines conn))
+  (let ((first t) caps commands shallow certificate
+        (packets (ngit-receive--read-lines conn))
+        (seen (make-hash-table :test 'equal)) shallow-lines)
+    (while (and packets (string-prefix-p "shallow " (car packets)))
+      (push (pop packets) shallow-lines))
+    (when (and packets (string-prefix-p "push-cert\0" (car packets)))
+      (require 'ngit-push-certificate)
+      (setq caps (split-string (substring (pop packets) 10) " " t))
+      (let ((end (cl-position "push-cert-end" packets :test #'equal)))
+        (unless (and end (= (1+ end) (length packets)))
+          (ngit--die "fatal: unterminated push certificate"))
+        (setq certificate (ngit-push-certificate-decode (cl-subseq packets 0 end))
+              packets (plist-get certificate :commands))))
+    (dolist (packet (nconc (nreverse shallow-lines) packets))
       (if (and first (string-prefix-p "shallow " packet))
           (let ((oid (substring packet 8)))
             (unless (ngit-hex-p oid ngit-hash-hex)
@@ -102,7 +118,7 @@
                         ref)
                   commands))
           (setq first nil))))
-    (list caps (nreverse commands) (delete-dups (nreverse shallow)))))
+    (list caps (nreverse commands) (delete-dups (nreverse shallow)) certificate)))
 
 (define-error 'ngit-receive-early-eof "eof before pack header was fully read")
 
@@ -664,7 +680,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
         (if (null new-shallow)
             (ngit-receive--publish repo commands)
           (let* ((before (ngit-shallow-oids repo))
-                 (after (delete-dups (append before new-shallow)))
+                 (after (delete-dups (append before new-shallow nil)))
                  (lock (ngit-repo-lock repo (ngit-shallow-file repo))))
             (unwind-protect
                 (progn
@@ -701,7 +717,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
      (t (let ((failure (ngit-receive--transaction repo commands t)))
           (mapcar (lambda (_reason) failure) reasons))))))
 
-(defun ngit-receive--apply (repo commands caps rules options)
+(defun ngit-receive--apply (repo commands caps rules options certificate expected-nonce)
   (let* ((ngit-receive--shallow-by-ref nil)
          (ngit-receive--blocked-shallow nil)
          (objects (file-name-as-directory (ngit--objects-dir repo)))
@@ -747,6 +763,10 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                      (not (ngit-config-bool repo "receive.shallowUpdate" nil)))
             (setq ngit-receive--blocked-shallow ngit-receive--shallow-by-ref
                   ngit-receive--shallow-by-ref nil))
+          (when (and certificate (equal unpack "ok"))
+            (setq env (append (ngit-push-certificate-hook-env
+                               repo certificate quarantine expected-nonce)
+                              env)))
           (setq reasons
                 (cond
                  ((not (equal unpack "ok"))
@@ -941,6 +961,10 @@ Verify incoming objects before publishing reference transactions."
                                                     (ngit--die "fatal: hideRefs requires a value"))
                                                   (string-trim-right value "/+"))))
                                          (ngit-config-entries repo)))))
+         (nonce-seed (ngit-config-get repo "receive.certNonceSeed"))
+         (nonce (when (and nonce-seed (not (string-empty-p nonce-seed)))
+                  (require 'ngit-push-certificate)
+                  (ngit-push-certificate-nonce repo nonce-seed)))
          (capabilities (list "report-status" "report-status-v2" "delete-refs" "ofs-delta"
                          "side-band-64k" (concat "object-format=" ngit-hash-name)
                          "agent=git/ngit"))
@@ -949,11 +973,13 @@ Verify incoming objects before publishing reference transactions."
       (setq capabilities (append capabilities '("atomic"))))
     (when (ngit-config-bool repo "receive.advertisePushOptions" nil)
       (setq capabilities (append capabilities '("push-options"))))
+    (when nonce (setq capabilities (append capabilities (list (concat "push-cert=" nonce)))))
     (condition-case err
         (ngit-receive--advertise conn repo rules capabilities)
       (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
                (signal (car err) (cdr err)))))
-    (pcase-let ((`(,caps ,commands ,ngit-receive--incoming-shallow) (ngit-receive--commands conn)))
+    (pcase-let ((`(,caps ,commands ,ngit-receive--incoming-shallow ,certificate)
+                 (ngit-receive--commands conn)))
       (when commands
         (when (and (member "atomic" caps) (not (member "atomic" capabilities)))
           (ngit--die "fatal: atomic push was not advertised"))
@@ -971,8 +997,10 @@ Verify incoming objects before publishing reference transactions."
             (dolist (option options)
               (when (or (string-search "\0" option) (string-search "\n" option))
                 (ngit--die "fatal: invalid push option"))))
+          (when (and certificate (not (equal options (plist-get certificate :options))))
+            (ngit--die "fatal: push options in certificate do not match push options"))
           (pcase-let ((`(,unpack ,reasons ,env)
-                       (ngit-receive--apply repo commands caps rules options)))
+                       (ngit-receive--apply repo commands caps rules options certificate nonce)))
             (ngit-receive--report conn caps commands unpack reasons)
             (let (accepted)
               (cl-mapc (lambda (cmd reason)
