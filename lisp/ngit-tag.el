@@ -539,9 +539,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
                              icase filters format column color omit-empty))
      (verify
       (require 'ngit-verify-sign)
-      (ngit-sign--verify-command
-       repo (append (list "--verbose") (and format (list (concat "--format=" format))) names)
-       'tag t))
+      (ngit-sign--verify-names repo names 'tag t nil format t))
      (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog
                           trailers sign-option sign-key)))))
 

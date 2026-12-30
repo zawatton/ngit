@@ -18,25 +18,29 @@
     (and rank required (>= rank required))))
 
 (defun ngit-sign--commit-parts (data)
-  "Return (PAYLOAD SIGNATURE) from signed commit DATA, or nil."
-  (let ((end (string-match "\n\n" data)) (headers nil) (signature nil)
-        (in-signature nil))
+  "Return (PAYLOAD SIGNATURE) for DATA in the current repository hash format."
+  (let ((end (string-match "\n\n" data))
+        (wanted (if (equal ngit-hash-name "sha256") "gpgsig-sha256 " "gpgsig "))
+        headers signature signature-header)
     (when end
       (dolist (line (split-string (substring data 0 end) "\n"))
         (cond
-         ((string-match "\\`gpgsig\\(?:-sha256\\)? \\(.*\\)\\'" line)
-          (setq in-signature t signature (concat (or signature "")
-                                                 (match-string 1 line) "\n")))
-         ((and in-signature (string-prefix-p " " line))
-          (setq signature (concat signature (substring line 1) "\n")))
-         (t (setq in-signature nil) (push line headers))))
+         ((string-prefix-p wanted line)
+          (setq signature-header 'wanted)
+          (push (substring line (length wanted)) signature))
+         ((or (string-prefix-p "gpgsig " line) (string-prefix-p "gpgsig-sha256 " line))
+          (setq signature-header 'other))
+         ((and signature-header (string-prefix-p " " line))
+          (when (eq signature-header 'wanted) (push (substring line 1) signature)))
+         (t (setq signature-header nil) (push line headers))))
       (when signature
         (list (concat (mapconcat #'identity (nreverse headers) "\n")
-                      "\n\n" (substring data (+ end 2))) signature)))))
+                      "\n\n" (substring data (+ end 2)))
+              (concat (mapconcat #'identity (nreverse signature) "\n") "\n"))))))
 
 (defun ngit-sign--tag-parts (data)
   "Return (PAYLOAD SIGNATURE) from signed tag DATA, or nil."
-  (let ((start (string-match "\n-----BEGIN \\(?:PGP\\|SSH\\) SIGNATURE-----\\|\n-----BEGIN SIGNED MESSAGE-----" data)))
+  (let ((start (string-match "\n-----BEGIN \\(?:PGP SIGNATURE\\|PGP MESSAGE\\|SSH SIGNATURE\\|SIGNED MESSAGE\\)-----" data)))
     (when start
       (setq start (1+ start))
       (list (substring data 0 start) (substring data start)))))
@@ -146,7 +150,7 @@
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the verification exit status.
 When RAW is non-nil, emit the machine status to stderr."
-  (ngit-sign--validate-format repo)
+  (ngit-sign--format repo)
   (ngit-sign--validate-min-trust repo)
   (let ((format (ngit-sign--signature-format signature)))
     (if (equal format "ssh")
@@ -181,7 +185,7 @@ When RAW is non-nil, emit the machine status to stderr."
                                  0 1)))
                 (when show-errors (ngit-native-write-stderr error-text))
                 (when raw (ngit-native-write-stderr status-text))
-                (if details (list status status-text error-text nil nil) status)))
+                (if details (list status status-text error-text nil nil fields) status)))
           (dolist (path (list sigpath statuspath errorpath))
             (ngit-native-close path)
             (remhash path ngit-native--sizes)
@@ -216,7 +220,7 @@ When RAW is non-nil, emit the machine status to stderr."
 
 (defun ngit-sign--verification-info (verified)
   "Return grade, diagnostics, signature fields and exit status from VERIFIED."
-  (pcase-let ((`(,status ,status-text ,error-text ,principal ,ssh-grade) verified))
+  (pcase-let ((`(,status ,status-text ,error-text ,principal ,ssh-grade ,gpg-fields) verified))
     (let* ((fields
             (if ssh-grade
                 (let ((fingerprint (and (member ssh-grade '("G" "U"))
@@ -226,7 +230,7 @@ When RAW is non-nil, emit the machine status to stderr."
                   (list ssh-grade (or principal "") (or fingerprint "")
                         (or fingerprint "") ""
                         (pcase ssh-grade ("G" "fully") ("B" "never") (_ "undefined"))))
-              (ngit-sign--gpg-fields (or status-text "")))))
+              (or gpg-fields '("N" "" "" "" "" "undefined")))))
       (append (list (car fields) (or error-text "")) (cdr fields) (list status)))))
 
 (defvar ngit-sign--format-cache nil)
@@ -277,45 +281,67 @@ When RAW is non-nil, emit the machine status to stderr."
                  abbrev (if (string-empty-p signer) "(null)" signer))))
     (ngit--emit "Commit " abbrev " has a good GPG signature by " signer "\n")))
 
-(defun ngit-sign--verify-object (repo name kind verbose raw format &optional tag-command)
-  "Verify signed object NAME of KIND, optionally printing contents and RAW status."
-  (let* ((hex (or (ngit-rev-try repo name)
-                  (ngit--die-with
-                   1 (format "error: %s '%s' not found."
-                             (if (eq kind 'commit) "commit" "tag") name))))
-         (object (ngit-rev-read repo hex))
-         (expected (if (eq kind 'commit) 'commit 'tag)))
-    (unless (eq (car object) expected)
-      (ngit--die-with
-       1 (format "error: %s: cannot verify a non-%s object of type %s."
-                 name expected (car object))))
-    (let* ((data (cdr object))
-           (parts (if (eq kind 'commit) (ngit-sign--commit-parts data)
-                    (ngit-sign--tag-parts data))))
-      (if (not parts)
-          (progn
-            (when (and tag-command verbose (not format)) (ngit--emit data))
-            (when tag-command
-              (ngit-native-write-stderr "error: no signature found\n"))
-            1)
-        (let ((status (ngit-sign--verify-gpg
-                       repo (car parts) (cadr parts) raw (and (not raw) (not format)))))
-          (cond
-           (format
-            (require 'ngit-branch)
-            (ngit--ref-format-validate format)
-            (when (zerop status)
-              (ngit--emit (ngit--ref-format repo name hex format) "\n")))
-           (verbose (ngit--emit (car parts))))
-          status)))))
+(defun ngit-sign--verify-object (repo name kind verbose raw format tag-command)
+  "Return verification status and optional verbose output for NAME in REPO."
+  (let* ((hex (if tag-command
+                  (ngit-resolve-ref repo (concat "refs/tags/" name))
+                (ngit-rev-try repo name)))
+         (object (and hex (ngit-rev-read repo hex)))
+         (expected (if (eq kind 'commit) "commit" "tag")))
+    (cond
+     ((not hex)
+      (ngit-native-write-stderr (format "error: %s '%s' not found.\n" expected name))
+      '(1))
+     ((not (eq (car object) kind))
+      (ngit-native-write-stderr
+       (format "error: %s: cannot verify a non-%s object of type %s.\n"
+               name expected (car object)))
+      '(1))
+     (t
+      (let* ((data (cdr object))
+             (parts (if (eq kind 'commit) (ngit-sign--commit-parts data)
+                      (ngit-sign--tag-parts data))))
+        (if (not parts)
+            (progn
+              (when (eq kind 'tag)
+                (when (and verbose (not format)) (ngit--emit data))
+                (ngit-native-write-stderr "error: no signature found\n"))
+              '(1))
+          (let ((status (ngit-sign--verify-gpg
+                         repo (car parts) (cadr parts) (and raw (not format))
+                         (and (not raw) (not format)))))
+            (when (and format (zerop status))
+              (ngit--emit (ngit--ref-format repo name hex format) "\n"))
+            (list status (and verbose (not format) (car parts))))))))))
 
-(defun ngit-sign--verify-command (repo args kind &optional tag-command)
+(defun ngit-sign--verify-names (repo names kind verbose raw format &optional tag-command)
+  "Verify NAMES in order and report failures without skipping later objects."
+  (when format
+    (require 'ngit-branch)
+    (ngit--ref-format-validate format))
+  (let ((result 0) (tag-output nil))
+    (unwind-protect
+        (dolist (name names)
+          (let* ((verification (ngit-sign--verify-object repo name kind verbose raw format tag-command))
+                 (contents (cadr verification)))
+            (unless (zerop (car verification)) (setq result 1))
+            (when contents
+              (if (eq kind 'tag)
+                  ;; Signed tag payloads use Git's buffered output stream.
+                  (push contents tag-output)
+                (ngit--emit contents)))))
+      (dolist (contents (nreverse tag-output))
+        (ngit--emit contents)))
+    result))
+
+(defun ngit-sign--verify-command (repo args kind)
   "Verify objects in ARGS as KIND."
+  (require 'ngit-cli-options)
   (let ((raw nil) (verbose nil) (format nil) (names nil)
-        (command (cond (tag-command "tag")
-                       ((eq kind 'commit) "verify-commit")
-                       (t "verify-tag"))))
+        (command (if (eq kind 'commit) "verify-commit" "verify-tag")))
+    (setq args (ngit-cli-options--normalize-long-prefixes command args))
     (while args
+      (setq args (ngit--short-options args command "v" "" nil))
       (let ((arg (pop args)))
         (cond
          ((equal arg "-h") (ngit--option-help command))
@@ -323,30 +349,20 @@ When RAW is non-nil, emit the machine status to stderr."
          ((equal arg "--no-verbose") (setq verbose nil))
          ((equal arg "--raw") (setq raw t))
          ((equal arg "--no-raw") (setq raw nil))
-         ((or (equal arg "--format") (string-prefix-p "--format=" arg))
-          (unless (eq kind 'tag)
-            (require 'ngit-cli-options)
-            (ngit-cli-options--option-error command arg "error: unknown option '%s'" arg))
+         ((and (eq kind 'tag) (equal arg "--no-format")) (setq format nil))
+         ((and (eq kind 'tag) (or (equal arg "--format") (string-prefix-p "--format=" arg)))
           (setq format (if (equal arg "--format") (pop args) (substring arg 9)))
           (unless format
-            (require 'ngit-cli-options)
             (ngit-cli-options--missing-option-value command "--format")))
-         ((and (not (equal arg "--")) (string-prefix-p "-" arg))
-          (require 'ngit-cli-options)
+         ((equal arg "--") (setq names (append (reverse args) names) args nil))
+         ((string-prefix-p "-" arg)
           (or (ngit-cli-options--option-error command arg "error: unknown option '%s'" arg)
               (ngit--die "error: unknown option '%s'" arg)))
-         ((equal arg "--") (setq names (append names args) args nil))
          (t (push arg names)))))
-    (setq names (nreverse names))
     (unless names
-      (require 'ngit-cli-usage)
       (ngit-native-write-stderr (ngit-cli--usage-text command))
       (ngit--die-with 129 ""))
-    (let ((result 0))
-      (dolist (name names)
-        (when (/= 0 (ngit-sign--verify-object repo name kind verbose raw format tag-command))
-          (setq result 1)))
-      result)))
+    (ngit-sign--verify-names repo (nreverse names) kind verbose raw format)))
 
 (defun ngit-cmd-verify-commit (repo args)
   "Verify commit signatures in ARGS."

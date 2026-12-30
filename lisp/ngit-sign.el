@@ -11,46 +11,35 @@
 (defvar ngit-hash-name)
 (defvar ngit-sign--config-error nil)
 
-(defun ngit-sign--validate-min-trust (repo)
-  "Reject an invalid `gpg.minTrustLevel' value in REPO."
-  (let ((minimum (ngit-config-get repo "gpg.minTrustLevel")))
-    (when (and minimum
-               (not (member (downcase minimum)
-                            '("undefined" "never" "marginal" "fully" "ultimate"))))
-      (let* ((file (expand-file-name "config" (ngit-repo-commondir repo)))
-             (text (and (file-exists-p file)
-                        (ngit-native-read-bytes file 0 (ngit-native-file-size file))))
-             (line 1))
-        (when text
-          (catch 'found
-            (dolist (entry (split-string text "\n"))
-              (when (string-match-p "^[ \t]*mintrustlevel[ \t]*="
-                                    (downcase entry))
-                (throw 'found line))
-              (setq line (1+ line)))))
+(defun ngit-sign--configured-value (repo key valid-values &optional kind)
+  "Return REPO's KEY, checking VALID-VALUES for command KIND."
+  (let ((value (ngit-config-get repo key)))
+    (when (and value (not (member (downcase value) valid-values)))
+      (let* ((entry (assoc key (reverse (ngit-config-entries repo))))
+             (origin (and ngit--config-entry-origins
+                          (gethash entry ngit--config-entry-origins)))
+             (location (if (consp origin) (car origin) origin))
+             (line (and (consp origin) (cdr origin))))
         (setq ngit-sign--config-error t)
         (ngit--die-with
-         128 (format "error: invalid value for 'gpg.mintrustlevel': '%s'\nfatal: bad config variable 'gpg.mintrustlevel' in file '.git/config' at line %d"
-                     minimum line))))))
+         128 "error: invalid value for '%s': '%s'\nfatal: bad config variable '%s'%s%s"
+         key value key
+         (cond ((and location (string-prefix-p "file:" location))
+                (format " in file '%s' at line %d" (substring location 5) (or line 1)))
+               ((equal location "command line:") " in command line")
+               (t ""))
+         (if (eq kind 'push) "\nfatal: the remote end hung up unexpectedly" ""))))
+    (and value (downcase value))))
 
-(defun ngit-sign--validate-format (repo)
-  "Reject an unsupported signature format configured in REPO."
-  (let ((format (ngit-config-get repo "gpg.format")))
-    (when (and format (not (member (downcase format) '("openpgp" "x509" "ssh"))))
-      (let* ((file (expand-file-name "config" (ngit-repo-commondir repo)))
-             (text (and (file-exists-p file)
-                        (ngit-native-read-bytes file 0 (ngit-native-file-size file))))
-             (line 1))
-        (when text
-          (catch 'found
-            (dolist (entry (split-string text "\n"))
-              (when (string-match-p "^[ \t]*format[ \t]*=" (downcase entry))
-                (throw 'found line))
-              (setq line (1+ line)))))
-        (setq ngit-sign--config-error t)
-        (ngit--die-with
-         128 (format "error: invalid value for 'gpg.format': '%s'\nfatal: bad config variable 'gpg.format' in file '.git/config' at line %d"
-                     format line))))))
+(defun ngit-sign--validate-min-trust (repo &optional kind)
+  "Reject an invalid `gpg.minTrustLevel' value in REPO for KIND."
+  (ngit-sign--configured-value
+   repo "gpg.mintrustlevel" '("undefined" "never" "marginal" "fully" "ultimate") kind))
+
+(defun ngit-sign--format (repo &optional kind)
+  "Return REPO's configured signing format for KIND."
+  (or (ngit-sign--configured-value repo "gpg.format" '("openpgp" "x509" "ssh") kind)
+      "openpgp"))
 
 (defun ngit-sign--failure (status-text kind ssh)
   "Report signing failure for KIND using STATUS-TEXT from the signing program."
@@ -154,9 +143,8 @@
 
 (defun ngit-sign--push-identity (repo)
   "Return the pusher identity and signing key for REPO."
-  (ngit-sign--validate-format repo)
-  (ngit-sign--validate-min-trust repo)
-  (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
+  (ngit-sign--validate-min-trust repo 'push)
+  (let* ((format (ngit-sign--format repo 'push))
          (key (ngit-sign--key repo format nil 'push)))
     (if (not (equal format "ssh"))
         (list key key)
@@ -187,9 +175,8 @@
 (defun ngit-sign--gpg (repo payload &optional key kind)
   "Return a detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
-  (ngit-sign--validate-format repo)
-  (ngit-sign--validate-min-trust repo)
-  (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
+  (ngit-sign--validate-min-trust repo kind)
+  (let* ((format (ngit-sign--format repo kind))
          (program (ngit-sign--program repo format))
          (ssh (equal format "ssh"))
          (key (ngit-sign--key repo format key kind)))

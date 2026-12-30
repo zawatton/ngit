@@ -605,6 +605,132 @@ certificate=$(git cat-file blob "$GIT_PUSH_CERT") || exit 1
         return 2, failures
 
 
+def verification_cases(ngit):
+    """Compare signed objects and verification options in SHA-1 and SHA-256."""
+    count = failures = 0
+    with tempfile.TemporaryDirectory(prefix="ngit-sign-verifier-") as top:
+        os.chdir(top)
+        env = dict(os.environ, HOME=top, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                   LC_ALL="C", NGIT_NO_IMAGE="1", GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.test",
+                   GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example.test",
+                   GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000")
+        signer = os.path.join(top, "verifier")
+        with open(signer, "w", encoding="utf-8") as stream:
+            stream.write("""#!/bin/sh
+case " $* " in *' --verify '*)
+    while test "$1" != --verify; do shift; done
+    sed -n '2p' "$2" >&2
+    grep '^gpgsig' >&2 || true
+    printf '%s\\n' '[GNUPG:] NEWSIG' '[GNUPG:] GOODSIG 1234 Test' '[GNUPG:] TRUST_ULTIMATE 0 pgp'
+    ;;
+*)
+    cat >/dev/null
+    printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' 'signed-tag' '-----END PGP SIGNATURE-----'
+    printf '\\n[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY\\n' >&2
+    ;;
+esac
+""")
+        os.chmod(signer, 0o755)
+
+        def git(*args, data=None):
+            return subprocess.run(["git", *args], cwd=top, env=env, input=data,
+                                  check=True, capture_output=True).stdout
+
+        for object_format in ("sha1", "sha256"):
+            repo = os.path.join(top, object_format)
+            linked = repo + "-linked"
+            bare = repo + ".git"
+            git("init", "-q", "-b", "main", "--object-format=" + object_format, repo)
+            git("-C", repo, "config", "gpg.program", signer)
+            tree = git("-C", repo, "hash-object", "-w", "-t", "tree", "--stdin", data=b"").strip()
+            identity = b"\nauthor A <a@example.test> 1700000000 +0000\ncommitter C <c@example.test> 1700000000 +0000\n"
+            armor = b" -----BEGIN PGP SIGNATURE-----\n %s\n -----END PGP SIGNATURE-----\n"
+            signature_headers = (b"gpgsig" + armor % b"sha1 signature"
+                                 + b"gpgsig-sha256" + armor % b"sha256 signature")
+            commit = b"tree " + tree + identity + signature_headers + b"\nfixture\n"
+            oid = git("-C", repo, "hash-object", "-w", "-t", "commit", "--stdin", data=commit).strip().decode()
+            git("-C", repo, "update-ref", "refs/heads/main", oid)
+            git("-C", repo, "tag", "-s", "-m", "signed", "version-é")
+            git("-C", repo, "tag", "-a", "-m", "unsigned", "unsigned-é")
+            git("-C", repo, "worktree", "add", "-q", "--detach", linked, oid)
+            git("clone", "-q", "--bare", repo, bare)
+            git("-C", bare, "config", "gpg.program", signer)
+            subdir = os.path.join(linked, "sub dir")
+            os.mkdir(subdir)
+            checks = [
+                (bare, ["verify-commit", "--verb", "main"]),
+                (subdir, ["verify-commit", "-vv", "HEAD", "--", "not-found", "HEAD"]),
+                (subdir, ["verify-commit", "HEAD^{tree}", "HEAD"]),
+                (repo, ["show", "--show-signature", "version-é"]),
+                (repo, ["verify-tag", "-v", "unsigned-é"]),
+                (repo, ["verify-tag", "--raw", "--format=%(refname)", "version-é"]),
+                (repo, ["verify-tag", "--format=%(bad-field)", "not-found"]),
+                (repo, ["tag", "-v", "version-é", "--", "unsigned-é"]),
+                (repo, ["tag", "-v", "HEAD", "version-é"]),
+            ]
+            for cwd, args in checks:
+                expected = run(["git", *args], cwd, env)
+                actual = run([ngit, *args], cwd, env)
+                count += 1
+                if expected != actual:
+                    failures += 1
+                    print("%s %r: Git %r, ngit %r" % (object_format, args, expected, actual))
+    return count, failures
+
+
+def cross_signature_cases(ngit):
+    """Compare both verifiers on the exact signature each producer wrote."""
+    failures = 0
+    with tempfile.TemporaryDirectory(prefix="ngit-sign-cross-") as top:
+        os.chdir(top)
+        gpg_home = os.path.join(top, "gnupg")
+        os.mkdir(gpg_home, 0o700)
+        env = dict(os.environ, HOME=top, GNUPGHOME=gpg_home, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C", NGIT_NO_IMAGE="1",
+                   GIT_AUTHOR_NAME="Tester", GIT_AUTHOR_EMAIL="test@example.test",
+                   GIT_COMMITTER_NAME="Tester", GIT_COMMITTER_EMAIL="test@example.test")
+        ssh_key = os.path.join(top, "key")
+        allowed = os.path.join(top, "allowed")
+        subprocess.run(["ssh-keygen", "-qt", "ed25519", "-N", "", "-f", ssh_key],
+                       cwd=top, env=env, check=True, capture_output=True)
+        with open(ssh_key + ".pub", encoding="utf-8") as public, open(allowed, "w", encoding="utf-8") as stream:
+            stream.write("release@example.test " + public.read())
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=top, env=env, check=True, capture_output=True)
+
+        try:
+            subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback",
+                            "--passphrase", "", "--quick-gen-key",
+                            "Tester <test@example.test>", "ed25519", "sign", "never"],
+                           cwd=top, env=env, check=True, capture_output=True)
+            # A first verification can update the trust database and emit extra raw records.
+            subprocess.run(["gpg", "--batch", "--check-trustdb"],
+                           cwd=top, env=env, check=True, capture_output=True)
+            for algorithm, key in (("openpgp", "test@example.test"), ("ssh", ssh_key)):
+                git("init", "-q", "-b", "main", algorithm)
+                git("-C", algorithm, "config", "gpg.format", algorithm)
+                git("-C", algorithm, "config", "user.signingKey", key)
+                git("-C", algorithm, "config", "gpg.ssh.allowedSignersFile", allowed)
+                for producer in ("git", ngit):
+                    sign = ["-C", algorithm, "commit", "--allow-empty", "-S", "-qm", "signed"]
+                    status, _, diagnostic = run([producer, *sign], top, env)
+                    if status:
+                        failures += 1
+                        print("%s signing with %s failed: %r" % (algorithm, producer, diagnostic))
+                        continue
+                    args = ["-C", algorithm, "verify-commit", "-v", "--raw", "HEAD"]
+                    expected = run(["git", *args], top, env)
+                    actual = run([ngit, *args], top, env)
+                    if expected != actual or expected[0]:
+                        failures += 1
+                        print("%s signed by %s: Git %r, ngit %r" % (algorithm, producer, expected, actual))
+        finally:
+            subprocess.run(["gpgconf", "--homedir", gpg_home, "--kill", "all"],
+                           cwd=top, env=env, check=True, capture_output=True)
+    return 4, failures
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
@@ -613,7 +739,7 @@ def main():
     parser.add_argument("--cases", type=int, default=10)
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--compatibility", action="store_true",
-                        help="also exercise signed smart HTTP receive-pack")
+                        help="also exercise verification options and smart HTTP receive-pack")
     a = parser.parse_args()
     seeds = []
     for part in a.seeds.split(","):
@@ -633,9 +759,10 @@ def main():
         n += 1
     print("%d seeds, %d cases, %d differences" % (n, total, failed))
     if a.compatibility:
-        count, errors = stateless_push_cases(ngit)
-        print("%d signed smart HTTP compatibility cases, %d differences" % (count, errors))
-        failed += errors
+        for exercise in (stateless_push_cases, verification_cases, cross_signature_cases):
+            count, errors = exercise(ngit)
+            print("%s: %d compatibility cases, %d differences" % (exercise.__name__, count, errors))
+            failed += errors
     return 1 if not total or failed else 0
 
 
