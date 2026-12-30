@@ -183,10 +183,11 @@ def compare(ngit, template, root, seed, case, rng):
             assert run(["git", "update-index", "--index-info"], repo, env, stages.encode())[0] == 0
             with open(attrs, "w", encoding="utf-8") as stream:
                 stream.write("* (invalid)\n")
-        args = [rng.choice(["cherry-pick", "revert"]), "HEAD"]
+        args = rng.choice([["cherry-pick", "HEAD"], ["revert", "HEAD"],
+                           ["reset", "-q", "--hard", "HEAD"]])
         expected = run(["git", *args], gitrepo, env)
         actual = run([ngit, *args], ngitrepo, env)
-        return compare_result("unmerged pick refresh", args, expected, actual,
+        return compare_result("unmerged index refresh", args, expected, actual,
                               gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
