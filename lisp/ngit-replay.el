@@ -29,8 +29,9 @@ changed; only commit and merge objects are written."
              (ours-tree (ngit-seq-tree repo tip))
              (theirs-tree (ngit-seq-tree repo hex))
              (ngit-merge-in-memory t)
+             (ngit-merge-ancestor-label (concat "parent of " (ngit-abbrev repo hex)))
              (result (ngit-merge-trees repo base-tree ours-tree theirs-tree
-                                       "HEAD" (ngit-abbrev repo hex)))
+                                       (ngit-abbrev repo tip) (ngit-abbrev repo hex)))
              (tree (plist-get result :tree)))
         (when (or (plist-get result :conflicted) (plist-get result :conflicts))
           (ngit--die-with 1 ""))
