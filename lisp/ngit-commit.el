@@ -731,6 +731,17 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 (declare-function ngit-patch-mode-commit "ngit-patch-mode"
                   (repo args paths dry-run))
 
+(defun ngit-commit-read-log-file (file)
+  "Read a log message from FILE, or stdin for a dash."
+  (if (equal file "-")
+      (ngit-native-read-stdin)
+    (let* ((path (expand-file-name file))
+           (error (cond ((not (file-exists-p path)) "No such file or directory")
+                        ((file-directory-p path) "Is a directory")
+                        ((not (file-readable-p path)) "Permission denied"))))
+      (when error (ngit--die "fatal: could not read log file '%s': %s" file error))
+      (ngit--read-file path))))
+
 (defun ngit-cmd-commit (repo args)
   (unless (ngit-repo-toplevel repo)
     (ngit--die "fatal: this operation must be run in a work tree"))
@@ -871,6 +882,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
               ((ngit--option-stop-p a) (setq paths (append paths args) args nil path-option t))
               ((member a '("-n" "--no-verify")) (setq no-verify t))
               ((string= a "--verify") (setq no-verify nil))
+              ((string= a "--no-gpg-sign") nil)
               ((string= a "--no-post-rewrite") (setq no-post-rewrite t))
               ((string= a "--post-rewrite") (setq no-post-rewrite nil))
               ((string-prefix-p "-" a)
@@ -1094,9 +1106,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                           (squash
                            (let* ((source-commit (or reuse (and amend "HEAD")))
                                   (body (cond (messages (ngit--commit-message-args messages))
-                                             (file (if (string= file "-")
-                                                       (ngit-native-read-stdin)
-                                                     (ngit--read-file (expand-file-name file))))
+                                             (file (ngit-commit-read-log-file file))
                                              (reuse-data (ngit--message-body reuse-data))
                                              ((and amend head)
                                               (ngit--message-body head-data))))
@@ -1106,9 +1116,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                                (concat "squash! " squash-subject
                                        (if body (concat "\n\n" body) "\n")))))
                           (messages (ngit--commit-message-args messages))
-                          (file (if (string= file "-")
-                                    (ngit-native-read-stdin)
-                                  (ngit--read-file (expand-file-name file))))
+                          (file (ngit-commit-read-log-file file))
                           (reuse-data (ngit--message-body reuse-data))
                           ((and amend head) (ngit--message-body head-data))
                           ((or merge-head pick-head revert-head)
