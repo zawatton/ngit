@@ -452,7 +452,8 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
          (symbol-name (car (ngit-transport--parse-url url))))
         (t "file")))
 
-(declare-function ngit-remote-ext-open "ngit-remote-ext" (template service environment))
+(declare-function ngit-remote-ext-open "ngit-remote-ext" (template service environment &optional on-failure))
+(declare-function ngit-tr--connection-failed "ngit-transport" ())
 (declare-function ngit-remote-fd-open "ngit-remote-fd" (url))
 
 (defun ngit-transport-open (repo url service)
@@ -477,7 +478,8 @@ INHERIT-STDOUT is non-nil it retains fd 1, as Git's pre-push runner does."
                 (let ((protocol (getenv "GIT_PROTOCOL"))
                       (process-environment (ngit-transport--env 0)))
                   (setenv "GIT_PROTOCOL" protocol)
-                  (ngit-remote-ext-open (cadr parsed) service process-environment)))
+                  (ngit-remote-ext-open (cadr parsed) service process-environment
+                                        #'ngit-tr--connection-failed)))
                ('fd
                 (require 'ngit-remote-fd)
                 (ngit-remote-fd-open (cadr parsed)))

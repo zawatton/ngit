@@ -31,17 +31,42 @@
             (_ (push argument argv))))))
     (list (nreverse argv) repository host)))
 
-(defun ngit-remote-ext-open (template service environment)
+(defun ngit-remote-ext--exec-failed (command path errno on-failure)
+  "Report the failure to execute COMMAND."
+  (ngit-native-write-stderr
+   (format (if path "fatal: cannot exec '%s': %s\n" "error: cannot run %s: %s\n")
+           command (ngit-transport--errno-string errno)))
+  (when on-failure
+    (ngit-native-write-stderr "fatal: Can't run specified command\n")
+    (funcall on-failure))
+  (ngit--die "fatal: Can't run specified command"))
+
+(defun ngit-remote-ext--spawn (argv environment on-failure)
+  "Start the helper given by ARGV."
+  (let* ((command (car argv))
+         (path (string-search "/" command))
+         (executable (if path
+                         (expand-file-name command)
+                       (condition-case nil
+                           (ngit-transport--executable command)
+                         (ngit-fatal
+                          (ngit-remote-ext--exec-failed command nil 2 on-failure)))))
+         (argv (cons executable (cdr argv)))
+         (conn (ngit-transport--spawn argv environment nil nil nil (cons "/bin/sh" argv) t))
+         (errno (ngit-transport--exec-error conn)))
+    (when errno
+      (ngit-transport-close conn)
+      (ngit-remote-ext--exec-failed command path errno on-failure))
+    conn))
+
+(defun ngit-remote-ext-open (template service environment &optional on-failure)
   "Launch TEMPLATE as an ext:: service and send any git-daemon request."
   (pcase-let* ((`(,argv ,repository ,host) (ngit-remote-ext--parse template service))
                (process-environment (copy-sequence environment)))
     (unless argv (ngit--die "fatal: empty ext:: command"))
     (setenv "GIT_EXT_SERVICE" service)
     (setenv "GIT_EXT_SERVICE_NOPREFIX" (string-remove-prefix "git-" service))
-    (let ((command (car argv)))
-      (setcar argv (ngit-transport--executable
-                    (if (string-search "/" command) (expand-file-name command) command))))
-    (let ((conn (ngit-transport--spawn argv process-environment)))
+    (let ((conn (ngit-remote-ext--spawn argv process-environment on-failure)))
       (when repository
         (condition-case err
             (let* ((request (encode-coding-string
