@@ -69,8 +69,8 @@
                 (when (and (= rc -111) (< attempt 5) (fboundp 'sleep-for))
                   (sleep-for 0.05)))
               (when (< rc 0)
-                (ngit-transport--fail "fatal: unable to connect to %s:%s (errno %d)"
-                                      host port (- rc))))
+                (ngit-transport--fail "fatal: unable to connect to %s:\n%s[0: %s]: errno=%s\n"
+                                      host host address (ngit-transport--errno-string (- rc)))))
             (when ngit-tr--transport-verbose
               (ngit-native-write-stderr (format "%s done.\n" address)))
             (setq conn (vector ngit-transport--tag 0 fd fd nil nil nil nil nil nil 'socket))

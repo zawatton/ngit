@@ -346,7 +346,11 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
   (or (cdr (assq number '((2 . "No such file or directory")
                            (8 . "Exec format error")
                            (13 . "Permission denied")
-                           (20 . "Not a directory"))))
+                           (20 . "Not a directory")
+                           (101 . "Network is unreachable")
+                           (110 . "Connection timed out")
+                           (111 . "Connection refused")
+                           (113 . "No route to host"))))
       (format "errno %d" number)))
 
 (defun ngit-transport-run-command (argv env cwd input &optional fallback inherit-stdout)
