@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 'ngit-log)
+(require 'ngit-match)
 
 (defconst ngit-neg--common 4)
 (defconst ngit-neg--advertised 8)
@@ -63,20 +64,34 @@
        ((eq (car object) 'commit)
         (ngit-parse-commit-object repo (ngit-commit oid)))))))
 
+(defun ngit-neg-resolve-tips (repo revisions)
+  "Resolve REVISIONS before starting fetch; a vector may contain no matches."
+  (let (tips refs)
+    (dolist (revision revisions)
+      (if (ngit--glob-special-p revision 0)
+          (let ((pattern (ngit-refname-bytes revision)) matched)
+            (unless refs (setq refs (ngit-list-refs repo)))
+            (dolist (ref refs)
+              (when (ngit-wildmatch pattern (car ref))
+                (push ref tips)
+                (setq matched t)))
+            (unless matched
+              (ngit-native-write-stderr
+               (format "warning: ignoring --negotiation-tip=%s because it does not match any refs\n"
+                       revision))))
+        (let ((oid (condition-case nil
+                       (ngit-rev-parse repo revision)
+                     (ngit-rev-unknown-name nil))))
+          (unless oid
+            (ngit--die "fatal: %s is not a valid object" revision))
+          (push (list revision oid) tips))))
+    (vconcat (nreverse tips))))
+
 (defun ngit-neg-init (repo refs &optional selected-tips)
   "Mark complete local history and advertised common refs, then seed tips."
   (let ((state (vector repo (ngit--pq-new t) 0))
         (complete (ngit--pq-new t))
-        (tips (or (and selected-tips
-                       (mapcar (lambda (revision)
-                                 (let ((oid (condition-case nil
-                                                (ngit-rev-parse repo revision)
-                                              (ngit-rev-unknown-name nil))))
-                                   (unless oid
-                                     (ngit--die "fatal: %s is not a valid object" revision))
-                                   (list revision oid)))
-                               selected-tips))
-                  (ngit-list-refs repo)))
+        (tips (if selected-tips (append selected-tips nil) (ngit-list-refs repo)))
         (cutoff 0) c)
     (dolist (ref refs)
       (let ((oid (nth 1 ref)))
