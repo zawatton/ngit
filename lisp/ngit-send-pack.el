@@ -13,7 +13,7 @@
 
 (defun ngit-cmd-send-pack (repo args)
   "Send objects and refs using the transport options in ARGS."
-  (let (options operands stdin all mirror push-option)
+  (let (options operands stdin all mirror push-option remote-name)
     (while args
       (let ((arg (pop args)))
         (cond
@@ -21,7 +21,14 @@
          ((equal arg "-h") (ngit-send-pack--usage))
          ((equal arg "--stdin") (setq stdin t))
          ((equal arg "--no-stdin") (setq stdin nil))
-         ((member arg '("-o" "--push-option" "--receive-pack" "--exec" "--remote"))
+         ((equal arg "--remote")
+          (unless args (ngit--die-with 129 "error: option `remote' requires a value"))
+          (setq remote-name (pop args)))
+         ((string-prefix-p "--remote=" arg) (setq remote-name (substring arg 9)))
+         ((equal arg "--no-remote") (setq remote-name nil))
+         ((string-prefix-p "--no-remote=" arg)
+          (ngit--die-with 129 "error: option `no-remote' takes no value"))
+         ((member arg '("-o" "--push-option" "--receive-pack" "--exec"))
           (push arg options)
           (when (member arg '("-o" "--push-option")) (setq push-option t))
           (when args (push (pop args) options)))
@@ -35,11 +42,19 @@
     (unless operands (ngit-send-pack--usage t))
     (setq operands (nreverse operands))
     (let* ((refspecs (append (cdr operands) (when stdin (ngit-tr--stdin-ref-lines t))))
-           (ngit-tr--send-pack-mode t))
+           (ngit-tr--send-pack-mode t)
+           (ngit-tr--send-pack-remote remote-name))
       (dolist (spec refspecs)
         (ngit-tr--validate-refspec (ngit-refname-bytes spec) nil))
       (when (or (and all mirror) (and refspecs (or all mirror)))
         (ngit-send-pack--usage t))
+      (when remote-name
+        (let ((urls (ngit-tr--config-all repo (concat "remote." remote-name ".url"))))
+          (unless (seq-some (lambda (url)
+                              (equal (car operands)
+                                     (or (ngit-tr--rewrite-url repo url "insteadof") url)))
+                            urls)
+            (ngit--die "fatal: Destination %s is not a uri for %s" (car operands) remote-name))))
       (unless (or all mirror refspecs)
         (setq refspecs '(":")))
       (let ((status (ngit-cmd-push

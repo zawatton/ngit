@@ -3072,6 +3072,8 @@ A tag that is only the source of a refspec is still followed, as in git."
 
 (defvar ngit-tr--send-pack-mode nil
   "Non-nil while adapting push transport for the send-pack command.")
+(defvar ngit-tr--send-pack-remote nil
+  "Remote used for send-pack tracking updates, when explicitly named.")
 
 (defun ngit-tr--push-errors (errors url)
   (when errors
@@ -3555,7 +3557,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
   "Push to every configured push URL for the selected remote."
   (let* ((ngit-tr--last-push-remote nil)
          (status (ngit-tr--push-single repo args))
-         (urls (and ngit-tr--last-push-remote
+         (urls (and (not ngit-tr--send-pack-mode) ngit-tr--last-push-remote
                     (ngit-tr--config-all
                      repo (concat "remote." ngit-tr--last-push-remote ".pushurl"))))
          (result status))
@@ -3570,7 +3572,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                 atomic leases lease-all repo-option mirror prune dry-run porcelain
                 signed recurse progress family receive-program
                 (includes (ngit-config-bool repo "push.useforceifincludes" nil))
-                (follow (ngit-config-bool repo "push.followtags" nil)))
+                (follow (and (not ngit-tr--send-pack-mode)
+                             (ngit-config-bool repo "push.followtags" nil))))
     (while args
       (setq args (ngit--short-options args "push" "fduqvn46" "o" nil))
       (let ((a (pop args)))
@@ -3652,18 +3655,24 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
     (let* ((branch (ngit-tr--branch repo))
-           (default-remote (ngit-tr--push-default-remote repo branch))
+           (default-remote (unless ngit-tr--send-pack-mode
+                             (ngit-tr--push-default-remote repo branch)))
            (explicit-remote (or remote repo-option))
            (remote (or explicit-remote (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".pushremote")))
                        (ngit-config-get repo "remote.pushdefault") default-remote))
-           (url (or ngit-tr--push-url-override (ngit-tr--url repo remote t)))
+           (url (if ngit-tr--send-pack-mode remote
+                  (or ngit-tr--push-url-override (ngit-tr--url repo remote t))))
+           (tracking-remote (if ngit-tr--send-pack-mode ngit-tr--send-pack-remote remote))
            (specs (if ngit-tr--send-pack-mode (nreverse specs)
                     (ngit-tr--tag-refspecs (nreverse specs) nil)))
            (mirror-option mirror)
-           (mirror (or mirror-option (ngit-config-bool repo (concat "remote." remote ".mirror") nil)))
+           (mirror (or mirror-option
+                       (and (not ngit-tr--send-pack-mode)
+                            (ngit-config-bool repo (concat "remote." remote ".mirror") nil))))
            (mode (ngit-config-get repo "push.default"))
-           (configured (mapcar #'ngit-refname-bytes
-                               (ngit-tr--config-all repo (concat "remote." remote ".push"))))
+           (configured (unless ngit-tr--send-pack-mode
+                         (mapcar #'ngit-refname-bytes
+                                 (ngit-tr--config-all repo (concat "remote." remote ".push")))))
            (auto (ngit-config-bool repo "push.autosetupremote" nil))
            (conn nil) failed sent transport-failed unpacked updates parsed-specs local-refs rows started abort-request reports
            tracking-messages upstream-updates atomic-rejected)
@@ -3752,7 +3761,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (setq conn (ngit-tr--open-service
                     repo url "git-receive-pack"
                     (or receive-program
-                        (ngit-config-get repo (concat "remote." remote ".receivepack")))
+                        (unless ngit-tr--send-pack-mode
+                          (ngit-config-get repo (concat "remote." remote ".receivepack"))))
                     "receive-pack")))
       (unwind-protect
           (let* ((adv (ngit-tr--advertise conn t)) (refs (car adv))
@@ -3784,7 +3794,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (ngit-tr--push-validate repo remote updates (or force mirror) (nreverse leases) lease-all includes)
             (dolist (update updates)
               (when (stringp (aref update 5)) (setq failed (or failed (aref update 5)))))
-            (when (and (not no-verify)
+            (when (and (not ngit-tr--send-pack-mode) (not no-verify)
                        (ngit-hook-exists-p repo "pre-push"))
               (let (hook-lines)
                 (dolist (update updates)
@@ -3908,8 +3918,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                   (when code
                     (push (list code summary (if (and porcelain (not (member src '("" "(delete)")))) (aref u 0) src)
                                 (if porcelain ref dst) suffix) rows))
-                  (when (and (not dry-run) (or (null reason) (eq reason 'uptodate)))
-                    (dolist (spec (ngit-tr--config-all repo (concat "remote." remote ".fetch")))
+                  (when (and tracking-remote (not dry-run) (or (null reason) (eq reason 'uptodate)))
+                    (dolist (spec (ngit-tr--config-all repo (concat "remote." tracking-remote ".fetch")))
                       (let* ((p (ngit-tr--refspec spec)) (capture (ngit-tr--match (car p) ref)))
                         (when (and capture (nth 1 p) (not (nth 3 p)))
                           (let ((tracking (ngit-tr--expand (nth 1 p) capture)))
