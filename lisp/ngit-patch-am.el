@@ -488,6 +488,7 @@ QUIET drops what it has to say."
                (ngit-merge-apply-backend ngit-am-allow-rebase)
                (ngit-merge-recursive-order t)
                (ngit-merge-no-directory-renames t)
+               (ngit-merge-legacy-rename-delete t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
                (result (condition-case nil
                            (ngit-merge-trees repo base ours theirs "HEAD" (ngit-am--subject))
@@ -508,8 +509,7 @@ QUIET drops what it has to say."
                                                     (string-replace ".  Version " ". Version " m)))
                                                 (plist-get result :messages)))))
           (if (condition-case err
-                  (progn (ngit-merge-apply repo result ours)
-                         (ngit-ref-delete-state repo "AUTO_MERGE")
+                  (progn (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours)
                          (not (or (plist-get result :conflicted) (plist-get result :conflicts))))
                 (ngit-fatal (ngit-native-write-stderr (concat (cadr err) "\n")) nil))
               t
@@ -666,11 +666,12 @@ RESUME takes the current one's message, author and patch from the session."
     (unless ngit-am-allow-rebase (ngit-am--destroy repo))
     0))
 
-(defun ngit-am-rebase-run (repo author-date ignore-date)
+(defun ngit-am-rebase-run (repo author-date ignore-date quiet)
   "Replay a newly prepared rebase queue in REPO."
   (let ((ngit-am-allow-rebase t)
         (ngit-am--state (list :author-date author-date :ignore-date ignore-date)))
     (ngit-am--load repo)
+    (ngit-am--set :quiet quiet)
     (ngit-patch--am-run repo)))
 
 ;;;; Resuming

@@ -102,6 +102,9 @@ addition and must never become content of the renamed identity."
   (aset record 4 (or (aref identity 3) (aref identity 4)))
   (aset record 7 t))
 
+(defvar ngit-merge-legacy-rename-delete nil
+  "When non-nil, a rename/delete conflict has only the renamed side at its destination.")
+
 (defun ngit-merge-rename-reconcile (repo table left right ol tl depth)
   "Reconcile LEFT and RIGHT rename maps in pathname records in TABLE.
 Record slots 7 and 8 carry processing state and content labels.  State
@@ -226,6 +229,9 @@ consume a source even when two different sources meet at one destination."
                 (aset dest 1 b) (aset dest 2 o) (aset dest 3 th)
                 (aset dest 8 (ngit-merge-rename--labels b o th ol tl))
                 (when (not (and o th))
+                  (when (and ngit-merge-legacy-rename-delete
+                             (not (or replacement-o replacement-th)))
+                    (aset dest 1 nil))
                   (aset dest 4 (or o th)) (aset dest 5 t) (aset dest 7 t)
                   (unless (or replacement-o replacement-th)
                     (aset dest 6

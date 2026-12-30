@@ -77,7 +77,7 @@
                ("next" . "1\n")
                ("onto" . ,(concat onto "\n"))
                ("orig-head" . ,(concat original "\n"))
-               ("quiet" . ,(if (plist-get opts :quiet) "t\n" "f\n"))
+               ("quiet" . ,(if (plist-get opts :quiet) "" "f\n"))
                ("quoted-cr" . "")
                ("rebasing" . "")
                ("rerere-autoupdate" . ,(cond ((equal rerere "--rerere-autoupdate") "t\n")
@@ -90,7 +90,8 @@
       (when (cdr entry)
         (ngit-rebase-apply-state--write dir (car entry) (cdr entry))))
     (ngit-worktree-delete-directory merge-dir)
-    (ngit-am-rebase-run repo (plist-get opts :author-date) (plist-get opts :ignore-date))
+    (ngit-am-rebase-run repo (plist-get opts :author-date) (plist-get opts :ignore-date)
+                        (plist-get opts :quiet))
     (ngit-rebase-finish repo ref onto original)))
 
 (defun ngit-rebase-apply-state-author (commit)
