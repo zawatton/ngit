@@ -2102,6 +2102,9 @@ TODO is the list as it was before LINE was taken from it."
                  (interactive . ,interactive)))
                 'merge)
         (setq apply-backend nil)))
+    ;; Git's apply backend stops when a non-empty patch becomes empty on
+    ;; replay.  It drops commits that were empty before the rebase earlier.
+    (when (and apply-backend (not empty-explicit)) (setq empty nil))
     (unless keep-empty-explicit
       (setq keep-empty (not apply-backend)))
     (when (and apply-backend force-rebase-option)
