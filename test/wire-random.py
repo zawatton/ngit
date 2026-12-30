@@ -408,6 +408,63 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def upload_pack_stateless_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home, GIT_PROTOCOL="version=2", GIT_USER_AGENT="ngit/2.47.3")
+    repo = os.path.join(root, "repo.git")
+    for setting in ("transfer.advertiseObjectInfo", "uploadpack.advertiseBundleURIs"):
+        run([git, "-C", repo, "config", setting, "true"], env).check_returncode()
+    oid = run([git, "-C", repo, "rev-parse", f"refs/heads/{branch}"], env).stdout.strip()
+    operation = rng.choice(["ls-refs", "object-info", "bundle-uri"])
+    def packet(data):
+        return f"{len(data) + 5:04x}".encode() + data + b"\n"
+    def request(command, arguments):
+        return packet(b"command=" + command.encode()) + b"0001" + b"".join(
+            packet(data) for data in arguments) + b"0000"
+    arguments = {
+        "ls-refs": [b"symrefs", b"peel", b"ref-prefix refs/heads/"],
+        "object-info": [b"size", b"oid " + oid],
+        "bundle-uri": [],
+    }
+    mode = rng.choice(["--stateless-rpc", "--stateless", "--advertise-refs", "--no-stateless-rpc"])
+    payload = b"" if mode == "--advertise-refs" else request(operation, arguments[operation])
+    if payload and rng.choice([True, False]):
+        payload += request("ls-refs", [b"symrefs"])
+    states = []
+    for executable in (git, ngit):
+        before = snapshot(root)
+        result = run([executable, "upload-pack", mode, repo], env, stdin_data=payload)
+        states.append((result.returncode, result.stdout, result.stderr, before == snapshot(root)))
+    expected, actual = states
+    return (expected == actual,
+            f"upload-pack {mode} command={operation} request={payload!r} "
+            f"Git={expected!r} ngit={actual!r}", "upload-pack-stateless")
+
+
+def fetch_storage_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    mode = rng.choice([[], ["--keep"], ["--keep", "--no-keep"]])
+    limit = rng.choice([1, 2, 4, 100])
+    reverse = rng.choice(["true", "false"])
+    args = ["-c", f"fetch.unpackLimit={limit}", "-c", f"pack.writeReverseIndex={reverse}",
+            "fetch", *mode, "../repo.git", f"refs/heads/{branch}"]
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        repo = os.path.join(root, name)
+        result = run([executable, *args], env, cwd=repo)
+        objects = os.path.join(repo, ".git", "objects")
+        storage = sorted(re.sub(r"pack-[0-9a-f]+", "pack", os.path.relpath(os.path.join(path, file), objects))
+                         for path, _, files in os.walk(objects) for file in files)
+        inventory = run([git, "-C", repo, "cat-file", "--batch-all-objects", "--batch-check"], env)
+        inventory.check_returncode()
+        states.append((result.returncode, result.stdout, result.stderr, storage,
+                       inventory.stdout, directory_snapshot(repo)))
+    expected, actual = states
+    return (expected == actual,
+            f"fetch storage args={args!r} Git={expected[:4]!r} ngit={actual[:4]!r} "
+            f"objects_equal={expected[4] == actual[4]} files_equal={expected[5] == actual[5]}",
+            "fetch-storage")
+
+
 def push_default_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     work = os.path.join(root, "work")
@@ -1093,6 +1150,10 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 137 == 0:
+            return fetch_storage_case(root, branch, rng, ngit, git, home)
+        if seed % 131 == 0:
+            return upload_pack_stateless_case(root, branch, rng, ngit, git, home)
         if seed % 127 == 0:
             return push_default_case(root, branch, rng, ngit, git, home)
         if seed % 109 == 0:
