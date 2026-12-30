@@ -3826,13 +3826,12 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                  (ngit--die-with 1 "error: remote failed to report status for %s" dst))) expected)
     (list (or failed (seq-some (lambda (u) (consp (aref u 5))) updates)) reports)))
 
-(defun ngit-tr--push-default-remote (repo branch)
-  (or (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".remote")))
-      (let (names)
-        (dolist (entry (ngit-config-entries repo))
-          (when (string-match "\\`remote\\.\\(.+\\)\\.[^.]+\\'" (car entry))
-            (cl-pushnew (match-string 1 (car entry)) names :test #'equal)))
-        (when names (if (cdr names) "origin" (car names))))))
+(defun ngit-tr--push-default-remote (repo)
+  (let (names)
+    (dolist (entry (ngit-config-entries repo))
+      (when (string-match "\\`remote\\.\\(.+\\)\\.[^.]+\\'" (car entry))
+        (cl-pushnew (match-string 1 (car entry)) names :test #'equal)))
+    (when names (if (cdr names) "origin" (car names)))))
 
 (defun ngit-tr--push-configured-src (repo refs spec configured upstream-mode)
   "Apply configured destinations to an explicit source-only SPEC."
@@ -3989,11 +3988,15 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                    (ngit--die-with 129 "error: unknown option `%s'" a)))
               ((null remote) (setq remote a)) (t (push a specs)))))
     (let* ((branch (ngit-tr--branch repo))
+           (branch-key (and (not ngit-tr--send-pack-mode) branch
+                            (concat "branch." (ngit-refname-text branch) ".")))
+           (branch-remote (and branch-key (ngit-config-get repo (concat branch-key "remote"))))
            (default-remote (unless ngit-tr--send-pack-mode
-                             (ngit-tr--push-default-remote repo branch)))
-           (explicit-remote (or remote repo-option))
-           (remote (or explicit-remote (and branch (ngit-config-get repo (concat "branch." (ngit-refname-text branch) ".pushremote")))
-                       (ngit-config-get repo "remote.pushdefault") default-remote "origin"))
+                             (or branch-remote (ngit-tr--push-default-remote repo))))
+           (selected-remote (or remote repo-option
+                                (and branch-key (ngit-config-get repo (concat branch-key "pushremote")))
+                                (ngit-config-get repo "remote.pushdefault") branch-remote))
+           (remote (or selected-remote default-remote "origin"))
            (url (if ngit-tr--send-pack-mode remote
                   (or ngit-tr--push-url-override (ngit-tr--url repo remote t))))
            (tracking-remote (if ngit-tr--send-pack-mode ngit-tr--send-pack-remote remote))
@@ -4029,7 +4032,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (ngit--die "fatal: --delete doesn't make sense without any refs"))
       (when (and (not ngit-tr--send-pack-mode) (equal remote ""))
         (ngit--die "fatal: bad repository ''"))
-      (unless (or explicit-remote (equal remote ".")
+      (unless (or selected-remote (equal remote ".")
                   (ngit-config-get repo (concat "remote." remote ".pushurl"))
                   (ngit-config-get repo (concat "remote." remote ".url")))
         (ngit--die "fatal: No configured push destination.\nEither specify the URL from the command-line or configure a remote repository using\n\n    git remote add <name> <url>\n\nand then push using the remote name\n\n    git push <name>\n"))
