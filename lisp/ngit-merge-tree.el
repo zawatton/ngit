@@ -95,16 +95,19 @@ prints them while it walks the entries backwards (git am).")
                             (ngit-merge--blob repo base) ""))
              (ours-data (ngit-merge--blob repo ours))
              (theirs-data (ngit-merge--blob repo theirs))
+             (labels (if ngit-merge-resolve-strategy
+                         (list (ngit-octopus--temp-name) (ngit-octopus--temp-name)
+                               (ngit-octopus--temp-name))
+                       (list ngit-merge-ancestor-label ours-label theirs-label)))
              (merged (ngit-ll-merge
-                      repo path base-data ours-data theirs-data
-                      (list ngit-merge-ancestor-label ours-label theirs-label)
+                      repo path base-data ours-data theirs-data labels
                       :favor ngit-merge-favor
                       :virtual (> depth 0)
                       :extra-marker (+ (* depth 2) ngit-merge-marker-extra))))
         (when (eq (car merged) 'binary)
           (if ngit-merge-resolve-strategy
               (ngit-native-write-stderr
-               (format "error: Cannot merge binary files: %s\n" (ngit-octopus--temp-name)))
+               (format "error: Cannot merge binary files: %s\n" (nth 1 labels)))
             (push (concat "warning: Cannot merge binary files: " path " ("
                           ours-label " vs. " theirs-label ")") messages)))
         (when (or (eq (car merged) 'error) (null (cdr merged)))
