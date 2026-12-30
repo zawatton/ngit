@@ -33,6 +33,13 @@
                                            (ngit-fetch-pack--keep-message))))
         (ngit-tr--install-pack repo path check)))))
 
+(defun ngit-fetch-pack--stdin-refs ()
+  "Read one fetch-pack ref name per line from standard input."
+  (let ((input (ngit-native-read-stdin)))
+    (unless (string-empty-p input)
+      (let ((lines (split-string (string-remove-suffix "\n" input) "\n" nil)))
+        (mapcar (lambda (line) (substring line 0 (string-search "\0" line))) lines)))))
+
 (defun ngit-fetch-pack--diag-decode (url)
   "Decode the nonzero percent escapes in URL for display."
   (replace-regexp-in-string
@@ -150,7 +157,7 @@
       (setq refs (mapcar #'ngit-refname-bytes
                          (append args
                                  (when stdin
-                                   (split-string (ngit-native-read-stdin) "[\r\n]+" t))))
+                                   (ngit-fetch-pack--stdin-refs))))
             ngit-tr--server-options (nreverse ngit-tr--server-options)
             ngit-tr--fetch-progress (if (or quiet no-progress) 'no t)
             ngit-tr--upload-program
@@ -172,7 +179,9 @@
               (when ngit-tr--kept-pack
                 (ngit--emit "keep\t" ngit-tr--kept-pack "\n"))
               (dolist (name missing)
-                (ngit-native-write-stderr (format "error: no such remote ref %s\n" name)))
+                (ngit-native-write-stderr
+                 (format "error: no such remote ref %s\n"
+                         (replace-regexp-in-string "[\x01-\x08\x0b-\x1f\x7f]" "?" name))))
               (dolist (ref selected)
                 (ngit--emit (nth 1 ref) " " (car ref) "\n"))
               (if (and selected (null missing)) 0 1))
