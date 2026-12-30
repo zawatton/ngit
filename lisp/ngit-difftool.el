@@ -111,7 +111,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
         (copy-file source destination t t t))
       (cons destination files))))
 
-(defun ngit-difftool--dir-diff (repo changes command trust prompt tool symlinks)
+(defun ngit-difftool--dir-diff (repo changes command trust prompt tool symlinks extcmd)
   "Run COMMAND once on temporary directories containing CHANGES of REPO."
   (require 'ngit-diff-helper)
   (let ((local (make-temp-file "git-difftool." t))
@@ -136,7 +136,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
                       copybacks))))
           (when changes
               (let ((result (ngit-diff-helper--run
-                             repo command nil
+                             repo command (and extcmd (list local remote))
                              (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
                 (setq tool-status (or (car result) -1))
                 (unless (string= (cdr result) "") (princ (cdr result)))
@@ -185,7 +185,7 @@ SYMLINKS links the destination to the helper's temporary side when possible."
   "Run COMMAND for CHANGES of REPO, using difftool's prompt and trust flags."
   (require 'ngit-diff-helper)
   (if dir-diff
-      (ngit-difftool--dir-diff repo changes command trust prompt tool symlinks)
+      (ngit-difftool--dir-diff repo changes command trust prompt tool symlinks extcmd)
     (let* ((ngit-diff-helper--direct-trust trust)
          (ngit-diff-helper--counter 0)
          (ngit-diff--queue-total (length changes)))

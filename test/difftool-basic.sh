@@ -162,5 +162,18 @@ cmp ngit-link.out git-link.out || exit 1
 cmp ngit-link.err git-link.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 0 || exit 1
+cat >dir-extcmd-standin <<'EOF'
+#!/bin/sh
+printf '%s\n' "$#"
+EOF
+chmod +x dir-extcmd-standin
+(cd dir-ngit && "$NGIT" difftool --dir-diff --no-prompt --extcmd="$PWD/../dir-extcmd-standin" >../ngit-dir-extcmd.out 2>../ngit-dir-extcmd.err)
+ngit_status=$?
+(cd dir-git && "$GIT" difftool --dir-diff --no-prompt --extcmd="$PWD/../dir-extcmd-standin" >../git-dir-extcmd.out 2>../git-dir-extcmd.err)
+git_status=$?
+cmp ngit-dir-extcmd.out git-dir-extcmd.out || exit 1
+cmp ngit-dir-extcmd.err git-dir-extcmd.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 0 || exit 1
 printf 'difftool basic: status=%s stdout=%s bytes stderr=%s bytes\n' \
   "$ngit_status" "$(wc -c <ngit.out)" "$(wc -c <ngit.err)"
