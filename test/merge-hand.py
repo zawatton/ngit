@@ -80,6 +80,14 @@ def fixture(root, name):
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", "orphan")
         git(repo, "switch", "-q", "main")
+    if name == "dirty-delete":
+        git(repo, "switch", "-q", "-c", "delete", "base")
+        git(repo, "rm", "--", "a file")
+        write(repo, "extra", b"extra content\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "delete a file")
+        git(repo, "switch", "-q", "main")
+        write(repo, "a file", b"local\n")
     if name == "dirty":
         write(repo, "a file", b"local\n")
     if name == "untracked":
@@ -105,6 +113,10 @@ def fixture(root, name):
             status, _, diagnostic = run(["git", "am", "-3"], repo, driver_patch)
             if status != 128:
                 raise RuntimeError(f"creating the am session exited {status}: {diagnostic[:100]!r}")
+    if name == "cherry-in-progress":
+        git(repo, "cherry-pick", "side", allow=(1,))
+        git(repo, "checkout", "--ours", "--", *paths)
+        git(repo, "add", "--all")
     if name == "merged":
         git(repo, "merge", "--no-edit", "side", allow=(1,))
         for path in paths:
@@ -334,6 +346,14 @@ def cases():
     yield Case("merge-verify-multiple", "normal", ("merge", "--verify-signatures", "clean", "side"))
     yield Case("merge-verify-configured", "normal", ("merge", "--no-verify-signatures", "clean"),
                (("config", "merge.verifySignatures", "true"),))
+    yield Case("merge-cherry-in-progress", "cherry-in-progress", ("merge", "HEAD", "HEAD"))
+    yield Case("merge-cherry-in-progress-no-advice", "cherry-in-progress",
+               ("-c", "advice.resolveConflict=false", "merge", "HEAD", "HEAD"))
+    yield Case("merge-refuse-dirty-delete", "dirty-delete",
+               ("merge", "-s", "recursive", "delete"))
+    yield Case("am-refuse-dirty-delete", "dirty-delete", ("am", "-3"), stdin=b"@patch:delete@")
+    yield Case("helper-subtree-up-to-date-quiet", "normal",
+               ("-c", "merge.verbosity=0", "merge-subtree", "--", "HEAD", "base"))
     yield Case("merge-no-commit-name", "normal", ("merge",))
     yield Case("merge-empty-history", "empty", ("merge", "side"))
     yield Case("merge-multiple-heads", "normal", ("merge", "base", "clean", "side"))
@@ -453,6 +473,8 @@ def compare(case, template, base, ngit):
                 word = git(repo, "rev-parse", word[8:]).strip().decode("ascii")
             args.append(word)
         data = case.stdin
+        if data == b"@patch:delete@":
+            data = git(repo, "format-patch", "--stdout", "base..delete")
         if b"@ref:side@" in data:
             data = data.replace(b"@ref:side@", git(repo, "rev-parse", "side").strip())
         result = run([executable, *args], working / case.subdirectory, data)
