@@ -113,7 +113,7 @@ already written what precedes the failure."
                             "restore" "switch" "checkout" "branch" "tag"
                             "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "name-rev" "help" "diagnose" "bugreport" "replace" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
-                            "remote" "merge" "rebase" "fetch" "push" "clone"
+                            "remote" "merge" "merge-tree" "rebase" "fetch" "push" "clone"
                             "stash" "diff" "symbolic-ref" "refs" "fast-export" "maintenance"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))

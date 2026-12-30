@@ -429,7 +429,7 @@ malformed known flags signal Git's parse-options diagnostic and status."
              (normalized
               (ngit-cli-options--normalize-long-prefixes
                retry-command scan-args
-               (member retry-command '("grep" "config" "config get"
+               (member retry-command '("grep" "merge-tree" "config" "config get"
                                        "config list" "config set" "config unset"
                                        "config rename-section" "config remove-section"
                                        "config edit"))

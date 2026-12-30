@@ -273,7 +273,7 @@
       (let ((arg (pop args)))
         (cond
          ((equal arg "--") nil)
-         ((equal arg "-h") (ngit--option-help "merge-tree"))
+         ((member arg '("-h" "--help" "--help-all")) (ngit--option-help "merge-tree"))
          ((member arg '("--write-tree" "--trivial-merge"))
           (when (and mode (not (equal mode arg)))
             (ngit--die-with 129 "error: options '%s' and '%s' cannot be used together" arg mode))
@@ -309,12 +309,12 @@
       (unless (= (length args) 3) (ngit-merge-tree-cmd--usage))
       (ngit-merge-tree-cmd--legacy repo args))
      (t
-      (unless (or stdin (= (length args) 2)) (ngit-merge-tree-cmd--usage))
       (when (and stdin base)
         (ngit--die "fatal: options '--merge-base' and '--stdin' cannot be used together"))
       (let ((ngit-merge-report-rename-limits (not (eq messages 'no)))
             (merge-tree
              (lambda ()
+               (unless (or stdin (= (length args) 2)) (ngit-merge-tree-cmd--usage))
                (if stdin
                    (ngit-merge-tree-cmd--batch repo names messages unrelated)
                  (ngit-merge-tree-cmd--output
