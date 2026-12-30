@@ -3074,6 +3074,8 @@ A tag that is only the source of a refspec is still followed, as in git."
   "Non-nil while adapting push transport for the send-pack command.")
 (defvar ngit-tr--send-pack-remote nil
   "Remote used for send-pack tracking updates, when explicitly named.")
+(defvar ngit-tr--send-pack-status nil
+  "Optional send-pack handler for the receive-pack refs and status records.")
 
 (defun ngit-tr--push-errors (errors url)
   (when errors
@@ -3750,7 +3752,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                             specs)))
       (unless ngit-tr--send-pack-mode
         (dolist (spec specs) (ngit-tr--validate-refspec spec nil)))
-      (when verbose
+      (when (and verbose (not ngit-tr--send-pack-mode))
         (ngit-native-write-stderr (concat "Pushing to " (ngit-tr--display-url url) "\n")))
       (setq local-refs (or local-refs (ngit-tr--local-refs repo))
             parsed-specs (mapcar #'ngit-tr--refspec
@@ -3935,7 +3937,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                                 (aref u 0))))
                   (when (string-prefix-p "refs/heads/" source)
                     (push (cons (substring source 11) (aref u 1)) upstream-updates)))))
-            (when (or (not quiet) failed)
+            (when ngit-tr--send-pack-status
+              (funcall ngit-tr--send-pack-status refs updates))
+            (when (and (not ngit-tr--send-pack-status) (or (not quiet) failed))
               (when rows
                     (funcall (if porcelain #'ngit--emit #'ngit-native-write-stderr) (concat "To " (ngit-tr--display-url url) "\n"))
                     (let ((abbrev 7) width)
@@ -3977,7 +3981,7 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               (ngit-native-write-stderr (format "updating local tracking ref '%s'\n" tracking)))
             (cond
              ((and porcelain (or unpacked (not transport-failed))) (ngit--emit "Done\n"))
-             ((and (not porcelain) (not quiet) (not failed)
+             ((and (not porcelain) (or ngit-tr--send-pack-status (not quiet)) (not failed)
                    (seq-every-p (lambda (u) (memq (aref u 5) '(uptodate skipped))) updates))
               (ngit-native-write-stderr "Everything up-to-date\n")))
             (when failed

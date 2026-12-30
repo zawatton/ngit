@@ -21,6 +21,20 @@
   (ngit-receive--output
    (concat "error: " (string-remove-prefix "fatal: " text) "\n")))
 
+(defun ngit-receive--refuse-current-deletion (repo ref)
+  "Explain why receive-pack is refusing to delete the current REF."
+  (unless (ngit-config-get repo "receive.denyDeleteCurrent")
+    (ngit-receive--output
+     (concat "error: By default, deleting the current branch is denied, because the next\n"
+             "'git clone' won't result in any file checked out, causing confusion.\n"
+             "\n"
+             "You can set 'receive.denyDeleteCurrent' configuration variable to\n"
+             "'warn' or 'ignore' in the remote repository to allow deleting the\n"
+             "current branch, with or without a warning message.\n"
+             "\n"
+             "To squelch this message, you can set it to 'refuse'.\n")))
+  (ngit-receive--diagnose (concat "refusing to delete the current branch: " ref)))
+
 (defun ngit-receive--hidden-p (ref rules)
   (catch 'match
     (dolist (rule rules)
@@ -755,6 +769,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
       "deletion prohibited")
      ((and delete (or worktree (equal (ngit-read-ref repo "HEAD") (concat "ref: " ref)))
            (memq (ngit-receive--deny-action repo "receive.denyDeleteCurrent") '(refuse updateinstead)))
+      (ngit-receive--refuse-current-deletion repo ref)
       "deletion of the current branch prohibited")
      ((member ref non-fast-forwards)
       (ngit-receive--diagnose (format "denying non-fast-forward %s (you should pull first)" ref))
