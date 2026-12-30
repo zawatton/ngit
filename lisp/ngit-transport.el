@@ -259,7 +259,8 @@ With ALLOW-EOF, return nil for EOF immediately before a header."
         (ngit--die "fatal: protocol error: bad line length character: %.4s" header))
       (let ((n (string-to-number header 16)))
         (cond ((= n 0) 'flush) ((= n 1) 'delim) ((= n 2) 'response-end)
-              ((or (< n 4) (> n 65520)) (ngit--die "fatal: protocol error: bad packet length %d" n))
+              ((< n 4) (ngit--die "fatal: protocol error: bad line length %d" n))
+              ((> n 65520) (ngit--die "fatal: protocol error: bad line length %d" (- n 4)))
               (t (let ((line
                         (if (and pack-fd (> n 4))
                             (let ((channel (ngit-transport-read conn 1)))

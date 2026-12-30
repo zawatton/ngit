@@ -226,6 +226,66 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def fetch_pack_rpc_case(root, branch, rng, ngit, git, home):
+    version = rng.choice(["0", "1", "2"])
+    env = dict(ENV, HOME=home, GIT_PROTOCOL="version=" + version,
+               GIT_USER_AGENT="wire-test")
+    server = [git, "upload-pack", "--stateless-rpc"]
+    source = os.path.join(root, "repo.git")
+    advertisement = run([*server, "--advertise-refs", source], env)
+    advertisement.check_returncode()
+    target = "refs/heads/" + branch
+    use_stdin = rng.choice([False, True])
+    mode = rng.choice(["complete", "complete", "incomplete", "bad-packet", "oversized-packet"])
+    options = rng.choice([[], ["--keep"], ["--thin"], ["--keep", "--check-self-contained-and-connected"]])
+    args = ["fetch-pack", "--stateless-rpc", "--no-progress", *options]
+    target_data = (target + "\n").encode("utf-8")
+    if use_stdin:
+        prefix = f"{len(target_data) + 4:04x}".encode("ascii") + target_data + b"0000"
+        args.extend(["--stdin", "unused"])
+    else:
+        prefix = b""
+        args.extend(["unused", target])
+    payload = prefix + advertisement.stdout
+    ref_path = os.path.join(root, "ref-fetch")
+    if mode == "complete":
+        first = run([git, *args], env, cwd=ref_path, stdin_data=payload)
+        if version == "2":
+            listing = run([*server, source], env, stdin_data=first.stdout)
+            listing.check_returncode()
+            payload += listing.stdout + b"0002"
+            exchange = run([git, *args], env, cwd=ref_path, stdin_data=payload)
+            request = exchange.stdout[len(first.stdout):]
+        else:
+            wire = first.stdout
+            chunks = []
+            while wire[:4] != b"0000":
+                size = int(wire[:4], 16)
+                chunks.append(wire[4:size])
+                wire = wire[size:]
+            request = b"".join(chunks)
+        pack = run([*server, source], env, stdin_data=request)
+        pack.check_returncode()
+        payload += pack.stdout + (b"0002" if version == "2" else b"")
+    elif mode == "bad-packet":
+        payload = prefix + b"what"
+    elif mode == "oversized-packet":
+        payload = prefix + b"ffff"
+    outcomes = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, name)
+        result = run([executable, *args], env, cwd=path, stdin_data=payload)
+        objects = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=path)
+        objects.check_returncode()
+        outcomes.append((result.returncode, result.stdout, result.stderr,
+                         objects.stdout, directory_snapshot(path)))
+    expected, actual = outcomes
+    return (expected == actual, f"fetch-pack RPC version={version} mode={mode} stdin={use_stdin} "
+            f"options={options!r} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"objects_equal={expected[3] == actual[3]} files_equal={expected[4] == actual[4]}",
+            "fetch-pack-rpc")
+
+
 def fetch_pack_progress_case(root, branch, tag, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     flags = rng.choice([[], [], ["--no-progress"], ["--quiet"]])
@@ -695,6 +755,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 61 == 0:
+            return fetch_pack_rpc_case(root, branch, rng, ngit, git, home)
         if seed % 59 == 0:
             return refetch_maintenance_case(root, branch, rng, ngit, git, home)
         if seed % 53 == 0:
