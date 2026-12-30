@@ -112,7 +112,7 @@
   (let* ((conflicted (plist-get result :conflicted))
          (separator (if zero "\0" "\n")))
     (when stdin (ngit--emit (if conflicted "0\0" "1\0")))
-    (ngit--emit (ngit-hex (plist-get result :tree)) separator)
+    (ngit--emit (ngit-hex (ngit-merge-result-tree result)) separator)
     (when conflicted
       (let ((last nil))
         (cl-loop for entry across (plist-get result :entries) do

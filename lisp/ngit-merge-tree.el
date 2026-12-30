@@ -169,6 +169,10 @@ repository merely to replay a few unrelated paths."
 (autoload 'ngit-merge-shift "ngit-merge-shift")
 (autoload 'ngit-merge-shift-retain-empty "ngit-merge-shift")
 
+(defun ngit-merge-result-tree (result)
+  "Return RESULT's tree, including explicit empty directories for plumbing."
+  (or (plist-get result :auto-tree) (plist-get result :tree)))
+
 (defun ngit-merge-trees (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
   (let ((ngit-merge-shift-empty-path nil)
@@ -186,7 +190,7 @@ repository merely to replay a few unrelated paths."
       (when (and ngit-merge-shift-empty-path (not ngit-merge-recursive-order))
         (let ((tree (plist-get result :tree)))
           (when tree
-            (setq result (plist-put result :tree
+            (setq result (plist-put result :auto-tree
                                     (ngit-merge-shift-retain-empty repo tree ngit-merge-shift-empty-path))))))
       result)))
 
@@ -547,7 +551,7 @@ With LABELLED, return (TREE . ANCESTOR-LABEL) for an internal content merge."
              ;; Virtual commits live only in memory; Git persists their trees.
              (parents (list merged next)))
         (setq merged (vector "virtual merge base" 0 parents 0
-                             (ngit-hex (plist-get result :tree)) nil nil nil
+                             (ngit-hex (ngit-merge-result-tree result)) nil nil nil
                              "merged tree" nil t parents))))
     (let ((tree (when merged
                   (ngit-parse-commit-object repo merged)
@@ -797,7 +801,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
         (when lock (ngit-unlock lock))))
     (when skipping (ngit-sparse-after repo t))
     (unless (plist-get result :keep-auto-merge)
-      (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
+      (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (ngit-merge-result-tree result))))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))
       (dolist (msg (plist-get result :messages))

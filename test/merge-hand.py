@@ -963,6 +963,8 @@ def cases():
     yield Case("am-empty-patch-status", "am-empty-patch", ("status",))
     yield Case("am-empty-patch-status-without-hints", "am-empty-patch",
                ("-c", "advice.statusHints=false", "status"))
+    yield Case("revert-empty-shifted-subtree-commit", "subtree-empty-revert",
+               ("revert", "--no-edit", "-Xsubtree", "base"))
     yield Case("revert-empty-shifted-subtree", "subtree-empty-revert",
                ("revert", "--no-edit", "-Xsubtree", "--no-commit", "base"))
     yield Case("merge-subtree-marker-paths", "subtree-marker-paths",

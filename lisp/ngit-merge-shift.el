@@ -144,10 +144,16 @@
 
 (defun ngit-merge-shift (repo base ours theirs prefix)
   "Align BASE and THEIRS to OURS using PREFIX, or auto-detect an empty PREFIX."
-  (let ((shifted (ngit-merge-shift--tree repo ours theirs prefix t)))
-    (cons (if (equal base theirs) shifted
-            (ngit-merge-shift--tree repo ours base prefix))
-          shifted)))
+  (let* ((shifted (ngit-merge-shift--tree repo ours theirs prefix t))
+         (shifted-base (if (equal base theirs) shifted
+                         (ngit-merge-shift--tree repo ours base prefix))))
+    ;; An unchanged directory can take the explicit empty tree as a unit.
+    ;; A changed directory is merged entry by entry and may disappear.
+    (when (and ngit-merge-shift-empty-path
+               (not (equal (ngit-merge-shift--subtree repo ours ngit-merge-shift-empty-path)
+                           (ngit-merge-shift--subtree repo shifted-base ngit-merge-shift-empty-path))))
+      (setq ngit-merge-shift-empty-path nil))
+    (cons shifted-base shifted)))
 
 (provide 'ngit-merge-shift)
 ;;; ngit-merge-shift.el ends here

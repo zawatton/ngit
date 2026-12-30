@@ -1025,7 +1025,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                 (setq best strategy best-count count))))
                           (unless (plist-get result :keep-auto-merge)
                             (when (plist-get result :tree)
-                              (setq earlier-auto-merge (plist-get result :tree))))
+                              (setq earlier-auto-merge (ngit-merge-result-tree result))))
                           (ngit-merge--trial-output result strategy verbosity)
                           (setq strategy (pop remaining))
                           (ngit--emit "Rewinding the tree to pristine...\n"
@@ -1037,7 +1037,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                        (< best-count (ngit-merge--trial-conflict-count result))))
                           (unless (plist-get result :keep-auto-merge)
                             (when (plist-get result :tree)
-                              (setq earlier-auto-merge (plist-get result :tree))))
+                              (setq earlier-auto-merge (ngit-merge-result-tree result))))
                           (ngit-merge--trial-output result strategy verbosity)
                           (ngit--emit "Rewinding the tree to pristine...\n"
                                       "Using the " best " strategy to prepare resolving by hand.\n")
