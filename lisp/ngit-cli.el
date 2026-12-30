@@ -103,6 +103,8 @@ already written what precedes the failure."
 
 (defvar ngit-cli--option-retry-args nil
   "Argv of the command being re-run with expanded long-option prefixes.")
+(defvar ngit-cli--unexpanded-option-args nil
+  "Original argv during a retry with expanded option prefixes.")
 (defvar ngit-cli--option-dispatch-command nil
   "Name of the command whose parser may request a prefix retry.")
 
@@ -1461,9 +1463,9 @@ before status prints anything."
                     (condition-case retry
                         (funcall (cdr cmd) ngit--quote-policy-repo cmd-args)
                       (ngit-option-prefix-retry
-                       (setq cmd-args (car (cdr retry))
-                             ngit-cli--option-retry-args nil)
-                       (funcall (cdr cmd) ngit--quote-policy-repo cmd-args)))
+                       (let ((ngit-cli--unexpanded-option-args cmd-args)
+                             (ngit-cli--option-retry-args nil))
+                         (funcall (cdr cmd) ngit--quote-policy-repo (cadr retry)))))
                   (ngit--flush))))))))
       (error
        (when (and (eq (car err) 'ngit-dubious-ownership)

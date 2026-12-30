@@ -34,6 +34,7 @@
 (declare-function ngit-sparse-clone "ngit-sparse-cmd")
 
 (defvar ngit-tr--action "fetch")
+(defvar ngit-cli--unexpanded-option-args)
 (defvar ngit-tr--upload-program nil)
 (defvar ngit-tr--pulling nil)
 (defvar ngit-tr--pull-names nil
@@ -2364,7 +2365,9 @@ A tag that is only the source of a refspec is still followed, as in git."
   (let ((ngit-tr--action
          (if (equal ngit-tr--action "fetch")
              (or (getenv "GIT_REFLOG_ACTION")
-                 (concat "fetch" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) "")))
+                 (let ((entered (or ngit-cli--unexpanded-option-args args)))
+                   (concat "fetch" (when entered
+                                     (concat " " (mapconcat #'ngit-refname-bytes entered " "))))))
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
         all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
