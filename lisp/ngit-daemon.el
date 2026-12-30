@@ -83,7 +83,7 @@
   "Read one local system directory entry for VALUE."
   (let ((program (executable-find "getent")))
     (when program
-      (let ((conn (ngit-transport--spawn (list program database value) process-environment))
+      (let ((conn (ngit-transport--spawn (list program "--" database value) process-environment))
             bytes byte)
         (unwind-protect
             (while (and (setq byte (ngit-transport-read conn 1)) (not (equal byte "\n")))
@@ -134,16 +134,18 @@
      format t t)))
 
 (defun ngit-daemon--user-directory (request)
-  "Resolve REQUEST through --user-path."
-  (when (and ngit-daemon--user-path
-             (string-match "\\`/?~\\([A-Za-z0-9_][A-Za-z0-9_.-]*\\)\\(/.*\\)?\\'" request))
-    (let* ((user (match-string 1 request))
-           (suffix (match-string 2 request))
-           (fields (split-string (or (ngit-daemon--lookup "passwd" user) "") ":"))
-           (directory (nth 5 fields)))
-      (when (and directory (file-name-absolute-p directory))
-        (expand-file-name (if suffix (substring suffix 1) "")
-                          (expand-file-name ngit-daemon--user-path directory))))))
+  "Return the expanded and displayed paths for a tilde REQUEST."
+  (let* ((slash (string-search "/" request))
+         (account (substring request 0 slash))
+         (suffix (if slash (substring request slash) ""))
+         (name (substring account 1))
+         (user-area (if (string-empty-p ngit-daemon--user-path)
+                        "" (concat "/" ngit-daemon--user-path)))
+         (fields (and (not (string-empty-p name))
+                      (split-string (or (ngit-daemon--lookup "passwd" name) "") ":")))
+         (home (nth 5 fields)))
+    (cons (and home (file-name-absolute-p home) (concat home user-area suffix))
+          (concat account user-area suffix))))
 
 (defun ngit-daemon--authorized-path (candidate base strict folders)
   "Return CANDIDATE if it is a directory within the configured roots."
@@ -175,17 +177,23 @@
 (defun ngit-daemon--resolve-path (base request strict folders relaxed metadata)
   "Open REQUEST using the daemon's base, interpolation and whitelist rules."
   (let* ((raw (decode-coding-string request 'utf-8))
-         (user-path (or (string-prefix-p "/~" raw) (string-prefix-p "~" raw))))
-    (when (or (string-empty-p raw) (string-prefix-p "//" raw)
-              (not (or (string-prefix-p "/" raw) user-path))
-              (member ".." (split-string raw "/")))
+         (user-path (string-prefix-p "~" raw)))
+    (when (or (not (or (string-prefix-p "/" raw) user-path))
+              (string-prefix-p "~/" raw) (string-search "//" raw)
+              (seq-some (lambda (part) (member part '("." ".."))) (split-string raw "/")))
+      (ngit-daemon--log (format "'%s': aliased" raw))
       (error "access denied or repository not exported: %s" raw))
-    (let ((candidate
-           (cond (user-path (ngit-daemon--user-directory raw))
-                 ((and ngit-daemon--interpolated-path (string-prefix-p "host=" metadata t))
-                  (ngit-daemon--interpolate ngit-daemon--interpolated-path raw metadata))
-                 (base (concat (directory-file-name ngit-daemon--base-path) raw))
-                 (t raw))))
+    (when (and user-path (null ngit-daemon--user-path))
+      (ngit-daemon--log (format "'%s': User-path not allowed" raw))
+      (error "access denied or repository not exported: %s" raw))
+    (let* ((user-directory (and user-path (ngit-daemon--user-directory raw)))
+           (candidate
+            (cond (user-path (car user-directory))
+                  ((and ngit-daemon--interpolated-path (string-prefix-p "host=" metadata t))
+                   (ngit-daemon--interpolate ngit-daemon--interpolated-path raw metadata))
+                  (base (concat (directory-file-name ngit-daemon--base-path) raw))
+                  (t raw)))
+           (display (if user-directory (cdr user-directory) candidate)))
       (when (and strict (not relaxed) candidate (not (file-exists-p candidate)))
         (signal 'ngit-daemon-unreachable-path nil))
       (or (and candidate (ngit-daemon--open-path candidate base strict folders))
@@ -196,8 +204,8 @@
           (if (and base (not user-path) (file-exists-p raw)
                    (not (ngit-daemon--inside-p base (file-truename raw))))
               (signal 'ngit-daemon-unreachable-path nil)
-            (when candidate
-              (ngit-daemon--log (format "'%s' does not appear to be a git repository" candidate)))
+            (when display
+              (ngit-daemon--log (format "'%s' does not appear to be a git repository" display)))
             (error "access denied or repository not exported: %s" raw))))))
 
 (defun ngit-daemon--log (message)
