@@ -215,14 +215,14 @@
       (ngit-upload--send conn (concat (car entry) "=" (or (cdr entry) "")))))
   (ngit-transport-write conn "0000"))
 
-(defun ngit-upload--v2 (conn repo refs &optional stateless advertise-only)
+(defun ngit-upload--v2 (conn repo &optional stateless advertise-only)
   (let ((unborn (or (ngit-config-get repo "lsrefs.unborn") "advertise"))
         (ref-in-want (ngit-config-bool repo "uploadpack.allowrefinwant" nil))
         (sideband-all (ngit-config-bool repo "uploadpack.allowsidebandall" nil))
         (allow-filter (ngit-config-bool repo "uploadpack.allowfilter" nil))
         (bundle-uri (ngit-config-bool repo "uploadpack.advertisebundleuris" nil))
         (object-info (ngit-config-bool repo "transfer.advertiseobjectinfo" nil))
-        line finished)
+        (refs 'unread) line finished)
     (when (or advertise-only (not stateless))
       (dolist (cap (append (list "version 2" "agent=ngit/2.47.3"
                          (if (equal unborn "advertise") "ls-refs=unborn" "ls-refs")
@@ -250,6 +250,8 @@
         (when (eq line 'delim)
           (while (stringp (setq line (ngit-upload--read conn))) (push line args)))
         (unless (eq line 'flush) (error "fatal: invalid protocol request"))
+        (when (and (eq refs 'unread) (member command '("ls-refs" "fetch")))
+          (setq refs (ngit-upload--refs repo)))
         (cond ((equal command "ls-refs")
                (ngit-upload--ls-refs conn repo refs (nreverse args) (not (equal unborn "ignore"))))
               ((equal command "fetch")
@@ -416,13 +418,13 @@
 
 (defun ngit-upload-pack--serve (repo &optional daemon stateless advertise-only)
   "Serve upload-pack for the already opened REPO on standard descriptors."
-  (let* ((refs (ngit-upload--refs repo))
-         (version (split-string (or (getenv "GIT_PROTOCOL") "") ":" t))
+  (let* ((version (split-string (or (getenv "GIT_PROTOCOL") "") ":" t))
          (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
     (condition-case err
         (if (member "version=2" version)
-            (ngit-upload--v2 conn repo refs stateless advertise-only)
-          (ngit-upload--v0 conn repo refs (if (member "version=1" version) 1 0)
+            (ngit-upload--v2 conn repo stateless advertise-only)
+          (ngit-upload--v0 conn repo (ngit-upload--refs repo)
+                           (if (member "version=1" version) 1 0)
                            stateless advertise-only))
       (ngit-transport-read-timed-out (signal (car err) (cdr err)))
       (ngit-upload-command-error
