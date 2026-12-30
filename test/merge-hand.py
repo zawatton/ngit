@@ -379,6 +379,12 @@ def cases():
                ("merge", "--autostash", "-s", "octopus", "-s", "ours", "side"))
     yield Case("merge-conflicted-checkout-attrs", "conflicted-checkout-attrs",
                ("merge", "side"))
+    for setting in ("merge.renames", "diff.renames"):
+        yield Case(f"recursive-delete-without-{setting}", "dirty-delete",
+                   ("merge-recursive", "base", "--", "HEAD", "delete"),
+                   (("reset", "-q", "--hard", "base"),
+                    ("commit", "--allow-empty", "-qm", "diverge"),
+                    ("config", setting, "false")))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
     yield Case("tree-rename-add-collision", "rename-add-collision",
