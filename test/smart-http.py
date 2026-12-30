@@ -221,6 +221,12 @@ def main(mode):
                     check("redirected authentication failure",
                           ["-c", 'credential.helper=!f() { printf "username=a\\npassword=b\\n"; }; f',
                            "ls-remote", plain.url("needs-auth.git")])
+                    plain.routes["/challenged.git" + suffix] = lambda request: (
+                        (404, {}, b"") if request.headers.get("Authorization")
+                        else (401, {"WWW-Authenticate": "Basic realm=fixture"}, b"")
+                    )
+                    with_userinfo = plain.url("needs-auth.git").replace("://", "://a:b@")
+                    check("redirected failure with URL credentials", ["ls-remote", with_userinfo])
                     for name,body,mime in [
                         ("dumb response",b"not smart\n","text/plain"),
                         ("truncated packet",b"001e# service=git-upload-pack\n00000028abc","application/x-git-upload-pack-advertisement"),
@@ -255,6 +261,12 @@ def main(mode):
                             invariant("clone fallback HEAD " + label,
                                       (actual / head).is_file() and
                                       (reference / head).read_bytes() == (actual / head).read_bytes())
+                            if remote_case == "empty.git" and option != "--bare":
+                                branch = git("symbolic-ref", "--short", "HEAD", cwd=reference).decode().strip()
+                                for key in ("remote", "merge"):
+                                    config = ["git", "config", "--get-all", f"branch.{branch}.{key}"]
+                                    invariant(f"empty clone {label} branch {key}",
+                                              run(config, reference) == run(config, actual))
                             if option == "--single-branch":
                                 config = ["git", "config", "--get-all", "remote.origin.fetch"]
                                 invariant("empty single-branch fetch refspec",
@@ -275,6 +287,19 @@ def main(mode):
                                     invariant("single-branch FETCH_HEAD " + branch,
                                               (reference / ".git/FETCH_HEAD").read_bytes() ==
                                               (actual / ".git/FETCH_HEAD").read_bytes())
+                                git("--git-dir=" + str(empty), "tag", "fetch-tag", "refs/heads/main")
+                                records = git("--git-dir=" + str(empty), "show-ref").splitlines()
+                                body = b"\n".join(record.replace(b" ", b"\t", 1) for record in records) + b"\n"
+                                plain.routes["/" + remote_case + suffix] = (200, {"Content-Type": "text/plain"}, body)
+                                plain.routes["/" + remote_case + "/HEAD"] = (404, {}, b"")
+                                for clone in (reference, actual):
+                                    git("config", "branch.local.merge", "refs/heads/absent", cwd=clone)
+                                argv = ["fetch", "--tags", "origin"]
+                                expected = run(["git", "-C", str(reference), *argv])
+                                check("single-branch fetch tags without HEAD", ["-C", str(actual), *argv],
+                                      expected=expected)
+                                invariant("single-branch tag refs", git("show-ref", "--tags", cwd=reference) ==
+                                          git("show-ref", "--tags", cwd=actual))
                     del plain.routes["/repo.git" + suffix], plain.routes["/repo.git/HEAD"]
             elif mode in ("fetch", "e2e"):
                 clone = root / "clone"
