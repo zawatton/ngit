@@ -1005,6 +1005,10 @@ def cases():
                ("merge", "--no-edit", "side"))
     yield Case("tree-subtree-scores-shared-directory", "subtree-with-shared-directory",
                ("merge-tree", "-Xsubtree=dir", "--merge-base=base", "main", "side"))
+    for option in ("--commit", "--no-commit", "--squash"):
+        yield Case(f"resolve-staged-refusal-{option[2:]}", "dirty",
+                   ("merge", "-s", "resolve", option, "side"),
+                   (("add", "--", "a file"),))
     for name, option in (("no-renormalize", "no-renormalize"), ("unknown", "undefined")):
         yield Case(f"resolve-xopt-unrelated-{name}", "unrelated",
                    ("merge", "-s", "resolve", "-X", option, "--no-commit",
