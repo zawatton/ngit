@@ -168,6 +168,7 @@ repository merely to replay a few unrelated paths."
              (ngit-config-bool repo "merge.renormalize" nil)
            ngit-merge-renormalize)))
     (or (and (not virtual) (not ngit-merge-in-memory)
+             (not ngit-merge-recursive-order)
              (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
         (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
 
@@ -234,7 +235,10 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
         (cond
          ((eq (aref rec 7) t) nil)
          ((ngit-merge--same o th) (aset rec 4 o))
-         ((ngit-merge--same b o) (aset rec 4 th))
+         ((ngit-merge--same b o)
+          (aset rec 4 th)
+          (when (and ngit-merge-recursive-order (>= ngit-merge-verbosity 2) o (not th))
+            (aset rec 6 (list (concat "Removing " path)))))
          ((ngit-merge--same b th) (aset rec 4 o))
          ((and o th
                (/= (logand (aref o 2) #o170000) (logand (aref th 2) #o170000)))
@@ -286,7 +290,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (aset rec 4 (if (> depth 0) b (or o th)))
             (aset rec 5 t)
             (aset rec 6 (list (concat "CONFLICT (modify/delete): " path " deleted in "
-                                     deleted " and modified in " modified ".  Version "
+                                     deleted " and modified in " modified
+                                     (if ngit-merge-recursive-order ". Version " ".  Version ")
                                      modified " of " path " left in tree."))))))
         (let ((directory (and directory-metadata (gethash path directory-metadata))))
           (when (car directory) (aset rec 5 t))

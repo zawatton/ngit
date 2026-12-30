@@ -109,19 +109,15 @@
                    (ngit-merge-trees repo base-tree ours-tree theirs-tree
                                      head-name remote-name))))
                (failed (or (plist-get result :conflicts) (plist-get result :conflicted))))
-          (when (>= ngit-merge-verbosity 2)
-            (let ((tree (plist-get result :tree)))
-              (if (equal base-tree theirs-tree)
-                  (ngit--emit "Already up to date.\n")
-                (when tree
-                  (let (removed)
-                    (dolist (change (ngit-diff-trees repo ours-tree tree))
-                      (when (= (aref change 1) ?D)
-                        (push (concat "Removing " (aref change 0)) removed)))
-                    (when removed
-                      (setq result (plist-put result :messages
-                                              (nconc (nreverse removed)
-                                                     (plist-get result :messages))))))))))
+          (cond
+           ((= ngit-merge-verbosity 0)
+            (setq result (plist-put result :messages nil)))
+           ((= ngit-merge-verbosity 1)
+            (setq result (plist-put result :messages
+                                    (seq-remove (lambda (line) (string-prefix-p "Auto-merging " line))
+                                                (plist-get result :messages)))))
+           ((equal base-tree theirs-tree)
+            (ngit--emit "Already up to date.\n")))
           (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours-tree nil 128)
           (if failed 1 0))))))
 
