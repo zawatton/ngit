@@ -7,6 +7,7 @@
 ;;; Code:
 
 (defvar ngit-merge-octopus-one-head)
+(defvar ngit-commit--silent-utf8-repair)
 
 (require 'ngit-sequencer)
 (require 'ngit-rebase-todo)
@@ -245,7 +246,8 @@ rebase-cousins."
   (ngit-rebase-merges--with-author
    repo
    (lambda ()
-     (let ((ngit-commit-forced-action action))
+     (let ((ngit-commit-forced-action action)
+           (ngit-commit--silent-utf8-repair (member "-F" args)))
        (condition-case err
            (let ((code (ngit-cmd-commit repo args)))
              (ngit--flush)

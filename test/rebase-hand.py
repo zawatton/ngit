@@ -135,7 +135,8 @@ clean topic extra
             options = "--rebase-merges " if graph == "merges" else ""
             yield Case("rebase", f"todo bytes {encoding} {graph}", f"todo-{encoding}",
                        (f"rebase -i {options}--update-refs --autosquash --exec false main",
-                        "rebase --edit-todo", "rebase --quit"))
+                        "rebase --edit-todo")
+                       + ("rebase --continue",) * (3 if graph == "merges" else 2))
     for control in ("continue", "skip", "abort", "quit", "edit-todo", "show-current-patch"):
         yield Case("rebase", f"inactive --{control}", "topic", (f"rebase --{control}",))
     for backend in ("--apply", "--merge"):

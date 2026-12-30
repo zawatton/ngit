@@ -1366,6 +1366,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
             (setq pos (+ pos more 1))))))
     bad))
 
+(defvar ngit-commit--silent-utf8-repair nil)
+
 (defun ngit-commit--verify-utf8 (text)
   "TEXT with the bytes that are no UTF-8 read as Latin 1, warning of them."
   (let ((pos 0) (out nil) bad)
@@ -1375,10 +1377,11 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (push (unibyte-string (+ #xc0 (ash c -6)) (+ #x80 (logand c 63))) out)
         (setq pos (1+ bad))))
     (if (null out) text
-      (ngit-native-write-stderr
-       (concat "Warning: commit message did not conform to UTF-8.\n"
-               "You may want to amend it after fixing the message, or set the config\n"
-               "variable i18n.commitEncoding to the encoding your project uses.\n"))
+      (unless ngit-commit--silent-utf8-repair
+        (ngit-native-write-stderr
+         (concat "Warning: commit message did not conform to UTF-8.\n"
+                 "You may want to amend it after fixing the message, or set the config\n"
+                 "variable i18n.commitEncoding to the encoding your project uses.\n")))
       (apply #'concat (nreverse (cons (substring text pos) out))))))
 
 (defun ngit--finish-commit (repo head parents tree message amend quiet lock index-file
