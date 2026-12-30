@@ -122,6 +122,7 @@
     (unwind-protect
         (progn
           (setq fd (ngit-pack--open-output path))
+          (puthash path 0 ngit-native--sizes)
           (while (/= count 0)
             (setq count (ngit-native-fd-read 0 address 65536))
             (cond
@@ -137,6 +138,8 @@
               (when (and (> limit 0) (> total limit))
                 (ngit--die "fatal: pack exceeds maximum allowed size"))
               (ngit-pack--write-pointer fd address count)
+              ;; The completeness probe scans this file while it grows.
+              (puthash path total ngit-native--sizes)
               (when (and (= (ngit-receive--poll-pack-input 0 0) 0)
                          (ngit-receive--pack-complete-p path))
                 (setq count 0)))))
