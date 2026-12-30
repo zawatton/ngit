@@ -702,10 +702,30 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
          (name (if colon (substring atom 0 colon) atom))
          (mod (and colon (substring atom (1+ colon)))))
     (when (and mod (not (string-prefix-p "*" name))
-               (not (member name '("refname" "symref" "upstream" "push" "color" "objectname" "contents")))
+               (not (member name '("refname" "symref" "upstream" "push" "color" "objectname" "contents" "signature")))
                (not (string-suffix-p "date" name)))
       (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod))
+    (when (and (equal name "signature") mod
+               (not (member mod '("grade" "signer" "key" "fingerprint"
+                                   "primarykeyfingerprint" "trustlevel"))))
+      (ngit--die "fatal: unrecognized %%(signature) argument: %s" mod))
     (cond
+     ((string= name "signature")
+      (require 'ngit-verify-sign)
+      (let* ((object (ngit-rev-read repo hex))
+             (parts (and (eq (car object) 'commit)
+                         (ngit-sign--commit-parts (cdr object)))))
+        (cond
+         ((null mod) (if parts (ngit-sign--format-field repo hex ?G) ""))
+         (parts
+          (ngit-sign--format-field
+           repo hex
+           (cdr (assoc mod '(("grade" . ??) ("signer" . ?S) ("key" . ?K)
+                             ("fingerprint" . ?F) ("primarykeyfingerprint" . ?P)
+                             ("trustlevel" . ?T))))))
+         ((and (eq (car object) 'commit) (equal mod "grade")) "N")
+         ((and (eq (car object) 'commit) (equal mod "trustlevel")) "undefined")
+         (t ""))))
      ((string= name "HEAD")
       (if (or (and (equal ref "HEAD") ngit--ref-detached-description)
               (equal (ngit-read-ref repo "HEAD") (concat "ref: " ref))) "*" " "))
@@ -807,6 +827,12 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
          ((string= name "contents")
           (cond ((null mod) msg) ((equal mod "subject") (ngit--subject msg))
                 ((equal mod "body") (ngit--ref-atom repo ref hex "body"))
+                ((equal mod "signature")
+                 (if (eq type 'tag)
+                     (progn
+                       (require 'ngit-verify-sign)
+                       (or (cadr (ngit-sign--tag-parts data)) ""))
+                   ""))
                 ((string-match-p "\\`lines=[0-9]+\\'" mod)
                  (mapconcat #'identity (seq-take (split-string msg "\n") (string-to-number (substring mod 6))) "\n    "))
                 (t (ngit--die "fatal: unrecognized %%(contents) argument: %s" mod))))
@@ -868,14 +894,14 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
                 (ngit--die "fatal: malformed field name: %s" (if (string= atom "*") "*" "")))
               (unless (or (member name '("HEAD" "refname" "symref" "upstream" "push" "color"
                                          "objectname" "objecttype" "objectsize" "subject" "body"
-                                         "contents" "tree" "parent" "tag" "type" "object"
+                                         "contents" "tree" "parent" "tag" "type" "object" "signature"
                                          "worktreepath" "numparent"))
                           (string-prefix-p "*" name)
                           (string-match-p "\\`\\(author\\|committer\\|tagger\\|creator\\)\\(name\\|email\\|date\\)?\\'" name))
                 (ngit--die "fatal: unknown field name: %s" atom))
               (when (and mod (not (string-prefix-p "*" name))
                          (not (member name '("refname" "symref" "upstream" "push" "color"
-                                             "objectname" "contents")))
+                                             "objectname" "contents" "signature")))
                          (not (string-suffix-p "date" name)))
                 (ngit--die "fatal: unrecognized %%(%s) argument: %s" name mod))
               (when (and for-each-ref (string= name "color"))

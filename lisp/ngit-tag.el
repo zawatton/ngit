@@ -300,15 +300,41 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
               (_ "object of unknown type"))
             ")")))
 
-(defun ngit--tag-create (repo names annotate given message file force cleanup &optional edit create-reflog trailers)
+(defun ngit-tag--message-location (repo)
+  "Return the path Git reports for REPO's saved tag message."
+  (let ((gitdir (ngit-repo-gitdir repo))
+        (worktree (ngit-repo-toplevel repo))
+        (configured (getenv "GIT_DIR")))
+    (cond
+     ((and configured (not (file-name-absolute-p configured)))
+      (concat (file-name-as-directory configured) "TAG_EDITMSG"))
+     ((and (not configured) worktree
+           (equal (directory-file-name gitdir) (expand-file-name ".git" worktree)))
+      ".git/TAG_EDITMSG")
+     ((and (not configured) (not worktree)
+           (equal (directory-file-name gitdir) (directory-file-name default-directory)))
+      "TAG_EDITMSG")
+     (t (expand-file-name "TAG_EDITMSG" gitdir)))))
+
+(defun ngit--tag-create (repo names annotate given message file force cleanup &optional edit create-reflog trailers sign-option sign-key)
   (when (cddr names) (ngit--die "fatal: too many arguments"))
   (when (and given file)
     (ngit--die "fatal: options '-F' and '-m' cannot be used together"))
   (when file
-    (unless (file-exists-p file)
-      (ngit--die "fatal: could not open or read '%s': No such file or directory" file))
-    (setq message (ngit--read-file (expand-file-name file))))
-  (let* ((name (car names)) (rev (or (cadr names) "HEAD"))
+    (setq message
+          (if (equal file "-")
+              (ngit-native-read-stdin)
+            (unless (file-exists-p file)
+              (ngit--die "fatal: could not open or read '%s': No such file or directory" file))
+            (ngit--read-file (expand-file-name file)))))
+  (let* ((sign (or sign-key
+                   (and (not annotate) (or given file edit)
+                      (ngit-config-bool repo "tag.forceSignAnnotated" nil))
+                   (and (not (eq sign-option 'no))
+                        (or (eq sign-option 'yes)
+                            (ngit-config-bool repo "tag.gpgSign" nil)))))
+         (annotate (or annotate sign))
+         (name (car names)) (rev (or (cadr names) "HEAD"))
          (hex (ngit-rev-try repo (encode-coding-string rev 'utf-8)))
          (ref (concat "refs/tags/" (encode-coding-string name 'utf-8))) (old nil) (target nil))
     (unless hex (ngit--die "fatal: Failed to resolve '%s' as a valid ref." rev))
@@ -386,13 +412,17 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
              (data (concat "object " hex "\ntype " (symbol-name type)
                            "\ntag " (encode-coding-string name 'utf-8)
                            "\ntagger " tagger "\n\n" message)))
+        (when sign
+          (require 'ngit-sign)
+          (setq data (concat data (ngit-sign--gpg repo data sign-key 'tag))))
         (setq hex (ngit-hex (ngit-write-object repo "tag" data))))))
     (dolist (existing (ngit-list-refs repo "refs/tags/"))
       (let ((other (car existing)))
         (when (or (string-prefix-p (concat other "/") ref)
                   (string-prefix-p (concat ref "/") other))
           (when (or annotate given file)
-            (ngit-native-write-stderr "The tag message has been left in .git/TAG_EDITMSG\n"))
+            (ngit-native-write-stderr
+             (format "The tag message has been left in %s\n" (ngit-tag--message-location repo))))
           (ngit--die "fatal: cannot lock ref '%s': '%s' exists; cannot create '%s'" ref other ref))))
     (let ((ngit--force-reflog (if create-reflog (ngit-refname-bytes ref)
                                 (bound-and-true-p ngit--force-reflog))))
@@ -413,17 +443,27 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
   (let ((list nil) (list-explicit nil) (delete nil) (annotate nil) (force nil) (icase nil)
         (given nil) (message "") (file nil) (lines nil) (keys nil) (create-reflog nil) (no-sort nil)
         (filters nil) (names nil) (cleanup "strip") (edit nil) (format nil) (column nil) (color 'default)
-        (trailers nil)
+        (trailers nil) (sign-option nil) (sign-key nil) (verify nil)
         (omit-empty nil))
     (while args
-      (setq args (ngit--short-options args "tag" "adfil" "mF" '((?n . nil))))
+      (setq args (ngit--short-options args "tag" "adfils" "mFu" '((?n . nil))))
       (let ((a (pop args)))
         (cond
          ((ngit--option-stop-p a) (setq names (append names args) args nil))
          ((member a '("-l" "--list")) (setq list t list-explicit t))
+         ((member a '("-v" "--verify")) (setq verify t))
          ((member a '("-d" "--delete")) (setq delete t))
          ((member a '("-a" "--annotate")) (setq annotate t))
-         ((member a '("-e" "--edit")) (setq edit t annotate t))
+         ((member a '("-s" "--sign")) (setq sign-option 'yes))
+         ((string= a "--no-sign") (setq sign-option 'no))
+         ((member a '("-u" "--local-user"))
+          (setq sign-key (pop args))
+          (unless sign-key
+            (require 'ngit-cli-options)
+            (ngit-cli-options--missing-option-value "tag" a)))
+         ((string-prefix-p "--local-user=" a)
+          (setq sign-key (substring a (length "--local-user="))))
+         ((member a '("-e" "--edit")) (setq edit t))
          ((member a '("-f" "--force")) (setq force t))
          ((member a '("-i" "--ignore-case")) (setq icase t))
          ((or (member a '("-m" "--message")) (string-prefix-p "--message=" a)
@@ -478,7 +518,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
             (unless value (ngit--option-missing "tag" a))
             (setq annotate t)
             (setq trailers (append trailers (list value)))))
-         ((member a '("--no-sign" "--no-local-user")))
+         ((equal a "--no-local-user") (setq sign-key nil))
          ((string= a "--no-cleanup") (setq cleanup "strip"))
          ((string= a "--no-force") (setq force nil))
          ((string= a "--no-format") (setq format nil))
@@ -507,6 +547,7 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
       (ngit--die "fatal: options '--column' and '-n' cannot be used together"))
     ;; In Git 2.47.3, --format does not select list mode by itself; retain
     ;; ngit's older inference unless the new --omit-empty mode is requested.
+    (when verify (setq list nil))
     (when (and omit-empty names (not list-explicit)) (setq list nil))
     (when (and (not delete) (or (null names) lines filters)) (setq list t))
     (cond
@@ -517,7 +558,11 @@ Keys outside the tag command's own few are sorted as for-each-ref sorts."
              (ngit--die "ngit: tag: incompatible options with --list"))
            (ngit--tag-list repo names lines (or keys (and no-sort '("refname")))
                              icase filters format column color omit-empty))
-     (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog trailers)))))
+     (verify
+      (require 'ngit-verify-sign)
+      (ngit-sign--verify-names repo names 'tag t nil format t))
+     (t (ngit--tag-create repo names annotate given message file force cleanup edit create-reflog
+                          trailers sign-option sign-key)))))
 
 (provide 'ngit-tag)
 

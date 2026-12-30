@@ -175,7 +175,8 @@ git remote -v
 #+end_src
 
 Check [[#compatibility-limits][the compatibility limits]] for submodules, sparse
-checkouts, interactive operations, rebase, and signed commits. Existing system, global and repository configuration is read;
+checkouts, interactive operations and remaining rebase limits. Existing
+system, global and repository configuration is read;
 there is no separate ngit identity or remote database. Only implemented
 configuration settings affect behavior.
 
@@ -425,6 +426,17 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
+OpenPGP, X.509 and SSH commit and tag signatures, signature verification,
+signed pushes and receiver-side =GIT_PUSH_CERT*= hook variables work over
+local and smart HTTP transports. Local receive-pack sessions require the
+nonce advertised in that session. A smart HTTP receive-pack RPC accepts a
+previously advertised and authenticated nonce within =receive.certNonceSlop=
+seconds. =receive-pack --advertise-refs= and =--stateless-rpc= expose the
+receive-pack protocol for an HTTP frontend. OpenPGP signatures and raw
+verification records can vary with the signing time, including when two
+clients sign identical commit data. =gpg.ssh.defaultKeyCommand= invokes
+one executable with arguments parsed using Git's quoting rules.
+
 OAuth login flows, Windows console credential prompts, git:// transports,
 shallow fetch and WebDAV push over dumb HTTP,
 partial fetch, packfile-uris, bundle-uri and object-info,
@@ -436,7 +448,6 @@ push.default=matching/nothing, parallel submodule fetches
 rename thresholds, custom merge
 drivers, the apply backend of rebase
 (=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
-gpg signatures on cherry-pick, revert, merge, pull and rebase,
 rerere, the same choices of deltas and order of objects inside a pack
 (new deltas are searched only for objects of up to 4 KiB, and =repack -f=,
 =repack -F=, =pack-objects --no-reuse-delta= and =gc --aggressive= compute
@@ -476,11 +487,10 @@ GIT_WORK_TREE; status and rev-parse under them can differ from Git), and git
 config value patterns and --replace-all/--unset-all on multi-valued variables.
 
 Reftable, split
-indexes (refused), writing sparse indexes, commit signing, index.version for new indexes,
+indexes (refused), writing sparse indexes, index.version for new indexes,
 subdirectory path handling
 outside status/diff/diff-tree/diff-index/diff-files/add/restore/log/show/grep/
-blame/ls-tree/ls-files/clean/rm/mv/checkout/reset/stash/check-ignore/archive,
-tag signing.
+blame/ls-tree/ls-files/clean/rm/mv/checkout/reset/stash/check-ignore/archive.
 
 =fast-export= supports checked commits and ranges, tree deltas, rename and
 copy records, marks, selected refs and =--all= branch and tag refs, signed tag

@@ -907,6 +907,20 @@
      "    -i, --[no-]ignore-case\n"
      "                          sorting and filtering are case insensitive\n"
      "\n")
+    ("verify-commit"
+     "usage: git verify-commit [-v | --verbose] [--raw] <commit>...\n"
+     "\n"
+     "    -v, --[no-]verbose    print commit contents\n"
+     "    --[no-]raw            print raw gpg status output\n"
+     "\n")
+    ("verify-tag"
+     "usage: git verify-tag [-v | --verbose] [--format=<format>] [--raw] <tag>...\n"
+     "\n"
+     "    -v, --[no-]verbose    print tag contents\n"
+     "    --[no-]raw            print raw gpg status output\n"
+     "    --[no-]format <format>\n"
+     "                          format to use for the output\n"
+     "\n")
     ("cherry"
      "usage: git cherry [-v] [<upstream> [<head> [<limit>]]]\n"
      "\n"
@@ -3575,6 +3589,8 @@
     ("format-patch" . stdout)
     ("range-diff" . stdout)
     ("commit-tree" . stderr)
+    ("verify-commit" . stdout)
+    ("verify-tag" . stdout)
     ("write-tree" . stdout)
     ("mktree" . stdout)
     ("mktag" . stdout)
@@ -3649,6 +3665,8 @@
     ("ls-tree" . stdout)
     ("merge" . stderr)
     ("cherry-pick" . stdout)
+    ("revert" . stdout)
+    ("pull" . stdout)
     ("fetch" . stdout)
     ("push" . stdout)
     ("clone" . stdout)
@@ -3732,11 +3750,13 @@
     ("for-each-ref" "--count" "--count=" "--no-count" "--shell" "--no-shell" "--perl" "--no-perl" "--python" "--no-python" "--tcl" "--no-tcl" "--stdin" "--no-stdin" "--format" "--format=" "--sort" "--sort=" "--no-sort" "--omit-empty" "--no-omit-empty" "--points-at" "--points-at=" "--no-points-at" "--contains" "--contains=" "--no-contains" "--no-contains=" "--merged" "--merged=" "--no-merged" "--no-merged=" "--exclude" "--exclude=" "--no-exclude" "--color" "--color=" "--no-color" "--ignore-case" "--no-ignore-case" "--include-root-refs" "--no-include-root-refs")
     ("branch" "--verbose" "--quiet" "--track" "--set-upstream" "--set-upstream-to=" "--unset-upstream" "--color" "--remotes" "--contains" "--no-contains" "--with" "--without" "--abbrev" "--all" "--delete" "--move" "--omit-empty" "--copy" "--list" "--show-current" "--create-reflog" "--edit-description" "--force" "--merged" "--no-merged" "--column" "--sort=" "--points-at=" "--ignore-case" "--recurse-submodules" "--format=" "--no-verbose" "--no-quiet" "--no-track" "--no-set-upstream" "--no-set-upstream-to" "--no-unset-upstream" "--no-color" "--no-abbrev" "--no-delete" "--no-move" "--no-omit-empty" "--no-copy" "--no-list" "--no-show-current" "--no-create-reflog" "--no-edit-description" "--no-force" "--no-column" "--no-sort" "--no-points-at" "--no-ignore-case" "--no-recurse-submodules" "--no-format")
     ("tag" "--list" "--delete" "--verify" "--annotate" "--message=" "--file=" "--trailer=" "--edit" "--sign" "--cleanup=" "--local-user=" "--force" "--create-reflog" "--column" "--contains" "--no-contains" "--with" "--without" "--merged" "--no-merged" "--omit-empty" "--sort=" "--points-at" "--format=" "--color" "--ignore-case" "--no-annotate" "--no-file" "--no-edit" "--no-sign" "--no-cleanup" "--no-local-user" "--no-force" "--no-create-reflog" "--no-column" "--no-omit-empty" "--no-sort" "--no-points-at" "--no-format" "--no-color" "--no-ignore-case")
+    ("verify-commit" "--verbose" "--raw" "--no-verbose" "--no-raw")
+    ("verify-tag" "--verbose" "--raw" "--format=" "--no-verbose" "--no-raw" "--no-format")
     ("clean" "--quiet" "--dry-run" "--force" "--interactive" "--exclude=" "--no-quiet" "--no-dry-run" "--no-force" "--no-interactive")
     ("diff" "--patch" "--no-patch" "--unified" "--function-context" "--raw" "--patch-with-raw" "--patch-with-stat" "--numstat" "--shortstat" "--dirstat" "--cumulative" "--dirstat-by-file" "--check" "--summary" "--name-only" "--name-status" "--stat" "--stat-width=" "--stat-name-width=" "--stat-graph-width=" "--stat-count=" "--compact-summary" "--binary" "--full-index" "--color" "--ws-error-highlight=" "--abbrev" "--src-prefix=" "--dst-prefix=" "--line-prefix=" "--no-prefix" "--default-prefix" "--inter-hunk-context=" "--output-indicator-new=" "--output-indicator-old=" "--output-indicator-context=" "--break-rewrites" "--find-renames" "--irreversible-delete" "--find-copies" "--find-copies-harder" "--no-renames" "--rename-empty" "--follow" "--minimal" "--ignore-all-space" "--ignore-space-change" "--ignore-space-at-eol" "--ignore-cr-at-eol" "--ignore-blank-lines" "--ignore-matching-lines=" "--indent-heuristic" "--patience" "--histogram" "--diff-algorithm=" "--anchored=" "--word-diff" "--word-diff-regex=" "--color-words" "--color-moved" "--color-moved-ws=" "--relative" "--text" "--exit-code" "--quiet" "--ext-diff" "--textconv" "--ignore-submodules" "--submodule" "--ita-invisible-in-index" "--ita-visible-in-index" "--pickaxe-all" "--pickaxe-regex" "--rotate-to=" "--skip-to=" "--find-object=" "--diff-filter=" "--output=" "--patch" "--no-function-context" "--no-compact-summary" "--no-full-index" "--no-color" "--no-abbrev" "--no-find-copies-harder" "--no-rename-empty" "--no-follow" "--no-ignore-matching-lines" "--no-indent-heuristic" "--no-color-moved" "--no-color-moved-ws" "--no-relative" "--no-text" "--no-exit-code" "--no-quiet" "--no-ext-diff" "--no-textconv")
     ("diff --no-index" )
-    ("log" "--quiet" "--source" "--use-mailmap" "--mailmap" "--clear-decorations" "--decorate-refs=" "--decorate-refs-exclude=" "--decorate" "--no-quiet" "--no-source" "--no-use-mailmap" "--no-mailmap" "--no-decorate-refs" "--no-decorate-refs-exclude" "--no-decorate")
-    ("show" "--quiet" "--source" "--use-mailmap" "--mailmap" "--clear-decorations" "--decorate-refs=" "--decorate-refs-exclude=" "--decorate" "--no-quiet" "--no-source" "--no-use-mailmap" "--no-mailmap" "--no-decorate-refs" "--no-decorate-refs-exclude" "--no-decorate")
+    ("log" "--quiet" "--source" "--use-mailmap" "--mailmap" "--clear-decorations" "--decorate-refs=" "--decorate-refs-exclude=" "--decorate" "--show-signature" "--no-show-signature" "--no-quiet" "--no-source" "--no-use-mailmap" "--no-mailmap" "--no-decorate-refs" "--no-decorate-refs-exclude" "--no-decorate")
+    ("show" "--quiet" "--source" "--use-mailmap" "--mailmap" "--clear-decorations" "--decorate-refs=" "--decorate-refs-exclude=" "--decorate" "--show-signature" "--no-show-signature" "--no-quiet" "--no-source" "--no-use-mailmap" "--no-mailmap" "--no-decorate-refs" "--no-decorate-refs-exclude" "--no-decorate")
     ("rev-list" "--patch" "--no-patch" "--unified" "--function-context" "--raw" "--patch-with-raw" "--patch-with-stat" "--numstat" "--shortstat" "--dirstat" "--cumulative" "--dirstat-by-file" "--check" "--summary" "--name-only" "--name-status" "--stat" "--stat-width=" "--stat-name-width=" "--stat-graph-width=" "--stat-count=" "--compact-summary" "--binary" "--full-index" "--color" "--ws-error-highlight=" "--abbrev" "--src-prefix=" "--dst-prefix=" "--line-prefix=" "--no-prefix" "--default-prefix" "--inter-hunk-context=" "--output-indicator-new=" "--output-indicator-old=" "--output-indicator-context=" "--break-rewrites" "--find-renames" "--irreversible-delete" "--find-copies" "--find-copies-harder" "--no-renames" "--rename-empty" "--follow" "--minimal" "--ignore-all-space" "--ignore-space-change" "--ignore-space-at-eol" "--ignore-cr-at-eol" "--ignore-blank-lines" "--ignore-matching-lines=" "--indent-heuristic" "--patience" "--histogram" "--diff-algorithm=" "--anchored=" "--word-diff" "--word-diff-regex=" "--color-words" "--color-moved" "--color-moved-ws=" "--relative" "--text" "--exit-code" "--quiet" "--ext-diff" "--textconv" "--ignore-submodules" "--submodule" "--ita-invisible-in-index" "--ita-visible-in-index" "--pickaxe-all" "--pickaxe-regex" "--rotate-to=" "--skip-to=" "--find-object=" "--diff-filter=" "--output=" "--patch" "--no-function-context" "--no-compact-summary" "--no-full-index" "--no-color" "--no-abbrev" "--no-find-copies-harder" "--no-rename-empty" "--no-follow" "--no-ignore-matching-lines" "--no-indent-heuristic" "--no-color-moved" "--no-color-moved-ws" "--no-relative" "--no-text" "--no-exit-code" "--no-quiet" "--no-ext-diff" "--no-textconv")
     ("whatchanged" "--quiet" "--source" "--use-mailmap" "--mailmap" "--clear-decorations" "--decorate-refs=" "--decorate-refs-exclude=" "--decorate" "--no-quiet" "--no-source" "--no-use-mailmap" "--no-mailmap" "--no-decorate-refs" "--no-decorate-refs-exclude" "--no-decorate")
     ("rebase" "--onto=" "--keep-base" "--no-verify" "--quiet" "--verbose" "--no-stat" "--signoff" "--committer-date-is-author-date" "--reset-author-date" "--ignore-date" "--ignore-whitespace" "--whitespace=" "--force-rebase" "--no-ff" "--continue" "--skip" "--abort" "--quit" "--edit-todo" "--show-current-patch" "--apply" "--merge" "--interactive" "--preserve-merges" "--rerere-autoupdate" "--empty=" "--keep-empty" "--autosquash" "--update-refs" "--gpg-sign" "--autostash" "--exec=" "--allow-empty-message" "--rebase-merges" "--fork-point" "--strategy=" "--strategy-option=" "--root" "--reschedule-failed-exec" "--reapply-cherry-picks" "--verify" "--stat" "--ff" "--no-onto" "--no-keep-base" "--no-quiet" "--no-verbose" "--no-signoff" "--no-committer-date-is-author-date" "--no-reset-author-date" "--no-ignore-date" "--no-ignore-whitespace" "--no-whitespace" "--no-force-rebase" "--no-preserve-merges" "--no-rerere-autoupdate" "--no-keep-empty" "--no-autosquash" "--no-update-refs" "--no-gpg-sign" "--no-autostash" "--no-exec" "--no-allow-empty-message" "--no-rebase-merges" "--no-fork-point" "--no-strategy" "--no-strategy-option" "--no-root" "--no-reschedule-failed-exec" "--no-reapply-cherry-picks")

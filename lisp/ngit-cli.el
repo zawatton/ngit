@@ -914,6 +914,8 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-checkout-index "ngit-checkout-index")
 (autoload 'ngit-cmd-update-ref "ngit-update-ref")
 (autoload 'ngit-cmd-commit-tree "ngit-commit-tree")
+(autoload 'ngit-cmd-verify-commit "ngit-verify-sign")
+(autoload 'ngit-cmd-verify-tag "ngit-verify-sign")
 (autoload 'ngit-cmd-read-tree "ngit-read-tree")
 (autoload 'ngit-cmd-mktree "ngit-mktree")
 (autoload 'ngit-cmd-mktag "ngit-mktag")
@@ -1120,6 +1122,8 @@ Each object is also verified against its SHA-1 before it is printed."
     ("pack-objects" . ngit-cmd-pack-objects)
     ("index-pack" . ngit-cmd-index-pack)
     ("verify-pack" . ngit-cmd-verify-pack)
+    ("verify-commit" . ngit-cmd-verify-commit)
+    ("verify-tag" . ngit-cmd-verify-tag)
     ("repack" . ngit-cmd-repack)
     ("gc" . ngit-cmd-gc)
     ("maintenance" . ngit-cmd-maintenance)
@@ -1187,8 +1191,8 @@ before status prints anything."
     0))
 
 
-(defun ngit-cli--split-alias (name value)
-  "Split VALUE using Git's split_cmdline rules for alias NAME."
+(defun ngit-cli--split-command-line (value description)
+  "Split VALUE using Git's split_cmdline rules, labeling errors with DESCRIPTION."
   (let ((i 0) (n (length value)) quote word words)
     (while (< i n)
       (let ((c (aref value i)))
@@ -1204,12 +1208,16 @@ before status prints anything."
           (when (and (= c ?\\) (not (eq quote ?\')))
             (setq i (1+ i))
             (when (= i n)
-              (ngit--die "fatal: bad alias.%s string: cmdline ends with \\" name))
+              (ngit--die "fatal: %s: cmdline ends with \\" description))
             (setq c (aref value i)))
           (push c word))))
       (setq i (1+ i)))
-    (when quote (ngit--die "fatal: bad alias.%s string: unclosed quote" name))
+    (when quote (ngit--die "fatal: %s: unclosed quote" description))
     (nreverse (cons (apply #'string (nreverse word)) words))))
+
+(defun ngit-cli--split-alias (name value)
+  "Split VALUE using Git's split_cmdline rules for alias NAME."
+  (ngit-cli--split-command-line value (format "bad alias.%s string" name)))
 
 (defvar ngit-cli--alias-paginate nil "Pager choice accumulated during alias expansion.")
 (defvar ngit--config-pager-command-child)
@@ -1400,9 +1408,10 @@ before status prints anything."
                                    "diff-tree" "diff-index" "diff-files"
                                    "status" "commit" "add" "rm" "mv" "restore"
                             "reset" "switch" "checkout" "branch" "tag" "clean" "column"
-                                   "stash" "merge" "rebase" "cherry-pick" "fetch"
+                                   "stash" "merge" "rebase" "cherry-pick" "revert" "fetch" "pull"
                                    "push" "clone" "remote" "config" "init" "worktree"
                                    "for-each-ref" "fast-export" "commit-tree" "write-tree" "mktree"
+                                   "verify-commit" "verify-tag"
                                    "mktag" "unpack-file" "read-tree" "update-ref"
                                    "merge-tree" "archive" "check-ignore" "check-ref-format"
                                    "interpret-trailers" "notes" "stripspace" "symbolic-ref" "var"))))

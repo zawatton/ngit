@@ -2173,8 +2173,10 @@ A tag that is only the source of a refspec is still followed, as in git."
         (ngit--die "fatal: options '--porcelain' and '--recurse-submodules' cannot be used together"))
       (setq submodules (if porcelain 'no (or submodules (ngit-tr--fetch-recurse-config repo))))
       (cond
-       ;; Without a default remote there is nothing to do, which is no error.
-       ((and (not (or batch all remote)) (ngit-tr--no-remote-p repo))
+       ;; An empty repository argument has no transport. FETCH_HEAD still
+       ;; follows the same write options as a fetch without a default remote.
+       ((and (not (or batch all))
+             (or (equal remote "") (and (null remote) (ngit-tr--no-remote-p repo))))
         (unless (or append no-write)
           (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
         0)
@@ -2617,10 +2619,16 @@ A tag that is only the source of a refspec is still followed, as in git."
   (let ((fetch-args nil) (merge-args nil) (rebase nil) (rebase-set nil) ff-option
         (rebase-args nil) (verbosity 0) autostash submodules
         (action (concat "pull" (if args (concat " " (mapconcat #'ngit-refname-bytes args " ")) ""))))
+    (require 'ngit-cli-options)
+    (setq args (ngit-cli-options--normalize-long-prefixes "pull" args))
     (while args
-      (setq args (ngit--short-options args "pull" "qrnv" "osX" nil))
+      (setq args (ngit--short-options args "pull" "qrnv" "osX"
+                                     '((?S . "--gpg-sign"))))
       (let ((a (pop args)))
-        (cond ((member a '("-q" "--quiet")) (setq verbosity (if (> verbosity 0) -1 (1- verbosity))))
+        (cond ((equal a "-h") (ngit--option-help "pull"))
+              ((ngit--option-stop-p a)
+               (setq fetch-args (append (reverse args) (cons a fetch-args)) args nil))
+              ((member a '("-q" "--quiet")) (setq verbosity (if (> verbosity 0) -1 (1- verbosity))))
               ((member a '("-v" "--verbose")) (setq verbosity (if (< verbosity 0) 1 (1+ verbosity))))
               ;; Options of the merge or rebase that follows the fetch.
               ((member a '("--squash" "--no-squash" "--commit" "--no-commit" "--edit"
@@ -2628,6 +2636,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                            "--allow-unrelated-histories" "--no-allow-unrelated-histories"
                            "--no-strategy-option"))
                (push a merge-args))
+              ((member a '("--verify-signatures" "--no-verify-signatures"))
+               (push a merge-args))
+              ((or (member a '("-S" "--gpg-sign" "--no-gpg-sign"))
+                   (string-prefix-p "--gpg-sign=" a))
+               (push a merge-args)
+               (push a rebase-args))
               ((string-prefix-p "--log=" a) (push a merge-args))
               ((member a '("--stat" "--no-stat" "-n" "--verify" "--no-verify"
                            "--signoff" "--no-signoff"))
@@ -3276,6 +3290,40 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (cl-pushnew (match-string 1 (car entry)) names :test #'equal)))
         (if (and names (null (cdr names))) (car names) "origin"))))
 
+(defun ngit-tr--push-cert-packets (repo url nonce caps updates atomic quiet push-options)
+  "Return push-certificate pkt-lines for UPDATES and negotiated NONCE."
+  (require 'ngit-sign)
+  (require 'ngit-commit)
+  (let* ((identity (ngit-sign--push-identity repo))
+         (stamp (ngit--now-date))
+         (command-lines nil) (prefix nil) (payload nil) (signature nil))
+    (dolist (update updates)
+      (unless (or (aref update 5) (eq (aref update 5) 'uptodate))
+        (push (concat (aref update 3) " " (aref update 2) " " (aref update 1))
+              command-lines)))
+    (setq command-lines (nreverse command-lines)
+          prefix (list "certificate version 0.1"
+                       (concat "pusher " (car identity) " " stamp)
+                       (concat "pushee " url)
+                       (concat "nonce " nonce) "")
+          payload (concat (mapconcat #'identity (append prefix command-lines) "\n") "\n")
+          signature (ngit-sign--gpg repo payload (cadr identity) 'push))
+    (let* ((capability-list
+            (delq nil
+                  (list (if (member "report-status-v2" caps) "report-status-v2" "report-status")
+                        (and (member "side-band-64k" caps) "side-band-64k")
+                        (and (member "quiet" caps) (or quiet (not (ngit-transport-tty-p))) "quiet")
+                        (and atomic "atomic") (and push-options "push-options")
+                        (and (member (concat "object-format=" ngit-hash-name) caps)
+                             (concat "object-format=" ngit-hash-name))
+                        (and (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
+                             ngit-tr--agent))))
+           (lines (append (list (concat "push-cert\0 " (mapconcat #'identity capability-list " ")))
+                          (append prefix command-lines)
+                          (split-string (string-trim-right signature "\n") "\n")
+                          (list "push-cert-end"))))
+      (mapcar (lambda (line) (ngit-tr--pkt (concat line "\n"))) lines))))
+
 (defun ngit-tr--push-configured-src (repo refs spec configured upstream-mode)
   "Apply configured destinations to an explicit source-only SPEC."
   (let* ((src (and (not (string-match-p "[:*]" spec))
@@ -3355,8 +3403,16 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                (setq progress (if (equal a "--progress") t 'off)))
               ((member a '("--ipv4" "-4" "--ipv6" "-6")) (setq family a))
               ((member a '("--no-ipv4" "--no-ipv6")) (setq family nil))
-              ((member a '("--signed" "--signed=yes" "--signed=if-asked")) (setq signed t))
-              ((member a '("--no-signed" "--signed=no")) (setq signed 'off))
+              ((equal a "--signed") (setq signed t))
+              ((equal a "--no-signed") (setq signed 'off))
+              ((string-prefix-p "--signed=" a)
+               (let ((value (substring a 9)))
+                 (setq signed
+                       (if (equal (downcase value) "if-asked") 'if-asked
+                         (condition-case nil
+                             (if (ngit--config-boolean-value value "signed") t 'off)
+                           (ngit-fatal
+                            (ngit--die-with 128 "fatal: bad signed argument: %s" value)))))))
               ((equal a "--recurse-submodules")
                (unless args (ngit--option-missing "push" a))
                (setq recurse (pop args)))
@@ -3421,8 +3477,12 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (ngit--die "fatal: No configured push destination.\nEither specify the URL from the command-line or configure a remote repository using\n\n    git remote add <name> <url>\n\nand then push using the remote name\n\n    git push <name>\n"))
       (when (and specs (or all mirror))
         (ngit--die "fatal: %s can't be combined with refspecs" (if all "--all" "--mirror")))
-      (when (or (eq signed t) (and (not signed) (ngit-config-bool repo "push.gpgsign" nil)))
-        (ngit--die "fatal: signed push is unsupported"))
+      (unless signed
+        (let ((configured (ngit-config-get repo "push.gpgsign")))
+          (when (and (stringp configured) (equal (downcase configured) "if-asked"))
+            (setq signed 'if-asked))))
+      (when (and (not signed) (ngit-config-bool repo "push.gpgsign" nil))
+        (setq signed t))
       (setq recurse (and (or recurse (ngit-config-get repo "push.recursesubmodules")
                              (ngit-config-get repo "submodule.recurse"))
                          (progn (require 'ngit-submodule-push)
@@ -3490,6 +3550,22 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                  (sideband (member "side-band-64k" caps))
                  (first t) wants haves (parts nil))
             (setq push-options (nreverse push-options))
+            (let ((nonce (seq-some (lambda (cap)
+                                     (and (string-prefix-p "push-cert=" cap)
+                                          (substring cap 10)))
+                                   caps)))
+              (when (and signed (not (eq signed 'off)) nonce)
+                (require 'ngit-sign)
+                (ngit-sign--validate-config repo 'push))
+              (cond
+               ((eq signed 'if-asked)
+                (if nonce (setq signed nonce)
+                  (ngit-native-write-stderr
+                   "warning: not sending a push certificate since the receiving end does not support --signed push\n")
+                  (setq signed nil)))
+               ((eq signed t)
+                (if nonce (setq signed nonce)
+                  (ngit--die "fatal: the receiving end does not support --signed push\nfatal: the remote end hung up unexpectedly")))))
             (when (and atomic (not (member "atomic" caps)))
               (ngit--die "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly"))
             (when (and push-options (not (member "push-options" caps)))
@@ -3540,24 +3616,29 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (dolist (update updates)
               (unless (or dry-run (aref update 5))
                 (setq sent t)
-                (push (ngit-tr--pkt
-                       (concat (aref update 3) " " (aref update 2) " " (aref update 1)
-                               (if first
-                                   (concat "\0 " (if (member "report-status-v2" caps) "report-status-v2" "report-status")
-                                           (if sideband " side-band-64k" "")
-                                           (if (and (member "quiet" caps)
-                                                    (or quiet (not (ngit-transport-tty-p)))) " quiet" "")
-                                           (if atomic " atomic" "")
-                                           (if push-options " push-options" "")
-                                           (if (member (concat "object-format=" ngit-hash-name) caps)
-                                               (concat " object-format=" ngit-hash-name) "")
-                                           (if (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
-                                               (concat " agent=" (if (and (fboundp 'ngit-http-p) (ngit-http-p conn))
-                                                                    ngit-tr--http-agent ngit-tr--agent))
-                                             ""))
-                                 ""))) parts)
+                (unless (stringp signed)
+                  (push (ngit-tr--pkt
+                         (concat (aref update 3) " " (aref update 2) " " (aref update 1)
+                                 (if first
+                                     (concat "\0 " (if (member "report-status-v2" caps) "report-status-v2" "report-status")
+                                             (if sideband " side-band-64k" "")
+                                             (if (and (member "quiet" caps)
+                                                      (or quiet (not (ngit-transport-tty-p)))) " quiet" "")
+                                             (if atomic " atomic" "")
+                                             (if push-options " push-options" "")
+                                             (if (member (concat "object-format=" ngit-hash-name) caps)
+                                                 (concat " object-format=" ngit-hash-name) "")
+                                             (if (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
+                                                 (concat " agent=" (if (and (fboundp 'ngit-http-p) (ngit-http-p conn))
+                                                                       ngit-tr--http-agent ngit-tr--agent))
+                                                ""))
+                                   ""))) parts))
                 (setq first nil)
                 (unless (equal (aref update 2) ngit-hash-null) (push (aref update 2) wants))))
+            (when (and sent (stringp signed))
+              (setq parts
+                    (reverse (ngit-tr--push-cert-packets
+                              repo url signed caps updates atomic quiet push-options))))
             (push "0000" parts)
             (when (and sent push-options)
               (dolist (option push-options)

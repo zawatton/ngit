@@ -10,6 +10,7 @@
 (defvar ngit-hook-output-function)
 (defvar ngit-transport-index-types)
 (defvar ngit-receive--sideband-conn nil)
+(defvar ngit-receive--push-cert-env nil)
 
 (defun ngit-receive--output (bytes)
   (if ngit-receive--sideband-conn
@@ -55,10 +56,45 @@
       (ngit--die "fatal: expected receive-pack flush packet"))
     (nreverse lines)))
 
-(defun ngit-receive--commands (conn)
-  (let ((first t) caps commands
-        (seen (make-hash-table :test 'equal)))
-    (dolist (packet (ngit-receive--read-lines conn))
+(defun ngit-receive--commands (repo conn nonce &optional seed path)
+  (let* ((packets (ngit-receive--read-lines conn))
+         (first-packet (car packets))
+         (nul (and first-packet (string-search "\0" first-packet)))
+         (push-cert (and nul (string-prefix-p "push-cert" first-packet)))
+         (first (not push-cert)) caps commands
+         (seen (make-hash-table :test 'equal)))
+    (when push-cert
+      (setq caps (split-string (substring first-packet (1+ nul)) " " t))
+      (let* ((cert-lines (cdr packets))
+             (end (cl-position "push-cert-end" cert-lines :test #'equal))
+             (sig (cl-position-if (lambda (line) (string-prefix-p "-----BEGIN " line)) cert-lines))
+             (body-lines (and sig (seq-subseq cert-lines 0 sig)))
+             (signature-lines (and sig end (seq-subseq cert-lines sig end)))
+             (command-start (and body-lines (member "" body-lines)))
+             (command-lines (and command-start (cdr command-start)))
+             (payload (and body-lines (concat (mapconcat #'identity body-lines "\n") "\n")))
+             (signature (and signature-lines (concat (mapconcat #'identity signature-lines "\n") "\n")))
+             (cert (and payload signature (concat payload signature)))
+             (cert-nonce (and body-lines
+                              (seq-some (lambda (line)
+                                          (and (string-prefix-p "nonce " line)
+                                               (substring line 6))) body-lines))))
+        (unless (and end sig payload signature command-lines)
+          (ngit--die "fatal: malformed push certificate"))
+        (require 'ngit-verify-sign)
+        (let* ((info (ngit-sign--verification-info
+                      (ngit-sign--verify-gpg repo payload signature nil nil t)))
+               (grade (car info))
+               (cert-oid (ngit-hex (ngit-write-object repo "blob" cert))))
+          (setq ngit-receive--push-cert-env
+                (append (list (concat "GIT_PUSH_CERT=" cert-oid)
+                              (concat "GIT_PUSH_CERT_SIGNER=" (nth 2 info))
+                              (concat "GIT_PUSH_CERT_KEY=" (nth 3 info))
+                              (concat "GIT_PUSH_CERT_STATUS=" (if (equal grade "U") "G" grade)))
+                        (ngit-receive--nonce-env repo nonce cert-nonce seed path))))
+        (setq packets command-lines first t)))
+    (unless push-cert (setq ngit-receive--push-cert-env nil))
+    (dolist (packet packets)
       (let* ((nul (string-search "\0" packet))
              (line (if nul (substring packet 0 nul) packet)))
         (when nul
@@ -516,7 +552,8 @@ the type of the entry's mode, or when it is a received blob of TYPES."
 
 (defun ngit-receive--hook (repo name args input &optional env)
   (let ((ngit-hook-working-directory (ngit-repo-gitdir repo)))
-    (ngit-hook-run repo name args input (append (ngit-receive--hook-env) env))))
+    (ngit-hook-run repo name args input
+                   (append (ngit-receive--hook-env) ngit-receive--push-cert-env env))))
 
 (defun ngit-receive--transaction (repo commands &optional atomic)
   (condition-case err
@@ -752,13 +789,101 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                  commands reasons)
         (send "0000")))))
 
+(defun ngit-receive--nonce-hmac (key text)
+  "Return a lowercase SHA-1 HMAC for TEXT with KEY."
+  (let* ((key-bytes (string-as-unibyte (encode-coding-string key 'utf-8)))
+         (key-bytes (if (> (length key-bytes) 64)
+                        (string-as-unibyte (secure-hash 'sha1 key-bytes nil nil t))
+                      key-bytes))
+         (inner-pad (make-string 64 0)) (outer-pad (make-string 64 0))
+         (message (string-as-unibyte (encode-coding-string text 'utf-8))))
+    (dotimes (i 64)
+      (let ((byte (if (< i (length key-bytes)) (aref key-bytes i) 0)))
+        (aset inner-pad i (logxor byte #x36))
+        (aset outer-pad i (logxor byte #x5c))))
+    (secure-hash 'sha1
+                 (concat outer-pad
+                         (string-as-unibyte
+                          (secure-hash 'sha1 (concat inner-pad message) nil nil t))))))
+
+(defun ngit-receive--push-cert-nonce (seed path &optional stamp)
+  "Return the nonce for repository PATH in second STAMP, using SEED."
+  (let ((stamp (or stamp (number-to-string (floor (float-time))))))
+    (concat stamp "-" (ngit-receive--nonce-hmac (concat path ":" stamp) seed))))
+
+(defun ngit-receive--nonce-env (repo nonce received seed path)
+  "Return push-certificate nonce variables for NONCE and RECEIVED.
+SEED and PATH are supplied for a stateless RPC request."
+  (let* ((received-stamp (and seed received
+                              (string-match "\\`\\([0-9]+\\)-[0-9a-f]+\\'" received)
+                              (match-string 1 received)))
+         (status
+          (cond ((not received) "MISSING")
+                ((not nonce) "UNSOLICITED")
+                ((equal received nonce) "OK")
+                ((and received-stamp
+                      (equal received (ngit-receive--push-cert-nonce seed path received-stamp)))
+                 "SLOP")
+                (t "BAD")))
+         (slop (and (equal status "SLOP")
+                    (- (string-to-number nonce) (string-to-number received-stamp))))
+         (limit (and slop (ngit-config-int repo "receive.certNonceSlop" 0))))
+    (when (and limit (> limit 0) (<= (abs slop) limit))
+      (setq status "OK" nonce received slop nil))
+    (append (list (concat "GIT_PUSH_CERT_NONCE=" (or nonce ""))
+                  (concat "GIT_PUSH_CERT_NONCE_STATUS=" status))
+            (and slop (list (format "GIT_PUSH_CERT_NONCE_SLOP=%d" slop))))))
+
+(defconst ngit-receive--usage
+  "usage: git receive-pack <git-dir>\n\n    -q, --[no-]quiet      quiet\n\n")
+
+(defun ngit-receive--options (args)
+  "Return (PATH STATELESS ADVERTISE) parsed from receive-pack ARGS."
+  (let ((stateless nil) (advertise nil) paths)
+    (while args
+      (let* ((arg (pop args))
+             (negated (string-prefix-p "--no-" arg))
+             (option (if negated (concat "--" (substring arg 5)) arg)))
+        (cond
+         ((equal arg "-h")
+          (ngit--emit ngit-receive--usage)
+          (ngit--die-with 129 ""))
+         ((equal arg "--") (setq paths (append (nreverse paths) args) args nil))
+         ((or (equal arg "-q") (and (> (length option) 2) (string-prefix-p option "--quiet"))))
+         ((and (> (length option) 2)
+               (or (string-prefix-p option "--advertise-refs")
+                   (string-prefix-p option "--http-backend-info-refs")))
+          (setq advertise (not negated)))
+         ((and (> (length option) 2) (string-prefix-p option "--stateless-rpc"))
+          (setq stateless (not negated)))
+         ((string-prefix-p "--" arg)
+          (ngit--die-with 129 "error: unknown option `%s'\n%s" (substring arg 2)
+                          (string-remove-suffix "\n" ngit-receive--usage)))
+         ((and (> (length arg) 1) (string-prefix-p "-" arg))
+          (ngit--die-with 129 "error: unknown switch `%s'\n%s" (substring arg 1 2)
+                          (string-remove-suffix "\n" ngit-receive--usage)))
+         (t (push arg paths)))))
+    (unless (= (length paths) 1)
+      (ngit--die-with 129 "fatal: %s\n\n%s"
+                      (if paths "too many arguments" "you must specify a directory")
+                      (concat (string-remove-suffix "\n" ngit-receive--usage)
+                              "    --[no-]advertise-refs ...\n"
+                              "                          alias of --http-backend-info-refs\n")))
+    (list (car paths) stateless advertise)))
+
 (defun ngit-receive-pack (args &optional http-mode input-fd opened-repo)
-  "Serve a local receive-pack session on standard input and output.
+  "Serve receive-pack on standard input and output.
+HTTP-MODE is `advertise' or `rpc' for an HTTP front end.  INPUT-FD and
+OPENED-REPO replace standard input and the repository named by ARGS.
 Verify incoming objects before publishing reference transactions."
   (require 'ngit-pack-server)
-  (when (equal (car args) "--") (setq args (cdr args)))
-  (unless (= (length args) 1) (ngit--die "usage: ngit receive-pack <repository>"))
-  (let* ((repo (or opened-repo (ngit-pack-server-repo (car args))))
+  (let* ((options (ngit-receive--options args))
+         (path (car options))
+         (http-mode (or http-mode (cond ((nth 2 options) 'advertise)
+                                        ((nth 1 options) 'rpc))))
+         (repo (or opened-repo (ngit-pack-server-repo path)))
+         (nonce-seed (ngit-config-get repo "receive.certNonceSeed"))
+         (nonce (and nonce-seed (ngit-receive--push-cert-nonce nonce-seed path)))
          (rules (reverse (delq nil (mapcar (lambda (entry)
                                            (and (member (car entry)
                                                         '("transfer.hiderefs" "receive.hiderefs"))
@@ -776,6 +901,7 @@ Verify incoming objects before publishing reference transactions."
     (when (ngit-config-bool repo "receive.advertiseAtomic" t)
       (setq capabilities (append capabilities '("atomic"))))
     (when http-mode (setq capabilities (append capabilities '("ofs-delta"))))
+    (when nonce (setq capabilities (append capabilities (list (concat "push-cert=" nonce)))))
     (when (ngit-config-bool repo "receive.advertisePushOptions" nil)
       (setq capabilities (append capabilities '("push-options"))))
     (when http-mode
@@ -791,7 +917,7 @@ Verify incoming objects before publishing reference transactions."
         (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
                  (signal (car err) (cdr err))))))
     (pcase-let ((`(,caps . ,commands) (unless (eq http-mode 'advertise)
-                                       (ngit-receive--commands conn))))
+                                       (ngit-receive--commands repo conn nonce (and (eq http-mode 'rpc) nonce-seed) path))))
       (when commands
         (when (and (member "atomic" caps) (not (member "atomic" capabilities)))
           (ngit--die "fatal: atomic push was not advertised"))

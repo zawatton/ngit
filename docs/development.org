@@ -111,6 +111,27 @@ networking disabled and image pulls disabled.
   config.c (set by parse-event offsets, rename/copy/remove sections).
 - =lisp/ngit-show.el= — show: commits like log with --cc dense combined
   diffs for merges, annotated tags, trees and blobs.
+- =lisp/ngit-sign.el=, =lisp/ngit-verify-sign.el= — OpenPGP, X.509 and SSH
+  commit and annotated-tag signing and verification, signature-aware log and
+  ref formats, merge verification, signed push certificates and receive-pack
+  hook variables. =test/sign-random.py= compares these paths with Git over
+  local and smart HTTP transports, including SHA-256, fake signing failures
+  and generated SSH keys. Its =--compatibility= cases compare verification of
+  each client's signatures, including a generated X.509 certificate when
+  OpenSSL and gpgsm are installed. They check dual signature headers and mergetags,
+  compare the todo list, refs and index after a failed signed rebase, and run
+  both receivers over smart HTTP to check the nonce window and hook environment.
+  =test/sign-manual-cases.py= follows the command synopses and tests paired
+  repositories against Git. It compares exit status, both output streams,
+  worktree files, objects, refs, reflogs and staged entries. The cases include
+  message and patch input on stdin, multiple operands, option terminators,
+  tag-signing configuration and option precedence, malformed signing
+  configuration, signer lookup and executable scripts without a shebang,
+  bare and linked worktrees, and SHA-256.
+  =test/sign-peer-random.py= compares each step of a command sequence.
+  For a reproducible raw OpenPGP comparison, give both clients' GnuPG
+  processes the same signing clock. The nonce tests cover local receive-pack
+  nonce behavior.
 - =lisp/ngit-tag.el= — tag: listing with filters and sorting, lightweight
   and annotated creation, -f and -d.
 - =lisp/ngit-checkout.el= — work-tree writes (entry.c write_entry with
@@ -207,7 +228,9 @@ networking disabled and image pulls disabled.
   =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
   merge, pull and rebase refuse the apply backend,
-  the =renormalize= and =subtree= strategy options and gpg signatures.
+  the =renormalize= and =subtree= strategy options. Signed pushes with an
+  advertised push-certificate capability and receive-side certificate hooks
+  are implemented in =ngit-sign= and =ngit-receive-pack=.
 - =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:
   the todo list with its labels, the =label=, =reset= and =merge= commands,
   =--continue= after a merge and the removal of =refs/rewritten=

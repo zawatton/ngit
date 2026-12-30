@@ -51,7 +51,9 @@
          (start (and description (string-match (regexp-quote option) description)))
          (tail (and start (substring description (+ start (length option)))))
          (case-fold-search nil))
-    (and tail (string-match-p "\\(?:^\\|[[:space:],]\\)<[^>]+>" tail))))
+    (and tail
+         (string-match-p
+          "\\`\\(?:,[ \t]+--\\(?:\\[no-\\]\\)?[[:alnum:]-]+\\)?[ \t]+<[^>]+>" tail))))
 
 (defun ngit-cli-options--long-option-candidates (command)
   "Return COMMAND's canonical long option names in parser order."
@@ -139,7 +141,7 @@
 (defun ngit-cli-options--normalize-long-prefixes
     (command args &optional stop-at-non-option diagnostic-command)
   "Expand unique leading long-option prefixes in ARGS for COMMAND.
-The scan stops at `--', consumes only required separate values, and
+The scan stops at `--' or `--end-of-options', consumes required separate values, and
 continues past operands unless STOP-AT-NON-OPTION is non-nil.  Ambiguous
 prefixes use Git's usage diagnostic."
   (if (not command) args
@@ -174,7 +176,8 @@ prefixes use Git's usage diagnostic."
                               (concat "--" (substring resolved-name 8))
                             resolved-name)))
           (cond
-           ((equal arg "--") (push arg result) (setq rest (cdr rest) stopped t))
+           ((member arg '("--" "--end-of-options"))
+            (push arg result) (setq rest (cdr rest) stopped t))
            ((and (stringp arg) (string-prefix-p "--" arg))
             (cond
                ((and equal-pos resolved-name
@@ -376,7 +379,7 @@ malformed known flags signal Git's parse-options diagnostic and status."
             (format "error: option `%s' takes no value"
                     (substring name 2)))
            (known nil)
-           ((equal command "cherry-pick") "")
+           ((member command '("cherry-pick" "revert")) "")
            ((null format) "")
            ((member command '("diff" "diff --no-index" "blame"))
             (apply #'format format args))

@@ -23,6 +23,7 @@
 (require 'cl-lib)
 
 (defvar ngit-editor-comment-character nil)
+(autoload 'ngit--merge-file "ngit-merge")
 (defvar ngit-editor-verbose 0)
 
 (require 'ngit-add)
@@ -731,7 +732,18 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 (declare-function ngit-patch-mode-commit "ngit-patch-mode"
                   (repo args paths dry-run))
 
+(defun ngit-commit--read-log-file (file)
+  "Read commit log FILE, with Git's diagnostic on failure."
+  (if (equal file "-")
+      (ngit-native-read-stdin)
+    (condition-case err
+        (ngit--read-file (expand-file-name file))
+      (file-error
+       (ngit--die "fatal: could not read log file '%s': %s"
+                  file (or (nth 2 err) "No such file or directory"))))))
+
 (defun ngit-cmd-commit (repo args)
+  (unless (member "-h" args) (ngit-require-worktree repo))
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
   (ngit--status-config repo)
   (catch 'ngit-commit-patch
@@ -743,6 +755,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (edit nil) (reedit nil) (reuse-seen nil) (reedit-seen nil)
         (cleanup nil) (template nil) (author nil) (date nil)
         (fixup nil) (squash nil) (trailers nil) (signoff nil)
+        (sign-option nil) (sign-key nil)
         (pathspec-file nil) (pathspec-file-nul nil)
         (paths nil) (only nil) (include nil) (forward nil)
         (reset-author nil) (ahead-behind nil) (status-option 'default)
@@ -751,7 +764,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
       (when (and (string-prefix-p "-u" (car args)) (> (length (car args)) 2)
                  (member (substring (car args) 2) '("all" "normal" "no")))
         (setq args (cons (concat "--untracked-files=" (substring (car args) 2)) (cdr args))))
-      (setq args (ngit--short-options args "commit" "qaenoisp" "mFCct" nil))
+      (setq args (ngit--short-options args "commit" "qaenoisp" "mFCct"
+                                      '((?S . "--gpg-sign"))))
       (let* ((start args) (a (pop args)) (path-option nil))
         (cond ((member a '("-m" "--message")) (push (or (pop args)
                             (progn (require 'ngit-cli-options)
@@ -827,6 +841,10 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                  (if (string= a "--fixup") (setq fixup value) (setq squash value))))
               ((string-prefix-p "--fixup=" a) (setq fixup (substring a 8)))
               ((string-prefix-p "--squash=" a) (setq squash (substring a 9)))
+              ((member a '("-S" "--gpg-sign")) (setq sign-option 'yes sign-key nil))
+              ((string-prefix-p "--gpg-sign=" a)
+               (setq sign-option 'yes sign-key (substring a (length "--gpg-sign="))))
+              ((string= a "--no-gpg-sign") (setq sign-option 'no sign-key nil))
               ((member a '("-s" "--signoff")) (setq signoff t))
               ((string= a "--no-signoff") (setq signoff nil))
               ((string= a "--trailer")
@@ -946,7 +964,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
           (ngit--die "fatal: You are in the middle of a merge -- cannot amend."))
         (when (file-exists-p (expand-file-name "CHERRY_PICK_HEAD" gitdir))
           (ngit--die "fatal: You are in the middle of a %s -- cannot amend."
-                     (if (file-directory-p (expand-file-name "rebase-merge" gitdir))
+                     (if (and (file-directory-p (expand-file-name "rebase-merge" gitdir))
+                              (file-exists-p (expand-file-name "REBASE_HEAD" gitdir)))
                          "rebase" "cherry-pick")))))
     (when (and all only)
       (ngit--die "fatal: options '-o/--only' and '-a/--all' cannot be used together"))
@@ -1074,50 +1093,6 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (cleanup (if (or editing cleanup (ngit-config-get repo "commit.cleanup"))
                         (progn (require 'ngit-editor)
                                (ngit-editor-cleanup-mode repo cleanup editing)) "whitespace"))
-           (message (cond
-                          ;; builtin/commit.c prepare_amend_commit() uses only
-                          ;; the prior message body when its subject is amend!.
-                          (fixup
-                           (if (member fixup-mode '("amend" "reword"))
-                               (if (and (equal fixup-mode "amend")
-                                        (string-prefix-p "amend! " fixup-subject))
-                                   (concat "amend! " fixup-subject "\n\n"
-                                           (ngit--commit-after-subject
-                                            (ngit--message-body fixup-data)))
-                                 (concat "amend! " fixup-subject "\n\n"
-                                         (ngit--message-body fixup-data)))
-                             (concat "fixup! " fixup-subject "\n"
-                                     (when messages
-                                       (concat "\n" (ngit--commit-message-args messages))))))
-                          (squash
-                           (let* ((source-commit (or reuse (and amend "HEAD")))
-                                  (body (cond (messages (ngit--commit-message-args messages))
-                                             (file (if (string= file "-")
-                                                       (ngit-native-read-stdin)
-                                                     (ngit--read-file (expand-file-name file))))
-                                             (reuse-data (ngit--message-body reuse-data))
-                                             ((and amend head)
-                                              (ngit--message-body head-data))))
-                                  (same-source (and source-commit (equal squash source-commit))))
-                             (if same-source
-                                 (concat "squash! " (or body ""))
-                               (concat "squash! " squash-subject
-                                       (if body (concat "\n\n" body) "\n")))))
-                          (messages (ngit--commit-message-args messages))
-                          (file (if (string= file "-")
-                                    (ngit-native-read-stdin)
-                                  (ngit--read-file (expand-file-name file))))
-                          (reuse-data (ngit--message-body reuse-data))
-                          ((and amend head) (ngit--message-body head-data))
-                          ((or merge-head pick-head revert-head)
-                           (or (ngit--read-file (expand-file-name "MERGE_MSG" (ngit-repo-gitdir repo))) ""))
-                          (template-data template-data)
-                          ((file-exists-p (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo)))
-                           ;; A squash that stopped leaves its conflicts in MERGE_MSG.
-                           (let ((more (expand-file-name "MERGE_MSG" (ngit-repo-gitdir repo))))
-                             (concat (ngit--read-file (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo)))
-                                     (if (file-exists-p more) (ngit--read-file more) ""))))
-                          (t "")))
            (message-source (cond ((or messages file) "message")
                                  (reuse-data "commit")
                                  ((and amend head) "commit")
@@ -1135,15 +1110,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                                          (squash squash)
                                          (pick-head "CHERRY_PICK_HEAD")
                                          (revert-head "REVERT_HEAD"))))
-           (message (let ((bytes (if (multibyte-string-p message)
-                                     (encode-coding-string message 'utf-8) message)))
-                      (if (equal cleanup "verbatim") bytes (ngit-stripspace bytes))))
-           ;; builtin/commit.c run_add_trailer() applies trailers to the
-           ;; prepared message in prepare_to_commit().
-           (message (if signoff (ngit-trailer-callers-signoff repo message) message))
-           (message (if trailers
-                        (ngit-trailer-callers-amend repo message (nreverse trailers))
-                      message)))
+           message)
       (when (and amend (not head))
         (ngit--die "fatal: You have nothing to amend."))
       (when (and amend merge-head)
@@ -1210,6 +1177,62 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                     entries (aref index 0)
                     root (or (ngit-ct-root index) (ngit-ct-new))
                     checked (make-hash-table :test 'eql))))
+          ;; Git prepares and refreshes the index and runs pre-commit before
+          ;; reading a message file. Preserve the prepared index on read errors.
+          (setq message
+                (condition-case err
+                    (let* ((message (cond
+                                           ;; builtin/commit.c prepare_amend_commit() uses only
+                                           ;; the prior message body when its subject is amend!.
+                                           (fixup
+                                            (if (member fixup-mode '("amend" "reword"))
+                                                (if (and (equal fixup-mode "amend")
+                                                         (string-prefix-p "amend! " fixup-subject))
+                                                    (concat "amend! " fixup-subject "\n\n"
+                                                            (ngit--commit-after-subject
+                                                             (ngit--message-body fixup-data)))
+                                                  (concat "amend! " fixup-subject "\n\n"
+                                                          (ngit--message-body fixup-data)))
+                                              (concat "fixup! " fixup-subject "\n"
+                                                      (when messages
+                                                        (concat "\n" (ngit--commit-message-args messages))))))
+                                           (squash
+                                            (let* ((source-commit (or reuse (and amend "HEAD")))
+                                                   (body (cond (messages (ngit--commit-message-args messages))
+                                                              (file (ngit-commit--read-log-file file))
+                                                              (reuse-data (ngit--message-body reuse-data))
+                                                              ((and amend head)
+                                                               (ngit--message-body head-data))))
+                                                   (same-source (and source-commit (equal squash source-commit))))
+                                              (if same-source
+                                                  (concat "squash! " (or body ""))
+                                                (concat "squash! " squash-subject
+                                                        (if body (concat "\n\n" body) "\n")))))
+                                           (messages (ngit--commit-message-args messages))
+                                           (file (ngit-commit--read-log-file file))
+                                           (reuse-data (ngit--message-body reuse-data))
+                                           ((and amend head) (ngit--message-body head-data))
+                                           ((or merge-head pick-head revert-head)
+                                            (or (ngit--read-file (expand-file-name "MERGE_MSG" (ngit-repo-gitdir repo))) ""))
+                                           (template-data template-data)
+                                           ((file-exists-p (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo)))
+                                            ;; A squash that stopped leaves its conflicts in MERGE_MSG.
+                                            (let ((more (expand-file-name "MERGE_MSG" (ngit-repo-gitdir repo))))
+                                              (concat (ngit--read-file (expand-file-name "SQUASH_MSG" (ngit-repo-gitdir repo)))
+                                                      (if (file-exists-p more) (ngit--read-file more) ""))))
+                                           (t "")))
+                            (message (let ((bytes (if (multibyte-string-p message)
+                                                      (encode-coding-string message 'utf-8) message)))
+                                       (if (equal cleanup "verbatim") bytes (ngit-stripspace bytes))))
+                            ;; builtin/commit.c run_add_trailer() applies trailers to the
+                            ;; prepared message in prepare_to_commit().
+                            (message (if signoff (ngit-trailer-callers-signoff repo message) message))
+                            (message (if trailers
+                                         (ngit-trailer-callers-amend repo message (nreverse trailers))
+                                       message)))
+                      message)
+                  (error (when lock (ngit-unlock lock))
+                         (signal (car err) (cdr err)))))
           (ngit-write-file message-file message)
           (when (featurep 'ngit-editor)
             (setq ngit-editor-comment-character (ngit-editor-auto-comment repo message)))
@@ -1323,7 +1346,11 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                            (and (not ngit-commit-index-publish) entries)))
                       (aset repo 7 nil)
                       (prog1 (ngit--finish-commit repo head parents tree message amend quiet lock
-                                                  index-file committer author no-post-rewrite)
+                                                  index-file committer author no-post-rewrite
+                                                  nil nil nil sign-option sign-key nil
+                                                  (and (or amend merge-head)
+                                                       (ngit-commit--mergetags
+                                                        repo (and amend parsed) merge-head parents)))
                         (when (file-exists-p (expand-file-name "MERGE_AUTOSTASH" (ngit-repo-gitdir repo)))
                           (require 'ngit-autostash)
                           (ngit-autostash-finish-merge repo))))
@@ -1371,16 +1398,34 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                "variable i18n.commitEncoding to the encoding your project uses.\n"))
       (apply #'concat (nreverse (cons (substring text pos) out))))))
 
+(defun ngit-commit--mergetags (repo parsed original-merge-head parents)
+  "Return folded mergetag headers for an amended or continued merge."
+  (let* ((existing (and parsed (ngit-header-all parsed "mergetag")))
+         (pending (and original-merge-head
+                       (seq-remove (lambda (oid) (member oid parents))
+                                   (split-string original-merge-head "\n" t)))))
+    (when (or existing pending)
+      (require 'ngit-verify-sign)
+      (concat (mapconcat #'ngit-sign--fold-mergetag existing "")
+              (ngit-sign--mergetag-headers repo pending parents)))))
+
 (defun ngit--finish-commit (repo head parents tree message amend quiet lock index-file
                                    committer author &optional no-post-rewrite no-post-commit
-                                   no-hook-author no-state-cleanup)
+                                   no-hook-author no-state-cleanup sign-option sign-key sign-kind mergetags)
   (let* ((body (concat "tree " (ngit-hex tree) "\n"
                        (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
                        "author " author "\n"
-                       "committer " committer "\n\n"
+                       "committer " committer (or mergetags "") "\n\n"
                        message))
          (plain body)
          (body (ngit-i18n-commit-object repo body))
+         (body (if (if (eq sign-option 'no) nil
+                     (or (eq sign-option 'yes)
+                         (ngit-config-bool repo "commit.gpgSign" nil)))
+                   (progn
+                     (require 'ngit-sign)
+                     (ngit-sign--commit-data repo body sign-key sign-kind))
+                 body))
          (hex (ngit-hex (ngit-write-object repo "commit" body)))
          (first-line (substring message 0 (or (ngit--byte-pos message ?\n 0) (length message))))
          (ref (ngit-update-head repo hex head (or ngit-commit-reflog-ident committer)

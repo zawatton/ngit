@@ -479,7 +479,9 @@ Git's repository setup reads the local primary config without following includes
                    (if (and ngit--config-abbrev-origin-lines
                             (or (member (car entry) '("core.abbrev" "diff.algorithm" "diff.colormoved"
                                                       "diff.colormovedws" "diff.context"
-                                                      "diff.interhunkcontext" "push.default"))
+                                                      "diff.interhunkcontext" "push.default"
+                                                      "user.signingkey"))
+                                (string-prefix-p "gpg." (car entry))
                                 (string= (car entry) "diff.wserrorhighlight")
                                 (string-prefix-p "color.d" (car entry))
                                 (string-prefix-p "diff.color." (car entry))

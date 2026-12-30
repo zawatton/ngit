@@ -7,11 +7,20 @@
 
 ;;; Code:
 
+(defvar ngit-sign--rebase-line nil)
+(defvar ngit-sign--hint-emitted nil)
+
 (declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
 (declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
 
 (require 'ngit-merge)
+(require 'ngit-editor)
+(autoload 'ngit--merge-file "ngit-merge")
+(unless (fboundp 'ngit--merge-file)
+  (defun ngit--merge-file (repo name)
+    "Return NAME below REPO's Git directory when merge support is not loaded."
+    (expand-file-name name (ngit-repo-gitdir repo))))
 (eval-when-compile (require 'cl-lib))
 
 (declare-function ngit-cli--usage-text "ngit-cli-usage" (command))
@@ -284,7 +293,7 @@ COMMITTER is nil unless it takes the author's date."
 (defvar ngit-rebase-step-name nil
   "The todo command being picked, for its reflog message.")
 
-(defun ngit-seq-commit (repo hex action message &optional quiet rebase continued template replay-tree)
+(defun ngit-seq-commit (repo hex action message &optional quiet rebase continued template replay-tree sign-option sign-key sign-kind)
   "Commit the current index, preserving the picked author and date."
   (catch 'ngit-seq-commit-result
    (let* ((head (ngit-resolve-ref repo "HEAD"))
@@ -391,7 +400,12 @@ COMMITTER is nil unless it takes the author's date."
           1)
       (let ((ngit-commit-reflog-ident
              (and (cdr dates) (not continued) (ngit-ident repo "COMMITTER"))))
-      (ngit--finish-commit repo head
+       (let ((ngit-sign--rebase-line
+              (and rebase
+                   (concat "pick " hex " "
+                           (ngit--subject (ngit--c-message (ngit-seq-commit-object repo hex)))
+                           (if (equal tree (ngit-seq-tree repo head)) " # empty" "")))))
+       (ngit--finish-commit repo head
                            ;; git gives a stopped pick the stand-in commit as
                            ;; its parent when it is continued.
                            (unless (and rebase (not continued) (ngit-rebase-onto-root-p repo head))
@@ -399,7 +413,8 @@ COMMITTER is nil unless it takes the author's date."
                            tree (if continued (ngit-seq-clean-message message) message)
                            nil quiet nil index-file
                            (or (cdr dates) (ngit-ident repo "COMMITTER")) author
-                           nil (and continued rebase) (not continued) (not continued)))
+                           nil (and continued rebase) (not continued) (not continued)
+                           sign-option sign-key sign-kind)))
       (when (and continued rebase)
         (ngit-seq-run-rebase-commit-hook repo "post-commit" index-file author))
       (if continued
@@ -572,7 +587,9 @@ when the command fails before committing; return 2."
         0))
      (t (ngit-seq-commit repo hex action
                          (if cleanup (ngit-seq-cleanup cleanup message) message)
-                         rebase rebase nil nil (plist-get result :tree)))))))
+                         rebase rebase nil nil (plist-get result :tree)
+                         (plist-get opts :sign-option) (plist-get opts :sign-key)
+                         (if rebase 'rebase (intern action))))))))
 
 (defconst ngit-seq-empty-advice
   "The previous cherry-pick is now empty, possibly due to conflict resolution.\nIf you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\nOtherwise, please use 'git ")
@@ -643,6 +660,10 @@ when the command fails before committing; return 2."
                        (setq start (match-end 0)))
                      (nreverse out))
             :cleanup (value "default-msg-cleanup")
+            :sign-option (let ((sign (value "gpg-sign")))
+                           (cond ((equal sign "false") 'no) (sign 'yes)))
+            :sign-key (let ((sign (value "gpg-sign")))
+                        (and sign (not (member sign '("" "false"))) sign))
             :rerere (cond ((true "allow-rerere-auto") t)
                           ((value "allow-rerere-auto") 'no))))))
 
@@ -658,6 +679,9 @@ when the command fails before committing; return 2."
       (when (plist-get opts :drop) (add "drop-redundant-commits" "true"))
       (when (plist-get opts :keep) (add "keep-redundant-commits" "true"))
       (when (plist-get opts :signoff) (add "signoff" "true"))
+      (when (memq (plist-get opts :sign-option) '(yes no))
+        (add "gpg-sign" (if (eq (plist-get opts :sign-option) 'no)
+                            "false" (or (plist-get opts :sign-key) ""))))
       (when (plist-get opts :record) (add "record-origin" "true"))
       (when (plist-get opts :ff) (add "allow-ff" "true"))
       (when (plist-get opts :mainline)
@@ -749,14 +773,14 @@ when the command fails before committing; return 2."
     (ngit-merge-strategy-check action (plist-get opts :strategy))))
 
 (defun ngit-seq-command (repo args action)
-  (when (and (equal action "cherry-pick") (equal args '("-h")))
-    (ngit--option-help "cherry-pick"))
+  (when (equal args '("-h"))
+    (ngit--option-help action))
   (let ((opts nil) (control nil) (revisions nil)
         (pick (equal action "cherry-pick"))
-        (empty nil) (reference 'config) (cleanup nil))
+        (empty nil) (reference 'config) (cleanup nil) (sign-option nil) (sign-key nil))
     (while args
-      (setq args (ngit--short-options args (and (equal action "cherry-pick") action)
-                                      "nxse" "mX" nil))
+      (setq args (ngit--short-options args action "nxse" "mX"
+                                      '((?S . "--gpg-sign"))))
       (let* ((arg (pop args)) value)
         (when (string-match "\\`\\(--\\(?:mainline\\|strategy\\|strategy-option\\|cleanup\\|empty\\)\\)=" arg)
           (setq value (substring arg (match-end 0))
@@ -777,7 +801,7 @@ when the command fails before committing; return 2."
          ((equal arg "--no-edit") (setq opts (plist-put opts :edit 'no)))
          ((equal arg "--rerere-autoupdate") (setq opts (plist-put opts :rerere t)))
          ((equal arg "--no-rerere-autoupdate") (setq opts (plist-put opts :rerere 'no)))
-         ((equal arg "--no-gpg-sign") nil)
+         ((equal arg "--no-gpg-sign") (setq sign-option 'no sign-key nil))
          ((and pick (equal arg "--ff")) (setq opts (plist-put opts :ff t)))
          ((and pick (equal arg "--no-ff")) (setq opts (plist-put opts :ff nil)))
          ((and pick (equal arg "--allow-empty")) (setq opts (plist-put opts :allow-empty t)))
@@ -796,6 +820,9 @@ when the command fails before committing; return 2."
           (unless (member value '("stop" "drop" "keep"))
             (ngit--die-with 129 "error: invalid value for '--empty': '%s'" value))
           (setq empty value))
+         ((member arg '("-S" "--gpg-sign")) (setq sign-option 'yes sign-key nil))
+         ((string-prefix-p "--gpg-sign=" arg)
+          (setq sign-option 'yes sign-key (substring arg (length "--gpg-sign="))))
          ((and (not pick) (equal arg "--reference")) (setq reference t))
          ((and (not pick) (equal arg "--no-reference")) (setq reference nil))
          ((member arg '("-m" "--mainline"))
@@ -811,15 +838,15 @@ when the command fails before committing; return 2."
          ((ngit--option-stop-p arg) (setq revisions (append (reverse args) revisions) args nil))
          ((equal arg "-") (push arg revisions))
          ((string-prefix-p "-" arg)
-          (if pick
-              (or (ngit--option-error action arg nil)
-                  (ngit--die "ngit: %s: unsupported argument %s" action arg))
-            (ngit--die "ngit: %s: unsupported argument %s" action arg)))
+          (or (ngit--option-error action arg nil)
+              (ngit--die "ngit: %s: unsupported argument %s" action arg)))
          (t (push arg revisions)))))
     (when empty
       (setq opts (plist-put opts :drop (equal empty "drop")))
       (when (equal empty "keep") (setq opts (plist-put opts :keep t))))
     (when (plist-get opts :keep) (setq opts (plist-put opts :allow-empty t)))
+    (setq opts (plist-put opts :sign-option sign-option))
+    (setq opts (plist-put opts :sign-key sign-key))
     (ngit-seq--check-options repo action opts control empty cleanup)
     (unless control
       (setq opts (plist-put opts :cleanup
@@ -1029,6 +1056,10 @@ when the command fails before committing; return 2."
           :empty (cond ((ngit-rebase-value repo "keep_redundant_commits") 'keep)
                        ((ngit-rebase-value repo "drop_redundant_commits") 'drop))
           :signoff (and (ngit-rebase-value repo "signoff") t)
+          :sign-option (let ((sign (ngit-rebase-value repo "gpg_sign_opt")))
+                         (cond ((equal sign "false") 'no) (sign 'yes)))
+          :sign-key (let ((sign (ngit-rebase-value repo "gpg_sign_opt")))
+                      (and sign (not (member sign '("" "false"))) sign))
           :xopts (nreverse xopts))))
 
 (defun ngit-rebase-commands (text &optional typed)
@@ -1137,19 +1168,25 @@ The command names are the long ones unless TYPED is non-nil."
 (defun ngit-rebase-guard-step (repo line todo step)
   "Call STEP for the command LINE; return its status.
 A refusal which left HEAD and the index alone puts the command back:
-TODO is the list as it was before LINE was taken from it."
+TODO is the list as it was before LINE was taken from it.
+A signing failure also puts it back after staging the replayed changes."
   (let* ((head (ngit-resolve-ref repo "HEAD"))
-         (staged (ngit-diff-tree-index repo (ngit-seq-tree repo head))))
+         (staged (ngit-diff-tree-index repo (ngit-seq-tree repo head)))
+         (ngit-sign--hint-emitted nil))
     (condition-case err
         (funcall step)
       (ngit-fatal
+       (when (and (boundp 'ngit-sign--config-error) ngit-sign--config-error)
+         (signal (car err) (cdr err)))
        (unless (and (equal head (ngit-resolve-ref repo "HEAD"))
-                    (equal staged (ngit-diff-tree-index repo (ngit-seq-tree repo head))))
+                    (or ngit-sign--hint-emitted
+                        (equal staged (ngit-diff-tree-index repo (ngit-seq-tree repo head)))))
          (signal (car err) (cdr err)))
        (ngit--flush)
        (unless (equal (cadr err) "")
          (ngit-native-write-stderr (concat (cadr err) "\n")))
-       (ngit-rebase-reschedule-hint (or (car (ngit-rebase-commands todo t)) line))
+       (unless ngit-sign--hint-emitted
+         (ngit-rebase-reschedule-hint (or (car (ngit-rebase-commands todo t)) line)))
        (when (string-match "\\`[a-z]+ \\(?:-[cC] \\)?\\([0-9a-f]\\{40,\\}\\)" line)
          (ngit--merge-write repo "REBASE_HEAD" (concat (match-string 1 line) "\n")))
        ;; git drops the blank lines before the command it keeps.
@@ -1494,9 +1531,11 @@ TODO is the list as it was before LINE was taken from it."
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
+        (sign-option nil) (sign-key nil)
         (interactive nil) (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
-      (setq args (ngit--short-options args "rebase" "qvnfmi" "sXx" '((?r . "--rebase-merges"))))
+      (setq args (ngit--short-options args "rebase" "qvnfmi" "sXx"
+                                      '((?r . "--rebase-merges") (?S . "--gpg-sign"))))
       (let ((arg (pop args)))
         (cond ((equal arg "-h") (ngit--option-help "rebase"))
               ((equal arg "--onto") (setq onto-name (or (pop args) (ngit--option-missing "rebase" "--onto"))))
@@ -1534,6 +1573,10 @@ TODO is the list as it was before LINE was taken from it."
               ((member arg '("--no-force-rebase" "--ff")) (setq force nil))
               ((equal arg "--signoff") (setq signoff t))
               ((equal arg "--no-signoff") (setq signoff nil))
+              ((member arg '("-S" "--gpg-sign")) (setq sign-option 'yes sign-key nil))
+              ((string-prefix-p "--gpg-sign=" arg)
+               (setq sign-option 'yes sign-key (substring arg (length "--gpg-sign="))))
+              ((equal arg "--no-gpg-sign") (setq sign-option 'no sign-key nil))
               ((equal arg "--committer-date-is-author-date") (setq cdate t))
               ((equal arg "--no-committer-date-is-author-date") (setq cdate nil))
               ((member arg '("--reset-author-date" "--ignore-date")) (setq idate t))
@@ -1543,7 +1586,7 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--keep-base") (setq keep-base t))
               ((equal arg "--no-keep-base") (setq keep-base nil))
               ;; The merge backend is the only one ngit has.
-              ((member arg '("-m" "--merge" "--no-gpg-sign")) nil)
+              ((member arg '("-m" "--merge")) nil)
               ((member arg '("-x" "--exec"))
                (push (or (pop args) (ngit--option-missing "rebase" arg)) execs))
               ((string-prefix-p "--exec=" arg) (push (substring arg 7) execs))
@@ -1787,6 +1830,11 @@ TODO is the list as it was before LINE was taken from it."
                   (when quiet (ngit-rebase-write repo "quiet" (if (or interactive rebase-merges (eq empty 'stop)) "" "t\n")))
                   (when verbose (ngit-rebase-write repo "verbose" ""))
                   (when signoff (ngit-rebase-write repo "signoff" "--signoff\n"))
+                  (when (memq sign-option '(yes no))
+                    (ngit-rebase-write
+                     repo "gpg_sign_opt"
+                     (if (eq sign-option 'no) "false\n"
+                       (concat (or sign-key "") "\n"))))
                   (when cdate (ngit-rebase-write repo "cdate_is_adate" ""))
                   (when idate (ngit-rebase-write repo "ignore_date" ""))
                   (when (or strategy xopts)

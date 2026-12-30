@@ -60,6 +60,8 @@ SOURCE_POLICY = {
 # from the acceptance ledger.
 NO_SELECTOR = {
     'cherry': 'commits only, no paths',
+    'verify-commit': 'commit objects only, no paths',
+    'verify-tag': 'tag objects only, no paths',
     'fast-export': 'paths limit history through the shared matcher; not compared here',
     'show-branch': 'revisions and ref globs, no paths',
     'blame': 'one literal filename, not a pathspec',
