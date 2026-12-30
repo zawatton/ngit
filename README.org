@@ -396,11 +396,10 @@ in partial clones, =repack -a= only combines promisor packs and non-=a= repack o
 =sparse:oid= filters on ngit's server, =--also-filter-submodules=,
 push.default=matching/nothing, parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
-rename thresholds, custom merge
-drivers, the apply backend of rebase
-(=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
+rename thresholds, the apply backend of rebase
+(=--apply=, =--whitespace=),
 gpg signatures on cherry-pick, revert, merge, pull and rebase,
-rerere, the same choices of deltas and order of objects inside a pack
+the same choices of deltas and order of objects inside a pack
 (new deltas are searched only for objects of up to 4 KiB, and =repack -f=,
 =repack -F=, =pack-objects --no-reuse-delta= and =gc --aggressive= compute
 them anew only in a small repository, of up to 256 KiB of packs and 1,000

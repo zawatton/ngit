@@ -209,6 +209,9 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-rerere.el= — port of rerere.c and the rerere command.
   =ngit-rerere= and =ngit-rerere-clear= in =lisp/ngit-commit.el= are what
   other commands call; they load it only when rerere is on.
+- =lisp/ngit-replay.el= — experimental replay: creates rewritten commit
+  objects and prints update instructions for =--advance= and =--contained=;
+  it does not move refs or the work tree.
 - =lisp/ngit-objects.el=, =lisp/ngit-pack.el=, =lisp/ngit-maint.el=,
   =lisp/ngit-fsck.el= — object enumeration and reachability, pack writing
   and indexing, repack/gc/prune/pack-refs/reflog, and fsck.
@@ -952,6 +955,7 @@ python3 test/autostash.py     # --autostash of merge, rebase and pull; injected 
 python3 test/merge-mix.py     # random histories, sparse and not, against git; no step may lose data (--seed, --count)
 sh test/merge-driver.sh     # merge attribute, merge.default and merge.<name>.driver in every command that merges contents
 sh test/rerere.sh           # recorded conflict resolutions in every command that can conflict, and git rerere (NGIT_RERERE_FULL=1 for all combinations)
+python3 test/merge-random.py bin/ngit --seeds 1-10 --seconds 30 # random merge, rerere, merge-driver, helper and replay comparisons
 sh test/format-patch-select.sh  # format-patch commit selection: -N and ranges across merges, date order, X^-N (also log/show/cherry-pick)
 sh test/history-silent-fixes.sh # history pretty formats, notes and empty format-patch commits vs Git
 sh test/rev-shorthand.sh        # rev-parse and diff read X^!, X^@, X^-N; rev-parse A..B, A...B, --verify/--short/-q/--abbrev-ref
