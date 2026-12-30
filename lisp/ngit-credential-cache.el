@@ -256,6 +256,12 @@
                   (ngit--die-with 129 "error: option `timeout' expects a numerical value"))
               (setq socket value))
             (pop rest)))
+         ((member long '("n" "no" "no-"))
+          (ngit-native-write-stderr
+           (format "error: ambiguous option: %s (could be --no-%s or --no-socket)\n"
+                   (substring arg 2) (if (equal arg "--no-") "socket" "timeout")))
+          (princ (ngit-cli--usage-text "credential-cache"))
+          (ngit--die-with 129 ""))
          ((and long (> (length long) 3)
                (or (string-prefix-p long "no-timeout") (string-prefix-p long "no-socket")))
           (let ((timeout-p (string-prefix-p long "no-timeout")))

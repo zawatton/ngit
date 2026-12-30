@@ -414,6 +414,7 @@ def one_seed(seed, ngit, keep, count):
              (["credential-store", "-X", "get"], b""),
              (["credential-cache", "exit", "extra"], b""),
              (["credential-cache", "unknown-action"], b""),
+             (["credential-cache", ("--n", "--no", "--no-", "--no-=x")[seed % 4], "exit"], b""),
              (["credential-cache--daemon", "relative", "ignored"], b""),
              (["credential", "fill"], ("protocol=https\ninvalid line %d\n\n" % seed).encode()),
              (["credential", "-h"], b""),
