@@ -356,6 +356,8 @@ def one(seed, case, ngit, keep):
             if rng.randrange(2):
                 args.append("--format=%(refname)")
             args.append("v1")
+        if args[0] in ("verify-commit", "verify-tag") and rng.randrange(4) == 0:
+            args = [args[0], "-h"]
     elif command in ("ssh-sign", "ssh-default", "x509-sign"):
         args = ["commit-tree", "-S", "-m", message, tree]
     else:
