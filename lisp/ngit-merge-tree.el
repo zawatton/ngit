@@ -211,7 +211,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          (paths nil) (records nil) (depth (if (numberp virtual) virtual (if virtual 1 0)))
          (entries nil) (worktree nil) (conflicts nil) (messages nil) (path-messages nil)
          (directory-metadata nil) (directory-conflict nil)
-         (renamed nil) (ngit--attr-worktree-overlay nil) (ngit--attr-worktree-overlay-cache nil))
+         (renames (ngit-merge-renames-p repo)) (renamed nil)
+         (ngit--attr-worktree-overlay nil) (ngit--attr-worktree-overlay-cache nil))
     ;; Keep a side list: enumerating hash tables is expensive in NeLisp.
     (let ((side 1))
       (dolist (vector (list base ours theirs))
@@ -232,7 +233,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (setq i (1+ i))))
         (setq side (1+ side))))
     (setq paths (sort paths #'string<))
-    (when (ngit-merge-renames-p repo)
+    (when renames
       (let* ((left (ngit-merge-rename-map repo base-tree ours-tree theirs-tree))
              (right (ngit-merge-rename-map repo base-tree theirs-tree ours-tree))
              (ld (ngit-merge-directory-map left ours theirs right))
@@ -271,7 +272,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (aset rec 6 (list (concat "Auto-merging " path)))))
          ((ngit-merge--same b o)
           (aset rec 4 th)
-          (when (and ngit-merge-recursive-order (>= ngit-merge-verbosity 2) o (not th))
+          (when (and renames ngit-merge-recursive-order (>= ngit-merge-verbosity 2)
+                     o (not th))
             (aset rec 6 (list (concat "Removing " path)))))
          ((ngit-merge--same b th) (aset rec 4 o))
          ((and o th
