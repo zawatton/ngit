@@ -732,6 +732,16 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 (declare-function ngit-patch-mode-commit "ngit-patch-mode"
                   (repo args paths dry-run))
 
+(defun ngit-commit--read-log-file (file)
+  "Read commit log FILE, with Git's diagnostic on failure."
+  (if (equal file "-")
+      (ngit-native-read-stdin)
+    (condition-case err
+        (ngit--read-file (expand-file-name file))
+      (file-error
+       (ngit--die "fatal: could not read log file '%s': %s"
+                  file (or (nth 2 err) "No such file or directory"))))))
+
 (defun ngit-cmd-commit (repo args)
   (unless (member "-h" args) (ngit-require-worktree repo))
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
@@ -1100,9 +1110,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                           (squash
                            (let* ((source-commit (or reuse (and amend "HEAD")))
                                   (body (cond (messages (ngit--commit-message-args messages))
-                                             (file (if (string= file "-")
-                                                       (ngit-native-read-stdin)
-                                                     (ngit--read-file (expand-file-name file))))
+                                             (file (ngit-commit--read-log-file file))
                                              (reuse-data (ngit--message-body reuse-data))
                                              ((and amend head)
                                               (ngit--message-body head-data))))
@@ -1112,9 +1120,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                                (concat "squash! " squash-subject
                                        (if body (concat "\n\n" body) "\n")))))
                           (messages (ngit--commit-message-args messages))
-                          (file (if (string= file "-")
-                                    (ngit-native-read-stdin)
-                                  (ngit--read-file (expand-file-name file))))
+                          (file (ngit-commit--read-log-file file))
                           (reuse-data (ngit--message-body reuse-data))
                           ((and amend head) (ngit--message-body head-data))
                           ((or merge-head pick-head revert-head)
