@@ -234,7 +234,9 @@ KEY overrides user.signingKey in REPO."
            (signature-path (and ssh (concat payload-path ".sig")))
            (key-file (and literal (make-temp-file ".git_signing_key_tmp")))
            (argv (if ssh
-                     (append (list program "-Y" "sign" "-n" "git" "-f" (or key-file key))
+                     (append (list program "-Y" "sign" "-n" "git" "-f"
+                                   (or key-file (if (string-prefix-p "~/" key)
+                                                    (expand-file-name key) key)))
                              (and literal (list "-U")) (list payload-path))
                    (list program "--status-fd=2" "-bsau" key))))
       (unwind-protect
