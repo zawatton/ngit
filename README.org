@@ -390,9 +390,9 @@ exit status and a small reproducer. Remove credentials and private data.
 :END:
 
 Dumb HTTP, interactive credential prompts, OAuth, partial fetch, packfile-uris,
-=clone --bundle-uri=,
+=clone --bundle-uri=, git daemon per-user and interpolated paths and syslog logging,
 in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,
-=parallel submodule fetches
+parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
 rename thresholds, custom merge
 drivers, the apply backend of rebase

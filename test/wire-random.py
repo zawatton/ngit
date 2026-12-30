@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare git:// ls-remote with Git over local loopback.
+"""Compare Git wire commands and remote helpers with Git locally.
 
 Usage: wire-random.py NGIT --seeds S[,S2|A-B] --seconds N [--workers N] [--keep]
 """
@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import random
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -148,7 +149,86 @@ def listener_ready(port, process):
     return False
 
 
+def remote_helper_case(seed, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    if seed % 2:
+        command = "remote-ext"
+        with tempfile.TemporaryDirectory(prefix="wire-ext-") as directory:
+            script = os.path.join(directory, "echo-args.py")
+            with open(script, "w", encoding="utf-8") as fixture:
+                fixture.write(
+                    "import os, sys\n"
+                    "print(repr(sys.argv[1:]), file=sys.stderr)\n"
+                    "for key in ('GIT_EXT_SERVICE', 'GIT_EXT_SERVICE_NOPREFIX'):\n"
+                    "    print(os.environ.get(key), file=sys.stderr)\n"
+                    "if sys.argv[-1] == 'request':\n"
+                    "    size = int(sys.stdin.buffer.read(4), 16)\n"
+                    "    print(repr(sys.stdin.buffer.read(size - 4)), file=sys.stderr)\n"
+                )
+            words = [sys.executable, script]
+            template = " ".join(word.replace("%", "%%").replace(" ", "% ") for word in words)
+            template += " %s %S ref% name %%literal"
+            if seed % 3 == 0:
+                template += " request %G/repository %Vlocalhost"
+            args = [command, "fixture", template]
+            request = b"capabilities\nconnect git-upload-pack\n"
+            results = [run([exe, *args], env, cwd=directory, stdin_data=request)
+                       for exe in (git, ngit)]
+            states = [(r.returncode, r.stdout, r.stderr) for r in results]
+    else:
+        command = "remote-fd"
+        states = []
+        payload = b"data\0to\xffthe peer"
+        reply = b"reply\0from\x80the peer"
+
+        def read_output(peer, length):
+            actual = bytearray()
+            while len(actual) < length:
+                if not select.select([peer.stdout], [], [], 5)[0]:
+                    raise TimeoutError("remote-fd did not produce its expected output")
+                block = os.read(peer.stdout.fileno(), length - len(actual))
+                if not block:
+                    raise RuntimeError("remote-fd ended output during transfer")
+                actual.extend(block)
+            return bytes(actual)
+
+        for exe in (git, ngit):
+            client, server = socket.socketpair()
+            with client, server:
+                server.settimeout(5)
+                fd = client.fileno()
+                with subprocess.Popen(
+                        [exe, command, "fixture", f"{fd}/description"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        pass_fds=(fd,), env=env, cwd=home) as peer:
+                    try:
+                        client.close()
+                        peer.stdin.write(b"capabilities\nconnect git-upload-pack\n")
+                        peer.stdin.flush()
+                        handshake = read_output(peer, len(b"*connect\n\n\n"))
+                        peer.stdin.write(payload)
+                        peer.stdin.flush()
+                        received = bytearray()
+                        while len(received) < len(payload):
+                            block = server.recv(len(payload) - len(received))
+                            if not block:
+                                raise RuntimeError("remote-fd closed the socket during transfer")
+                            received.extend(block)
+                        server.sendall(reply)
+                        actual = read_output(peer, len(reply))
+                        server.shutdown(socket.SHUT_WR)
+                        out, err = peer.communicate(timeout=5)
+                        states.append((peer.returncode, handshake + actual + out, err, bytes(received)))
+                    finally:
+                        if peer.poll() is None:
+                            peer.kill()
+                            peer.wait()
+    return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
+
+
 def one(seed, case, ngit, git, home, keep):
+    if seed % 17 == 0:
+        return remote_helper_case(seed, ngit, git, home)
     rng = random.Random(seed * 1000003 + case)
     root, cleanup, branch, tag = setup_case(git, home, rng, keep)
     preserve = False
@@ -287,12 +367,18 @@ def one(seed, case, ngit, git, home, keep):
                 ["--shallow-since=2000-01-01"], ["--shallow-exclude=missing"],
                 ["--multiple", "--jobs=2"],
                 ["--stdin"],
-                ["--negotiate-only", "--negotiation-tip=HEAD"]]))
+                ["--negotiate-only", "--negotiation-tip=HEAD"],
+                ["--negotiate-only"], ["--negotiation-tip=refs/heads/*"],
+                ["--negotiation-tip=refs/no-matching-tip/*"],
+                ["--prefetch", "--no-tags"], ["--refmap=", "--append"],
+                ["--depth=3", "--tags"], ["--deepen=1", "--unshallow"]]))
             ref_dir = os.path.join(root, "ref-fetch")
             ngit_dir = os.path.join(root, "ngit-fetch")
             refspec = "+refs/heads/*:refs/remotes/origin/*"
             input_data = (refspec + "\n").encode() if "--stdin" in options else None
             cli_refspecs = [] if input_data is not None else [refspec]
+            if "--prefetch" in options and rng.choice([True, False]):
+                cli_refspecs = ["refs/tags/*:refs/tags/*"]
             config = rng.choice([[], ["-c", "fetch.prune=true"],
                                  ["-c", "fetch.pruneTags=true"],
                                  ["-c", "fetch.parallel=2"],
