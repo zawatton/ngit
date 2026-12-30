@@ -66,17 +66,9 @@
 
 (defun ngit-credential-store--pause ()
   "Pause briefly while waiting for a store lock."
-  (if (fboundp 'sleep-for)
-      (sleep-for 0.05)
-    (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
-        (ngit-win-call "kernel32.dll" "Sleep" 50)
-      (let ((pause (nl-ffi-memory-allocate 16)))
-      (unwind-protect
-          (progn
-            (ptr-write-u64 pause 0 0)
-            (ptr-write-u64 pause 8 50000000)
-            (syscall-direct 35 (nl-ffi-memory-address pause) 0 0 0 0 0))
-        (nl-ffi-memory-release pause))))))
+  (if (ngit-windows-p)
+      (ngit-win-call "kernel32.dll" "Sleep" 50)
+    (syscall-direct 7 0 0 50 0 0 0)))
 
 (defun ngit-credential-store--write (file update)
   "Read FILE under its lock and write the lines returned by UPDATE."
