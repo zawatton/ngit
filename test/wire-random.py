@@ -226,14 +226,19 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
-def fetch_pack_keep_case(root, branch, tag, rng, ngit, git, home):
+def fetch_pack_case(root, branch, tag, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     uploader = os.path.join(os.fsdecode(run([git, "--exec-path"], env).stdout).strip(),
                             "git-upload-pack")
+    proxy = os.path.join(root, "upload")
+    with open(proxy, "w", encoding="utf-8") as stream:
+        stream.write('#!/bin/sh\ntee "$WIRE_REQUEST" | "$WIRE_UPLOADER" "$@"\n')
+    os.chmod(proxy, 0o700)
     url = "file://" + os.path.join(root, "work")
     config = ["-c", "protocol.version=" + rng.choice(["0", "1", "2"])]
     options = rng.choice([["--keep"], ["-k"], ["-k", "--keep"]])
-    options += ["--no-progress", "--upload-pack=" + uploader]
+    options += ["--no-progress", "--upload-pack=" + proxy]
+    options += rng.choice([[], ["--thin"], ["--no-thin"]])
     refs = rng.choice([["refs/heads/" + branch], ["refs/tags/" + tag], []])
     if not refs:
         options.append("--all")
@@ -255,9 +260,15 @@ def fetch_pack_keep_case(root, branch, tag, rng, ngit, git, home):
     outcomes = []
     for executable, subdir in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
         path = os.path.join(root, subdir)
-        result = run([executable, *args], env, cwd=path)
+        trace = os.path.join(root, subdir + "-request")
+        result = run([executable, *args], dict(env, WIRE_UPLOADER=uploader, WIRE_REQUEST=trace),
+                     cwd=path)
+        thin_count = None
+        if os.path.exists(trace):
+            with open(trace, "rb") as stream:
+                thin_count = len(re.findall(rb"(?<![A-Za-z])thin-pack(?![A-Za-z])", stream.read()))
         outcomes.append((result.returncode, result.stdout, result.stderr,
-                         directory_snapshot(path), artifacts(path)))
+                         directory_snapshot(path), artifacts(path), thin_count))
     expected, actual = outcomes
     if expected == actual:
         return True, "", "fetch-pack"
@@ -265,7 +276,8 @@ def fetch_pack_keep_case(root, branch, tag, rng, ngit, git, home):
     differences = [name for name in names if expected[4].get(name) != actual[4].get(name)]
     return (False, f"fetch-pack options={config + options + refs!r} "
             f"Git={expected[:3]!r} ngit={actual[:3]!r} objects={differences!r} "
-            f"repository_files_equal={expected[3] == actual[3]}", "fetch-pack")
+            f"repository_files_equal={expected[3] == actual[3]} "
+            f"thin_requests={expected[5]}/{actual[5]}", "fetch-pack")
 
 
 def one(seed, case, ngit, git, home, keep):
@@ -277,7 +289,7 @@ def one(seed, case, ngit, git, home, keep):
     daemon = None
     try:
         if seed % 19 == 0:
-            return fetch_pack_keep_case(root, branch, tag, rng, ngit, git, home)
+            return fetch_pack_case(root, branch, tag, rng, ngit, git, home)
         command = rng.choice(["ls-remote", "clone", "fetch", "push"])
         push_default = None
         protocol_version = "0"
