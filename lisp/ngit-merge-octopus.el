@@ -617,6 +617,15 @@ BASE-TREES are the supplied ancestor trees for merge-resolve."
         (unless (or (not old) (ngit-wt-lstat path))
           (ngit-checkout-entry repo (ngit--switch-entry path (car old) (cdr old) nil) t))))))
 
+(defun ngit-octopus--write-conflict-texts (repo conflicts)
+  (when conflicts
+    (let ((top (ngit-repo-toplevel repo)))
+      (ngit-wt-setup top)
+      (pcase-dolist (`(,path ,mode ,text) conflicts)
+        (ngit--checkout-leading-dirs repo path)
+        (ngit-write-file (expand-file-name (decode-coding-string path 'utf-8) top)
+                         text nil nil (if (= mode #o100755) #o777 #o666))))))
+
 (defun ngit-octopus-merge (repo head remotes names &optional base-trees)
   "Run the octopus strategy and install its result.
 Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
@@ -648,13 +657,7 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
                                        :keep-auto-merge t
                                        :conflicts (mapcar #'car unmerged))
                             head-tree)
-          (dolist (saved ngit-octopus-conflict-texts)
-            (let* ((path (car saved)) (mode (nth 1 saved)) (text (nth 2 saved))
-                   (top (ngit-repo-toplevel repo)))
-              (ngit-wt-setup top)
-              (ngit--checkout-leading-dirs repo path)
-              (ngit-write-file (expand-file-name (decode-coding-string path 'utf-8) top)
-                               text nil nil (if (= mode #o100755) #o777 #o666))))
+          (ngit-octopus--write-conflict-texts repo ngit-octopus-conflict-texts)
           (cons status (list :tree tree :conflicts (mapcar #'car unmerged)
                              :failed conflicts))))))))
 

@@ -8,6 +8,27 @@
 
 (defvar ngit-octopus-resolve-helper)
 
+(defun ngit-merge-resolve-try (repo head remote base-trees)
+  "Try a two-head resolve merge without changing the index or work tree."
+  (let* ((ngit-octopus--written nil)
+         (ngit-octopus-resolve-helper t)
+         (ngit-octopus-no-conflict-object t)
+         (ngit-octopus-conflict-texts nil)
+         (attempt (catch 'ngit-octopus
+                    (ngit-octopus--run repo head (list remote) (list remote) base-trees))))
+    (if (eq attempt 2)
+        (list :strategy-failed t)
+      (pcase-let* ((`(,status ,table ,unmerged ,image ,_failures) attempt)
+                   (entries (ngit-octopus--index table unmerged))
+                   (clean (ngit-octopus--index table nil))
+                   (conflicts (mapcar #'car unmerged))
+                   (worktree (if image (vconcat (sort (append clean image nil) #'ngit--entry-less))
+                               clean))
+                   (tree (and (= status 0) (ngit-ct-update repo (ngit-ct-new) clean))))
+        (list :entries entries :worktree worktree :tree tree :conflicts conflicts
+              :cache-tree (and conflicts (ngit-ct-new)) :keep-auto-merge t
+              :resolve-texts ngit-octopus-conflict-texts)))))
+
 (defun ngit-merge-resolve--usage ()
   (ngit--emit "usage: git merge-resolve \n")
   (ngit--die-with 0 ""))

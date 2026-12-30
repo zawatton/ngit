@@ -14,6 +14,8 @@
 (autoload 'ngit-worktree-leading-symlink-p "ngit-worktree-shape")
 (autoload 'ngit-worktree-replay-merge-stash "ngit-worktree-shape")
 (autoload 'ngit-worktree-check-stash-path "ngit-worktree-shape")
+(autoload 'ngit-merge-resolve-try "ngit-merge-resolve")
+(autoload 'ngit-octopus--write-conflict-texts "ngit-merge-octopus")
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
 (autoload 'ngit-merge-tree-cmd--auto-subtree-prefix "ngit-merge-tree-cmd")
@@ -894,13 +896,15 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                     (funcall merge-body))))))
                  (result ;; FETCH_HEAD goes by the commit it names (handle_fetch_head).
                   (condition-case err
-                      (if (and (equal strategy "resolve") xopts)
-                          (progn
-                            (ngit-merge--resolve-option-error (car xopts))
-                            (unless (cdr strategies)
-                              (ngit--die-with 2 "Merge with strategy resolve failed."))
-                            (list :strategy-failed t))
-                        (funcall merge-run))
+                      (cond
+                       ((and (equal strategy "resolve") xopts)
+                        (ngit-merge--resolve-option-error (car xopts))
+                        (list :strategy-failed t))
+                       ((and (equal strategy "resolve") (cdr strategies))
+                        (ngit-merge-resolve-try
+                         repo head remote
+                         (mapcar (lambda (commit) (ngit-unhex (ngit--c-tree commit))) bases)))
+                       (t (funcall merge-run)))
                     (ngit-merge-driver-failed
                      (ngit--die-with
                       2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
@@ -911,7 +915,10 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                    (plist-get result :conflicts)
                                    (plist-get result :strategy-failed)))
                       (let ((remaining (cdr strategies)) lines)
-                        (while remaining
+                        (while (and remaining
+                                    (or (plist-get result :conflicts)
+                                        (plist-get result :conflicted)
+                                        (plist-get result :strategy-failed)))
                           (let ((next (car remaining)))
                             (setq lines
                                     (if (equal strategy "recursive")
@@ -959,6 +966,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                      (plist-get result :messages)))))))
                  (conflicts (plist-get result :conflicts))
                  (conflicted (or conflicts (plist-get result :conflicted))))
+            (when (plist-get result :strategy-failed)
+              (ngit--die-with 2 "Merge with strategy %s failed." strategy))
             (when (and (equal strategy "resolve") (null (cdr strategies)))
               (ngit--emit "Trying really trivial in-index merge...\n")
               (if (or conflicted
@@ -997,6 +1006,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                        (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
                        (ngit--die-with 2 "Merge with strategy ort failed."))
                    (signal (car err) (cdr err))))))
+            (when (plist-get result :resolve-texts)
+              (ngit-octopus--write-conflict-texts repo (plist-get result :resolve-texts)))
             (ngit--merge-conclude
              repo head remote (plist-get result :tree) conflicts conflicted message ours
              (list :strategy (or strategy "ort")
