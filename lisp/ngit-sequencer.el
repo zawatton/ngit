@@ -592,6 +592,10 @@ when the command fails before committing; return 2."
           (when (or rebase (= status 1))
             (ngit-seq-conflict-hint repo action no-commit rebase))
           (throw 'ngit-seq-pick-result (if rebase 1 status)))))
+    (when (and (equal base next)
+               (or subtree (and (not rebase) (equal strategy "recursive"))
+                   (and revert named-strategy (not (equal named-strategy "ort")))))
+      (ngit--emit "Already up to date.\n"))
     (setq result
           (if external-tree (list :tree external-tree)
             (condition-case err
@@ -686,14 +690,17 @@ when the command fails before committing; return 2."
             (ngit-ref-delete-state repo "CHERRY_PICK_HEAD")
             (ngit-seq-remove repo "AUTO_MERGE")
             0)
-        (ngit--merge-write repo "COMMIT_EDITMSG" message)
-        (if rebase
-            (ngit-rebase-stop-empty repo)
-          (ngit-cmd-status repo '("--long"))
-          (when revert (ngit-seq-remove repo "REVERT_HEAD"))
-          (unless revert
-            (ngit-native-write-stderr (concat ngit-seq-empty-advice "cherry-pick --skip'\n"))))
-        1))
+        (if edit
+            (let ((ngit-commit-forced-action action))
+              (ngit-cmd-commit repo (list "-n" "-e" "-F" (ngit--merge-file repo "MERGE_MSG"))))
+          (ngit--merge-write repo "COMMIT_EDITMSG" message)
+          (if rebase
+              (ngit-rebase-stop-empty repo)
+            (ngit-cmd-status repo '("--long"))
+            (when revert (ngit-seq-remove repo "REVERT_HEAD"))
+            (unless revert
+              (ngit-native-write-stderr (concat ngit-seq-empty-advice "cherry-pick --skip'\n"))))
+          1)))
      ((plist-get opts :squash) (ngit-seq-remove repo "MERGE_MSG")
       (ngit-ref-delete-state repo "CHERRY_PICK_HEAD") 0)
      (edit
@@ -881,8 +888,10 @@ when the command fails before committing; return 2."
         (pick (equal action "cherry-pick"))
         (empty nil) (reference 'config) (cleanup nil))
     (while args
+      (when (string-prefix-p "-no-" (car args))
+        (ngit--die-with 129 "error: did you mean `-%s` (with two dashes)?" (car args)))
       (setq args (ngit--short-options args action
-                                      "nxse" "mX" nil))
+                                      (if pick "nxser" "nxse") "mX" nil))
       (let* ((raw (pop args)) (arg raw) value)
         (when (string-match "\\`\\(--\\(?:mainline\\|strategy\\|strategy-option\\|cleanup\\|empty\\)\\)=" arg)
           (setq value (substring arg (match-end 0))
@@ -893,10 +902,14 @@ when the command fails before committing; return 2."
                    (or pick (not (equal arg "--empty"))))
           (setq value (or (pop args) (ngit--option-missing action arg))))
         (cond
-         ((member arg '("--continue" "--abort" "--skip" "--quit")) (setq control arg))
+         ((member arg '("--continue" "--abort" "--skip" "--quit"))
+          (when (and control (not (equal control arg)))
+            (ngit--die-with 129 "error: options '%s' and '%s' cannot be used together" arg control))
+          (setq control arg))
          ((member arg '("-n" "--no-commit")) (setq opts (plist-put opts :no-commit t)))
          ((equal arg "--commit") (setq opts (plist-put opts :no-commit nil)))
          ((and pick (equal arg "-x")) (setq opts (plist-put opts :record t)))
+         ((and pick (equal arg "-r")) nil)
          ((member arg '("-s" "--signoff")) (setq opts (plist-put opts :signoff t)))
          ((equal arg "--no-signoff") (setq opts (plist-put opts :signoff nil)))
          ((member arg '("-e" "--edit")) (setq opts (plist-put opts :edit 'yes)))
@@ -925,7 +938,12 @@ when the command fails before committing; return 2."
          ((and (not pick) (equal arg "--reference")) (setq reference t))
          ((and (not pick) (equal arg "--no-reference")) (setq reference nil))
          ((member arg '("-m" "--mainline"))
-          (setq opts (plist-put opts :mainline (string-to-number value))))
+          (let ((number (string-to-number value)))
+            (unless (and (string-match-p "\\`[ \t]*[+]?[0-9]+\\'" value)
+                         (> number 0) (<= number #x7fffffff))
+              (ngit--die-with 129 "error: option `%s' expects a number greater than zero"
+                              (if (equal arg "-m") "m" "mainline")))
+            (setq opts (plist-put opts :mainline number))))
          ((equal arg "--no-mainline") (setq opts (plist-put opts :mainline nil)))
          ((equal arg "--strategy") (setq opts (plist-put opts :strategy value)))
          ((equal arg "--no-strategy") (setq opts (plist-put opts :strategy nil)))
@@ -953,6 +971,10 @@ when the command fails before committing; return 2."
                      (ngit-config-bool repo "revert.reference" nil)
                    reference))
         (setq opts (plist-put opts :reference t))))
+    (when (and control revisions)
+      (require 'ngit-cli-usage)
+      (ngit-native-write-stderr (ngit-cli--usage-text action))
+      (ngit--die-with 129 ""))
     (if control (ngit-seq-control repo action control (plist-get opts :edit))
       (unless revisions
         (require 'ngit-cli-usage)
