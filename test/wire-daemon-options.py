@@ -6,6 +6,7 @@ import atexit
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -280,12 +281,35 @@ def main():
         compare(f"inetd case={index}", [inetd_query(exe, git, env, flags, directory)
                                        for exe in (git, ngit)])
 
+    def compare_occupied(name, reuse, destination):
+        options = ["--reuseaddr"] if reuse else []
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            port = occupied.getsockname()[1]
+            values = []
+            for exe in (git, ngit):
+                status, stdout, stderr = result(
+                    [exe, "daemon", "--listen=127.0.0.1", f"--port={port}",
+                     f"--log-destination={destination}", *options], env, b"")
+                values.append((status, stdout, re.sub(rb"(?m)^\[\d+\]", b"[PID]", stderr)))
+        compare(name, values)
+
+    destinations = ("stderr", "syslog", "none")
+    for destination in destinations:
+        for reuse in (False, True):
+            compare_occupied(f"occupied-{destination}-reuse={reuse}", reuse, destination)
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(7)
+        scenario = rng.randrange(8)
+        if scenario == 7:
+            compare_occupied(f"seed={seed} case=occupied-port",
+                             rng.choice([False, True]), rng.choice(destinations))
+            continue
         if scenario == 6:
             flags, directory = rng.choice(inetd_cases)
             compare(f"seed={seed} case=inetd", [inetd_query(exe, git, env, flags, directory)
@@ -317,7 +341,7 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases)
+    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases) + 2 * len(destinations)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
