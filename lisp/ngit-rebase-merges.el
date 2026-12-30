@@ -214,16 +214,13 @@ rebase-cousins."
       (ngit-rebase-merges--move repo target head message))
     0))
 
-(defun ngit-rebase-merges--commit (repo action args)
-  "Commit the merge with the author of the commit it redoes."
-  (require 'ngit-commit)
+(defun ngit-rebase-merges--with-author (repo operation)
+  "Use the original merge author and the rebase date options in OPERATION."
   (require 'ngit-hook)
   (let* ((script (ngit-seq-read repo "rebase-merge/author-script"))
          (names '("GIT_AUTHOR_NAME" "GIT_AUTHOR_EMAIL" "GIT_AUTHOR_DATE"))
          (saved (mapcar (lambda (name) (cons name (getenv name)))
                         (cons "GIT_COMMITTER_DATE" names))))
-    (ngit--flush)
-    (aset repo 4 nil)
     (unwind-protect
         (progn
           (when script
@@ -236,20 +233,28 @@ rebase-cousins."
           (when (ngit-rebase-value repo "cdate_is_adate")
             (let ((author-date (getenv "GIT_AUTHOR_DATE")))
               (when author-date (ngit-hook-setenv "GIT_COMMITTER_DATE" author-date))))
-          (let ((ngit-commit-forced-action action))
-            (condition-case err
-                (let ((code (ngit-cmd-commit repo args)))
-                  (ngit--flush)
-                  ;; git's merge leaves no message when nothing was to be done.
-                (when (member code '(nil 0))
-                  (ngit-seq-remove repo "MERGE_MSG"))
-                (if (integerp code) code 0))
-              (ngit-fatal
-               (unless (equal (cadr err) "")
-                 (ngit-native-write-stderr (concat (cadr err) "\n")))
-               1))))
+          (funcall operation))
       (dolist (entry saved)
         (ngit-hook-setenv (car entry) (cdr entry))))))
+
+(defun ngit-rebase-merges--commit (repo action args)
+  "Commit the merge with the author of the commit it redoes."
+  (require 'ngit-commit)
+  (ngit--flush)
+  (aset repo 4 nil)
+  (ngit-rebase-merges--with-author
+   repo
+   (lambda ()
+     (let ((ngit-commit-forced-action action))
+       (condition-case err
+           (let ((code (ngit-cmd-commit repo args)))
+             (ngit--flush)
+             (when (member code '(nil 0)) (ngit-seq-remove repo "MERGE_MSG"))
+             (if (integerp code) code 0))
+         (ngit-fatal
+          (unless (equal (cadr err) "")
+            (ngit-native-write-stderr (concat (cadr err) "\n")))
+          1))))))
 
 (defun ngit-rebase-merges--parse (rest)
   "Return (FLAG HEX NAMES ONELINE) of the arguments REST of `merge'."
@@ -413,7 +418,8 @@ rebase-cousins."
           (condition-case err
               (let ((code (progn (require 'ngit-merge-octopus)
                                  (let ((ngit-merge-octopus-one-head t))
-                                   (ngit-cmd-merge repo args)))))
+                                   (ngit-rebase-merges--with-author
+                                    repo (lambda () (ngit-cmd-merge repo args)))))))
                 (ngit--flush)
                 ;; git's merge leaves no message when nothing was to be done.
                 (when (member code '(nil 0))

@@ -452,9 +452,14 @@ QUIET drops what it has to say."
 
 (defun ngit-am--forget-index (repo) (aset repo 6 nil) (aset repo 7 nil))
 
-(defun ngit-am--index-tree (repo)
-  "The tree of the index, written as an object."
-  (ngit-ct-update repo (ngit-ct-new) (ngit-index-entries repo)))
+(defun ngit-am--index-tree (repo &optional save)
+  "Write the index tree and, with SAVE, persist the rebuilt cache tree."
+  (let* ((index (ngit-read-index repo))
+         (entries (aref index 0))
+         (root (ngit-ct-new))
+         (tree (ngit-ct-update repo root entries)))
+    (when save (ngit-write-index repo index entries root))
+    tree))
 
 (defun ngit-am--threeway (repo patch)
   "Merge PATCH by the blobs it names; return t on success (fall_back_threeway)."
@@ -473,7 +478,7 @@ QUIET drops what it has to say."
                 (ngit-am--say (string (aref change 1)) "\t" (ngit-quote-path (aref change 0)) "\n")))
             (when (ngit-am--apply repo patch '("--cached") nil)
               (ngit-am--forget-index repo)
-              (setq theirs (ngit-am--index-tree repo))))
+              (setq theirs (ngit-am--index-tree repo ngit-am-allow-rebase))))
         (ngit-am--forget-index repo))
       (if (not theirs)
           (funcall error (concat "Did you hand edit your patch?\n"
@@ -620,14 +625,7 @@ QUIET drops what it has to say."
           (setq applied (if (ngit-am--index-changes repo) t 'already)))
         (cond
          ((eq applied 'already)
-          (if ngit-am-allow-rebase
-              (progn
-                (ngit--emit
-                 (concat "No changes - did you forget to use 'git add'?\n"
-                         "If there is nothing left to stage, chances are that something else\n"
-                         "already introduced the same changes; you might want to skip this patch.\n"))
-                (ngit-am--stop repo))
-            (ngit-am--say "No changes -- Patch already applied.\n")))
+          (ngit-am--say "No changes -- Patch already applied.\n"))
          (applied (ngit-am--commit repo))
          (t
           (ngit--emit (format "Patch failed at %04d " (ngit-am--get :cur)) (ngit-am--subject) "\n")
@@ -665,6 +663,13 @@ RESUME takes the current one's message, author and patch from the session."
       (when resume (ngit-am--load repo) (setq resume nil)))
     (unless ngit-am-allow-rebase (ngit-am--destroy repo))
     0))
+
+(defun ngit-am-rebase-run (repo author-date ignore-date)
+  "Replay a newly prepared rebase queue in REPO."
+  (let ((ngit-am-allow-rebase t)
+        (ngit-am--state (list :author-date author-date :ignore-date ignore-date)))
+    (ngit-am--load repo)
+    (ngit-patch--am-run repo)))
 
 ;;;; Resuming
 

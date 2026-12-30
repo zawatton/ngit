@@ -156,8 +156,8 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
   (let* ((comment (ngit-editor-comment repo))
         (number 0) (lines nil) (bad nil)
         (all (ngit-rebase-todo-strip comment text))
-        ;; git keeps the blank lines of the list; only one with merges has them.
-        (merges (string-match-p "^[ \t]*\\(label\\|l\\|reset\\|t\\|merge\\|m\\)[ \t]" text)))
+        ;; Merge and update-ref groups carry their blank separators.
+        (merges (string-match-p "^[ \t]*\\(label\\|l\\|reset\\|t\\|merge\\|m\\|update-ref\\|u\\)[ \t]" text)))
     (dolist (raw all)
       (setq number (1+ number))
       (let ((line (string-trim-left (string-remove-suffix "\r" raw))))
@@ -839,10 +839,12 @@ and signal the exit."
         (comment (ngit-editor-comment repo)))
     (while lines
       (let* ((line (pop lines))
-             (hex (car (ngit-rebase-todo-hexes (list line)))))
+             (hex (car (ngit-rebase-todo-hexes (list line))))
+             (inserted nil))
         (push line result)
         (dolist (entry refs)
           (when (equal (nth 1 entry) hex)
+            (setq inserted t)
             (while (and lines (string-match-p "\\`\\(fixup\\|squash\\|exec\\) " (car lines)))
               (push (pop lines) result))
             (let ((where (cdr (assoc (car entry) busy))))
@@ -851,7 +853,9 @@ and signal the exit."
                   (push (concat comment " Ref " (car entry) " checked out at '" where "'") result)
                 (push (concat "update-ref " (car entry)) result)
                 (setq state (concat state (car entry) "\n" hex "\n"
-                                    (make-string (length hex) ?0) "\n"))))))))
+                                    (make-string (length hex) ?0) "\n"))))))
+        (when (and inserted lines (not (string-empty-p (car lines))))
+          (push "" result))))
     (unless (equal state "")
       (ngit-rebase-write repo "update-refs" (ngit-rebase-todo-sort-refs state)))
     (nreverse result)))

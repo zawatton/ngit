@@ -81,12 +81,12 @@ already waited comes back when RUN moves HEAD."
     (ngit-autostash-finish-merge repo t)))
 
 (defun ngit--merge-file (repo name)
-  (let ((apply-dir (expand-file-name "rebase-apply" (ngit-repo-gitdir repo))))
-    (when (and (file-directory-p apply-dir)
-               (or (string= name "rebase-merge")
-                   (string-prefix-p "rebase-merge/" name)))
+  (let ((gitdir (ngit-repo-gitdir repo)))
+    (when (and (or (string= name "rebase-merge")
+                   (string-prefix-p "rebase-merge/" name))
+               (file-directory-p (expand-file-name "rebase-apply" gitdir)))
       (setq name (concat "rebase-apply" (substring name (length "rebase-merge")))))
-    (expand-file-name name (ngit-repo-gitdir repo))))
+    (expand-file-name name gitdir)))
 
 (defun ngit--merge-write (repo name data)
   (if (member name '("AUTO_MERGE" "CHERRY_PICK_HEAD" "REVERT_HEAD" "REBASE_HEAD" "ORIG_HEAD"))
