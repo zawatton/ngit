@@ -137,8 +137,17 @@
                     folders)))
       resolved)))
 
+(defun ngit-daemon--open-path (candidate base strict folders)
+  "Return (PATH . REPO) when CANDIDATE is an authorized repository."
+  (let ((path (ngit-daemon--authorized-path candidate base strict folders)))
+    (when path
+      (require 'ngit-pack-server)
+      (condition-case nil
+          (cons path (ngit-pack-server-repo path base))
+        (error nil)))))
+
 (defun ngit-daemon--resolve-path (base request strict folders relaxed metadata)
-  "Resolve REQUEST with the daemon's base, interpolation and whitelist rules."
+  "Open REQUEST using the daemon's base, interpolation and whitelist rules."
   (let* ((raw (decode-coding-string request 'utf-8))
          (user-path (or (string-prefix-p "/~" raw) (string-prefix-p "~" raw))))
     (when (or (string-empty-p raw) (string-prefix-p "//" raw)
@@ -151,11 +160,11 @@
                   (ngit-daemon--interpolate ngit-daemon--interpolated-path raw metadata))
                  (base (expand-file-name (substring raw 1) base))
                  (t raw))))
-      (or (and candidate (ngit-daemon--authorized-path candidate base strict folders))
+      (or (and candidate (ngit-daemon--open-path candidate base strict folders))
           (and candidate (not strict)
-               (ngit-daemon--authorized-path (concat candidate ".git") base nil folders))
+               (ngit-daemon--open-path (concat candidate ".git") base nil folders))
           (and relaxed base (not user-path)
-               (ngit-daemon--authorized-path raw base strict folders))
+               (ngit-daemon--open-path raw base strict folders))
           (if (and base (not user-path) (file-exists-p raw)
                    (not (ngit-daemon--inside-p base (file-truename raw))))
               (error "absolute path denied")
@@ -189,14 +198,12 @@
       (file-exists-p (expand-file-name "git-daemon-export-ok" path))
       (file-exists-p (expand-file-name ".git/git-daemon-export-ok" path))))
 
-(defun ngit-daemon--serve (service path conn enabled export-all request-path base)
+(defun ngit-daemon--serve (service repository conn enabled export-all request-path)
   (unless (member service '("git-upload-pack" "git-receive-pack" "git-upload-archive"))
     (error "access denied or repository not exported: %s" request-path))
-  (unless (ngit-daemon--exported-p path export-all)
+  (unless (ngit-daemon--exported-p (car repository) export-all)
     (error "access denied or repository not exported: %s" request-path))
-  (require 'ngit-pack-server)
-  (let* ((repo (condition-case nil (ngit-pack-server-repo path base)
-                 (error (error "access denied or repository not exported: %s" request-path))))
+  (let* ((repo (cdr repository))
          (setting (replace-regexp-in-string "-" "" (substring service 4)))
          (default (and (member service enabled) t)))
     (unless (if (member service ngit-daemon--overrides)
@@ -252,12 +259,13 @@
           (let* ((service (substring request 0 space))
                  (requested (substring request (1+ space) nul))
                  (metadata (substring request (1+ nul)))
-                 (path (progn
-                         (when ngit-daemon--verbose
-                           (ngit-daemon--log
-                            (format "Request %s for '%s'" (string-remove-prefix "git-" service)
-                                    (replace-regexp-in-string "[\r\n]" "?" requested))))
-                         (ngit-daemon--resolve-path base requested strict folders relaxed metadata)))
+                 (repository
+                  (progn
+                    (when ngit-daemon--verbose
+                      (ngit-daemon--log
+                       (format "Request %s for '%s'" (string-remove-prefix "git-" service)
+                               (replace-regexp-in-string "[\r\n]" "?" requested))))
+                    (ngit-daemon--resolve-path base requested strict folders relaxed metadata)))
                  (old-protocol (getenv "GIT_PROTOCOL")))
             (unwind-protect
                 (progn
@@ -265,7 +273,7 @@
                   (ngit-daemon--stdio
                    conn (lambda ()
                           (ngit-daemon--serve
-                           service path conn enabled export-all requested base))))
+                           service repository conn enabled export-all requested))))
               (setenv "GIT_PROTOCOL" old-protocol)))
           0))
       (error
