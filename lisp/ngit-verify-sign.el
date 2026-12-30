@@ -294,6 +294,7 @@ When RAW is non-nil, emit the machine status to stderr."
          (t (push arg names)))))
     (setq names (nreverse names))
     (unless names
+      (require 'ngit-cli-usage)
       (ngit-native-write-stderr (ngit-cli--usage-text command))
       (ngit--die-with 129 ""))
     (let ((result 0))

@@ -825,6 +825,12 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
          ((string= name "contents")
           (cond ((null mod) msg) ((equal mod "subject") (ngit--subject msg))
                 ((equal mod "body") (ngit--ref-atom repo ref hex "body"))
+                ((equal mod "signature")
+                 (if (eq type 'tag)
+                     (progn
+                       (require 'ngit-verify-sign)
+                       (or (cadr (ngit-sign--tag-parts data)) ""))
+                   ""))
                 ((string-match-p "\\`lines=[0-9]+\\'" mod)
                  (mapconcat #'identity (seq-take (split-string msg "\n") (string-to-number (substring mod 6))) "\n    "))
                 (t (ngit--die "fatal: unrecognized %%(contents) argument: %s" mod))))
