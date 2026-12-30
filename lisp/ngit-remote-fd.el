@@ -4,13 +4,18 @@
 
 (defun ngit-remote-fd--parse (url)
   "Return the input and output descriptors named by URL."
-  (unless (string-match "\\`\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?\\(?:/.*\\)?\\'" url)
-    (ngit--die "fatal: Bad URL syntax"))
-  (let* ((input (string-to-number (match-string 1 url)))
-         (output (if (match-beginning 2) (string-to-number (match-string 2 url)) input)))
-    (unless (and (<= input #x7fffffff) (<= output #x7fffffff))
+  (let* ((number "[ \t\n\r\f\v]*\\([+-]?[0-9]+\\)")
+         (pattern (concat "\\`" number "\\(?:," number "\\)?\\(?:/\\|\\'\\)")))
+    (unless (string-match pattern url)
       (ngit--die "fatal: Bad URL syntax"))
-    (list input output)))
+    (let* ((input (string-to-number (match-string 1 url)))
+           (output (if (match-beginning 2) (string-to-number (match-string 2 url)) input)))
+      ;; The helper reads a signed long and uses the low bits as a file descriptor.
+      (mapcar (lambda (descriptor)
+                (let ((native (logand #xffffffff
+                                      (max (- (ash 1 63)) (min (1- (ash 1 63)) descriptor)))))
+                  (if (> native #x7fffffff) (- native (ash 1 32)) native)))
+              (list input output)))))
 
 (defun ngit-remote-fd--connect (input output)
   (when (< (syscall-direct 72 input 1 0 0 0 0) 0)
