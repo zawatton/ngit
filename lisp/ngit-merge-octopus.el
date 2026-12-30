@@ -731,8 +731,9 @@ CHECKED-HEAD is the commit whose index was already checked by the caller."
                      (entries (ngit-octopus--index table unmerged))
                      (merged (ngit-octopus--index table nil))
                      (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
-                     (cache-tree (and ngit-octopus-standalone
-                                      (/= status 0) (ngit-ct-new)))
+                     (cache-tree (and (/= status 0)
+                                      (or ngit-octopus-standalone ngit-octopus-resolve-helper)
+                                      (ngit-ct-new)))
                      (tree (unless cache-tree
                              (ngit-ct-update repo (ngit-ct-new) worktree))))
           ;; git's octopus script leaves AUTO_MERGE alone.
