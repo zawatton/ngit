@@ -48,7 +48,7 @@ def make_subtree_repo(path, rng, env):
     os.mkdir(path)
     object_format = rng.choice(("sha1", "sha256"))
     assert git(["init", "-q", "-b", "main", "--object-format=" + object_format], path, env)[0] == 0
-    prefix = rng.choice(("lib", "src/pkg", "lib/é space"))
+    prefix = rng.choice(("lib", "src/pkg", "lib/é space", "a/b/c/d"))
     wrap = rng.choice((False, True))
     flat = os.path.join(path, "anchor")
     nested = os.path.join(path, prefix, "anchor")
@@ -309,7 +309,10 @@ def main():
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "subtree":
-                opts = ["-Xsubtree=" + (prefix if rng.randrange(5) else "missing")]
+                variant = cases // 32 % 4
+                opts = ([("-Xsubtree", "-Xsubtree=")[variant - 2]]
+                        if variant >= 2 else
+                        ["-Xsubtree=" + (prefix if variant == 0 else "missing")])
             elif mode == "renormalize":
                 variant = cases // 32 % 3
                 if variant:
