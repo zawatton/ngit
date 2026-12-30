@@ -199,6 +199,8 @@ def fixture(git, env):
         run([git, *command], env, b"").check_returncode()
     for value in ("localhost", "127.0.0.1", "0.0.0.0", "4711", "other", "%"):
         shutil.copytree("base/repo.git", Path("base") / value / "repo.git")
+    Path("base/link.git").symlink_to("repo.git")
+    Path("linked-base").symlink_to("base")
     shutil.copytree("base/repo.git", "base/café.git")
     shutil.copytree("base/repo.git", "base/directory name.git")
     shutil.copytree("source", "base/worktree-root-marker")
@@ -479,12 +481,39 @@ def main():
     for label, options, path in user_cases:
         compare_user_path("user-path-" + label, options, path)
 
+    whitelist = (
+        ("base", "repo.git", "base"), ("base", "repo.git", "./base"),
+        ("./base", "repo.git", "base"), ("base", "repo.git", base),
+        (base, "repo.git", "base"), ("base", "repo.git", "base/"),
+        ("base/", "repo.git", "base/"), ("base", "repo.git", "base/repo.git/"),
+        ("base", "repo", "base/repo"), ("base", "repo", "base/repo.git"),
+        ("base", "worktree-git-marker", "base/worktree-git-marker"),
+        ("base", "worktree-git-marker", "base/worktree-git-marker/.git"),
+        ("base", "worktree-git-marker/.git", "base/worktree-git-marker"),
+        ("base", "link.git", "base/link.git"), ("base", "link.git", "base/repo.git"),
+        ("base", "repo.git", "base/link.git"),
+        ("linked-base", "repo.git", "base"), ("linked-base", "repo.git", "linked-base"),
+        ("base", "repo.git", "bas"), ("base", "repo.git", "base/repo"),
+    )
+
+    def compare_whitelist(name, base_option, directory, folder):
+        compare_query(name, ["--base-path=" + base_option, "--", folder], directory)
+
+    for base_option, directory, folder in whitelist:
+        compare_whitelist(f"whitelist-{base_option}-{directory}-{folder}", base_option,
+                          directory, folder)
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(13)
+        scenario = rng.randrange(14)
+        if scenario == 13:
+            base_option, directory, folder = rng.choice(whitelist)
+            compare_whitelist(f"seed={seed} case=whitelist-{base_option}-{directory}-{folder}",
+                              base_option, directory, folder)
+            continue
         if scenario == 12:
             label, flags, path = rng.choice(user_cases)
             compare_user_path(f"seed={seed} case=user-path-{label}", flags, path)
@@ -545,7 +574,7 @@ def main():
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
     hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases) + 2 * len(destinations) + len(pid_forms)
-    hand_count += len(packets) * len(destinations) + len(verbose_cases) + len(interpolation) + len(user_cases)
+    hand_count += len(packets) * len(destinations) + len(verbose_cases) + len(interpolation) + len(user_cases) + len(whitelist)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
