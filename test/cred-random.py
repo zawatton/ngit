@@ -12,6 +12,7 @@ import http.server
 import os
 from pathlib import Path
 import random
+import shlex
 import shutil
 import stat
 import subprocess
@@ -172,6 +173,7 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
             origin = f"http://127.0.0.1:{server.server_port}"
             url = f"{origin}/{remote.name}"
             redirect_options = []
+            helper_trace = root / "redirect-credentials"
             if operation == "ls-remote" and seed % 2:
                 absolute = bool(seed & 2)
                 mode = "basic" if seed & 4 else "auto"
@@ -180,9 +182,20 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                 url = url.replace("://", "://fixture:made-up@", 1)
                 url = url.rsplit("/", 1)[0] + "/redirect/" + remote.name
                 redirect_options = ["-c", "http.proactiveAuth=" + mode]
+                if seed & 16:
+                    helper = root / "redirect-helper"
+                    helper.write_text(
+                        '#!/bin/sh\n'
+                        '{ printf "%s\\n" "$1"; sed -n "/^path=/p; /^wwwauth\\[\\]=/p"; } >> redirect-credentials\n'
+                        'if [ "$1" = get ]; then printf "username=fixture\\npassword=made-up\\n"; fi\n'
+                    )
+                    helper.chmod(0o700)
+                    redirect_options += ["-c", "credential.useHttpPath=true",
+                                         "-c", "credential.helper=" + shlex.quote(str(helper))]
             for name, program in (("expected", git), ("actual", ngit)):
                 if redirect_options:
                     server.discovery_requests.clear()
+                    helper_trace.unlink(missing_ok=True)
                 folder = root / name
                 if operation in ("fetch", "http-fetch", "http-pack"):
                     reference(root, "init", "-qb", "main", "--template=", "--object-format=" + fmt, name)
@@ -212,7 +225,8 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                 if operation == "http-pack" and contents is not None:
                     contents += (tree_state(folder / ".git/objects/pack"),)
                 requests = tuple(server.discovery_requests) if redirect_options else ()
-                results.append((result.returncode, result.stdout, result.stderr, contents, requests))
+                helper_calls = helper_trace.read_bytes() if helper_trace.exists() else b""
+                results.append((result.returncode, result.stdout, result.stderr, contents, requests, helper_calls))
         finally:
             server.shutdown()
             thread.join()
