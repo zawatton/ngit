@@ -432,7 +432,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                table))
     (sort paths #'string<)))
 
-(defun ngit-octopus--aggressive (current bases theirs)
+(defun ngit-octopus--read-three (current bases theirs trivial)
   "Run `read-tree -m --aggressive BASES CURRENT THEIRS' on tables.
 Return (MERGED . UNMERGED): the stage-zero table and (PATH . STAGES) items."
   (let ((merged (make-hash-table :test 'equal)) unmerged kept)
@@ -441,10 +441,10 @@ Return (MERGED . UNMERGED): the stage-zero table and (PATH . STAGES) items."
              (r (ngit-read-tree--side theirs path))
              (result (ngit-read-tree--three
                       path nil (mapcar (lambda (base) (ngit-read-tree--side base path)) bases)
-                      h r t)))
+                      h r (not trivial))))
         (cond ((vectorp result) (push result kept))
               (result
-               (when (or (eq h 'directory) (eq r 'directory))
+               (when (and (not trivial) (or (eq h 'directory) (eq r 'directory)))
                  (ngit--die "ngit: octopus merge with a file/directory conflict at '%s' is not supported" path))
                (push (cons path result) unmerged)))))
     (dolist (e kept) (puthash (aref e 0) e merged))
@@ -582,12 +582,13 @@ says that the script fails without writing the file."
     (dolist (u unmerged) (setq entries (append (cdr u) entries)))
     (vconcat (sort entries #'ngit--entry-less))))
 
-(defun ngit-octopus--run (repo head remotes names base-trees &optional resolve-trees)
+(defun ngit-octopus--run (repo head remotes names base-trees &optional resolve-trees trivial)
   "Merge REMOTES, called NAMES, into HEAD.
 Return (STATUS TABLE UNMERGED IMAGE CONFLICTS); STATUS is 0, 1 for conflicts
 in the last head or 2 when the strategy gives up.
 BASE-TREES are the supplied ancestor trees for merge-resolve.
-RESOLVE-TREES can supply the current and incoming tree for a sequencer pick."
+RESOLVE-TREES can supply the current and incoming tree for a sequencer pick.
+TRIVIAL stops at the first file-level merge."
   (let* ((index (ngit-read-index repo))
          (tables (lambda (hex) (ngit-octopus--table
                                 (ngit-merge-tree-entries repo (ngit--switch-tree repo hex)))))
@@ -621,10 +622,11 @@ RESOLVE-TREES can supply the current and incoming tree for a sequencer pick."
          (ngit--emit "Already up to date with " name "\n"))
         (t
          (setq ff nil)
-             (if ngit-octopus-resolve-helper
-                 (ngit--emit "Trying simple merge.\n")
-               (ngit--emit "Trying simple merge with " name "\n"))
-         (let* ((step (ngit-octopus--aggressive
+         (unless trivial
+           (if ngit-octopus-resolve-helper
+               (ngit--emit "Trying simple merge.\n")
+             (ngit--emit "Trying simple merge with " name "\n")))
+         (let* ((step (ngit-octopus--read-three
                        table
                        (if ngit-octopus-resolve-helper
                            (mapcar (lambda (tree)
@@ -634,8 +636,12 @@ RESOLVE-TREES can supply the current and incoming tree for a sequencer pick."
                        (if resolve-trees
                            (ngit-octopus--table
                             (ngit-merge-tree-entries repo (cdr resolve-trees)))
-                         (funcall tables remote)))))
+                         (funcall tables remote))
+                       trivial)))
            (setq table (car step) unmerged (cdr step))
+           (when (and trivial unmerged)
+             (ngit-native-write-stderr "error: Merge requires file-level merging\n")
+             (throw 'ngit-octopus 2))
            (ngit-octopus--check repo index original table unmerged)
            ;; This round's read-tree takes the files of earlier rounds out
            ;; of a sparse checkout again.

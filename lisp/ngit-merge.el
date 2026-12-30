@@ -15,6 +15,7 @@
 (autoload 'ngit-worktree-replay-merge-stash "ngit-worktree-shape")
 (autoload 'ngit-worktree-check-stash-path "ngit-worktree-shape")
 (autoload 'ngit-diffcore-rename "ngit-rename")
+(autoload 'ngit-merge-resolve-porcelain "ngit-merge-resolve")
 (autoload 'ngit-merge-resolve-try "ngit-merge-resolve")
 (autoload 'ngit-octopus--write-conflict-texts "ngit-merge-octopus")
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
@@ -422,7 +423,10 @@ REMOTE is a commit or a list of commits."
              (hex (ngit-hex (ngit-write-object
                              repo "commit" (ngit-i18n-commit-object repo data)))))
         (ngit-update-head repo hex head committer
-                          (concat action ": Merge made by the '" ngit-merge--strategy "' strategy."))
+                          (concat action ": "
+                                  (if ngit-merge--strategy
+                                      (concat "Merge made by the '" ngit-merge--strategy "' strategy.")
+                                    "In-index merge")))
         (ngit-commit-clear-merge-state repo nil t)
         hex))))
 
@@ -574,30 +578,6 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
   (dolist (base bases)
     (let ((hex (ngit--c-hex base)))
       (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n"))))
-
-;;;###autoload
-(defun ngit-merge--resolve-needs-file-merge-p (repo base ours theirs)
-  "Whether RESOLVE's in-index attempt cannot represent these tree changes."
-  (let ((base-entries (ngit-merge-tree-entries repo base))
-        (side-trees (list (ngit-merge-tree-entries repo ours)
-                          (ngit-merge-tree-entries repo theirs)))
-        (i 0) needs-file-merge)
-    (while (and (< i (length base-entries)) (not needs-file-merge))
-      (let* ((entry (aref base-entries i))
-             (path (aref entry 0)))
-        (dolist (side-entries side-trees)
-          (let ((same-path nil) (moved nil) (j 0))
-            (while (< j (length side-entries))
-              (let ((side (aref side-entries j)))
-                (if (equal path (aref side 0))
-                    (setq same-path t)
-                  (when (and (= (aref entry 2) (aref side 2))
-                             (equal (aref entry 1) (aref side 1)))
-                    (setq moved t))))
-              (setq j (1+ j)))
-            (when (and (not same-path) moved) (setq needs-file-merge t)))))
-      (setq i (1+ i)))
-    needs-file-merge))
 
 (defun ngit-merge--resolve-option-error (option)
   "Report the read-tree option error from the resolve strategy."
@@ -902,15 +882,10 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                     (funcall merge-body))))))
                  (result ;; FETCH_HEAD goes by the commit it names (handle_fetch_head).
                   (condition-case err
-                      (cond
-                       ((and (equal strategy "resolve") xopts)
-                        (ngit-merge--resolve-option-error (car xopts))
-                        (list :strategy-failed t))
-                       ((and (equal strategy "resolve") (cdr strategies))
-                        (ngit-merge-resolve-try
-                         repo head remote
-                         (mapcar (lambda (commit) (ngit-unhex (ngit--c-tree commit))) bases)))
-                       (t (funcall merge-run)))
+                      (if (equal strategy "resolve")
+                          (ngit-merge-resolve-porcelain
+                           repo head remote bases xopts (and (not no-commit) (null (cdr strategies))))
+                        (funcall merge-run))
                     (ngit-merge-driver-failed
                      (ngit--die-with
                       2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
@@ -974,14 +949,6 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                  (conflicted (or conflicts (plist-get result :conflicted))))
             (when (plist-get result :strategy-failed)
               (ngit--die-with 2 "Merge with strategy %s failed." strategy))
-            (when (and (equal strategy "resolve") (null (cdr strategies)))
-              (ngit--emit "Trying really trivial in-index merge...\n")
-              (if (or conflicted
-                      (ngit-merge--resolve-needs-file-merge-p repo base ours theirs))
-                  (progn
-                    (ngit--emit "Nope.\nTrying simple merge.\n")
-                    (ngit-native-write-stderr "error: Merge requires file-level merging\n"))
-                (ngit--emit "Wonderful.\nIn-index merge\n")))
             (when (equal strategy "subtree")
               (setq result
                     (plist-put result :keep-auto-merge t))
@@ -1016,7 +983,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
               (ngit-octopus--write-conflict-texts repo (plist-get result :resolve-texts)))
             (ngit--merge-conclude
              repo head remote (plist-get result :tree) conflicts conflicted message ours
-             (list :strategy (or strategy "ort")
+             (list :strategy (unless (plist-get result :trivial) (or strategy "ort"))
                    :no-ff (or (eq ff 'no) (equal strategy "subtree"))
                    :squash squash :no-commit no-commit
                    :quiet quiet :stat stat :no-verify no-verify :edit edit :cleanup cleanup
@@ -1059,7 +1026,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
           (progn
             (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
             1)
-        (unless (plist-get options :quiet)
+        (when (and ngit-merge--strategy (not (plist-get options :quiet)))
           (ngit--emit "Merge made by the '" ngit-merge--strategy "' strategy.\n"))
         (when (plist-get options :stat) (ngit--merge-stat repo ours tree))
         (ngit-hook-run repo "post-merge" '("0"))

@@ -8,14 +8,14 @@
 
 (defvar ngit-octopus-resolve-helper)
 
-(defun ngit-merge-resolve-try (repo head remote base-trees &optional trees)
+(defun ngit-merge-resolve-try (repo head remote base-trees &optional trees trivial)
   "Try a two-head resolve merge without changing the index or work tree."
   (let* ((ngit-octopus--written nil)
          (ngit-octopus-resolve-helper t)
          (ngit-octopus-no-conflict-object t)
          (ngit-octopus-conflict-texts nil)
          (attempt (catch 'ngit-octopus
-                    (ngit-octopus--run repo head (list remote) (list remote) base-trees trees))))
+                    (ngit-octopus--run repo head (list remote) (list remote) base-trees trees trivial))))
     (if (eq attempt 2)
         (list :strategy-failed t)
       (pcase-let* ((`(,status ,table ,unmerged ,image ,_failures) attempt)
@@ -28,6 +28,25 @@
         (list :entries entries :worktree worktree :tree tree :conflicts conflicts
               :cache-tree (and conflicts (ngit-ct-new)) :keep-auto-merge t
               :resolve-texts ngit-octopus-conflict-texts)))))
+
+(defun ngit-merge-resolve-porcelain (repo head remote bases xopts try-trivial)
+  "Run resolve, optionally attempting a trivial in-index merge first."
+  (let ((base-trees (mapcar (lambda (commit) (ngit-unhex (ngit--c-tree commit))) bases))
+        result)
+    (when (and try-trivial (= (length bases) 1))
+      (ngit--emit "Trying really trivial in-index merge...\n")
+      (let ((attempt (ngit-merge-resolve-try repo head remote base-trees nil t)))
+        (if (plist-get attempt :strategy-failed)
+            (ngit--emit "Nope.\n")
+          (ngit--emit "Wonderful.\nIn-index merge\n")
+          (setq result (plist-put attempt :trivial t)))))
+    (or result
+        (cond
+         ((not bases) (list :strategy-failed t))
+         (xopts
+          (ngit-merge--resolve-option-error (car xopts))
+          (list :strategy-failed t))
+         (t (ngit-merge-resolve-try repo head remote base-trees))))))
 
 (defun ngit-merge-resolve--usage ()
   (ngit--emit "usage: git merge-resolve \n")
