@@ -40,6 +40,24 @@
                              (mapconcat #'identity (append ordered lines) "\n")
                              (if (or ordered lines) "\n" "")))))
 
+(defun ngit-tr--fetch-parallel-output (outputs)
+  "Write grouped fetch OUTPUTS, assigning auto-follow tag notices first.
+OUTPUTS contains (REMOTE . TEXT) pairs in remote order."
+  (let ((first (car outputs)) tags)
+    (dolist (entry (cdr outputs))
+      (let (kept)
+        (dolist (line (split-string (cdr entry) "\n" t))
+          (if (string-match-p "\\[\\(?:new tag\\|tag update\\)\\]" line)
+              (push line tags)
+            (push line kept)))
+        (setcdr entry (if kept (concat (mapconcat #'identity (nreverse kept) "\n") "\n") ""))))
+    (when (and first tags)
+      (setcdr first (concat (cdr first)
+                            (mapconcat #'identity (nreverse tags) "\n") "\n")))
+    (dolist (entry outputs)
+      (unless (string-empty-p (cdr entry))
+        (ngit-native-write-stderr (cdr entry))))))
+
 (defun ngit-tr--fetch-parallel (repo remotes jobs quiet porcelain options)
   "Fetch REMOTES with at most JOBS independent client processes."
   (require 'ngit-transport-kernel)
@@ -50,18 +68,24 @@
          (old-fetch-head (and (file-exists-p fetch-head)
                               (ngit--read-file fetch-head)))
          (remote-order (copy-sequence remotes))
-         (base (append '("-c" "fetch.bundleURI=" "fetch") options '("--end-of-options")))
-         (serial 0) (result 0) pending)
+         (serial 0) (result 0) pending completed)
     (unwind-protect
         (while (or remotes pending)
           (while (and remotes (< (length pending) max-jobs))
             (let* ((remote (pop remotes))
+                   (tagopt (and (member remote (ngit-remote--names repo))
+                                (ngit-config-get repo (concat "remote." remote ".tagOpt"))))
                    (log (expand-file-name (number-to-string serial) directory))
                    (command
                     (append
                      (list "/bin/sh" "-c" "out=$1; shift; exec \"$@\" >\"$out\" 2>&1"
                            "ngit-fetch" log runtime "--load" ngit-tr--fetch-main "--" "--@")
-                     (mapcar (lambda (arg) (concat "@" arg)) (append base (list remote))))))
+                     (mapcar (lambda (arg) (concat "@" arg))
+                             (append '("-c" "fetch.bundleURI=")
+                                     (when tagopt
+                                       (list "-c" (concat "remote." remote ".tagOpt=" tagopt)))
+                                     '("fetch") options '("--end-of-options")
+                                     (list remote))))))
               (setq serial (1+ serial))
               (unless (or quiet porcelain) (ngit--emit (format "Fetching %s\n" remote)))
               ;; A file per child keeps stdout and stderr grouped without
@@ -81,11 +105,15 @@
                    (status (ngit-transport-close (nth 2 task))))
               (pop pending)
               (when (file-exists-p log)
-                (ngit-native-write-stderr (ngit--read-file log)))
+                (setq completed
+                      (nconc completed
+                             (list (cons remote (ngit--read-file log))))))
               (unless (= status 0)
                 (setq result 1)
                 (ngit-native-write-stderr
                  (format "could not fetch '%s' (exit code: %d)\n" remote status))))))
+      (unless (or quiet porcelain)
+        (ngit-tr--fetch-parallel-output completed))
       (unless (or (member "--no-write-fetch-head" options)
                   (member "--dry-run" options))
         (ngit-tr--fetch-parallel-order-head repo remote-order old-fetch-head))

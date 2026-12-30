@@ -12,10 +12,10 @@ listener = socket.socket()
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", port))
 listener.listen(2)
-# A clone can do additional local work between its Git and ngit comparisons.
-# Keep the inetd listener alive long enough for the second client to start;
-# the harness waits for this server to exit after both commands finish.
-listener.settimeout(5)
+# Git may retry a connection before the ngit comparison starts.  Keep the
+# listener alive for the whole comparison; the harness stops this PID after
+# both clients finish.
+listener.settimeout(30)
 with open(ready_file, "w", encoding="ascii") as stream:
     stream.write("ready\n")
 for index in range(8):

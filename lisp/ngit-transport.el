@@ -232,9 +232,7 @@
       (aset conn 9 (if header nil 'failed))
       (unless header (ngit-tr--connection-failed)))
     (unless header
-      (if ngit-tr--shallow-exclude
-          (ngit--die "fatal: read error: Connection reset by peer")
-        (ngit--die "fatal: the remote end hung up unexpectedly")))
+      (ngit--die "fatal: the remote end hung up unexpectedly"))
     (unless (and (= (length header) 4) (ngit-hex-p header 4))
       (ngit--die "fatal: protocol error: bad line length character: %.4s" header))
     (let ((n (string-to-number header 16)))

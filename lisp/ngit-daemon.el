@@ -18,6 +18,18 @@
           "           [--log-destination=(stderr|syslog|none)]\n"
           "           [<directory>...]\n"))
 
+(defvar ngit-daemon--inetd nil)
+
+(defun ngit-daemon--reset-connection (conn)
+  "Reset the socket in CONN when it is closed."
+  (let ((owner (nl-ffi-memory-allocate 8)))
+    (unwind-protect
+        (let ((address (nl-ffi-memory-address owner)))
+          (ptr-write-u32 address 0 1)
+          (ptr-write-u32 address 4 0)
+          (syscall-direct 54 (aref conn 3) 1 13 address 8 0))
+      (nl-ffi-memory-release owner))))
+
 (defun ngit-daemon--read-request (conn)
   "Read one bounded Git daemon request from CONN."
   (let ((header (ngit-transport-read conn 4)))
@@ -157,11 +169,17 @@
               (setenv "GIT_PROTOCOL" old-protocol)))
           0))
       (error
-       (when (and request-parsed (not (equal (error-message-string err) "absolute path denied")))
+       (when (string-match-p "ambiguous deepen-not" (error-message-string err))
+         (when ngit-daemon--inetd (ngit-daemon--reset-connection conn)))
+       (when (and request-parsed
+                  (not (equal (error-message-string err) "absolute path denied"))
+                  (not (string-match-p "ambiguous deepen-not" (error-message-string err))))
          (condition-case nil
              (ngit-daemon--reply-error conn (error-message-string err))
            (error nil)))
-       (if (and request-parsed (not (equal (error-message-string err) "absolute path denied")))
+       (if (and request-parsed
+                (not (equal (error-message-string err) "absolute path denied"))
+                (not (string-match-p "ambiguous deepen-not" (error-message-string err))))
            255
          1)))))
 
@@ -305,7 +323,8 @@
          (t (push arg folders)))))
     (setq base (file-name-as-directory (file-truename base)))
     (if inetd
-        (let ((conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
+        (let ((ngit-daemon--inetd t)
+              (conn (vector 'ngit-transport 0 1 0 nil nil nil nil nil)))
           (ngit-daemon--handle conn base strict folders enabled export-all
                                relaxed init-timeout timeout))
       (ngit-daemon--listen listen port reuse pid-file base strict folders enabled export-all

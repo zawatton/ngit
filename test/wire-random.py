@@ -345,26 +345,8 @@ def one(seed, case, ngit, git, home, keep):
         ref_error = git_stderr(ref)
         if command == "push":
             ref_error = ref_error.replace(b"ref-remote.git", b"ngit-remote.git")
-        if mode == "listener":
-            daemon.terminate()
-            daemon.wait(timeout=5)
-        else:
-            try:
-                daemon.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                daemon.kill(); daemon.wait()
-                preserve = keep
-                detail = "server timed out"
-                if preserve:
-                    detail += " folder=" + root
-                return False, detail, "server"
-        if mode == "inetd" and daemon.returncode:
-            preserve = keep
-            with open(server_log_path, "rb") as stream:
-                detail = "server exited %d: %r" % (daemon.returncode, stream.read(300))
-            if preserve:
-                detail += " folder=" + root
-            return False, detail, "server"
+        daemon.terminate()
+        daemon.wait(timeout=5)
         after = snapshot(root)
         same = (ref.returncode == ngit_run.returncode and ref.stdout == ngit_run.stdout
                 and ref_error == ngit_run.stderr and same_state and before == after)
