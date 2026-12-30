@@ -2377,6 +2377,14 @@ A tag that is only the source of a refspec is still followed, as in git."
 
 (declare-function ngit-maint-after-refetch "ngit-maint" (repo quiet))
 
+(defun ngit-tr--maintain-refetch (repo quiet)
+  "Run post-refetch maintenance, reporting a task failure without masking fetch."
+  (require 'ngit-maint)
+  (condition-case failure
+      (ngit-maint-after-refetch repo quiet)
+    (ngit-fatal
+     (ngit-native-write-stderr (concat (cadr failure) "\nerror: task 'gc' failed\n")))))
+
 (defun ngit-cmd-fetch (repo args)
   (when (equal args '("-h")) (ngit--option-help "fetch"))
   (let ((ngit-neg--algorithm (ngit-neg-algorithm repo))
@@ -2581,25 +2589,29 @@ A tag that is only the source of a refspec is still followed, as in git."
        (batch
             (when atomic
               (ngit--die "fatal: --atomic can only be used when fetching from one remote"))
-            (ngit-tr--fetch-multiple
-             repo remotes (or jobs configured-jobs)
-             append no-write quiet porcelain
-             (append (when dry-run '("--dry-run"))
-                     (when prune (list (if (eq prune t) "--prune" "--no-prune")))
-                     (when prune-tags (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
-                     (when update-head-ok '("--update-head-ok"))
-                     (when force '("--force"))
-                     (when ngit-transport--address-family
-                       (list (format "-%d" ngit-transport--address-family)))
-                     (when keep '("--keep"))
-                     (ngit-tr--recurse-arguments submodules)
-                     (when submodules-default
-                       (list "--recurse-submodules-default" (symbol-name submodules-default)))
-                     (when submodule-prefix (list "--submodule-prefix" submodule-prefix))
-                     (cond (tags '("--tags")) (no-tags '("--no-tags")))
-                     (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
-                     (when no-write '("--no-write-fetch-head"))
-                     (when porcelain '("--porcelain")))))
+            (let ((status
+                   (ngit-tr--fetch-multiple
+                    repo remotes (or jobs configured-jobs)
+                    append no-write quiet porcelain
+                    (append (when dry-run '("--dry-run"))
+                            (when prune (list (if (eq prune t) "--prune" "--no-prune")))
+                            (when prune-tags (list (if (eq prune-tags t) "--prune-tags" "--no-prune-tags")))
+                            (when update-head-ok '("--update-head-ok"))
+                            (when force '("--force"))
+                            (when ngit-transport--address-family
+                              (list (format "-%d" ngit-transport--address-family)))
+                            (when keep '("--keep"))
+                            (ngit-tr--recurse-arguments submodules)
+                            (when submodules-default
+                              (list "--recurse-submodules-default" (symbol-name submodules-default)))
+                            (when submodule-prefix (list "--submodule-prefix" submodule-prefix))
+                            (cond (tags '("--tags")) (no-tags '("--no-tags")))
+                            (cond (quiet '("-q")) (verbose (make-list (min 2 verbose) "-v")))
+                            (when no-write '("--no-write-fetch-head"))
+                            (when porcelain '("--porcelain"))))))
+              (when (and ngit-tr--refetch auto-maintenance)
+                (ngit-tr--maintain-refetch repo quiet))
+              status))
        (t
         (let* ((ngit-tr--fetch-keep keep)
                (status
@@ -2611,11 +2623,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                  check-forced))
                (top (ngit-repo-toplevel repo)))
           (when (and (= status 0) ngit-tr--refetch auto-maintenance)
-            (require 'ngit-maint)
-            (condition-case failure
-                (ngit-maint-after-refetch repo quiet)
-              (ngit-fatal
-               (ngit-native-write-stderr (concat (cadr failure) "\nerror: task 'gc' failed\n")))))
+            (ngit-tr--maintain-refetch repo quiet))
           ;; Nothing is loaded for a repository that shows no sign of submodules.
           (if (and (= status 0) (not (eq submodules 'no)) top
                    (or ngit-tr--fetch-tips (eq submodules 'yes)
