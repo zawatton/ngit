@@ -225,7 +225,7 @@ was set, including an unset miss and a single-value write over duplicates."
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
         (action nil) (rest nil) (show-origin nil) (show-scope nil)
-        (show-names nil) (fixed-value nil))
+        (show-names nil) (name-only nil) (fixed-value nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -258,6 +258,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--show-origin") (setq show-origin t))
               ((string= arg "--show-scope") (setq show-scope t))
               ((string= arg "--show-names") (setq show-names t))
+              ((string= arg "--name-only") (setq name-only t))
               ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
               ((string= arg "--all") (setq all t))
@@ -277,6 +278,8 @@ was set, including an unset miss and a single-value write over duplicates."
               (t (push arg rest)))))
     (setq rest (nreverse rest))
     (when (eq includes 'default) (setq includes (or (not selection) (equal file "-"))))
+    (when (and name-only (not (memq action '(list get-regexp))))
+      (ngit--die-with 129 "error: --name-only is only applicable to --list or --get-regexp"))
     (unless action
       (setq action (cond ((= (length rest) 1) 'get)
                          ((= (length rest) 2) 'set)
@@ -373,8 +376,10 @@ was set, including an unset miss and a single-value write over duplicates."
                    (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
                  (when show-origin
                    (ngit-config-cmd--origin entry ngit--config-origins))
-                 (ngit--emit (car entry)
-                             (if (eq (cdr entry) t) "\n" (concat " " value "\n")))))))
+                 (if name-only
+                     (ngit--emit (car entry) "\n")
+                   (ngit--emit (car entry)
+                               (if (eq (cdr entry) t) "\n" (concat " " value "\n"))))))))
          (if matched 0 1)))
       ('get-urlmatch
        (unless (= (length rest) 2)
