@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Compare ngit's tool commands with Git on random cases."""
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+
+
+def run(argv, cwd, env):
+    p = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def snapshot(root):
+    result = {}
+    for base, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root)
+            st = os.lstat(path)
+            if os.path.islink(path):
+                value = ("link", os.readlink(path))
+            elif os.path.isfile(path):
+                with open(path, "rb") as stream:
+                    value = ("file", st.st_mode & 0o777, stream.read())
+            else:
+                value = ("dir", st.st_mode & 0o777)
+            result[rel] = value
+    return result
+
+
+def one_case(seed, case, ngit, root, home):
+    rng = random.Random((seed << 20) + case)
+    gitdir = os.path.join(root, "git")
+    ngitdir = os.path.join(root, "ngit")
+    os.mkdir(gitdir)
+    os.mkdir(ngitdir)
+    env = dict(os.environ, HOME=home, GIT_CONFIG_GLOBAL="/dev/null",
+               GIT_CONFIG_NOSYSTEM="1", LC_ALL="C", GIT_PAGER="cat",
+               PAGER="cat", GIT_TERMINAL_PROMPT="0")
+    for directory in (gitdir, ngitdir):
+        status, out, err = run(["git", "init", "-q"], directory, env)
+        if status:
+            return ("setup", status, out, err)
+    choices = ["old", "with space", "utf8-é", "same", "dash-name"]
+    left, right = rng.sample(choices, 2)
+    left_data = rng.choice([b"", b"a\n", b"old\x00bytes", b"snow \xe2\x98\x83\n"])
+    right_data = left_data if rng.randrange(4) == 0 else rng.choice(
+        [b"", b"b\n", b"new\x00bytes", b"new \xc3\xa9\n"])
+    for directory in (gitdir, ngitdir):
+        with open(os.path.join(directory, left), "wb") as stream:
+            stream.write(left_data)
+        with open(os.path.join(directory, right), "wb") as stream:
+            stream.write(right_data)
+        run(["git", "config", "diff.tool", "probe"], directory, env)
+        run(["git", "config", "difftool.probe.cmd",
+             'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"'],
+            directory, env)
+    option = rng.choice([["--tool=probe"], ["--tool", "probe"], []])
+    args = ["difftool", "--no-index", "--no-prompt"] + option + ["--", left, right]
+    before_git, before_ngit = snapshot(gitdir), snapshot(ngitdir)
+    want = run(["git"] + args, gitdir, env)
+    got = run([ngit] + args, ngitdir, env)
+    after_git, after_ngit = snapshot(gitdir), snapshot(ngitdir)
+    if (want != got or before_git != before_ngit or after_git != after_ngit
+            or before_git != after_git or before_ngit != after_ngit):
+        return (args, want, got, before_git == after_git,
+                before_ngit == after_ngit)
+    return None
+
+
+def worker(argv):
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ngit")
+    parser.add_argument("--seeds", default="1")
+    parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--worker", action="store_true")
+    args = parser.parse_args(argv)
+    ngit = os.path.abspath(args.ngit)
+    git = shutil.which("git")
+    if not git:
+        print("git not found in PATH", file=sys.stderr)
+        return 2
+    seeds = []
+    for part in args.seeds.split(","):
+        lo, sep, hi = part.partition("-")
+        seeds.extend(range(int(lo), int(hi if sep else lo) + 1))
+    start = time.monotonic()
+    count = failures = 0
+    seed_index = 0
+    while seed_index < len(seeds) or (args.seconds and time.monotonic() - start < args.seconds):
+        if args.seconds and time.monotonic() - start >= args.seconds:
+            break
+        seed = seeds[seed_index] if seed_index < len(seeds) else seeds[-1] + seed_index - len(seeds) + 1
+        root = os.getcwd()
+        home = os.path.join(root, "home-%d" % seed)
+        os.mkdir(home)
+        case_root = os.path.join(root, "seed-%d" % seed)
+        os.mkdir(case_root)
+        bad = one_case(seed, 0, ngit, case_root, home)
+        if bad:
+            failures += 1
+            print("seed %d case 0: %r" % (seed, bad))
+            if not args.keep:
+                shutil.rmtree(case_root)
+        else:
+            shutil.rmtree(case_root)
+        shutil.rmtree(home)
+        count += 1
+        seed_index += 1
+        sys.stdout.flush()
+        if not args.seconds and seed_index >= len(seeds):
+            break
+    print("%d seeds, %d cases, %d differences" % (count, count, failures))
+    return 1 if failures or not count else 0
+
+
+def main():
+    if "--worker" not in sys.argv:
+        command = ['cd "$(mktemp -d)" || exit 1; exec python3 "$0" "$@"',
+                   os.path.abspath(__file__), *sys.argv[1:], "--worker"]
+        return subprocess.call(["bash", "-c", *command])
+    return worker(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
