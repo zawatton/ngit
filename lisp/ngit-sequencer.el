@@ -14,6 +14,7 @@
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
 
 (require 'ngit-merge)
+(require 'ngit-editor)
 (eval-when-compile (require 'cl-lib))
 
 (declare-function ngit-cli--usage-text "ngit-cli-usage" (command))

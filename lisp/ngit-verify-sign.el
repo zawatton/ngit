@@ -129,9 +129,9 @@ When RAW is non-nil, emit the machine status to stderr."
   (if (equal (ngit-config-get repo "gpg.format") "ssh")
       (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
     (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
-           (program (or (ngit-config-get repo
-                                         (if (equal format "openpgp") "gpg.program"
-                                           (concat "gpg." format ".program")))
+           (program (or (ngit-config-get repo (concat "gpg." format ".program"))
+                        (and (equal format "openpgp")
+                             (ngit-config-get repo "gpg.program"))
                         (if (equal format "x509") "gpgsm" "gpg")))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
@@ -210,7 +210,7 @@ When RAW is non-nil, emit the machine status to stderr."
                            (or (car goodsig) (car badsig) ssh-key "")
                            (or (car validsig) "")
                            (or (nth 9 validsig) "")
-                           (or trust (and ssh good "fully") ""))))
+                           (or trust (and ssh good "fully") "undefined"))))
           (puthash (cons (ngit-repo-gitdir repo) hex) info ngit-sign--format-cache)
           info))))
 

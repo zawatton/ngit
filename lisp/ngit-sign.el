@@ -65,9 +65,9 @@
   "Return an OpenPGP detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
   (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
-         (program (or (ngit-config-get repo
-                                       (if (equal format "openpgp") "gpg.program"
-                                         (concat "gpg." format ".program")))
+         (program (or (ngit-config-get repo (concat "gpg." format ".program"))
+                      (and (equal format "openpgp")
+                           (ngit-config-get repo "gpg.program"))
                       (if (equal format "ssh") "ssh-keygen"
                         (if (equal format "x509") "gpgsm" "gpg"))))
          (key (or key (ngit-config-get repo "user.signingKey")))
@@ -85,7 +85,7 @@ KEY overrides user.signingKey in REPO."
                      (unless key (ngit--die "error: user.signingKey is required for ssh signing"))
                      (ngit-write-file payload-path payload)
                      (list program "-Y" "sign" "-n" "git" "-f" key payload-path))
-                 (append (list program "--status-fd=2" (if key "-bsau" "-bs"))
+                 (append (list program "--status-fd=2" (if key "-bsau" "-bsa"))
                          (and key (list key)))))
          (command (append
                    (list "/bin/sh" "-c"

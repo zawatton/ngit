@@ -723,6 +723,8 @@ Equal to the KEY:unix atom as a number, without the general atom parser."
            (cdr (assoc mod '(("grade" . ??) ("signer" . ?S) ("key" . ?K)
                              ("fingerprint" . ?F) ("primarykeyfingerprint" . ?P)
                              ("trustlevel" . ?T))))))
+         ((equal mod "grade") "N")
+         ((equal mod "trustlevel") "undefined")
          (t ""))))
      ((string= name "HEAD")
       (if (or (and (equal ref "HEAD") ngit--ref-detached-description)
