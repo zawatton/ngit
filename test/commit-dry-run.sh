@@ -157,6 +157,9 @@ check 'NUL implies dry-run' commit -z
 check 'only path' commit --dry-run --only -- tracked
 check 'short only path' commit --dry-run -o -- 'space name'
 check 'implicit only paths' commit --dry-run -- tracked "$nonascii"
+check 'only paths warn for line ending conversion' -c core.autocrlf=true -c core.safecrlf=warn commit --short -- tracked "$nonascii"
+check 'only paths reject unsafe line endings' -c core.autocrlf=true -c core.safecrlf=true commit --porcelain -- tracked
+check 'include path warns once for line ending conversion' -c core.autocrlf=true -c core.safecrlf=warn commit --dry-run --include -- "$nonascii"
 check 'include path' commit --dry-run --include -- "$nonascii"
 check 'amend only path' commit --dry-run --amend -o -- tracked
 check 'porcelain v1 rejected' commit --porcelain=v1

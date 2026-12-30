@@ -450,7 +450,7 @@
 
 (defun ngit--editor-commit-entry (repo path raw mode block dry-run)
   (let ((data (if (= (logand mode ngit-s-ifmt) ngit-s-iflnk) raw
-                (ngit-convert-to-git repo path raw (unless dry-run 'write)))))
+                (ngit-convert-to-git repo path raw 'write))))
     (ngit-make-entry path (ngit-write-object repo "blob" data dry-run) mode block)))
 
 (defun ngit-editor-path-commit (repo paths include thunk &optional dry-run)
@@ -507,7 +507,7 @@
               ((and st (or (/= (logand (aref st 0) ngit-s-ifmt) ngit-s-ifdir)
                            (and entry (= (aref entry 2) ngit-mode-gitlink))))
                (if include
-                   (push (ngit--new-entry repo path st filemode (and entry (aref entry 2)) dry-run)
+                   (push (ngit--new-entry repo path st filemode (and entry (aref entry 2)) dry-run 'write)
                          updates)
                  (let* ((wt-mode (ngit-wt-mode st))
                         (mode (if (and (not filemode) entry
