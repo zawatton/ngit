@@ -554,6 +554,7 @@ Bind it only around code that does not change the object store.")
 
 (declare-function ngit-status-verbose "ngit-status-verbose" (repo st paths level))
 (autoload 'ngit-status-rebase "ngit-status-operation")
+(autoload 'ngit-status-am "ngit-status-operation")
 
 (defun ngit--status-long (repo st &optional quick show-stash verbose paths)
   "Emit long status from ST; QUICK avoids graph walks for tracking differences."
@@ -590,6 +591,9 @@ Bind it only around code that does not change the object store.")
             (ngit--emit "Not currently on any branch.\n")))))
     ;; git describes a rebase before saying there is no commit yet.
     (when rebase (ngit-status-rebase repo rebase branch unmerged staged))
+    (when (and (not merging) (not rebase)
+               (file-regular-p (expand-file-name "rebase-apply/applying" (ngit-repo-gitdir repo))))
+      (ngit-status-am repo))
     (unless head
       (ngit--emit "\n" (if ngit--status-initial-commit "Initial commit\n\n" "No commits yet\n\n")))
     (when merging

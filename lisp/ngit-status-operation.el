@@ -84,4 +84,13 @@
                       (concat ".\n  (use \"git commit --amend\" to amend the current commit)\n"
                               "  (use \"git rebase --continue\" once you are satisfied with your changes)\n\n"))))))))
 
+(defun ngit-status-am (repo)
+  "Print the in-progress am status and advice."
+  (ngit--emit "You are in the middle of an am session.\n")
+  (when (ngit-config-bool repo "advice.statusHints" t)
+    (ngit--emit "  (fix conflicts and then run \"git am --continue\")\n"
+                "  (use \"git am --skip\" to skip this patch)\n"
+                "  (use \"git am --abort\" to restore the original branch)\n"))
+  (ngit--emit "\n"))
+
 (provide 'ngit-status-operation)
