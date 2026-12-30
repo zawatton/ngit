@@ -76,28 +76,53 @@ unborn HEAD on the default branch which git assumes."
               (setcar (nthcdr 3 ref) oid))))))
     refs))
 
+(declare-function ngit-http-download "ngit-transport-http" (repo url path &optional kind))
+
+(defun ngit-clone-bundle--download (repo uri path)
+  "Fetch HTTP bundle URI into PATH, returning nil on a transfer failure."
+  (condition-case nil
+      (progn
+        (ngit-transport-check-allowed repo (ngit-transport--protocol uri))
+        (require 'ngit-transport-http)
+        (ngit-http-download repo uri path)
+        t)
+    (error nil)))
+
+(defun ngit-clone-bundle--bootstrap-file (repo path)
+  "Import PATH and record the bundle's branch tips in REPO."
+  (let ((header (ngit-bundle-header path t)))
+    (when (and header (equal (ngit-bundle-algorithm header) ngit-hash-name)
+               (ngit-bundle-check-prerequisites repo header t)
+               (ngit-bundle-install repo path header))
+      (dolist (ref (ngit-bundle-refs header))
+        (when (string-prefix-p "refs/heads/" (car ref))
+          (let ((name (concat "refs/bundles/" (substring (car ref) 11))))
+            (ngit-tr--safe-ref name)
+            (ngit--write-ref repo name (cadr ref) nil "fetch bundle"))))
+      t)))
+
 (defun ngit-clone-bundle-bootstrap (repo uri)
-  "Import the objects and hidden branch tips of a local bundle URI into REPO."
-  (let* ((path (cond ((string-prefix-p "file://" uri)
-                     (cadr (ngit-transport--parse-url uri)))
-                    ((not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*://" uri))
-                     (expand-file-name uri (or ngit--invocation-directory default-directory)))))
-         (readable (and path (file-regular-p path) (file-readable-p path)))
-         (header (and readable (ngit-bundle-header path t))))
-    (unless readable
-      (ngit-native-write-stderr (format "warning: failed to download bundle from URI '%s'\n" uri)))
-    (unless
-        (when (and header (equal (ngit-bundle-algorithm header) ngit-hash-name)
-                   (ngit-bundle-check-prerequisites repo header t)
-                   (ngit-bundle-install repo path header))
-          (dolist (ref (ngit-bundle-refs header))
-            (when (string-prefix-p "refs/heads/" (car ref))
-              (let ((name (concat "refs/bundles/" (substring (car ref) 11))))
-                (ngit-tr--safe-ref name)
-                (ngit--write-ref repo name (cadr ref) nil "fetch bundle"))))
-          t)
-      (ngit-native-write-stderr
-       (format "warning: failed to fetch objects from bundle URI '%s'\n" uri)))))
+  "Import the objects and hidden branch tips from bundle URI into REPO."
+  (let (temporary)
+    (unwind-protect
+        (let ((path
+               (cond
+                ((or (string-prefix-p "http://" uri) (string-prefix-p "https://" uri))
+                 (setq temporary (make-temp-file "ngit-bundle-uri-"))
+                 (when (ngit-clone-bundle--download repo uri temporary) temporary))
+                ((string-prefix-p "file://" uri)
+                 (cadr (ngit-transport--parse-url uri)))
+                ((not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*://" uri))
+                 (expand-file-name uri (or ngit--invocation-directory default-directory))))))
+          (let ((readable (and path (file-regular-p path) (file-readable-p path))))
+            (unless readable
+              (ngit-native-write-stderr (format "warning: failed to download bundle from URI '%s'\n" uri)))
+            (unless (and readable (ngit-clone-bundle--bootstrap-file repo path))
+              (ngit-native-write-stderr
+               (format "warning: failed to fetch objects from bundle URI '%s'\n" uri)))))
+      (when temporary
+        (ngit-native-close temporary)
+        (ngit-delete-file temporary)))))
 
 (provide 'ngit-clone-bundle)
 ;;; ngit-clone-bundle.el ends here
