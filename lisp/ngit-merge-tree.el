@@ -177,23 +177,34 @@ repository merely to replay a few unrelated paths."
              (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
         (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
 
-(defun ngit-merge--recursive-attribute-overlay (repo paths table ours renamed)
-  "Project stage-zero attribute updates made before recursive content merging."
+(defun ngit-merge--attribute-overlay (repo paths table ours renamed renormalize)
+  "Project the attribute files visible before content merging.
+Legacy recursive exposes its already resolved updates. For ort with
+RENORMALIZE, use the trivial merge of the attribute paths; unresolved
+paths use their original base, or the incoming addition without a base."
   (let ((overlay (make-hash-table :test 'equal)))
     (dolist (path paths)
       (when (equal (file-name-nondirectory path) ".gitattributes")
         (let* ((rec (gethash path table))
                (original (ngit-index-lookup ours path))
+               (base (aref rec 1))
+               (current (aref rec 2))
                (incoming (aref rec 3))
                (entry (cond ((eq (aref rec 7) t) (aref rec 4))
-                            ((ngit-merge--same (aref rec 1) (aref rec 2)) incoming))))
+                            ((ngit-merge--same base current) incoming)
+                            (renormalize
+                             (if (or (ngit-merge--same current incoming)
+                                     (ngit-merge--same base incoming))
+                                 current
+                               (or base incoming))))))
           (cond
            ((and entry (= (logand (aref entry 2) #o170000) #o100000)
-                 (not (ngit-merge--same entry original)))
+                 (or renormalize (not (ngit-merge--same entry original))))
             (puthash path (cdr (ngit-read-object repo (aref entry 1))) overlay))
-           ;; Simple deletions can still see the old index entry. A rename
-           ;; removes its source from the worktree and the index.
-           ((and original (not entry) (eq (aref rec 7) t) (assoc path renamed))
+           ;; Simple recursive deletions can still see the old index entry.
+           ;; A rename removes its source from both the worktree and index.
+           ((or renormalize (and original (not entry) (eq (aref rec 7) t)
+                                 (assoc path renamed)))
             (puthash path "" overlay))))))
     (and (> (hash-table-count overlay) 0) overlay)))
 
@@ -267,9 +278,11 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                 (while (setq slash (ngit--byte-pos path ?/ start))
                   (puthash (substring path 0 slash) t names)
                   (setq start (1+ slash)))))))))
-    (when (and ngit-merge-recursive-order (zerop depth))
+    (when (and (zerop depth) (or ngit-merge-recursive-order ngit-merge-renormalize))
       (setq ngit--attr-worktree-overlay
-            (ngit-merge--recursive-attribute-overlay repo paths table ours renamed))
+            (ngit-merge--attribute-overlay repo paths table ours renamed
+                                           (and ngit-merge-renormalize
+                                                (not ngit-merge-recursive-order))))
       (when ngit--attr-worktree-overlay
         (setq ngit--attr-worktree-overlay-cache (make-hash-table :test 'equal))))
     ;; merge-ort.c process_entries walks the sorted paths backwards, which
