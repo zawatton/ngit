@@ -3053,7 +3053,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                                              (seq-remove #'car fetch-head)))) nil append))
             ;; A tag backfill with every object already present disconnects
             ;; the second helper before it has entered its transport mode.
-            (when (and backfill (not missing-tags) (not failed) (string-prefix-p "ext::" url))
+            (when (and backfill (not missing-tags) (not failed)
+                       (not (ngit-tr--deepening-p)) (string-prefix-p "ext::" url))
               (require 'ngit-remote-ext)
               (ngit-remote-ext--warn-bad-command))
             (if failed 1 0))
