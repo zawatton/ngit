@@ -224,7 +224,8 @@ was set, including an unset miss and a single-value write over duplicates."
   (ngit--config-startup repo)
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
-        (action nil) (rest nil) (show-origin nil) (show-scope nil) (fixed-value nil))
+        (action nil) (rest nil) (show-origin nil) (show-scope nil)
+        (show-names nil) (fixed-value nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -256,6 +257,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--no-includes") (setq includes nil))
               ((string= arg "--show-origin") (setq show-origin t))
               ((string= arg "--show-scope") (setq show-scope t))
+              ((string= arg "--show-names") (setq show-names t))
               ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
               ((string= arg "--all") (setq all t))
@@ -326,12 +328,18 @@ was set, including an unset miss and a single-value write over duplicates."
                      (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
                    (when show-origin
                      (ngit-config-cmd--origin entry ngit--config-origins))
-                   (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n")))
+                   (if show-names
+                       (ngit--emit (car entry) " "
+                                   (if (eq (cdr entry) t) "" (cdr entry)) "\n")
+                     (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n"))))
              (when show-scope
                (ngit-config-cmd--scope matched-entry ngit--config-origins repo explicit-file))
              (when show-origin
                (ngit-config-cmd--origin matched-entry ngit--config-origins))
-             (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n"))
+             (if show-names
+                 (ngit--emit (car matched-entry) " "
+                             (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n")
+               (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n")))
            0))))
       ('get-regexp
        (unless (memq (length rest) '(1 2))
