@@ -8,14 +8,14 @@
 
 (defvar ngit-octopus-resolve-helper)
 
-(defun ngit-merge-resolve-try (repo head remote base-trees)
+(defun ngit-merge-resolve-try (repo head remote base-trees &optional trees)
   "Try a two-head resolve merge without changing the index or work tree."
   (let* ((ngit-octopus--written nil)
          (ngit-octopus-resolve-helper t)
          (ngit-octopus-no-conflict-object t)
          (ngit-octopus-conflict-texts nil)
          (attempt (catch 'ngit-octopus
-                    (ngit-octopus--run repo head (list remote) (list remote) base-trees))))
+                    (ngit-octopus--run repo head (list remote) (list remote) base-trees trees))))
     (if (eq attempt 2)
         (list :strategy-failed t)
       (pcase-let* ((`(,status ,table ,unmerged ,image ,_failures) attempt)

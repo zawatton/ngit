@@ -570,15 +570,18 @@ says that the script fails without writing the file."
     (dolist (u unmerged) (setq entries (append (cdr u) entries)))
     (vconcat (sort entries #'ngit--entry-less))))
 
-(defun ngit-octopus--run (repo head remotes names base-trees)
+(defun ngit-octopus--run (repo head remotes names base-trees &optional resolve-trees)
   "Merge REMOTES, called NAMES, into HEAD.
 Return (STATUS TABLE UNMERGED IMAGE CONFLICTS); STATUS is 0, 1 for conflicts
 in the last head or 2 when the strategy gives up.
-BASE-TREES are the supplied ancestor trees for merge-resolve."
+BASE-TREES are the supplied ancestor trees for merge-resolve.
+RESOLVE-TREES can supply the current and incoming tree for a sequencer pick."
   (let* ((index (ngit-read-index repo))
          (tables (lambda (hex) (ngit-octopus--table
                                 (ngit-merge-tree-entries repo (ngit--switch-tree repo hex)))))
-         (original (funcall tables head))
+         (original (if resolve-trees
+                       (ngit-octopus--table (ngit-merge-tree-entries repo (car resolve-trees)))
+                     (funcall tables head)))
          (table original) (tips (list head)) (ff t)
          (failed nil) (unmerged nil) (image nil) (conflicts nil)
          (sparse (ngit-sparse-if-enabled repo)))
@@ -613,7 +616,10 @@ BASE-TREES are the supplied ancestor trees for merge-resolve."
                                      (ngit-octopus--table (ngit-merge-tree-entries repo tree)))
                                    base-trees)
                          (mapcar tables common))
-                       (funcall tables remote))))
+                       (if resolve-trees
+                           (ngit-octopus--table
+                            (ngit-merge-tree-entries repo (cdr resolve-trees)))
+                         (funcall tables remote)))))
            (setq table (car step) unmerged (cdr step))
            (ngit-octopus--check repo index original table unmerged)
            ;; This round's read-tree takes the files of earlier rounds out

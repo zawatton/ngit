@@ -174,15 +174,22 @@
                     "To abort and get back to the state before \"git " action "\",\n"
                     "run \"git " action " --abort\"."))) "mergeConflict"))
 
-(defun ngit-seq-unmerged (repo action)
-  (when (aref (ngit-read-index repo) 9)
-    (ngit-native-write-stderr
-     (concat "error: " (if (equal action "revert") "Reverting" "Cherry-picking")
-             " is not possible because you have unmerged files.\n"))
-    (when (ngit-config-bool repo "advice.resolveConflict" t)
-      (ngit-native-write-stderr
-       "hint: Fix them up in the work tree, and then use 'git add/rm <file>'\nhint: as appropriate to mark resolution and make a commit.\n"))
-    (ngit--die-with 128 "fatal: %s failed" action)))
+(autoload 'ngit-write-tree--report-unmerged "ngit-write-tree")
+
+(defun ngit-seq-unmerged (repo action &optional no-commit)
+  (let ((unmerged (aref (ngit-read-index repo) 9)))
+    (when unmerged
+      (if no-commit
+          (progn
+            (ngit-write-tree--report-unmerged unmerged)
+            (ngit-native-write-stderr "error: your index file is unmerged.\n"))
+        (ngit-native-write-stderr
+         (concat "error: " (if (equal action "revert") "Reverting" "Cherry-picking")
+                 " is not possible because you have unmerged files.\n"))
+        (when (ngit-config-bool repo "advice.resolveConflict" t)
+          (ngit-native-write-stderr
+           "hint: Fix them up in the work tree, and then use 'git add/rm <file>'\nhint: as appropriate to mark resolution and make a commit.\n")))
+      (ngit--die-with 128 "fatal: %s failed" action))))
 
 (defun ngit-seq-subject (message)
   "Return the first nonblank line, as find_commit_subject does."
@@ -195,7 +202,6 @@
 (autoload 'ngit-cmd-commit "ngit-commit")
 (defvar ngit-commit-reflog-ident)
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
-(autoload 'ngit-merge-strategy-check "ngit-merge-xopts")
 (defvar ngit-commit-forced-action)
 
 (defun ngit-seq-reference (repo hex)
@@ -451,13 +457,18 @@ when the command fails before committing; return 2."
          (cleanup (plist-get opts :cleanup))
          (edit (and (not rebase) (eq (plist-get opts :edit) 'yes)))
          (xopts (plist-get opts :xopts))
+         (strategy (unless revert (plist-get opts :strategy)))
+         (legacy (member strategy '("recursive" "subtree")))
+         (ngit-merge-recursive-order (or legacy ngit-merge-recursive-order))
+         (ngit-merge-skip-conflict-tree (or legacy ngit-merge-skip-conflict-tree))
+         (ngit-merge-subtree-shift (and (equal strategy "subtree") ""))
          (message (ngit-seq-message repo c parent action record reference))
          (message (if (plist-get opts :signoff) (ngit-trailer-callers-signoff repo message t)
                     message))
          (message (or (plist-get opts :squash) message))
          (result nil))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
-      (ngit-seq-unmerged repo action)
+      (ngit-seq-unmerged repo action no-commit)
       (ngit--die-with
        128 "error: your local changes would be overwritten by %s.\n%sfatal: %s failed"
        action
@@ -487,31 +498,54 @@ when the command fails before committing; return 2."
         (throw 'ngit-seq-pick-result 0)))
     (setq result
           (condition-case err
-              (let ((merge (lambda ()
-                             (ngit-merge-trees
-                              repo base ours next "HEAD"
-                              (if revert (if parent (concat "parent of " label) "(empty tree)") label)))))
-                (if xopts
-                    (ngit-merge-xopts-call action xopts nil merge)
-                  (funcall merge)))
+              (pcase strategy
+                ("ours" (list :tree ours))
+                ("octopus" (list :conflicted t :strategy-failed 2))
+                ("resolve"
+                 (if xopts
+                     (progn
+                       (ngit-merge--resolve-option-error (car xopts))
+                       (list :conflicted t :strategy-failed 2))
+                   (let ((trial (ngit-merge-resolve-try repo head hex (list base)
+                                                       (cons ours next))))
+                     (if (plist-get trial :strategy-failed)
+                         (list :conflicted t :strategy-failed 2)
+                       trial))))
+                ((or 'nil "ort" "recursive" "subtree")
+                 (let ((merge (lambda ()
+                                (ngit-merge-trees
+                                 repo base ours next "HEAD"
+                                 (if revert (if parent (concat "parent of " label) "(empty tree)") label)))))
+                   (if xopts
+                       (ngit-merge-xopts-call action xopts nil merge)
+                     (funcall merge))))
+                (_
+                 (ngit-native-write-stderr
+                  (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy))
+                 (list :conflicted t :strategy-failed 1)))
             (ngit-merge-driver-failed
              (if rebase
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
                (ngit--die-with 128 "error: failed to execute internal merge for %s\nfatal: %s failed"
                                (cadr err) action)))))
-    (condition-case err
-        (ngit-merge-apply repo result ours (and rebase 'rebase))
-      (ngit-fatal
-       (unless rebase (ngit-seq-abort-safety repo))
-       (if (and (not rebase) (equal (cadr err) "Aborting"))
-           (ngit--die-with 128 "Aborting\nfatal: %s failed" action)
-         (signal (car err) (cdr err)))))
-    (when (and (not (plist-get opts :squash))
+    (unless (or (equal strategy "ours") (plist-get result :strategy-failed))
+      (condition-case err
+          (ngit-merge-apply repo (if legacy (plist-put result :keep-auto-merge t) result)
+                            ours (and rebase 'rebase))
+        (ngit-fatal
+         (unless rebase (ngit-seq-abort-safety repo))
+         (if (and (not rebase) (equal (cadr err) "Aborting"))
+             (ngit--die-with 128 "Aborting\nfatal: %s failed" action)
+           (signal (car err) (cdr err))))))
+    (when (plist-get result :resolve-texts)
+      (ngit-octopus--write-conflict-texts repo (plist-get result :resolve-texts)))
+    (when (and (not (plist-get opts :squash)) (not (plist-get result :strategy-failed))
                (or (plist-get result :conflicted) (plist-get result :conflicts)))
       (setq message (ngit-merge-conflict-message
                      repo message (plist-get result :conflicts) cleanup)))
     (ngit--merge-write repo "MERGE_MSG" message)
-    (cond ((and (not revert) (not no-commit))
+    (cond ((and (not revert) (not no-commit)
+                (not (eql (plist-get result :strategy-failed) 2)))
            (ngit--merge-write repo "CHERRY_PICK_HEAD" (concat hex "\n")))
           ((and revert (or no-commit (plist-get result :conflicted) (plist-get result :conflicts)))
            (ngit--merge-write repo "REVERT_HEAD" (concat hex "\n"))))
@@ -525,9 +559,12 @@ when the command fails before committing; return 2."
                                        (replace-regexp-in-string
                                         "[\000-\010\013-\037\177]" "?" subject t t)
                                        "\n"))
-      (ngit-seq-conflict-hint repo action no-commit rebase)
-      (ngit-rerere repo (plist-get opts :rerere))
-      1)
+      (if (and (not rebase) (eql (plist-get result :strategy-failed) 2))
+          2
+        (ngit-seq-conflict-hint repo action no-commit rebase)
+        (unless (plist-get result :strategy-failed)
+          (ngit-rerere repo (plist-get opts :rerere)))
+        1))
      ;; Without a commit, "unchanged" is measured against HEAD, not the index.
      ((and no-commit (not (and (plist-get opts :drop) (not (equal base next))
                                (equal (plist-get result :tree) (ngit-seq-tree repo head)))))
@@ -738,9 +775,7 @@ when the command fails before committing; return 2."
                           (assoc "-x" given)
                           (cons "--edit" (eq (plist-get opts :edit) 'yes))))
         (when (cdr pair)
-          (ngit--die "fatal: %s: %s cannot be used with --ff" action (car pair)))))))
-  (when (plist-get opts :strategy)
-    (ngit-merge-strategy-check action (plist-get opts :strategy))))
+          (ngit--die "fatal: %s: %s cannot be used with --ff" action (car pair))))))))
 
 (defun ngit-seq-command (repo args action)
   (when (and (equal action "cherry-pick") (equal args '("-h")))
@@ -836,7 +871,7 @@ when the command fails before committing; return 2."
       (let* ((commits (ngit-seq-commits repo (nreverse revisions) (equal action "revert") action))
              (directory (or (cdr commits) (seq-some #'ngit-seq--range-arg-p revisions))))
         (unless commits (ngit--die-with 128 "error: empty commit set passed\nfatal: %s failed" action))
-        (unless directory (ngit-seq-unmerged repo action))
+        (unless directory (ngit-seq-unmerged repo action (plist-get opts :no-commit)))
         (when directory
           (when (file-exists-p (ngit--merge-file repo "sequencer"))
             (let ((now (if (string-prefix-p "revert" (or (ngit-seq-read repo "sequencer/todo") ""))
@@ -849,7 +884,7 @@ when the command fails before committing; return 2."
                              "--skip | " "")
                          "--abort | --quit)\"\n")))
               (ngit--die-with 128 "fatal: %s failed" action)))
-          (ngit-seq-unmerged repo action)
+          (ngit-seq-unmerged repo action (plist-get opts :no-commit))
           (ngit-make-directory (ngit--merge-file repo "sequencer") t)
           (ngit--merge-write repo "sequencer/head" (concat (ngit-resolve-ref repo "HEAD") "\n"))
           (let ((text (ngit-seq-options-text opts)))
@@ -1023,6 +1058,7 @@ when the command fails before committing; return 2."
           :empty (cond ((ngit-rebase-value repo "keep_redundant_commits") 'keep)
                        ((ngit-rebase-value repo "drop_redundant_commits") 'drop))
           :signoff (and (ngit-rebase-value repo "signoff") t)
+          :strategy (ngit-rebase-value repo "strategy")
           :xopts (nreverse xopts))))
 
 (defun ngit-rebase-commands (text &optional typed)
@@ -1606,7 +1642,6 @@ TODO is the list as it was before LINE was taken from it."
     (when (eq reapply 'unset) (setq reapply keep-base))
     (setq xopts (nreverse xopts))
     (when ignore-space (setq xopts (append xopts (list "ignore-space-change"))))
-    (when strategy (ngit-merge-strategy-check "rebase" strategy))
     (when (or signoff cdate idate) (setq force t))
     (when (and keep-base onto-name)
       (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))

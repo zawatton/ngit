@@ -2,7 +2,7 @@
 
 ;;; Commentary:
 ;; `-X<option>' and `--strategy=<name>' as taken by merge, pull, rebase,
-;; cherry-pick and revert.  ngit merges as git's ort strategy only.
+;; cherry-pick and revert.
 
 ;;; Code:
 
@@ -16,11 +16,6 @@
 (defvar ngit-merge-rename-selection)
 
 (autoload 'ngit--parse-rename-score "ngit-diff")
-
-(defun ngit-merge-strategy-check (command strategy)
-  "Refuse STRATEGY of COMMAND unless ngit merges as it does."
-  (unless (member strategy '(nil "ort" "recursive"))
-    (ngit--die "ngit: %s: unsupported merge strategy `%s'" command strategy)))
 
 (defun ngit-merge-xopts-call (command options strict function)
   "Call FUNCTION with the strategy OPTIONS of COMMAND in force.
