@@ -56,7 +56,7 @@
   "Argument vector for COMMAND and ARGS as prepare_shell_cmd builds it."
   (if (string-match-p "[|&;<>()$`\\\"' \t\n*?[#~=%]" command)
       (append (list "/bin/sh" "-c" (if args (concat command " \"$@\"") command))
-              (and args (cons command args)))
+              (cons command args))
     (cons command args)))
 
 (defun ngit-diff-helper--read-all (fd)
