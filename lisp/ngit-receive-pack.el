@@ -102,10 +102,13 @@
                (now-stamp (and (string-match "\\`\\([0-9]+\\)" now-date)
                                (string-to-number (match-string 1 now-date))))
                (nonce-status
-                (cond ((equal cert-nonce nonce) "OK")
+                (cond ((and cert-nonce nonce (equal cert-nonce nonce)) "OK")
                       ((and (> slop 0) (equal cert-nonce timestamp-nonce)
                             cert-stamp now-stamp
-                            (<= (abs (- now-stamp cert-stamp)) slop)) "SLOP"))))
+                            (<= (abs (- now-stamp cert-stamp)) slop)) "SLOP")
+                      ((null cert-nonce) "MISSING")
+                      ((null nonce) "UNSOLICITED")
+                      (t "BAD"))))
           (when (string-match "\\`pusher \\(SHA256:[^ ]+\\) " payload)
             (setq key (match-string 1 payload)))
           (dolist (line (split-string (or status-text "") "\n" t))
@@ -114,10 +117,10 @@
               (setq key (match-string 1 line) signer (match-string 2 line)))
              ((string-match "Good .*signature for \\(.+\\) with [^ ]+ key \\(.*\\)\\'" line)
               (setq signer (match-string 1 line) key (match-string 2 line)))))
-          (unless (and (zerop status) nonce-status)
+          (unless (zerop status)
             (when (nth 2 verified)
               (ngit-native-write-stderr (nth 2 verified)))
-            (ngit--die "fatal: push certificate signature or nonce verification failed"))
+            (ngit--die "fatal: push certificate signature verification failed"))
           (let ((cert-oid (ngit-hex (ngit-write-object repo "blob" cert))))
             (setq ngit-receive--push-cert-env
                   (append
@@ -125,7 +128,9 @@
                          (concat "GIT_PUSH_CERT_SIGNER=" (or signer ""))
                          (concat "GIT_PUSH_CERT_KEY=" (or key ""))
                          "GIT_PUSH_CERT_STATUS=G"
-                         (concat "GIT_PUSH_CERT_NONCE=" cert-nonce)
+                         (concat "GIT_PUSH_CERT_NONCE="
+                                 (or (and (equal nonce-status "SLOP") cert-nonce)
+                                     nonce ""))
                          (concat "GIT_PUSH_CERT_NONCE_STATUS=" nonce-status))
                    (when (equal nonce-status "SLOP")
                      (list (concat "GIT_PUSH_CERT_NONCE_SLOP="
