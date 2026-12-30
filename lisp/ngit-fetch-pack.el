@@ -173,15 +173,32 @@
                                 (and (not (string-suffix-p "^{}" (car ref)))
                                      (or all (member (car ref) refs))))
                               available))
-                   (missing (seq-remove (lambda (name) (assoc name available))
-                                        (sort (delete-dups refs) #'string<))))
+                   (sought (seq-remove (lambda (name) (assoc name available))
+                                       (sort (delete-dups refs) #'string<)))
+                   (caps (and (/= (nth 2 adv) 2) (ngit-tr--capabilities (nth 1 adv))))
+                   (allow-oid (or (= (nth 2 adv) 2)
+                                  (assoc "allow-tip-sha1-in-want" caps)
+                                  (assoc "allow-reachable-sha1-in-want" caps)))
+                   (advertised-oids (mapcar #'cadr available))
+                   requested-oids missing)
+              (dolist (name sought)
+                (cond
+                 ((not (ngit-hex-p name ngit-hash-hex))
+                  (push (cons name nil) missing))
+                 ((or allow-oid (member (downcase name) advertised-oids))
+                  (push (list name (downcase name)) requested-oids))
+                 (t (push (cons name t) missing))))
+              (setq selected (append selected (nreverse requested-oids)))
               (ngit-tr--receive repo conn adv (mapcar #'cadr selected))
               (when ngit-tr--kept-pack
                 (ngit--emit "keep\t" ngit-tr--kept-pack "\n"))
-              (dolist (name missing)
+              (dolist (failure (nreverse missing))
                 (ngit-native-write-stderr
-                 (format "error: no such remote ref %s\n"
-                         (replace-regexp-in-string "[\x01-\x08\x0b-\x1f\x7f]" "?" name))))
+                 (if (cdr failure)
+                     (format "error: Server does not allow request for unadvertised object %s\n"
+                             (downcase (car failure)))
+                   (format "error: no such remote ref %s\n"
+                           (replace-regexp-in-string "[\x01-\x08\x0b-\x1f\x7f]" "?" (car failure))))))
               (dolist (ref selected)
                 (ngit--emit (nth 1 ref) " " (car ref) "\n"))
               (if (and selected (null missing)) 0 1))
