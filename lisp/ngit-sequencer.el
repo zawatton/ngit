@@ -1770,7 +1770,6 @@ TODO is the list as it was before LINE was taken from it."
       (if (equal control "--skip")
           (progn
             (ngit-rerere-clear repo)
-            (ngit-seq-remove repo "REBASE_HEAD")
             (ngit-rebase-todo-check-reset repo head "discard worktree changes")
             (ngit--switch-protect-untracked repo nil (ngit-seq-tree repo head) "rebase")
             (ngit--reset-hard repo (ngit-seq-tree repo head) head) (ngit-seq-clear repo)
@@ -1904,7 +1903,7 @@ TODO is the list as it was before LINE was taken from it."
   (catch 'ngit-rebase-default-stop
    (let ((onto-name nil) (control nil) (names nil) (no-verify nil) (rerere nil)
         (quiet nil) (alone (null (cdr args))) (autostash 'config)
-        (force nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
+        (force nil) (force-rebase-option nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
         (apply-context nil)
@@ -1953,8 +1952,10 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--no-verbose") (setq verbose nil))
               ((equal arg "--stat") (setq stat t))
               ((member arg '("-n" "--no-stat")) (setq stat nil))
-              ((member arg '("-f" "--force-rebase" "--no-ff")) (setq force t))
-              ((member arg '("--no-force-rebase" "--ff")) (setq force nil))
+              ((member arg '("-f" "--force-rebase" "--no-ff"))
+               (setq force t force-rebase-option t))
+              ((member arg '("--no-force-rebase" "--ff"))
+               (setq force nil force-rebase-option nil))
               ((equal arg "--signoff") (setq signoff t))
               ((equal arg "--no-signoff") (setq signoff nil))
               ((equal arg "--committer-date-is-author-date") (setq cdate t))
@@ -2100,6 +2101,8 @@ TODO is the list as it was before LINE was taken from it."
         (setq apply-backend nil)))
     (unless keep-empty-explicit
       (setq keep-empty (not apply-backend)))
+    (when (and apply-backend force-rebase-option)
+      (setq keep-empty t empty 'stop))
     (if control (ngit-rebase-control repo control)
       (when (or (file-directory-p (ngit--merge-file repo "rebase-apply"))
                 (file-directory-p (ngit--merge-file repo "rebase-merge")))
@@ -2284,12 +2287,13 @@ TODO is the list as it was before LINE was taken from it."
                                   (ngit-seq-patch-id repo hex))))
                      (when (and id (gethash id ids))
                        (setq skipped t)
-                       (unless quiet
+                       (unless (or quiet apply-backend)
                          (ngit-native-write-stderr
                           (concat "warning: skipped previously applied commit " (ngit-abbrev repo hex) "\n")))
                        t)))
                  commits))
-          (when skipped (ngit-seq-hint repo "use --reapply-cherry-picks to include skipped commits" "skippedCherryPicks"))
+          (when (and skipped (not apply-backend))
+            (ngit-seq-hint repo "use --reapply-cherry-picks to include skipped commits" "skippedCherryPicks"))
           (when (and (not no-verify)
                      (/= (ngit-hook-run repo "pre-rebase"
                                         (delq nil (list (if root "--root" upstream-name) branch-name))

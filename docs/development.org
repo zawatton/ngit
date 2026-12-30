@@ -155,7 +155,7 @@ networking disabled and image pulls disabled.
   =lisp/ngit-merge-octopus.el= merges several heads and
   =lisp/ngit-autostash.el= sets local changes aside for merge and rebase;
   =lisp/ngit-sequencer.el= replays commits for cherry-pick, revert and the
-  merge backend of rebase, including =--exec= todo lines, =--empty=,
+  merge backend of rebase, including backend selection, =--exec= todo lines, =--empty=,
   =--keep-empty= and =--reapply-cherry-picks=;
   =lisp/ngit-rebase-todo.el= is the cold module of =rebase -i=: the todo
   list, its editor and parser, =--autosquash=, =--update-refs=,
@@ -197,8 +197,11 @@ networking disabled and image pulls disabled.
     git follows the link and deletes what is below; ngit removes the link.
   =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
-  merge, pull and rebase refuse the apply backend,
-  the =renormalize= and =subtree= strategy options and gpg signatures.
+  merge and pull refuse the apply backend; all these commands still refuse
+  the =renormalize= and =subtree= strategy options and gpg signatures.  Rebase's
+  apply backend uses =lisp/ngit-patch-am.el= and
+  =lisp/ngit-rebase-apply-state.el=; apply conflict state is compared by
+  =test/rebase-peer-random.py= and =test/rebase-random.py=.
 - =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:
   the todo list with its labels, the =label=, =reset= and =merge= commands,
   =--continue= after a merge and the removal of =refs/rewritten=
