@@ -223,8 +223,14 @@ consume a source even when two different sources meet at one destination."
            ;; One source, two destinations: merge content before splitting
            ;; the merged version across stage 2 and stage 3 destinations.
            ((and od td (not (equal od td)))
-            (let* ((content (let ((ngit-merge-marker-extra (1+ ngit-merge-marker-extra)))
-                              (ngit-merge-rename--merged repo s b o th ol tl depth t)))
+            (let* ((content
+                    (let ((ngit-merge-marker-extra
+                           (if (and ngit-merge-recursive-order
+                                    (not (aref (gethash od original) 3))
+                                    (not (aref (gethash td original) 2)))
+                               ngit-merge-marker-extra
+                             (1+ ngit-merge-marker-extra))))
+                      (ngit-merge-rename--merged repo s b o th ol tl depth t)))
                    (merged (car content))
                    ;; An opaque merge can only select a side, not synthesize
                    ;; shared content.  Preserve the other side at its name.
@@ -466,6 +472,19 @@ consume a source even when two different sources meet at one destination."
           description " inside a directory that was renamed in " label
           (if suggest ", suggesting it should perhaps be moved to " "; moving it to ")
           destination "."))
+
+(defun ngit-merge-directory-split-messages (left right ol tl config)
+  "Describe conflicting recursive moves of the same source directory."
+  (when (ngit-merge-directory--enabled-p config)
+    (let (messages)
+      (dolist (move left)
+        (let ((other (cdr (assoc (car move) right))))
+          (when (and (cdr move) other (not (equal (cdr move) other)))
+            (push (concat "CONFLICT (rename/rename): Rename directory "
+                          (car move) "->" (cdr move) " in " ol ". Rename directory "
+                          (car move) "->" other " in " tl)
+                  messages))))
+      (nreverse messages))))
 
 (defun ngit-merge-directory-align-renames (table left right ld rd ol tl config depth)
   "Move file rename destinations through the opposite side's directory moves.

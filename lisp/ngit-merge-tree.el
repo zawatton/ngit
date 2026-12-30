@@ -284,6 +284,9 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
              (aligned (when (or ld rd)
                         (ngit-merge-directory-align-renames
                          table left right ld rd ours-label theirs-label config depth))))
+        (when (and ngit-merge-recursive-order (zerop depth) ld rd)
+          (setq early-messages
+                (nreverse (ngit-merge-directory-split-messages ld rd ours-label theirs-label config))))
         (dolist (move aligned)
           (when (nth 3 move) (push (car move) paths)))
         (when aligned (setq paths (sort paths #'string<)))

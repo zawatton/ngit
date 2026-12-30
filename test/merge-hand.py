@@ -146,6 +146,23 @@ def fixture(root, name):
         git(repo, "branch", "base")
         return repo
 
+    if name == "directory-renamed-two-ways":
+        phrases = b"first\nsecond\nbase\nfourth\nfifth\nsixth\n"
+        write(repo, "source/a", phrases)
+        write(repo, "source/b", b"another tracked file\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "sources")
+        git(repo, "branch", "base")
+        for branch, destination in (("side", "right"), ("main", "left")):
+            if branch == "side":
+                git(repo, "switch", "-qc", branch)
+            else:
+                git(repo, "switch", "-q", branch)
+            git(repo, "mv", "source", destination)
+            write(repo, f"{destination}/a", phrases.replace(b"base", branch.encode()))
+            git(repo, "commit", "-qam", f"rename to {destination}")
+        return repo
+
     if name == "subtree-directory-split":
         for name in ("b", "c"):
             content = "".join(f"{name}{line}\n" for line in range(10))
@@ -1004,6 +1021,9 @@ def cases():
                ("revert", "--no-edit", "-Xsubtree", "--no-commit", "base"))
     yield Case("merge-subtree-marker-paths", "subtree-marker-paths",
                ("-c", "merge.conflictStyle=diff3", "merge-subtree", "base", "--", "HEAD", "side"),
+               (("update-index", "--refresh"),))
+    yield Case("recursive-directory-renamed-two-ways", "directory-renamed-two-ways",
+               ("merge-recursive", "base", "--", "HEAD", "side"),
                (("update-index", "--refresh"),))
     yield Case("merge-subtree-directory-split", "subtree-directory-split",
                ("merge-subtree", "base", "--", "HEAD", "side"), (("update-index", "--refresh"),))
