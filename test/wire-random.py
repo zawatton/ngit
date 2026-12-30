@@ -415,27 +415,36 @@ def unsupported_filter_rounds_case(root, branch, rng, ngit, git, home):
     clients = [os.path.join(root, name) for name in ("filter-ref", "filter-ngit")]
     depth = ["--depth=1"] if rng.choice([True, False]) else []
     work = os.path.join(root, "work")
+    already_current = rng.choice([False, False, True])
+    if already_current:
+        run([git, "-C", work, "push", "--quiet", address, "HEAD:refs/heads/known-other"],
+            env).check_returncode()
+        if depth:
+            depth.append("--no-single-branch")
     for client in clients:
         run([git, "clone", "--quiet", *depth, address, client], env).check_returncode()
-    divergent = rng.choice([True, False])
+    divergent = not already_current and rng.choice([True, False])
     if divergent:
         run([git, "-C", work, "switch", "--quiet", "--orphan", "unrelated"], env).check_returncode()
         run([git, "-C", work, "commit", "--allow-empty", "-qm", "unrelated"], env).check_returncode()
-    run([git, "-C", work, "push", "--quiet", address, f"+HEAD:refs/heads/{branch}"],
-        env).check_returncode()
-    protocol = rng.choice([1, 2, 2])
+    if not already_current:
+        run([git, "-C", work, "push", "--quiet", address, f"+HEAD:refs/heads/{branch}"],
+            env).check_returncode()
+    protocol = rng.choice([0, 1] if already_current else [1, 2, 2])
     algorithm = rng.choice(["consecutive", "skipping", "noop"])
+    refs = ["--prefetch", "origin"] if already_current else ["origin", branch]
     outcomes = []
     for executable, client in zip((git, ngit), clients):
         result = run([executable, "-c", f"protocol.version={protocol}",
                       "-c", f"fetch.negotiationAlgorithm={algorithm}", "fetch", "-q",
-                      "--filter=blob:none", "origin", branch], env, cwd=client)
+                      "--filter=blob:none", *refs], env, cwd=client)
         outcomes.append((result.returncode, result.stdout, result.stderr,
                          directory_snapshot(client), object_inventory(ngit, git, client, home)))
     expected, actual = outcomes
     return (expected == actual,
             f"unsupported filter protocol={protocol} algorithm={algorithm!r} "
-            f"divergent={divergent} shallow={bool(depth)} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"divergent={divergent} shallow={bool(depth)} already_current={already_current} "
+            f"Git={expected[:3]!r} ngit={actual[:3]!r} "
             f"files_equal={expected[3] == actual[3]} objects_equal={expected[4] == actual[4]}",
             "fetch-unsupported-filter-rounds")
 
