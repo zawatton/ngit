@@ -48,12 +48,24 @@ def one_seed(seed, ngit, keep, count):
                      "'ephemeral=1' 'continue=1' 'state[]=state-one' 'wwwauth[]=Bearer'\n"
                      "fi\n")
     os.chmod(extended_helper, 0o700)
+    protocol_helper = os.path.join(top, "protocol-helper")
+    with open(protocol_helper, "w", encoding="utf-8") as stream:
+        stream.write("#!/bin/sh\nif [ \"$1\" = get ]; then\n"
+                     "  printf '%s\\n' 'protocol=http' 'username=fixture-user' "
+                     "'password=made-up-protocol-password'\nfi\n")
+    os.chmod(protocol_helper, 0o700)
     helper_command = ["-c", "credential.helper=" + helper, "credential", "fill"]
     extended_command = ["-c", "credential.helper=" + extended_helper, "credential", "fill"]
     reset_command = ["-c", "credential.helper=" + helper, "-c", "credential.helper=",
                      "-c", "credential.helper=" + extended_helper, "credential", "fill"]
     url_command = ["-c", "credential.https://url.invalid.username=config-user",
                    "-c", "credential.helper=" + helper, "credential", "fill"]
+    protected_command = ["-c", "credential.protectProtocol=true",
+                         "-c", "credential.helper=" + protocol_helper,
+                         "credential", "fill"]
+    unprotected_command = ["-c", "credential.protectProtocol=false",
+                           "-c", "credential.helper=" + protocol_helper,
+                           "credential", "fill"]
     cases = [(["credential", "capability"], b""),
              (["credential", "-h"], b""),
              (["credential", "capability", rng.choice(["x", "--wat", "fill"])], b""),
@@ -71,7 +83,9 @@ def one_seed(seed, ngit, keep, count):
              (helper_command, b"protocol=https\nhost=helper.invalid\n\n"),
              (extended_command, b"protocol=https\nhost=extended.invalid\ncapability[]=authtype\n\n"),
              (reset_command, b"protocol=https\nhost=reset.invalid\ncapability[]=authtype\n\n"),
-             (url_command, b"protocol=https\nhost=url.invalid\n\n")]
+             (url_command, b"protocol=https\nhost=url.invalid\n\n"),
+             (protected_command, b"protocol=https\nhost=protocol.invalid\n\n"),
+             (unprotected_command, b"protocol=https\nhost=protocol.invalid\n\n")]
     for _ in range(max(0, count - len(cases))):
         operation = rng.choice(["fill", "approve", "reject"])
         host = rng.choice(["example.invalid", "localhost", "a.b.invalid"])

@@ -221,7 +221,7 @@ destination parser remains the only entry point for actual request URLs."
   "Snapshot ordered matching helper configuration for immutable destination URL.
 Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
   (let* ((parts (ngit-credential--url url)) (helpers nil) (config-bytes 0)
-         username path askpass interactive sanitize)
+         username path askpass interactive sanitize protect-protocol)
     (dolist (entry (ngit-config-entries repo))
       (when (equal (car entry) "core.askpass")
         (setq askpass (ngit-credential--safe (if (stringp (cdr entry)) (cdr entry) ""))))
@@ -237,6 +237,7 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                   ((equal key "username") (setq username (ngit-credential--safe value)))
                   ((equal key "interactive") (setq interactive value))
                   ((equal key "sanitizeprompt") (setq sanitize value))
+                  ((equal key "protectprotocol") (setq protect-protocol value))
                   ((equal key "usehttppath") (setq path (or (eq value t) (member (downcase value) '("true" "yes" "1" "on"))))))))))
     (vector (list (nth 0 parts) (nth 1 parts) (nth 2 parts))
             (append (list (cons "protocol" (nth 0 parts)) (cons "host" (nth 1 parts)))
@@ -245,7 +246,7 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                     (and (nth 4 parts) (list (cons "password" (nth 4 parts)))))
             (nreverse helpers) path nil nil
             (list (cons "askpass" askpass) (cons "interactive" interactive)
-                  (cons "sanitizeprompt" sanitize)))))
+                  (cons "sanitizeprompt" sanitize) (cons "protectprotocol" protect-protocol)))))
 
 (defun ngit-credential--complete (context)
   (let* ((fields (aref context 1)) (expiry (cdr (assoc "password_expiry_utc" fields))))
@@ -303,7 +304,9 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                    (cond
                     ((member key '("protocol" "host" "path"))
                      (unless (equal value (cdr (assoc key (aref context 1))))
-                       (ngit-credential--fail)))
+                       (if (equal key "protocol")
+                           (setcdr (assoc key (aref context 1)) value)
+                         (ngit-credential--fail))))
                     ((equal key "quit") (setq quit (member (downcase value) '("1" "true" "yes" "on"))))
                     ((member key '("username" "password" "password_expiry_utc"
                                    "oauth_refresh_token" "authtype" "credential"
