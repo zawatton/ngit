@@ -596,7 +596,9 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
                                           (plist-get result :conflicts))))
       (dolist (msg (plist-get result :messages))
         (cond ((string-prefix-p "warning: " msg)
-               (ngit-native-write-stderr (concat msg "\n")))
+               (if ngit-merge-recursive-order
+                   (ngit-native-write-stderr (concat msg "\n"))
+                 (ngit--emit msg "\n")))
               ((> ngit-merge-verbosity 0) (ngit--emit msg "\n")))))
     result))
 

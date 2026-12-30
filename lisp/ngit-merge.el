@@ -809,7 +809,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                               (let ((ngit-merge-in-memory
                                      (or ngit-merge-in-memory (cdr strategies)))
                                     (ngit-merge-recursive-order
-                                     (or ngit-merge-recursive-order (equal strategy "recursive")))
+                                     (or ngit-merge-recursive-order
+                                         (member strategy '("recursive" "subtree"))))
                                     (ngit-merge-renormalize
                                      (ngit-config-bool repo "merge.renormalize" nil))
                                     (ngit-merge-verbosity verbosity))
@@ -894,20 +895,23 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                    (string-prefix-p "Auto-merging " line))
                                                  (plist-get result :messages))
                                    (plist-get result :messages))))))
-            (condition-case err
-                (ngit-merge-apply
-                 repo result ours
-                 (if (or (equal strategy "subtree")
-                         (and (equal strategy "recursive") (< verbosity 2) (not conflicted)
-                              (member "ours" xopts)))
-                     'rebase quiet))
-              (ngit-fatal
-               (if (equal (cadr err) "Aborting")
-                   (progn
-                     (ngit-native-write-stderr "Aborting\n")
-                     (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
-                     (ngit--die-with 2 "Merge with strategy ort failed."))
-                 (signal (car err) (cdr err)))))
+            (let ((ngit-merge-recursive-order
+                   (or ngit-merge-recursive-order
+                       (member strategy '("recursive" "subtree")))))
+              (condition-case err
+                  (ngit-merge-apply
+                   repo result ours
+                   (if (or (equal strategy "subtree")
+                           (and (equal strategy "recursive") (< verbosity 2) (not conflicted)
+                                (member "ours" xopts)))
+                       'rebase quiet))
+                (ngit-fatal
+                 (if (equal (cadr err) "Aborting")
+                     (progn
+                       (ngit-native-write-stderr "Aborting\n")
+                       (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
+                       (ngit--die-with 2 "Merge with strategy ort failed."))
+                   (signal (car err) (cdr err))))))
             (ngit--merge-conclude
              repo head remote (plist-get result :tree) conflicts conflicted message ours
              (list :strategy (or strategy "ort")
