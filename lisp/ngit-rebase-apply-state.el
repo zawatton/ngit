@@ -69,7 +69,6 @@ OLD-INDEX is the parsed index saved before the patch was applied."
     (setq opts (nreverse opts))
     (when (file-directory-p apply-dir)
       (ngit-worktree-delete-directory apply-dir))
-    (ngit-seq-remove repo "AUTO_MERGE")
     (ngit-seq-remove repo "MERGE_MSG")
     (ngit-make-directory apply-dir t)
     (let ((i 0))

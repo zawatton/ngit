@@ -585,7 +585,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             (aset repo 6 nil) (aset repo 7 nil))
         (when lock (ngit-unlock lock))))
     (when skipping (ngit-sparse-after repo t))
-    (unless (plist-get result :keep-auto-merge)
+    (unless (or ngit-merge-apply-backend (plist-get result :keep-auto-merge))
       (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))

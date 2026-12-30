@@ -525,16 +525,26 @@ when the command fails before committing; return 2."
          (ngit-merge-suppress-auto-merging (and rebase ngit-rebase-apply-backend))
          (ngit-merge-apply-backend (and rebase ngit-rebase-apply-backend))
          (result nil) (apply-fallback nil))
-    (when (and rebase (member ngit-rebase-whitespace '("fix" "strip")))
+    (when (and rebase
+               (member (or ngit-rebase-whitespace
+                           (ngit-config-get repo "apply.whitespace"))
+                       '("fix" "strip")))
       (setq next (ngit-rebase-whitespace-fix-tree repo base next)))
     (when (and rebase ngit-rebase-apply-backend)
-      (when (ngit-rebase-apply-whitespace-check repo hex nil)
+      (when (and (member (or ngit-rebase-whitespace
+                             (ngit-config-get repo "apply.whitespace") "nowarn")
+                         '("error" "error-all"))
+                 (ngit-rebase-apply-whitespace-check repo hex nil))
         (ngit--emit (format "Patch failed at %04d %s\n"
                             (string-to-number (or (ngit-rebase-value repo "msgnum") "1"))
                             subject))
         (ngit-seq-conflict-hint repo action no-commit rebase)
         (throw 'ngit-seq-pick-result 1))
-      (setq apply-fallback (ngit-rebase-apply-fallback-message repo base ours next)))
+      (setq apply-fallback (ngit-rebase-apply-fallback-message repo base ours next))
+      (unless (member (or ngit-rebase-whitespace
+                          (ngit-config-get repo "apply.whitespace") "nowarn")
+                      '("error" "error-all"))
+        (ngit-rebase-apply-whitespace-check repo hex apply-fallback)))
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
       (ngit--die-with
@@ -685,12 +695,9 @@ when the command fails before committing; return 2."
                                       (and (equal (plist-get result :tree) ours)
                                            '("--allow-empty"))))
         0))
-     (t (let ((status (ngit-seq-commit repo hex action
-                                       (if cleanup (ngit-seq-cleanup cleanup message) message)
-                                       rebase rebase nil nil (plist-get result :tree))))
-          (when (and (= status 0) apply-fallback)
-            (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
-          status))))))
+     (t (ngit-seq-commit repo hex action
+                         (if cleanup (ngit-seq-cleanup cleanup message) message)
+                         rebase rebase nil nil (plist-get result :tree)))))))
 
 (defconst ngit-seq-empty-advice
   "The previous cherry-pick is now empty, possibly due to conflict resolution.\nIf you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\nOtherwise, please use 'git ")
@@ -1361,28 +1368,40 @@ TODO is the list as it was before LINE was taken from it."
                 (setq count (1+ count))
                 (push (list line-no problem text) errors)))))
         (when (> count 0)
-          (dolist (err (nreverse errors))
+          (cond
+           ((member mode '("error" "error-all"))
+            (dolist (err (nreverse errors))
+              (ngit-native-write-stderr
+               (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
+                       (car err) (cadr err) (caddr err))))
             (ngit-native-write-stderr
-             (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
-                     (car err) (cadr err) (caddr err))))
-          (if (member mode '("error" "error-all"))
-              (progn
-                (ngit-native-write-stderr
-                 (format "error: %d line%s adds whitespace errors.\n"
-                         count (if (= count 1) "" "s")))
-                (ngit-native-write-stderr "error: could not build fake ancestor\n"))
-            (ngit-native-write-stderr
-             (format "warning: %d line%s adds whitespace errors.\n"
-                     count (if (= count 1) "" "s"))))
-          (when (member mode '("fix" "strip"))
+             (format "error: %d line%s adds whitespace errors.\n"
+                     count (if (= count 1) "" "s")))
+            (ngit-native-write-stderr "error: could not build fake ancestor\n"))
+           ((member mode '("fix" "strip"))
             (when fallback
               (dolist (err (nreverse errors))
                 (ngit-native-write-stderr
                  (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
                          (car err) (cadr err) (caddr err))))
               (ngit-native-write-stderr
+               (format "warning: %d line%s adds whitespace errors.\n"
+                       count (if (= count 1) "" "s")))
+              (dolist (err (nreverse errors))
+                (ngit-native-write-stderr
+                 (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
+                         (car err) (cadr err) (caddr err))))
+              (ngit-native-write-stderr
                (format "warning: %d line%s applied after fixing whitespace errors.\n"
-                       count (if (= count 1) "" "s"))))))
+                       count (if (= count 1) "" "s")))))
+           (t
+            (dolist (err (nreverse errors))
+              (ngit-native-write-stderr
+               (format ".git/rebase-apply/patch:%d: %s.\n%s\n"
+                       (car err) (cadr err) (caddr err))))
+            (ngit-native-write-stderr
+             (format "warning: %d line%s adds whitespace errors.\n"
+                     count (if (= count 1) "" "s"))))))
         (and (> count 0) (member mode '("error" "error-all")))))))
 
 (defun ngit-rebase-tree-collect-objects (repo tree seen)
