@@ -109,6 +109,10 @@ add('unborn new', 'base', sh('git checkout -q --orphan fresh; git rm -rqf .; git
 add('stdin', 'base', ('in<', '1', 'am')); add('stdin dash', 'base', ('in<', '1', 'am', '-')); add('stdin empty', 'base', ('in<', 'blank', 'am')); add('two inputs', 'base', am(M + '1', M + 'blank')); add('two missing', 'base', am(M + '1', M + 'nope'))
 add('two formats', 'base', am(M + '1', M + 'stgit2')); add('series two', 'base', am(M + 'series', M + '1')); add('hg asked', 'base', am('--patch-format=hg', M + 'hg')); add('stgit asked', 'base', am('--patch-format=stgit', M + 'stgit', M + 'stgit2')); add('-- files', 'base', am('--', M + '1'))
 for text in ('y\nn\ny\n', 'a\n', 'x\nv\ny\nn\nn\n', 'n\nn\nn\n', 'e\ny\na\n', '', 'Y\n'): add('asked ' + repr(text), 'base', ('text', text, 'am', '-i', M + '123'))
+for text in ('y\n', 'n\n', 'a\n', 'e\na\n', 'v\ny\n', ''):
+    add('asked resume ' + repr(text), 'near', am('-3', M + '123'),
+        sh('sed -i s/drei/both/ f; sed -i "/^[<=>]/d" f; git add f'),
+        ('text', text, 'am', '-i', '--continue'), am('--abort'))
 add('asked nothing', 'base', am('-i')); add('reflog', 'base', sh('true'), ('env', 'GIT_REFLOG_ACTION=own', 'am', M + '123')); add('detached', 'base', sh('git checkout -q --detach'), am(M + '123'))
 hook = 'mkdir -p .git/hooks; printf "#!/bin/sh\\n%s\\n" > .git/hooks/%s; chmod +x .git/hooks/%s'
 for h, body in (('applypatch-msg', 'echo \\"$1\\"; echo hooked >> \\"$1\\"'), ('applypatch-msg', 'exit 3'), ('applypatch-msg', 'rm \\"$1\\"'), ('pre-applypatch', 'echo pre; exit 1'), ('post-applypatch', 'echo post; exit 1')):

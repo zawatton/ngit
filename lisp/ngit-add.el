@@ -477,6 +477,8 @@ SPEC, the file of a pathspec, is refused."
 
 (defun ngit-cmd-add (repo args)
   (when (equal (car args) "-h") (ngit--option-help "add"))
+  (unless (ngit-repo-toplevel repo)
+    (ngit--die "fatal: this operation must be run in a work tree"))
   (let ((all nil) (update nil) (verbose nil) (dry-run nil) (force nil) (ita nil)
         (chmod nil) (renormalize nil) (ignore-errors nil)
         (warn-embedded t) (paths nil) (allow-sparse nil)

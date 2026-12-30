@@ -3640,6 +3640,7 @@
     ("ls-tree" . stdout)
     ("merge" . stderr)
     ("cherry-pick" . stdout)
+    ("revert" . stdout)
     ("fetch" . stdout)
     ("push" . stdout)
     ("clone" . stdout)

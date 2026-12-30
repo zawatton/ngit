@@ -853,6 +853,8 @@ when the command fails before committing; return 2."
 
 (defun ngit-seq-command (repo args action)
   (when (equal args '("-h")) (ngit--option-help action))
+  (unless (ngit-repo-toplevel repo)
+    (ngit--die "fatal: this operation must be run in a work tree"))
   (let ((opts nil) (control nil) (revisions nil)
         (pick (equal action "cherry-pick"))
         (empty nil) (reference 'config) (cleanup nil))
@@ -1682,6 +1684,8 @@ TODO is the list as it was before LINE was taken from it."
 
 (defun ngit-cmd-rebase (repo args)
   (when (equal args '("-h")) (ngit--option-help "rebase"))
+  (unless (ngit-repo-toplevel repo)
+    (ngit--die "fatal: this operation must be run in a work tree"))
   (catch 'ngit-rebase-default-stop
    (let ((onto-name nil) (control nil) (names nil) (no-verify nil) (rerere nil)
         (quiet nil) (alone (null (cdr args))) (autostash 'config)
