@@ -34,6 +34,7 @@
 (declare-function ngit-sparse-clone "ngit-sparse-cmd")
 
 (defvar ngit-tr--action "fetch")
+(defvar ngit-tr--stdin-only nil)
 (defvar ngit-cli--unexpanded-option-args)
 (defvar ngit-tr--upload-program nil)
 (defvar ngit-tr--pulling nil)
@@ -2367,6 +2368,7 @@ A tag that is only the source of a refspec is still followed, as in git."
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
         all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
+        (ngit-tr--stdin-only nil)
         atomic jobs keep update-head-ok progress negotiate-only show-forced-updates unshallow
         (auto-maintenance t)
         (ngit-transport--address-family nil)
@@ -2504,7 +2506,8 @@ A tag that is only the source of a refspec is still followed, as in git."
       (ngit-tr--shallow-option repo "fetch" "--unshallow" nil))
     (setq specs (nreverse specs))
     (when stdin-refspecs
-      (setq specs (nconc specs (ngit-tr--stdin-ref-lines))))
+      (setq ngit-tr--stdin-only (null specs)
+            specs (nconc specs (ngit-tr--stdin-ref-lines))))
     (setq ngit-tr--pull-names (cons remote specs)
           no-write (or dry-run no-write)
           ngit-tr--server-options (nreverse ngit-tr--server-options))
@@ -2680,19 +2683,17 @@ A tag that is only the source of a refspec is still followed, as in git."
            (prune (if prune (eq prune t)
                     (ngit-config-bool repo (concat remote-key "prune")
                                       (ngit-config-bool repo "fetch.prune" nil))))
-           (prune-tags (and (null specs)
+           ;; The implicit prune refspec is chosen before stdin is read.
+           (prune-tags (and (or (null specs) ngit-tr--stdin-only)
                             (if prune-tags (eq prune-tags t)
                               (ngit-config-bool repo (concat remote-key "pruneTags")
                                                 (ngit-config-bool repo "fetch.pruneTags" nil)))))
-           (tracking (ngit-tr--config-all repo (concat remote-key "fetch")))
+           (tag-refspec (when prune-tags '("refs/tags/*:refs/tags/*")))
+           (tracking (append (ngit-tr--config-all repo (concat remote-key "fetch")) tag-refspec))
            (cli-specs specs)
-           (tracking (append (if prefetch
-                                 (delq nil (mapcar #'ngit-tr--prefetch-refspec tracking))
-                               tracking)
-                             (when prune-tags '("refs/tags/*:refs/tags/*"))))
-           (requested (if prefetch
-                          (delq nil (mapcar #'ngit-tr--prefetch-refspec specs))
-                        specs))
+           (specs (if (and ngit-tr--stdin-only specs) (append tag-refspec specs) specs))
+           (tracking (if prefetch (delq nil (mapcar #'ngit-tr--prefetch-refspec tracking)) tracking))
+           (requested (if prefetch (delq nil (mapcar #'ngit-tr--prefetch-refspec specs)) specs))
            (explicit (not (null requested)))
            (specs (or requested tracking
                       (unless (and prefetch cli-specs) '("HEAD"))))
