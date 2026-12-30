@@ -408,6 +408,37 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def push_default_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    work = os.path.join(root, "work")
+    upstream = rng.choice([None, branch, "other-branch"])
+    mode = rng.choice([None, "nothing", "matching", "current", "upstream", "simple"])
+    auto = rng.choice(["true", "false"])
+    target = rng.choice([None, "origin", "../repo.git", "../missing", ""])
+    configs = [("remote.origin.url", "../repo.git")]
+    if upstream is not None:
+        configs.extend([(f"branch.{branch}.remote", "origin"),
+                        (f"branch.{branch}.merge", f"refs/heads/{upstream}")])
+    for key, value in configs:
+        result = run([git, "-C", work, "config", key, value], env)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+    config = ["-c", f"push.autoSetupRemote={auto}"]
+    if mode is not None:
+        config.extend(["-c", f"push.default={mode}"])
+    args = ["-C", work, *config, "push", "--dry-run"]
+    if target is not None:
+        args.extend(["--", target])
+    states = []
+    for executable in (git, ngit):
+        result = run([executable, *args], env)
+        states.append((result.returncode, result.stdout, result.stderr))
+    expected, actual = states
+    return (expected == actual,
+            f"mode={mode!r} upstream={upstream!r} auto={auto} target={target!r} "
+            f"Git={expected!r} ngit={actual!r}", "push-default")
+
+
 def push_negotiation_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     source = os.path.join(root, "work")
@@ -1062,6 +1093,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 127 == 0:
+            return push_default_case(root, branch, rng, ngit, git, home)
         if seed % 109 == 0:
             return signed_push_case(root, branch, rng, ngit, git, home)
         if seed % 103 == 0:
@@ -1398,6 +1431,9 @@ def worker(worker_id, worker_count, ngit, git, initial, seconds, keep):
     counts = {}
     fixed_index = worker_id
     extra_index = 0
+    template = os.path.join(home, "template")
+    os.mkdir(template)
+    ENV["GIT_TEMPLATE_DIR"] = template
     try:
         while time.monotonic() - start < seconds or fixed_index < len(initial):
             if fixed_index < len(initial):
