@@ -1272,7 +1272,10 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit-rebase-write repo "stopped-sha" (concat hex "\n"))
                 (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))
                 (ngit-rebase-write repo "message" (ngit-seq-read repo "MERGE_MSG"))
-                (let ((ngit--out nil))
+                (let ((ngit--out nil)
+                      (ngit--attr-skip-index t)
+                      (ngit-diff--side-attribute-caches
+                       (vector (make-hash-table :test 'equal) (make-hash-table :test 'equal))))
                   (dolist (change (and (ngit-commit-parents repo hex) (ngit-diff-trees repo
                                                  (ngit-seq-parent-tree repo hex)
                                                  (ngit-seq-tree repo hex))))

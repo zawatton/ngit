@@ -699,6 +699,14 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             (setq final (vconcat (nreverse final)))
             (unless (plist-get result :cache-tree) (ngit-ct-update repo root image))
             (dolist (path (plist-get result :conflicts)) (ngit-ct-invalidate root path))
+            (when (aref repo 7)
+              ;; Stat verification while writing the index must use the
+              ;; attributes of the installed worktree.
+              (let ((attributes-p
+                     (lambda (entry)
+                       (equal (file-name-nondirectory (aref entry 0)) ".gitattributes"))))
+                (when (or (seq-some attributes-p writes) (seq-some attributes-p deletes))
+                  (aset repo 7 nil))))
             (ngit-commit-lock lock (ngit-index-bytes repo index final root checked))
             (setq lock nil)
             (aset repo 6 nil) (aset repo 7 nil))

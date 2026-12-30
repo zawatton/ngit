@@ -775,12 +775,23 @@ numbers of the blank lines git flags at the end of the new file
 (defvar ngit-diff--remerge-messages nil
   "Conflict diagnostics keyed by path for a remerge diff.")
 
+(defvar ngit-diff--side-attribute-caches nil
+  "Independent attribute caches when saving a stopped rebase patch.")
+
+(defun ngit-diff--side-attribute (repo path side)
+  (let ((ngit--attr-worktree-overlay-cache (aref ngit-diff--side-attribute-caches side)))
+    (ngit--diff-attr repo path)))
+
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
                                   new-data dirty rename ctx &optional reverse rewrite-score)
   "Emit one file pair; a nil BIN means that side is absent."
-  (let* ((attr-a (if (ngit--regular-mode-p old-mode) (ngit--diff-attr repo path-a)
-                   'unspecified))
+  (let* ((attr-a (cond ((not (ngit--regular-mode-p old-mode)) 'unspecified)
+                       (ngit-diff--side-attribute-caches
+                        (ngit-diff--side-attribute repo path-a 0))
+                       (t (ngit--diff-attr repo path-a))))
          (attr-b (cond ((not (ngit--regular-mode-p new-mode)) 'unspecified)
+                       (ngit-diff--side-attribute-caches
+                        (ngit-diff--side-attribute repo path-b 1))
                        ((and (equal path-a path-b) (ngit--regular-mode-p old-mode)) attr-a)
                        (t (ngit--diff-attr repo path-b))))
          ;; Reused by `ngit--binary-p' and by the userdiff driver lookups.  An
