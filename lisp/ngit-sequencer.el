@@ -51,6 +51,7 @@
     (exec "fatal: --exec requires the merge backend")
     (strategy "fatal: --strategy requires the merge backend")
     (strategy-option "fatal: -X requires the merge backend")
+    (rebase-merges-config "fatal: apply options are incompatible with rebase.rebaseMerges.  Consider adding --no-rebase-merges")
     (rebase-merges "fatal: --rebase-merges requires the merge backend")
     (update-refs-option "fatal: --update-refs requires the merge backend")
     (update-refs-config "fatal: apply options are incompatible with rebase.updateRefs.  Consider adding --no-update-refs")
@@ -1899,7 +1900,8 @@ TODO is the list as it was before LINE was taken from it."
         (apply-requested nil) (merge-requested nil) (empty-explicit nil)
         (keep-empty-explicit nil) (autosquash-explicit nil) (update-refs-explicit nil)
         (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
-        (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
+        (rebase-merges 'config) (rebase-merges-explicit nil)
+        (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
       (setq args (ngit--short-options args "rebase" "qvnfmi" "sXxC" '((?r . "--rebase-merges"))))
       (let ((arg (pop args)))
@@ -1924,9 +1926,10 @@ TODO is the list as it was before LINE was taken from it."
                  (when (equal arg "--rebase-merges=")
                    (ngit-native-write-stderr
                     "warning: --rebase-merges with an empty string argument is deprecated and will stop working in a future version of Git. Use --rebase-merges without an argument instead, which does the same thing.\n"))
+                 (setq rebase-merges-explicit t)
                  (setq rebase-merges (if (equal value "") 'no-rebase-cousins
                                        (ngit-rebase-merges-mode value)))))
-              ((equal arg "--no-rebase-merges") (setq rebase-merges nil))
+              ((equal arg "--no-rebase-merges") (setq rebase-merges nil rebase-merges-explicit t))
               ((equal arg "--autostash") (setq autostash t))
               ((equal arg "--no-autostash") (setq autostash nil))
               ((member arg '("-q" "--quiet")) (setq quiet t verbose nil stat nil))
@@ -2047,6 +2050,8 @@ TODO is the list as it was before LINE was taken from it."
     (when (eq (ngit-rebase-check-backend
                apply-backend apply-explicit apply-option
                `((reapply . ,reapply)
+                 (rebase-merges-config . ,(and (not rebase-merges-explicit)
+                                                (ngit-rebase-config-merges repo)))
                  (rebase-merges . ,rebase-merges)
                  (update-refs-option . ,(and update-refs-explicit update-refs))
                  (update-refs-config . ,(and (not update-refs-explicit) (eq update-refs t)))
