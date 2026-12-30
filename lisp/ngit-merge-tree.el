@@ -234,7 +234,12 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
              (b (aref rec 1)) (o (aref rec 2)) (th (aref rec 3)))
         (cond
          ((eq (aref rec 7) t) nil)
-         ((ngit-merge--same o th) (aset rec 4 o))
+         ((ngit-merge--same o th)
+          (aset rec 4 o)
+          (when (and ngit-merge-recursive-order (>= ngit-merge-verbosity 2)
+                     o th (not (equal (aref o 0) (aref th 0)))
+                     (not (ngit-merge--same b o)))
+            (aset rec 6 (list (concat "Auto-merging " path)))))
          ((ngit-merge--same b o)
           (aset rec 4 th)
           (when (and ngit-merge-recursive-order (>= ngit-merge-verbosity 2) o (not th))
