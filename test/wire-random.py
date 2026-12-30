@@ -6,6 +6,7 @@ Usage: wire-random.py NGIT --seeds S[,S2|A-B] --seconds N [--workers N] [--keep]
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
+from pathlib import Path
 import random
 import re
 import select
@@ -406,6 +407,39 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             f"Git={expected[0]!r} ngit={actual[0]!r} input_equal={expected[1] == actual[1]} "
             f"objects_equal={expected[2] == actual[2]} files_equal={expected[3] == actual[3]}",
             "push-signed")
+
+
+def dry_fetch_order_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    address = (Path(root) / "repo.git").as_uri()
+    clients = [os.path.join(root, name) for name in ("dry-ref", "dry-ngit")]
+    depth = ["--depth=1"] if rng.choice([False, True]) else []
+    work = os.path.join(root, "work")
+    for client in clients:
+        clone = run([git, "clone", "--quiet", *depth, address, client], env)
+        if clone.returncode:
+            raise RuntimeError(git_stderr(clone))
+    for refspec in ("HEAD:refs/heads/a-unfetched", "HEAD~:refs/heads/z-existing"):
+        pushed = run([git, "-C", work, "push", "--quiet", address, refspec], env)
+        if pushed.returncode:
+            raise RuntimeError(git_stderr(pushed))
+    protocol = rng.choice([0, 1, 2])
+    names = rng.choice([["refs/heads/*:refs/up/*"],
+                        ["a-unfetched:refs/up/a", "z-existing:refs/up/z"],
+                        ["z-existing:refs/up/z", "a-unfetched:refs/up/a"]])
+    options = ["--porcelain"] if rng.choice([False, True]) else []
+    outcomes = []
+    for executable, client in zip((git, ngit), clients):
+        result = run([executable, "-C", client, "-c", f"protocol.version={protocol}",
+                      "fetch", "--dry-run", *options, "origin", *names], env)
+        outcomes.append((result.returncode, result.stdout, result.stderr,
+                         directory_snapshot(client), object_inventory(ngit, git, client, home)))
+    expected, actual = outcomes
+    return (expected == actual,
+            f"dry-run fetch depth={depth!r} protocol={protocol} refs={names!r} "
+            f"Git={expected[:3]!r} ngit={actual[:3]!r} files_equal={expected[3] == actual[3]} "
+            f"objects_equal={expected[4] == actual[4]}",
+            "fetch-dry-order")
 
 
 def mapped_ipv6_transport_case(root, rng, ngit, git, home):
@@ -1481,6 +1515,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 193 == 0:
+            return dry_fetch_order_case(root, rng, ngit, git, home)
         if seed % 191 == 0:
             return mapped_ipv6_transport_case(root, rng, ngit, git, home)
         if seed % 181 == 0:
