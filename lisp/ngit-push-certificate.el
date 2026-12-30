@@ -13,7 +13,49 @@
     ("openpgp" (or (ngit-config-get repo "gpg.openpgp.program")
                    (ngit-config-get repo "gpg.program") "gpg"))
     ("x509" (or (ngit-config-get repo "gpg.x509.program") "gpgsm"))
+    ("ssh" (or (ngit-config-get repo "gpg.ssh.program") "ssh-keygen"))
     (_ (ngit--die "fatal: unsupported push signing format '%s'" format))))
+
+(defun ngit-push-certificate--ssh-command (command input output &optional diagnostics)
+  "Run COMMAND with INPUT and capture its standard output."
+  (ngit-transport-run-command
+   (append (list "/bin/sh" "-c"
+                 "in=$1; out=$2; err=$3; shift 3; exec \"$@\" <\"$in\" >\"$out\" 2>\"$err\""
+                 "ngit-ssh-signature" input output (or diagnostics "/dev/null"))
+           command)
+   process-environment default-directory nil))
+
+(defun ngit-push-certificate--ssh-signature (repo program body key directory)
+  "Sign BODY under the Git namespace using the configured SSH KEY."
+  (let ((input (expand-file-name "certificate" directory))
+        (output (expand-file-name "output" directory))
+        (diagnostics (expand-file-name "diagnostics" directory))
+        (public-key (expand-file-name "signing.pub" directory)))
+    (unless (and key (not (string-empty-p key)))
+      (let ((command (ngit-config-get repo "gpg.ssh.defaultkeycommand")))
+        (unless command
+          (ngit--die "fatal: either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured"))
+        (when (= 0 (ngit-push-certificate--ssh-command
+                    (list "/bin/sh" "-c" command) "/dev/null" output diagnostics))
+          (setq key (car (split-string (ngit--read-file output) "\n" t))))
+        (unless (and key (not (string-empty-p key)))
+          (ngit--die "fatal: gpg.ssh.defaultKeyCommand failed to return a key"))))
+    (let* ((inline (or (string-prefix-p "key::" key) (string-prefix-p "ssh-" key)))
+           (key-file (if inline public-key (expand-file-name key))))
+      (when inline
+        (ngit-write-file key-file (concat (string-remove-prefix "key::" key) "\n")))
+      (ngit-write-file input body)
+      (let ((status (ngit-push-certificate--ssh-command
+                     (list program "-Y" "sign" "-n" "git" "-f" key-file input)
+                     "/dev/null" output diagnostics))
+            (signature (concat input ".sig")))
+        (unless (and (= status 0) (file-readable-p signature))
+          (when (file-readable-p diagnostics)
+            (let ((report (ngit--read-file diagnostics)))
+              (unless (string-empty-p report)
+                (ngit-native-write-stderr (concat "error: " report "\n")))))
+          (ngit--die "fatal: failed to sign the push certificate"))
+        (ngit--read-file signature)))))
 
 (defun ngit-push-certificate--signature (repo body key)
   (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
@@ -23,7 +65,8 @@
          (output (expand-file-name "signature" directory))
          (diagnostics (expand-file-name "diagnostics" directory)))
     (unwind-protect
-        (progn
+        (if (equal format "ssh")
+            (ngit-push-certificate--ssh-signature repo executable body key directory)
           (ngit-write-file input body)
           (let* ((command (list "/bin/sh" "-c"
                                 "in=$1; out=$2; err=$3; shift 3; exec \"$@\" <\"$in\" >\"$out\" 2>\"$err\""
@@ -46,7 +89,9 @@
   (let* ((ident (let ((process-environment (copy-sequence process-environment)))
                   (setenv "GIT_COMMITTER_DATE" nil)
                   (ngit-ident repo "COMMITTER")))
-         (key (or (ngit-config-get repo "user.signingKey") (car (ngit--split-ident ident))))
+         (key (or (ngit-config-get repo "user.signingKey")
+                  (unless (equal (ngit-config-get repo "gpg.format") "ssh")
+                    (car (ngit--split-ident ident)))))
          (body (concat "certificate version 0.1\npusher " ident "\n"
                        "pushee " url "\n"
                        (unless (string-empty-p nonce) (concat "nonce " nonce "\n"))
@@ -79,7 +124,7 @@
   (let* ((separator (cl-position "" lines :test #'equal))
          (signature (cl-position-if
                      (lambda (line)
-                       (member line '("-----BEGIN PGP SIGNATURE-----" "-----BEGIN SIGNED MESSAGE-----")))
+                       (member line '("-----BEGIN PGP SIGNATURE-----" "-----BEGIN SIGNED MESSAGE-----" "-----BEGIN SSH SIGNATURE-----")))
                      lines))
          (headers (and separator (cl-subseq lines 1 separator)))
          (nonce (seq-find (lambda (line) (string-prefix-p "nonce " line)) headers)))
@@ -95,6 +140,54 @@
                                       (when (string-prefix-p "push-option " line) (substring line 12)))
                                     headers))
           :nonce (and nonce (substring nonce 6)))))
+
+(defun ngit-push-certificate--verify-ssh (repo data signature)
+  "Verify an SSH signature and return its hook status, key and signer."
+  (let* ((configured (ngit-config-get repo "gpg.ssh.allowedsignersfile"))
+         (allowed (and configured (expand-file-name configured)))
+         (revocation (ngit-config-get repo "gpg.ssh.revocationfile"))
+         (revoked (and revocation (expand-file-name revocation))))
+    (when (and revoked (not (file-regular-p revoked)))
+      (ngit-native-write-stderr
+       (format "warning: ssh signing revocation file configured but not found: %s\n" revoked))
+      (setq revoked nil))
+    (if (not (and allowed (file-regular-p allowed)))
+        (progn
+          (ngit-native-write-stderr
+           "error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification\n")
+          '("N" "" ""))
+      (let* ((program (ngit-transport--executable (ngit-push-certificate--program repo "ssh")))
+             (directory (make-temp-file "ngit-push-ssh-verify-" t))
+             (input (expand-file-name "certificate" directory))
+             (signature-file (expand-file-name "signature" directory))
+             (output (expand-file-name "output" directory)))
+        (unwind-protect
+            (progn
+              (ngit-write-file input data)
+              (ngit-write-file signature-file signature)
+              (let ((found (ngit-push-certificate--ssh-command
+                            (list program "-Y" "find-principals" "-f" allowed "-s" signature-file "")
+                            input output))
+                    signer status)
+                (when (= found 0)
+                  (let ((principals (split-string (ngit--read-file output) "\n" t)))
+                    (while (and principals (not signer))
+                      (let* ((principal (pop principals))
+                             (command (append (list program "-Y" "verify" "-n" "git" "-f" allowed
+                                                    "-I" principal "-s" signature-file)
+                                              (when revoked (list "-r" revoked))
+                                              (list ""))))
+                        (when (= 0 (ngit-push-certificate--ssh-command command input output))
+                          (setq signer principal status (ngit--read-file output)))))))
+                (unless (or signer revoked)
+                  (when (= 0 (ngit-push-certificate--ssh-command
+                              (list program "-Y" "check-novalidate" "-n" "git" "-s" signature-file "")
+                              input output))
+                    (setq status (ngit--read-file output))))
+                (if (and status (string-match " key \\([^ \n]+\\)" status))
+                    (list "G" (match-string 1 status) (or signer ""))
+                  '("B" "" ""))))
+          (ngit-delete-directory directory t))))))
 
 (defun ngit-push-certificate--verify (repo data signature)
   "Return the signature status, key and signer reported by GPG."
@@ -140,7 +233,9 @@
                              ((not expected-nonce) "UNSOLICITED")
                              ((equal nonce expected-nonce) "OK")
                              (t "BAD")))
-         (verified (ngit-push-certificate--verify repo signed-data signature))
+         (verified (if (string-prefix-p "-----BEGIN SSH SIGNATURE-----" signature)
+                       (ngit-push-certificate--verify-ssh repo signed-data signature)
+                     (ngit-push-certificate--verify repo signed-data signature)))
          (store (file-name-as-directory quarantine))
          (loose (copy-sequence repo))
          (ngit--alternate-stores (make-hash-table :test 'equal)))
