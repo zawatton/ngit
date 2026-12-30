@@ -40,7 +40,7 @@ def idle_result(client, version, directory):
 
 
 def query(exe, git, env, port, options, directory, client=("ls-remote",), trailing=(),
-          idle=False, version=None):
+          idle=False, version=None, hold=False):
     command = [exe, "daemon", "--listen=127.0.0.1", f"--port={port}",
                "--reuseaddr", *options]
     with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
@@ -60,8 +60,10 @@ def query(exe, git, env, port, options, directory, client=("ls-remote",), traili
             with peer:
                 if idle:
                     return idle_result(peer, version, directory)
-            response = result([git, *client, f"git://127.0.0.1:{port}/{directory}", *trailing],
-                              env, b"")
+                if not hold:
+                    peer.close()
+                response = result([git, *client, f"git://127.0.0.1:{port}/{directory}", *trailing],
+                                  env, b"")
             return tuple(part.replace(str(port).encode(), b"PORT") if isinstance(part, bytes)
                          else part for part in response)
         finally:
@@ -154,6 +156,8 @@ def main():
         ("timeout-atoi", ["--timeout=unused"]),
         ("init-timeout-split", ["--init-timeout", "1"]),
         ("init-timeout-signed", ["--init-timeout=-1"]),
+        ("max-connections-split", ["--max-connections", "1"]),
+        ("max-connections-atoi", ["--max-connections=unused"]),
     ]
     hand = [
         ("base-relative", ["--base-path=base"], "repo.git"),
@@ -213,7 +217,7 @@ def main():
                        for exe in (git, ngit)])
 
     def compare_query(name, options, directory, export_all=True, receive=False,
-                      idle=False, version=None):
+                      idle=False, version=None, hold=False):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -221,7 +225,7 @@ def main():
         options = (["--export-all"] if export_all else []) + options
         client = ("-C", "source", "push", "--dry-run") if receive else ("ls-remote",)
         trailing = ("main",) if receive else ()
-        compare(name, [query(exe, git, env, port, options, directory, client, trailing, idle, version)
+        compare(name, [query(exe, git, env, port, options, directory, client, trailing, idle, version, hold)
                        for exe in (git, ngit)])
 
     for name, options, directory in hand:
@@ -250,12 +254,22 @@ def main():
         compare_query(name, ["--base-path=base", *flags], "repo.git",
                       idle=True, version=version)
 
+    limits = [1, 2, 0, -1]
+    for limit in limits:
+        compare_query(f"max-connections={limit}", ["--base-path=base",
+                      f"--max-connections={limit}"], "repo.git", hold=True)
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(5)
+        scenario = rng.randrange(6)
+        if scenario == 5:
+            limit = rng.choice(limits)
+            compare_query(f"seed={seed} case=max-connections limit={limit}",
+                          options + [f"--max-connections={limit}"], "repo.git", hold=True)
+            continue
         if scenario == 4:
             name, service_flags, directory, receive = rng.choice(service_options)
             compare_query(f"seed={seed} case={name}", options + service_flags,
@@ -277,7 +291,7 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts)
+    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
