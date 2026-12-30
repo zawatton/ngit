@@ -939,7 +939,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                        (mapconcat (lambda (c) (aref c 0))
                                   (ngit-detect-renames staged) " ")))
               (ngit-worktree-replay-merge-stash repo ours snapshot)
-              (ngit--die-with 2 "Merge with strategy %s failed." strategy)))
+              (ngit--die-with 2 "Merge with strategy %s failed." (or strategy "ort"))))
           (let* ((message (if titled
                               (ngit-octopus-message
                                repo (mapcar (lambda (h) (aref h 2)) titled) head
@@ -989,7 +989,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                       (ngit-merge-driver-failed
                        (ngit--die-with
                         2 "error: failed to execute internal merge for %s\nMerge with strategy %s failed."
-                        (cadr err) strategy)))))
+                        (cadr err) (or strategy "ort"))))))
                  (result (funcall try-strategy (and (not no-commit) (null (cdr strategies)))))
                  (earlier-auto-merge nil)
                  (_ (when (cdr strategies)
@@ -1031,7 +1031,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
             (when (plist-get result :strategy-failed)
               (if (cdr strategies)
                   (ngit--die-with 2 "No merge strategy handled the merge.")
-                (ngit--die-with 2 "Merge with strategy %s failed." strategy)))
+                (ngit--die-with 2 "Merge with strategy %s failed." (or strategy "ort"))))
             (when (member strategy '("recursive" "subtree"))
               (setq result (plist-put result :keep-auto-merge t)))
             (when (equal strategy "subtree")
