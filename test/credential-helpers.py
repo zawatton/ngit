@@ -410,6 +410,10 @@ def main(mode):
                 compare("configured username", ["ls-remote", url])
                 configure([complete], "useHttpPath = true\n")
                 compare("credential HTTP path", ["ls-remote", url])
+                configure([])
+                compare("challenged HTTP with terminal prompts disabled", ["ls-remote", url])
+                compare("proactive HTTP with terminal prompts disabled",
+                        ["-c", "http.proactiveAuth=basic", "ls-remote", url])
                 security_workflows(root, config)
             elif mode == "boundaries":
                 for name, extra in [
