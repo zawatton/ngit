@@ -362,7 +362,7 @@ def main():
                     "conflict" if cases % 32 in (28, 29) else
                     "replay" if cases % 2 == 0 else "noop")
             if mode == "builtin-merge":
-                builtin_variant = cases // 32 % 8
+                builtin_variant = cases // 32 % 9
                 shared = "conflict" if builtin_variant == 5 else builtin_variant >= 2
                 make_strategy_merge_repo(source, rng, env, None, shared=shared)
             elif mode == "subtree":
@@ -381,10 +381,10 @@ def main():
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "builtin-merge":
                 strategy = ("ours", "resolve", "resolve", "subtree",
-                            "recursive", "subtree", "resolve", "resolve")[builtin_variant]
+                            "recursive", "subtree", "resolve", "resolve", "resolve")[builtin_variant]
                 opts = ["--rebase-merges", "--strategy=" + strategy]
                 if builtin_variant >= 5:
-                    opts += ["-X", ("ours", "verbose", "ours")[builtin_variant - 5]]
+                    opts += ["-X", ("ours", "verbose", "ours", "dry-run")[builtin_variant - 5]]
             elif mode == "subtree":
                 if subtree_variant >= 6:
                     opts = ["--rebase-merges", "--strategy=test-recreate"]
