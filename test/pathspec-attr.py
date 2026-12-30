@@ -88,6 +88,7 @@ NO_SELECTOR = {
                      'fsck', 'hash-object', 'write-tree', 'update-index', 'switch',
                      'branch', 'tag', 'version', 'show-ref', 'status-server',
                      'for-each-ref', 'merge-base', 'upload-pack', 'receive-pack',
+                     'fetch-pack', 'send-pack', 'upload-archive', 'remote-ext', 'remote-fd', 'daemon',
                      'commit-tree', 'mktree', 'mktag', 'read-tree', 'merge-tree', 'update-ref',
                      'unpack-file', 'check-ref-format', 'interpret-trailers', 'notes',
                      'stripspace', 'var', 'bundle', 'init-db', 'stage', 'fsck-objects',
