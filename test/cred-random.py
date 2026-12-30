@@ -398,6 +398,7 @@ def one_seed(seed, ngit, keep, count):
     helper_command = ["-c", "credential.helper=" + helper, "credential", "fill"]
     extended_command = ["-c", "credential.helper=" + extended_helper, "credential", "fill"]
     cases = [(["credential", "capability"], b""),
+             (["credential", "--help"], b""),
              (["credential", "-h"], b""),
              (["credential", "capability", rng.choice(["x", "--wat", "fill"])], b""),
              (["credential", rng.choice(["bad", "", "--unknown"])], b""),
