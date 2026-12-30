@@ -111,6 +111,11 @@ networking disabled and image pulls disabled.
   config.c (set by parse-event offsets, rename/copy/remove sections).
 - =lisp/ngit-show.el= — show: commits like log with --cc dense combined
   diffs for merges, annotated tags, trees and blobs.
+- =lisp/ngit-sign.el=, =lisp/ngit-verify-sign.el= — OpenPGP, X.509 and SSH
+  commit and annotated-tag signing and verification, signature-aware log and
+  ref formats, and merge verification. =test/sign-random.py= compares these
+  paths with Git, including SHA-256, fake signing failures and generated SSH
+  keys.
 - =lisp/ngit-tag.el= — tag: listing with filters and sorting, lightweight
   and annotated creation, -f and -d.
 - =lisp/ngit-checkout.el= — work-tree writes (entry.c write_entry with
@@ -198,7 +203,9 @@ networking disabled and image pulls disabled.
   =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge.  cherry-pick, revert,
   merge, pull and rebase refuse the apply backend,
-  the =renormalize= and =subtree= strategy options and gpg signatures.
+  the =renormalize= and =subtree= strategy options. Signed pushes with an
+  advertised push-certificate capability and receive-side certificate hooks
+  remain outside the implementation.
 - =lisp/ngit-rebase-merges.el= — cold module of =rebase --rebase-merges=:
   the todo list with its labels, the =label=, =reset= and =merge= commands,
   =--continue= after a merge and the removal of =refs/rewritten=
