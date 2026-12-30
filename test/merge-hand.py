@@ -66,6 +66,40 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name == "same-rename-destination":
+        lines = [f"line {i}\n".encode() for i in range(20)]
+        write(repo, "source", b"".join(lines))
+        git(repo, "add", "source")
+        git(repo, "commit", "-qm", "source")
+        git(repo, "switch", "-qc", "side")
+        git(repo, "mv", "source", "same")
+        write(repo, "same", b"".join(lines[:4] + [b"side\n"] + lines[5:]))
+        git(repo, "commit", "-qam", "rename with edit")
+        renamed = (repo / "same").read_bytes()
+        git(repo, "switch", "-q", "main")
+        write(repo, "source", b"".join(lines[:4] + [b"ours\n"] + lines[5:]))
+        write(repo, "same", renamed)
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "edit source and add destination")
+        return repo
+
+    if name == "subtree-with-shared-directory":
+        for path in ("root", "spare", "dir/b", "dir/c"):
+            write(repo, path, (path + "\n").encode())
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "subtree base")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-qc", "side")
+        (repo / "other").mkdir()
+        git(repo, "mv", "root", "other/root")
+        git(repo, "mv", "spare", "replacement")
+        write(repo, "dir/b", b"side edit\n")
+        git(repo, "commit", "-qam", "move roots and edit directory")
+        git(repo, "switch", "-q", "main")
+        write(repo, "spare", b"spare\nmain edit\n")
+        git(repo, "commit", "-qam", "edit root")
+        return repo
+
     if name == "split-rename-with-edit":
         source = b"".join(f"line {i}\n".encode() for i in range(20))
         write(repo, "source", source)
@@ -592,6 +626,12 @@ def cases():
     for strategy in ("ort", "recursive"):
         yield Case(f"split-rename-renormalize-{strategy}", "split-rename-with-edit",
                    ("merge", "-s", strategy, "-Xrenormalize", "--no-edit", "side"))
+    yield Case("merge-keeps-identical-rename-destination", "same-rename-destination",
+               ("merge", "--no-edit", "side"))
+    yield Case("tree-subtree-scores-shared-directory", "subtree-with-shared-directory",
+               ("merge-tree", "-Xsubtree=dir", "--merge-base=base", "main", "side"))
+    yield Case("merge-subtree-refuses-staged", "dirty",
+               ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
     yield Case("two-renames-share-destination", "two-source-renames",
                ("merge", "--no-edit", "side"))
     for renames in ("true", "false"):
