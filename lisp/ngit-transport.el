@@ -896,7 +896,7 @@ then lets a repository of another format go on."
     (aset repo 3 nil)
     (clrhash ngit-native--sizes)))
 
-(defun ngit-tr--fetch-header (conn adv wants progress stateless)
+(defun ngit-tr--fetch-header (conn adv wants progress stateless &optional defer-filter-warning)
   "Build the wants and capabilities replayed by stateless fetch rounds."
   (let ((v2 (= (nth 2 adv) 2)) (first t) parts)
     (when v2
@@ -915,8 +915,9 @@ then lets a repository of another format go on."
                       (assoc "filter" (ngit-tr--capabilities (nth 1 adv))))))
       ;; Legacy negotiation checks the capability both before and while
       ;; constructing its request.
-      (dotimes (_ (if v2 1 2))
-        (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n"))
+      (unless defer-filter-warning
+        (dotimes (_ (if v2 1 2))
+          (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n")))
       (setq ngit-tr--filter nil))
     (when (and ngit-tr--filter v2)
       (push (ngit-tr--pkt (concat "filter " ngit-tr--filter "\n")) parts))
@@ -965,7 +966,7 @@ then lets a repository of another format go on."
       (push "0000" parts))
     (apply #'concat (nreverse parts))))
 
-(defun ngit-tr--negotiate-v2 (conn state header)
+(defun ngit-tr--negotiate-v2 (conn state header &optional ignored-filter)
   "Send fetch rounds until done or ready; leave CONN at pack sections."
   (let ((batch ngit-neg--initial-flush) (in-vain 0) seen-ack
         (common (vector [] 0)) sent finished)
@@ -986,6 +987,8 @@ then lets a repository of another format go on."
           (when (and ngit-tr--negotiate-only done sent)
             (throw 'ngit-tr--negotiated nil))
           (setq sent t)
+          (when ignored-filter
+            (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n"))
           (ngit-transport-write conn (concat header (apply #'concat (nreverse parts)) "0000"))
           (if (and done (not ngit-tr--negotiate-only)) (setq finished t)
             (setq packet (ngit-tr--chomp (ngit-tr--read conn)))
@@ -1225,11 +1228,13 @@ then lets a repository of another format go on."
                               (split-string (or (cdr (assoc "fetch" (nth 1 adv))) "") " " t))
                    (ngit-config-get repo "fetch.uriprotocols")))
              (ngit-tr--uri-protocols (and uri-config (not (string-empty-p uri-config)) uri-config))
-             (header (ngit-tr--fetch-header conn adv (nreverse needed) progress stateless))
+             (requested-filter ngit-tr--filter)
+             (header (ngit-tr--fetch-header conn adv (nreverse needed) progress stateless v2))
              (tmp (if check (make-temp-file "ngit-pull-")
                     (expand-file-name (concat "objects/pack/incoming-" (number-to-string (emacs-pid)))
                                       (ngit-repo-commondir repo)))) fd uris)
-        (if v2 (ngit-tr--negotiate-v2 conn state header)
+        (if v2
+            (ngit-tr--negotiate-v2 conn state header (and requested-filter (not ngit-tr--filter)))
           (ngit-tr--negotiate-v0 conn state adv header stateless))
         (when v2
           (setq uris (ngit-tr--pack-sections
