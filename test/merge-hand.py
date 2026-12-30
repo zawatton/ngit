@@ -835,6 +835,16 @@ def cases():
                ("merge", "--no-edit", "side"))
     yield Case("tree-subtree-scores-shared-directory", "subtree-with-shared-directory",
                ("merge-tree", "-Xsubtree=dir", "--merge-base=base", "main", "side"))
+    for case, heads in (("single", ("side",)), ("reduced", ("side", "base"))):
+        yield Case(f"octopus-dirty-order-merge-{case}", "dirty",
+                   ("merge", "-s", "octopus", "-s", "ours", *heads),
+                   (("add", "--", "a file"),))
+    for case, heads in (("single", ("HEAD", "side")),
+                        ("multiple", ("HEAD", "side", "clean")),
+                        ("invalid-head", ("missing", "side", "clean"))):
+        yield Case(f"octopus-dirty-order-helper-{case}", "dirty",
+                   ("merge-octopus", "base", "--", *heads),
+                   (("add", "--", "a file"),))
     yield Case("revert-empty-status-from-subdirectory", "dirty",
                ("revert", "--no-edit", "clean"), subdirectory="sub")
     yield Case("am-empty-patch-status", "am-empty-patch", ("status",))

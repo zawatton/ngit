@@ -950,7 +950,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                     (let ((remaining strategies))
                       (while remaining
                         (pcase (pop remaining)
-                          ((or "resolve" "octopus") (ngit-octopus--report-staged staged))
+                          ("resolve" (ngit-octopus--report-staged staged))
                           ((or "ort" "recursive" "subtree") (ngit-native-write-stderr message)))
                         (when remaining
                           (ngit--emit "Rewinding the tree to pristine...\n")

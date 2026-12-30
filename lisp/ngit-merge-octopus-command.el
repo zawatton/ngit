@@ -16,6 +16,13 @@
     (let* ((separator (cl-position "--" args :test #'equal))
            (heads (and separator (nthcdr (1+ separator) args))))
       (unless (cddr heads) (ngit--die-with 2 ""))
+      ;; The helper compares the index to the checked-out HEAD before
+      ;; validating the head names that were passed to the strategy.
+      (let* ((current (ngit-rev-head-oid repo))
+             (staged (and current (ngit-diff-tree-index repo (ngit--switch-tree repo current)))))
+        (when staged
+          (ngit-octopus--report-staged staged)
+          (ngit--die-with 2 "")))
       (let ((head (ngit-merge-octopus-command--commit repo (car heads)))
             (remotes (mapcar (lambda (name) (ngit-merge-octopus-command--commit repo name))
                              (cdr heads)))
@@ -26,7 +33,7 @@
           (ngit-native-write-stderr (ngit-cli--usage-text "merge-base"))
           (ngit-native-write-stderr (concat "Unable to find common commit with " (cadr heads) "\n"))
           (ngit--die-with 1 ""))
-        (car (ngit-octopus-merge repo head remotes (cdr heads)))))))
+        (car (ngit-octopus-merge repo head remotes (cdr heads) nil nil head))))))
 
 (defun ngit-merge-octopus-command--commit (repo name)
   (let ((hex (ngit-rev-try repo name)))
