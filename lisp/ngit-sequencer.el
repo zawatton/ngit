@@ -1692,7 +1692,7 @@ TODO is the list as it was before LINE was taken from it."
         (force nil) (force-rebase-option nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil) (invalid-whitespace nil)
-        (apply-context nil) (empty-invalid nil)
+        (apply-context nil) (empty-modes nil)
         (execs nil) (empty nil) (allow-empty-message nil) (keep-empty t)
         (reapply 'unset) (reapply-explicit nil) (root nil)
         (interactive nil) (fork-point nil) (fork-point-explicit nil)
@@ -1701,7 +1701,7 @@ TODO is the list as it was before LINE was taken from it."
         (keep-empty-explicit nil) (autosquash-explicit nil) (update-refs-explicit nil)
         (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (rebase-merges-explicit nil)
-        (autosquash 'config) (update-refs 'config) (reschedule 'config))
+        (autosquash 'config) (update-refs 'config) (reschedule 'config) (reschedule-explicit nil))
     (while args
       (setq args (ngit--short-options args "rebase" "qvnfmi" "sXxC" '((?r . "--rebase-merges"))))
       (let ((arg (pop args)))
@@ -1761,17 +1761,11 @@ TODO is the list as it was before LINE was taken from it."
               ((string-prefix-p "--exec=" arg) (push (substring arg 7) execs))
               ((equal arg "--no-exec") (setq execs nil))
               ((or (equal arg "--empty") (string-prefix-p "--empty=" arg))
-               (let ((value (if (equal arg "--empty")
-                                (or (pop args) (ngit--option-missing "rebase" arg))
-                              (substring arg 8))))
-                 (when (equal value "ask")
-                   (ngit-native-write-stderr
-                    "warning: --empty=ask is deprecated; use '--empty=stop' instead.\n")
-                   (setq value "stop"))
-                 (setq empty (cdr (assoc value '(("drop" . drop) ("keep" . keep) ("stop" . stop))))
-                       empty-invalid (and (null empty) value))
-                 (setq empty-explicit t)
-                 ))
+               (push (if (equal arg "--empty")
+                         (or (pop args) (ngit--option-missing "rebase" arg))
+                       (substring arg 8))
+                     empty-modes)
+               (setq empty-explicit t))
               ((equal arg "--allow-empty-message") (setq allow-empty-message t))
               ((equal arg "--keep-empty") (setq keep-empty t keep-empty-explicit t))
               ((equal arg "--no-keep-empty") (setq keep-empty nil keep-empty-explicit t))
@@ -1822,12 +1816,25 @@ TODO is the list as it was before LINE was taken from it."
     ;; git reads the configured mode whatever the command line says.
     (let ((configured (ngit-rebase-config-merges repo)))
       (when (eq rebase-merges 'config) (setq rebase-merges (and (not control) configured))))
+    (when (and apply-requested (or merge-requested interactive))
+      (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
+    (dolist (value (nreverse empty-modes))
+      (setq empty
+            (pcase value
+              ("drop" 'drop) ("keep" 'keep) ("stop" 'stop)
+              ("ask"
+               (ngit-native-write-stderr
+                "warning: --empty=ask is deprecated; use '--empty=stop' instead.\n")
+               'stop)
+              (_ (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
+                            value)))))
     (when invalid-whitespace
       (ngit--die "fatal: Invalid whitespace option: '%s'" invalid-whitespace))
     (when (eq autosquash 'config)
       (setq autosquash (ngit-config-bool repo "rebase.autosquash" nil)))
     (when (eq update-refs 'config)
       (setq update-refs (ngit-config-bool repo "rebase.updaterefs" nil)))
+    (setq reschedule-explicit (not (eq reschedule 'config)))
     (when (eq reschedule 'config)
       (setq reschedule (ngit-config-bool repo "rebase.reschedulefailedexec" nil)))
     (setq execs (nreverse execs))
@@ -1848,12 +1855,8 @@ TODO is the list as it was before LINE was taken from it."
       (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
     (when (and root fork-point)
       (ngit--die "fatal: options '--root' and '--fork-point' cannot be used together"))
-    (when (or (and apply-requested merge-requested)
-              (and apply-option (or merge-requested (and ignore-space (not apply-requested)))))
+    (when (and apply-option (or merge-requested (and ignore-space (not apply-requested))))
       (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
-    (when (and empty-invalid (not (and apply-backend interactive)))
-      (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
-                 empty-invalid))
     ;; --keep-base implies reapplying skipped commits, but Git reports a
     ;; dirty work tree before that implied backend restriction.
     (unless (or (and (not control) keep-base (not reapply-explicit)
@@ -1873,14 +1876,14 @@ TODO is the list as it was before LINE was taken from it."
                apply-backend apply-explicit apply-requested
                `((no-reapply . ,(and (not keep-base) reapply-explicit (not reapply)))
                  (reapply . ,(and (not keep-base) reapply-explicit reapply))
-                 (rebase-merges-config . ,(and (not rebase-merges-explicit)
-                                                (ngit-rebase-config-merges repo)))
-                 (rebase-merges . ,rebase-merges)
+                 (rebase-merges-config . ,(and apply-explicit (not rebase-merges-explicit)
+                                                rebase-merges))
+                 (rebase-merges . ,(and rebase-merges-explicit rebase-merges))
                  (update-refs-option . ,(and update-refs-explicit update-refs))
-                 (update-refs-config . ,(and (not update-refs-explicit) (eq update-refs t)))
+                 (update-refs-config . ,(and apply-explicit (not update-refs-explicit) update-refs))
                  (autosquash-option . ,(and autosquash-explicit autosquash))
-                 (reschedule . ,reschedule)
-                 (empty . ,(and empty-explicit (not empty-invalid)))
+                 (reschedule . ,(and reschedule-explicit reschedule))
+                 (empty . ,empty-explicit)
                  (keep-empty . ,(and keep-empty-explicit keep-empty))
                  (no-keep-empty . ,(and keep-empty-explicit (not keep-empty)))
                  (exec . ,execs)
@@ -1892,15 +1895,14 @@ TODO is the list as it was before LINE was taken from it."
                  (ignore-whitespace . ,(and ignore-space (not apply-requested)))))
                 'merge)
         (setq apply-backend nil)))
+    (when apply-backend
+      (setq rebase-merges nil update-refs nil autosquash nil reschedule nil))
     (when (and (not interactive) (not autosquash-explicit))
       (setq autosquash nil))
     (when ignore-space (setq xopts (append xopts (list "ignore-space-change"))))
     (when (and apply-backend (not empty-explicit)) (setq empty nil))
     (when (and apply-backend force-rebase-option)
       (setq keep-empty t empty 'stop))
-    (when empty-invalid
-      (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
-                 empty-invalid))
     (if control (ngit-rebase-control repo control)
       (when (or (file-directory-p (ngit--merge-file repo "rebase-apply"))
                 (file-directory-p (ngit--merge-file repo "rebase-merge")))
@@ -2252,7 +2254,10 @@ TODO is the list as it was before LINE was taken from it."
               (ngit-seq-remove repo "rebase-merge/no-reschedule-failed-exec"))
             (when done
               (ngit-rebase-write repo "done" (ngit-rebase-lines (reverse done)))
-              (ngit-rebase-write repo "git-rebase-todo" (ngit-rebase-lines todo-lines))
+              (ngit-rebase-write repo "git-rebase-todo"
+                                 (if (and (not interactive) update-refs)
+                                     (ngit-rebase-todo-display repo todo-lines t t)
+                                   (ngit-rebase-lines todo-lines)))
               (ngit-rebase-write repo "msgnum" (format "%d\n" (length done)))
               ;; The picks passed over are part of the chain that follows.
               (when (and todo-lines (string-match-p "\\`\\(squash\\|fixup\\) " (car todo-lines)))
@@ -2290,6 +2295,8 @@ TODO is the list as it was before LINE was taken from it."
               (ngit-rebase-run repo (ngit-rebase-commands (ngit-rebase-lines todo-lines) t) force)))))
               (ngit-fatal
                (unless (and stashed (not started) (not ngit-rebase-todo-kept))
+                 (when (and (not started) (not ngit-rebase-todo-kept))
+                   (ngit-seq-remove repo "rebase-merge"))
                  (signal (car err) (cdr err)))
                ;; git reports what stopped it before the changes come back.
                (let* ((text (cadr err))

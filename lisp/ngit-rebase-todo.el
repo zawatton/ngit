@@ -347,11 +347,11 @@ and signal the exit."
 
 (defun ngit-rebase-todo-stop-before-start (repo onto onto-name lines)
   "Keep a rebase whose todo list needs editing, checked out at ONTO."
-  (setq ngit-rebase-todo-kept t)
   (when lines (ngit-rebase-write repo "dropped" ""))
   (let ((old (ngit-resolve-ref repo "HEAD")))
     (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo onto) "rebase-start")
     (ngit--reset-hard repo (ngit-seq-tree repo onto) onto)
+    (setq ngit-rebase-todo-kept t)
     (ngit--write-ref repo "ORIG_HEAD" (ngit-rebase-value repo "orig-head")
                      (ngit-resolve-ref repo "ORIG_HEAD") nil)
     (ngit--switch-write-head repo nil onto old

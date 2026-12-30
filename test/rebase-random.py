@@ -319,6 +319,9 @@ def main():
                     ["--apply", "-C", "2", "--no-keep-empty"],
                     ["--apply", "--keep-base", "--reapply-cherry-picks"],
                     ["--whitespace=nowarn", "--reschedule-failed-exec"],
+                    ["--apply", "--merge", "--empty=ask"],
+                    ["--apply", "-i", "--empty=ask"],
+                    ["--whitespace=fix", "--ignore-whitespace", "--empty=bogus"],
                 )
                 opts = combos[cases // 32 % len(combos)]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
