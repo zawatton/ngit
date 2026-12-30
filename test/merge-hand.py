@@ -835,6 +835,8 @@ def cases():
                ("merge", "--no-edit", "side"))
     yield Case("tree-subtree-scores-shared-directory", "subtree-with-shared-directory",
                ("merge-tree", "-Xsubtree=dir", "--merge-base=base", "main", "side"))
+    yield Case("revert-empty-status-from-subdirectory", "dirty",
+               ("revert", "--no-edit", "clean"), subdirectory="sub")
     yield Case("am-empty-patch-status", "am-empty-patch", ("status",))
     yield Case("am-empty-patch-status-without-hints", "am-empty-patch",
                ("-c", "advice.statusHints=false", "status"))

@@ -292,6 +292,13 @@ COMMITTER is nil unless it takes the author's date."
 (defvar ngit-rebase-step-name nil
   "The todo command being picked, for its reflog message.")
 
+(defvar ngit--invocation-directory)
+
+(defun ngit-seq-status (repo)
+  "Print long status relative to the worktree root during replay."
+  (let ((ngit--invocation-directory (ngit-repo-toplevel repo)))
+    (ngit-cmd-status repo '("--long"))))
+
 (defun ngit-seq-commit (repo hex action message &optional quiet rebase continued template replay-tree)
   "Commit the current index, preserving the picked author and date."
   (catch 'ngit-seq-commit-result
@@ -392,7 +399,7 @@ COMMITTER is nil unless it takes the author's date."
         (throw 'ngit-seq-commit-result 1)))
     (if (and continued (equal tree (ngit-seq-tree repo head)))
         (progn
-          (ngit-cmd-status repo '("--long"))
+          (ngit-seq-status repo)
           (when (equal action "cherry-pick")
             (ngit-native-write-stderr
              (concat ngit-seq-empty-advice "cherry-pick --skip'\n")))
@@ -589,7 +596,7 @@ when the command fails before committing; return 2."
         (ngit--merge-write repo "COMMIT_EDITMSG" message)
         (if rebase
             (ngit-rebase-stop-empty repo)
-          (ngit-cmd-status repo '("--long"))
+          (ngit-seq-status repo)
           (when revert (ngit-seq-remove repo "REVERT_HEAD"))
           (unless revert
             (ngit-native-write-stderr (concat ngit-seq-empty-advice "cherry-pick --skip'\n"))))
@@ -617,7 +624,7 @@ when the command fails before committing; return 2."
     (setq ngit--out nil)
     (with-temp-buffer
       (let ((standard-output (current-buffer)))
-        (ngit-cmd-status repo '("--long"))
+        (ngit-seq-status repo)
         (ngit--flush)
         (setq text (buffer-string))))
     (setq ngit--out outer)
