@@ -3575,6 +3575,7 @@
 (defconst ngit-cli--captured-usage-streams
   '(
     ("daemon" . stderr)
+    ("ls-remote" . stdout)
     ("am" . stderr)
     ("apply" . stdout)
     ("format-patch" . stdout)
