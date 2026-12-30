@@ -72,6 +72,20 @@ def fixture(root, name):
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", branch)
 
+    if name.startswith("merge-file"):
+        write(repo, "current file", b"begin\nours\nend\n")
+        write(repo, "base file", b"begin\nbase\nend\n")
+        write(repo, "other file", b"begin\ntheirs\nend\n")
+        write(repo, "sub/base", b"before\none\nmiddle\ntwo\nafter\n")
+        write(repo, "sub/current", b"before\nupdated one\nmiddle\ntwo\nafter\n")
+        write(repo, "sub/other", b"before\none\nmiddle\nupdated two\nafter\n")
+        write(repo, "binary", b"base\0data")
+        write(repo, "empty", b"")
+        if name == "merge-file-driver":
+            write(repo, ".gitattributes", b"* merge=custom\n")
+            git(repo, "config", "merge.default", "custom")
+            git(repo, "config", "merge.custom.driver", "exit 79")
+            git(repo, "config", "merge.custom.name", "Hand driver")
     if name in ("conflict", "resolved"):
         git(repo, "config", "rerere.enabled", "true")
         git(repo, "merge", "--no-edit", "side", allow=(1,))
@@ -124,6 +138,36 @@ RERERE_STATES = (
 )
 
 
+MERGE_FILE_OPTIONS = (
+    (), ("-p",), ("--stdout",), ("--no-stdout",), ("--std",), ("--no-st",),
+    ("--diff3",), ("--no-diff3",), ("--zdiff3",), ("--no-zdiff3",),
+    ("--ours",), ("--no-ours",), ("--theirs",), ("--no-theirs",), ("--union",),
+    ("--no-union",), ("--union", "--ours"), ("--ours", "--theirs"),
+    ("--diff3", "--zdiff3"), ("--zdiff3", "--no-zdiff3"),
+    ("--diff-algorithm=myers",), ("--diff-algorithm", "minimal"),
+    ("--diff-algorithm", "patience"), ("--diff-algorithm", "histogram"),
+    ("--diff-algorithm", "unknown"), ("--no-diff-algorithm",), ("--diff",),
+    ("--marker-size=10",), ("--marker-size", "1"), ("--marker-size=0",),
+    ("--marker-size=-2",), ("--marker-size=foo",), ("--no-marker-size",),
+    ("--marker-size",), ("-q",), ("--quiet",), ("--no-quiet",),
+    ("-L", "left name"), ("-Lleft", "-Lbase", "-Lright"),
+    ("-L", "", "-L", "ancêtre", "-L", "two\twords"),
+    ("-Lone", "-Ltwo", "-Lthree", "-Lfour"), ("-L", "--"),
+    ("--no-object-id",), ("--object-id",), ("--obj",),
+    ("--bogus",), ("-z",), ("-h",), ("--help-all",), ("--",),
+)
+MERGE_FILE_PATHS = (
+    (), ("current file",), ("current file", "base file"),
+    ("current file", "base file", "other file", "extra"),
+    ("missing/current", "base file", "other file"), ("current file", "missing", "other file"),
+    ("current file", "base file", "missing"), ("current file", "base file", "binary"),
+    ("binary", "base file", "other file"), ("current file", "binary", "other file"),
+    ("empty", "base file", "other file"), ("current file", "empty", "other file"),
+    ("current file", "base file", "empty"), ("current file", "sub", "other file"),
+    ("current file", "base file", "current file"), ("-", "base file", "other file"),
+)
+
+
 def cases():
     for index, (setting, args) in enumerate(product((None, "true", "false"), RERERE_CONTROLS), 1):
         setup = (("config", "rerere.enabled", setting),) if setting is not None else ()
@@ -133,6 +177,19 @@ def cases():
                    subdirectory=subdirectory)
 
 
+    files = ("current file", "base file", "other file")
+    for index, args in enumerate(MERGE_FILE_OPTIONS, 1):
+        yield Case(f"merge-file-option-{index:02d}", "merge-file-driver", ("merge-file", *args, *files))
+    for index, paths in enumerate(MERGE_FILE_PATHS, 1):
+        yield Case(f"merge-file-path-{index:02d}", "merge-file", ("merge-file", *paths))
+    yield Case("merge-file-subdirectory", "merge-file", ("merge-file", "current", "base", "other"),
+               subdirectory="sub")
+    yield Case("merge-file-object-stdout", "merge-file", ("merge-file", "--object-id", "-p",
+               "@blob:current file", "@blob:base file", "@blob:other file"))
+    yield Case("merge-file-object-result", "merge-file", ("merge-file", "--object-id", "--ours",
+               "@blob:current file", "@blob:base file", "@blob:other file"))
+
+
 def compare(case, template, base, ngit):
     sides = []
     for name, executable in (("git", "git"), ("ngit", ngit)):
@@ -140,7 +197,9 @@ def compare(case, template, base, ngit):
         shutil.copytree(template, repo, symlinks=True)
         for setup in case.setup:
             git(repo, *setup)
-        result = run([executable, *case.args], repo / case.subdirectory, case.stdin)
+        args = [git(repo, "hash-object", "-w", word[6:]).strip().decode("ascii")
+                if word.startswith("@blob:") else word for word in case.args]
+        result = run([executable, *args], repo / case.subdirectory, case.stdin)
         sides.append((result, snapshot(repo)))
 
     (expected, before), (actual, after) = sides
