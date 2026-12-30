@@ -915,9 +915,9 @@ then lets a repository of another format go on."
                (not (if v2
                         (member "filter" (split-string (or (cdr (assoc "fetch" (nth 1 adv))) "") " " t))
                       (assoc "filter" (ngit-tr--capabilities (nth 1 adv))))))
-      (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n")
-      ;; Git repeats it when it builds a v0 request.
-      (unless (or v2 (not ngit-tr--clone))
+      ;; Legacy negotiation checks the capability both before and while
+      ;; constructing its request.
+      (dotimes (_ (if v2 1 2))
         (ngit-native-write-stderr "warning: filtering not recognized by server, ignoring\n"))
       (setq ngit-tr--filter nil))
     (when (and ngit-tr--filter v2)
