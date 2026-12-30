@@ -1143,8 +1143,7 @@ when the command fails before committing; return 2."
     (when (ngit-rebase-value repo "verbose")
       (ngit--emit-stat
        (ngit--stat-entries
-        repo (ngit-detect-renames
-              (ngit-diff-trees repo (ngit-seq-tree repo original) (ngit-seq-tree repo head))))))
+        repo (ngit-diff-trees repo (ngit-seq-tree repo original) (ngit-seq-tree repo head)))))
     (ngit-rebase-delete-labels repo)
     (ngit-rebase-finish-autostash repo)
     (let ((quiet (ngit-rebase-value repo "quiet"))
