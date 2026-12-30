@@ -777,7 +777,8 @@ TRIVIAL stops at the first file-level merge."
       (pcase-dolist (`(,path ,mode ,text) conflicts)
         (ngit--checkout-leading-dirs repo path)
         (ngit-write-file (expand-file-name (decode-coding-string path 'utf-8) top)
-                         text nil nil (if (= mode #o100755) #o777 #o666))))))
+                         text nil nil (ngit-native-creation-mode
+                               (if (= mode #o100755) #o777 #o666)))))))
 
 (defun ngit-octopus--report-staged (staged)
   (ngit--emit "Error: Your local changes to the following files would be overwritten by merge\n"

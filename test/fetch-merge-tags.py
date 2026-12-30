@@ -100,6 +100,9 @@ git switch -q div; git remote remove two; git remote remove origin | pull
 : | pull nosuch
 : | pull --rebase nosuch
 : | pull origin nosuch
+: | pull --dry-run
+: | pull --dry-run origin main
+: | pull --dry-run --rebase origin side
 git switch -q div; git config branch.div.merge refs/heads/main | pull origin
 git switch -q div; git config branch.div.remote origin | pull origin
 git switch -q div; git config pull.rebase true | pull

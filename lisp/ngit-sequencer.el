@@ -1235,7 +1235,10 @@ when the command fails before committing; return 2."
               (unless (equal actual original)
                 (ngit--die-with 1 "error: update_ref failed for ref '%s': cannot lock ref '%s': is at %s but expected %s\nerror: could not update %s"
                                 ref ref actual original ref))
-              (setq input (ngit-ref-prepare repo (list (list original head ref)) nil (list lock)))
+              (setq input (ngit-ref-prepare
+                           ;; am's caller does not name the old value.
+                           repo (list (list (unless ngit-rebase-apply-backend original) head ref))
+                           nil (list lock)))
               (ngit-commit-lock lock (concat head "\n"))
               (setq lock nil)
               (unless (equal original head)
@@ -1259,6 +1262,9 @@ when the command fails before committing; return 2."
                          (ngit-diff-trees repo (ngit-seq-tree repo original)
                                           (ngit-seq-tree repo head))))))
     (ngit-rebase-delete-labels repo)
+    (when ngit-rebase-apply-backend
+      (ngit-seq-remove repo "REBASE_HEAD")
+      (ngit-seq-remove repo "AUTO_MERGE"))
     (ngit-rebase-finish-autostash repo)
     (let ((quiet (ngit-rebase-value repo "quiet"))
           (refs (ngit-seq-read repo "rebase-merge/update-refs")))
@@ -1268,9 +1274,8 @@ when the command fails before committing; return 2."
       (when refs
         (require 'ngit-rebase-todo)
         (ngit-rebase-todo-finish-refs repo))
-      (when ngit-rebase-apply-backend
-        (ngit-seq-remove repo "REBASE_HEAD")
-        (when apply-ref (ngit-seq-remove repo "rebase-apply")))
+      (when (and ngit-rebase-apply-backend apply-ref)
+        (ngit-seq-remove repo "rebase-apply"))
       (ngit-seq-remove repo "rebase-merge"))
     0))
 
@@ -1818,8 +1823,10 @@ A signing failure also puts it back after staging the replayed changes."
         ;; Walking comments left by an edited todo clears the previous stop.
         (when (and todo (not (equal todo "")) (null lines))
           (ngit-seq-remove repo "REBASE_HEAD"))
-        (let ((status (ngit-rebase-run repo lines)))
-          (when (and (equal control "--skip") (eql status 0)
+        (let* ((autostash (ngit-rebase-value repo "autostash"))
+               (status (ngit-rebase-run repo lines)))
+          ;; Applying the autostash records an AUTO_MERGE of its own.
+          (when (and (equal control "--skip") (eql status 0) (not autostash)
                      (not (seq-some
                            (lambda (line)
                              (and (string-match-p
@@ -2479,7 +2486,6 @@ A signing failure also puts it back after staging the replayed changes."
                   (when pick-line
                     (ngit-rebase-write repo "rewritten-pending"
                                        (concat (ngit-rebase-command-hex pick-line) "\n")))))))
-          (ngit-seq-remove repo "REBASE_HEAD")
           (let ((ngit-convert-filter-revision (cons nil base)))
             (ngit--reset-hard repo (ngit-seq-tree repo base) base))
           ;; Only a replayed pick ends a merge which waited for its commit.
@@ -2490,7 +2496,7 @@ A signing failure also puts it back after staging the replayed changes."
           (unless (and (equal branch "HEAD") (equal base old)
                        (not (string-prefix-p "ref: " (or (ngit-read-ref repo "HEAD") ""))))
             (ngit--switch-write-head repo nil base old (concat (ngit-rebase-action) " (start): checkout " onto-name) old))
-          (when apply-backend (ngit-seq-remove repo "AUTO_MERGE"))
+          (when apply-backend (ngit-seq-remove repo "REBASE_HEAD"))
           (setq started t)
           (ngit-hook-run repo "post-checkout" (list old base "1"))
           (let ((ngit-rebase-apply-backend apply-backend)

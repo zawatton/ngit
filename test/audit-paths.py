@@ -159,7 +159,7 @@ def early_exit_probe(repo, env):
         "  (push (vector \"file\" '(nodir literal) \"\" '((\"wanted\" . set))) pats)\n"
         "  (fset 'ngit-pattern-match-p (lambda (&rest args) (setq audit-count (1+ audit-count)) (apply matcher args)))\n"
         "  (fset 'ngit-attr-stack (lambda (&rest _)\n"
-        "    (ngit--attr-make-stack nil (vector pats nil '(\"wanted\" \"other\")) nil)))\n"
+        "    (ngit--attr-make-stack nil (vector pats nil '(\"wanted\" \"other\") nil) nil)))\n"
         "  (dolist (st (ngit-attrs nil \"file\" '(\"wanted\")))\n"
         "    (princ (format \"file: %s: %s\\n\" (car st) (cdr st))))\n"
         "  (princ (format \"matches=%d\\n\" audit-count)))\n"

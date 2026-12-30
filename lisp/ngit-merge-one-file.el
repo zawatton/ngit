@@ -45,7 +45,8 @@
            (fresh (and entry (not untouched) (ngit-checkout-entry repo entry nil text))))
       (when (and (not ok) text)
         (let ((top (ngit-repo-toplevel repo))
-              (mode (if (= (string-to-number (nth 5 args) 8) #o100755) #o777 #o666)))
+              (mode (ngit-native-creation-mode
+                     (if (= (string-to-number (nth 5 args) 8) #o100755) #o777 #o666))))
           (ngit-wt-setup (ngit-repo-toplevel repo))
           (ngit--checkout-leading-dirs repo path)
           (ngit-write-file (expand-file-name (decode-coding-string path 'utf-8) top)

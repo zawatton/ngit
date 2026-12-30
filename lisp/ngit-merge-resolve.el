@@ -42,14 +42,25 @@
 
 (defun ngit-merge-resolve-porcelain (repo head remote bases xopts try-trivial &optional quiet)
   "Run resolve, optionally attempting a trivial in-index merge first."
-  (let ((base-trees (mapcar (lambda (commit) (ngit-unhex (ngit--c-tree commit))) bases)))
+  (let ((base-trees (mapcar (lambda (commit) (ngit-unhex (ngit--c-tree commit))) bases))
+        options)
     (or (and try-trivial (= (length base-trees) 1)
              (ngit-merge-resolve-trivial repo head remote (car base-trees) quiet))
         (cond
-         (xopts
-          (ngit-merge--resolve-option-error (car xopts))
+         ;; The strategy hands its options to read-tree.
+         ((and xopts (eq (setq options (ngit-read-tree-resolve-options xopts)) :invalid))
           (list :strategy-failed t))
          ((not bases) (list :strategy-failed t))
+         ((and (or (alist-get 'debug options) (alist-get 'output options))
+               (/= 0 (ngit-read-tree-resolve-output
+                      repo xopts (ngit--c-hex (car bases)) head remote)))
+          (list :strategy-failed t))
+         ;; These leave the index as it was, so the result is our side.
+         ((or (alist-get 'dry options) (alist-get 'debug options) (alist-get 'output options))
+          (ngit--emit "Trying simple merge.\n")
+          (let ((ours (ngit--switch-tree repo head)))
+            (plist-put (ngit-merge-trees repo ours ours ours "HEAD" "HEAD")
+                       :keep-auto-merge t)))
          (t (ngit-merge-resolve-try repo head remote base-trees))))))
 
 (defun ngit-merge-resolve--usage ()

@@ -620,7 +620,14 @@ then lets a repository of another format go on."
               (ngit-tr--adopt-format offer 2))
             (list (nreverse refs) caps 2)))
       (when (equal (car lines) "version 1") (setq lines (cdr lines)))
-      (append (ngit-tr--v0-refs lines)
+      (append (condition-case err
+                  (ngit-tr--v0-refs lines)
+                (ngit-fatal
+                 ;; The message already holds the line of a server that
+                 ;; loses its client while it waits for wants.
+                 (unless (or receive (and (fboundp 'ngit-http-p) (ngit-http-p conn)))
+                   (ngit-transport-abort conn))
+                 (signal (car err) (cdr err))))
               (list 0 (seq-filter (lambda (line) (string-prefix-p "shallow " line)) lines))))))
 
 (defun ngit-tr--short (ref)
@@ -960,7 +967,8 @@ then lets a repository of another format go on."
                           (when (and (not stateless) (= ngit-hash-raw 32))
                             " object-format=sha256")
                           (when (assoc "agent" caps)
-                            (concat " agent=" (if stateless ngit-tr--http-agent ngit-tr--agent))))))
+                            (concat " agent=" (if stateless (or (getenv "GIT_USER_AGENT") ngit-tr--http-agent)
+                                         ngit-tr--agent))))))
                      "\n")) parts)
       (setq first nil))
     (when (or ngit-tr--shallow-oids (ngit-tr--deepening-p))
@@ -1976,6 +1984,10 @@ then lets a repository of another format go on."
             ;; earlier protocol error.  Do not publish refs or run checkout
             ;; hooks after a failed transport.
             (when conn
+              ;; A legacy server waits for wants after its advertisement.
+              (when (and (/= (nth 2 adv) 2) (or copied (null wants))
+                         (not (ngit-tr--inline-p conn)))
+                (ngit-transport-write conn "0000"))
               (ngit-tr--finish-write conn)
               (let ((status (ngit-tr--close conn)))
                 (setq conn nil)
@@ -2887,7 +2899,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                      ;; An upload-pack still waiting for wants can report an
                      ;; EOF of its own while we close the connection.
                      (ngit-native-write-stderr (concat (cadr err) "\n"))
-                     (ngit--die-with (or (nth 2 err) 128) ""))))
+                     ;; Without a status, pull still reports a failed fetch.
+                     (signal 'ngit-fatal (cons "" (cddr err))))))
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
                        (seq-some (lambda (item) (and (nth 2 item) (not (nth 5 item)))) mapping)))
@@ -3039,7 +3052,8 @@ A tag that is only the source of a refspec is still followed, as in git."
             (setq mapping
                   (mapcar (lambda (item)
                             (if (and (nth 4 item)
-                                     (or dry-run (not (string-prefix-p "refs/heads/" (car item))))
+                                     (not dry-run)
+                                     (not (string-prefix-p "refs/heads/" (car item)))
                                      (not (and (ngit-object-exists-p repo (ngit-unhex (nth 1 item)))
                                                (ngit-peel repo (nth 1 item) 'commit t))))
                                 (append (seq-take item 4) (list nil) (nthcdr 5 item))
@@ -3352,7 +3366,10 @@ A tag that is only the source of a refspec is still followed, as in git."
           (ngit-tr--pull-rebasing rebase) (ngit-tr--pull-fork nil)
           (ngit-tr--pull-rebase-mode (and (memq rebase '(merges interactive))
                                          (not (equal ff-option "--ff-only")) rebase)))
-      (let ((status
+      (let ((dry-run (equal (seq-find (lambda (arg) (member arg '("--dry-run" "--no-dry-run")))
+                                      fetch-args)
+                            "--dry-run"))
+            (status
              (condition-case err
                  (let ((ngit-tr--parser-command "pull"))
                    (ngit-cmd-fetch repo (nreverse fetch-args)))
@@ -3360,8 +3377,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                (ngit-fatal
                 (ngit--die-with (or (nth 2 err) 1)
                                 "%s" (cadr err))))))
-        (if (or (/= status 0) (and ngit-tr--merge-heads (not (ngit-resolve-ref repo "HEAD"))))
-            (if (/= status 0) status
+        (if (or dry-run (/= status 0)
+                (and ngit-tr--merge-heads (not (ngit-resolve-ref repo "HEAD"))))
+            (if (or dry-run (/= status 0)) status
               (when (cdr ngit-tr--merge-heads)
                 (ngit--die "fatal: Cannot merge multiple branches into empty head."))
               (require 'ngit-pull-unborn)

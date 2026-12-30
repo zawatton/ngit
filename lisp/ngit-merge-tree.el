@@ -443,6 +443,15 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                     (if (and ngit-merge-recursive-order (not b))
                         (append (aref rec 6) conflict progress)
                       (append (aref rec 6) progress conflict))))))
+         ;; A deletion wins over a change that disappears once both files
+         ;; are normalized.
+         ((and ngit-merge-renormalize b (not (and o th))
+               (let ((remaining (or o th)))
+                 (and remaining (= (aref b 2) (aref remaining 2))
+                      (= (logand (aref b 2) #o170000) #o100000)
+                      (equal (ngit-merge--blob repo path b)
+                             (ngit-merge--blob repo path remaining)))))
+          (aset rec 4 nil))
          ((or o th)
           (let* ((modified (if o ours-label theirs-label))
                  (deleted (if o theirs-label ours-label))

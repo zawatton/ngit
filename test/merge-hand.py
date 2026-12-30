@@ -4,6 +4,7 @@ import argparse
 from dataclasses import dataclass
 from itertools import combinations, product
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -764,6 +765,8 @@ def snapshot(repo, linked):
             data = path.read_bytes()
             if linked and relative in ("linked/.git", ".git/worktrees/linked/gitdir"):
                 data = data.replace(os.fsencode(repo), b"<repo>")
+            # Git picks random names for its temporary files.
+            data = re.sub(rb"\.merge_file_\w{6}", b".merge_file_XXXXXX", data)
             result[relative] = ("file", mode, data)
     return result
 
