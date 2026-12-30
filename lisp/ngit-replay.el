@@ -16,6 +16,25 @@
     (if diagnostic (ngit-native-write-stderr (concat diagnostic text)) (princ text)))
   129)
 
+(defun ngit-replay--option-value-error (option)
+  (ngit-native-write-stderr (format "error: option `%s' requires a value\n" option))
+  129)
+
+(defun ngit-replay--range-error (repo range)
+  "Signal Git's ambiguous-range diagnostic for invalid RANGE endpoints."
+  (let ((parts (split-string range "\\.\\.\\.?" nil)) bad)
+    (when (> (length parts) 1)
+      (dolist (part parts)
+        (unless (or (string= part "") (ngit-rev-try repo part))
+          (setq bad part)))
+      (when bad
+        (ngit--die-with
+         128
+         (concat "fatal: ambiguous argument '%s': unknown revision or path not in the working tree\n"
+                 "Use '--' to separate paths from revisions, like this:\n"
+                 "'git <command> [<revision>...] -- [<file>...]'")
+         range)))))
+
 (defun ngit-replay--rewrite (repo commits base)
   "Replay COMMITS in order on BASE and return (NEW-TIP . MAP).
 MAP maps original commit ids to rewritten ids.  No ref or worktree is
@@ -71,8 +90,7 @@ changed; only commit and merge objects are written."
             (throw 'ngit-replay-exit (ngit-replay--usage)))
           (unless args
             (throw 'ngit-replay-exit
-                   (ngit-replay--usage (format "error: option `%s' requires a value\n"
-                                               (substring arg 2)))))
+                   (ngit-replay--option-value-error (substring arg 2))))
           (setq mode arg target (pop args)))
          ((string-match "\\`--\\(onto\\|advance\\)=\\(.+\\)\\'" arg)
           (when mode (throw 'ngit-replay-exit (ngit-replay--usage)))
@@ -88,6 +106,7 @@ changed; only commit and merge objects are written."
     (when (and contained (not (equal mode "--onto")))
       (ngit--die-with 128 "fatal: options '%s' and '--contained' cannot be used together"
                       mode))
+    (dolist (range ranges) (ngit-replay--range-error repo range))
     (let* ((commits (ngit-seq-commits repo ranges nil "replay"))
            (start (if (equal mode "--onto")
                       (ngit-seq-resolve repo target)
@@ -104,7 +123,12 @@ changed; only commit and merge objects are written."
        (contained
         (dolist (row (ngit-list-refs repo nil nil))
           (let* ((ref (car row)) (old (cadr row)) (new (cdr (assoc old mapping))))
-            (when new (princ (format "update %s %s %s\n" ref new old)))))))
+            (when new (princ (format "update %s %s %s\n" ref new old))))))
+       ((let* ((raw (ngit-read-ref repo "HEAD"))
+               (ref (and raw (string-prefix-p "ref: " raw) (substring raw 5)))
+               (old (and ref (ngit-resolve-ref repo ref)))
+               (new (and old (cdr (assoc old mapping)))))
+          (when new (princ (format "update %s %s %s\n" ref new old))))))
       0))))
 
 (provide 'ngit-replay)
