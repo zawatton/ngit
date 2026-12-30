@@ -2308,10 +2308,12 @@ TODO is the list as it was before LINE was taken from it."
                                      (ngit-rebase-todo-display repo todo-lines t t)
                                    (ngit-rebase-lines todo-lines)))
               (ngit-rebase-write repo "msgnum" (format "%d\n" (length done)))
-              ;; The picks passed over are part of the chain that follows.
+              ;; The last fast-forwarded pick belongs to the following fixup chain.
               (when (and todo-lines (string-match-p "\\`\\(squash\\|fixup\\) " (car todo-lines)))
-                (ngit-rebase-write repo "rewritten-pending"
-                                   (concat (ngit-rebase-command-hex (car done)) "\n")))))
+                (let ((pick-line (seq-find (lambda (line) (string-prefix-p "pick " line)) done)))
+                  (when pick-line
+                    (ngit-rebase-write repo "rewritten-pending"
+                                       (concat (ngit-rebase-command-hex pick-line) "\n")))))))
           (ngit-seq-remove repo "REBASE_HEAD")
           (let ((ngit-convert-filter-revision (cons nil base)))
             (ngit--reset-hard repo (ngit-seq-tree repo base) base))
