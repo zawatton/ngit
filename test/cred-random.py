@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """Compare the implemented credential CLI slice with Git.
 
-Usage: cred-random.py NGIT [--seeds S[,S2|A-B]] [--seconds N] [--keep]
+Usage: cred-random.py NGIT [--seeds S[,S2|A-B]] [--seconds N] [--workers N] [--keep]
 """
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import os
 import random
 import shutil
 import stat
 import subprocess
-import sys
 import time
 
 
 def command(argv, cwd, env, data=b""):
-    return subprocess.run([sys.executable, "/tmp/reap.py", *argv], cwd=cwd,
+    return subprocess.run(argv, cwd=cwd,
                           env=env, input=data, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=20, check=False)
 
@@ -34,6 +34,12 @@ def one_seed(seed, ngit, keep, count):
     env = dict(os.environ, HOME=home, GIT_CONFIG_GLOBAL="/dev/null",
                GIT_CONFIG_NOSYSTEM="1", LC_ALL="C", GIT_PAGER="cat",
                GIT_TERMINAL_PROMPT="0", NGIT_NO_IMAGE="1")
+    for key in tuple(env):
+        if key.startswith("GIT_CONFIG_") and key not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"):
+            del env[key]
+    for key in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+                "GIT_CONFIG", "GIT_EXEC_PATH", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        env.pop(key, None)
     helper = os.path.join(top, "helper")
     with open(helper, "w", encoding="utf-8") as stream:
         stream.write("#!/bin/sh\nif [ \"$1\" = get ]; then\n"
@@ -77,9 +83,26 @@ def one_seed(seed, ngit, keep, count):
     git = shutil.which("git")
     if not git:
         raise RuntimeError("git not found in PATH")
+    askpass = os.path.join(top, "askpass")
+    with open(askpass, "w", encoding="utf-8") as stream:
+        stream.write("#!/bin/sh\ncase \"$1\" in\n"
+                     "  \"Username for \"*) printf 'ask-user\\n';;\n"
+                     "  \"Password for \"*) printf 'made-up-askpass\\n';;\n"
+                     "  *) exit 1;;\nesac\n")
+    os.chmod(askpass, 0o700)
+    prompt_sources = [
+        (["-c", "core.askPass=/nonexistent"], {"GIT_ASKPASS": askpass}),
+        (["-c", "core.askPass=" + askpass], {"SSH_ASKPASS": "/nonexistent"}),
+        ([], {"SSH_ASKPASS": askpass}),
+        (["-c", "credential.interactive=false"], {"GIT_ASKPASS": askpass}),
+        ([], {}),
+    ]
+    options, prompt_env = rng.choice(prompt_sources)
+    cases.append((options + ["credential", "fill"], b"url=https://askpass.invalid/r\n\n"))
     for number, (args, data) in enumerate(cases, 1):
-        expected = command([git, *args], top, env, data)
-        actual = command([ngit, *args], top, env, data)
+        case_env = dict(env, **prompt_env) if number == len(cases) else env
+        expected = command([git, *args], top, case_env, data)
+        actual = command([ngit, *args], top, case_env, data)
         if (expected.returncode, expected.stdout, expected.stderr) != (
                 actual.returncode, actual.stdout, actual.stderr):
             failures += 1
@@ -260,6 +283,7 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=12)
+    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     seeds = []
@@ -270,18 +294,32 @@ def main():
         print("0 cases; provide at least one seed and a positive --cases")
         return 1
     ngit = os.path.abspath(args.ngit)
-    start = time.monotonic()
-    total = failed = n = 0
-    while n < len(seeds) or args.seconds:
-        if args.seconds and time.monotonic() - start >= args.seconds:
-            break
-        seed = seeds[n] if n < len(seeds) else seeds[-1] + n - len(seeds) + 1
-        cases, bad = one_seed(seed, ngit, args.keep, args.cases)
-        n += 1
-        total += cases
-        failed += bad
-        if n >= len(seeds) and not args.seconds:
-            break
+    if args.workers < 1:
+        parser.error("--workers must be positive")
+    deadline = time.monotonic() + args.seconds if args.seconds else None
+    total = failed = n = submitted = 0
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        pending = {}
+        while True:
+            while len(pending) < args.workers:
+                if deadline is not None:
+                    if time.monotonic() >= deadline:
+                        break
+                elif submitted >= len(seeds):
+                    break
+                seed = seeds[submitted] if submitted < len(seeds) else seeds[-1] + submitted - len(seeds) + 1
+                pending[pool.submit(one_seed, seed, ngit, args.keep, args.cases)] = seed
+                submitted += 1
+            if not pending:
+                break
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                seed = pending.pop(future)
+                cases, bad = future.result()
+                n += 1
+                total += cases
+                failed += bad
+                print(f"seed={seed} cases={cases} differences={bad}", flush=True)
     print("%d seeds, %d cases, %d differences" % (n, total, failed))
     return int(not total or bool(failed))
 

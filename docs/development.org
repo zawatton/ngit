@@ -147,7 +147,8 @@ networking disabled and image pulls disabled.
   names their command (=ngit-main--lazy-modules=).
 - =lisp/ngit-cred.el= is the cold entry point for the credential plumbing
   command; helper execution and credential policy live in
-  =lisp/ngit-credential.el=.
+  =lisp/ngit-credential.el=. The prompt module =lisp/ngit-credential-prompt.el=
+  loads when configured helpers leave the credential incomplete.
 - =lisp/ngit-commit.el= — commit: index refresh, -a, COMMIT_EDITMSG,
   commit object, ref and reflog updates, the summary (shortstat, create/
   delete/rename/mode lines), local time zone from TZif files.

@@ -235,6 +235,21 @@ def main(mode):
                     git("config", "--global", "http.sslCAInfo", auth.ca_file)
                     git("config", "--global", "http.extraHeader", "X-Fixture: yes")
                     args=[]
+                    prompt_url = auth.url("repo.git")
+                    askpass = root / "askpass"
+                    askpass.write_text(
+                        "#!/bin/sh\ncase \"$1\" in\n"
+                        "  \"Username for \"*) printf '%s\\n' alice;;\n"
+                        "  \"Password for \"*) printf '%s\\n' password;;\n"
+                        "  *) exit 1;;\nesac\n")
+                    askpass.chmod(0o700)
+                    for extra in ([], ["-c", "http.proactiveAuth=basic"]):
+                        prompt_args = ["-c", "core.askPass=" + str(askpass), *extra,
+                                       "ls-remote", prompt_url]
+                        expected = run(["git", *prompt_args])
+                        auth.requests.clear()
+                        check("askpass " + (extra[-1] if extra else "after challenge"),
+                              prompt_args, expected=expected)
                     aurl=auth.url("repo.git").replace("://","://alice:password@")
                     expected = run(["git"]+args+["ls-remote",aurl])
                     auth.requests.clear()

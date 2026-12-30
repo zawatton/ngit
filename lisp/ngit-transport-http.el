@@ -685,17 +685,12 @@
               (dolist (entry (list (cons 10002 url)
                                   (cons 10018 "ngit/0 smart-http")
                                   (cons 10065 (or (getenv "GIT_SSL_CAINFO")
-                                                 (ngit-config-get (aref state 0) "http.sslCAInfo")))
-                                  (cons 10173 (and (not custom-auth) (ngit-credential--complete context)
-                                                   (cdr (assoc "username" (aref context 1)))))
-                                  (cons 10174 (and (not custom-auth) (ngit-credential--complete context)
-                                                   (cdr (assoc "password" (aref context 1)))))))
+                                                 (ngit-config-get (aref state 0) "http.sslCAInfo")))))
                 (when (cdr entry)
                   (let ((owner (ngit-http--string (cdr entry))))
                     (push owner owners)
                     (ngit-http--set handle (car entry) (nl-ffi-memory-address owner)))))
-              (setq used (and (not custom-auth) (ngit-credential--complete context)))
-              (ngit-http--set handle 107 1) ; CURLAUTH_BASIC; separate decoded fields.
+              (setq used (and (not custom-auth) (ngit-http--authorization context)))
               (ngit-http--set handle 10001 body)
               (ngit-http--set handle 10029 head)
               (when (ngit-windows-p)
@@ -705,6 +700,7 @@
                 (ngit-http--set handle 20079 (ngit-win-symbol "ucrtbase.dll" "fwrite"))
                 (ngit-http--set handle 20012 (ngit-win-symbol "ucrtbase.dll" "fread")))
               (dolist (value (append (aref state 6)
+                                    (when used (list (concat "Authorization: " used)))
                                     (if post
                                         (list (concat "Content-Type: application/x-" (aref state 2) "-request")
                                               (concat "Accept: application/x-" (aref state 2) "-result")
@@ -751,12 +747,14 @@
                       (aset state 7 (ngit-credential-create (aref state 0)
                                      (substring (car next) 0 (- (length (car next)) (length suffix)))))
                       (setq challenged nil))
+                    (aset state 1 (substring (car next) 0 (- (length (car next)) (length suffix))))
                     (setq url (car next) redirects (1+ redirects))))
                  ((= status 401)
                   (when used (ngit-credential-reject context))
                   (when (or used custom-auth post challenged)
-                    (ngit-transport--fail "fatal: HTTP server returned status 401"))
+                    (ngit-http--status-error state status post))
                   (setq challenged t)
+                  (ngit-credential-set-challenges context headers)
                   (ngit-credential-fill context))
                  ((/= status 200) (ngit-transport--fail "fatal: HTTP server returned status %d" status))
                  (t
@@ -937,10 +935,22 @@
          ;; version, wire cache, scoped config, original origin, probe Expect.
          (state (vector repo base service nil nil nil (when (ngit-windows-p) (ngit-http--headers repo)) (ngit-credential-create repo url) 0
                         (ngit-transport-protocol-version repo service)
-                        (vector nil) (unless (ngit-windows-p) (ngit-http--config repo url))
+                        (vector nil) (ngit-http--config repo url)
                         (nth 1 parts) nil))
          (conn (vector ngit-transport--tag 0 -1 -1 nil nil state)) success)
     (unless (ngit-windows-p) (aset state 6 (ngit-http--extra (aref state 11))))
+    (let ((mode (ngit-http--text (aref state 11) "proactiveauth")))
+      (cond
+       ((member mode '("auto" "basic"))
+        (unless (seq-some (lambda (header)
+                            (equal (ngit-http--header-name header) "authorization"))
+                          (aref state 6))
+          (when (equal mode "auto")
+            (aset (aref state 7) 1
+                  (cons '("capability[]" . "authtype") (aref (aref state 7) 1))))
+          (ngit-credential-fill (aref state 7))))
+       ((and mode (not (equal mode "none")))
+        (ngit-native-write-stderr "warning: Unknown value for http.proactiveauth\n"))))
     (unwind-protect
         (progn
           (let* ((suffix (concat "/info/refs?service=" service))

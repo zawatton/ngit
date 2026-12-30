@@ -295,12 +295,12 @@ Use =ngit remote set-url origin URL= if =origin= exists.
 SSH uses your SSH configuration and =GIT_SSH_COMMAND= / =core.sshCommand=.
 Set up your SSH key or agent before using an SSH remote.
 
-HTTPS supports noninteractive Basic credentials, Git-style credential helpers
+HTTP(S) supports Basic and Bearer credentials, Git-style credential helpers,
 and =http.extraHeader=. =credential fill=, =approve=, =reject= and
-=capability= expose the credential-helper protocol for supplied credentials
-and configured helpers. Use a helper that can return credentials without a
-prompt. Interactive password/token prompts and OAuth login flows are not
-implemented. Keep tokens out of remote URLs and shell history.
+=capability= expose the credential-helper protocol. Missing credentials
+are requested through =GIT_ASKPASS=, =core.askPass=, =SSH_ASKPASS=, or the
+controlling terminal on Linux. Set =GIT_TERMINAL_PROMPT=0= to disable
+terminal prompts. Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
 can select a private CA.
 
@@ -391,7 +391,7 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
-Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
+Dumb HTTP, OAuth login flows, Windows console credential prompts, and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
 =--force-if-includes= pushes,
 in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,

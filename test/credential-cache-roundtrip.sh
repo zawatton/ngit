@@ -1,14 +1,17 @@
 #!/bin/sh
-. /tmp/ngit/env.sh
-export TMPDIR=/tmp
+umask 077
 export NGIT_NO_IMAGE=1
-if [ "$#" -ne 2 ]; then
-  echo "usage: credential-cache-roundtrip.sh GIT NGIT" >&2
+if [ "$#" -ne 1 ]; then
+  echo "usage: credential-cache-roundtrip.sh NGIT" >&2
   exit 2
 fi
-git_bin=$(realpath "$1") || exit 1
-ngit_bin=$(realpath "$2") || exit 1
+git_bin=$(command -v git) || exit 1
+ngit_bin=$(realpath "$1") || exit 1
 cd "$(mktemp -d)" || exit 1
+fixture_dir=$PWD
+trap 'rm -rf -- "$fixture_dir"' EXIT
+mkdir -m 700 home
+export HOME="$PWD/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 mkdir -m 700 git ngit
 mkdir -m 700 git-expire ngit-expire
 cat > request <<'EOF'

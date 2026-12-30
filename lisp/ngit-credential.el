@@ -1,4 +1,4 @@
-;;; ngit-credential.el --- bounded noninteractive credentials -*- lexical-binding: t; -*-
+;;; ngit-credential.el --- bounded credential exchange -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Configured helpers are trusted executable code, not a sandbox.  Secrets
@@ -7,10 +7,16 @@
 
 ;;; Code:
 (require 'ngit-transport-process)
+(declare-function ngit-credential-prompt-fill "ngit-credential-prompt" (context))
+
+(define-error 'ngit-credential-askpass-error "Askpass exited unsuccessfully")
 (define-error 'ngit-credential-error "fatal: credential helper failed safely")
 
 (defun ngit-credential--fail ()
   (signal 'ngit-credential-error nil))
+
+(defun ngit-credential--askpass-error (reason)
+  (signal 'ngit-credential-askpass-error (list reason)))
 
 (defun ngit-credential--safe (value)
   (unless (and (stringp value) (<= (length value) 65535)
@@ -26,7 +32,7 @@
       (ngit-credential--fail))
     (+ (* 1000 (ptr-read-u64 p 0)) (/ (ptr-read-u64 p 8) 1000000)))))
 
-(defun ngit-credential--windows-exchange (command input deadline)
+(defun ngit-credential--windows-exchange (command input deadline &optional require-success)
   "Exchange bounded secret bytes with an owned native Windows process job."
   (let ((conn nil) (complete nil) (environment nil)
         (controls '("GIT_TERMINAL_PROMPT" "GIT_ASKPASS" "SSH_ASKPASS" "GCM_INTERACTIVE"))
@@ -43,7 +49,7 @@
           (setq environment (append '("GIT_TERMINAL_PROMPT=0" "GIT_ASKPASS="
                                       "SSH_ASKPASS=" "GCM_INTERACTIVE=never") environment)
                 conn (vconcat (ngit-win-process-spawn
-                               (ngit-win-process-shell command) environment nil nil nil nil t t)
+                               (if (stringp command) (ngit-win-process-shell command) command) environment nil nil nil nil t t)
                               (vector 262144)))
           (ngit-win-process-write conn bytes deadline)
           (ngit-win-process-finish-write conn)
@@ -57,20 +63,29 @@
                      (setq complete t))
                     ((/= wait 258) (ngit-credential--fail))))
             (unless complete (ngit-win-call "kernel32.dll" "Sleep" 10)))
+          (when require-success
+            (let ((status (nl-ffi-memory-allocate 4)))
+              (unwind-protect
+                  (unless (and (/= 0 (ngit-win-call "kernel32.dll" "GetExitCodeProcess"
+                                                    (aref conn 1) (nl-ffi-memory-address status)))
+                               (= 0 (ptr-read-u32 (nl-ffi-memory-address status) 0)))
+                    (ngit-credential--fail))
+                (nl-ffi-memory-release status))))
           (or (aref conn 11) ""))
       (when conn (ngit-win-process-close conn (not complete))))))
 
-(defun ngit-credential--exchange (command input deadline)
+(defun ngit-credential--exchange (command input deadline &optional require-success)
   "Exchange bounded INPUT with COMMAND and return stdout, irrespective of status.
 Kill only this invocation's owned process group, including pipe descendants."
   (require 'ngit-exec-path)
   (ngit-exec-path-setup)
   (if (and (fboundp 'ngit-windows-p) (ngit-windows-p))
       (condition-case nil
-          (ngit-credential--windows-exchange command input deadline)
+          (ngit-credential--windows-exchange command input deadline require-success)
         (error (ngit-credential--fail)))
   (let* ((in (ngit-transport--pipe)) (out (ngit-transport--pipe))
-         (av (ngit-transport--cstring-vector (list "/bin/sh" "-c" command)))
+         (av (ngit-transport--cstring-vector
+              (if (stringp command) (list "/bin/sh" "-c" command) command)))
          (environment nil)
          (controls '("GIT_TERMINAL_PROMPT" "GIT_ASKPASS" "SSH_ASKPASS" "GCM_INTERACTIVE"))
          (ev nil) (dv (ngit-transport--cstring-vector '("/dev/null")))
@@ -141,6 +156,10 @@ Kill only this invocation's owned process group, including pipe descendants."
                       ((not (memq n '(0 -4))) (ngit-credential--fail)))))
             (unless (and eof reaped)
               (syscall-direct 35 (nl-ffi-memory-address pause) 0 0 0 0 0)))
+          (when (and require-success (/= 0 (ptr-read-u32 (nl-ffi-memory-address status) 0)))
+            (ngit-credential--askpass-error
+             (if (= (ptr-read-u32 (nl-ffi-memory-address status) 0) (* 127 256))
+                 'missing 'failed)))
           (apply #'concat (nreverse chunks)))
       (when (and pid (> pid 0))
         (syscall-direct 62 (- pid) 9 0 0 0 0)
@@ -219,9 +238,11 @@ destination parser remains the only entry point for actual request URLs."
 
 (defun ngit-credential-create (repo url)
   "Snapshot ordered matching helper configuration for immutable destination URL.
-Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
-  (let* ((parts (ngit-credential--url url)) (helpers nil) (config-bytes 0) username path)
+Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE ASKPASS INTERACTIVE SANITIZE]."
+  (let* ((parts (ngit-credential--url url)) (helpers nil) (config-bytes 0) username path askpass (interactive t) (sanitize t))
     (dolist (entry (ngit-config-entries repo))
+      (when (equal (car entry) "core.askpass")
+        (setq askpass (cdr entry)))
       (when (string-match "\\`credential\\(?:\\.\\(.*\\)\\)?\\.\\([^.]+\\)\\'" (car entry))
         (let ((sub (match-string 1 (car entry))) (key (match-string 2 (car entry))) (value (cdr entry)))
           (when (or (null sub) (ngit-credential--match sub parts))
@@ -232,13 +253,20 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                    (ngit-credential--safe value)
                    (if (equal value "") (setq helpers nil) (push value helpers)))
                   ((equal key "username") (setq username (ngit-credential--safe value)))
+                  ((equal key "interactive")
+                   (setq interactive (not (ngit-credential--false-p value))))
+                  ((equal key "sanitizeprompt")
+                   (setq sanitize (not (ngit-credential--false-p value))))
                   ((equal key "usehttppath") (setq path (or (eq value t) (member (downcase value) '("true" "yes" "1" "on"))))))))))
     (vector (list (nth 0 parts) (nth 1 parts) (nth 2 parts))
             (append (list (cons "protocol" (nth 0 parts)) (cons "host" (nth 1 parts)))
                     (and path (list (cons "path" (string-trim-right (nth 2 parts) "/"))))
                     (and (or (nth 3 parts) username) (list (cons "username" (or (nth 3 parts) username))))
                     (and (nth 4 parts) (list (cons "password" (nth 4 parts)))))
-            (nreverse helpers) path nil nil)))
+            (nreverse helpers) path nil nil askpass interactive sanitize)))
+
+(defun ngit-credential--false-p (value)
+  (and (stringp value) (member (downcase value) '("" "0" "false" "no" "off"))))
 
 (defun ngit-credential--complete (context)
   (let* ((fields (aref context 1)) (expiry (cdr (assoc "password_expiry_utc" fields))))
@@ -333,7 +361,11 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE]."
                                     "bearer")
                              (string-match-p "\\`[A-Za-z0-9._~+/-]+=*\\'" token))))
           (ngit-credential--fail))))
-    (unless (ngit-credential--complete context) (ngit-credential--fail))
+    (when (and quit (not (ngit-credential--complete context)))
+      (ngit-credential--fail))
+    (unless (ngit-credential--complete context)
+      (require 'ngit-credential-prompt)
+      (ngit-credential-prompt-fill context))
     (aset context 1 (seq-remove (lambda (entry) (equal (car entry) "wwwauth[]"))
                                 (aref context 1))))
   context)
