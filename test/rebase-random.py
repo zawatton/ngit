@@ -80,7 +80,7 @@ def make_subtree_repo(path, rng, env, conflict):
     return prefix
 
 
-def make_strategy_merge_repo(path, rng, env, ngit):
+def make_strategy_merge_repo(path, rng, env, ngit, shared=False):
     """Make a history with two picks and a merge, optionally installing a strategy."""
     os.mkdir(path)
     def git_step(*args):
@@ -88,6 +88,11 @@ def make_strategy_merge_repo(path, rng, env, ngit):
         assert status == 0, (args, err)
         return out.strip().decode()
     git_step("init", "-q", "-b", "main")
+    shared_lines = ["top\n"] + ["%d\n" % rng.randrange(1000) for _ in range(6)] + ["bottom\n"] if shared else []
+    if shared:
+        with open(os.path.join(path, "shared"), "w") as f:
+            f.writelines(shared_lines)
+        git_step("add", "shared")
     git_step("commit", "--allow-empty", "-qm", "base")
     git_step("branch", "topic")
     git_step("branch", "side")
@@ -100,6 +105,12 @@ def make_strategy_merge_repo(path, rng, env, ngit):
         with open(os.path.join(path, name), "w") as f:
             f.write(content[branch])
         git_step("add", name)
+        if shared and branch in ("side", "topic"):
+            lines = shared_lines.copy()
+            lines[0 if branch == "topic" else -1] = branch + "\n"
+            with open(os.path.join(path, "shared"), "w") as f:
+                f.writelines(lines)
+            git_step("add", "shared")
         git_step("commit", "-qm", branch)
         tips[branch] = git_step("rev-parse", "HEAD")
     git_step("switch", "-q", "topic")
@@ -350,7 +361,8 @@ def main():
                     "conflict" if cases % 32 in (28, 29) else
                     "replay" if cases % 2 == 0 else "noop")
             if mode == "builtin-merge":
-                make_strategy_merge_repo(source, rng, env, None)
+                builtin_variant = cases // 32 % 3
+                make_strategy_merge_repo(source, rng, env, None, shared=builtin_variant == 2)
             elif mode == "subtree":
                 subtree_variant = cases // 32 % 8
                 if subtree_variant >= 6:
@@ -366,7 +378,8 @@ def main():
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "builtin-merge":
-                opts = ["--rebase-merges", "--strategy=ours"]
+                strategy = "ours" if builtin_variant == 0 else "resolve"
+                opts = ["--rebase-merges", "--strategy=" + strategy]
             elif mode == "subtree":
                 if subtree_variant >= 6:
                     opts = ["--rebase-merges", "--strategy=test-recreate"]
