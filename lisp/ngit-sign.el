@@ -7,6 +7,7 @@
 (require 'ngit-write)
 
 (defvar ngit-sign--rebase-line nil)
+(defvar ngit-sign--hint-emitted nil)
 (defvar ngit-hash-name)
 (defvar ngit-sign--config-error nil)
 
@@ -91,6 +92,10 @@
                              (symbol-name kind)))
             ((eq kind 'rebase)
              (ngit-native-write-stderr "error: failed to write commit object\n")
+             (when (and ngit-sign--rebase-line
+                        (fboundp 'ngit-rebase-reschedule-hint))
+               (ngit-rebase-reschedule-hint ngit-sign--rebase-line)
+               (setq ngit-sign--hint-emitted t))
              (ngit--die-with 1 ""))
           (t (ngit--die-with 128 "fatal: failed to write commit object")))))
 

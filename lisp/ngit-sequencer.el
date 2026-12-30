@@ -402,7 +402,8 @@ COMMITTER is nil unless it takes the author's date."
        (let ((ngit-sign--rebase-line
               (and rebase
                    (concat "pick " hex " "
-                           (ngit--subject (ngit--c-message (ngit-seq-commit-object repo hex)))))))
+                           (ngit--subject (ngit--c-message (ngit-seq-commit-object repo hex)))
+                           (if (equal tree (ngit-seq-tree repo head)) " # empty" "")))))
        (ngit--finish-commit repo head
                            ;; git gives a stopped pick the stand-in commit as
                            ;; its parent when it is continued.
@@ -1182,7 +1183,8 @@ TODO is the list as it was before LINE was taken from it."
        (ngit--flush)
        (unless (equal (cadr err) "")
          (ngit-native-write-stderr (concat (cadr err) "\n")))
-       (ngit-rebase-reschedule-hint (or (car (ngit-rebase-commands todo t)) line))
+       (unless (and (boundp 'ngit-sign--hint-emitted) ngit-sign--hint-emitted)
+         (ngit-rebase-reschedule-hint (or (car (ngit-rebase-commands todo t)) line)))
        (when (string-match "\\`[a-z]+ \\(?:-[cC] \\)?\\([0-9a-f]\\{40,\\}\\)" line)
          (ngit--merge-write repo "REBASE_HEAD" (concat (match-string 1 line) "\n")))
        ;; git drops the blank lines before the command it keeps.
