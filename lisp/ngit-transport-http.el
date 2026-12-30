@@ -667,7 +667,7 @@
 
 (defun ngit-http--windows-request (state url post &optional payload resource)
   "Perform one request, with bounded manual redirects only for discovery."
-  (let ((redirects 0) (done nil) (challenged nil) result)
+  (let ((redirects 0) (done nil) (challenged nil) retried result)
     (while (not done)
       (let ((context (aref state 7))
             (jar (ngit-http--cookie-jar state url))
@@ -774,6 +774,9 @@
                     (unless custom-auth (ngit-http--show-error-body state body headers used))
                     (ngit-http--status-error state status post))
                   (setq challenged t)
+                  (unless (or post resource retried)
+                    (aset state 17 (aref state 1))
+                    (setq retried t))
                   (ngit-credential-set-challenges context headers)
                   (ngit-credential-fill context t)
                   (aset state 18 t))
@@ -871,7 +874,7 @@
   "Perform a smart HTTP request, keeping credential state bound to its origin."
   (if (ngit-windows-p)
       (ngit-http--windows-request state url post payload resource)
-    (let ((redirects 0) challenged response)
+    (let ((redirects 0) challenged retried response)
       (while (null response)
         (let* ((config (aref state 11))
                (context (aref state 7))
@@ -964,6 +967,9 @@
                     (unless custom-auth (ngit-http--show-error-body state body received auth))
                     (ngit-http--status-error state status post))
                   (setq challenged t)
+                  (unless (or post resource retried)
+                    (aset state 17 (aref state 1))
+                    (setq retried t))
                   (ngit-credential-set-challenges context received)
                   (ngit-credential-fill context t)
                   (aset state 18 t))
@@ -1029,7 +1035,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
   (let* ((parts (ngit-http--url url))
          (base (replace-regexp-in-string "/+\\'" "" (car parts)))
          ;; The final fields track dumb mode, anonymity, cookies,
-         ;; the initial URL, and whether an Authorization header is enabled.
+         ;; the discovery retry URL, and whether an Authorization header is enabled.
          (state (vector repo base service nil nil nil nil (ngit-http--credential repo url) 0
                         (ngit-transport-protocol-version repo service)
                         (vector nil) (ngit-http--config repo url)
