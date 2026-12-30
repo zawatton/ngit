@@ -60,6 +60,29 @@ def fixture(root, name):
     if name == "empty":
         return repo
 
+    if name.startswith("checkout-attr-transition-"):
+        transition = name.removeprefix("checkout-attr-transition-")
+        if transition != "add":
+            write(repo, ".gitattributes", b"* text eol=crlf\n")
+        write(repo, "changed", b"base\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "base")
+        git(repo, "branch", "base")
+        git(repo, "switch", "-qc", "side")
+        if transition == "delete":
+            git(repo, "rm", ".gitattributes")
+        else:
+            ending = b"crlf" if transition == "add" else b"lf"
+            write(repo, ".gitattributes", b"* text eol=" + ending + b"\n")
+        write(repo, "added", b"from side\n")
+        write(repo, "changed", b"from side\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "side")
+        git(repo, "switch", "-q", "main")
+        write(repo, "changed", b"from main\n")
+        git(repo, "commit", "-qam", "main")
+        return repo
+
     if name == "am-empty-patch":
         git(repo, "commit", "-qm", "base", "--allow-empty")
         git(repo, "commit", "-qm", "empty change", "--allow-empty")
@@ -913,6 +936,13 @@ def cases():
                 "-Xno-renormalize", "-Xrename-threshold=60%", "base"))
     yield Case("revert-empty-status-from-subdirectory", "dirty",
                ("revert", "--no-edit", "clean"), subdirectory="sub")
+    for transition in ("add", "replace", "delete"):
+        fixture_name = f"checkout-attr-transition-{transition}"
+        yield Case(f"{fixture_name}-ort", fixture_name, ("merge", "--no-edit", "side"))
+        yield Case(f"{fixture_name}-legacy", fixture_name,
+                   ("merge-recursive-ours", "base", "--", "HEAD", "side"),
+                   (("update-index", "--refresh"),))
+        yield Case(f"{fixture_name}-am", fixture_name, ("am", "-3"), stdin=b"@patch:side@")
     yield Case("am-empty-patch-status", "am-empty-patch", ("status",))
     yield Case("am-empty-patch-status-without-hints", "am-empty-patch",
                ("-c", "advice.statusHints=false", "status"))

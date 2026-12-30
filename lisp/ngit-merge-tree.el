@@ -211,6 +211,11 @@ paths use their original base, or the incoming addition without a base."
             (puthash path "" overlay))))))
     (and (> (hash-table-count overlay) 0) overlay)))
 
+(defun ngit-merge--undo-deletion (path base ours theirs)
+  "Remember the stages consumed by a recursive one-sided deletion."
+  (push (cons path (ngit--resolve-undo-record path (vector nil base ours theirs)))
+        ngit-merge-undo-records))
+
 (defun ngit-merge--full (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
   "Merge three binary trees with file renames, returning a result plist.
@@ -310,10 +315,15 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (aset rec 6 (list (concat "Auto-merging " path)))))
          ((ngit-merge--same b o)
           (aset rec 4 th)
-          (when (and renames ngit-merge-recursive-order (>= ngit-merge-verbosity 2)
-                     o (not th))
-            (aset rec 6 (list (concat "Removing " path)))))
-         ((ngit-merge--same b th) (aset rec 4 o))
+          (when (and ngit-merge-recursive-order b (not th))
+            (when (zerop depth)
+              (ngit-merge--undo-deletion path b o nil))
+            (when (and renames (>= ngit-merge-verbosity 2))
+              (aset rec 6 (list (concat "Removing " path))))))
+         ((ngit-merge--same b th)
+          (aset rec 4 o)
+          (when (and ngit-merge-recursive-order (zerop depth) b (not o))
+            (ngit-merge--undo-deletion path b nil th)))
          ((and o th
                (/= (logand (aref o 2) #o170000) (logand (aref th 2) #o170000)))
           (if (> depth 0)
@@ -724,6 +734,9 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
           (final nil)
           (ngit--checkout-attr-direction 'index-first)
           (ngit--checkout-attr-target image)
+          ;; Recursive checkout can still use the old index for an
+          ;; attribute file removed by this merge.
+          (ngit--checkout-attr-fallback (and ngit-merge-recursive-order old))
           (ngit--checkout-attr-cache (make-hash-table :test 'equal)))
       (unwind-protect
           (progn

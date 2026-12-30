@@ -115,9 +115,14 @@ files, is not removed from the work tree."
                    targets)))
      removed)))
 
+(defvar ngit--checkout-attr-fallback nil
+  "Prior index entries consulted for attribute files missing from the target.")
+
 (defun ngit--checkout-index-attr-data (repo name)
   (let ((e (unless (member name ngit--checkout-attr-removed)
-             (ngit-index-lookup (or ngit--checkout-attr-target (ngit-index-entries repo)) name))))
+             (or (ngit-index-lookup (or ngit--checkout-attr-target (ngit-index-entries repo)) name)
+                 (and ngit--checkout-attr-fallback
+                      (ngit-index-lookup ngit--checkout-attr-fallback name))))))
     (when (and e (= (aref e 3) 0)
                (= (logand (aref e 2) #o170000) #o100000))
       (let ((obj (ngit-read-object repo (aref e 1))))
