@@ -265,8 +265,8 @@
        (require 'ngit-upload-pack)
        (ngit-upload-pack--serve repo t))
       ("git-upload-archive"
-       (require 'ngit-archive-remote)
-       (ngit-upload-archive repo conn))
+       (require 'ngit-upload-archive)
+       (ngit-upload-archive-serve conn (lambda () repo)))
       (_
        (require 'ngit-receive-pack)
        (ngit-receive-pack--serve repo)))))

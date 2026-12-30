@@ -943,11 +943,16 @@ Each object is also verified against its SHA-1 before it is printed."
   (ngit-show-ref-run repo args))
 
 (declare-function ngit-upload-pack "ngit-upload-pack" (args))
+(declare-function ngit-cmd-upload-archive "ngit-upload-archive" (_repo args))
 (declare-function ngit-receive-pack "ngit-receive-pack" (args))
 
 (defun ngit-cli-upload-pack (_repo args)
   (require 'ngit-upload-pack)
   (ngit-upload-pack args))
+
+(defun ngit-cli-upload-archive (repo args)
+  (require 'ngit-upload-archive)
+  (ngit-cmd-upload-archive repo args))
 
 (defun ngit-cli-receive-pack (_repo args)
   (require 'ngit-receive-pack)
@@ -1057,6 +1062,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("remote-ext" . ngit-cmd-remote-ext)
     ("remote-fd" . ngit-cmd-remote-fd)
     ("upload-pack" . ngit-cli-upload-pack)
+    ("upload-archive" . ngit-cli-upload-archive)
     ("receive-pack" . ngit-cli-receive-pack)
     ("test-cat-all" . ngit-cmd-test-cat-all)
     ("rev-parse" . ngit-cmd-rev-parse)
@@ -1421,7 +1427,7 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "column"
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "upload-archive" "receive-pack" "column"
                                                       "remote-ext" "remote-fd"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
