@@ -27,14 +27,14 @@
 (defvar ngit-daemon--verbose nil)
 (defvar ngit-daemon--log-destination "stderr")
 
-(defun ngit-daemon--reset-connection (conn)
-  "Reset the socket in CONN when it is closed."
+(defun ngit-daemon--reset-connection (fd)
+  "Reset the socket FD when it is closed."
   (let ((owner (nl-ffi-memory-allocate 8)))
     (unwind-protect
         (let ((address (nl-ffi-memory-address owner)))
           (ptr-write-u32 address 0 1)
           (ptr-write-u32 address 4 0)
-          (syscall-direct 54 (aref conn 3) 1 13 address 8 0))
+          (syscall-direct 54 fd 1 13 address 8 0))
       (nl-ffi-memory-release owner))))
 
 (defun ngit-daemon--read-request (conn)
@@ -62,12 +62,6 @@
             (syscall-direct 54 fd 1 20 address 16 0)
             (syscall-direct 54 fd 1 21 address 16 0))
         (nl-ffi-memory-release owner)))))
-
-(defun ngit-daemon--seconds (value option)
-  "Parse VALUE as the nonnegative number of seconds for OPTION."
-  (unless (and (stringp value) (string-match-p "\\`[0-9]+\\'" value))
-    (ngit--die-with 129 "fatal: invalid %s value '%s'" option (or value "")))
-  (string-to-number value))
 
 (defun ngit-daemon--inside-p (base path)
   (or (equal base path)
@@ -282,7 +276,7 @@
       ((ngit-daemon-unreachable-path ngit-transport-read-timed-out) 1)
       (error
        (when (string-match-p "ambiguous deepen-not" (error-message-string err))
-         (when ngit-daemon--inetd (ngit-daemon--reset-connection conn)))
+         (when ngit-daemon--inetd (ngit-daemon--reset-connection (aref conn 3))))
        (when (and request-parsed
                   (not (string-match-p "ambiguous deepen-not" (error-message-string err))))
          (condition-case nil
@@ -332,7 +326,8 @@
                 (when (< client 0)
                   (ngit--die "fatal: daemon accept failed (errno %d)" (- client)))
                 (unwind-protect
-                    (unless (and (> max-connections 0) (>= (length children) max-connections))
+                    (if (and (> max-connections 0) (>= (length children) max-connections))
+                        (ngit-daemon--reset-connection client)
                       (let ((pid (syscall-direct 57 0 0 0 0 0 0)))
                         (cond ((= pid 0)
                                (ngit-native-fd-close listener)
@@ -417,12 +412,8 @@
           (setq timeout (logand (truncate (string-to-number (substring arg 10))) #xffffffff)))
          ((string-prefix-p "--init-timeout=" arg)
           (setq init-timeout (logand (truncate (string-to-number (substring arg 15))) #xffffffff)))
-         ((equal arg "--max-connections")
-          (setq max-connections
-                (ngit-daemon--seconds (or (pop args) (ngit--option-missing "daemon" arg)) arg)))
          ((string-prefix-p "--max-connections=" arg)
-          (setq max-connections
-                (ngit-daemon--seconds (substring arg 18) "--max-connections")))
+          (setq max-connections (truncate (string-to-number (substring arg 18)))))
          ((string-match "\\`--\\(enable\\|disable\\|allow-override\\|forbid-override\\)=\\(.*\\)\\'" arg)
           (let* ((option (match-string 1 arg))
                  (value (match-string 2 arg))
