@@ -132,6 +132,8 @@ def snapshot(folder, root):
     result = {}
     for path in sorted(folder.rglob("*")):
         name = str(path.relative_to(folder))
+        if path.parent.name == "pack" and path.name.startswith("tmp_pack_"):
+            name = str(path.relative_to(folder).parent / "tmp_pack_<unique>")
         if path.is_symlink():
             result[name] = ("link", os.readlink(path))
         elif path.is_file():

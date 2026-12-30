@@ -61,8 +61,21 @@
                 (ngit--die "fatal: downloaded pack does not match %s" pack))))
           (let ((fd (ngit-http--fd file)))
             (ngit-http--check (ngit-http--call "lseek" fd 0 0) "pack spool rewind")
-            (ngit-cmd-index-pack repo (cdr arguments) fd)))
-      (ngit-http--call "fclose" file))))
+            (condition-case failure
+                (ngit-cmd-index-pack repo (cdr arguments) fd)
+              (ngit-fatal
+               ;; Git retains a staged pack when index-pack cannot publish it.
+               ;; Do not use the canonical pack name for an unindexed object set.
+               (let* ((directory (expand-file-name "pack/" (ngit--objects-dir repo)))
+                      (temporary (make-temp-file (expand-file-name "tmp_pack_" directory)))
+                      (staged file))
+                 (setq file nil)
+                 (ngit-http--seek staged 0)
+                 (ngit-http-dumb--copy-file staged temporary)
+                 (unless (ngit-windows-p)
+                   (set-file-modes temporary (ngit-native-creation-mode #o444))))
+               (ngit--die "%s\nfatal: finish_http_pack_request gave result -1" (cadr failure))))))
+      (when file (ngit-http--call "fclose" file)))))
 
 (defun ngit-cmd-http-fetch (_repo args)
   "Download objects or a pack using the legacy HTTP walker."
