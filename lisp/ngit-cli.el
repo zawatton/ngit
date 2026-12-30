@@ -1401,6 +1401,7 @@ before status prints anything."
                                    "stash" "merge" "rebase" "cherry-pick" "fetch"
                                    "push" "clone" "remote" "config" "init" "worktree"
                                    "for-each-ref" "fast-export" "commit-tree" "write-tree" "mktree"
+                                   "verify-commit" "verify-tag"
                                    "mktag" "unpack-file" "read-tree" "update-ref"
                                    "merge-tree" "archive" "check-ignore" "check-ref-format"
                                    "interpret-trailers" "notes" "stripspace" "symbolic-ref" "var"))))

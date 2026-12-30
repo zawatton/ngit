@@ -3580,6 +3580,8 @@
     ("format-patch" . stdout)
     ("range-diff" . stdout)
     ("commit-tree" . stderr)
+    ("verify-commit" . stdout)
+    ("verify-tag" . stdout)
     ("write-tree" . stdout)
     ("mktree" . stdout)
     ("mktag" . stdout)
