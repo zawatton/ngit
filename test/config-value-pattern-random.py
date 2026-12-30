@@ -45,7 +45,11 @@ def one_seed(seed, ngit, base, keep, cases):
         pattern = rng.choice(options)
         args = ["config"]
         action = rng.choice(["--get", "--get-all", "--get-regexp", "--get-urlmatch",
-                             "--get-color", "--get-colorbool"])
+                             "--get-color", "--get-colorbool", "--list"])
+        if action in ("--get", "--get-all", "--get-regexp", "--list") and rng.random() < 0.25:
+            args.append("--show-scope")
+            if rng.random() < 0.5:
+                args.append("--show-origin")
         if action in ("--get", "--get-all", "--get-regexp") and rng.random() < 0.5:
             args.append("--fixed-value")
         if action == "--get-urlmatch":
@@ -61,6 +65,8 @@ def one_seed(seed, ngit, base, keep, cases):
                                          "demo.missing", "demo.badbool"])]
             if rng.random() < 0.5:
                 args.append(rng.choice(["true", "false"]))
+        elif action == "--list":
+            args.append(action)
         else:
             if action == "--get-regexp":
                 args.append(action)

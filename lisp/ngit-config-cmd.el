@@ -167,6 +167,32 @@ was set, including an unset miss and a single-value write over duplicates."
     (let ((ngit--quote-high-bytes t))
       (ngit--emit (ngit-quote-path (gethash entry origins)) "\t"))))
 
+(defun ngit-config-cmd--scope (entry origins repo explicit-file)
+  "Emit ENTRY's Git config scope from ORIGINS and REPO."
+  (let* ((origin (gethash entry origins))
+         (origin (if (consp origin) (car origin) origin))
+         (path (and (stringp origin) (string-prefix-p "file:" origin)
+                    (expand-file-name (substring origin 5))))
+         (home (getenv "HOME")) (xdg (getenv "XDG_CONFIG_HOME"))
+         (system (expand-file-name (or (getenv "GIT_CONFIG_SYSTEM") "/etc/gitconfig")))
+         (global (getenv "GIT_CONFIG_GLOBAL"))
+         (global-files
+          (if global (list (expand-file-name global))
+            (append (and home (list (expand-file-name ".gitconfig" home)))
+                    (list (expand-file-name "git/config"
+                                           (if (and xdg (not (string= xdg ""))) xdg
+                                             (expand-file-name ".config" home)))))))
+         (local (and repo (expand-file-name "config" (ngit-repo-commondir repo))))
+         (worktree (and repo (expand-file-name "config.worktree" (ngit-repo-gitdir repo))))
+         (scope (cond ((equal origin "command line:") "command")
+                      (explicit-file "command")
+                      ((and path (equal path system)) "system")
+                      ((and path (member path global-files)) "global")
+                      ((and path (equal path local)) "local")
+                      ((and path (equal path worktree)) "worktree")
+                      (t "unknown"))))
+    (ngit--emit scope "\t")))
+
 (defun ngit-config-cmd--get (entries key)
   (let ((key (ngit--config-normalize key)) (value nil) (seen nil))
     (dolist (entry entries)
@@ -198,7 +224,7 @@ was set, including an unset miss and a single-value write over duplicates."
   (ngit--config-startup repo)
   (let ((file (getenv "GIT_CONFIG")) (selection (and (getenv "GIT_CONFIG") t))
         (explicit-file (and (getenv "GIT_CONFIG") t)) (includes 'default) (all nil)
-        (action nil) (rest nil) (show-origin nil) (fixed-value nil))
+        (action nil) (rest nil) (show-origin nil) (show-scope nil) (fixed-value nil))
     ;; Git 2.47 accepts these subcommands only in the first argument slot.
     ;; A later literal "list" or "add" is an ordinary value.
     (when (member (car args) '("get" "list" "set" "add" "unset"))
@@ -229,6 +255,7 @@ was set, including an unset miss and a single-value write over duplicates."
               ((string= arg "--includes") (setq includes t))
               ((string= arg "--no-includes") (setq includes nil))
               ((string= arg "--show-origin") (setq show-origin t))
+              ((string= arg "--show-scope") (setq show-scope t))
               ((string= arg "--fixed-value") (setq fixed-value t))
               ((string= arg "--get-all") (setq action 'get all t))
               ((string= arg "--all") (setq all t))
@@ -258,10 +285,13 @@ was set, including an unset miss and a single-value write over duplicates."
        ;; List consults the normal config for pager setup, even when the
        ;; eventual list selects one file or disables includes.
        (let ((ngit--config-early t)) (ngit--config-load repo t))
-       (let* ((ngit--config-origins (and show-origin (make-hash-table :test 'eq)))
+       (let* ((ngit--config-origins (and (or show-origin show-scope) (make-hash-table :test 'eq)))
               (ngit--config-entry-callback
                (lambda (entry)
-                 (ngit-config-cmd--origin entry ngit--config-origins)
+                 (when show-scope
+                   (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
+                 (when show-origin
+                   (ngit-config-cmd--origin entry ngit--config-origins))
                  (ngit--emit (car entry)
                              (if (eq (cdr entry) t) "\n" (concat "=" (cdr entry) "\n"))))))
          (ngit-config-cmd--entries repo file includes explicit-file t))
@@ -273,7 +303,7 @@ was set, including an unset miss and a single-value write over duplicates."
          (ngit--die-with 129 "error: --fixed-value only applies with 'value-pattern'"))
        (let ((value-pattern (cadr rest)))
        (when all (let ((ngit--config-early t)) (ngit--config-load repo t)))
-       (let* ((ngit--config-origins (and show-origin (make-hash-table :test 'eq)))
+       (let* ((ngit--config-origins (and (or show-origin show-scope) (make-hash-table :test 'eq)))
               (entries (ngit-config-cmd--entries repo file includes explicit-file))
               (key (ngit--config-normalize (car rest)))
               (found (ngit-config-cmd--get entries (car rest)))
@@ -292,8 +322,13 @@ was set, including an unset miss and a single-value write over duplicates."
                             (ngit-config-cmd--value-matches-p
                              (if (eq (cdr entry) t) "" (cdr entry))
                              value-pattern fixed-value))
-                   (ngit-config-cmd--origin entry ngit--config-origins)
+                   (when show-scope
+                     (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
+                   (when show-origin
+                     (ngit-config-cmd--origin entry ngit--config-origins))
                    (ngit--emit (if (eq (cdr entry) t) "" (cdr entry)) "\n")))
+             (when show-scope
+               (ngit-config-cmd--scope matched-entry ngit--config-origins repo explicit-file))
              (when show-origin
                (ngit-config-cmd--origin matched-entry ngit--config-origins))
              (ngit--emit (if (eq (cdr matched-entry) t) "" (cdr matched-entry)) "\n"))
@@ -309,13 +344,14 @@ was set, including an unset miss and a single-value write over duplicates."
                (condition-case nil (ngit-ere-compile key-pattern t)
                  (ngit-ere-error
                   (ngit--die-with 6 "error: invalid key pattern: %s" key-pattern))))
-         (let* ((entries (ngit-config-cmd--entries repo file includes explicit-file))
+         (let* ((ngit--config-origins (and (or show-origin show-scope)
+                                           (make-hash-table :test 'eq)))
+                (entries (ngit-config-cmd--entries repo file includes explicit-file))
                 (value-re (and value-pattern (not fixed-value)
                                (condition-case nil (ngit-ere-compile value-pattern t)
                                  (ngit-ere-error
                                   (ngit--die-with 6 "error: invalid pattern: %s"
-                                                  value-pattern)))))
-                (ngit--config-origins (and show-origin (make-hash-table :test 'eq))))
+                                                  value-pattern))))))
            (dolist (entry entries)
              (let ((value (if (eq (cdr entry) t) "" (cdr entry))))
                (when (and (ngit-ere-search key-re
@@ -325,7 +361,10 @@ was set, including an unset miss and a single-value write over duplicates."
                                 (ngit-ere-search value-re
                                                  (encode-coding-string value 'utf-8)))))
                  (setq matched t)
-                 (ngit-config-cmd--origin entry ngit--config-origins)
+                 (when show-scope
+                   (ngit-config-cmd--scope entry ngit--config-origins repo explicit-file))
+                 (when show-origin
+                   (ngit-config-cmd--origin entry ngit--config-origins))
                  (ngit--emit (car entry)
                              (if (eq (cdr entry) t) "\n" (concat " " value "\n")))))))
          (if matched 0 1)))
