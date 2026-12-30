@@ -1283,9 +1283,10 @@ then lets a repository of another format go on."
                 (ngit--die "fatal: refusing to update .git/shallow"))
               (ngit-tr--write-shallow repo before ngit-tr--shallow-oids))
           (when fd (ngit-native-fd-close fd))
-          (when check
-            (ngit-native-close tmp)
-            (when (file-exists-p (concat tmp ".idx")) (ngit-delete-file (concat tmp ".idx"))))
+          (ngit-native-close tmp)
+          (remhash tmp ngit-native--sizes)
+          (when (and check (file-exists-p (concat tmp ".idx")))
+            (ngit-delete-file (concat tmp ".idx")))
           (when (file-exists-p tmp) (ngit-delete-file tmp)))))))
 
 (defun ngit-cmd-ls-remote (repo args)
