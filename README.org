@@ -514,8 +514,9 @@ keeps an unstaged change to a file outside the patterns, and =stash pop= or
 =reset --keep= refuse, or keep, instead of writing over an untracked file there.
 A standalone =merge-octopus= that refuses a later head leaves the
 index and worktree as they were before the command. Git can leave an
-earlier successful head installed. The "not up to date" warnings can
-also differ in how they list paths.
+earlier successful head installed. A fallback between octopus and another
+strategy can produce fewer HEAD reflog entries. The "not up to date"
+warnings can also differ in how they list paths.
 
 apply and am still differ from Git on: stash push --staged of a file whose
 name contains a byte that is not valid UTF-8 (ngit saves the stash, then
