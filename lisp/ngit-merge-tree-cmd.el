@@ -213,6 +213,7 @@
        (unless (string-match "\\`\\(?:\\([^ ]+\\) -- \\)?\\([^ ]+\\) \\([^ ]+\\) *\\'" line)
          (ngit--die "fatal: malformed input line: '%s'." line))
        (ngit-merge-tree-cmd--output
+        repo
         (ngit-merge-tree-cmd--merge repo (match-string 1 line)
                                     (match-string 2 line) (match-string 3 line) unrelated
                                     subtree-prefix)
