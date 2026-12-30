@@ -5,14 +5,15 @@
 (require 'ngit-sequencer)
 (require 'ngit-for-each-ref)
 
-(defun ngit-replay--usage ()
-  (princ (concat
-          "usage: (EXPERIMENTAL!) git replay ([--contained] --onto <newbase> | --advance <branch>) <revision-range>...\n\n"
-          "    --[no-]advance <branch>\n"
-          "                          make replay advance given branch\n"
-          "    --[no-]onto <revision>\n"
-          "                          replay onto given commit\n"
-          "    --[no-]contained      advance all branches contained in revision-range\n\n"))
+(defun ngit-replay--usage (&optional diagnostic)
+  (let ((text (concat
+               "usage: (EXPERIMENTAL!) git replay ([--contained] --onto <newbase> | --advance <branch>) <revision-range>...\n\n"
+               "    --[no-]advance <branch>\n"
+               "                          make replay advance given branch\n"
+               "    --[no-]onto <revision>\n"
+               "                          replay onto given commit\n"
+               "    --[no-]contained      advance all branches contained in revision-range\n\n")))
+    (if diagnostic (ngit-native-write-stderr (concat diagnostic text)) (princ text)))
   129)
 
 (defun ngit-replay--rewrite (repo commits base)
@@ -53,25 +54,40 @@ changed; only commit and merge objects are written."
 (defun ngit-cmd-replay (repo args)
   "Run the experimental replay plumbing command."
   (catch 'ngit-replay-exit
-   (let ((mode nil) (target nil) contained (ranges nil))
+   (let ((mode nil) (target nil) contained (ranges nil) parsed-in-order)
     (while args
       (let ((arg (pop args)))
         (cond
          ((member arg '("-h" "--help"))
           (throw 'ngit-replay-exit (ngit-replay--usage)))
+         ((equal arg "--")
+          (setq ranges (append (nreverse ranges) args) args nil parsed-in-order t))
+         ((equal arg "--no-contained") (setq contained nil))
          ((equal arg "--contained") (setq contained t))
+         ((member arg '("--no-onto" "--no-advance"))
+          (when (and args (not (string-prefix-p "-" (car args)))) (pop args)))
          ((member arg '("--onto" "--advance"))
-          (when (or mode (null args))
+          (when mode
             (throw 'ngit-replay-exit (ngit-replay--usage)))
+          (unless args
+            (throw 'ngit-replay-exit
+                   (ngit-replay--usage (format "error: option `%s' requires a value\n"
+                                               (substring arg 2)))))
           (setq mode arg target (pop args)))
+         ((string-match "\\`--\\(onto\\|advance\\)=\\(.+\\)\\'" arg)
+          (when mode (throw 'ngit-replay-exit (ngit-replay--usage)))
+          (setq mode (concat "--" (match-string 1 arg)) target (match-string 2 arg)))
+         ((string-prefix-p "--" arg) nil)
          ((string-prefix-p "-" arg)
           (ngit--option-error "replay" arg "error: unknown option `%s'" arg))
          (t (push arg ranges)))))
-    (setq ranges (nreverse ranges))
+    (unless parsed-in-order (setq ranges (nreverse ranges)))
     (unless (and mode ranges)
-      (throw 'ngit-replay-exit (ngit-replay--usage)))
+      (throw 'ngit-replay-exit
+             (ngit-replay--usage "error: option --onto or --advance is mandatory\n")))
     (when (and contained (not (equal mode "--onto")))
-      (throw 'ngit-replay-exit (ngit-replay--usage)))
+      (ngit--die-with 128 "fatal: options '%s' and '--contained' cannot be used together"
+                      mode))
     (let* ((commits (ngit-seq-commits repo ranges nil "replay"))
            (start (if (equal mode "--onto")
                       (ngit-seq-resolve repo target)
