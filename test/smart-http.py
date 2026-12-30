@@ -128,6 +128,21 @@ def backend_roundtrip():
             remote = root / ("repo-" + fmt)
             git("clone", "-q", "--bare", "--template=", str(source), str(remote))
             oid = git("rev-parse", "HEAD", cwd=source).strip()
+            for setting in (None, "refuse", "warn"):
+                if setting:
+                    git("config", "receive.denyDeleteCurrent", setting, cwd=remote)
+                results = []
+                for executor in (None, backend):
+                    git("update-ref", "refs/heads/main", oid.decode(), cwd=remote)
+                    with SmartHTTPServer(root, tls=False, hostname="127.0.0.1",
+                                         backend_env=ENV, run_process=executor) as server:
+                        url = server.url(remote.name)
+                        status, stdout, stderr = run(["git", "push", url, "--delete", "main"], source)
+                        head = run(["git", "show-ref", "--verify", "refs/heads/main"], remote)
+                        results.append((status, stdout, stderr.replace(url.encode(), b"<url>"), head))
+                invariant(f"CGI {fmt} delete current branch with policy {setting}", results[0] == results[1])
+            git("update-ref", "refs/heads/main", oid.decode(), cwd=remote)
+            git("config", "--unset", "receive.denyDeleteCurrent", cwd=remote)
             for version in ("0", "2"):
                 clone = root / ("clone-" + fmt + "-" + version)
                 with SmartHTTPServer(root, tls=False, hostname="127.0.0.1", backend_env=ENV,

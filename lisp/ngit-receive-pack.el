@@ -622,7 +622,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
 (defun ngit-receive--deny-action (repo key)
   (let ((value (ngit-config-get repo key)))
     (cond
-     ((member (and (stringp value) (downcase value)) '("warn" "ignore" "updateinstead"))
+     ((member (and (stringp value) (downcase value)) '("warn" "ignore" "refuse" "updateinstead"))
       (intern (downcase value)))
      ((ngit-config-bool repo key t) 'refuse)
      (t 'ignore))))
@@ -735,7 +735,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
         (ngit-native-write-stderr "warning: updating the current branch\n"))
       (when (and delete (or worktree (equal (ngit-read-ref repo "HEAD") (concat "ref: " ref)))
                  (eq (ngit-receive--deny-action repo "receive.denyDeleteCurrent") 'warn))
-        (ngit-receive--output (format "warning: deleting the current branch: %s\n" ref)))
+        (ngit-receive--output "warning: deleting the current branch\n"))
       nil))))
 
 (defun ngit-receive--report (conn caps commands unpack reasons)
