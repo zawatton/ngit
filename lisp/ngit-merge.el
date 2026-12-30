@@ -666,15 +666,18 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (strategy nil) (strategies nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil)
         (verify-signatures (ngit-config-bool repo "merge.verifySignatures" nil))
-        (verbosity (ngit-config-int repo "merge.verbosity" 2)))
+        (verbosity (ngit-config-int repo "merge.verbosity" 2))
+        staged-renames)
     (when (equal args '("-h")) (ngit--option-help "merge"))
     (unless (ngit-repo-toplevel repo)
       (ngit--die "fatal: this operation must be run in a work tree"))
     ;; Merge always enables diffstat rename detection, but still parses the
     ;; diff configuration.
     (let ((setting (ngit-config-get repo "diff.renames")))
-      (unless (and (stringp setting) (member (downcase setting) '("copy" "copies")))
-        (ngit--config-boolean-value setting "diff.renames")))
+      (setq staged-renames
+            (cond ((null setting) t)
+                  ((and (stringp setting) (member (downcase setting) '("copy" "copies"))) 'copies)
+                  (t (ngit--config-boolean-value setting "diff.renames")))))
     (let* ((config (ngit-config-get repo "merge.ff"))
            (value (and (stringp config) (downcase config))))
       (cond ((equal config "only") (setq ff 'only))
@@ -937,7 +940,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
               (ngit-native-write-stderr
                (format "error: Your local changes to the following files would be overwritten by merge:\n  %s\n"
                        (mapconcat (lambda (c) (aref c 0))
-                                  (ngit-detect-renames staged) " ")))
+                                  (if staged-renames
+                                      (ngit-diffcore-rename repo staged nil nil
+                                                            (eq staged-renames 'copies))
+                                    staged)
+                                  " ")))
               (ngit-worktree-replay-merge-stash repo ours snapshot)
               (ngit--die-with 2 "Merge with strategy %s failed." (or strategy "ort"))))
           (let* ((message (if titled
