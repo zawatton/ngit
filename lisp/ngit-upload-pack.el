@@ -179,11 +179,19 @@
                                          (when object (number-to-string (length (cdr object)))))))))
     (ngit-transport-write conn "0000")))
 
+(defun ngit-upload--bundle-uri (conn repo)
+  "Send the configured bundle URI entries for REPO on CONN."
+  (dolist (entry (ngit-config-entries repo))
+    (when (string-prefix-p "bundle." (car entry))
+      (ngit-upload--send conn (concat (car entry) "=" (or (cdr entry) "")))))
+  (ngit-transport-write conn "0000"))
+
 (defun ngit-upload--v2 (conn repo refs)
   (let ((unborn (or (ngit-config-get repo "lsrefs.unborn") "advertise"))
         (ref-in-want (ngit-config-bool repo "uploadpack.allowrefinwant" nil))
         (sideband-all (ngit-config-bool repo "uploadpack.allowsidebandall" nil))
         (allow-filter (ngit-config-bool repo "uploadpack.allowfilter" nil))
+        (bundle-uri (ngit-config-bool repo "uploadpack.advertisebundleuris" nil))
         (object-info (ngit-config-bool repo "transfer.advertiseobjectinfo" nil))
         line)
     (dolist (cap (append (list "version 2" "agent=ngit/2.47.3"
@@ -191,7 +199,8 @@
                        (concat "fetch=shallow wait-for-done" (when ref-in-want " ref-in-want")
                                (when sideband-all " sideband-all") (when allow-filter " filter"))
                        "server-option" (concat "object-format=" ngit-hash-name))
-                         (and object-info '("object-info"))))
+                         (and object-info '("object-info"))
+                         (and bundle-uri '("bundle-uri"))))
       (ngit-upload--send conn (concat cap "\n")))
     (ngit-transport-write conn "0000")
     (while (and (setq line (ngit-upload--read conn t)) (not (eq line 'flush)))
@@ -212,6 +221,8 @@
                (ngit-upload--fetch conn repo refs (nreverse args) ref-in-want sideband-all allow-filter))
               ((and object-info (equal command "object-info"))
                (ngit-upload--object-info conn repo (nreverse args)))
+              ((and bundle-uri (equal command "bundle-uri"))
+               (ngit-upload--bundle-uri conn repo))
               (t (error "%s" (format "fatal: invalid command '%s'" command))))))))
 
 (defun ngit-upload--send-shallows (conn plan &optional band)
