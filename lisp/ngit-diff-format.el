@@ -301,6 +301,8 @@ COMMAND names the diagnostic context; ARGS are remaining arguments."
        (unless value
          (unless args (ngit--option-missing command arg))
          (setq value (pop args)))
+       (when (multibyte-string-p value)
+         (setq value (encode-coding-string value 'utf-8)))
        (if (equal key "--rotate-to")
            (setq ngit-diff--rotate-to value ngit-diff--skip-to nil)
          (setq ngit-diff--skip-to value ngit-diff--rotate-to nil))))

@@ -184,7 +184,8 @@
                   (require 'ngit-diff-helper)
                   (let ((result (ngit-diff-helper--run
                                  _repo command nil
-                                 (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
+                                 (list (concat "LOCAL=" local) (concat "REMOTE=" remote)
+                                       "GIT_DIFF_PATH_COUNTER=1" "GIT_DIFF_PATH_TOTAL=1"))))
                     (unless (car result)
                       (ngit--die "fatal: external diff died, stopping"))
                     (unless (string= (cdr result) "") (princ (cdr result)))

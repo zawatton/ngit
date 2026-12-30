@@ -52,10 +52,12 @@ def one_case(seed, case, ngit, root, home):
         stream.write(right_data)
     worktree_case = bool(rng.randrange(2))
     tool_status = rng.choice([0, 0, 2])
-    tool_command = ('printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
-                    'printf "\\n"; exit %d' % tool_status)
-    gui_command = ('printf "GUI:LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
-                   'printf "\\n"; exit %d' % tool_status)
+    tool_command = ('printf "COUNT=%s/%s:LOCAL=" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
+                    'cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
+                    'printf "\\n"; exit ' + str(tool_status))
+    gui_command = ('printf "GUI:COUNT=%s/%s:LOCAL=" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
+                   'cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
+                   'printf "\\n"; exit ' + str(tool_status))
     trust_config = bool(rng.randrange(2))
     trust_option = rng.choice([[], ["--trust-exit-code"], ["--no-trust-exit-code"]])
     prompt_config = bool(rng.randrange(2))
@@ -78,11 +80,13 @@ def one_case(seed, case, ngit, root, home):
         run(["git", "config", "difftool.prompt",
              "true" if prompt_config else "false"], directory, env)
         if worktree_case:
-            run(["git", "add", "--", left], directory, env)
-            if left_data != right_data:
-                os.unlink(os.path.join(directory, left))
-                with open(os.path.join(directory, left), "wb") as stream:
-                    stream.write(right_data)
+            run(["git", "add", "--", left, right], directory, env)
+            changed_left = right_data if left_data != right_data else b"updated-left\n"
+            changed_right = b"updated-right\n"
+            for name, data in ((left, changed_left), (right, changed_right)):
+                os.unlink(os.path.join(directory, name))
+                with open(os.path.join(directory, name), "wb") as stream:
+                    stream.write(data)
     if worktree_case:
         shutil.copy2(os.path.join(gitdir, ".git", "index"),
                      os.path.join(ngitdir, ".git", "index"))
@@ -101,6 +105,10 @@ def one_case(seed, case, ngit, root, home):
     option += trust_option + prompt_option
     if worktree_case:
         args = ["difftool"] + option
+        if rng.randrange(3) == 0:
+            args += ["--rotate-to=" + rng.choice([left, right])]
+        if rng.randrange(3) == 0:
+            args += ["--skip-to", rng.choice([left, right])]
     else:
         args = ["difftool", "--no-index"] + option + ["--", left, right]
     before_git, before_ngit = snapshot(gitdir), snapshot(ngitdir)
