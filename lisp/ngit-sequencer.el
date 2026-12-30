@@ -1785,7 +1785,7 @@ TODO is the list as it was before LINE was taken from it."
                 (lambda ()
                   (when squash-onto
                     (ngit-rebase-write repo "squash-onto" (concat squash-onto "\n")))
-                  (when quiet (ngit-rebase-write repo "quiet" (if (or interactive rebase-merges (eq empty 'stop)) "" "t\n")))
+                  (when quiet (ngit-rebase-write repo "quiet" (if (or interactive execs rebase-merges (eq empty 'stop)) "" "t\n")))
                   (when verbose (ngit-rebase-write repo "verbose" ""))
                   (when signoff (ngit-rebase-write repo "signoff" "--signoff\n"))
                   (when cdate (ngit-rebase-write repo "cdate_is_adate" ""))
