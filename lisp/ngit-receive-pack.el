@@ -87,16 +87,22 @@
                (status-text (concat (or (nth 1 verified) "")
                                     (or (nth 2 verified) "")))
                (signer (nth 3 verified)) (key nil)
+               (seed (ngit-config-get repo "receive.certNonceSeed"))
                (slop (max 0 (or (ngit-config-int repo "receive.certNonceSlop" 0) 0)))
                (cert-stamp (and cert-nonce
                                 (string-match "\\`\\([0-9]+\\)-" cert-nonce)
                                 (string-to-number (match-string 1 cert-nonce))))
+               (timestamp-nonce
+                (and seed cert-stamp
+                     (let ((stamp (number-to-string cert-stamp)))
+                       (concat stamp "-" (ngit-receive--nonce-hmac seed stamp)))))
                (now-date (progn (require 'ngit-commit) (ngit--now-date)))
                (now-stamp (and (string-match "\\`\\([0-9]+\\)" now-date)
                                (string-to-number (match-string 1 now-date))))
                (nonce-status
                 (cond ((equal cert-nonce nonce) "OK")
-                      ((and (> slop 0) cert-stamp now-stamp
+                      ((and (> slop 0) (equal cert-nonce timestamp-nonce)
+                            cert-stamp now-stamp
                             (<= (abs (- now-stamp cert-stamp)) slop)) "SLOP"))))
           (when (string-match "\\`pusher \\(SHA256:[^ ]+\\) " payload)
             (setq key (match-string 1 payload)))
@@ -825,13 +831,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
   (let* ((date (ngit--now-date))
          (space (string-search " " date))
          (stamp (if space (substring date 0 space) date))
-         (path (make-temp-file "ngit-push-cert-nonce-"))
-         (nonce (concat stamp "-"
-                        (ngit-receive--nonce-hmac
-                         seed (concat stamp "-" (file-name-nondirectory path))))))
-    (ngit-native-close path)
-    (remhash path ngit-native--sizes)
-    (ngit-delete-file path)
+         (nonce (concat stamp "-" (ngit-receive--nonce-hmac seed stamp))))
     nonce))
 
 (defun ngit-receive-pack (args)
