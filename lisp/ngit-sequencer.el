@@ -2062,6 +2062,11 @@ TODO is the list as it was before LINE was taken from it."
                            autostash))
                     (ngit-rebase-local-changes-p repo))
                 (and (not control) (null names) (not root)
+                     (null execs) (not interactive) (not reapply-explicit)
+                     (not empty-explicit) (not keep-empty-explicit)
+                     (not rebase-merges-explicit) (not autosquash-explicit)
+                     (not update-refs-explicit)
+                     (not strategy) (null xopts)
                      (eq (ngit-rebase-default-upstream repo) 'missing)))
       (when (eq (ngit-rebase-check-backend
                apply-backend apply-explicit apply-option
@@ -2084,6 +2089,8 @@ TODO is the list as it was before LINE was taken from it."
                  (interactive . ,interactive)))
                 'merge)
         (setq apply-backend nil)))
+    (unless keep-empty-explicit
+      (setq keep-empty (not apply-backend)))
     (if control (ngit-rebase-control repo control)
       (when (file-directory-p (ngit--merge-file repo "rebase-merge"))
         (ngit--die
