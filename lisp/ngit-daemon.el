@@ -223,12 +223,9 @@
        (ngit-receive-pack--serve repo)))))
 
 (defun ngit-daemon--service-name (name)
-  "Return the daemon service symbol for NAME, or nil."
-  (pcase name
-    ((or "upload-pack" "uploadpack" "git-upload-pack") "git-upload-pack")
-    ((or "upload-archive" "uploadarchive" "git-upload-archive") "git-upload-archive")
-    ((or "receive-pack" "receivepack" "git-receive-pack") "git-receive-pack")
-    (_ nil)))
+  "Return the protocol name of the service NAME, or nil."
+  (when (member name '("upload-pack" "upload-archive" "receive-pack"))
+    (concat "git-" name)))
 
 (defun ngit-daemon--stdio (conn function)
   "Run FUNCTION with CONN connected to the service's standard descriptors."
