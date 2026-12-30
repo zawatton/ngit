@@ -766,7 +766,10 @@
                       (aset state 1 (substring (car next) 0 (- (length (car next)) (length suffix)))))
                     (setq url (car next) redirects (1+ redirects))))
                  ((= status 401)
-                  (when used (ngit-credential-reject context))
+                  (when used
+                    (ngit-credential-clear-challenges context)
+                    (ngit-credential-set-challenges context headers)
+                    (ngit-credential-reject context))
                   (when (or used custom-auth post challenged (aref state 15))
                     (unless custom-auth (ngit-http--show-error-body state body headers used))
                     (ngit-http--status-error state status post))
@@ -953,7 +956,10 @@
                         (unless resource (aset state 1 base)))
                       (setq url (car next) redirects (1+ redirects)))))
                  ((= status 401)
-                  (when auth (ngit-credential-reject context))
+                  (when auth
+                    (ngit-credential-clear-challenges context)
+                    (ngit-credential-set-challenges context received)
+                    (ngit-credential-reject context))
                   (when (or auth custom-auth challenged (aref state 15) (and post (nth 2 payload)))
                     (unless custom-auth (ngit-http--show-error-body state body received auth))
                     (ngit-http--status-error state status post))
