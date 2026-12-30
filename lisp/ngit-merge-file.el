@@ -474,7 +474,7 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
         (cond
          (end-options (push arg paths))
          ((string= arg "--") (setq end-options t))
-         ((string= arg "-h")
+         ((member arg '("-h" "--help" "--help-all"))
           (ngit--emit ngit-merge-file--usage) (ngit--flush)
           (ngit--die-with 129 "%s" ""))
          ((string-prefix-p "--" arg)
@@ -483,8 +483,9 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
                  (value (and equal-pos (substring arg (1+ equal-pos))))
                  (neg (string-prefix-p "no-" name))
                  (key (if neg (substring name 3) name))
-                 (options '("stdout" "diff3" "zdiff3" "ours" "theirs"
-                            "union" "marker-size" "quiet" "object-id" "diff-algorithm"))
+                 (options (append '("stdout" "diff3" "zdiff3" "ours" "theirs"
+                                    "union" "marker-size" "quiet" "object-id")
+                                  (unless neg '("diff-algorithm"))))
                  (matches nil))
             (if (member key options)
                 (setq matches (list key))
@@ -511,12 +512,13 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
             (cond
              ((string= key "object-id") (setq object-id (not neg)))
              ((string= key "diff-algorithm")
-              (when neg (ngit--die-with 129 "error: option `%s' takes no value" name))
               (unless value
                 (unless args (ngit--die-with 129 "error: option `%s' requires a value" name))
                 (setq value (pop args)))
+              (setq value (downcase value))
               (unless (member value '("myers" "default" "minimal" "patience" "histogram"))
-                (ngit--die-with 129 "error: unknown diff algorithm '%s'" value))
+                (ngit--die-with 129
+                  "error: option diff-algorithm accepts \"myers\", \"minimal\", \"patience\" and \"histogram\""))
               (setq algorithm (unless (member value '("myers" "default")) (intern value))))
              ((string= key "marker-size")
               (if neg
