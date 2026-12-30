@@ -74,15 +74,16 @@
                    (list "-n" "git")
                    (list "-s" sigpath)))
          (find-principal-command
-          (and allowed
+          (and effective-allowed
                (append
                 (list "/bin/sh" "-c"
                       "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
                       "ngit-find-principal" outpath errpath program
-                      "-Y" "find-principals" "-f" allowed "-s" sigpath))))
+                      "-Y" "find-principals" "-f" effective-allowed "-s" sigpath)
+                (and revoked (list "-r" revoked)))))
          (env (ngit-hook--env-apply process-environment
                                     (ngit-hook--repository-env repo)))
-         (status nil) (out "") (err ""))
+         (status nil) (out "") (err "") (principal-error ""))
     (unless allowed (ngit--die "error: gpg.ssh.allowedSignersFile is not configured"))
     (unwind-protect
         (progn
@@ -112,15 +113,18 @@
           ;; Push certificates identify an SSH pusher by key fingerprint,
           ;; rather than the email principal used by commit and tag headers.
           ;; Ask ssh-keygen which allowed principal owns the signature.
-          (when (and (not principal) find-principal-command
-                     (zerop (ngit-transport-run-command
-                             find-principal-command env (ngit--hook-cwd repo) nil)))
-            (setq principal
-                  (car (split-string
-                        (ngit-native-read-bytes outpath 0
-                                               (ngit-native-file-size outpath))
-                        "\n" t))))
-          (unless principal (ngit--die "error: cannot determine SSH signature principal"))
+          (when find-principal-command
+            (let ((find-status (ngit-transport-run-command
+                                find-principal-command env (ngit--hook-cwd repo) nil)))
+              (setq principal
+                    (and (zerop find-status)
+                       (car (split-string
+                             (ngit-native-read-bytes outpath 0
+                                                    (ngit-native-file-size outpath))
+                             "\n" t)))
+                    principal-error
+                    (ngit-native-read-bytes errpath 0
+                                            (ngit-native-file-size errpath)))))
           (setq command
                 (append
                  (list "/bin/sh" "-c"
@@ -133,7 +137,11 @@
           (remhash outpath ngit-native--sizes)
           (remhash errpath ngit-native--sizes)
           (setq out (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
-                err (ngit-native-read-bytes errpath 0 (ngit-native-file-size errpath)))
+                err (concat principal-error
+                            (ngit-native-read-bytes errpath 0
+                                                    (ngit-native-file-size errpath))))
+          (when (and (not details) (or (not effective-allowed) (not principal)))
+            (setq status 1))
           (when principal
             (setq out (replace-regexp-in-string
                        "Good \"git\" signature with "
@@ -149,12 +157,14 @@
                                       allowed)
                               "sig_find_principals: sshsig_find_principal: No such file or directory\r\n"
                               "No principal matched.\n")))
+          (when (and effective-allowed (not principal))
+            (setq err (concat err "No principal matched.\n")))
           (when (and revoked (not (file-exists-p revoked)))
             (setq out
                   (concat (format "warning: ssh signing revocation file configured but not found: %s\n"
                                   revoked)
                           out)))
-          (when (and (zerop status)
+          (when (and (not details) (zerop status)
                      (not (ngit-sign--trust-accepted-p repo "[GNUPG:] TRUST_FULLY")))
             (setq status 1))
           (when show-errors
@@ -196,7 +206,7 @@ When RAW is non-nil, emit the machine status to stderr."
                              statuspath 0 (ngit-native-file-size statuspath))
                 error-text (ngit-native-read-bytes
                             errorpath 0 (ngit-native-file-size errorpath)))
-          (when (and (zerop status)
+          (when (and (not details) (zerop status)
                      (not (equal (ngit-config-get repo "gpg.format") "ssh"))
                      (not (ngit-sign--trust-accepted-p repo status-text)))
             (setq status 1))
@@ -216,11 +226,13 @@ When RAW is non-nil, emit the machine status to stderr."
     (setq ngit-sign--format-cache (make-hash-table :test 'equal)))
   (or (gethash (cons (ngit-repo-gitdir repo) hex) ngit-sign--format-cache)
       (let* ((object (ngit-rev-read repo hex))
+             (ssh (equal (ngit-config-get repo "gpg.format") "ssh"))
              (parts (and (eq (car object) 'commit)
                          (ngit-sign--commit-parts (cdr object))))
              (verified (and parts
                             (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
              (status-text (nth 1 verified)) (error-text (nth 2 verified))
+             (ssh-principal (and ssh (nth 3 verified)))
              (goodsig nil) (badsig nil) (revkeysig nil) (expsig nil)
              (expkeysig nil) (validsig nil)
              (errsig nil) (trust nil))
@@ -254,7 +266,7 @@ When RAW is non-nil, emit the machine status to stderr."
                (good (and verified
                           (or ssh validsig
                               (and goodsig
-                                   (ngit-sign--trust-accepted-p repo status-text)))))
+                                   (member trust '("marginal" "fully" "ultimate"))))))
                (code (cond (revkeysig "R")
                            (expkeysig "Y")
                            (expsig "X")
@@ -263,6 +275,12 @@ When RAW is non-nil, emit the machine status to stderr."
                            ((and (not ssh) (null goodsig) (null badsig)
                                  (null validsig) (not errsig)) "N")
                            ((null verified) "E")
+                           ((and ssh (not ssh-principal)) "U")
+                           ((and ssh
+                                 (let ((allowed (ngit-config-get repo
+                                                                 "gpg.ssh.allowedSignersFile")))
+                                   (or (not allowed) (not (file-exists-p allowed))))) "U")
+                           ((and ssh (equal (ngit-config-get repo "gpg.minTrustLevel") "never")) "U")
                            ((and (not ssh) goodsig (member trust '("undefined" "never"))) "U")
                            (good "G")
                            (t "E")))
@@ -276,7 +294,15 @@ When RAW is non-nil, emit the machine status to stderr."
                                    (car errsig) ssh-key "") "")
                            (or (car validsig) (and ssh good ssh-key) "")
                            (or (nth 9 validsig) "")
-                           (or trust (and ssh good "fully") "undefined"))))
+                           (or trust
+                               (and ssh good
+                                    ssh-principal
+                                    (let ((allowed (ngit-config-get repo
+                                                                    "gpg.ssh.allowedSignersFile")))
+                                      (and allowed (file-exists-p allowed)))
+                                    (not (equal (ngit-config-get repo "gpg.minTrustLevel") "never"))
+                                    "fully")
+                               "undefined"))))
           (puthash (cons (ngit-repo-gitdir repo) hex) info ngit-sign--format-cache)
           info))))
 
@@ -324,7 +350,7 @@ When RAW is non-nil, emit the machine status to stderr."
                     (ngit-sign--tag-parts data))))
       (if (not parts)
           (progn
-            (when (and tag-command verbose) (ngit--emit data))
+            (when (and tag-command verbose (not format)) (ngit--emit data))
             (when tag-command
               (ngit-native-write-stderr "error: no signature found\n"))
             1)
