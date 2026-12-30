@@ -1910,6 +1910,12 @@ TODO is the list as it was before LINE was taken from it."
                'stop)
               (_ (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
                             value)))))
+    (when (and keep-base onto-name)
+      (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))
+    (when (and keep-base root)
+      (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
+    (when (and root fork-point)
+      (ngit--die "fatal: options '--root' and '--fork-point' cannot be used together"))
     (when invalid-whitespace
       (ngit--die "fatal: Invalid whitespace option: '%s'" invalid-whitespace))
     (when (eq autosquash 'config)
@@ -1929,12 +1935,6 @@ TODO is the list as it was before LINE was taken from it."
     (when (eq reapply 'unset) (setq reapply keep-base))
     (setq xopts (nreverse xopts))
     (when (or signoff cdate idate) (setq force t))
-    (when (and keep-base onto-name)
-      (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))
-    (when (and keep-base root)
-      (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
-    (when (and root fork-point)
-      (ngit--die "fatal: options '--root' and '--fork-point' cannot be used together"))
     (when (and apply-option (or merge-requested (and ignore-space (not apply-requested))))
       (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
     (when (eq (ngit-rebase-check-backend
