@@ -238,6 +238,7 @@ def one(seed, case, ngit, git, home, keep):
                 ["--refmap="], ["--refmap=+refs/heads/*:refs/remotes/test/*"],
                 ["--prune"], ["--tags"], ["--no-write-fetch-head"],
                 ["--recurse-submodules=no"], ["--depth=1"], ["--deepen=1"],
+                ["--unshallow"],
                 ["--shallow-since=2000-01-01"], ["--shallow-exclude=missing"],
                 ["--multiple", "--jobs=2"],
                 ["--stdin"],
@@ -289,9 +290,13 @@ def one(seed, case, ngit, git, home, keep):
                             ["--mirror"], ["--receive-pack=git-receive-pack"],
                             ["--force-with-lease"],
                             ["--force-with-lease=refs/heads/" + branch],
+                            ["--force-with-lease", "refs/heads/" + branch],
                             ["--force-with-lease=refs/heads/" + branch + ":"],
+                            ["--force-with-lease", "refs/heads/" + branch + ":"],
                             ["--force-with-lease=refs/heads/" + branch + ":" +
-                             ("0" * 40)]]
+                             ("0" * 40)], ["--force-with-lease", "refs/heads/" + branch + ":" +
+                             ("0" * 40)], ["--push-option", "wire-test"],
+                            ["--receive-pack", "git-receive-pack"]]
             if mode == "inetd":
                 push_options.extend([
                     ["--atomic"], ["--force-with-lease"],

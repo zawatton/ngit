@@ -2246,7 +2246,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                 (ngit-tr--tag-refspecs specs t)
                 prune prune-tags tags no-tags quiet force append verbose dry-run
                 porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch
-                check-forced))
+                check-forced stdin-refspecs))
               (top (ngit-repo-toplevel repo)))
           ;; Nothing is loaded for a repository that shows no sign of submodules.
           (if (and (= status 0) (not (eq submodules 'no)) top
@@ -2293,7 +2293,7 @@ A tag that is only the source of a refspec is still followed, as in git."
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
           dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch
-          check-forced)
+          check-forced stdin-refspecs)
     (let* ((remote-key (concat "remote." remote "."))
            (url (let (first)
                   (dolist (value (ngit-config-get-all repo (concat remote-key "url")))
@@ -2513,9 +2513,12 @@ A tag that is only the source of a refspec is still followed, as in git."
                      (and (not (nth 5 item))
                           (or (nth 4 item)
                               (and (not explicit) (member (car item) (list merge "HEAD"))))))))
-              (setq mapping (append (seq-filter for-merge mapping)
-                                    (seq-remove for-merge mapping)
-                                    backfill)))
+              (setq mapping
+                    (if stdin-refspecs
+                        (append (seq-remove for-merge mapping)
+                                (seq-filter for-merge mapping) backfill)
+                      (append (seq-filter for-merge mapping)
+                              (seq-remove for-merge mapping) backfill))))
             (when (and (not check-forced)
                        (seq-some (lambda (item)
                                    (string-prefix-p "refs/heads/" (car item))) mapping))
@@ -2528,7 +2531,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               (unless (and (or failed atomic-error) (memq item backfill))
                 (let* ((src (car item)) (oid (nth 1 item)) (dest (nth 2 item))
                        (old (and dest (ngit-resolve-ref repo dest)))
-                       (mergep (or (nth 4 item) (and (not explicit) (equal src merge))
+                       (mergep (or (nth 4 item) stdin-refspecs
+                                   (and (not explicit) (equal src merge))
                                    (and (not explicit) (equal src "HEAD"))))
                        (tag (string-prefix-p "refs/tags/" src))
                        (dest-tag (and dest (string-prefix-p "refs/tags/" dest)))
