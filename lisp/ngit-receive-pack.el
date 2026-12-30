@@ -562,22 +562,22 @@ the type of the entry's mode, or when it is a received blob of TYPES."
      (if atomic "atomic transaction failed" "failed to update ref"))))
 
 (defun ngit-receive--apply-commands (repo commands rules non-fast-forwards atomic)
-  (let* ((ngit--pack-order nil)
-         (reasons
-          (mapcar (lambda (cmd)
-                    (or (ngit-receive--refusal repo cmd rules non-fast-forwards)
-                        (unless atomic
-                          (or (ngit-receive--update repo cmd)
-                              (ngit-receive--transaction repo (list cmd))))))
-                  commands)))
-    (when atomic
-      (unless (seq-some #'identity reasons)
-        (setq reasons (mapcar (lambda (cmd) (ngit-receive--update repo cmd)) commands)))
-      (if (seq-some #'identity reasons)
-          (setq reasons (mapcar (lambda (reason) (or reason "atomic push failure")) reasons))
-        (let ((failure (ngit-receive--transaction repo commands t)))
-          (when failure (setq reasons (mapcar (lambda (_) failure) commands))))))
-    reasons))
+  (let ((ngit--pack-order nil) reasons failed)
+    (dolist (command commands)
+      (let ((reason
+             (unless (and atomic failed)
+               (or (ngit-receive--refusal repo command rules non-fast-forwards)
+                   (ngit-receive--update repo command)
+                   (unless atomic
+                     (ngit-receive--transaction repo (list command)))))))
+        (when reason (setq failed t))
+        (push reason reasons)))
+    (setq reasons (nreverse reasons))
+    (cond
+     ((not atomic) reasons)
+     (failed (mapcar (lambda (reason) (or reason "atomic push failure")) reasons))
+     (t (let ((failure (ngit-receive--transaction repo commands t)))
+          (mapcar (lambda (_reason) failure) reasons))))))
 
 (defun ngit-receive--apply (repo commands caps rules options)
   (let* ((objects (file-name-as-directory (ngit--objects-dir repo)))
@@ -748,11 +748,14 @@ the type of the entry's mode, or when it is a received blob of TYPES."
       "bad pack")
      ((and delete (string-prefix-p "refs/heads/" ref)
            (ngit-config-bool repo "receive.denyDeletes" nil))
+      (ngit-receive--diagnose (format "denying ref deletion for %s" ref))
       "deletion prohibited")
      ((and delete (or worktree (equal (ngit-read-ref repo "HEAD") (concat "ref: " ref)))
            (memq (ngit-receive--deny-action repo "receive.denyDeleteCurrent") '(refuse updateinstead)))
       "deletion of the current branch prohibited")
-     ((member ref non-fast-forwards) "non-fast-forward")
+     ((member ref non-fast-forwards)
+      (ngit-receive--diagnose (format "denying non-fast-forward %s (you should pull first)" ref))
+      "non-fast-forward")
      (t
       (when (and worktree (eq (ngit-receive--deny-action repo "receive.denyCurrentBranch") 'warn))
         (ngit-native-write-stderr "warning: updating the current branch\n"))
