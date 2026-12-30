@@ -41,6 +41,36 @@
 (defvar ngit-merge-rename-minimum nil
   "Rename score asked for by -Xfind-renames, or nil for the default.")
 
+(declare-function ngit--literal-entry "ngit-log" (repo tree path))
+
+(defun ngit-merge-rename--relevant-limit-p (repo changes base side other)
+  "Whether the skipped rename search in CHANGES could affect OTHER.
+Consider paths changed on both sides and additions that could follow a
+directory move. Leave legacy recursive diagnostics to its own search."
+  (or (not other) ngit-merge-recursive-order
+      (let (opposite-additions scanned)
+        (seq-some
+         (lambda (change)
+           (let ((path (aref change 0)))
+             (pcase (aref change 1)
+               (?D
+                (let* ((entry (ngit--literal-entry repo other path))
+                       (dir (file-name-directory path))
+                       (remaining (and dir (ngit--literal-entry repo side (substring dir 0 -1)))))
+                  (or (not (and entry (= (car entry) (aref change 2))
+                                (equal (cdr entry) (aref change 3))))
+                      (and dir (not (and remaining (= (car remaining) ngit-mode-tree)))
+                           (progn
+                             (unless scanned
+                               (setq scanned t
+                                     opposite-additions
+                                     (seq-filter (lambda (c) (= (aref c 1) ?A))
+                                                 (ngit-diff-trees repo base other))))
+                             (seq-some (lambda (c) (string-prefix-p dir (aref c 0)))
+                                       opposite-additions))))))
+               (?A (ngit--literal-entry repo other path)))))
+         changes))))
+
 (defun ngit-merge-rename-map (repo base side &optional other)
   "Return fresh (SOURCE . DESTINATION) pairs from BASE to SIDE."
   (let* ((limit (or (ngit-config-int repo "merge.renameLimit" nil)
@@ -58,7 +88,8 @@
                                           ngit-merge-rename-minimum)))
     (dolist (c changes)
       (when (= (aref c 1) ?R) (push (cons (aref c 8) (aref c 0)) out)))
-    (when (and ngit-merge-report-rename-limits ngit-rename-limit-warning)
+    (when (and ngit-merge-report-rename-limits ngit-rename-limit-warning
+               (ngit-merge-rename--relevant-limit-p repo changes base side other))
       (ngit-native-write-stderr
        (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your merge.renamelimit variable to at least %d and retry the command.\n"
                ngit-rename-limit-warning)))
