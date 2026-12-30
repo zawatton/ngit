@@ -677,6 +677,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
               (ngit--die-with 129 "error: merge option '%s' is not supported" a)))
          (t (push a names)))))
     (setq names (nreverse names) messages (nreverse messages) xopts (nreverse xopts))
+    (ngit-require-worktree repo)
     (when quiet (setq stat nil))
     (when squash (setq no-commit t))
     (setq ngit-merge--credit (eq edit t))

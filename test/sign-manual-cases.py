@@ -89,6 +89,44 @@ CASES = [
     ("push", ["origin", "master"]),
 ]
 
+BARE_CASES = [
+    ("commit", ["--allow-empty", "-S", "-m", "bare-commit"]),
+    ("tag", ["-s", "-m", "bare-tag", "v2"]),
+    ("verify-commit", ["HEAD"]),
+    ("verify-tag", ["v1"]),
+    ("log", ["--show-signature", "-1"]),
+    ("show", ["--format=%G?", "--no-patch", "HEAD"]),
+    ("for-each-ref", ["--format=%(refname) %(signature:grade)"]),
+    ("merge", ["--verify-signatures", "topic"]),
+    ("commit-tree", ["-S", "-m", "bare-tree", "$TREE", "-p", "HEAD"]),
+    ("push", ["--signed=true", "origin", "master"]),
+]
+
+LINKED_CASES = [
+    ("commit", ["--allow-empty", "-S", "-m", "linked-commit"]),
+    ("verify-commit", ["HEAD"]),
+    ("tag", ["-s", "-m", "linked-tag", "v2"]),
+    ("verify-tag", ["v1"]),
+    ("log", ["--show-signature", "-1"]),
+    ("for-each-ref", ["--format=%(refname) %(signature:grade)"]),
+    ("commit-tree", ["-S", "-m", "linked-tree", "$TREE", "-p", "HEAD"]),
+    ("push", ["--signed=true", "origin", "master"]),
+]
+
+SHA256_CASES = [
+    ("commit", ["--allow-empty", "-S", "-m", "sha256-commit"]),
+    ("commit", ["--allow-empty", "--no-gpg-sign", "-m", "sha256-plain"]),
+    ("tag", ["-s", "-m", "sha256-tag", "v2"]),
+    ("verify-commit", ["-v", "HEAD"]),
+    ("verify-tag", ["--raw", "v1"]),
+    ("log", ["--format=%G? %GS %GF", "-1"]),
+    ("show", ["--show-signature", "--no-patch", "HEAD"]),
+    ("for-each-ref", ["--format=%(signature:grade) %(signature:fingerprint)"]),
+    ("merge", ["--verify-signatures", "topic"]),
+    ("commit-tree", ["-S", "-m", "sha256-tree", "$TREE", "-p", "HEAD"]),
+    ("push", ["--signed=true", "origin", "master"]),
+]
+
 
 def run(args, cwd, env):
     p = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -119,6 +157,24 @@ def snapshot(repo):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
     result[".git/index-entries"] = staged.stdout
+    return result
+
+
+def linked_snapshot(repo, env):
+    result = {}
+    for key, args in (("head", ["rev-parse", "HEAD"]),
+                      ("refs", ["for-each-ref", "--format=%(refname) %(objectname)"]),
+                      ("index", ["ls-files", "--stage", "-z"]),
+                      ("status", ["status", "--porcelain=v1"])):
+        result[key] = run(["git", "-C", repo] + args, repo, env)
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        for name in sorted(files):
+            if name == ".git":
+                continue
+            path = os.path.join(root, name)
+            with open(path, "rb") as f:
+                result[os.path.relpath(path, repo)] = f.read()
     return result
 
 
@@ -208,7 +264,113 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
                     print("  state differs: %s" % path)
         shutil.rmtree(repos[0])
         shutil.rmtree(repos[1])
-    print("sign-manual-cases: %d cases, %d differences" % (len(CASES), failures))
+    bare_base = os.path.join(root, "bare-base.git")
+    run(["git", "clone", "--bare", base, bare_base], root, env)
+    bare_differences = 0
+    for number, (command, template) in enumerate(BARE_CASES, 1):
+        repos = [os.path.join(root, "bare-git-%d.git" % number),
+                 os.path.join(root, "bare-ngit-%d.git" % number)]
+        for repo in repos:
+            shutil.copytree(bare_base, repo, copy_function=shutil.copy2)
+            run(["git", "--git-dir", repo, "config", "gpg.program", signer], root, env)
+            run(["git", "--git-dir", repo, "config", "user.signingKey", "TESTKEY"], root, env)
+        args = [x.replace("$TREE", run(["git", "--git-dir", repos[0], "rev-parse", "HEAD^{tree}"], root, env)[1].decode().strip())
+                for x in template]
+        remote = os.path.join(root, "bare-remote-%d.git" % number)
+        if command == "push":
+            run(["git", "init", "--bare", "-q", remote], root, env)
+            run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "hand-test-seed"], root, env)
+            run(["git", "--git-dir", remote, "config", "gpg.program", signer], root, env)
+            for repo in repos:
+                run(["git", "--git-dir", repo, "remote", "add", "origin", remote], root, env)
+            expected = run(["git", "-C", repos[0], "push"] + args, root, env)
+            run(["git", "--git-dir", remote, "update-ref", "-d", "refs/heads/master"], root, env)
+            actual = run([ngit, "-C", repos[1], "push"] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        else:
+            expected = run(["git", "-C", repos[0], command] + args, root, env)
+            actual = run([ngit, "-C", repos[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        if expected != actual or snapshot(repos[0]) != snapshot(repos[1]):
+            bare_differences += 1
+            print("bare case %d %s %r: git=%r ngit=%r" % (number, command, args, expected, actual))
+        shutil.rmtree(repos[0])
+        shutil.rmtree(repos[1])
+    failures += bare_differences
+    linked_differences = 0
+    for number, (command, template) in enumerate(LINKED_CASES, 1):
+        mains = [os.path.join(root, "linked-main-git-%d" % number),
+                 os.path.join(root, "linked-main-ngit-%d" % number)]
+        worktrees = [os.path.join(root, "linked-git-%d" % number),
+                     os.path.join(root, "linked-ngit-%d" % number)]
+        for main_repo, linked_repo in zip(mains, worktrees):
+            shutil.copytree(base, main_repo, copy_function=shutil.copy2)
+            run(["git", "-C", main_repo, "worktree", "add", "-qb", "linked-case", linked_repo], root, env)
+        args = [x.replace("$TREE", run(["git", "-C", worktrees[0], "rev-parse", "HEAD^{tree}"], root, env)[1].decode().strip())
+                for x in template]
+        if command == "push":
+            remote = os.path.join(root, "linked-remote.git")
+            run(["git", "init", "--bare", "-q", remote], root, env)
+            run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "hand-test-seed"], root, env)
+            run(["git", "--git-dir", remote, "config", "gpg.program", signer], root, env)
+            for main_repo in mains:
+                run(["git", "-C", main_repo, "remote", "add", "origin", remote], root, env)
+            expected = run(["git", "-C", worktrees[0], "push"] + args, root, env)
+            run(["git", "--git-dir", remote, "update-ref", "-d", "refs/heads/master"], root, env)
+            actual = run([ngit, "-C", worktrees[1], "push"] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        else:
+            expected = run(["git", "-C", worktrees[0], command] + args, root, env)
+            actual = run([ngit, "-C", worktrees[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        if expected != actual or linked_snapshot(worktrees[0], env) != linked_snapshot(worktrees[1], env):
+            linked_differences += 1
+            print("linked case %d %s %r: git=%r ngit=%r" % (number, command, args, expected, actual))
+        for path in worktrees + mains:
+            shutil.rmtree(path)
+    failures += linked_differences
+    sha_base = os.path.join(root, "sha256-base")
+    os.mkdir(sha_base)
+    sha_git = ["git", "-C", sha_base]
+    run(sha_git + ["init", "-q", "-b", "master", "--object-format=sha256"], root, env)
+    for key, value in (("user.name", "Test User"), ("user.email", "test@example.com"),
+                       ("user.signingKey", "TESTKEY"), ("gpg.program", signer),
+                       ("commit.gpgSign", "false"), ("tag.gpgSign", "false")):
+        run(sha_git + ["config", key, value], root, env)
+    with open(os.path.join(sha_base, "file"), "w", encoding="utf-8") as f:
+        f.write("sha256 fixture\n")
+    run(sha_git + ["add", "file"], root, env)
+    run(sha_git + ["commit", "-q", "-m", "base"], root, env)
+    run(sha_git + ["commit", "--allow-empty", "-qS", "-m", "signed-base"], root, env)
+    run(sha_git + ["tag", "-s", "-m", "signed-tag", "v1"], root, env)
+    run(sha_git + ["checkout", "-qb", "topic"], root, env)
+    run(sha_git + ["commit", "--allow-empty", "-qS", "-m", "topic"], root, env)
+    run(sha_git + ["checkout", "-q", "master"], root, env)
+    sha_differences = 0
+    for number, (command, template) in enumerate(SHA256_CASES, 1):
+        repos = [os.path.join(root, "sha256-git-%d" % number),
+                 os.path.join(root, "sha256-ngit-%d" % number)]
+        for repo in repos:
+            shutil.copytree(sha_base, repo, copy_function=shutil.copy2)
+        args = [x.replace("$TREE", run(["git", "-C", repos[0], "rev-parse", "HEAD^{tree}"], root, env)[1].decode().strip())
+                for x in template]
+        if command == "push":
+            remote = os.path.join(root, "sha256-remote-%d.git" % number)
+            run(["git", "init", "--bare", "-q", "--object-format=sha256", remote], root, env)
+            run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "hand-test-seed"], root, env)
+            run(["git", "--git-dir", remote, "config", "gpg.program", signer], root, env)
+            for repo in repos:
+                run(["git", "-C", repo, "remote", "add", "origin", remote], root, env)
+            expected = run(["git", "-C", repos[0], "push"] + args, root, env)
+            run(["git", "--git-dir", remote, "update-ref", "-d", "refs/heads/master"], root, env)
+            actual = run([ngit, "-C", repos[1], "push"] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        else:
+            expected = run(["git", "-C", repos[0], command] + args, root, env)
+            actual = run([ngit, "-C", repos[1], command] + args, root, dict(env, NGIT_NO_IMAGE="1"))
+        if expected != actual or snapshot(repos[0]) != snapshot(repos[1]):
+            sha_differences += 1
+            print("sha256 case %d %s %r: git=%r ngit=%r" % (number, command, args, expected, actual))
+        shutil.rmtree(repos[0])
+        shutil.rmtree(repos[1])
+    failures += sha_differences
+    print("sign-manual-cases: %d main + %d bare + %d linked + %d SHA-256 cases, %d differences" %
+          (len(CASES), len(BARE_CASES), len(LINKED_CASES), len(SHA256_CASES), failures))
     return 1 if failures else 0
 
 

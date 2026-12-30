@@ -732,6 +732,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                   (repo args paths dry-run))
 
 (defun ngit-cmd-commit (repo args)
+  (unless (member "-h" args) (ngit-require-worktree repo))
   ;; builtin/commit.c's cmd_commit validates status config on every invocation.
   (ngit--status-config repo)
   (catch 'ngit-commit-patch
