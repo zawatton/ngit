@@ -232,8 +232,11 @@ def cookie_case(seed, number, git, ngit, top, env):
                     initial = "Set-Cookie: initial=a; Domain=127.0.0.1; Path=/\n"
                 else:
                     initial = "Set-Cookie: initial=a\n"
-                path.write_text(initial, encoding="ascii")
-                path.chmod(0o600)
+                new_file = save and seed % 5 == 0
+                mode = 0o600 if new_file or seed % 2 == 0 else 0o640
+                if not new_file:
+                    path.write_text(initial, encoding="ascii")
+                    path.chmod(mode)
                 scope = "http." + url if seed % 2 else "http"
                 options = ["-c", f"{scope}.cookieFile={path}",
                            "-c", f"{scope}.saveCookies={str(save).lower()}"]
@@ -241,11 +244,13 @@ def cookie_case(seed, number, git, ngit, top, env):
                 result = command([program, *options, "ls-remote", url], top,
                                  dict(env, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
                 results.append((result.returncode, result.stdout, result.stderr,
-                                tuple(exchanges), path.read_bytes(), stat.S_IMODE(path.stat().st_mode)))
+                                tuple(exchanges), path.read_bytes() if path.exists() else None))
+                if label == "ngit":
+                    ngit_mode_ok = path.exists() and stat.S_IMODE(path.stat().st_mode) == mode
         finally:
             server.shutdown()
             thread.join()
-    mismatch = results[0] != results[1] or results[0][0] != 0
+    mismatch = results[0] != results[1] or results[0][0] != 0 or not ngit_mode_ok
     if mismatch:
         print(f"FAIL seed={seed} case={number} http/cookie-file/save={save} "
               f"status={results[0][0]}/{results[1][0]} stderr-bytes="

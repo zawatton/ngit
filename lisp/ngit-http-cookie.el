@@ -153,7 +153,7 @@
     (when (and file (aref jar 1))
       (condition-case nil
           (unwind-protect
-              (progn
+              (let ((mode (or (file-modes file) #o600)))
                 (setq temp (make-temp-file (expand-file-name ".ngit-cookie-" (file-name-directory file))))
                 (ngit-write-file
                  temp
@@ -170,6 +170,8 @@
                                         (or (nth 8 entry) (ngit-http-cookie--expired-p entry now)))
                                       (aref jar 2)) ""))
                  nil nil #o600)
+                (unless (ngit-windows-p)
+                  (set-file-modes temp mode))
                 (ngit-rename-file temp file t))
             (when (and temp (file-exists-p temp)) (delete-file temp)))
         (error (ngit-native-write-stderr "warning: unable to save HTTP cookies\n"))))))
