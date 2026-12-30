@@ -366,13 +366,13 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          ((ngit-merge--same b o)
           (aset rec 4 th)
           (when (and ngit-merge-recursive-order b (not th))
-            (when (zerop depth)
+            (when (and renames (zerop depth))
               (ngit-merge--undo-deletion path b o nil))
             (when (and renames (>= ngit-merge-verbosity 2))
               (aset rec 6 (list (concat "Removing " path))))))
          ((ngit-merge--same b th)
           (aset rec 4 o)
-          (when (and ngit-merge-recursive-order (zerop depth) b (not o))
+          (when (and renames ngit-merge-recursive-order (zerop depth) b (not o))
             (ngit-merge--undo-deletion path b nil th)))
          ((and o th
                (/= (logand (aref o 2) #o170000) (logand (aref th 2) #o170000)))
@@ -389,7 +389,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                    (tb (and b (= (logand (aref b 2) #o170000)
                                 (logand (aref th 2) #o170000)) b))
                    (other (vector tp (ngit-merge--copy tb tp) nil
-                                  (ngit-merge--copy th tp) (ngit-merge--copy th tp) t nil)))
+                                  (ngit-merge--copy th tp) (ngit-merge--copy th tp) t nil nil nil)))
               (aset rec 0 op) (aset rec 1 (ngit-merge--copy ob op))
               (aset rec 2 (ngit-merge--copy o op)) (aset rec 3 nil)
               (aset rec 4 (ngit-merge--copy o op)) (aset rec 5 t)
@@ -503,7 +503,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                    (renamed (and (car earlier) (string-prefix-p "CONFLICT (rename/delete): "
                                                                (car earlier)))))
              (when renamed
-               (push (vector path nil nil nil nil nil earlier) original-messages)
+               (push (vector path nil nil nil nil nil earlier nil nil) original-messages)
                (setq earlier nil))
              (aset rec 6
                   (append directory-messages
