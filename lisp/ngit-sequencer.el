@@ -400,7 +400,7 @@ COMMITTER is nil unless it takes the author's date."
     (if (and continued (equal tree (ngit-seq-tree repo head)))
         (progn
           (ngit-seq-status repo)
-          (when (equal action "cherry-pick")
+          (when (ngit-seq-value repo "CHERRY_PICK_HEAD")
             (ngit-native-write-stderr
              (concat ngit-seq-empty-advice "cherry-pick --skip'\n")))
           1)

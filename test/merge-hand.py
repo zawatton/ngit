@@ -609,6 +609,11 @@ def fixture(root, name):
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", branch)
 
+    if name.startswith("empty-continue-"):
+        state = "CHERRY_PICK_HEAD" if name.endswith("-pick") else "REVERT_HEAD"
+        write(repo, f".git/{state}", git(repo, "rev-parse", "side"))
+        write(repo, ".git/MERGE_MSG", b"pending change\n")
+
     if name.startswith("rebase-stale-merge-"):
         write(repo, ".git/MERGE_HEAD", git(repo, "rev-parse", "side"))
         if name.endswith("-dirty"):
@@ -1039,6 +1044,9 @@ def cases():
         yield Case(f"octopus-dirty-order-helper-{case}", "dirty",
                    ("merge-octopus", "base", "--", *heads),
                    (("add", "--", "a file"),))
+    for state in ("pick", "revert"):
+        yield Case(f"cherry-pick-continue-empty-{state}", f"empty-continue-{state}",
+                   ("cherry-pick", "--continue"))
     yield Case("cherry-pick-root-empty-tree-label", "normal",
                ("-c", "merge.conflictStyle=diff3", "cherry-pick",
                 "-Xno-renormalize", "-Xrename-threshold=60%", "base"))
