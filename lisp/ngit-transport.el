@@ -2843,12 +2843,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                         (ngit--write-ref repo dest oid old message))))
                   (when code
                     (push (list code summary short
-                                (if dest
-                                    (ngit-tr--short
-                                     (if (and prefetch (not explicit)
-                                              (string-prefix-p "refs/prefetch/" dest))
-                                         (concat "refs/" (substring dest 14)) dest))
-                                  "FETCH_HEAD")
+                                (if dest (ngit-tr--short dest) "FETCH_HEAD")
                                 reason old oid (or dest "FETCH_HEAD")) rows)))))
             (setq rows (nreverse rows))
             (unless quiet
