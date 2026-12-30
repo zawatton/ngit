@@ -883,9 +883,13 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
             (when (equal strategy "subtree")
               (setq result
                     (plist-put result :messages
-                               (seq-remove (lambda (line)
-                                             (string-prefix-p "Auto-merging " line))
-                                           (plist-get result :messages)))))
+                               (if (<= verbosity 0)
+                                   (seq-filter (lambda (line)
+                                                 (string-prefix-p "warning: " line))
+                                               (plist-get result :messages))
+                                 (seq-remove (lambda (line)
+                                               (string-prefix-p "Auto-merging " line))
+                                             (plist-get result :messages))))))
             (condition-case err
                 (ngit-merge-apply
                  repo result ours
