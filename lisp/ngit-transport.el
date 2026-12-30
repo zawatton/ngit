@@ -2691,7 +2691,7 @@ A tag that is only the source of a refspec is still followed, as in git."
            (tag-refspec (when prune-tags '("refs/tags/*:refs/tags/*")))
            (tracking (append (ngit-tr--config-all repo (concat remote-key "fetch")) tag-refspec))
            (cli-specs specs)
-           (specs (if (and ngit-tr--stdin-only specs) (append tag-refspec specs) specs))
+           (specs (if ngit-tr--stdin-only (append tag-refspec specs) specs))
            (tracking (if prefetch (delq nil (mapcar #'ngit-tr--prefetch-refspec tracking)) tracking))
            (requested (if prefetch (delq nil (mapcar #'ngit-tr--prefetch-refspec specs)) specs))
            (explicit (not (null requested)))
