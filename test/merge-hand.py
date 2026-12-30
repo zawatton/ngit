@@ -536,6 +536,11 @@ def fixture(root, name):
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", branch)
 
+    if name.startswith("rebase-stale-merge-"):
+        write(repo, ".git/MERGE_HEAD", git(repo, "rev-parse", "side"))
+        if name.endswith("-dirty"):
+            write(repo, "a file", b"local\n")
+
     if name.startswith("refusal-state-"):
         states = name.removeprefix("refusal-state-").split("-")
         if "unmerged" in states:
@@ -787,6 +792,14 @@ def cases():
     yield Case("rebase-invalid-conflict-attrs", "rebase-attribute-warnings",
                ("rebase", "side"),
                (("update-index", "--refresh"), ("config", "rerere.enabled", "true")))
+    for case, args in (
+        ("conflict", ("side",)),
+        ("bad-option", ("-X", "bogus", "side")),
+        ("up-to-date", ("HEAD",)),
+        ("dirty", ("side",)),
+    ):
+        yield Case(f"rebase-previous-merge-state-{case}", f"rebase-stale-merge-{case}",
+                   ("rebase", *args))
     for condition, fixture_name in (("racy", "rebase-attribute-warnings"),
                                     ("clean", "rebase-clean-stat-attributes")):
         yield Case(f"revert-invalid-conflict-attrs-{condition}", fixture_name,

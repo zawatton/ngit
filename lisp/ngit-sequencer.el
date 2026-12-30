@@ -1967,6 +1967,7 @@ TODO is the list as it was before LINE was taken from it."
                                    (concat (ngit-rebase-command-hex (car done)) "\n")))))
           (let ((ngit-convert-filter-revision (cons nil base)))
             (ngit--reset-hard repo (ngit-seq-tree repo base) base))
+          (ngit-seq-remove repo "MERGE_HEAD")
           (ngit--write-ref repo "ORIG_HEAD" original (ngit-resolve-ref repo "ORIG_HEAD") nil)
           ;; A detached HEAD that stays where it is gets no reflog entry.
           (unless (and (equal branch "HEAD") (equal base old))
