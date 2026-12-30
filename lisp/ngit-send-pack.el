@@ -21,23 +21,6 @@
          (t (push arg count)))))
     (nreverse count)))
 
-(defun ngit-send-pack--matching-refspecs (repo remote)
-  "Return matching branch refspecs for REPO and REMOTE."
-  (let* ((url (ngit-tr--url repo remote t))
-         (conn (ngit-tr--open-upload repo url)) refs)
-    (unwind-protect
-        (progn
-          (setq refs (car (ngit-tr--advertise conn)))
-          (let ((remote-names (mapcar #'car refs)))
-            (mapcar (lambda (ref) (concat (car ref) ":" (car ref)))
-                    (seq-filter
-                     (lambda (ref)
-                       (and (string-prefix-p "refs/heads/" (car ref))
-                            (member (car ref) remote-names)))
-                     (ngit-tr--local-refs repo)))))
-      (ngit-tr--finish-write conn)
-      (ngit-tr--close conn))))
-
 (defun ngit-send-pack--usage (&optional stderr)
   "Print the send-pack usage text and terminate with Git's usage status."
   (let ((text
@@ -54,7 +37,7 @@
                     (not (member "--all" args))
                     (not (member "--mirror" args))
                     (not (member "--stdin" args))
-                    (ngit-send-pack--matching-refspecs repo (car operands)))))
+                    '(":"))))
     (when (and (> (length operands) 1)
                (or (member "--all" args) (member "--mirror" args)))
       (ngit-send-pack--usage t))
