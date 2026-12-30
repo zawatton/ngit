@@ -4,6 +4,7 @@
 
 (declare-function ngit-transport-kernel--executable "ngit-transport-kernel" ())
 (declare-function ngit--emit "ngit-cli" (&rest strings))
+(defvar ngit-tr--pulling nil)
 
 (defconst ngit-tr--fetch-main
   (expand-file-name "ngit-main.el" (file-name-directory load-file-name)))
@@ -92,9 +93,13 @@ OUTPUTS contains (REMOTE . TEXT) pairs in remote order."
               ;; A file per child keeps stdout and stderr grouped without
               ;; filling a pipe while another child's output is being printed.
               (condition-case err
-                  (let ((conn (ngit-transport--spawn command process-environment
-                                                    default-directory 'inherit t)))
-                    (setq pending (nconc pending (list (list remote log conn)))))
+                  (let ((process-environment (copy-sequence process-environment)))
+                    (when ngit-tr--pulling
+                      (setenv "GIT_REFLOG_ACTION"
+                              (or (getenv "GIT_REFLOG_ACTION") "pull")))
+                    (let ((conn (ngit-transport--spawn command process-environment
+                                                      default-directory 'inherit t)))
+                      (setq pending (nconc pending (list (list remote log conn))))))
                 (ngit-fatal
                  (setq result 1)
                  (ngit-native-write-stderr

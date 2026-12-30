@@ -1994,7 +1994,7 @@ A tag that is only the source of a refspec is still followed, as in git."
       (aset repo 4 nil)
       (unless (or quiet porcelain) (ngit--emit (format "Fetching %s\n" remote))
         (ngit--flush))
-      (let* ((ngit-tr--action "fetch")
+      (let* ((ngit-tr--action (if ngit-tr--pulling "pull" "fetch"))
              (ngit-tr--merge-heads nil)
              (ngit--pack-order nil)
              (ngit--commit-table (make-hash-table :test 'equal))
@@ -2702,6 +2702,27 @@ A tag that is only the source of a refspec is still followed, as in git."
                    (concat "error: " value ": 'preserve' superseded by 'merges'\n")))
                 (ngit--die "fatal: invalid value for '%s': '%s'" key value)))))))
 
+(defun ngit-tr--pull-all-upstream-heads (repo)
+  "Return the current branch's upstream OID after a fetch of all remotes."
+  (let* ((branch (ngit-tr--branch repo))
+         (short (and branch (ngit-refname-text branch)))
+         (remote (and short (ngit-config-get repo (concat "branch." short ".remote"))))
+         (merge (and short (ngit-config-get repo (concat "branch." short ".merge"))))
+         oid)
+    (when (and remote merge)
+      (if (equal remote ".")
+          (setq oid (ngit-resolve-ref repo merge))
+        (catch 'found
+          (dolist (spec (ngit-tr--config-all repo (concat "remote." remote ".fetch")))
+            (let* ((parsed (ngit-tr--refspec spec))
+                   (capture (ngit-tr--match (car parsed) merge))
+                   (dest (and capture (ngit-tr--fetch-dst
+                                       (ngit-tr--expand (nth 1 parsed) capture)))))
+              (when dest
+                (setq oid (ngit-resolve-ref repo dest))
+                (when oid (throw 'found oid)))))))
+      (and oid (list oid)))))
+
 (defun ngit-tr--pull-up-to-date (repo quiet)
   "Finish a merges pull whose existing linear commits need no replay."
   (unless quiet
@@ -2858,6 +2879,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                (ngit-fatal
                 (ngit--die-with (or (nth 2 err) 1)
                                 "%s" (cadr err))))))
+        (when (and (= status 0) (null fetch-args)
+                   (ngit-config-bool repo "fetch.all" nil))
+          (setq ngit-tr--merge-heads (ngit-tr--pull-all-upstream-heads repo)))
         (if (or (/= status 0) (and ngit-tr--merge-heads (not (ngit-resolve-ref repo "HEAD"))))
             (if (/= status 0) status
               (when (cdr ngit-tr--merge-heads)
