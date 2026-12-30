@@ -613,10 +613,11 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
       (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))
+      (when (and ngit-merge-resolve-strategy
+                 (seq-some (lambda (msg) (string-prefix-p "Auto-merging " msg))
+                           (plist-get result :messages)))
+        (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
       (dolist (msg (plist-get result :messages))
-        (when (and ngit-merge-resolve-strategy
-                   (string-prefix-p "Auto-merging " msg))
-          (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
         (unless (or (and ngit-merge-suppress-auto-merging
                          (string-prefix-p "Auto-merging " msg))
                     (and ngit-merge-resolve-strategy

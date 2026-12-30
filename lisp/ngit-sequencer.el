@@ -642,7 +642,8 @@ when the command fails before committing; return 2."
       (setq result (plist-put result :keep-auto-merge t)))
     (unless external-tree
       (condition-case err
-          (ngit-merge-apply repo result ours (and rebase (not subtree) 'rebase))
+          (ngit-merge-apply repo result ours
+                            (and rebase (not subtree) (not ngit-merge-resolve-strategy) 'rebase))
         (ngit-fatal
          (unless rebase (ngit-seq-abort-safety repo))
          (if (and (not rebase) (equal (cadr err) "Aborting"))
