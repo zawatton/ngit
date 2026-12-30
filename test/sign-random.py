@@ -768,7 +768,7 @@ def cross_signature_cases(ngit):
                    GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C", NGIT_NO_IMAGE="1",
                    GIT_AUTHOR_NAME="Tester", GIT_AUTHOR_EMAIL="test@example.test",
                    GIT_COMMITTER_NAME="Tester", GIT_COMMITTER_EMAIL="test@example.test")
-        ssh_key = os.path.join(top, "key")
+        ssh_key = os.path.join(top, "key with spaces")
         allowed = os.path.join(top, "allowed")
         subprocess.run(["ssh-keygen", "-qt", "ed25519", "-N", "", "-f", ssh_key],
                        cwd=top, env=env, check=True, capture_output=True)
@@ -786,11 +786,11 @@ def cross_signature_cases(ngit):
             # A first verification can update the trust database and emit extra raw records.
             subprocess.run(["gpg", "--batch", "--check-trustdb"],
                            cwd=top, env=env, check=True, capture_output=True)
-            for algorithm, key in (("openpgp", "test@example.test"), ("ssh", ssh_key)):
+            for algorithm, key in (("openpgp", "test@example.test"), ("ssh", "~/key with spaces")):
                 git("init", "-q", "-b", "main", algorithm)
                 git("-C", algorithm, "config", "gpg.format", algorithm)
                 git("-C", algorithm, "config", "user.signingKey", key)
-                git("-C", algorithm, "config", "gpg.ssh.allowedSignersFile", allowed)
+                git("-C", algorithm, "config", "gpg.ssh.allowedSignersFile", "~/allowed")
                 for producer in ("git", ngit):
                     sign = ["-C", algorithm, "commit", "--allow-empty", "--gpg-sign=", "-qm", "signed"]
                     status, _, diagnostic = run([producer, *sign], top, env)
@@ -816,10 +816,20 @@ def cross_signature_cases(ngit):
                     failures += 1
                     print("SSH revocation with known principal %s: Git %r, ngit %r" %
                           (known_principal, expected, actual))
+            git("-C", "ssh", "config", "--unset", "user.signingKey")
+            tree = git("-C", "ssh", "rev-parse", "HEAD^{tree}").stdout.decode().strip()
+            for helper in ("./missing-key-command", "printf %s not-a-key; true", "printf 'unterminated"):
+                args = ["-C", "ssh", "-c", "gpg.ssh.defaultKeyCommand=" + helper,
+                        "commit-tree", "-S", "-m", "sign with default key", tree]
+                expected = run(["git", *args], top, env)
+                actual = run([ngit, *args], top, env)
+                if expected != actual or not expected[0]:
+                    failures += 1
+                    print("SSH default key command %r: Git %r, ngit %r" % (helper, expected, actual))
         finally:
             subprocess.run(["gpgconf", "--homedir", gpg_home, "--kill", "all"],
                            cwd=top, env=env, check=True, capture_output=True)
-    return 6, failures
+    return 9, failures
 
 
 def main():
