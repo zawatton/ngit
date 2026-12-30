@@ -1751,7 +1751,8 @@ TODO is the list as it was before LINE was taken from it."
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
         (apply-context nil)
-        (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
+        (execs nil) (empty nil) (allow-empty-message nil) (keep-empty t)
+        (reapply 'unset) (root nil)
         (interactive nil) (fork-point nil) (fork-point-explicit nil)
         (used-default-upstream nil) (apply-explicit nil) (apply-option nil)
         (apply-requested nil) (merge-requested nil) (empty-explicit nil)
@@ -1826,6 +1827,7 @@ TODO is the list as it was before LINE was taken from it."
                  (unless empty
                    (ngit--die "fatal: unrecognized empty type '%s'; valid values are \"drop\", \"keep\", and \"stop\"."
                               value))))
+              ((equal arg "--allow-empty-message") (setq allow-empty-message t))
               ((equal arg "--keep-empty") (setq keep-empty t keep-empty-explicit t))
               ((equal arg "--no-keep-empty") (setq keep-empty nil keep-empty-explicit t))
               ((equal arg "--reapply-cherry-picks") (setq reapply t))
