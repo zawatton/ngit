@@ -22,6 +22,7 @@ class Case:
     start: str
     steps: tuple
     stdin: bytes = b""
+    sequence_editor: str = ""
 
 
 def option_rows(command, start, lines, argument=""):
@@ -141,6 +142,12 @@ clean topic extra
     for count in (3, 4, 5):
         yield Case("rebase", f"resolve diagnostics with {count} picks", f"resolve-list-{count}",
                    ("rebase -s resolve --rerere-autoupdate resolve-upstream",))
+    yield Case("rebase", "edited todo abbreviations after conflict", "topic",
+               ("rebase -i main", "+resolve", "rebase --edit-todo", "rebase --continue"))
+    for line, omitted in ((1, "target"), (2, "fixup")):
+        yield Case("rebase", f"missing todo entry {omitted}", "missing-todo",
+                   ("-c rebase.missingCommitsCheck=error rebase -i --no-autosquash base",),
+                   sequence_editor=f"sed -i {line}d")
     yield Case("rebase", "resolve temporary conflict labels", "resolve-list-3-conflict",
                ("rebase -s resolve resolve-upstream", "status --short", "rebase --abort"))
     for encoding in ("utf8", "raw", "latin1"):
@@ -597,6 +604,11 @@ def setup_resolve_list(git, repo, env, count, conflict=False):
 
 
 def setup(case, git, repo, env):
+    if case.start == "missing-todo":
+        git_ok(git, repo, env, "switch", "-qc", "missing-todo", "base")
+        for subject in ("target", "fixup! target"):
+            git_ok(git, repo, env, "commit", "--allow-empty", "-qm", subject)
+        return
     if case.start.startswith("resolve-list-"):
         count = int(case.start.split("-")[2])
         setup_resolve_list(git, repo, env, count, case.start.endswith("-conflict"))
@@ -647,6 +659,8 @@ def snapshot(git, repo, env, *, bare=False, prefix=None):
 
 
 def compare(case, git, ngit, source, env):
+    if case.sequence_editor:
+        env = dict(env, GIT_SEQUENCE_EDITOR=case.sequence_editor)
     repos = (source.with_name("g"), source.with_name("n"))
     for repo in repos:
         shutil.copytree(source, repo)
