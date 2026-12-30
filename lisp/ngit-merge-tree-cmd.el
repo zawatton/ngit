@@ -91,7 +91,16 @@
        (t (ngit--emit "1\0" path "\0")))
       (ngit--emit type "\0" message "\n\0"))))
 
-(defun ngit-merge-tree-cmd--output (result zero stdin names messages)
+(defun ngit-merge-tree-cmd--cwd-path (repo path)
+  "Spell repository-relative PATH from the current work tree directory."
+  (let ((top (ngit-repo-toplevel repo)))
+    (if (and top default-directory
+             (not (equal (file-name-as-directory (expand-file-name top))
+                         (file-name-as-directory (expand-file-name default-directory)))))
+        (file-relative-name (expand-file-name path top) default-directory)
+      path)))
+
+(defun ngit-merge-tree-cmd--output (repo result zero stdin names messages)
   (let* ((conflicted (plist-get result :conflicted))
          (separator (if zero "\0" "\n")))
     (when stdin (ngit--emit (if conflicted "0\0" "1\0")))
@@ -101,7 +110,8 @@
         (cl-loop for entry across (plist-get result :entries) do
           (unless (= (aref entry 3) 0)
             (let* ((path (aref entry 0))
-                   (display (if zero path (ngit-quote-path path))))
+                   (display-path (ngit-merge-tree-cmd--cwd-path repo path))
+                   (display (if zero display-path (ngit-quote-path display-path))))
               (if names
                   (unless (equal path last) (ngit--emit display separator))
                 (ngit--emit (format "%06o %s %d\t" (aref entry 2)
@@ -325,7 +335,8 @@
                    (string-match-p "\\`subtree\\(?:=.*\\)?\\'" value))) nil)
           (_ (ngit--die "fatal: unknown strategy option: -X%s" option))))
       (if stdin (ngit-merge-tree-cmd--batch repo names messages unrelated)
-        (ngit-merge-tree-cmd--output
+       (ngit-merge-tree-cmd--output
+         repo
          (ngit-merge-tree-cmd--merge repo base (car args) (cadr args) unrelated)
          zero nil names messages))))))
 
