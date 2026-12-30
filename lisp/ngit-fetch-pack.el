@@ -33,13 +33,6 @@
                                            (ngit-fetch-pack--keep-message))))
         (ngit-tr--install-pack repo path check)))))
 
-(defun ngit-fetch-pack--stdin-refs ()
-  "Read one fetch-pack ref name per line from standard input."
-  (let ((input (ngit-native-read-stdin)))
-    (unless (string-empty-p input)
-      (let ((lines (split-string (string-remove-suffix "\n" input) "\n" nil)))
-        (mapcar (lambda (line) (substring line 0 (string-search "\0" line))) lines)))))
-
 (defun ngit-fetch-pack--diag-decode (url)
   "Decode the nonzero percent escapes in URL for display."
   (replace-regexp-in-string
@@ -157,7 +150,7 @@
       (setq refs (mapcar #'ngit-refname-bytes
                          (append args
                                  (when stdin
-                                   (ngit-fetch-pack--stdin-refs))))
+                                   (ngit-tr--stdin-ref-lines))))
             ngit-tr--server-options (nreverse ngit-tr--server-options)
             ngit-tr--fetch-progress (if (or quiet no-progress) 'no t)
             ngit-tr--upload-program

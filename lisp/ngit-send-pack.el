@@ -4,23 +4,6 @@
 
 (require 'ngit-transport)
 
-(defun ngit-send-pack--positionals (args)
-  "Return non-option operands from send-pack ARGS."
-  (let ((rest args) expect-value count)
-    (while rest
-      (let ((arg (pop rest)))
-        (cond
-         (expect-value (setq expect-value nil))
-         ((member arg '("-o" "--push-option" "--receive-pack" "--exec" "--remote"))
-          (setq expect-value t))
-         ((or (string-prefix-p "--receive-pack=" arg)
-              (string-prefix-p "--exec=" arg)
-              (string-prefix-p "--push-option=" arg)
-              (string-prefix-p "-o" arg)) nil)
-         ((and (string-prefix-p "-" arg) (not (equal arg "-"))) nil)
-         (t (push arg count)))))
-    (nreverse count)))
-
 (defun ngit-send-pack--usage (&optional stderr)
   "Print the send-pack usage text and terminate with Git's usage status."
   (let ((text
@@ -30,27 +13,36 @@
 
 (defun ngit-cmd-send-pack (repo args)
   "Send objects and refs using the transport options in ARGS."
-  (let* ((operands (ngit-send-pack--positionals args))
-         (_usage (when (and (member "-h" args)
-                            (ngit-send-pack--usage nil))))
-         (refs (and (= (length operands) 1)
-                    (not (member "--all" args))
-                    (not (member "--mirror" args))
-                    (not (member "--stdin" args))
-                    '(":"))))
-    (when (and (> (length operands) 1)
-               (or (member "--all" args) (member "--mirror" args)))
-      (ngit-send-pack--usage t))
-    (let* ((ngit-tr--send-pack-mode t)
-           (push-args (append (unless (or (member "-o" args)
-                                          (member "--push-option" args)
-                                          (seq-some (lambda (arg)
-                                                      (or (string-prefix-p "-o" arg)
-                                                          (string-prefix-p "--push-option=" arg)))
-                                                    args))
-                                '("--no-push-option"))
-                              args refs)))
-      (let ((status (ngit-cmd-push repo push-args)))
+  (let (options operands stdin all mirror push-option)
+    (while args
+      (let ((arg (pop args)))
+        (cond
+         ((equal arg "--") (setq operands (nconc (reverse args) operands) args nil))
+         ((equal arg "-h") (ngit-send-pack--usage))
+         ((equal arg "--stdin") (setq stdin t))
+         ((equal arg "--no-stdin") (setq stdin nil))
+         ((member arg '("-o" "--push-option" "--receive-pack" "--exec" "--remote"))
+          (push arg options)
+          (when (member arg '("-o" "--push-option")) (setq push-option t))
+          (when args (push (pop args) options)))
+         ((and (string-prefix-p "-" arg) (not (equal arg "-")))
+          (cond ((member arg '("--all" "--no-all")) (setq all (equal arg "--all")))
+                ((member arg '("--mirror" "--no-mirror")) (setq mirror (equal arg "--mirror")))
+                ((or (string-prefix-p "-o" arg) (string-prefix-p "--push-option=" arg))
+                 (setq push-option t)))
+          (push arg options))
+         (t (push arg operands)))))
+    (unless operands (ngit-send-pack--usage t))
+    (setq operands (nreverse operands))
+    (let* ((refspecs (append (cdr operands) (when stdin (ngit-tr--stdin-ref-lines t))))
+           (ngit-tr--send-pack-mode t))
+      (when (or (and all mirror) (and refspecs (or all mirror)))
+        (ngit-send-pack--usage t))
+      (unless (or all mirror refspecs)
+        (setq refspecs '(":")))
+      (let ((status (ngit-cmd-push
+                     repo (append (unless push-option '("--no-push-option"))
+                                  (nreverse options) (list "--" (car operands)) refspecs))))
         (if (= status 0) 0 255)))))
 
 (provide 'ngit-send-pack)

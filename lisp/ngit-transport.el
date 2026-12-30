@@ -227,6 +227,17 @@
 (defvar ngit-tr--pull-rebase-mode nil
   "Special pull mode whose ancestry must be checked before publishing fetch.")
 
+(defun ngit-tr--stdin-ref-lines (&optional strip-cr)
+  "Read ref names or refspecs from standard input.
+With STRIP-CR, strip the CR in CRLF line endings."
+  (let ((input (ngit-native-read-stdin)))
+    (unless (string-empty-p input)
+      (let ((lines (split-string (string-remove-suffix "\n" input) "\n" nil)))
+        (mapcar (lambda (line)
+                  (let ((name (substring line 0 (string-search "\0" line))))
+                    (if strip-cr (string-remove-suffix "\r" name) name)))
+                lines)))))
+
 (defun ngit-tr--pkt (text)
   (let ((bytes (if (multibyte-string-p text) (encode-coding-string text 'utf-8) text)))
     (concat (format "%04x" (+ 4 (length bytes))) bytes)))
@@ -3059,11 +3070,18 @@ A tag that is only the source of a refspec is still followed, as in git."
           (t (let ((oid (ngit-rev-try repo src)))
                (and oid (cons src oid)))))))
 
+(defvar ngit-tr--send-pack-mode nil
+  "Non-nil while adapting push transport for the send-pack command.")
+
 (defun ngit-tr--push-errors (errors url)
   (when errors
-    (ngit--die-with 1 "%s\nerror: failed to push some refs to '%s'"
-                    (mapconcat #'identity (nreverse errors) "\n")
-                    (ngit-tr--display-url url))))
+    (let ((message (mapconcat #'identity (nreverse errors) "\n")))
+      (if ngit-tr--send-pack-mode
+          (progn
+            (ngit-native-write-stderr (concat message "\n"))
+            (ngit--die-with 255 ""))
+        (ngit--die-with 1 "%s\nerror: failed to push some refs to '%s'"
+                        message (ngit-tr--display-url url))))))
 
 (defun ngit-tr--push-check-sources (repo specs refs url)
   (let (errors)
@@ -3531,8 +3549,6 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         spec)))
 
 (defvar ngit-tr--push-url-override nil)
-(defvar ngit-tr--send-pack-mode nil
-  "Non-nil while adapting push transport for the send-pack command.")
 (defvar ngit-tr--transport-verbose nil)
 (defvar ngit-tr--last-push-remote nil)
 (defun ngit-cmd-push (repo args)
@@ -3728,7 +3744,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
       (setq local-refs (or local-refs (ngit-tr--local-refs repo))
             parsed-specs (mapcar #'ngit-tr--refspec
                                  (or (if tags (cons "refs/tags/*" specs) specs) '(":"))))
-      (ngit-tr--push-check-sources repo parsed-specs local-refs url)
+      (unless ngit-tr--send-pack-mode
+        (ngit-tr--push-check-sources repo parsed-specs local-refs url))
       (let ((ngit-tr--transport-verbose verbose))
         (setq conn (ngit-tr--open-service
                     repo url "git-receive-pack"
@@ -3743,7 +3760,11 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (unless push-options-set
               (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))
-            (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow))
+            (when ngit-tr--send-pack-mode
+              (setq abort-request t)
+              (ngit-tr--push-check-sources repo parsed-specs local-refs url))
+            (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow)
+                  abort-request nil)
             (when (and ngit-tr--send-pack-mode (null refs) (null updates)
                        (seq-some (lambda (spec) (member spec '(":" "+:"))) specs))
               (ngit-native-write-stderr
