@@ -147,6 +147,9 @@ before the object database (diff --no-index has no stored objects).")
 (defvar ngit-rename-limit-warning nil
   "Set to the rename limit git would ask for when detection was skipped.")
 
+(defvar ngit-rename-fuzzy-limit-filter nil
+  "Optional function to narrow unused rename sources before reporting a limit.")
+
 (defun ngit-diffcore-rename (repo changes &optional limit minimum copies copy-sources allow-renames)
   "Return CHANGES with rename detection applied at MINIMUM score.
 LIMIT defaults to diff.renameLimit; zero means unlimited.  MINIMUM uses
@@ -210,6 +213,9 @@ the same 0..60000 scale as the returned scores and defaults to 50%."
         (let ((num-dst 0))
           (dotimes (i (length dst-v))
             (unless (aref (aref dst-v i) 2) (setq num-dst (1+ num-dst))))
+          (when (and ngit-rename-fuzzy-limit-filter (< minimum ngit-max-score)
+                     (> limit 0) (> (* num-dst (length src-v)) (* limit limit)))
+            (setq src-v (funcall ngit-rename-fuzzy-limit-filter src-v)))
           (when (and (< minimum ngit-max-score) (> num-dst 0) (> (length src-v) 0))
             (if (and (> limit 0) (> (* num-dst (length src-v)) (* limit limit)))
                 (setq ngit-rename-limit-warning (max num-dst (length src-v)))

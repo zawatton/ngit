@@ -405,6 +405,22 @@ def fixture(root, name):
             git(repo, "merge", "--no-edit", "side", allow=(1,))
         return repo
 
+    if name == "rename-limit-relevant-source":
+        for source in ("unchanged-one", "unchanged-two", "edited"):
+            write(repo, source, (source + " original content\n").encode() * 8)
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "candidate sources")
+        git(repo, "branch", "-f", "base")
+        git(repo, "switch", "-qc", "side")
+        write(repo, "edited", b"another change\n")
+        git(repo, "commit", "-qam", "change the relevant source")
+        git(repo, "switch", "-q", "main")
+        git(repo, "rm", "unchanged-one", "unchanged-two", "edited")
+        write(repo, "unrelated", b"unrelated addition\n" * 8)
+        git(repo, "add", "unrelated")
+        git(repo, "commit", "-qm", "delete sources and add a file")
+        return repo
+
     if name == "one-sided-renames":
         for i in range(3):
             write(repo, f"old-{i}", b"initial line\n" * 8 + str(i).encode() + b"\n")
@@ -909,6 +925,8 @@ def cases():
                                     ("split-destination-edited", "recursive")):
         yield Case(f"rename-{fixture_name}-{strategy}", fixture_name,
                    ("merge", "-s", strategy, "--no-edit", "side"))
+    yield Case("rename-limit-only-relevant-source-counts", "rename-limit-relevant-source",
+               ("-c", "merge.renameLimit=1", "cherry-pick", "-Xtheirs", "side"))
     for relevance in ("needed", "unneeded", "shared-add", "destination-collision"):
         yield Case(f"merge-rename-limit-{relevance}", f"rename-limit-{relevance}",
                    ("-c", "merge.renameLimit=1", "merge", "--no-edit", "side"))
