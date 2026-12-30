@@ -18,7 +18,7 @@ listener.listen(2)
 listener.settimeout(3)
 with open(ready_file, "w", encoding="ascii") as stream:
     stream.write("ready\n")
-for index in range(2):
+for index in range(8):
     try:
         client, _ = listener.accept()
     except TimeoutError:

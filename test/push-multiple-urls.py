@@ -96,8 +96,37 @@ printf '%s\n' "$PWD"
                      *command], dict(ENV, HOME=home))
             if a.returncode != b.returncode or a.stdout != b.stdout:
                 same = False
-    detail = ("exit=%d/%d out=%r/%r err=%r/%r" %
-              (git_run.returncode, ngit_run.returncode, git_run.stdout[:160], ngit_run.stdout[:160],
+    # With no pushurl, pushInsteadOf rewrites the configured URL for push.
+    for name in ("work", "ngit-work"):
+        directory = os.path.join(repo, name)
+        destination = "a.git" if name == "work" else "d.git"
+        run([git, "-C", directory, "config", "--unset-all", "remote.dest.pushurl"],
+            dict(ENV, HOME=home))
+        run([git, "-C", directory, "config", "remote.dest.url", "wire://" + destination],
+            dict(ENV, HOME=home))
+        run([git, "-C", directory, "config", "url." + repo + "/.pushInsteadOf", "wire://"],
+            dict(ENV, HOME=home))
+    rewritten_git = run([git, "-C", os.path.join(repo, "work"), "push", "dest"],
+                        dict(ENV, HOME=home))
+    rewritten_ngit = run([ngit, "-C", os.path.join(repo, "ngit-work"), "push", "dest"],
+                         dict(ENV, HOME=home, NGIT_NO_IMAGE="1", NGIT_NO_ELC="1", NGIT_CLIENT="0"))
+    before_rewrite = same
+    same = (same and rewritten_git.returncode == rewritten_ngit.returncode
+            and normalized(rewritten_git.stdout) == normalized(rewritten_ngit.stdout)
+            and normalized(rewritten_git.stderr) == normalized(rewritten_ngit.stderr))
+    for command in (("show-ref",), ("cat-file", "--batch-all-objects",
+                                    "--batch-check=%(objectname)")):
+        a = run([git, "--git-dir", os.path.join(repo, "a.git"), *command],
+                dict(ENV, HOME=home))
+        b = run([git, "--git-dir", os.path.join(repo, "d.git"), *command],
+                dict(ENV, HOME=home))
+        if a.returncode != b.returncode or a.stdout != b.stdout:
+            same = False
+    detail = ("initial-same=%s rewritten-exit=%d/%d rewritten-out=%r/%r rewritten-err=%r/%r; exit=%d/%d out=%r/%r err=%r/%r" %
+              (before_rewrite, rewritten_git.returncode, rewritten_ngit.returncode,
+               rewritten_git.stdout[:100], rewritten_ngit.stdout[:100],
+               rewritten_git.stderr[:160], rewritten_ngit.stderr[:160],
+               git_run.returncode, ngit_run.returncode, git_run.stdout[:160], ngit_run.stdout[:160],
                git_run.stderr[:200], ngit_run.stderr[:200]))
     if same or not keep:
         shutil.rmtree(repo, ignore_errors=True)

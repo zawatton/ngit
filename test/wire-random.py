@@ -239,6 +239,7 @@ def one(seed, case, ngit, git, home, keep):
                 ["--prune"], ["--tags"], ["--no-write-fetch-head"],
                 ["--recurse-submodules=no"], ["--depth=1"], ["--deepen=1"],
                 ["--shallow-since=2000-01-01"], ["--shallow-exclude=missing"],
+                ["--multiple", "--jobs=2"],
                 ["--stdin"],
                 ["--negotiate-only", "--negotiation-tip=HEAD"]]))
             ref_dir = os.path.join(root, "ref-fetch")
@@ -246,10 +247,33 @@ def one(seed, case, ngit, git, home, keep):
             refspec = "+refs/heads/*:refs/remotes/origin/*"
             input_data = (refspec + "\n").encode() if "--stdin" in options else None
             cli_refspecs = [] if input_data is not None else [refspec]
-            ref = run([git, "-C", ref_dir, command, *options,
-                       url, *cli_refspecs], client_env, stdin_data=input_data)
-            ngit_run = run([ngit, "-C", ngit_dir, command, *options,
-                            url, *cli_refspecs], native_env, stdin_data=input_data)
+            config = rng.choice([[], ["-c", "fetch.prune=true"],
+                                 ["-c", "fetch.pruneTags=true"],
+                                 ["-c", "fetch.parallel=2"],
+                                 ["-c", "fetch.showForcedUpdates=false"]])
+            fetch_remote = url
+            fetch_names = cli_refspecs
+            fetch_mode = "remote"
+            if "--multiple" in options:
+                fetch_remote, fetch_names = "wire-first", ["wire-second"]
+                fetch_mode = "multiple"
+            elif rng.randrange(5) == 0:
+                fetch_remote, fetch_names = "wire-group", []
+                fetch_mode = "group"
+            if fetch_mode != "remote":
+                urls = [url, "git://127.0.0.1:%d/ref-remote.git" % port]
+                for directory, base in ((ref_dir, git), (ngit_dir, ngit)):
+                    for name, remote_url in zip(("wire-first", "wire-second"), urls):
+                        run([base, "-C", directory, "remote", "add", name, remote_url],
+                            dict(ENV, HOME=home))
+                    run([base, "-C", directory, "config", "--add",
+                         "remotes.wire-group", "wire-first"], dict(ENV, HOME=home))
+                    run([base, "-C", directory, "config", "--add",
+                         "remotes.wire-group", "wire-second"], dict(ENV, HOME=home))
+            ref = run([git, "-C", ref_dir, *config, command, *options,
+                       fetch_remote, *fetch_names], client_env, stdin_data=input_data)
+            ngit_run = run([ngit, "-C", ngit_dir, *config, command, *options,
+                            fetch_remote, *fetch_names], native_env, stdin_data=input_data)
             ref_index = run([git, "-C", ref_dir,
                              "ls-files", "--stage", "-z"], dict(ENV, HOME=home))
             ngit_index = run([ngit, "-C", ngit_dir, "ls-files", "--stage", "-z"],
@@ -284,6 +308,9 @@ def one(seed, case, ngit, git, home, keep):
             ref_args = [git, "-C", work]
             ngit_args = [ngit, "-C", work]
             push_option_config = ["wire-one", "wire-two"] if mode == "inetd" else []
+            push_force_if_includes = rng.choice(["true", "false"])
+            ref_args.extend(["-c", "push.useForceIfIncludes=" + push_force_if_includes])
+            ngit_args.extend(["-c", "push.useForceIfIncludes=" + push_force_if_includes])
             for value in push_option_config:
                 ref_args.extend(["-c", "push.pushOption=" + value])
                 ngit_args.extend(["-c", "push.pushOption=" + value])

@@ -506,9 +506,24 @@ then lets a repository of another format go on."
         ((string-prefix-p "refs/tags/" ref) (substring ref 10))
         ((string-prefix-p "refs/remotes/" ref) (substring ref 13)) (t ref)))
 
+(defun ngit-tr--rewrite-url (repo url kind)
+  (let (best replacement)
+    (dolist (entry (ngit-config-entries repo))
+      (let ((key (car entry)) (prefix (cdr entry)) (suffix (concat "." kind)))
+        (when (and (string-prefix-p "url." key) (string-suffix-p suffix key)
+                   (stringp prefix) (string-prefix-p prefix url)
+                   (> (length prefix) (length best)))
+          (setq best prefix replacement (substring key 4 (- (length suffix)))))))
+    (and best (concat replacement (substring url (length best))))))
+
 (defun ngit-tr--url (repo remote &optional push)
-  (or (and push (car (ngit-tr--config-all repo (concat "remote." remote ".pushurl"))))
-      (ngit-config-get repo (concat "remote." remote ".url")) remote))
+  (let ((pushurls (and push (ngit-tr--config-all repo (concat "remote." remote ".pushurl"))))
+        (url (ngit-config-get repo (concat "remote." remote ".url"))))
+    (or (car pushurls)
+        (and url (or (ngit-tr--rewrite-url repo url
+                                           (if push "pushinsteadof" "insteadof"))
+                     url))
+        remote)))
 
 (defun ngit-tr--display-url (url)
   "Remove HTTP credentials before writing URL to a diagnostic."
@@ -2050,7 +2065,7 @@ A tag that is only the source of a refspec is still followed, as in git."
            ngit-tr--action))
         remote specs prune tags no-tags quiet force append verbose
         all multiple dry-run prune-tags porcelain upstream no-write refmap stdin-refspecs prefetch
-        atomic jobs keep update-head-ok progress negotiate-only
+        atomic jobs keep update-head-ok progress negotiate-only show-forced-updates
         submodules submodules-default submodule-prefix (ngit-tr--fetch-tips nil)
         (ngit-tr--depth nil) (ngit-tr--depth-relative nil)
         (ngit-tr--shallow-since nil) (ngit-tr--shallow-exclude nil)
@@ -2106,6 +2121,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               ((equal a "--no-update-shallow") (setq ngit-tr--update-shallow nil))
               ((equal a "--negotiate-only") (setq negotiate-only t))
               ((equal a "--no-negotiate-only") (setq negotiate-only nil))
+              ((equal a "--show-forced-updates") (setq show-forced-updates t))
+              ((equal a "--no-show-forced-updates") (setq show-forced-updates 'off))
               ((equal a "--negotiation-tip")
                (push (or (pop args) (ngit--option-missing "fetch" a))
                      ngit-tr--negotiation-tips))
@@ -2176,6 +2193,9 @@ A tag that is only the source of a refspec is still followed, as in git."
           ngit-tr--server-options (nreverse ngit-tr--server-options)
           ngit-tr--negotiation-tips (nreverse ngit-tr--negotiation-tips))
     (let* ((configured-jobs (ngit-config-int repo "fetch.parallel" 1))
+           (check-forced (if (eq show-forced-updates 'off) nil
+                           (if show-forced-updates t
+                             (ngit-config-bool repo "fetch.showForcedUpdates" t))))
            (all (or (eq all t) (and (null all) (null remote)
                                      (ngit-config-bool repo "fetch.all" nil))))
            (remotes (ngit-tr--fetch-remotes repo all multiple remote specs))
@@ -2225,7 +2245,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                 repo (or (and all (car remotes)) remote (ngit-tr--default-remote repo))
                 (ngit-tr--tag-refspecs specs t)
                 prune prune-tags tags no-tags quiet force append verbose dry-run
-                porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch))
+                porcelain upstream no-write (nreverse refmap) atomic update-head-ok progress prefetch
+                check-forced))
               (top (ngit-repo-toplevel repo)))
           ;; Nothing is loaded for a repository that shows no sign of submodules.
           (if (and (= status 0) (not (eq submodules 'no)) top
@@ -2271,7 +2292,8 @@ A tag that is only the source of a refspec is still followed, as in git."
 
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
-          dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch)
+          dry-run porcelain upstream no-write refmap atomic update-head-ok progress prefetch
+          check-forced)
     (let* ((remote-key (concat "remote." remote "."))
            (url (let (first)
                   (dolist (value (ngit-config-get-all repo (concat remote-key "url")))
@@ -2494,6 +2516,13 @@ A tag that is only the source of a refspec is still followed, as in git."
               (setq mapping (append (seq-filter for-merge mapping)
                                     (seq-remove for-merge mapping)
                                     backfill)))
+            (when (and (not check-forced)
+                       (seq-some (lambda (item)
+                                   (string-prefix-p "refs/heads/" (car item))) mapping))
+              (ngit-native-write-stderr
+               (concat "warning: fetch normally indicates which branches had a forced update,\n"
+                       "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
+                       "flag or run 'git config fetch.showForcedUpdates true'\n")))
             (dolist (item mapping)
               ;; Git does not look for more tags after a failed update.
               (unless (and (or failed atomic-error) (memq item backfill))
