@@ -341,7 +341,21 @@ def main():
                 opts = ["--apply", "--root"]
                 upstream = "topic"
             elif mode == "replay" and cases % 32 == 9:
-                opts = ["--strategy", "octopus" if cases // 32 % 2 else "ngit-test-missing"]
+                variant = cases // 32 % 6
+                if variant < 2:
+                    opts = ["--strategy", ("ngit-test-missing", "octopus")[variant]]
+                else:
+                    helper_dir = os.path.join(root, "bin")
+                    os.mkdir(helper_dir)
+                    helper = os.path.join(helper_dir, "git-merge-ngit-test-strategy")
+                    with open(helper, "w") as f:
+                        f.write("#!/bin/sh\nprintf '<%%s>\\n' \"$@\"\n"
+                                "printf 'strategy stderr\\n' >&2\n"
+                                "exit %d\n" % (0, 1, 2, 7)[variant - 2])
+                    os.chmod(helper, 0o755)
+                    env["PATH"] = helper_dir + os.pathsep + env["PATH"]
+                    opts = ["--strategy=ngit-test-strategy", "-Xmode=%d" % rng.randrange(1000),
+                            "-Xflag"]
             elif mode == "overlap" and cases % 16 == 10:
                 opts = ["--strategy=recursive"]
             elif mode == "overlap" and cases % 16 == 11:
