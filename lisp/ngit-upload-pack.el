@@ -215,6 +215,13 @@
       (ngit-upload--send conn (concat (car entry) "=" (or (cdr entry) "")))))
   (ngit-transport-write conn "0000"))
 
+(defun ngit-upload--agent-capability ()
+  "Return the protocol agent with any configured override sanitized."
+  (concat "agent="
+          (replace-regexp-in-string
+           "[^!-~]" "."
+           (ngit-refname-bytes (string-trim (or (getenv "GIT_USER_AGENT") "ngit/2.47.3"))))))
+
 (defun ngit-upload--v2 (conn repo &optional stateless advertise-only)
   (let ((unborn (or (ngit-config-get repo "lsrefs.unborn") "advertise"))
         (ref-in-want (ngit-config-bool repo "uploadpack.allowrefinwant" nil))
@@ -224,13 +231,16 @@
         (object-info (ngit-config-bool repo "transfer.advertiseobjectinfo" nil))
         (refs 'unread) line finished)
     (when (or advertise-only (not stateless))
-      (dolist (cap (append (list "version 2" "agent=ngit/2.47.3"
-                         (if (equal unborn "advertise") "ls-refs=unborn" "ls-refs")
-                         (concat "fetch=shallow wait-for-done" (when ref-in-want " ref-in-want")
-                                 (when sideband-all " sideband-all") (when allow-filter " filter"))
-                         "server-option" (concat "object-format=" ngit-hash-name))
-                           (and object-info '("object-info"))
-                           (and bundle-uri '("bundle-uri"))))
+      (dolist (cap (append
+                    (list "version 2"
+                          (let ((agent (ngit-upload--agent-capability)))
+                            (if (equal agent "agent=") "agent" agent))
+                          (if (equal unborn "advertise") "ls-refs=unborn" "ls-refs")
+                          (concat "fetch=shallow wait-for-done" (when ref-in-want " ref-in-want")
+                                  (when sideband-all " sideband-all") (when allow-filter " filter"))
+                          "server-option" (concat "object-format=" ngit-hash-name))
+                    (and object-info '("object-info"))
+                    (and bundle-uri '("bundle-uri"))))
         (ngit-upload--send conn (concat cap "\n")))
       (ngit-transport-write conn "0000"))
     (while (and (not advertise-only) (not finished) (setq line (ngit-upload--read conn t))
@@ -332,14 +342,14 @@
          (caps (concat (unibyte-string 0)
                        "multi_ack thin-pack side-band side-band-64k ofs-delta shallow"
                        " deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed"
-                       (when advertise-only " no-done")
                        (when (or allow-any (ngit-config-bool repo "uploadpack.allowtipsha1inwant" nil))
                          " allow-tip-sha1-in-want")
                        (when (or allow-any (ngit-config-bool repo "uploadpack.allowreachablesha1inwant" nil))
                          " allow-reachable-sha1-in-want")
+                       (when advertise-only " no-done")
                        (when (and sym (nth 1 head)) (concat " symref=HEAD:" sym))
                        (when allow-filter " filter")
-                       " object-format=" ngit-hash-name " agent=ngit/2.47.3\n"))
+                       " object-format=" ngit-hash-name " " (ngit-upload--agent-capability) "\n"))
          (first t) progress wants multi no-done band ofs tags filter shallow plan line)
     (when (or advertise-only (not stateless))
       (when (= version 1) (ngit-upload--send conn "version 1\n"))
@@ -351,13 +361,12 @@
             (let ((peeled (ngit-upload--peeled repo ref)))
               (when peeled
                 (ngit-upload--send conn (concat peeled " " name "^{}\n")))))))
+      (when first
+        (ngit-upload--send conn (concat ngit-hash-null " capabilities^{}" caps)))
       (dolist (oid server) (ngit-upload--send conn (concat "shallow " oid "\n")))
       (ngit-transport-write conn "0000"))
     (when advertise-only (cl-return-from ngit-upload--v0))
     (setq line (ngit-upload--read conn t) first t)
-    (when (and stateless (null line))
-      (ngit-native-write-stderr "fatal: the remote end hung up unexpectedly\n")
-      (kill-emacs 128))
     (unless line
       (ngit-native-write-stderr "fatal: the remote end hung up unexpectedly\n")
       (kill-emacs 128))
