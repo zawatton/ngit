@@ -10,12 +10,20 @@ printf new > new.txt
 "$GIT" config difftool.probe.cmd 'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\n"'
 "$GIT" config diff.guitool probe-gui
 "$GIT" config difftool.probe-gui.cmd 'printf "GUI:LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\n"'
-"$NGIT" difftool --no-prompt --no-index --tool=probe old.txt new.txt >ngit.out 2>ngit.err
+"$NGIT" difftool -y --no-index --tool=probe old.txt new.txt >ngit.out 2>ngit.err
 ngit_status=$?
-"$GIT" difftool --no-prompt --no-index --tool=probe old.txt new.txt >git.out 2>git.err
+"$GIT" difftool -y --no-index --tool=probe old.txt new.txt >git.out 2>git.err
 git_status=$?
 cmp ngit.out git.out || exit 1
 cmp ngit.err git.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 1 || exit 1
+"$NGIT" difftool --no-tool-help -y --no-index --tool=probe old.txt new.txt >ngit-no-help.out 2>ngit-no-help.err
+ngit_status=$?
+"$GIT" difftool --no-tool-help -y --no-index --tool=probe old.txt new.txt >git-no-help.out 2>git-no-help.err
+git_status=$?
+cmp ngit-no-help.out git-no-help.out || exit 1
+cmp ngit-no-help.err git-no-help.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 1 || exit 1
 "$NGIT" difftool --gui --no-prompt --no-index old.txt new.txt >ngit-gui.out 2>ngit-gui.err
