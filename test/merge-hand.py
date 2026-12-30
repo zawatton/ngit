@@ -218,6 +218,11 @@ def fixture(root, name):
             git(repo, "add", "moved")
         git(repo, "commit", "-qm", "move original")
         if name == "staged-rename":
+            git(repo, "switch", "-qc", "third", "base")
+            write(repo, "extra", b"a third head\n")
+            git(repo, "add", "extra")
+            git(repo, "commit", "-qm", "third head")
+            git(repo, "switch", "-q", "main")
             git(repo, "mv", "moved", "rename")
             write(repo, "rename", data.replace(b"line 5\n", b"staged edit\n"))
             git(repo, "add", "rename")
@@ -668,6 +673,8 @@ def cases():
     for renames in ("true", "false", "copies"):
         yield Case(f"staged-rename-refusal-{renames}", "staged-rename",
                    ("-c", f"diff.renames={renames}", "merge", "-Xno-renames", "side"))
+    yield Case("staged-rename-refusal-rewind", "staged-rename",
+               ("merge", "-s", "octopus", "-s", "ours", "--no-commit", "side", "third"))
     for strategy in ("octopus", "resolve"):
         yield Case(f"legacy-raw-text-{strategy}", "legacy-merge-eol",
                    ("merge", "-s", strategy, "--no-edit", "side"))
