@@ -60,7 +60,7 @@
                '("protocol" "host" "path" "username")))
 
 (defun ngit-credential-store--read-lines (file)
-  (if (file-exists-p file)
+  (if (and (not (equal file "")) (file-exists-p file))
       (split-string (decode-coding-string (ngit--read-file file) 'utf-8) "\n" t)
     nil))
 
@@ -80,6 +80,7 @@
 
 (defun ngit-credential-store--write (file update)
   "Read FILE under its lock and write the lines returned by UPDATE."
+  (when (equal file "") (ngit--die "fatal: unable to write credential store: Not a directory"))
   (let* ((lock (concat file ".lock"))
          (start (float-time))
          (fd (ngit-native-fd-open lock
@@ -93,7 +94,8 @@
     (when (< fd 0)
       (ngit--die-with 128
                       "fatal: unable to get credential storage lock in 1000 ms: %s"
-                      (if (= fd -17) "File exists" "Permission denied")))
+                      (pcase fd (-17 "File exists") (-2 "No such file or directory")
+                        (-20 "Not a directory") (_ "Permission denied"))))
     (ngit-native-fd-close fd)
     (unwind-protect
         (let* ((lines (funcall update (ngit-credential-store--read-lines file)))
@@ -125,7 +127,7 @@
    ((and (equal operation "erase")
          (or (assoc "protocol" request) (assoc "host" request) (assoc "username" request)))
     (dolist (file files)
-      (when (file-exists-p file)
+      (when (and (not (equal file "")) (file-exists-p file))
         (ngit-credential-store--write
          file (lambda (lines) (ngit-credential-store--erase-lines lines request))))))))
 
@@ -155,7 +157,7 @@
           (let ((value (if equals (substring arg (1+ equals)) (progn (pop rest) (car rest)))))
             (unless value
               (ngit--die-with 129 "error: option `file' requires a value"))
-            (setq files (list (expand-file-name value)))
+            (setq files (list (if (equal value "") value (expand-file-name value))))
             (pop rest)))
          ((and long (> (length long) 3) (string-prefix-p long "no-file"))
           (when equals
@@ -164,8 +166,9 @@
           (pop rest))
          ((string-prefix-p "-" arg)
           (ngit-native-write-stderr
-           (format "error: unknown option `%s'\n"
-                   (replace-regexp-in-string "\\`-+" "" arg)))
+           (if (string-prefix-p "--" arg)
+               (format "error: unknown option `%s'\n" (substring arg 2))
+             (format "error: unknown switch `%s'\n" (substring arg 1 2))))
           (ngit-cli-usage--exit "credential-store"))
          (t (setq done t)))))
     (setq files (nreverse files))

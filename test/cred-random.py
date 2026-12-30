@@ -399,6 +399,8 @@ def one_seed(seed, ngit, keep, count):
     extended_command = ["-c", "credential.helper=" + extended_helper, "credential", "fill"]
     cases = [(["credential", "capability"], b""),
              (["credential", "--help"], b""),
+             (["credential-store", "--file=", "get"], b"protocol=https\nhost=fixture.invalid\n\n"),
+             (["credential-store", "-X", "get"], b""),
              (["credential", "fill"], ("protocol=https\ninvalid line %d\n\n" % seed).encode()),
              (["credential", "-h"], b""),
              (["credential", "capability", rng.choice(["x", "--wat", "fill"])], b""),
