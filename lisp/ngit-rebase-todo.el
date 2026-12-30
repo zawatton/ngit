@@ -375,7 +375,9 @@ and signal the exit."
 (defun ngit-rebase-todo-edit (repo)
   "Carry out `rebase --edit-todo'."
   (let* ((done (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/done")))
-         (typed (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
+         (raw (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
+         (typed (if (ngit-seq-read repo "rebase-merge/done") raw
+                  (replace-regexp-in-string "[ \t]+$" "" raw)))
          ;; git reports the bad lines before it opens the editor.
          (checked (ngit-rebase-todo-read repo typed (ngit-seq-read repo "rebase-merge/done")))
          ;; A leading fixup is no reason to show the list as typed.
@@ -403,8 +405,13 @@ and signal the exit."
                                              (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
                                        (ngit-seq-read repo "rebase-merge/done"))))
       (when (cdr read)
-        ;; Keep the editor's bytes on an invalid todo, including trailing
-        ;; blanks.  Git trims them for parsing but leaves the file editable.
+        ;; The first interactive edit trims trailing blanks, while an edit
+        ;; after a completed command keeps the bytes for another attempt.
+        (unless (ngit-seq-read repo "rebase-merge/done")
+          (ngit-rebase-write
+           repo "git-rebase-todo"
+           (replace-regexp-in-string
+            "[ \t]+$" "" (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))))
         (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
       ;; The list stays as typed while commits are missing from it.
       (when (ngit-rebase-todo-missing
