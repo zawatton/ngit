@@ -154,7 +154,8 @@
                 err (concat principal-error
                             (ngit-native-read-bytes errpath 0
                                                     (ngit-native-file-size errpath))))
-          (when (and (not details) (or (not effective-allowed) (not principal)))
+          (when (and (not details)
+                     (or (not allowed) (not (file-exists-p allowed)) (not principal)))
             (setq status 1))
           (when principal
             (setq out (replace-regexp-in-string
