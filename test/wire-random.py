@@ -409,6 +409,54 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def upload_v2_ready_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home, GIT_PROTOCOL="version=2")
+    work = os.path.join(root, "work")
+    server = os.path.join(root, "repo.git")
+    run([git, "-C", work, "commit", "-qm", "tip", "--allow-empty"], env).check_returncode()
+    run([git, "-C", work, "push", "-q", server, f"refs/heads/{branch}"], env).check_returncode()
+    tip, base, old, tree = (
+        run([git, "-C", work, "rev-parse", rev], env).stdout.strip()
+        for rev in ("HEAD", "HEAD^", "HEAD^^", "HEAD^{tree}")
+    )
+    missing = b"f" * len(tip)
+    wants = rng.choice([[tip], [tip], [base, tip], [tree], []])
+    haves = rng.choice([[base], [old], [base, old], [missing], [base, missing], []])
+    extra = rng.choice([[], [], [b"wait-for-done"], [b"wait-for-done", b"done"]])
+
+    def packet(line):
+        return f"{len(line) + 5:04x}".encode() + line + b"\n"
+
+    def prelude(stream):
+        position = 0
+        while position < len(stream):
+            length = int(stream[position:position + 4], 16)
+            if length < 4:
+                position += 4
+                continue
+            end = position + length
+            if stream[position + 4:end] == b"packfile\n":
+                return stream[:end], stream[end + 5:end + 9]
+            position = end
+        return stream, b""
+
+    request = packet(b"command=fetch") + b"0001"
+    request += b"".join(packet(line) for line in (
+        [b"no-progress", b"ofs-delta", *extra]
+        + [b"want " + oid for oid in wants]
+        + [b"have " + oid for oid in haves]))
+    request += b"0000"
+    outcomes = []
+    for executable in (git, ngit):
+        result = run([executable, "upload-pack", "--stateless-rpc", server],
+                     env, stdin_data=request)
+        outcomes.append((result.returncode, prelude(result.stdout), result.stderr))
+    expected, actual = outcomes
+    return (expected == actual,
+            f"v2 readiness wants={wants!r} haves={haves!r} extra={extra!r} "
+            f"Git={expected!r} ngit={actual!r}", "upload-pack-v2-ready")
+
+
 def remote_group_refetch_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home, GIT_COMMITTER_DATE="1700000000 +0000")
     primary = (Path(root) / "repo.git").as_uri()
@@ -1584,6 +1632,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 211 == 0:
+            return upload_v2_ready_case(root, branch, rng, ngit, git, home)
         if seed % 199 == 0:
             return remote_group_refetch_case(root, branch, rng, ngit, git, home)
         if seed % 197 == 0:
