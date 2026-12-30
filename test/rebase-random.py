@@ -474,6 +474,10 @@ def main():
                         27: ["--exec", "true", "--exec", "true"]}[cases % 32]
             elif cases % 32 == 30:
                 combos = (
+                    ["--apply", "--no-keep-empty", "--keep-empty"],
+                    ["--apply", "--keep-empty", "--no-keep-empty", "--empty=drop"],
+                    ["--apply", "--keep-empty", "--keep-base"],
+                    ["--whitespace=fix"],
                     ["--ignore-whitespace", "--whitespace=nowarn"],
                     ["--apply", "--ignore-whitespace", "--whitespace=nowarn"],
                     ["--apply", "-C", "2", "--no-keep-empty"],
@@ -483,9 +487,18 @@ def main():
                     ["--apply", "-i", "--empty=ask"],
                     ["--whitespace=fix", "--ignore-whitespace", "--empty=bogus"],
                 )
-                opts = combos[cases // 32 % len(combos)]
-            outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
-                       run([ngit, "rebase"] + opts + [upstream], nd, env)]
+                variant = cases // 32 % len(combos)
+                opts = combos[variant]
+                if variant == 2:
+                    for repo in (gd, nd):
+                        with open(os.path.join(repo, "base"), "a") as dirty:
+                            dirty.write("dirty worktree\n")
+                if variant == 3:
+                    for repo in (gd, nd):
+                        assert git(["config", "rebase.rebaseMerges", "true"], repo, env)[0] == 0
+                    upstream = ""
+            command = ["rebase"] + opts + ([upstream] if upstream else [])
+            outputs = [run([GIT, *command], gd, env), run([ngit, *command], nd, env)]
             cases += 1; seed_cases += 1
             indexes = [run([GIT, "ls-files", "--stage"], path, env)
                        for path in (gd, nd)]

@@ -104,6 +104,13 @@ clean topic extra
 --option-not-known
 -h
 """)
+    yield Case("rebase", "backend precedence before dirty worktree checks", "dirty",
+               ("rebase --apply --keep-base --keep-empty clean",))
+    yield Case("rebase", "backend precedence before missing upstream checks", "topic",
+               ("config rebase.rebaseMerges true", "rebase --whitespace=fix"))
+    yield Case("rebase", "backend precedence for conflicting empty controls", "topic",
+               ("rebase --apply --no-keep-empty --keep-empty clean",
+                "rebase --apply --keep-empty --no-keep-empty --empty=drop clean"))
     for control in ("continue", "skip", "abort", "quit", "edit-todo", "show-current-patch"):
         yield Case("rebase", f"inactive --{control}", "topic", (f"rebase --{control}",))
     for backend in ("--apply", "--merge"):
