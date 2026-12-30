@@ -43,6 +43,37 @@ def ref_inventory(exe, cwd, env):
     return status, tuple(sorted(out.splitlines())), err
 
 
+def make_subtree_repo(path, rng, env):
+    """Make two tips that store neighboring file sets at different levels."""
+    os.mkdir(path)
+    object_format = rng.choice(("sha1", "sha256"))
+    assert git(["init", "-q", "-b", "main", "--object-format=" + object_format], path, env)[0] == 0
+    prefix = rng.choice(("lib", "src/pkg", "lib/é space"))
+    wrap = rng.choice((False, True))
+    flat = os.path.join(path, "anchor")
+    nested = os.path.join(path, prefix, "anchor")
+    before, after = (flat, nested) if wrap else (nested, flat)
+    os.makedirs(os.path.dirname(before), exist_ok=True)
+    with open(before, "w") as f:
+        f.write("base %d\n" % rng.randrange(1000))
+    assert git(["add", "-A"], path, env)[0] == 0
+    assert git(["commit", "-qm", "base"], path, env)[0] == 0
+    assert git(["branch", "topic"], path, env)[0] == 0
+    os.makedirs(os.path.dirname(after), exist_ok=True)
+    os.rename(before, after)
+    with open(os.path.join(path, "maintainer"), "w") as f:
+        f.write("main\n")
+    assert git(["add", "-A"], path, env)[0] == 0
+    assert git(["commit", "-qm", "move"], path, env)[0] == 0
+    assert git(["switch", "-q", "topic"], path, env)[0] == 0
+    for n in range(rng.randrange(1, 4)):
+        with open(os.path.join(os.path.dirname(before), "new-%d" % n), "w") as f:
+            f.write("topic %d\n" % rng.randrange(1000))
+    assert git(["add", "-A"], path, env)[0] == 0
+    assert git(["commit", "-qm", "addition"], path, env)[0] == 0
+    return prefix
+
+
 def make_repo(path, rng, env, mode):
     os.mkdir(path)
     assert git(["init", "-q", "-b", "main"], path, env)[0] == 0
@@ -259,21 +290,27 @@ def main():
                 seed_cases += 1
                 continue
             source = os.path.join(root, "source")
-            mode = ("renormalize" if cases % 32 == 5 else
+            mode = ("subtree" if cases % 32 == 7 else
+                    "renormalize" if cases % 32 == 5 else
                     "replay" if cases % 32 in (9, 19, 20, 21, 22, 23, 24, 25, 26, 27) else
                     "empty" if cases % 32 in (16, 17, 18) else
                     "same" if cases % 32 in (12, 13, 14, 15) else
                     "overlap" if cases % 16 in (10, 11) else
                     "conflict" if cases % 32 in (28, 29) else
                     "replay" if cases % 2 == 0 else "noop")
-            make_repo(source, rng, env, mode)
+            if mode == "subtree":
+                prefix = make_subtree_repo(source, rng, env)
+            else:
+                make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
             shutil.copytree(source, gd); shutil.copytree(source, nd)
             upstream = "HEAD" if mode == "noop" else "main"
             opts = [["--apply"], ["--apply", "--whitespace=nowarn"],
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
-            if mode == "renormalize":
+            if mode == "subtree":
+                opts = ["-Xsubtree=" + (prefix if rng.randrange(5) else "missing")]
+            elif mode == "renormalize":
                 variant = cases // 32 % 3
                 if variant:
                     for repo in (gd, nd):
