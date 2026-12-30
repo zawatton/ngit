@@ -10,7 +10,10 @@
       (push byte bytes)
       (when (> (cl-incf size) 65520)
         (ngit--die "fatal: helper command is too long")))
-    (when (or byte bytes) (apply #'concat (nreverse bytes)))))
+    (when (or byte bytes)
+      (let* ((line (apply #'concat (nreverse bytes)))
+             (command (substring line 0 (string-search "\0" line))))
+        (replace-regexp-in-string "[ \t\r]+\\'" "" command)))))
 
 (defun ngit-remote-helper--copy (conn)
   "Forward stdio and CONN in both directions until the peer closes."

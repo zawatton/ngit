@@ -34,7 +34,9 @@
   (let ((fds (ngit-remote-fd--parse (cadr args))))
     (ngit-remote-helper--serve
      (lambda (_service) (apply #'ngit-remote-fd--connect fds))
-     (lambda (command) (ngit--die "fatal: Bad command: %s" command)))))
+     (lambda (command)
+       (ngit--die "fatal: Bad command: %s"
+                  (replace-regexp-in-string "[\001-\010\013-\037\177]" "?" command))))))
 
 (provide 'ngit-remote-fd)
 ;;; ngit-remote-fd.el ends here
