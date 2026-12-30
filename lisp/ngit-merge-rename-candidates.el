@@ -115,6 +115,9 @@ the empty string denotes the repository root."
              (again t))
         (while (and src again (not (equal src dst)))
           (unless (or (and (ngit-index-lookup other new)
+                           ;; A shared rename still votes for its destination
+                           ;; in the recursive directory consensus.
+                           (not (and ngit-merge-recursive-order (equal new opposite)))
                            (not retained)
                            (or (equal dst "") (not (string-prefix-p (concat dst "/") src))))
                       (and (string-prefix-p (concat new "/") src)

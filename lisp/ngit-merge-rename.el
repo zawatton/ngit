@@ -470,13 +470,19 @@ consume a source even when two different sources meet at one destination."
           (if suggest ", suggesting it should perhaps be moved to " "; moving it to ")
           destination "."))
 
-(defun ngit-merge-directory-split-messages (left right ol tl config)
+(defun ngit-merge-directory-split-messages (left right ol tl config relocations)
   "Describe conflicting recursive moves of the same source directory."
   (when (ngit-merge-directory--enabled-p config)
     (let (messages)
       (dolist (move left)
         (let ((other (cdr (assoc (car move) right))))
-          (when (and (cdr move) other (not (equal (cdr move) other)))
+          (when (and (cdr move) other (not (equal (cdr move) other))
+                     ;; An implicit relocation has already reconciled the
+                     ;; directory move. Its remaining split is file-level.
+                     (not (seq-some (lambda (relocation)
+                                      (let ((source (nth 3 relocation)))
+                                        (and source (string-prefix-p (concat (car move) "/") source))))
+                                    relocations)))
             (push (concat "CONFLICT (rename/rename): Rename directory "
                           (car move) "->" (cdr move) " in " ol ". Rename directory "
                           (car move) "->" other " in " tl)

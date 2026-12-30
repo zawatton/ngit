@@ -146,7 +146,7 @@ def fixture(root, name):
         git(repo, "branch", "base")
         return repo
 
-    if name == "directory-renamed-two-ways":
+    if name in ("directory-renamed-two-ways", "directory-renames-tied-votes"):
         phrases = b"first\nsecond\nbase\nfourth\nfifth\nsixth\n"
         write(repo, "source/a", phrases)
         write(repo, "source/b", b"another tracked file\n")
@@ -160,6 +160,9 @@ def fixture(root, name):
                 git(repo, "switch", "-q", branch)
             git(repo, "mv", "source", destination)
             write(repo, f"{destination}/a", phrases.replace(b"base", branch.encode()))
+            if name == "directory-renames-tied-votes" and branch == "side":
+                (repo / "left").mkdir()
+                git(repo, "mv", "right/b", "left/b")
             git(repo, "commit", "-qam", f"rename to {destination}")
         return repo
 
@@ -1116,6 +1119,9 @@ def cases():
                (("update-index", "--refresh"),))
     yield Case("recursive-directory-renamed-two-ways", "directory-renamed-two-ways",
                ("merge-recursive", "base", "--", "HEAD", "side"),
+               (("update-index", "--refresh"),))
+    yield Case("recursive-directory-renames-tied-votes", "directory-renames-tied-votes",
+               ("merge-recursive-theirs", "base", "--", "HEAD", "side"),
                (("update-index", "--refresh"),))
     yield Case("merge-subtree-directory-split", "subtree-directory-split",
                ("merge-subtree", "base", "--", "HEAD", "side"), (("update-index", "--refresh"),))
