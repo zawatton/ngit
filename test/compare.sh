@@ -426,6 +426,9 @@ case $1 in
     done
     wrun "$r" 'git switch -q applied' cherry-pick --keep-redundant-commits first
     wrun "$r" '' cherry-pick --cleanup=strip --strategy=recursive first
+    wrun "$r" '' cherry-pick --strategy=ngit-test-missing first
+    wrun "$r" '' cherry-pick --strategy=octopus first
+    wrun "$r" '' revert --strategy=ngit-test-missing HEAD
     wrun "$r" '' revert --cleanup=strip --strategy=recursive HEAD
     wrun "$r" 'git switch -q clean' cherry-pick -m 1 merged first
     wrun "$r" 'git switch -q merged' revert -m 1 HEAD main

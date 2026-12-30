@@ -420,6 +420,8 @@ and signal the exit."
     (let* ((edited (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
            (read (ngit-rebase-todo-read repo (replace-regexp-in-string "[ \t]+$" "" edited)
                                       (ngit-seq-read repo "rebase-merge/done"))))
+      (when (cdr read)
+        (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
       (when (ngit-rebase-todo-missing
              repo (if (or (cdr checked) (ngit-seq-read repo "rebase-merge/dropped"))
                       (car (ngit-rebase-todo-read
@@ -430,8 +432,6 @@ and signal the exit."
         (when (cdr checked)
           (ngit-rebase-write repo "git-rebase-todo" (ngit-rebase-todo-reformat repo edited)))
         (ngit--die-with 1 ""))
-      (when (cdr read)
-        (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
       (ngit-seq-remove repo "rebase-merge/dropped")
       (ngit-rebase-todo-filter-refs repo (car read))
       ;; Blank lines stay; the commands take the configured names.
@@ -639,13 +639,7 @@ and signal the exit."
     (require 'ngit-format-patch-mail)
     (ngit-rebase-write repo "message"
                        (ngit-patch-mail-signoff repo (ngit-seq-read repo "rebase-merge/message"))))
-  (let ((ngit--out nil))
-    (dolist (change (and (ngit-commit-parents repo hex)
-                         (ngit-diff-trees repo (ngit-seq-parent-tree repo hex)
-                                          (ngit-seq-tree repo hex))))
-      (unless (string-search "/" (aref change 0))
-        (ngit--emit-patch repo change 3)))
-    (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out)))))
+  (ngit-rebase-write-stop-patch repo hex))
 
 (defun ngit-rebase-todo-step (repo line pick no-ff)
   "Run the todo LINE; return 0 to go on, `stop' to stop, else the status."

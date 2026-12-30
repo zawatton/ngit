@@ -260,7 +260,7 @@ def main():
                 continue
             source = os.path.join(root, "source")
             mode = ("renormalize" if cases % 32 == 5 else
-                    "replay" if cases % 32 in (19, 20, 21, 22, 23, 24, 25, 26, 27) else
+                    "replay" if cases % 32 in (9, 19, 20, 21, 22, 23, 24, 25, 26, 27) else
                     "empty" if cases % 32 in (16, 17, 18) else
                     "same" if cases % 32 in (12, 13, 14, 15) else
                     "overlap" if cases % 16 in (10, 11) else
@@ -294,6 +294,8 @@ def main():
             elif mode == "replay" and cases % 32 == 8:
                 opts = ["--apply", "--root"]
                 upstream = "topic"
+            elif mode == "replay" and cases % 32 == 9:
+                opts = ["--strategy", "octopus" if cases // 32 % 2 else "ngit-test-missing"]
             elif mode == "overlap" and cases % 16 == 10:
                 opts = ["--strategy=recursive"]
             elif mode == "overlap" and cases % 16 == 11:

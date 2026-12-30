@@ -272,13 +272,7 @@ rebase-cousins."
   (when hex
     (ngit-rebase-write repo "stopped-sha" (concat hex "\n"))
     (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))
-    (let ((ngit--out nil))
-      ;; As git: a merge has no patch.
-      (dolist (change (and (not (cdr (ngit-commit-parents repo hex)))
-                           (ngit-diff-trees repo (ngit-seq-parent-tree repo hex) (ngit-seq-tree repo hex))))
-        (unless (string-search "/" (aref change 0))
-          (ngit--emit-patch repo change 3)))
-      (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out)))))
+    (ngit-rebase-write-stop-patch repo hex))
   (ngit-rebase-write repo "message" (or message (ngit-seq-read repo "MERGE_MSG") ""))
   (ngit--flush)
   (ngit-native-write-stderr

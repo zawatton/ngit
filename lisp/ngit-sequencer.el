@@ -265,7 +265,6 @@
 (autoload 'ngit-cmd-commit "ngit-commit")
 (defvar ngit-commit-reflog-ident)
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
-(autoload 'ngit-merge-strategy-check "ngit-merge-xopts")
 (defvar ngit-commit-forced-action)
 
 (defun ngit-seq-reference (repo hex)
@@ -504,6 +503,14 @@ when the command fails before committing; return 2."
      (concat line (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")))
     2))
 
+(defun ngit-seq-report-pick-failure (repo action hex subject)
+  "Write the error for a replay which stopped at HEX."
+  (ngit--flush)
+  (ngit-native-write-stderr
+   (concat "error: could not " (if (equal action "revert") "revert " "apply ")
+           (ngit-abbrev repo hex) "... "
+           (replace-regexp-in-string "[\000-\010\013-\037\177]" "?" subject t t) "\n")))
+
 (defun ngit-seq-pick (repo hex action opts &optional rebase)
   "Replay HEX through the tree merger; return nonzero on a conflict."
   (catch 'ngit-seq-pick-result
@@ -522,7 +529,9 @@ when the command fails before committing; return 2."
          (subject (ngit-seq-subject (ngit--c-message c)))
          (label (concat (ngit-abbrev repo hex) " (" subject ")"))
          (ngit-merge-ancestor-label (if revert label (concat "parent of " label)))
-         (strategy (plist-get opts :strategy))
+         (named-strategy (plist-get opts :strategy))
+         ;; Revert passes the strategy options to ort, regardless of -s.
+         (strategy (and (not revert) named-strategy))
          (reference (and revert (plist-get opts :reference)))
          (cleanup (plist-get opts :cleanup))
          (edit (and (not rebase) (eq (plist-get opts :edit) 'yes)))
@@ -550,15 +559,6 @@ when the command fails before committing; return 2."
       (ngit--die-with 128 "error: commit %s is a merge but no -m option was given.\nfatal: %s failed" hex action))
     (when (and (> mainline 0) (not parent))
       (ngit--die-with 128 "error: commit %s does not have parent %d\nfatal: %s failed" hex mainline action))
-    (when (and rebase strategy
-               (not (member strategy '("ort" "recursive" "resolve" "ours"))))
-      (ngit-native-write-stderr
-       (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy))
-      (ngit--merge-write repo "MERGE_MSG" message)
-      (ngit-native-write-stderr
-       (format "error: could not apply %s... %s\n" (ngit-abbrev repo hex) subject))
-      (ngit-seq-conflict-hint repo action no-commit rebase)
-      (throw 'ngit-seq-pick-result 1))
     (when (and (plist-get opts :ff) (not no-commit) parent (equal parent head))
       (let ((target (ngit-seq-tree repo hex)))
         (condition-case err
@@ -572,6 +572,19 @@ when the command fails before committing; return 2."
                           (concat action ": fast-forward"))
         (ngit-seq-remove repo "AUTO_MERGE")
         (throw 'ngit-seq-pick-result 0)))
+    (unless (member strategy '(nil "ort" "recursive" "resolve" "ours" "subtree"))
+      (let ((octopus (equal strategy "octopus")))
+        ;; The octopus strategy refuses an individual sequencer patch.
+        (unless octopus
+          (ngit-native-write-stderr
+           (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy)))
+        (ngit--merge-write repo "MERGE_MSG" message)
+        (unless (or octopus no-commit rebase)
+          (ngit--merge-write repo "CHERRY_PICK_HEAD" (concat hex "\n")))
+        (ngit-seq-report-pick-failure repo action hex subject)
+        (unless (and octopus (not rebase))
+          (ngit-seq-conflict-hint repo action no-commit rebase))
+        (throw 'ngit-seq-pick-result (if (and octopus (not rebase)) 2 1))))
     (setq result
           (condition-case err
               (let ((merge (lambda ()
@@ -599,7 +612,8 @@ when the command fails before committing; return 2."
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
                (ngit--die-with 128 "error: failed to execute internal merge for %s\nfatal: %s failed"
                                (cadr err) action)))))
-    (when (member strategy '("recursive" "ours"))
+    (when (or (member strategy '("recursive" "ours"))
+              (and revert named-strategy (not (equal named-strategy "ort"))))
       (setq result (plist-put result :keep-auto-merge t)))
     (condition-case err
         (ngit-merge-apply repo result ours (and rebase 'rebase))
@@ -632,13 +646,7 @@ when the command fails before committing; return 2."
           (ngit-native-write-stderr (concat "ERROR: content conflict in " path "\n")))
         (ngit-native-write-stderr "fatal: merge program failed\n"))
       (when rebase (ngit-ref-delete-state repo "CHERRY_PICK_HEAD"))
-      (ngit--flush)
-        (ngit-native-write-stderr (concat "error: could not " (if revert "revert " "apply ")
-                                         (ngit-abbrev repo hex) "... "
-                                         ;; vreportf shows control characters so.
-                                         (replace-regexp-in-string
-                                          "[\000-\010\013-\037\177]" "?" subject t t)
-                                         "\n"))
+      (ngit-seq-report-pick-failure repo action hex subject)
       (ngit-seq-conflict-hint repo action no-commit rebase)
       (ngit-rerere repo (plist-get opts :rerere))
       1)
@@ -847,9 +855,7 @@ when the command fails before committing; return 2."
                           (assoc "-x" given)
                           (cons "--edit" (eq (plist-get opts :edit) 'yes))))
         (when (cdr pair)
-          (ngit--die "fatal: %s: %s cannot be used with --ff" action (car pair)))))))
-  (when (plist-get opts :strategy)
-    (ngit-merge-strategy-check action (plist-get opts :strategy))))
+          (ngit--die "fatal: %s: %s cannot be used with --ff" action (car pair))))))))
 
 (defun ngit-seq-command (repo args action)
   (when (equal args '("-h")) (ngit--option-help action))
@@ -1131,7 +1137,6 @@ when the command fails before committing; return 2."
       (when refs
         (require 'ngit-rebase-todo)
         (ngit-rebase-todo-finish-refs repo))
-      (ngit-seq-remove repo "SQUASH_MSG")
       (when ngit-rebase-apply-backend
         (ngit-seq-remove repo "REBASE_HEAD")
         (when apply-ref (ngit-seq-remove repo "rebase-apply")))
@@ -1297,6 +1302,17 @@ TODO is the list as it was before LINE was taken from it."
 (defvar ngit-rebase-keep-base nil
   "Non-nil while a rebase selected --keep-base.")
 
+(defun ngit-rebase-write-stop-patch (repo hex)
+  "Save the nonrecursive patch for a replay stopped at HEX."
+  (let ((ngit--out nil)
+        (parents (ngit-commit-parents repo hex)))
+    (when (= (length parents) 1)
+      (dolist (change (ngit-diff-trees repo (ngit-seq-tree repo (car parents))
+                                     (ngit-seq-tree repo hex)))
+        (unless (string-search "/" (aref change 0))
+          (ngit--emit-patch repo change 3))))
+    (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out)))))
+
 (defun ngit-rebase-run (repo lines &optional force)
   "Run the todo LINES of the rebase in progress."
   (let ((pick (ngit-rebase-pick-options repo))
@@ -1377,15 +1393,7 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit-rebase-write repo "stopped-sha" (concat hex "\n"))
                 (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))
                 (ngit-rebase-write repo "message" (ngit-seq-read repo "MERGE_MSG"))
-                (let ((ngit--out nil))
-                  (dolist (change (and (ngit-commit-parents repo hex) (ngit-diff-trees repo
-                                                 (ngit-seq-parent-tree repo hex)
-                                                 (ngit-seq-tree repo hex))))
-                    ;; The sequencer's saved patch uses a nonrecursive tree diff.
-                    ;; Nested entries are represented by tree changes, not blobs.
-                    (unless (string-search "/" (aref change 0))
-                      (ngit--emit-patch repo change 3)))
-                  (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out))))
+                (ngit-rebase-write-stop-patch repo hex)
                 (ngit-native-write-stderr
                  (concat "Could not apply " (ngit-abbrev repo hex) "... "
                          (substring line (min (length line) (+ 6 (length hex)))) "\n"))))
@@ -1627,7 +1635,12 @@ TODO is the list as it was before LINE was taken from it."
           (ngit-rebase-todo-rewritten repo hex)))
       (when (equal control "--continue")
         (ngit-seq-remove repo "MERGE_MSG"))
-      (ngit-rebase-run repo (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/git-rebase-todo")))))))
+      (let* ((todo (ngit-seq-read repo "rebase-merge/git-rebase-todo"))
+             (lines (ngit-rebase-commands todo)))
+        ;; Walking comments left by an edited todo clears the previous stop.
+        (when (and todo (not (equal todo "")) (null lines))
+          (ngit-seq-remove repo "REBASE_HEAD"))
+        (ngit-rebase-run repo lines))))))
 
 ;;;###autoload
 (defun ngit-rebase-head-ref (repo)
@@ -1846,8 +1859,6 @@ TODO is the list as it was before LINE was taken from it."
     (unless empty (setq empty (cond (interactive 'stop) (execs 'keep) (t 'drop))))
     (when (eq reapply 'unset) (setq reapply keep-base))
     (setq xopts (nreverse xopts))
-    (when (and strategy (member strategy '("ort" "recursive" "resolve" "ours")))
-      (ngit-merge-strategy-check "rebase" strategy))
     (when (or signoff cdate idate) (setq force t))
     (when (and keep-base onto-name)
       (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))

@@ -16,11 +16,6 @@
 
 (autoload 'ngit--parse-rename-score "ngit-diff")
 
-(defun ngit-merge-strategy-check (command strategy)
-  "Refuse STRATEGY of COMMAND unless ngit merges as it does."
-  (unless (member strategy '(nil "ort" "recursive" "resolve" "ours"))
-    (ngit--die "ngit: %s: unsupported merge strategy `%s'" command strategy)))
-
 (defun ngit-merge-xopts-call (command options strict function)
   "Call FUNCTION with the strategy OPTIONS of COMMAND in force.
 STRICT makes an unknown option fatal, as merge does; git's sequencer
