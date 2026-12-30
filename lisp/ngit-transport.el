@@ -2636,32 +2636,6 @@ A tag that is only the source of a refspec is still followed, as in git."
                                   "FETCH_HEAD")
                                 reason old oid (or dest "FETCH_HEAD")) rows)))))
             (setq rows (nreverse rows))
-            ;; Git reports this remote's tracking refs first, followed by
-            ;; tags, then any extra refmap destinations.
-            (let* ((tracking-prefix
-                    (concat "refs/remotes/"
-                            (if (member remote (ngit-remote--names repo))
-                                remote (ngit-tr--default-remote repo)) "/"))
-                   (tracking-rows
-                    (seq-filter
-                     (lambda (row)
-                       (let ((dest (nth 7 row)))
-                         (when (and prefetch (string-prefix-p "refs/prefetch/" dest))
-                           (setq dest (concat "refs/" (substring dest 14))))
-                         (string-prefix-p tracking-prefix dest))) rows))
-                   (tag-rows
-                    (seq-filter (lambda (row) (string-prefix-p "refs/tags/" (nth 7 row))) rows))
-                   (extra-rows
-                    (seq-remove
-                     (lambda (row)
-                       (let ((dest (nth 7 row)))
-                         (when (and prefetch (string-prefix-p "refs/prefetch/" dest))
-                           (setq dest (concat "refs/" (substring dest 14))))
-                         (or (string-prefix-p tracking-prefix dest)
-                             (string-prefix-p "refs/tags/" (nth 7 row))))) rows)))
-              (setq rows (if tag-first
-                             (append tag-rows tracking-rows extra-rows)
-                           (append tracking-rows tag-rows extra-rows))))
             (unless quiet
               (if porcelain
                   (dolist (row rows)
