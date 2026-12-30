@@ -507,6 +507,104 @@ def one(seed, case, ngit, keep):
     return True, top
 
 
+def stateless_push_cases(ngit):
+    """Compare signed smart HTTP pushes into Git and ngit receive-pack."""
+    with tempfile.TemporaryDirectory(prefix="ngit-sign-http-") as top:
+        os.chdir(top)
+        home = os.path.join(top, "home")
+        os.mkdir(home)
+        env = dict(os.environ, HOME=home, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C", TZ="UTC",
+                   GIT_AUTHOR_NAME="Client", GIT_AUTHOR_EMAIL="client@example.test",
+                   GIT_COMMITTER_NAME="Client", GIT_COMMITTER_EMAIL="client@example.test")
+        key = os.path.join(top, "client-key")
+        allowed = os.path.join(top, "allowed-signers")
+        hook_log = os.path.join(home, "hook")
+        subprocess.run(["ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key],
+                       cwd=top, env=env, check=True, capture_output=True)
+        with open(key + ".pub", encoding="utf-8") as public, open(allowed, "w", encoding="utf-8") as stream:
+            stream.write("release@example.test " + public.read())
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=top, env=env, check=True, capture_output=True)
+
+        git("init", "-q", "--object-format=sha256", "client")
+        git("-C", "client", "commit", "--allow-empty", "-qm", "start")
+        git("-C", "client", "config", "gpg.format", "ssh")
+        git("-C", "client", "config", "user.signingKey", key)
+
+        def receive_backend(argv, **kwargs):
+            request = kwargs["env"]
+            if request["QUERY_STRING"] == "service=git-receive-pack":
+                options = ["--advertise-refs"]
+                header = b"# service=git-receive-pack\n"
+                prefix = ("%04x" % (len(header) + 4)).encode() + header + b"0000"
+                kind = b"advertisement"
+            elif request["PATH_INFO"] == "/server.git/git-receive-pack":
+                options = []
+                prefix = b""
+                kind = b"result"
+            else:
+                return subprocess.run(argv, **kwargs)
+            result = subprocess.run([ngit, "receive-pack", "--stateless-rpc", *options, "."],
+                                    cwd=os.path.join(request["GIT_PROJECT_ROOT"], "server.git"),
+                                    **kwargs)
+            response = b"Content-Type: application/x-git-receive-pack-" + kind + b"\r\n\r\n"
+            if result.returncode:
+                response = b"Status: 500 Backend failed\r\n" + response
+            result.stdout = response + prefix + result.stdout
+            return result
+
+        failures = 0
+        for slop in (0, 10):
+            observations = []
+            for exe in ("git", ngit):
+                case = tempfile.mkdtemp(dir=top)
+                remote = os.path.join(case, "server.git")
+                git("init", "-q", "--bare", "--object-format=sha256", remote)
+                for name, value in (("receive.certNonceSeed", "sign-random HTTP fixture"),
+                                    ("receive.certNonceSlop", str(slop)),
+                                    ("gpg.ssh.allowedSignersFile", allowed)):
+                    git("-C", remote, "config", name, value)
+                hook = os.path.join(remote, "hooks", "pre-receive")
+                with open(hook, "w", encoding="utf-8") as stream:
+                    stream.write("""#!/bin/sh
+certificate=$(git cat-file blob "$GIT_PUSH_CERT") || exit 1
+{
+    printf '%s\\n' "$GIT_PUSH_CERT_STATUS" "$GIT_PUSH_CERT_SIGNER" "$GIT_PUSH_CERT_KEY"
+    printf '%s\\n' "$GIT_PUSH_CERT_NONCE_STATUS"
+    test -z "$GIT_PUSH_CERT_NONCE_SLOP" || echo "slop exported"
+    pusher=$(printf '%s\\n' "$certificate" | sed -n '2s/ [0-9][0-9]* [+-][0-9][0-9][0-9][0-9]$//p')
+    printf '%s\\n' "$pusher"
+    sent_nonce=$(printf '%s\\n' "$certificate" | sed -n 's/^nonce //p')
+    if test "$GIT_PUSH_CERT_NONCE" = "$sent_nonce"; then echo same; else echo different; fi
+} >"$HOME/hook"
+""")
+                os.chmod(hook, 0o755)
+                if os.path.exists(hook_log):
+                    os.unlink(hook_log)
+                with _http_fixture.SmartHTTPServer(
+                    case, tls=False, before_rpc=lambda: time.sleep(1.2),
+                    backend_env=dict(env, NGIT_NO_IMAGE="1"),
+                    run_process=receive_backend if exe == ngit else None,
+                ) as server:
+                    url = server.url("server.git")
+                    status, stdout, stderr = run(
+                        [exe, "-C", "client", "push", "--signed", url, "HEAD:refs/heads/release"],
+                        top, dict(env, NGIT_NO_IMAGE="1"))
+                hook_result = b""
+                if os.path.exists(hook_log):
+                    with open(hook_log, "rb") as stream:
+                        hook_result = stream.read()
+                observations.append((status, stdout, stderr.replace(url.encode(), b"URL"),
+                                     hook_result, git("-C", remote, "show-ref").stdout
+                                     if not status else b"", server.errors))
+            if observations[0] != observations[1]:
+                failures += 1
+                print("smart HTTP signed push, slop %s: Git %r, ngit %r" % (slop, *observations))
+        return 2, failures
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ngit")
@@ -514,6 +612,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--cases", type=int, default=10)
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--compatibility", action="store_true",
+                        help="also exercise signed smart HTTP receive-pack")
     a = parser.parse_args()
     seeds = []
     for part in a.seeds.split(","):
@@ -532,6 +632,10 @@ def main():
                     shutil.rmtree(top, ignore_errors=True)
         n += 1
     print("%d seeds, %d cases, %d differences" % (n, total, failed))
+    if a.compatibility:
+        count, errors = stateless_push_cases(ngit)
+        print("%d signed smart HTTP compatibility cases, %d differences" % (count, errors))
+        failed += errors
     return 1 if not total or failed else 0
 
 

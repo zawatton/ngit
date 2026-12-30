@@ -115,9 +115,11 @@ networking disabled and image pulls disabled.
   commit and annotated-tag signing and verification, signature-aware log and
   ref formats, merge verification, signed push certificates and receive-pack
   hook variables. =test/sign-random.py= compares these paths with Git over
-  local and smart HTTP transports, including SHA-256, fake signing failures and generated SSH
-  keys. =test/sign-manual-cases.py= and the nonce tests cover hand cases and
-  receive-pack nonce behavior.
+  local and smart HTTP transports, including SHA-256, fake signing failures
+  and generated SSH keys. Its =--compatibility= cases run both receivers over
+  smart HTTP and check the nonce window and hook environment.
+  =test/sign-manual-cases.py= and the nonce tests cover command options and
+  local receive-pack nonce behavior.
 - =lisp/ngit-tag.el= — tag: listing with filters and sorting, lightweight
   and annotated creation, -f and -d.
 - =lisp/ngit-checkout.el= — work-tree writes (entry.c write_entry with

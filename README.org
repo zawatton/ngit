@@ -392,10 +392,11 @@ exit status and a small reproducer. Remove credentials and private data.
 
 OpenPGP, X.509 and SSH commit and tag signatures, signature verification,
 signed pushes and receiver-side =GIT_PUSH_CERT*= hook variables work over
-local and smart HTTP transports. For compatibility with the Git 2.47.3
-reference, only an exact advertised push-certificate nonce is reported as
-=OK=; a previously issued nonce is reported as =BAD= even when
-=receive.certNonceSlop= is positive.
+local and smart HTTP transports. Local receive-pack sessions require the
+nonce advertised in that session. A smart HTTP receive-pack RPC accepts a
+previously advertised and authenticated nonce within =receive.certNonceSlop=
+seconds. =receive-pack --advertise-refs= and =--stateless-rpc= expose the
+receive-pack protocol for an HTTP frontend.
 
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
