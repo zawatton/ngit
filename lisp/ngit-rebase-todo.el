@@ -238,16 +238,22 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
                (push (match-string 1 (cdr split)) out)))))
     (nreverse out)))
 
-(defun ngit-rebase-todo-line-subject (hex lines)
-  "The subject shown by the todo line of LINES naming HEX."
+(defun ngit-rebase-todo-line-subject (repo hex lines)
+  "The subject shown by the todo line of LINES naming HEX in REPO."
   (let ((line (seq-find (lambda (l) (string-search (concat " " hex) l)) lines)))
-    (substring line (min (length line) (+ (string-search hex line) (length hex) 1)))))
+    (if line
+        (substring line (min (length line) (+ (string-search hex line) (length hex) 1)))
+      (ngit--subject-of repo hex))))
 
 (defun ngit-rebase-todo-missing (repo old new)
   "Check for commits of OLD lines absent from NEW; non-nil stops the rebase."
   (let* ((level (downcase (or (ngit-config-get repo "rebase.missingcommitscheck") "ignore")))
          (kept (ngit-rebase-todo-hexes new))
          (old-hexes (ngit-rebase-todo-hexes old))
+         (done-hexes (ngit-rebase-todo-hexes
+                      (split-string (or (ngit-seq-read repo "rebase-merge/done") "") "\n" t)))
+         (backup-hexes (ngit-rebase-todo-hexes
+                        (split-string (or (ngit-seq-read repo "rebase-merge/git-rebase-todo.backup") "") "\n" t)))
          (lost (seq-remove (lambda (hex) (member hex kept)) old-hexes)))
     ;; A fixup or squash without its target will be dropped with that target,
     ;; even when one of the two lines is still present in the edited todo.
@@ -258,7 +264,7 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
                  (target (seq-find (lambda (candidate)
                                      (and (not (equal candidate hex))
                                           (equal (ngit--subject-of repo candidate) target-subject)))
-                                   old-hexes)))
+                                   (delete-dups (append old-hexes done-hexes backup-hexes)))))
             (when (and target (or (member hex lost) (member target lost)))
               (unless (member hex lost) (push hex lost))
               (unless (member target lost) (push target lost)))))))
@@ -273,7 +279,7 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
        (concat "Warning: some commits may have been dropped accidentally.\n"
                "Dropped commits (newer to older):\n"
                (mapconcat (lambda (hex)
-                            (concat " - " (ngit-abbrev repo hex) " " (ngit-rebase-todo-line-subject hex old) "\n"))
+                            (concat " - " (ngit-abbrev repo hex) " " (ngit-rebase-todo-line-subject repo hex old) "\n"))
                           (reverse (delete-dups lost)) "")
                "To avoid this message, use \"drop\" to explicitly remove a commit.\n\n"
                "Use 'git config rebase.missingCommitsCheck' to change the level of warnings.\n"
@@ -564,7 +570,6 @@ and signal the exit."
      (ngit-rebase-write repo "message-squash" text)
      (when ngit-rebase-keep-base
        (ngit--merge-write repo "SQUASH_MSG" text))
-     (ngit--merge-write repo "SQUASH_MSG" text)
      (when (or (equal command "squash") (equal flag "-c")
                (seq-some (lambda (l) (string-prefix-p "squash " l)) chain))
        (ngit-seq-remove repo "rebase-merge/message-fixup"))

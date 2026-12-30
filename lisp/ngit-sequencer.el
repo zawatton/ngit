@@ -10,6 +10,7 @@
 (declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
 (declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
+(autoload 'ngit--upstream "ngit-status")
 
 (require 'ngit-merge)
 (eval-when-compile (require 'cl-lib))
@@ -22,6 +23,24 @@
 
 (defun ngit-rebase-action ()
   (or (getenv "GIT_REFLOG_ACTION") "rebase"))
+
+(defun ngit-rebase-default-upstream (repo)
+  "Return the current branch upstream, or `missing' when none is configured."
+  (let* ((head (ngit-read-ref repo "HEAD"))
+         (ref (and (stringp head) (string-prefix-p "ref: refs/heads/" head)
+                   (substring head (length "ref: "))))
+         (branch (and ref (substring ref (length "refs/heads/")))))
+    (if branch (or (ngit--upstream repo branch) 'missing) 'missing)))
+
+(defun ngit-rebase-no-tracking (branch)
+  "Write Git's no-tracking-information message for BRANCH."
+  (ngit--emit
+   (concat "There is no tracking information for the current branch.\n"
+           "Please specify which branch you want to rebase against.\n"
+           "See git-rebase(1) for details.\n\n"
+           "    git rebase '<branch>'\n\n"
+           "If you wish to set tracking information for this branch you can do so with:\n\n"
+           "    git branch --set-upstream-to=<remote>/<branch> " branch "\n\n")))
 
 (defun ngit-seq-read (repo name)
   (let ((path (ngit--merge-file repo name)))
@@ -1061,6 +1080,7 @@ when the command fails before committing; return 2."
         (ngit-rebase-todo-finish-refs repo))
       (when ngit-rebase-apply-backend
         (ngit-seq-remove repo "AUTO_MERGE"))
+      (ngit-seq-remove repo "SQUASH_MSG")
       (when ngit-rebase-apply-backend
         (ngit-seq-remove repo "REBASE_HEAD"))
       (ngit-seq-remove repo "rebase-merge"))
@@ -1670,14 +1690,16 @@ TODO is the list as it was before LINE was taken from it."
 
 (defun ngit-cmd-rebase (repo args)
   (when (equal args '("-h")) (ngit--option-help "rebase"))
-  (let ((onto-name nil) (control nil) (names nil) (no-verify nil) (rerere nil)
+  (catch 'ngit-rebase-default-stop
+   (let ((onto-name nil) (control nil) (names nil) (no-verify nil) (rerere nil)
         (quiet nil) (alone (null (cdr args))) (autostash 'config)
         (force nil) (signoff nil) (cdate nil) (idate nil) (keep-base nil)
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil) (whitespace nil)
         (apply-context nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
-        (interactive nil) (fork-point nil) (apply-explicit nil) (empty-explicit nil)
+        (interactive nil) (fork-point nil) (fork-point-explicit nil)
+        (used-default-upstream nil) (apply-explicit nil) (empty-explicit nil)
         (keep-empty-explicit nil)
         (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
@@ -1726,8 +1748,8 @@ TODO is the list as it was before LINE was taken from it."
               ((member arg '("--no-reset-author-date" "--no-ignore-date")) (setq idate nil))
               ((equal arg "--root") (setq root t))
               ((equal arg "--no-root") (setq root nil))
-              ((equal arg "--fork-point") (setq fork-point t))
-              ((equal arg "--no-fork-point") (setq fork-point nil))
+              ((equal arg "--fork-point") (setq fork-point t fork-point-explicit t))
+              ((equal arg "--no-fork-point") (setq fork-point nil fork-point-explicit t))
               ((equal arg "--keep-base") (setq keep-base t))
               ((equal arg "--no-keep-base") (setq keep-base nil))
               ;; The merge backend is the only one ngit has.
@@ -1845,7 +1867,17 @@ TODO is the list as it was before LINE was taken from it."
       (when (if root (cdr names) (cddr names))
         (require 'ngit-cli-options)
         (ngit-cli-options--usage-error "rebase" ""))
-      (unless (or root (car names)) (ngit--die "ngit: rebase requires an upstream"))
+      (unless (or root (car names))
+        (let* ((head (ngit-read-ref repo "HEAD"))
+               (branch (if (and (stringp head) (string-prefix-p "ref: refs/heads/" head))
+                           (substring head (length "ref: refs/heads/")) "HEAD"))
+               (default (ngit-rebase-default-upstream repo)))
+          (if (eq default 'missing)
+              (progn (ngit-rebase-no-tracking branch)
+                     (throw 'ngit-rebase-default-stop 1))
+            (setq names (list default) used-default-upstream t))))
+      (when (and used-default-upstream (not fork-point-explicit))
+        (setq fork-point (ngit-config-bool repo "rebase.forkpoint" t)))
       (let* ((upstream-name (cond (root nil)
                                   ((equal (car names) "-") "@{-1}")
                                   (t (car names))))
@@ -2186,7 +2218,7 @@ TODO is the list as it was before LINE was taken from it."
                  (ngit--die-with (or (nth 2 err) 128) (or last "")))))
           (when (and stashed (not started) (not ngit-rebase-todo-kept))
             (ngit-rebase-finish-autostash repo)
-            (ngit-seq-remove repo "rebase-merge")))))))
+            (ngit-seq-remove repo "rebase-merge"))))))))
 
 (provide 'ngit-sequencer)
 ;;; ngit-sequencer.el ends here
