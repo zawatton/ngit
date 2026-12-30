@@ -289,6 +289,29 @@ With STRIP-CR, strip the CR in CRLF line endings."
       (push (ngit-tr--chomp packet) lines))
     (nreverse lines)))
 
+(defun ngit-tr--progress-meter (title count output &optional start-at-zero)
+  "Print progress for COUNT objects using OUTPUT and TITLE."
+  (when (> count 0)
+    (let ((position (if start-at-zero 0 1)) (previous -1))
+      (while (<= position count)
+        (let ((percent (/ (* 100 position) count)))
+          (when (> percent previous)
+            (funcall output (format "%s: %3d%% (%d/%d)\r" title percent position count))
+            (setq previous percent)))
+        (setq position (1+ position))))
+    (funcall output (format "%s: 100%% (%d/%d), done.\n" title count count))))
+
+(defun ngit-tr--remote-output-fragment (tail fragment)
+  "Print complete progress lines from TAIL and FRAGMENT and return the remainder."
+  (let* ((text (concat tail fragment))
+         (last (cl-position-if (lambda (byte) (memq byte '(?\n ?\r))) text :from-end t)))
+    (cond
+     (last
+      (ngit-tr--display-remote-output (substring text 0 (1+ last)))
+      (substring text (1+ last)))
+     ((>= (length text) 65536) (ngit-tr--display-remote-output text) "")
+     (t text))))
+
 (defun ngit-tr--display-remote-output (data)
   "Write receive-pack sideband DATA with Git's `remote: ' prefix."
   (let ((suffix (if (and (ngit-transport-tty-p)
@@ -1127,7 +1150,7 @@ then lets a repository of another format go on."
         (ngit-create-directory (file-name-directory tmp) t)
         (setq fd (ngit-pack--open-output tmp))
         (unwind-protect
-            (let (packet finished)
+            (let (packet finished (progress-tail ""))
               (while (not finished)
                 (setq packet (ngit-tr--read conn fd))
                 (cond
@@ -1137,9 +1160,13 @@ then lets a repository of another format go on."
                  ((stringp packet)
                   (let ((channel (aref packet 0)))
                     (cond ((= channel 1) (ngit-pack--write-bytes fd (substring packet 1)))
-                          ((= channel 2) (when progress (ngit-native-write-stderr (concat "remote: " (substring packet 1)))))
+                          ((= channel 2)
+                           (when progress
+                             (setq progress-tail
+                                   (ngit-tr--remote-output-fragment progress-tail (substring packet 1)))))
                           ((= channel 3) (ngit--die "fatal: %s" (substring packet 1)))
                           (t (ngit--die "fatal: protocol error in pack stream")))))))
+              (unless (string-empty-p progress-tail) (ngit-tr--display-remote-output progress-tail))
               (when (and v2 stateless) (ngit-http-response-end conn 'fetch))
               (ngit-native-fd-close fd) (setq fd nil)
               (if uris

@@ -843,6 +843,9 @@ With FULL-ONLY, discard old deltas and reuse only compressed full objects."
                 len (+ (length head) size))))
       (list (vector (ngit-unhex hex) crc position) nil len))))
 
+(defvar ngit-pack--observe-output nil
+  "Optional function receiving the written pack, index records and reuse count.")
+
 (defun ngit-pack-write (repo hex-list base-name &optional window depth trusted destination)
   "Pack HEX-LIST and write BASE-NAME-SHA.pack/.idx; return SHA.
 WINDOW defaults to 10 and DEPTH to 50.  The exact unique input set is
@@ -865,7 +868,7 @@ for one whose index is not needed either."
                    ('temporary nil) ('stream repo) (_ (or destination repo))))
          (shared (ngit-repo-shared-mode target))
          (tmp (concat base-name "-tmp-" (number-to-string (emacs-pid))))
-         (fd nil) (position 12) records recent
+         (fd nil) (position 12) records recent reused
          (ngit-pack--hash-stream nil)
          (ngit-pack--payload-temp 'deferred)
          (ngit-pack--delta-work-left ngit-pack--delta-work-budget)
@@ -1057,6 +1060,8 @@ for one whose index is not needed either."
                         (when raw-start
                           (ngit-pack--copy-range path fd raw-start (- raw-end raw-start))))
                     (nl-ffi-memory-release header-owner)))))))
+          (when ngit-pack--observe-output
+            (setq reused (hash-table-count out-offset)))
           ;; Objects not owned by a source pack (normally loose objects).
           (dolist (hex ordered)
             (unless (gethash hex out-offset)
@@ -1102,6 +1107,8 @@ for one whose index is not needed either."
               (when shared (ngit--adjust-shared-permissions tmp shared))
               (unless (file-exists-p pack-path) (ngit-rename-file tmp pack-path))
               (when (file-exists-p tmp) (ngit-delete-file tmp))
+              (when ngit-pack--observe-output
+                (funcall ngit-pack--observe-output pack-path records reused))
               (unless (eq destination 'stream)
                 (let ((idx-tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid)))))
                   (ngit-write-file idx-tmp (ngit-pack--idx-bytes records sum) nil nil

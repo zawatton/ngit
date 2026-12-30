@@ -63,7 +63,34 @@
   (unless (ngit-hex-p oid ngit-hash-hex) (error "%s" (format "fatal: invalid object name '%s'" oid)))
   (downcase oid))
 
-(defun ngit-upload--pack (conn repo wants haves band ofs &optional tags filter shallow)
+(defun ngit-upload--pack-progress (conn path records reused)
+  "Describe the written pack at PATH on CONN's progress channel."
+  (let* ((total (length records)) (candidates 0) (deltas 0) (reused-deltas 0)
+         (remaining-reused reused)
+         (output (lambda (line)
+                   (ngit-transport-write conn (ngit-tr--pkt (concat (unibyte-string 2) line))))))
+    (ngit-native--with-memory (header ngit-pack--header-window)
+      (let ((cache (vector header (nl-ffi-memory-address header) 0 0 (ngit-native-file-size path))))
+        (dolist (record (reverse records))
+          (let* ((entry (ngit-pack--parse-header-windowed path (aref record 2) cache))
+                 (delta (memq (aref entry 0) '(ofs-delta ref-delta))))
+            (when delta (setq deltas (1+ deltas)))
+            (if (> remaining-reused 0)
+                (progn
+                  (setq remaining-reused (1- remaining-reused))
+                  (when delta (setq reused-deltas (1+ reused-deltas))))
+              (when (or delta (>= (aref entry 1) 50))
+                (setq candidates (1+ candidates))))))))
+    (when (> total 0)
+      (funcall output (format "Enumerating objects: %d, done.\n" total))
+      (ngit-tr--progress-meter "Counting objects" total output))
+    (when (> candidates 1)
+      (ngit-tr--progress-meter "Compressing objects" candidates output))
+    (funcall output
+             (format "Total %d (delta %d), reused %d (delta %d), pack-reused 0 (from 0)\n"
+                     total deltas reused reused-deltas))))
+
+(defun ngit-upload--pack (conn repo wants haves band ofs &optional tags filter shallow progress)
   (let* ((objects (cond
                    (shallow
                     (let ((known (when haves
@@ -75,7 +102,10 @@
                    (t (ngit-pack-reachable repo wants))))
          (dir (make-temp-file "ngit-upload-" t))
          (base (expand-file-name "objects" dir))
-         (ngit-pack--loose-only (not ofs)))
+         (ngit-pack--loose-only (not ofs))
+         (ngit-pack--observe-output
+          (and band progress (lambda (path records reused)
+                               (ngit-upload--pack-progress conn path records reused)))))
     (unwind-protect
         (let* ((objects (if filter (ngit-upload--filter repo objects wants filter) objects))
                (objects (if tags (ngit-upload--include-tags repo objects tags) objects))
@@ -116,7 +146,7 @@
 
 (defun ngit-upload--fetch (conn repo refs args ref-in-want sideband-all allow-filter)
   (let ((server (ngit-upload-shallow--server repo))
-        wants haves wanted done ofs band tags filter shallow)
+        wants haves wanted done ofs band tags filter shallow (progress t))
     (dolist (arg args)
       (cond ((string-prefix-p "want " arg)
              ;; Protocol v2 serves any object it has; lazy fetches rely on it.
@@ -141,7 +171,8 @@
             ((and allow-filter (string-prefix-p "filter " arg) (not filter))
              (setq filter (ngit-upload--filter-spec repo (substring arg 7))))
             ((and sideband-all (equal arg "sideband-all")) (setq band t))
-            ((member arg '("thin-pack" "no-progress" "wait-for-done")))
+            ((equal arg "no-progress") (setq progress nil))
+            ((member arg '("thin-pack" "wait-for-done")))
             (t (error "%s" (format "fatal: unsupported fetch argument '%s'" arg)))))
     (if done
         (let ((plan (when (or shallow server)
@@ -156,7 +187,7 @@
             (ngit-upload--send-shallows conn plan band)
             (ngit-transport-write conn "0001"))
           (ngit-upload--send conn "packfile\n" band)
-          (ngit-upload--pack conn repo wants haves t ofs tags filter plan))
+          (ngit-upload--pack conn repo wants haves t ofs tags filter plan progress))
       (ngit-upload--send conn "acknowledgments\n" band)
       (if haves
           (dolist (oid (delete-dups (nreverse haves)))
@@ -243,7 +274,7 @@
                          " allow-reachable-sha1-in-want")
                        " include-tag shallow deepen-since deepen-not deepen-relative"
                        " object-format=" ngit-hash-name " agent=ngit/2.47.3\n"))
-         (first t) wants haves band ofs tags filter shallow plan line)
+         (first t) progress wants haves band ofs tags filter shallow plan line)
     (when (= version 1) (ngit-upload--send conn "version 1\n"))
     (dolist (ref refs)
       (let ((oid (nth 1 ref)) (name (car ref)))
@@ -267,6 +298,7 @@
           (when first
             (setq band (cond ((member "side-band-64k" fields) t)
                              ((member "side-band" fields) 'small))
+                  progress (not (member "no-progress" fields))
                   ofs (member "ofs-delta" fields)
                   tags (and (member "include-tag" fields) refs) first nil)
             (when (member "deepen-relative" fields)
@@ -293,7 +325,7 @@
                    (ngit-upload--send conn (concat "ACK " oid "\n")))))
               (t (error "fatal: expected have or done"))))
       (unless haves (ngit-upload--send conn "NAK\n"))
-      (ngit-upload--pack conn repo wants haves band ofs tags filter plan))))
+      (ngit-upload--pack conn repo wants haves band ofs tags filter plan progress))))
 
 (defun ngit-upload-pack (args)
   "Serve a Git upload-pack session on stdin and stdout."
