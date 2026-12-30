@@ -305,13 +305,58 @@ consume a source even when two different sources meet at one destination."
 (defvar ngit-merge-no-directory-renames nil
   "Whether directory renames are ignored whatever the configuration says.")
 
-(defun ngit-merge-directory-reconcile (repo table paths left right ours theirs ol tl depth)
+(defun ngit-merge-directory--mapping (mapping path)
+  (seq-find (lambda (pair) (string-prefix-p (concat (car pair) "/") path)) mapping))
+
+(defun ngit-merge-directory--destination (pair path)
+  (if (equal (cdr pair) "")
+      (substring path (1+ (length (car pair))))
+    (concat (cdr pair) (substring path (length (car pair))))))
+
+(defun ngit-merge-directory--enabled-p (config)
+  (not (or ngit-merge-no-directory-renames
+           (member config '("false" "no" "off" "0")))))
+
+(defun ngit-merge-directory--location-message (description label destination suggest)
+  (concat (if suggest "CONFLICT (file location): " "Path updated: ")
+          description " inside a directory that was renamed in " label
+          (if suggest ", suggesting it should perhaps be moved to " "; moving it to ")
+          destination "."))
+
+(defun ngit-merge-directory-align-renames (table left right ld rd ol tl config depth)
+  "Coalesce directory-adjusted destinations of the same file rename.
+Return (PATH FORCE-UNMERGED MESSAGE) for each move."
+  (let ((suggest (equal config "conflict")) aligned)
+    (when (ngit-merge-directory--enabled-p config)
+      (dolist (item (list (list left right rd ld 2 ol tl)
+                         (list right left ld rd 3 tl ol)))
+        (pcase-let ((`(,renames ,opposite ,mapping ,reverse-map ,side ,from-label ,to-label) item))
+          (dolist (pair (and mapping renames))
+            (let* ((source (car pair)) (from (cdr pair))
+                   (to (cdr (assoc source opposite)))
+                   (directory (and to (not (equal from to))
+                                   (ngit-merge-directory--mapping mapping from))))
+              (when (and directory (cdr directory)
+                         (not (assoc (cdr directory) reverse-map))
+                         (equal to (ngit-merge-directory--destination directory from)))
+                (let ((old (gethash from table)) (target (gethash to table)))
+                  (when (and (not (aref old 1)) (not (aref old (- 5 side)))
+                             (not (aref target side)))
+                    (aset target side (aref old side))
+                    (aset old side nil)
+                    (setcdr pair to)
+                    (push (list to (and suggest (zerop depth))
+                                (ngit-merge-directory--location-message
+                                 (concat source " renamed to " from " in " from-label ",")
+                                 to-label to suggest))
+                          aligned)))))))))
+    aligned))
+
+(defun ngit-merge-directory-reconcile (repo table paths left right ours theirs ol tl depth config)
   "Relocate opposite-side additions using directory maps LEFT and RIGHT.
 Return (PATHS METADATA CONFLICT), where METADATA associates paths with
 (FORCE-UNMERGED . MESSAGES).  Plan all moves before mutating any record."
-  (let* ((config (downcase (or (ngit-config-get repo "merge.directoryRenames") "conflict")))
-         (enabled (not (or ngit-merge-no-directory-renames
-                           (member config '("false" "no" "off" "0")))))
+  (let* ((enabled (ngit-merge-directory--enabled-p config))
          (suggest (equal config "conflict"))
          (metadata (make-hash-table :test 'equal))
          (plans nil) (conflict nil) (reported nil) (skipped nil))
@@ -335,9 +380,7 @@ Return (PATHS METADATA CONFLICT), where METADATA associates paths with
                                   (not (equal path (aref (aref rec 1) 0)))
                                   (equal (aref (aref rec (- 5 side)) 0)
                                          (aref (aref rec 1) 0)))))
-                (dolist (pair mapping)
-                  (when (and (not match) (string-prefix-p (concat (car pair) "/") path))
-                    (setq match pair)))
+                (setq match (ngit-merge-directory--mapping mapping path))
                 (when match
                   (cond
                    ;; Git excludes implicit moves into a directory that the
@@ -358,9 +401,7 @@ Return (PATHS METADATA CONFLICT), where METADATA associates paths with
                                  (cons nil (list (concat "CONFLICT (directory rename split): Unclear where to rename "
                                                         (car match) " to; it was renamed to multiple other directories, with no destination getting a majority of the files."))) metadata)))
                    (t
-                    (let ((dest (if (equal (cdr match) "")
-                                    (substring path (1+ (length (car match))))
-                                  (concat (cdr match) (substring path (length (car match)))))))
+                    (let ((dest (ngit-merge-directory--destination match path)))
                       (push (list path dest side tree added-label renamed-label
                                   (copy-sequence rec) rename-delete) plans))))))))))
       ;; A source is retained if its destination was independently occupied on
@@ -404,11 +445,7 @@ Return (PATHS METADATA CONFLICT), where METADATA associates paths with
                    (description (if relevant
                                     (concat (aref base 0) " renamed to " src " in " (nth 4 plan) ",")
                                   (concat src " added in " (nth 4 plan))))
-                   (message (concat (if suggest "CONFLICT (file location): " "Path updated: ")
-                                    description
-                                    " inside a directory that was renamed in " (nth 5 plan)
-                                    (if suggest ", suggesting it should perhaps be moved to " "; moving it to ")
-                                    dst ".")))
+                   (message (ngit-merge-directory--location-message description (nth 5 plan) dst suggest)))
               (unless target
                 (setq target (vector dst nil nil nil nil nil nil nil nil))
                 (puthash dst target table) (push dst paths))
