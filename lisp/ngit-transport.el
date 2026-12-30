@@ -3803,6 +3803,20 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         (if (ngit--config-boolean-value value "push.gpgSign") t 'off)
       (error (ngit--die "fatal: bad signed argument: %s" value)))))
 
+(declare-function ngit-push-certificate-packets "ngit-push-certificate"
+                  (repo url nonce options updates capabilities))
+
+(defun ngit-tr--push-capabilities (caps sideband quiet atomic options)
+  (concat (if (member "report-status-v2" caps) "report-status-v2" "report-status")
+          (when sideband " side-band-64k")
+          (when (and (member "quiet" caps) (or quiet (not (ngit-transport-tty-p)))) " quiet")
+          (when atomic " atomic")
+          (when options " push-options")
+          (when (seq-some (lambda (cap) (string-prefix-p "object-format=" cap)) caps)
+            (concat " object-format=" ngit-hash-name))
+          (when (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
+            (concat " agent=" ngit-tr--agent))))
+
 (defun ngit-tr--push-single (repo args)
   (when (equal args '("-h")) (ngit--option-help "push"))
   (let (remote specs force tags all delete upstream quiet verbose no-verify push-options push-options-set
@@ -4009,20 +4023,21 @@ REPORTS maps each update to its ordered report-status-v2 option records."
           (let* ((adv (ngit-tr--advertise conn t)) (refs (car adv))
                  (caps (nth 1 adv))
                  (sideband (member "side-band-64k" caps))
-                 (first t) wants haves (parts nil))
-            (unless (eq signed 'off)
-              (cond
-               ((seq-some (lambda (cap) (string-prefix-p "push-cert" cap)) caps)
-                (setq abort-request t)
-                (ngit-native-write-stderr "fatal: signed push is unsupported\n")
-                (ngit--die-with 128 ""))
-               ((eq signed t)
-                (setq abort-request t)
-                (ngit-native-write-stderr "fatal: the receiving end does not support --signed push\n")
-                (ngit--die-with 128 ""))
-               (t
+                 (nonce (unless (eq signed 'off)
+                          (seq-some
+                           (lambda (cap)
+                             (cond ((equal cap "push-cert") "")
+                                   ((string-prefix-p "push-cert=" cap) (substring cap 10))))
+                           caps)))
+                 (first t) wants haves parts certificate-lines certificate-capabilities)
+            (when (and (not (eq signed 'off)) (not nonce))
+              (if (eq signed t)
+                  (progn
+                    (setq abort-request t)
+                    (ngit-native-write-stderr "fatal: the receiving end does not support --signed push\n")
+                    (ngit--die-with 128 ""))
                 (ngit-native-write-stderr
-                 "warning: not sending a push certificate since the receiving end does not support --signed push\n"))))
+                 "warning: not sending a push certificate since the receiving end does not support --signed push\n")))
             (unless push-options-set
               (setq push-options (reverse (ngit-tr--config-all repo "push.pushoption"))))
             (setq push-options (nreverse push-options))
@@ -4090,27 +4105,32 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (dolist (update updates)
               (unless (or dry-run (aref update 5))
                 (setq sent t)
-                (push (ngit-tr--pkt
-                       (concat (aref update 3) " " (aref update 2) " " (aref update 1)
-                               (if first
-                                   (concat "\0 " (if (member "report-status-v2" caps) "report-status-v2" "report-status")
-                                           (if sideband " side-band-64k" "")
-                                           (if (and (member "quiet" caps)
-                                                    (or quiet (not (ngit-transport-tty-p)))) " quiet" "")
-                                           (if atomic " atomic" "")
-                                           (if push-options " push-options" "")
-                                           (if (member (concat "object-format=" ngit-hash-name) caps)
-                                               (concat " object-format=" ngit-hash-name) "")
-                                           (if (seq-some (lambda (cap) (string-prefix-p "agent=" cap)) caps)
-                                               (concat " agent=" ngit-tr--agent) ""))
-                                 ""))) parts)
+                (let* ((line (concat (aref update 3) " " (aref update 2) " " (aref update 1)))
+                       (features (when first
+                                   (ngit-tr--push-capabilities caps sideband quiet atomic push-options))))
+                  (if nonce
+                      (progn
+                        (when first (setq certificate-capabilities features))
+                        (push line certificate-lines))
+                    (push (ngit-tr--pkt (if first (concat line "\0 " features) line)) parts)))
                 (setq first nil)
                 (unless (equal (aref update 2) ngit-hash-null) (push (aref update 2) wants))))
+            (when sent
+              (dolist (option push-options)
+                (when (or (string-search "\n" option) (string-search "\0" option))
+                  (ngit--die "fatal: push options must not have new line characters"))))
+            (when certificate-lines
+              (require 'ngit-push-certificate)
+              (setq abort-request t)
+              (setq parts
+                    (nreverse
+                     (ngit-push-certificate-packets
+                      repo (ngit-tr--display-url url) nonce push-options
+                      (nreverse certificate-lines) certificate-capabilities))
+                    abort-request nil))
             (push "0000" parts)
             (when (and sent push-options)
               (dolist (option push-options)
-                (when (or (string-search "\n" option) (string-search "\0" option))
-                  (ngit--die "fatal: push options must not have new line characters"))
                 (push (ngit-tr--pkt option) parts))
               (push "0000" parts))
             ;; Atomic preflight rejection closes the connection before any
