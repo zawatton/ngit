@@ -435,7 +435,7 @@ def git_ok(git, repo, env, *args):
     return output
 
 
-def fixture(git, root, env):
+def fixture(git, root, env, object_format="sha1"):
     repo = root / "source"
     repo.mkdir()
 
@@ -445,7 +445,7 @@ def fixture(git, root, env):
     def write(name, data):
         (repo / name).write_text(data, encoding="utf-8")
 
-    git_set("init", "-q", "-b", "main")
+    git_set("init", "-q", "-b", "main", "--object-format=" + object_format)
     for name, content in (("one", "original\n"), ("two", "neighbor\n"),
                           ("file space", "space\n"), ("é.txt", "accent\n"),
                           (".gitignore", "ignored\n")):
@@ -499,13 +499,15 @@ def normalize(data, repo):
     return data.replace(os.fsencode(repo), b"<worktree>")
 
 
-def snapshot(git, repo, env):
+def snapshot(git, repo, env, *, bare=False, prefix=None):
     result = {"index entries": run(git, ["ls-files", "--stage", "-v"], repo, env)}
     for base, dirs, files in os.walk(repo):
         relative = Path(base).relative_to(repo)
-        if relative == Path(".git"):
+        if relative == Path(".git") or (bare and relative == Path(".")):
             dirs[:] = [name for name in dirs if name not in ("objects", "hooks")]
-            files = [name for name in files if name not in ("index",)]
+            files = [name for name in files if name != "index"]
+        elif relative.parts[:2] == (".git", "worktrees"):
+            files = [name for name in files if name != "index"]
         for name in files:
             path = Path(base) / name
             if path.is_symlink():
@@ -514,7 +516,7 @@ def snapshot(git, repo, env):
                 alt_env = dict(env, GIT_INDEX_FILE=str(path))
                 content = run(git, ["ls-files", "--stage", "-v"], repo, alt_env)
             else:
-                content = (normalize(path.read_bytes(), repo), path.stat().st_mode & 0o111)
+                content = (normalize(path.read_bytes(), prefix or repo), path.stat().st_mode & 0o111)
             result[str(relative / name)] = content
     return result
 
@@ -553,11 +555,79 @@ def compare(case, git, ngit, source, env):
     return True
 
 
+def compare_layouts(git, ngit, root, env, command):
+    commands = (
+        ("rebase", "--apply", "clean"),
+        ("am", "--empty=stop", "-"),
+        ("am", "--empty=keep", "-"),
+        ("am", "--empty=drop"),
+        ("cherry-pick", "clean"),
+        ("revert", "--no-edit", "HEAD"),
+        ("commit", "--dry-run", "--porcelain", "--", "é file"),
+        ("add", "--", "é file"),
+    )
+    passed = failed = 0
+    for object_format in ("sha1", "sha256"):
+        group = root / object_format
+        group.mkdir()
+        source = fixture(git, group, env, object_format)
+        for layout in ("bare", "subdir", "linked"):
+            for number, args in enumerate(commands):
+                if command and args[0] != command:
+                    continue
+                results = []
+                for name, exe in (("git", git), ("ngit", ngit)):
+                    holder = group / f"{layout}-{number}-{name}"
+                    holder.mkdir()
+                    repo = holder / "repo"
+                    if layout == "bare":
+                        git_ok(git, holder, env, "clone", "-q", "--bare", str(source), "repo")
+                        git_ok(git, repo, env, "symbolic-ref", "HEAD", "refs/heads/topic")
+                        cwd = repo
+                    else:
+                        shutil.copytree(source, repo)
+                        git_ok(git, repo, env, "switch", "-q", "topic")
+                        worktree = repo
+                        if layout == "linked":
+                            worktree = holder / "linked"
+                            git_ok(git, repo, env, "worktree", "add", "-qb", "review", str(worktree))
+                        cwd = worktree / "subdir"
+                        cwd.mkdir()
+                        (cwd / "é file").write_text("subdirectory file\n", encoding="utf-8")
+                    stdin = None
+                    if args[0] == "am":
+                        stdin = (group / "patch2").read_bytes() if len(args) == 2 else b""
+                        if layout != "bare" and args[1] == "--empty=keep":
+                            (cwd / "-").write_bytes((group / "patch2").read_bytes())
+                    status, out, err = run(exe, args, cwd, env, stdin)
+                    states = snapshot(git, repo, env, bare=layout == "bare", prefix=holder)
+                    if layout == "linked":
+                        linked = snapshot(git, worktree, env, prefix=holder)
+                        states.update(("linked/" + path, value) for path, value in linked.items())
+                    results.append((status, normalize(out, holder), normalize(err, holder), states))
+                if results[0] == results[1]:
+                    passed += 1
+                else:
+                    failed += 1
+                    print(f"FAIL {object_format}/{layout}/{' '.join(args)}")
+                    git_result, ngit_result = results
+                    if git_result[:3] != ngit_result[:3]:
+                        print(f"  git {git_result[:3]!r}\n  ngit {ngit_result[:3]!r}")
+                    git_state, ngit_state = git_result[3], ngit_result[3]
+                    changed = sorted(path for path in git_state.keys() | ngit_state.keys()
+                                     if git_state.get(path) != ngit_state.get(path))
+                    if changed:
+                        print(f"  files: {', '.join(changed)}")
+    print(f"repository layouts: {passed} passed, {failed} differed")
+    return failed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ngit", type=lambda value: os.path.abspath(value))
     parser.add_argument("--command", choices=("rebase", "am", "cherry-pick", "revert", "commit", "add"))
     parser.add_argument("--match", default="")
+    parser.add_argument("--layouts", action="store_true")
     args = parser.parse_args()
     git = shutil.which("git")
     if not git:
@@ -584,6 +654,8 @@ def main():
                    GIT_COMMITTER_NAME="Hand Committer", GIT_COMMITTER_EMAIL="c@example.org",
                    GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000",
                    GIT_EDITOR="true", GIT_SEQUENCE_EDITOR="true")
+        if args.layouts:
+            return bool(compare_layouts(git, args.ngit, root, env, args.command))
         source = fixture(git, root, env)
         for case in cases:
             try:
