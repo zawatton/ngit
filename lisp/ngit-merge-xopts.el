@@ -13,6 +13,7 @@
 (defvar ngit-xdiff-algorithm)
 (defvar ngit-xdiff--whitespace-options)
 (defvar ngit-merge-rename-minimum)
+(defvar ngit-merge-rename-selection)
 
 (autoload 'ngit--parse-rename-score "ngit-diff")
 
@@ -29,6 +30,7 @@ ignores one."
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options ngit-xdiff--whitespace-options)
         (ngit-merge-rename-minimum nil)
+        (ngit-merge-rename-selection ngit-merge-rename-selection)
         (ngit-merge-renormalize ngit-merge-renormalize)
         (ngit-merge-subtree-shift ngit-merge-subtree-shift))
     (dolist (option options)
@@ -46,14 +48,15 @@ ignores one."
        ((member option '("ignore-space-change" "ignore-all-space"
                          "ignore-space-at-eol" "ignore-cr-at-eol"))
         (push (intern option) ngit-xdiff--whitespace-options))
-       ((equal option "find-renames") (setq ngit-merge-rename-minimum nil))
+       ((equal option "find-renames")
+        (setq ngit-merge-rename-minimum nil ngit-merge-rename-selection t))
        ((string-match "\\`\\(?:find-renames\\|rename-threshold\\)=\\([0-9]*\\(?:\\.[0-9]*\\)?%?\\)\\'" option)
         (let ((threshold (match-string 1 option)))
           (setq ngit-merge-rename-minimum
-                (unless (equal threshold "") (ngit--parse-rename-score threshold)))))
-       ;; git's ort detects renames even under no-renames.
-       ((member option '("no-renames" "no-renormalize"))
-        (when (equal option "no-renormalize") (setq ngit-merge-renormalize nil)))
+                (unless (equal threshold "") (ngit--parse-rename-score threshold))
+                ngit-merge-rename-selection t)))
+       ((equal option "no-renames") (setq ngit-merge-rename-selection nil))
+       ((equal option "no-renormalize") (setq ngit-merge-renormalize nil))
        ((equal option "renormalize") (setq ngit-merge-renormalize t))
        ((equal option "subtree") (setq ngit-merge-subtree-shift ""))
        ((string-prefix-p "subtree=" option)

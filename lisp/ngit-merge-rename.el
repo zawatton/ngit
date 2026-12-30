@@ -16,12 +16,22 @@
 (defvar ngit-merge-marker-extra)
 (defvar ngit-merge-in-memory)
 
+(defvar ngit-merge-recursive-order)
+(defvar ngit-merge-rename-selection 'config
+  "Whether to detect file renames in recursive strategies.")
+
 (defun ngit-merge-renames-p (repo)
-  "Return whether the default ort-compatible merge detects file renames.
-Git 2.47 ort ignores detect_renames, including merge.renames=false;
-merge.renameLimit still bounds its similarity search."
-  (ignore repo)
-  t)
+  "Return whether the current merge detects file renames."
+  (or (not ngit-merge-recursive-order)
+      (if (eq ngit-merge-rename-selection 'config)
+          (let ((merge (ngit-config-get repo "merge.renames")))
+            (if merge
+                (ngit--config-boolean-value merge "merge.renames")
+              (let ((diff (ngit-config-get repo "diff.renames")))
+                (or (null diff)
+                    (and (stringp diff) (member (downcase diff) '("copy" "copies")))
+                    (ngit--config-boolean-value diff "diff.renames")))))
+        ngit-merge-rename-selection)))
 
 (autoload 'ngit-merge-rename--candidates "ngit-merge-rename-candidates")
 (autoload 'ngit-merge-directory-map "ngit-merge-rename-candidates")
