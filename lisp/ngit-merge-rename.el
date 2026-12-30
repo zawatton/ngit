@@ -259,6 +259,10 @@ consume a source even when two different sources meet at one destination."
                (t
                 (aset dest 1 b) (aset dest 2 o) (aset dest 3 th)
                 (aset dest 8 (ngit-merge-rename--labels b o th ol tl))
+                (when (and ngit-merge-recursive-order (= depth 0) (>= ngit-merge-verbosity 2)
+                           od td o th (ngit-merge--same o th)
+                           (not (equal (aref b 1) (aref o 1))))
+                  (aset dest 6 (list (concat "Auto-merging " d))))
                 (when (not (and o th))
                   (when (and ngit-merge-recursive-order (= depth 0)) (aset dest 1 nil))
                   (aset dest 4 (or o th)) (aset dest 5 t) (aset dest 7 t)
