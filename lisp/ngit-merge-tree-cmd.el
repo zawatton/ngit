@@ -191,7 +191,7 @@
                   (cdr (ngit-ll-merge repo path base-data old new
                                       '(".base" ".our" ".their")
                                       :style (intern style) :level 2))))
-           ((not (equal old new))
+           ((eq driver 'text)
             (setq new
                   (car (ngit-merge-file base-data old new
                                         :labels '(nil ".our" ".their")

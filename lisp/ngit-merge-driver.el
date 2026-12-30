@@ -68,7 +68,7 @@ merge.<name>.<var> creates an entry, as read_merge_config does."
 `ngit-ll-merge--user-drivers': `text', `union', `binary' or a user entry."
   (let ((name (cond ((eq attr 'set) nil)
                     ((eq attr 'unset) nil)
-                    ((null attr) (car config))
+                    ((or (null attr) (eq attr 'unspecified)) (car config))
                     (t attr))))
     (cond
      ((eq attr 'set) 'text)
