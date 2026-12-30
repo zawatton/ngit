@@ -324,6 +324,7 @@ When RAW is non-nil, emit the machine status to stderr."
                     (ngit-sign--tag-parts data))))
       (if (not parts)
           (progn
+            (when (and tag-command verbose) (ngit--emit data))
             (when tag-command
               (ngit-native-write-stderr "error: no signature found\n"))
             1)

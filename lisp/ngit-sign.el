@@ -156,14 +156,39 @@ KEY overrides user.signingKey in REPO."
          (signature-path (and ssh (concat payload-path ".sig")))
          (argv (if ssh
                    (progn
+                     (when (and (eq kind 'push) key
+                                (not (string-prefix-p "key::" key))
+                                (not (string-prefix-p "ssh-" key))
+                                (not (file-exists-p key)))
+                       (ngit-native-write-stderr
+                        (format "ssh-keygen: %s No such file or directory\r\nfatal: failed to get the ssh fingerprint for key %s Success\nfatal: the remote end hung up unexpectedly\n"
+                                key key))
+                       (ngit--die-with 128 ""))
                      (unless key
-                       (if (eq kind 'tag)
-                           (progn
-                             (ngit-native-write-stderr
-                              "error: user.signingKey needs to be set for ssh signing\nerror: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
-                             (ngit--die-with 128 ""))
-                         (ngit--die-with 1
-                                         "error: user.signingKey needs to be set for ssh signing")))
+                       (cond
+                        ((eq kind 'tag)
+                         (ngit-native-write-stderr
+                          "error: user.signingKey needs to be set for ssh signing\nerror: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
+                         (ngit--die-with 128 ""))
+                        ((eq kind 'push)
+                         (ngit-native-write-stderr
+                          "ssh-keygen: : No such file or directory\r\nfatal: failed to get the ssh fingerprint for key '': Success\nfatal: the remote end hung up unexpectedly\n")
+                         (ngit--die-with 128 ""))
+                        ((memq kind '(cherry-pick revert))
+                         (ngit-native-write-stderr
+                          (format "error: user.signingKey needs to be set for ssh signing\nerror: failed to write commit object\nfatal: %s failed\n"
+                                  (symbol-name kind)))
+                         (ngit--die-with 128 ""))
+                        ((eq kind 'rebase)
+                         (ngit-native-write-stderr
+                          "error: user.signingKey needs to be set for ssh signing\nerror: failed to write commit object\n")
+                         (when (and ngit-sign--rebase-line
+                                    (fboundp 'ngit-rebase-reschedule-hint))
+                           (ngit-rebase-reschedule-hint ngit-sign--rebase-line)
+                           (setq ngit-sign--hint-emitted t))
+                         (ngit--die-with 1 ""))
+                        (t (ngit--die-with 1
+                                           "error: user.signingKey needs to be set for ssh signing"))))
                      (ngit-write-file payload-path payload)
                      (list program "-Y" "sign" "-n" "git" "-f" key payload-path))
                  (append (list program "--status-fd=2" "-bsau")
