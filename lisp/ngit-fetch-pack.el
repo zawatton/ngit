@@ -7,14 +7,6 @@
 (defun ngit-fetch-pack--usage ()
   (ngit--die-with 129 "usage: git fetch-pack [--all] [--stdin] [--quiet | -q] [--keep | -k] [--thin] [--include-tag] [--upload-pack=<git-upload-pack>] [--depth=<n>] [--no-progress] [--diag-url] [-v] [<host>:]<directory> [<refs>...]"))
 
-(defun ngit-fetch-pack--keep-message ()
-  "Return the lock file message for a pack retained by fetch-pack."
-  (let ((host (cond ((file-readable-p "/proc/sys/kernel/hostname")
-                     (string-trim (ngit--read-file "/proc/sys/kernel/hostname")))
-                    ((fboundp 'system-name) (system-name))
-                    (t "localhost"))))
-    (format "fetch-pack %d on %s\n" (emacs-pid) host)))
-
 (defun ngit-fetch-pack--install (repo path check)
   "Unpack small transfers into REPO or retain the received pack at PATH."
   (let* ((limit (ngit-config-int repo "fetch.unpackLimit" -1))
@@ -30,7 +22,7 @@
           (dolist (record records)
             (ngit-write-object repo (symbol-name (aref record 6)) (aref record 7))))
       (let ((ngit-tr--keep-received-pack (or ngit-tr--keep-received-pack
-                                           (ngit-fetch-pack--keep-message))))
+                                           (ngit-tr--pack-keep-message))))
         (ngit-tr--install-pack repo path check)))))
 
 (defun ngit-fetch-pack--diag-decode (url)
@@ -146,7 +138,7 @@
     (unless remote (ngit-fetch-pack--usage))
     (if diagnostic
         (ngit-fetch-pack--diag-url remote)
-      (when keep (setq ngit-tr--keep-received-pack (ngit-fetch-pack--keep-message)))
+      (when keep (setq ngit-tr--keep-received-pack (ngit-tr--pack-keep-message)))
       (setq refs (mapcar #'ngit-refname-bytes
                          (append args
                                  (when stdin

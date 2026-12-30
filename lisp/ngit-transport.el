@@ -123,6 +123,8 @@
 (defvar ngit-tr--fetch-progress nil)
 (defvar ngit-tr--thin-pack t)
 (defvar ngit-tr--keep-received-pack nil)
+(defvar ngit-tr--uri-protocols nil)
+(declare-function ngit-pack-uris-install "ngit-pack-uris" (repo entries))
 (defvar ngit-tr--receive-pack-installer nil)
 (defvar ngit-tr--kept-pack nil)
 (defvar ngit-tr--server-options nil)
@@ -738,6 +740,14 @@ then lets a repository of another format go on."
            (ngit-tr--append-pack-base repo path oid)))))
     indexed))
 
+(defun ngit-tr--pack-keep-message ()
+  "Return the lock file message for a retained fetch pack."
+  (let ((host (cond ((file-readable-p "/proc/sys/kernel/hostname")
+                     (string-trim (ngit--read-file "/proc/sys/kernel/hostname")))
+                    ((fboundp 'system-name) (system-name))
+                    (t "localhost"))))
+    (format "fetch-pack %d on %s\n" (emacs-pid) host)))
+
 (defun ngit-tr--install-pack (repo path &optional check)
   (let* ((dir (expand-file-name "objects/pack/" (ngit-repo-commondir repo)))
          (idx (concat path ".idx"))
@@ -800,7 +810,9 @@ then lets a repository of another format go on."
       (when ngit-tr--thin-pack (push (ngit-tr--pkt "thin-pack") parts))
       (unless progress (push (ngit-tr--pkt "no-progress") parts))
       (when (eq ngit-tr--include-tag t) (push (ngit-tr--pkt "include-tag") parts))
-      (push (ngit-tr--pkt "ofs-delta") parts))
+      (push (ngit-tr--pkt "ofs-delta") parts)
+      (when ngit-tr--uri-protocols
+        (push (ngit-tr--pkt (concat "packfile-uris " ngit-tr--uri-protocols)) parts)))
     (when (and ngit-tr--filter
                (not (if v2
                         (member "filter" (split-string (or (cdr (assoc "fetch" (nth 1 adv))) "") " " t))
@@ -1026,8 +1038,8 @@ then lets a repository of another format go on."
         (when lock (ngit-unlock lock))))))
 
 (defun ngit-tr--pack-sections (conn refs)
-  "Consume optional v2 sections in order, then require the packfile header."
-  (let ((packet (ngit-tr--chomp (ngit-tr--read conn))))
+  "Consume v2 sections, require the packfile header and return any URI entries."
+  (let ((packet (ngit-tr--chomp (ngit-tr--read conn))) uris)
     (dolist (section '("shallow-info" "wanted-refs"))
       (when (equal packet section)
         (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
@@ -1045,7 +1057,19 @@ then lets a repository of another format go on."
                      (if (equal section "shallow-info") "shallow info" "wanted refs")
                      (ngit-tr--packet-status packet)))
         (setq packet (ngit-tr--chomp (ngit-tr--read conn)))))
-    (ngit-tr--section-header packet "packfile")))
+    (when (and ngit-tr--uri-protocols (equal packet "packfile-uris"))
+      (while (stringp (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
+        (unless (and (> (length packet) (1+ ngit-hash-hex))
+                     (ngit-hex-p (substring packet 0 ngit-hash-hex) ngit-hash-hex)
+                     (= (aref packet ngit-hash-hex) ?\s))
+          (ngit--die "fatal: malformed packfile URI: %s" packet))
+        (push (cons (substring packet 0 ngit-hash-hex)
+                    (substring packet (1+ ngit-hash-hex))) uris))
+      (unless (eq packet 'delim)
+        (ngit--die "fatal: expected delimiter after packfile URIs"))
+      (setq packet (ngit-tr--chomp (ngit-tr--read conn))))
+    (ngit-tr--section-header packet "packfile")
+    (nreverse uris)))
 
 (defun ngit-tr--receive (repo conn adv wants &optional check sought)
   (cond ((eq (aref conn 0) 'ngit-bundle) (ngit-clone-bundle-receive repo conn wants check))
@@ -1086,15 +1110,20 @@ then lets a repository of another format go on."
              (stateless (and (fboundp 'ngit-http-p) (ngit-http-p conn)))
              (progress (if ngit-tr--fetch-progress (eq ngit-tr--fetch-progress t)
                          (ngit-transport-tty-p)))
+             (uri-config
+              (and v2 (member "packfile-uris"
+                              (split-string (or (cdr (assoc "fetch" (nth 1 adv))) "") " " t))
+                   (ngit-config-get repo "fetch.uriprotocols")))
+             (ngit-tr--uri-protocols (and uri-config (not (string-empty-p uri-config)) uri-config))
              (header (ngit-tr--fetch-header conn adv (nreverse needed) progress stateless))
              (tmp (if check (make-temp-file "ngit-pull-")
                     (expand-file-name (concat "objects/pack/incoming-" (number-to-string (emacs-pid)))
-                                      (ngit-repo-commondir repo)))) fd)
+                                      (ngit-repo-commondir repo)))) fd uris)
         (if v2 (ngit-tr--negotiate-v2 conn state header)
           (ngit-tr--negotiate-v0 conn state adv header stateless))
         (when v2
-          (ngit-tr--pack-sections
-           conn (or sought (seq-filter (lambda (ref) (member (nth 1 ref) wants)) (car adv)))))
+          (setq uris (ngit-tr--pack-sections
+                      conn (or sought (seq-filter (lambda (ref) (member (nth 1 ref) wants)) (car adv))))))
         (ngit-create-directory (file-name-directory tmp) t)
         (setq fd (ngit-pack--open-output tmp))
         (unwind-protect
@@ -1113,8 +1142,14 @@ then lets a repository of another format go on."
                           (t (ngit--die "fatal: protocol error in pack stream")))))))
               (when (and v2 stateless) (ngit-http-response-end conn 'fetch))
               (ngit-native-fd-close fd) (setq fd nil)
-              (funcall (or ngit-tr--receive-pack-installer #'ngit-tr--install-pack)
-                       repo tmp check)
+              (if uris
+                  (let ((ngit-tr--keep-received-pack (ngit-tr--pack-keep-message)))
+                    (ngit-tr--install-pack repo tmp)
+                    (require 'ngit-pack-uris)
+                    (ngit-pack-uris-install repo uris)
+                    (when check (funcall check repo)))
+                (funcall (or ngit-tr--receive-pack-installer #'ngit-tr--install-pack)
+                         repo tmp check))
               (dolist (line (nth 3 adv))
                 (let ((oid (substring line 8)))
                   (unless (ngit-hex-p oid ngit-hash-hex)

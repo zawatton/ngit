@@ -667,7 +667,7 @@
           (list (car compressed) (cdr compressed) nil t))
       (list file size chunked nil))))
 
-(defun ngit-http--windows-request (state url post &optional payload)
+(defun ngit-http--windows-request (state url post &optional payload resource)
   "Perform one request, with bounded manual redirects only for discovery."
   (let ((redirects 0) (done nil) (challenged nil) result)
     (while (not done)
@@ -740,11 +740,11 @@
                     (ngit-transport--fail "fatal: HTTP redirect limit or missing location"))
                   (let* ((next (ngit-http--url (ngit-http--redirect url location)))
                          (old (ngit-http--url url))
-                         (suffix (concat "/info/refs?service=" (aref state 2))))
+                         (suffix (unless resource (concat "/info/refs?service=" (aref state 2)))))
                     (when (nth 2 next) (ngit-transport--fail "fatal: HTTP redirect userinfo refused"))
                     (unless (equal (nth 1 next) (nth 1 old))
                       (aset state 6 nil))
-                    (unless (string-suffix-p suffix (car next))
+                    (when (and suffix (not (string-suffix-p suffix (car next))))
                       (ngit-transport--fail "fatal: unsupported HTTP discovery redirect"))
                     (when (or (not (equal (nth 1 next) (nth 1 old)))
                               (and (aref context 3) (not (equal (nth 5 next) (nth 5 old)))))
@@ -758,11 +758,14 @@
                     (ngit-transport--fail "fatal: HTTP server returned status 401"))
                   (setq challenged t)
                   (ngit-credential-fill context))
+                 ((and resource (/= status 200))
+                  (signal 'ngit-http-download-failed (list status)))
                  ((/= status 200) (ngit-transport--fail "fatal: HTTP server returned status %d" status))
                  (t
                   (when used (ngit-credential-approve context))
-                  (unless (equal (downcase (car (split-string (or (cdr (assoc "content-type" headers)) "") ";")))
-                                 (concat "application/x-" (aref state 2) (if post "-result" "-advertisement")))
+                  (unless (or resource
+                              (equal (downcase (car (split-string (or (cdr (assoc "content-type" headers)) "") ";")))
+                                     (concat "application/x-" (aref state 2) (if post "-result" "-advertisement"))))
                     (ngit-transport--fail "fatal: unsupported smart HTTP response type"))
                   (ngit-http--seek body 0)
                   (setq done t result (cons body url) body nil)))))
@@ -792,7 +795,10 @@
   (let ((base (aref state 1)))
     (concat (substring base 0 (string-match "[?#]" base)) "/")))
 
-(defun ngit-http--status-error (state status post)
+(define-error 'ngit-http-download-failed "HTTP download was refused")
+
+(defun ngit-http--status-error (state status post &optional resource)
+  (when resource (signal 'ngit-http-download-failed (list status)))
   (let ((base (ngit-http--diagnostic-url state)))
     (cond
      (post
@@ -803,10 +809,11 @@
      ((= status 404) (ngit-transport--fail "fatal: repository '%s' not found" base))
      (t (ngit-transport--fail "fatal: unable to access '%s': The requested URL returned error: %d" base status)))))
 
-(defun ngit-http--request (state url post &optional payload)
-  "Perform a smart HTTP request, keeping credential state bound to its origin."
+(defun ngit-http--request (state url post &optional payload resource)
+  "Perform an HTTP request, keeping credential state bound to its origin.
+With RESOURCE, download a file outside the smart HTTP discovery endpoints."
   (if (ngit-windows-p)
-      (ngit-http--windows-request state url post payload)
+      (ngit-http--windows-request state url post payload resource)
     (let ((redirects 0) challenged response)
       (while (null response)
         (let* ((config (aref state 11))
@@ -858,20 +865,21 @@
                   (let ((follow (ngit-http--follow config))
                         (location (cdr (assoc "location" received))))
                     (unless (and follow location (or (not post) (eq follow t)))
-                      (ngit-http--status-error state status post))
+                      (ngit-http--status-error state status post resource))
                     (when (>= redirects 20)
                       (ngit-transport--fail "fatal: maximum HTTP redirects followed"))
                     (let* ((old (ngit-http--url url))
                            (next (ngit-http--url (ngit-http--redirect url location)))
                            (same-origin (equal (nth 1 old) (nth 1 next)))
-                           (suffix (if post (concat "/" (aref state 2))
-                                     (concat "/info/refs?service=" (aref state 2)))))
+                           (suffix (unless resource
+                                     (if post (concat "/" (aref state 2))
+                                       (concat "/info/refs?service=" (aref state 2))))))
                       (when (and (equal (nth 3 old) "https") (equal (nth 3 next) "http"))
                         (ngit-transport--fail "fatal: HTTPS redirect to HTTP refused"))
                       (when (or (nth 2 next)
                                 (and post (or (not same-origin) (not (memq status '(307 308))))))
                         (ngit-transport--fail "fatal: unsupported HTTP redirect"))
-                      (unless (string-suffix-p suffix (car next))
+                      (when (and suffix (not (string-suffix-p suffix (car next))))
                         (ngit-transport--fail "fatal: unable to update url base from redirection"))
                       (let ((base (substring (car next) 0 (- (length (car next)) (length suffix)))))
                         (unless same-origin
@@ -886,11 +894,11 @@
                  ((= status 401)
                   (when auth (ngit-credential-reject context))
                   (when (or auth custom-auth challenged (and post (nth 2 payload)))
-                    (ngit-http--status-error state status post))
+                    (ngit-http--status-error state status post resource))
                   (setq challenged t)
                   (ngit-credential-set-challenges context received)
                   (ngit-credential-fill context))
-                 ((/= status 200) (ngit-http--status-error state status post))
+                 ((/= status 200) (ngit-http--status-error state status post resource))
                  (t
                   (when auth (ngit-credential-approve context))
                   (when (eq post 'probe)
@@ -899,8 +907,8 @@
                            (lambda (entry) (and (equal (car entry) "www-authenticate")
                                                 (string-prefix-p "negotiate" (downcase (cdr entry)))))
                            received)))
-                  (unless (equal (downcase (string-trim (car (split-string (or (cdr (assoc "content-type" received)) "") ";"))))
-                                 (concat "application/x-" (aref state 2) (if post "-result" "-advertisement")))
+                  (unless (or resource (equal (downcase (string-trim (car (split-string (or (cdr (assoc "content-type" received)) "") ";"))))
+                                 (concat "application/x-" (aref state 2) (if post "-result" "-advertisement"))))
                     (ngit-transport--fail "fatal: unsupported smart HTTP response type"))
                   (let* ((encodings (seq-filter (lambda (entry) (equal (car entry) "content-encoding"))
                                                 received))
@@ -928,19 +936,45 @@
             (t (or (ngit-transport-read conn (- size 4))
                    (ngit-transport--fail "fatal: truncated HTTP packet")))))))
 
+(defun ngit-http--state (repo url parts service version)
+  "Build HTTP request state for URL and its parsed PARTS."
+  ;; Slots hold the repo, base, service, request/response files and status,
+  ;; headers, credentials, request length, version, wire cache, config and origin.
+  (let ((state (vector repo (replace-regexp-in-string "/+\\'" "" (car parts)) service
+                       nil nil nil (when (ngit-windows-p) (ngit-http--headers repo))
+                       (ngit-credential-create repo url) 0 version
+                       (vector nil) (unless (ngit-windows-p) (ngit-http--config repo url))
+                       (nth 1 parts) nil)))
+    (unless (ngit-windows-p) (aset state 6 (ngit-http--extra (aref state 11))))
+    state))
+
+(declare-function ngit-pack--write-pointer "ngit-pack" (fd addr len))
+
+(defun ngit-http-download (repo url path)
+  "Download URL into PATH using REPO's HTTP and credential settings."
+  (let* ((parts (ngit-http--url url))
+         (state (ngit-http--state repo url parts "git-upload-pack" 0))
+         (body (car (ngit-http--request state (car parts) nil nil t))) fd)
+    (unwind-protect
+        (progn
+          (setq fd (ngit-native-fd-open path #o1101 #o600))
+          (when (< fd 0)
+            (ngit-transport--fail "fatal: could not write HTTP download: %s"
+                                  (ngit-transport--errno-string (- fd))))
+          (ngit-native--with-memory (buffer 65536)
+            (let ((address (nl-ffi-memory-address buffer)) count)
+              (while (> (setq count (ngit-http--call "fread" address 1 65536 body)) 0)
+                (ngit-pack--write-pointer fd address count)))))
+      (when (and fd (>= fd 0)) (ngit-native-fd-close fd))
+      (ngit-http--check (ngit-http--call "fclose" body) "response close"))))
+
 (defun ngit-http-open (repo url service)
   "Open smart HTTP SERVICE, validating its discovery advertisement."
   (let* ((parts (ngit-http--url url))
-         (base (replace-regexp-in-string "/+\\'" "" (car parts)))
-         ;; State: repo, base, service, request FILE, response FILE, posted,
-         ;; ordered custom headers, credentials, request bytes, negotiated
-         ;; version, wire cache, scoped config, original origin, probe Expect.
-         (state (vector repo base service nil nil nil (when (ngit-windows-p) (ngit-http--headers repo)) (ngit-credential-create repo url) 0
-                        (ngit-transport-protocol-version repo service)
-                        (vector nil) (unless (ngit-windows-p) (ngit-http--config repo url))
-                        (nth 1 parts) nil))
+         (state (ngit-http--state repo url parts service
+                                 (ngit-transport-protocol-version repo service)))
+         (base (aref state 1))
          (conn (vector ngit-transport--tag 0 -1 -1 nil nil state)) success)
-    (unless (ngit-windows-p) (aset state 6 (ngit-http--extra (aref state 11))))
     (unwind-protect
         (progn
           (let* ((suffix (concat "/info/refs?service=" service))
