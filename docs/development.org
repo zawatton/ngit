@@ -223,6 +223,8 @@ networking disabled and image pulls disabled.
   and receive-pack implementations and the repository's dumb HTTP resources.
   =ngit-http-dumb.el= reads static HTTP advertisements and walks their object
   graphs. =ngit-http-fetch.el= is the cold command entry point for that walker.
+  =ngit-http-cookie.el= loads on demand for configured cookie files and
+  saves private Netscape-format jars.
   =ngit-transport-http.el= (smart HTTP(S) discovery and RPCs),
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),

@@ -175,6 +175,61 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
     return int(mismatch)
 
 
+def cookie_case(seed, number, git, ngit, top, env):
+    exchanges = []
+    save = seed % 3 != 0
+
+    class CookieHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            exchanges.append((self.path, self.headers.get("Cookie")))
+            self.send_response(200)
+            if self.path.startswith("/repo/info/refs"):
+                self.send_header("Set-Cookie", "fixture=b; Path=/repo; HttpOnly")
+                self.send_header("Set-Cookie", "second=c; Path=/")
+                body = f"{seed:040x}\trefs/heads/main\n".encode()
+            else:
+                body = b"ref: refs/heads/main\n"
+            self.end_headers()
+            self.wfile.write(body)
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), CookieHandler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.04})
+        thread.start()
+        results = []
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/repo"
+            for label, program in (("git", git), ("ngit", ngit)):
+                path = Path(top, label + ".jar")
+                if seed % 4 < 2:
+                    initial = "127.0.0.1\tFALSE\t/\tFALSE\t0\tinitial\ta\n"
+                elif seed % 4 == 2:
+                    initial = "Set-Cookie: initial=a; Domain=127.0.0.1; Path=/\n"
+                else:
+                    initial = "Set-Cookie: initial=a\n"
+                path.write_text(initial, encoding="ascii")
+                path.chmod(0o600)
+                scope = "http." + url if seed % 2 else "http"
+                options = ["-c", f"{scope}.cookieFile={path}",
+                           "-c", f"{scope}.saveCookies={str(save).lower()}"]
+                exchanges.clear()
+                result = command([program, *options, "ls-remote", url], top,
+                                 dict(env, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
+                results.append((result.returncode, result.stdout, result.stderr,
+                                tuple(exchanges), path.read_bytes(), stat.S_IMODE(path.stat().st_mode)))
+        finally:
+            server.shutdown()
+            thread.join()
+    mismatch = results[0] != results[1] or results[0][0] != 0
+    if mismatch:
+        print(f"FAIL seed={seed} case={number} http/cookie-file/save={save} "
+              f"status={results[0][0]}/{results[1][0]} stderr-bytes="
+              f"{len(results[0][2])}/{len(results[1][2])}", flush=True)
+    return int(mismatch)
+
+
 def one_seed(seed, ngit, keep, count):
     rng = random.Random(seed)
     top = fresh_cwd()
@@ -422,11 +477,12 @@ def one_seed(seed, ngit, keep, count):
                actual.stderr.decode("utf-8", "replace")))
     failures += backend_case(seed, len(cases) + 8, git, ngit, top, env, rng)
     failures += dumb_http_case(seed, len(cases) + 9, git, ngit, top, env, rng)
+    failures += cookie_case(seed, len(cases) + 10, git, ngit, top, env)
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:
         shutil.rmtree(top)
-    return len(cases) + 9, failures
+    return len(cases) + 10, failures
 
 
 def main():

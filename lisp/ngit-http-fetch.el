@@ -78,7 +78,7 @@
               (ngit-http-fetch--walk repo state
                                      (if stdin (ngit-http-fetch--stdin) (list (cons (car args) write-ref)))
                                      verbose recover))
-          (unless (ngit-windows-p) (ngit-http-wire-close (aref state 10))))))
+          (ngit-http-release-state state))))
     0))
 
 (provide 'ngit-http-fetch)

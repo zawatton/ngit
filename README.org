@@ -302,7 +302,9 @@ are requested through =GIT_ASKPASS=, =core.askPass=, =SSH_ASKPASS=, or the
 controlling terminal on Linux. Set =GIT_TERMINAL_PROMPT=0= to disable
 terminal prompts. Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
-can select a private CA.
+can select a private CA. =http.cookieFile= reads HTTP headers or a
+Netscape-format jar. =http.saveCookies= saves it with private permissions. Cookies and
+authorization headers are dropped on redirects to another origin.
 
 A CGI-capable HTTP server can run =ngit http-backend= for plain repository
 resources and smart fetch and push, including protocol v2 upload-pack.

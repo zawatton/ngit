@@ -289,15 +289,6 @@
                           (encode-coding-string
                            (concat (cdr (assoc "username" fields)) ":" (cdr (assoc "password" fields)))
                            'utf-8) t)))))))
-(defun ngit-http--headers (repo)
-  "Return ordered extraHeader values, respecting an empty reset."
-  (let (headers)
-    (dolist (value (ngit-config-get-all repo "http.extraHeader"))
-      (unless (and (stringp value) (not (string-match-p "[\r\n\0]" value)))
-        (ngit-transport--fail "fatal: invalid http.extraHeader"))
-      (if (equal value "") (setq headers nil) (push value headers)))
-    (nreverse headers)))
-
 (defun ngit-http--header-values (file)
   "Parse bounded response headers; return lowercase field/value pairs."
   (ngit-http--check (ngit-http--call "fflush" file) "header flush")
@@ -637,9 +628,7 @@
 (defun ngit-http--payload (state &optional push)
   "Return (FILE SIZE CHUNKED GZIP) using remote-curl's buffer rules."
   (let* ((file (aref state 3)) (size (aref state 8))
-         (limit (max 65520 (if (ngit-windows-p)
-                        (ngit-config-int (aref state 0) "http.postBuffer" (* 16 65520))
-                      (ngit-http--int (aref state 11) "postbuffer" (* 16 65520)))))
+         (limit (max 65520 (ngit-http--int (aref state 11) "postbuffer" (* 16 65520))))
          ;; v0 wraps the whole request in outer packets and needs room to
          ;; read their final flush even after all payload bytes are buffered.
          (chunked (> size (if (= (aref state 9) 2) limit (- limit 65520)))))
@@ -667,11 +656,22 @@
           (list (car compressed) (cdr compressed) nil t))
       (list file size chunked nil))))
 
+(declare-function ngit-http-cookie-open "ngit-http-cookie" (path save url))
+(declare-function ngit-http-cookie-header "ngit-http-cookie" (jar url))
+(declare-function ngit-http-cookie-receive "ngit-http-cookie" (jar url headers))
+(declare-function ngit-http-cookie-close "ngit-http-cookie" (jar))
+
+(defun ngit-http--cookie-jar (state url)
+  (and (aref state 16) (equal (aref state 12) (nth 1 (ngit-http--url url)))
+       (aref state 16)))
+
 (defun ngit-http--windows-request (state url post &optional payload resource)
   "Perform one request, with bounded manual redirects only for discovery."
   (let ((redirects 0) (done nil) (challenged nil) result)
     (while (not done)
       (let ((context (aref state 7))
+            (jar (ngit-http--cookie-jar state url))
+            (config (aref state 11))
             (custom-auth (seq-some (lambda (header) (string-prefix-p "authorization:" (downcase header))) (aref state 6)))
             handle body head info owners slist used)
         (unwind-protect
@@ -680,12 +680,18 @@
               (when (zerop handle) (ngit-transport--fail "fatal: cannot initialize HTTP"))
               (setq body (ngit-http--file) head (ngit-http--file)
                     info (nl-ffi-memory-allocate 8))
-              (dolist (option '((99 . 1) (64 . 1) (81 . 2) (52 . 0) (78 . 10) (13 . 120) (181 . 3)))
+              (dolist (option '((99 . 1) (52 . 0) (78 . 10) (13 . 120) (181 . 3)))
                 (ngit-http--set handle (car option) (cdr option)))
+              (let ((opts (ngit-http--wire-options config url)))
+                (ngit-http--set handle 64 (if (plist-get opts :ssl-verify) 1 0))
+                (ngit-http--set handle 81 (if (plist-get opts :ssl-verify) 2 0))
+                (ngit-http--set handle 19 (plist-get opts :low-speed-limit))
+                (ngit-http--set handle 20 (plist-get opts :low-speed-time)))
               (dolist (entry (list (cons 10002 url)
-                                  (cons 10018 "ngit/0 smart-http")
-                                  (cons 10065 (or (getenv "GIT_SSL_CAINFO")
-                                                 (ngit-config-get (aref state 0) "http.sslCAInfo")))))
+                                  (cons 10018 (or (ngit-http--text config "useragent" "GIT_HTTP_USER_AGENT")
+                                                  "git/2.47.3"))
+                                  (cons 10065 (ngit-http--text config "sslcainfo" "GIT_SSL_CAINFO"))
+                                  (cons 10004 (ngit-http--text config "proxy"))))
                 (when (cdr entry)
                   (let ((owner (ngit-http--string (cdr entry))))
                     (push owner owners)
@@ -701,6 +707,8 @@
                 (ngit-http--set handle 20012 (ngit-win-symbol "ucrtbase.dll" "fread")))
               (dolist (value (append (aref state 6)
                                     (when used (list (concat "Authorization: " used)))
+                                    (let ((cookie (and jar (ngit-http-cookie-header jar url))))
+                                      (and cookie (list cookie)))
                                     (if post
                                         (list (concat "Content-Type: application/x-" (aref state 2) "-request")
                                               (concat "Accept: application/x-" (aref state 2) "-result")
@@ -729,8 +737,12 @@
               (let* ((status (ptr-read-u64 (nl-ffi-memory-address info) 0))
                      (headers (ngit-http--header-values head))
                      (location (cdr (assoc "location" headers))))
+                (when jar (ngit-http-cookie-receive jar url headers))
                 (cond
                  ((memq status '(301 302 303 307 308))
+                  (let ((follow (ngit-http--follow config)))
+                    (unless (and follow (or (and (not post) (not resource)) (eq follow t)))
+                      (ngit-http--status-error state status post)))
                   (when post (ngit-transport--fail "fatal: HTTP RPC redirect refused"))
                   (unless (and location (< redirects 5))
                     (ngit-transport--fail "fatal: HTTP redirect limit or missing location"))
@@ -835,11 +847,14 @@
                                         (equal (ngit-http--header-name header) "authorization"))
                                       extra))
                (auth (and (not custom-auth) (ngit-http--authorization context)))
+               (jar (ngit-http--cookie-jar state url))
+               (cookie (and jar (ngit-http-cookie-header jar url)))
                (method (if post "POST" "GET"))
                (opts (ngit-http--wire-options config url))
                (headers
                 (ngit-http--request-headers
                  extra (append (when auth (list (concat "Authorization: " auth)))
+                        (when cookie (list cookie))
                         (when gzip (list "Accept-Encoding: gzip"))
                         (list (concat "User-Agent: "
                                       (or (ngit-http--text config "useragent" "GIT_HTTP_USER_AGENT")
@@ -864,6 +879,7 @@
                      (status (nth 0 result))
                      (received (nth 1 result)))
                 (setq body (nth 2 result))
+                (when jar (ngit-http-cookie-receive jar url received))
                 (ngit-http--trace (format "<= Recv header: HTTP/1.1 %d" status))
                 (dolist (entry received)
                   (ngit-http--trace (concat "<= Recv header: " (car entry) ": [redacted]")))
@@ -871,7 +887,7 @@
                  ((memq status '(301 302 303 307 308))
                   (let ((follow (ngit-http--follow config))
                         (location (cdr (assoc "location" received))))
-                    (unless (and follow location (or (not post) (eq follow t)))
+                    (unless (and follow location (or (and (not post) (not resource)) (eq follow t)))
                       (ngit-http--status-error state status post))
                     (when (>= redirects 20)
                       (ngit-transport--fail "fatal: maximum HTTP redirects followed"))
@@ -949,13 +965,19 @@
 ANONYMOUS is used for a separate origin that supplied no credentials."
   (let* ((parts (ngit-http--url url))
          (base (replace-regexp-in-string "/+\\'" "" (car parts)))
-         ;; Fields 14 and 15 hold the dumb advertisement and anonymity flags.
+         ;; The final fields hold the dumb advertisement, anonymity and cookie state.
          (state (vector repo base service nil nil nil nil (ngit-credential-create repo url) 0
                         (ngit-transport-protocol-version repo service)
                         (vector nil) (ngit-http--config repo url)
-                        (unless anonymous (nth 1 parts)) nil nil anonymous)))
+                        (unless anonymous (nth 1 parts)) nil nil anonymous nil)))
     (unless anonymous
-      (aset state 6 (if (ngit-windows-p) (ngit-http--headers repo) (ngit-http--extra (aref state 11))))
+      (aset state 6 (ngit-http--extra (aref state 11)))
+      (let ((file (ngit-http--text (aref state 11) "cookiefile"))
+            (save (ngit-http--setting (aref state 11) "savecookies")))
+        (when file
+          (require 'ngit-http-cookie)
+          (aset state 16 (ngit-http-cookie-open
+                          file (and save (ngit--config-boolean-value save "http.saveCookies")) url))))
       (let ((mode (ngit-http--text (aref state 11) "proactiveauth")))
         (cond
          ((member mode '("auto" "basic"))
@@ -1051,7 +1073,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
       (unless success (ngit-http-close conn)))))
 
 (defun ngit-http-p (conn)
-  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 16)))
+  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 17)))
 
 (defun ngit-http-resource (state url)
   "Fetch a dumb HTTP resource, returning a FILE spool or nil for status 404."
@@ -1186,10 +1208,17 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
         (when (= (aref state 9) 2)
           (ngit-http--check-v2-response (car response) (aref state 3)))))))
 
+(defun ngit-http-release-state (state)
+  (unless (ngit-windows-p) (ngit-http-wire-close (aref state 10)))
+  (when (aref state 16)
+    (let ((jar (aref state 16)))
+      (aset state 16 nil)
+      (ngit-http-cookie-close jar))))
+
 (defun ngit-http-close (conn)
   "Release FILE spools idempotently without ever sending an RPC."
   (let ((state (aref conn 6)) failed)
-    (unless (ngit-windows-p) (ngit-http-wire-close (aref state 10)))
+    (ngit-http-release-state state)
     (dolist (slot '(3 4))
       (when (aref state slot)
         (let ((file (aref state slot)))
