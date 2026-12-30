@@ -15,6 +15,9 @@ import threading
 
 REQUEST = b"protocol=https\nhost=fixture.invalid\n\n"
 SECRET = b"protocol=https\nhost=fixture.invalid\nusername=sample\npassword=fictional-pass\n\n"
+TOKEN_CONTEXT = b"protocol=https\nhost=fixture.invalid\ncapability[]=authtype\n"
+TOKEN = TOKEN_CONTEXT + b"authtype=Bearer\ncredential=fixture-actual\n\n"
+
 # Each row names the manual page's command, arguments, and the input fixture.
 CASES = {
     "credential": [
@@ -107,6 +110,59 @@ CASES = {
     ],
 }
 
+# Cross the synopsis actions with alternate, documented spellings and inputs.
+# Giving each row its own name makes failures reproducible with --match.
+CASES["credential"].extend(
+    (f"{action} with {fixture} after --", f"-- {action}", fixture)
+    for action in ("fill", "approve", "reject")
+    for fixture in ("secret", "ssh", "expiry", "capability", "empty-pass")
+)
+CASES["credential-store"].extend(
+    (f"{action} from {name} with {fixture}", f"{option} -- {action}", fixture)
+    for action in ("get", "erase", "store")
+    for name, option in (("seeded file", "--file seeded"), ("new file", "--fi=new"))
+    for fixture in ("secret", "host", "ssh")
+)
+CASES["credential-store"].append(
+    ("erase from seeded file with the stored password", "--file seeded erase", "seeded-password")
+)
+CASES["credential-cache"].extend(
+    (f"{action} without daemon, timeout {timeout}",
+     f"--timeout={timeout} --socket {{case}}/absent/cache -- {action}", "request")
+    for action in ("get", "erase", "exit")
+    for timeout in ("0", "1", "300", "-1")
+)
+CASES["credential-cache"].extend([
+    ("live erase with a different password", "--socket={socket} erase", "seeded-password"),
+    ("live erase with a different token", "--socket={socket} erase", "token-other"),
+    ("live erase with the cached token", "--socket={socket} erase", "token"),
+])
+CASES["credential-cache--daemon"].extend([
+    ("empty socket operand", "{empty_arg}", ""),
+    ("absolute socket after --debug --", "--debug -- {listen}", ""),
+    ("non socket path option argument", "--debug --help", ""),
+    ("debug flag unset before extra operand", "--no-debug relative extra", ""),
+    ("option-looking relative socket with an extra operand", "-- --debug extra", ""),
+])
+CASES["http-fetch"].extend(
+    (f"{name} with {target_name}", f"{options} {target} {{url}}", "")
+    for name, options in (("all plus verbose", "-a -v"), ("commit then tree", "-c -t"),
+                          ("recovery and all", "--recover -a"), ("write a ref", "-w heads/manual"))
+    for target_name, target in (("tip", "{oid}"), ("parent", "{parent}"), ("branch", "refs/heads/main"))
+)
+CASES["http-fetch"].extend([
+    ("multiple stdin refs with recovery", "--stdin --recover {url}", "oids"),
+    ("multiple stdin refs with all", "-a --stdin {url}", "oids"),
+    ("multiple stdin refs with verbose", "-v --stdin {url}", "oids"),
+    ("end of options before stdin URL", "--stdin -- {url}", "oids"),
+])
+CASES["http-backend"].extend(
+    (f"{method} {resource} through CGI PATH_INFO", "", f"cgi-resource:{method}:{path}")
+    for method in ("GET", "HEAD")
+    for resource, path in (("packs", "/repo/objects/info/packs"), ("missing plain file", "/repo/missing"),
+                           ("bare HEAD", "/repo/HEAD"), ("linked HEAD", "/linked/HEAD"))
+)
+
 INPUTS = {
     "": b"", "blank": b"\n", "request": REQUEST, "secret": SECRET,
     "host": b"host=fixture.invalid\n\n", "protocol": b"protocol=https\n\n",
@@ -115,6 +171,8 @@ INPUTS = {
     "capability": SECRET[:-1] + b"capability[]=state\nstate[]=fixture\n\n",
     "malformed": b"protocol=https\ninvalid line\nhost=fixture.invalid\n",
     "empty-pass": SECRET.replace(b"fictional-pass", b""),
+    "seeded-password": SECRET.replace(b"fictional-pass", b"fictional-old"),
+    "token": TOKEN, "token-other": TOKEN.replace(b"fixture-actual", b"fixture-other"),
 }
 
 
@@ -212,6 +270,9 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
             "cgi-unknown": {"QUERY_STRING": "service=git-fixture"},
         }
         env.update(changes.get(fixture, {}))
+        if fixture.startswith("cgi-resource:"):
+            _, method, resource = fixture.split(":", 2)
+            env.update(REQUEST_METHOD=method, PATH_INFO=resource)
         if fixture == "cgi-unexported":
             env.pop("GIT_HTTP_EXPORT_ALL")
         elif fixture == "cgi-translated":
@@ -228,7 +289,7 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
             prefix = ["-c", setting]
 
     args = [*prefix, command, *(word.format(**values, case=cwd, socket=cwd / "private/socket",
-                                           listen=cwd / "private/socket") for word in words.split())]
+                                           listen=cwd / "private/socket", empty_arg="") for word in words.split())]
 
     def invoke(command_args, body=b""):
         process = subprocess.run([binary, *command_args], cwd=cwd, env=env,
@@ -246,11 +307,13 @@ def run(binary, command, words, fixture, cwd, base, values, repo, origin):
             invoke(["credential-cache", "--socket=" + str(sock), "exit"])
             code = daemon.wait(timeout=5)
             return code, greeting + daemon.stdout.read(), daemon.stderr.read()
+        token = fixture in ("token", "token-other")
         if words.endswith((" get", " erase")):
-            invoke(["credential-cache", "--socket=" + str(sock), "store"], SECRET)
+            invoke(["credential-cache", "--socket=" + str(sock), "store"], TOKEN if token else SECRET)
         reply = invoke(args, data)
         if not words.endswith(" exit"):
-            follow = invoke(["credential-cache", "--socket=" + str(sock), "get"], REQUEST)
+            follow = invoke(["credential-cache", "--socket=" + str(sock), "get"],
+                            TOKEN_CONTEXT + b"\n" if token else REQUEST)
             invoke(["credential-cache", "--socket=" + str(sock), "exit"])
             reply = (reply[0], reply[1] + b"\0" + follow[1], reply[2] + follow[2])
         daemon.wait(timeout=5)
@@ -344,7 +407,7 @@ def main():
                                             return f"{item[0]:o}, {len(item[1])} bytes"
                                         print(f"  {key}: {summary(a_file)} / {summary(b_file)}")
                             else:
-                                clean = lambda data: re.sub(rb"(?i)(password=)[^\n]*", rb"\1[redacted]", data)
+                                clean = lambda data: re.sub(rb"(?i)((?:password|credential)=)[^\n]*", rb"\1[redacted]", data)
                                 print(f"  {name}: {clean(expected)!r} / {clean(actual)!r}")
 
                 else:
