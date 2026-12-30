@@ -215,6 +215,12 @@ def main(mode):
                               and not any(r[0]=="POST" and r[1].startswith("/redirect.git/") for r in plain.requests))
                     plain.routes["/loop.git"+suffix]=(302,{"Location":"/loop.git"+suffix},b"")
                     check("redirect loop",["ls-remote",plain.url("loop.git")],predicate=lambda r:r[0]!=0)
+                    challenged = plain.url("challenged.git")
+                    plain.routes["/needs-auth.git" + suffix] = (302, {"Location": challenged + suffix}, b"")
+                    plain.routes["/challenged.git" + suffix] = (401, {"WWW-Authenticate": "Basic realm=fixture"}, b"")
+                    check("redirected authentication failure",
+                          ["-c", 'credential.helper=!f() { printf "username=a\\npassword=b\\n"; }; f',
+                           "ls-remote", plain.url("needs-auth.git")])
                     for name,body,mime in [
                         ("dumb response",b"not smart\n","text/plain"),
                         ("truncated packet",b"001e# service=git-upload-pack\n00000028abc","application/x-git-upload-pack-advertisement"),
@@ -222,6 +228,54 @@ def main(mode):
                         ("bad ref",b"001e# service=git-upload-pack\n00000010invalid-ref\n0000","application/x-git-upload-pack-advertisement")]:
                         plain.routes["/bad.git"+suffix]=(200,{"Content-Type":mime},body)
                         check(name,["ls-remote",plain.url("bad.git")],predicate=lambda r:r[0]!=0)
+                with SmartHTTPServer(root, tls=False) as plain:
+                    git("init", "-q", "--bare", "-b", "main", str(root / "empty.git"))
+                    plain.routes["/empty.git/HEAD"] = (200, {"Content-Type": "text/plain"}, b"ref: refs/heads/main\n")
+                    for remote_case in ("empty.git", "repo.git"):
+                        plain.routes["/" + remote_case + suffix] = (200, {"Content-Type": "text/plain"}, b"")
+                        if remote_case == "repo.git":
+                            plain.routes["/repo.git" + suffix] = (
+                                200, {"Content-Type": "text/plain"},
+                                b"\n".join(line.replace(b" ", b"\t", 1)
+                                           for line in git("--git-dir=" + str(remote), "show-ref").splitlines()) + b"\n")
+                            plain.routes["/repo.git/HEAD"] = (404, {}, b"")
+                        options = ["-q", "--bare", "-n"]
+                        if remote_case == "empty.git":
+                            options.append("--single-branch")
+                        for option in options:
+                            label = remote_case + "-" + option.lstrip("-")
+                            reference = root / ("git-" + label)
+                            actual = root / ("ngit-" + label)
+                            args = ["clone", option, plain.url(remote_case)]
+                            expected = run(["git", *args, str(reference)])
+                            check("clone fallback " + label, [*args, str(actual)],
+                                  expected=(expected[0], expected[1].replace(reference.as_posix().encode(), actual.as_posix().encode()),
+                                            expected[2].replace(reference.as_posix().encode(), actual.as_posix().encode())))
+                            head = "HEAD" if option == "--bare" else ".git/HEAD"
+                            invariant("clone fallback HEAD " + label,
+                                      (actual / head).is_file() and
+                                      (reference / head).read_bytes() == (actual / head).read_bytes())
+                            if option == "--single-branch":
+                                config = ["git", "config", "--get-all", "remote.origin.fetch"]
+                                invariant("empty single-branch fetch refspec",
+                                          run(config, reference) == run(config, actual))
+                                empty = root / remote_case
+                                git("--git-dir=" + str(empty), "fetch", "--quiet", str(remote), "refs/heads/main:refs/heads/main")
+                                records = git("--git-dir=" + str(empty), "show-ref").splitlines()
+                                body = b"\n".join(record.replace(b" ", b"\t", 1) for record in records) + b"\n"
+                                plain.routes["/" + remote_case + suffix] = (200, {"Content-Type": "text/plain"}, body)
+                                for branch in ("absent", "main"):
+                                    for clone in (reference, actual):
+                                        git("symbolic-ref", "HEAD", "refs/heads/local", cwd=clone)
+                                        git("config", "branch.local.remote", "origin", cwd=clone)
+                                        git("config", "branch.local.merge", "refs/heads/" + branch, cwd=clone)
+                                    argv = ["fetch", "--prune", "origin"]
+                                    expected = run(["git", "-C", str(reference), *argv])
+                                    check("single-branch fetch merge " + branch, ["-C", str(actual), *argv], expected=expected)
+                                    invariant("single-branch FETCH_HEAD " + branch,
+                                              (reference / ".git/FETCH_HEAD").read_bytes() ==
+                                              (actual / ".git/FETCH_HEAD").read_bytes())
+                    del plain.routes["/repo.git" + suffix], plain.routes["/repo.git/HEAD"]
             elif mode in ("fetch", "e2e"):
                 clone = root / "clone"
                 check("https clone", cfg+["clone", "-q", url, str(clone)], expected=(0,b"",b""))
