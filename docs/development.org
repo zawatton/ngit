@@ -206,10 +206,12 @@ networking disabled and image pulls disabled.
   worktree updates. =-Xdebug-unpack= loads =lisp/ngit-read-tree-debug.el=
   to trace traversal without applying the merge. Resolve reports the
   automatic fallback once per pick, including clean content merges.
-  In conflict markers, Git uses random =.merge_file_XXXXXX= labels and
-  ngit uses the ordinary HEAD and commit labels.
+  Resolve merges by path and uses =.merge_file_XXXXXX= labels in
+  conflict markers. The comparison tests normalize the random suffixes.
   A stopped synthetic merge
   saves its author. Continuing with an unchanged index creates no commit.
+  Continuing a stopped octopus merge uses its saved message and all its
+  parents. Todo warnings report the missing entries in the edited list.
   The sequencer loads =lisp/ngit-sequencer-strategy.el= to
   dispatch installed =git-merge-NAME= executables directly, including when it
   recreates a merge. GPG signatures remain unsupported. Rebase's apply
