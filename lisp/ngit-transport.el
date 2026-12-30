@@ -880,16 +880,12 @@ then lets a repository of another format go on."
            installed)
       (unwind-protect
           (progn
-            (if keep-path
-                (progn
-                  (condition-case nil
-                      (ngit-rename-file path (concat base ".pack"))
-                    (file-already-exists nil))
-                  (condition-case nil
-                      (ngit-rename-file idx final-index)
-                    (file-already-exists (ngit-delete-file idx))))
-              (ngit-rename-file path (concat base ".pack") t)
-              (ngit-rename-file idx final-index t))
+            (condition-case nil
+                (ngit-rename-file path (concat base ".pack"))
+              (file-already-exists nil))
+            (condition-case nil
+                (ngit-rename-file idx final-index)
+              (file-already-exists (ngit-delete-file idx)))
             (ngit-pack--write-reverse-index repo final-index nil
                                             (ngit-native-creation-mode #o444))
             (setq installed t)
@@ -1290,7 +1286,7 @@ then lets a repository of another format go on."
           (when fd (ngit-native-fd-close fd))
           (ngit-native-close tmp)
           (remhash tmp ngit-native--sizes)
-          (when (and check (file-exists-p (concat tmp ".idx")))
+          (when (file-exists-p (concat tmp ".idx"))
             (ngit-delete-file (concat tmp ".idx")))
           (when (file-exists-p tmp) (ngit-delete-file tmp)))))))
 

@@ -636,12 +636,16 @@ the type of the entry's mode, or when it is a received blob of TYPES."
             (let ((destination (expand-file-name (file-name-nondirectory file) target)))
               (ngit-repo-make-directory repo target)
               (when (equal suffix ".pack") (ngit-receive--keep-pack repo destination))
-              (ngit-rename-file file destination t)))))))
+              (condition-case nil
+                  (ngit-rename-file file destination)
+                (file-already-exists nil))))))))
   (dolist (dir (directory-files quarantine nil "\\`[0-9a-f][0-9a-f]\\'"))
     (let ((dest (expand-file-name dir objects)))
       (ngit-repo-make-directory repo dest)
       (dolist (file (directory-files (expand-file-name dir quarantine) t "\\`[0-9a-f]+\\'"))
-        (ngit-rename-file file (expand-file-name (file-name-nondirectory file) dest) t)))))
+        (condition-case nil
+            (ngit-rename-file file (expand-file-name (file-name-nondirectory file) dest))
+          (file-already-exists nil))))))
 
 (defun ngit-receive--publish (repo commands)
   (require 'ngit-transport-fetch-atomic)
