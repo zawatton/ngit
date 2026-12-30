@@ -341,6 +341,9 @@ def send_pack_case(root, branch, rng, ngit, git, home):
         options = [abbreviations.get(option, option) for option in options]
     if rng.randrange(8) == 0:
         options = [rng.choice(["--re", "--f", "--no-s", "--unknown", "-nvz", "--at=yes"])] + options
+    if rng.randrange(3) == 0:
+        options += rng.choice([["--signed"], ["--signed=if-asked"], ["--signed=on"],
+                               ["--signed=no"], ["--signed", "--no-signed"], ["--signed=bogus"]])
     local = rng.randrange(3) == 0
     remote_mode = rng.choice([None, None, "configured", "split", "mismatched", "unknown",
                               "negated", "rewritten"])
