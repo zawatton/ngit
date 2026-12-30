@@ -23,11 +23,14 @@ In a sparse checkout git leaves them there whatever the patterns say.")
 (defvar ngit-octopus-standalone nil
   "Whether the octopus helper was invoked directly.")
 
+(defvar ngit--invocation-directory)
+
 (defun ngit-octopus--require-toplevel (repo)
-  (let ((top (ngit-repo-toplevel repo)))
+  (let ((top (ngit-repo-toplevel repo))
+        (invocation (or ngit--invocation-directory default-directory)))
     (when (and top
                (not (equal (file-name-as-directory (file-truename top))
-                           (file-name-as-directory (file-truename default-directory)))))
+                           (file-name-as-directory (file-truename invocation)))))
       (ngit-native-write-stderr
        "You need to run this command from the toplevel of the working tree.\n")
       (ngit--die-with 1 ""))))
@@ -565,7 +568,10 @@ says that the script fails without writing the file."
     (ngit-wt-setup (ngit-repo-toplevel repo))
     (dolist (e (sort changed (lambda (a b) (string< (aref a 0) (aref b 0)))))
       (let ((old (ngit-index-lookup (aref index 0) (aref e 0))))
-        (when (and old (not (ngit--switch-worktree-clean-p repo index old)))
+        (when (and old
+                   (not (if ngit-octopus-standalone
+                            (ngit--reset-uptodate-p repo index old)
+                          (ngit--switch-worktree-clean-p repo index old))))
           (ngit-native-write-stderr
            (format "error: Entry '%s' not uptodate. Cannot merge.\n" (aref e 0)))
           (throw 'ngit-octopus 2))))
@@ -693,17 +699,22 @@ TRIVIAL stops at the first file-level merge."
         (ngit-write-file (expand-file-name (decode-coding-string path 'utf-8) top)
                          text nil nil (if (= mode #o100755) #o777 #o666))))))
 
-(defun ngit-octopus-merge (repo head remotes names &optional base-trees clean-only)
+(defun ngit-octopus--report-staged (staged)
+  (ngit--emit "Error: Your local changes to the following files would be overwritten by merge\n"
+              (mapconcat (lambda (change) (concat "    " (ngit-quote-path (aref change 0)) "\n"))
+                         staged "")))
+
+(defun ngit-octopus-merge (repo head remotes names &optional base-trees clean-only checked-head)
   "Run the octopus strategy and install its result.
 Return (STATUS . PLIST).  Nothing is changed when STATUS is 2.
-When CLEAN-ONLY is non-nil, leave conflicts uninstalled."
+When CLEAN-ONLY is non-nil, leave conflicts uninstalled.
+CHECKED-HEAD is the commit whose index was already checked by the caller."
   (let* ((head-tree (ngit--switch-tree repo head))
-         (staged (ngit-diff-tree-index repo head-tree))
+         (staged (unless (equal checked-head head) (ngit-diff-tree-index repo head-tree)))
          result)
     (cond
      (staged
-      (ngit--emit "Error: Your local changes to the following files would be overwritten by merge\n"
-                  (mapconcat (lambda (c) (concat "    " (aref c 0) "\n")) staged ""))
+      (ngit-octopus--report-staged staged)
       (cons 2 nil))
      (t
       (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names base-trees)))

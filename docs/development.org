@@ -210,9 +210,9 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-rerere.el= — port of rerere.c and the rerere command.
   =ngit-rerere= and =ngit-rerere-clear= in =lisp/ngit-commit.el= are what
   other commands call; they load it only when rerere is on.
-- =lisp/ngit-replay.el= — experimental replay: creates rewritten commit
-  objects and prints update instructions for =--advance= and =--contained=;
-  it does not move refs or the work tree.
+- =lisp/ngit-replay.el= — experimental replay: creates rewritten commits
+  with their replayed parents and prints the requested ref updates.
+  Refs and the working tree stay in place.
 - =lisp/ngit-objects.el=, =lisp/ngit-pack.el=, =lisp/ngit-maint.el=,
   =lisp/ngit-fsck.el= — object enumeration and reachability, pack writing
   and indexing, repack/gc/prune/pack-refs/reflog, and fsck.

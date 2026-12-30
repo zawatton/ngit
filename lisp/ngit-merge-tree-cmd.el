@@ -312,7 +312,8 @@
       (unless (or stdin (= (length args) 2)) (ngit-merge-tree-cmd--usage))
       (when (and stdin base)
         (ngit--die "fatal: options '--merge-base' and '--stdin' cannot be used together"))
-      (let ((merge-tree
+      (let ((ngit-merge-report-rename-limits (not (eq messages 'no)))
+            (merge-tree
              (lambda ()
                (if stdin
                    (ngit-merge-tree-cmd--batch repo names messages unrelated)

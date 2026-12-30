@@ -36,6 +36,9 @@
 (autoload 'ngit-merge-rename--candidates "ngit-merge-rename-candidates")
 (autoload 'ngit-merge-directory-map "ngit-merge-rename-candidates")
 
+(defvar ngit-merge-report-rename-limits t
+  "Whether to emit rename limit warnings for the merge.")
+
 (defvar ngit-merge-rename-minimum nil
   "Rename score asked for by -Xfind-renames, or nil for the default.")
 
@@ -56,7 +59,7 @@
                                           ngit-merge-rename-minimum)))
     (dolist (c changes)
       (when (= (aref c 1) ?R) (push (cons (aref c 8) (aref c 0)) out)))
-    (when ngit-rename-limit-warning
+    (when (and ngit-merge-report-rename-limits ngit-rename-limit-warning)
       (ngit-native-write-stderr
        (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your merge.renamelimit variable to at least %d and retry the command.\n"
                ngit-rename-limit-warning)))

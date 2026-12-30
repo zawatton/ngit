@@ -42,9 +42,7 @@
       (unless paths (ngit-merge-index--usage)))
      (args (setq paths args))
      (t (ngit-merge-index--usage)))
-    (require 'ngit-pathspec)
-    (let ((items (and (not all) (ngit-pathspec-items repo paths)))
-          (entries (ngit-index-entries repo)) (i 0) (failed nil))
+    (let ((entries (ngit-index-entries repo)) (i 0) (failed nil))
       (unless all
         (dolist (path paths)
           (unless (cl-some (lambda (entry) (equal path (aref entry 0))) entries)
@@ -54,7 +52,7 @@
                (stages (cdr group))
                (path (aref (aref entries i) 0)))
           (when (and (> (ngit-index-stage-mask stages) 0)
-                     (or all (ngit-pathspec-match-p items path)))
+                     (or all (member path paths)))
             (let* ((base (aref stages 1)) (ours (aref stages 2)) (theirs (aref stages 3))
                    (status
                     (ngit-merge-index--run

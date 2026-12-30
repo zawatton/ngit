@@ -621,6 +621,11 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
   (or (plist-get result :conflicted) (plist-get result :conflicts)
       (plist-get result :strategy-failed)))
 
+(defun ngit-merge--strategy-argument (name)
+  (unless (member name '("octopus" "ours" "recursive" "resolve" "subtree" "ort"))
+    (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." name))
+  name)
+
 (defun ngit-merge--branch-options (repo)
   "Return the configured option arguments for the checked-out branch."
   (let ((head (ngit-read-ref repo "HEAD")))
@@ -688,7 +693,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                 (t (or (pop args) (ngit--option-missing "merge" a))))))
               (cond ((member flag '("-F" "--file"))
                      (push (ngit--read-file (expand-file-name value)) messages))
-                    (t (push value strategies)))))
+                    (t (push (ngit-merge--strategy-argument value) strategies)))))
            ((string= a "--signoff") (setq signoff t))
            ((string= a "--no-signoff") (setq signoff nil))
            ((string= a "--quit") (setq quit t))
@@ -744,8 +749,6 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     (setq cleanup (if (or edit cleanup (ngit-config-get repo "commit.cleanup"))
                       (progn (require 'ngit-editor)
                              (ngit-editor-cleanup-mode repo cleanup edit)) "whitespace"))
-    (when (and strategy (not (member strategy '("octopus" "ours" "recursive" "resolve" "subtree" "ort"))))
-      (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy))
     ;; Suppress fast-forwarding when the strategy list includes ours.
     (when (member "ours" strategies) (setq ff 'no))
     ;; With an explicit octopus strategy followed by a fallback, even a
@@ -755,8 +758,12 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     ;; likewise does not use merge.ff=only as an early refusal.
     (when (member "subtree" strategies) (setq ff 'no))
     (when (and (or quit abort continue) (not alone))
-      (ngit--die-with 129 "fatal: --%s expects no arguments"
-                      (cond (abort "abort") (quit "quit") (t "continue"))))
+      (require 'ngit-cli-usage)
+      (ngit-native-write-stderr
+       (concat (format "fatal: --%s expects no arguments\n\n"
+                       (cond (abort "abort") (quit "quit") (t "continue")))
+               (ngit-cli--usage-text "merge")))
+      (ngit--die-with 129 ""))
     (when (and (or abort continue) (not alone))
       (require 'ngit-cli-usage)
       (ngit-native-write-stderr
@@ -908,7 +915,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                      (ngit-config-bool repo "merge.renormalize" nil))
                                     (ngit-merge-verbosity verbosity)
                                     (ngit-merge-skip-conflict-tree
-                                     (equal strategy "subtree")))
+                                     (member strategy '("recursive" "subtree"))))
                                 (let ((merge-body (lambda ()
                                                     (ngit-merge-trees
                                                      repo base ours theirs "HEAD"
@@ -973,9 +980,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
               (if (cdr strategies)
                   (ngit--die-with 2 "No merge strategy handled the merge.")
                 (ngit--die-with 2 "Merge with strategy %s failed." strategy)))
+            (when (member strategy '("recursive" "subtree"))
+              (setq result (plist-put result :keep-auto-merge t)))
             (when (equal strategy "subtree")
-              (setq result
-                    (plist-put result :keep-auto-merge t))
               (setq result
                     (plist-put result :messages
                                (if (<= verbosity 0)
