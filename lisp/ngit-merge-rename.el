@@ -369,7 +369,16 @@ consume a source even when two different sources meet at one destination."
                                                           (aref dest 3) ol tl)))))
                (t
                 (aset dest 1 b) (aset dest 2 o) (aset dest 3 th)
-                (aset dest 8 (ngit-merge-rename--labels b o th ol tl))
+                (aset dest 8
+                      (if (and ngit-merge-recursive-order od td)
+                          (list (concat ngit-merge-ancestor-label ":" s)
+                                (concat ol ":" d) (concat tl ":" s))
+                        (ngit-merge-rename--labels b o th ol tl)))
+                (when (and ngit-merge-recursive-order (zerop depth) od td
+                           (not (aref (gethash d original) 1))
+                           (not (ngit-merge--same o th)))
+                  (push (cons d (ngit--resolve-undo-record d (vector nil nil o th)))
+                        ngit-merge-undo-records))
                 (when (and ngit-merge-recursive-order (= depth 0) (>= ngit-merge-verbosity 2)
                            od td o th (ngit-merge--same o th)
                            (not (equal (aref b 1) (aref o 1))))
