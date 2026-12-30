@@ -385,6 +385,14 @@ CONFIG_ARGV_CASES = [
     (["gpg.program=./missing-signer"], "show", ["--show-signature", "-s", "HEAD"]),
     (["gpg.program=./missing-signer"], "log", ["--format=%G?|%GG", "-1"]),
     (["gpg.program=./missing-signer"], "commit-tree", ["-S", "$TREE"]),
+    (["gpg.program=missing-test-signer"], "commit-tree", ["-S", "$TREE"]),
+    (["gpg.program=missing-test-signer"], "verify-tag", ["--raw", "v1"]),
+    (["gpg.program=non-executable-test-signer"], "commit-tree", ["-S", "$TREE"]),
+    (["gpg.program=non-executable-test-signer"], "verify-commit", ["HEAD"]),
+    (["gpg.program=test-signer-without-shebang"], "commit-tree", ["-S", "$TREE"]),
+    (["gpg.program=test-signer-without-shebang"], "verify-tag", ["--raw", "v1"]),
+    (["gpg.program=test-signer-bad-interpreter"], "commit-tree", ["-S", "$TREE"]),
+    (["gpg.program=test-signer-bad-interpreter"], "verify-commit", ["HEAD"]),
     (["gpg.format=ssh", "gpg.ssh.program=./missing-signer"], "commit-tree", ["-S", "$TREE"]),
     (["gpg.format=ssh", "user.signingKey=", "gpg.ssh.defaultKeyCommand=./missing-key-command"],
      "commit-tree", ["-S", "$TREE"]),
@@ -512,6 +520,18 @@ printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' 'fixed-signature' '-----END PGP S
 printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
 """)
     os.chmod(signer, 0o755)
+    env["PATH"] = root + os.pathsep + env["PATH"]
+    with open(signer, "rb") as stream:
+        stream.readline()
+        script = stream.read()
+    for name, contents, mode in (
+            ("non-executable-test-signer", script, 0o644),
+            ("test-signer-without-shebang", script, 0o755),
+            ("test-signer-bad-interpreter", b"#!/missing-test-interpreter\n", 0o755)):
+        path = os.path.join(root, name)
+        with open(path, "wb") as stream:
+            stream.write(contents)
+        os.chmod(path, mode)
     base = os.path.join(root, "base")
     os.mkdir(base)
     git = ["git", "-C", base]

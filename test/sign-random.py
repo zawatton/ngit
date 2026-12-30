@@ -77,6 +77,9 @@ def one(seed, case, ngit, keep):
                 " '-----END PGP SIGNATURE-----'\nprintf '%s\\n' \\\n"
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
     os.chmod(signer, 0o755)
+    shell_signer = Path(top) / "shell-signer"
+    shell_signer.write_bytes(Path(signer).read_bytes().split(b"\n", 1)[1])
+    shell_signer.chmod(0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
     command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "push-if-asked", "push-signed", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
     push_ssh = command == "push-signed" and bool(rng.randrange(2))
@@ -384,6 +387,8 @@ def one(seed, case, ngit, keep):
                     ["gpg.format=invalid", "gpg.format=openpgp"],
                     ["gpg.minTrustLevel=invalid", "gpg.minTrustLevel=ultimate"],
                     ["gpg.program=./missing-verifier"],
+                    ["gpg.program=missing-test-verifier"],
+                    ["gpg.program=" + str(shell_signer)],
                 ])
                 args = [part for setting in overrides for part in ("-c", setting)] + args
     elif command in ("ssh-sign", "ssh-default", "x509-sign"):
@@ -392,6 +397,9 @@ def one(seed, case, ngit, keep):
         if rng.randrange(4) == 0:
             option = option.replace("--gpg-sign", "--gpg-si").replace("--no-gpg-sign", "--no-gpg-si")
         args = ["commit-tree", option, "-m", message, tree]
+        if rng.randrange(4) == 0:
+            program = rng.choice(["missing-test-signer", str(shell_signer)])
+            args = ["-c", "gpg.program=" + program] + args
     agent_env = None
     if ssh_default_mode:
         agent = subprocess.run(["ssh-agent", "-s"], cwd=top, env=env,
