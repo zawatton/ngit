@@ -75,6 +75,14 @@
           (if (and op tp (not (equal op tp))) (concat ol ":" op) ol)
           (if (and op tp (not (equal op tp))) (concat tl ":" tp) tl))))
 
+(defun ngit-merge-rename--delete-message (source destination renamer deleter)
+  (if ngit-merge-recursive-order
+      (concat "CONFLICT (rename/delete): " source " deleted in " deleter
+              " and renamed to " destination " in " renamer ". Version "
+              renamer " of " destination " left in tree.")
+    (concat "CONFLICT (rename/delete): " source " renamed to " destination
+            " in " renamer ", but deleted in " deleter ".")))
+
 (defun ngit-merge-rename--content (repo path b o th ol tl depth)
   "Merge one renamed identity using its original-path marker labels."
   (let* ((labels (ngit-merge-rename--labels b o th ol tl))
@@ -161,9 +169,18 @@ consume a source even when two different sources meet at one destination."
                    (orec (gethash od table)) (trec (gethash td table)))
               (aset src 1 b) (aset src 5 t)
               (aset src 6
-                    (append (nth 2 content)
-                            (list (concat "CONFLICT (rename/rename): " s " renamed to " od
-                                          " in " ol " and to " td " in " tl "."))))
+                    (if ngit-merge-recursive-order
+                        (cons (concat "CONFLICT (rename/rename): Rename \"" s "\"->\"" od
+                                      "\" in branch \"" ol "\" rename \"" s "\"->\"" td
+                                      "\" in \"" tl "\"")
+                              (mapcar (lambda (line)
+                                        (if (string-prefix-p "Auto-merging " line)
+                                            (concat "Auto-merging " od " and " td ", both renamed from " s)
+                                          line))
+                                      (nth 2 content)))
+                      (append (nth 2 content)
+                              (list (concat "CONFLICT (rename/rename): " s " renamed to " od
+                                            " in " ol " and to " td " in " tl ".")))))
               (puthash od t split-destinations)
               (puthash td t split-destinations)
               (dolist (rec (list orec trec))
@@ -174,14 +191,21 @@ consume a source even when two different sources meet at one destination."
               (aset orec 2 (ngit-merge--copy merged od))
               (aset orec 3 (aref (gethash od original) 3))
               (aset trec 2 (aref (gethash td original) 2))
-              (aset trec 3 (ngit-merge--copy theirs-merged td))))
+              (aset trec 3 (ngit-merge--copy theirs-merged td))
+              (when (and ngit-merge-recursive-order (= depth 0))
+                (unless (aref orec 3)
+                  (aset orec 2 (ngit-merge--copy o od))
+                  (aset orec 4 (ngit-merge--copy merged od))
+                  (aset orec 7 t))
+                (unless (aref trec 2)
+                  (aset trec 3 (ngit-merge--copy th td))
+                  (aset trec 4 (ngit-merge--copy theirs-merged td))
+                  (aset trec 7 t)))))
            ((gethash d split-destinations)
             (unless (or (and o th) replacement-o replacement-th)
               (aset dest 6
                     (append (aref dest 6)
-                            (list (concat "CONFLICT (rename/delete): " s " renamed to " d
-                                          " in " (if od ol tl) ", but deleted in "
-                                          (if od tl ol) "."))))))
+                            (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))))
            ;; Different sources reaching one destination become an add/add
            ;; after each source has incorporated its opposite-side edits.
            ((and other (not (equal s other)))
@@ -223,9 +247,7 @@ consume a source even when two different sources meet at one destination."
                   (aset dest (if od 3 2) collision)
                   (unless (or (and o th) replacement-o replacement-th)
                     (aset dest 6
-                          (list (concat "CONFLICT (rename/delete): " s " renamed to " d
-                                        " in " (if od ol tl) ", but deleted in "
-                                        (if od tl ol) "."))))
+                          (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
                   ;; Type replacement plus an occupied destination uses the
                   ;; same base rule as the two-source collision above.
                   (when (or replacement-o replacement-th)
@@ -236,12 +258,11 @@ consume a source even when two different sources meet at one destination."
                 (aset dest 1 b) (aset dest 2 o) (aset dest 3 th)
                 (aset dest 8 (ngit-merge-rename--labels b o th ol tl))
                 (when (not (and o th))
+                  (when (and ngit-merge-recursive-order (= depth 0)) (aset dest 1 nil))
                   (aset dest 4 (or o th)) (aset dest 5 t) (aset dest 7 t)
                   (unless (or replacement-o replacement-th)
                     (aset dest 6
-                          (list (concat "CONFLICT (rename/delete): " s " renamed to " d
-                                        " in " (if od ol tl) ", but deleted in "
-                                        (if od tl ol) "."))))
+                          (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
                   (when (or replacement-o replacement-th
                             (not (equal (aref b 1) (aref (or o th) 1))))
                     (aset dest 6
