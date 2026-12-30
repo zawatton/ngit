@@ -2,6 +2,7 @@
 """Compare daemon options with Git on loopback. Usage: wire-daemon-options.py NGIT [SEED [COUNT]]."""
 
 import argparse
+import atexit
 import os
 from pathlib import Path
 import random
@@ -79,14 +80,19 @@ def main():
     ngit = os.path.abspath(args.ngit)
     scratch = run(["sh", "-c", 'cd "$(mktemp -d)" || exit 1\npwd'], os.environ, b"")
     scratch.check_returncode()
-    os.chdir(os.fsdecode(scratch.stdout.rstrip(b"\n")))
+    root = os.fsdecode(scratch.stdout.rstrip(b"\n"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    os.chdir(root)
     env = dict(os.environ, HOME=str(Path("home").resolve()), LC_ALL="C",
                GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="Wire", GIT_AUTHOR_EMAIL="wire@example.invalid",
                GIT_COMMITTER_NAME="Wire", GIT_COMMITTER_EMAIL="wire@example.invalid")
+    env.setdefault("NGIT_NO_IMAGE", "1")
     Path("home").mkdir()
     fixture(git, env)
     base = str(Path("base").resolve())
+    fallback = base.lstrip("/") + "/repo.git"
+    (Path("base") / fallback).mkdir(parents=True)
     syntax = [
         ("base-missing", ["--base-path=missing"]),
         ("base-empty", ["--base-path="]),
@@ -103,6 +109,10 @@ def main():
         ("base-utf8", ["--base-path=base"], "caf%C3%A9.git"),
         ("base-space", ["--base-path=base"], "directory%20name.git"),
         ("base-terminated", ["--base-path=" + base, "--", base], "repo.git"),
+        ("base-no-fallback", ["--base-path=base"], fallback),
+        ("base-relaxed-shadowed", ["--base-path=base", "--base-path-relaxed"], fallback),
+        ("base-relaxed-missing-mapping", ["--base-path=base", "--base-path-relaxed"],
+         base.lstrip("/") + "/directory%20name.git"),
     ]
 
     failures = 0
@@ -133,9 +143,14 @@ def main():
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        compare_query(f"seed={seed} case=base-path", options,
-                      rng.choice(["repo.git", "repo", "caf%C3%A9.git",
-                                  "directory%20name.git", "missing.git"]))
+        if rng.choice([False, True]):
+            options.append("--base-path-relaxed")
+            compare_query(f"seed={seed} case=base-path-relaxed", options,
+                          rng.choice([fallback, "repo.git", "missing.git"]))
+        else:
+            compare_query(f"seed={seed} case=base-path", options,
+                          rng.choice(["repo.git", "repo", "caf%C3%A9.git",
+                                      "directory%20name.git", "missing.git"]))
     print(f"wire-daemon-options: {len(syntax) + len(hand)} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
