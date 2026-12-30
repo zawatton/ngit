@@ -2058,16 +2058,21 @@ A tag that is only the source of a refspec is still followed, as in git."
         (let ((ref (assoc name refs)))
           (dolist (track tracking)
             (let* ((p (ngit-tr--refspec track))
-                   (capture (ngit-tr--match (car p) name))
+                   (src (if (equal (car p) "") "HEAD" (car p)))
+                   (capture
+                    (unless (nth 3 p)
+                      (if (string-search "*" src) (ngit-tr--match src name)
+                        (equal name (car (ngit-tr--find refs src))))))
                    (dest (and capture (nth 1 p)
                               (ngit-tr--fetch-dst (ngit-tr--expand (nth 1 p) capture)))))
-              (when (and dest
-                         (not (seq-some
-                               (lambda (item)
-                                 (and (equal (car item) name)
-                                      (equal (nth 2 item) dest)))
-                               out)))
-                (ngit-tr--safe-ref dest)
+              (when (and capture
+                         (or (not dest)
+                             (not (seq-some
+                                   (lambda (item)
+                                     (and (equal (car item) name)
+                                          (equal (nth 2 item) dest)))
+                                   out))))
+                (when dest (ngit-tr--safe-ref dest))
                 (push (list name (nth 1 ref) dest (nth 2 p) nil t) out)))))))
     (setq out (seq-remove
                (lambda (item)
@@ -2649,8 +2654,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                         (when (and refmap (not explicit))
                           (ngit--die "fatal: --refmap option is only meaningful with command-line refspec(s)"))
                         (let ((mapping (ngit-tr--fetch-map refs specs
-                                                          (if refmap (remove "" refmap) tracking)
-                                                          explicit tags)))
+                                                          (or refmap tracking) explicit tags)))
                           (unless (or update-head-ok (ngit-config-bool repo "core.bare" nil))
                             (dolist (item mapping)
                               (let* ((dest (nth 2 item))
