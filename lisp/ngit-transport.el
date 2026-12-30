@@ -2221,6 +2221,10 @@ A tag that is only the source of a refspec is still followed, as in git."
           (ngit-write-file (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
         0)
        (negotiate-only
+        (unless (and remote
+                     (not (ngit-tr--config-all repo (concat "remotes." remote)))
+                     (not all))
+          (ngit--die "fatal: must supply remote when using --negotiate-only"))
         (when batch
           (ngit--die "fatal: --negotiate-only cannot be used with multiple remotes"))
         (ngit-tr--fetch-negotiate-only
