@@ -593,11 +593,12 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     (let ((hex (ngit--c-hex base)))
       (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n"))))
 
-(defun ngit-merge--resolve-option-error (option)
-  "Report the read-tree option error from the resolve strategy."
+(defun ngit-merge--resolve-option-error (option &optional short)
+  "Report the read-tree error for OPTION from the resolve strategy."
   (require 'ngit-cli-usage)
   (ngit-native-write-stderr
-   (concat (format "error: unknown option `%s'\n" option)
+   (concat (format (if short "error: unknown switch `%c'\n" "error: unknown option `%s'\n")
+                   option)
            (ngit-cli--usage-text "read-tree"))))
 
 (defun ngit-merge--trial-output (result strategy verbosity)

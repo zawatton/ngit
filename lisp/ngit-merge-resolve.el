@@ -71,6 +71,13 @@
     (when (or (null operands)
               (and separator (or (= separator 0) (> (- (length args) separator) 3))))
       (ngit--die-with 2 ""))
+    (let ((option (seq-find (lambda (arg) (and (> (length arg) 1) (string-prefix-p "-" arg)))
+                            operands)))
+      (when option
+        (if (string-prefix-p "--" option)
+            (ngit-merge--resolve-option-error (substring option 2))
+          (ngit-merge--resolve-option-error (aref option 1) t))
+        (ngit--die-with 2 "")))
     (if (null (cddr operands))
         (condition-case err
             (progn
