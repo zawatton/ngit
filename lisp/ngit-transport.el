@@ -3222,29 +3222,20 @@ REPORTS maps each update to its ordered report-status-v2 option records."
   "Return push-certificate pkt-lines for UPDATES and negotiated NONCE."
   (require 'ngit-sign)
   (require 'ngit-commit)
-  (let* ((identity (ngit-ident repo "COMMITTER"))
-         (email (and (string-match "<\\([^>]+\\)>" identity)
-                     (match-string 1 identity)))
-         (date (let ((process-environment
-                      (seq-remove (lambda (entry) (string-prefix-p "GIT_COMMITTER_DATE=" entry))
-                                  process-environment)))
-                 (ngit-ident repo "COMMITTER")))
-         (stamp (and (string-match "\\([0-9]+ [+-][0-9]+\\)\\'" date)
-                     (match-string 1 date)))
+  (let* ((identity (ngit-sign--push-identity repo))
+         (stamp (ngit--now-date))
          (command-lines nil) (prefix nil) (payload nil) (signature nil))
-    (unless (and email stamp)
-      (ngit--die "fatal: cannot construct push certificate identity"))
     (dolist (update updates)
       (unless (or (aref update 5) (eq (aref update 5) 'uptodate))
         (push (concat (aref update 3) " " (aref update 2) " " (aref update 1))
               command-lines)))
     (setq command-lines (nreverse command-lines)
           prefix (list "certificate version 0.1"
-                       (concat "pusher " email " " stamp)
+                       (concat "pusher " (car identity) " " stamp)
                        (concat "pushee " url)
                        (concat "nonce " nonce) "")
           payload (concat (mapconcat #'identity (append prefix command-lines) "\n") "\n")
-          signature (ngit-sign--gpg repo payload nil 'push))
+          signature (ngit-sign--gpg repo payload (cadr identity) 'push))
     (let* ((capability-list
             (delq nil
                   (list (if (member "report-status-v2" caps) "report-status-v2" "report-status")

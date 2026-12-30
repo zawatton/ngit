@@ -152,9 +152,7 @@ When RAW is non-nil, emit the machine status to stderr."
     (if (equal format "ssh")
         (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
       (let* ((pgp (equal format "openpgp"))
-             (program (or (ngit-config-get repo (concat "gpg." format ".program"))
-                          (and pgp (ngit-config-get repo "gpg.program"))
-                          (if pgp "gpg" "gpgsm")))
+             (program (ngit-sign--program repo format))
              (env (ngit-hook--env-apply process-environment
                                         (ngit-hook--repository-env repo)))
              (sigpath (make-temp-file ".git_vtag_tmp"))

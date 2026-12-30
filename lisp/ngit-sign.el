@@ -16,7 +16,7 @@
   (let ((minimum (ngit-config-get repo "gpg.minTrustLevel")))
     (when (and minimum
                (not (member (downcase minimum)
-                            '("never" "marginal" "fully" "ultimate"))))
+                            '("undefined" "never" "marginal" "fully" "ultimate"))))
       (let* ((file (expand-file-name "config" (ngit-repo-commondir repo)))
              (text (and (file-exists-p file)
                         (ngit-native-read-bytes file 0 (ngit-native-file-size file))))
@@ -52,32 +52,28 @@
          128 (format "error: invalid value for 'gpg.format': '%s'\nfatal: bad config variable 'gpg.format' in file '.git/config' at line %d"
                      format line))))))
 
-(defun ngit-sign--failure (status-text &optional kind)
-  "Report a signing failure using the captured signer STATUS-TEXT."
+(defun ngit-sign--failure (status-text kind ssh)
+  "Report signing failure for KIND using STATUS-TEXT from the signing program."
   (let ((missing (and (string-match
                        "ngit-sign: 1: exec: \\(.*\\): not found" status-text)
-                      (match-string 1 status-text)))
-        (agent-missing (string-match-p
-                        "Couldn't load public key \\(?:key::\\)?ssh-" status-text))
-        (key-missing (and (string-match
-                           "Couldn't load public key \\(.*\\): No such file or directory"
-                           status-text)
-                          (match-string 1 status-text))))
+                      (match-string 1 status-text))))
     (cond
      (missing
-        (ngit-native-write-stderr
-         (format "fatal: cannot exec '%s': No such file or directory\nerror: \n" missing)))
-     (agent-missing (ngit-native-write-stderr "error: Couldn't get agent socket?\n\n"))
-     (key-missing
       (ngit-native-write-stderr
-       (format "error: Couldn't load public key %s: No such file or directory?\n\n"
-               key-missing)))
+       (format "fatal: cannot exec '%s': No such file or directory\nerror: \n" missing)))
+     (ssh
+      (ngit-native-write-stderr
+       (concat "error: " (replace-regexp-in-string "\r" "?" status-text t t) "\n")))
      (t
       (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
       (ngit-native-write-stderr (if (string-empty-p status-text)
                                     "(no gpg output)\n"
                                   (concat (string-trim-right status-text "\n") "\n")))
       (ngit-native-write-stderr "\n")))
+    (ngit-sign--abort kind)))
+
+(defun ngit-sign--abort (kind)
+  "Abort KIND after a signing failure has been reported."
     (cond ((eq kind 'commit-tree) (ngit--die-with 1 ""))
             ((eq kind 'tag)
              (ngit-native-write-stderr
@@ -97,128 +93,145 @@
                (ngit-rebase-reschedule-hint ngit-sign--rebase-line)
                (setq ngit-sign--hint-emitted t))
              (ngit--die-with 1 ""))
-          (t (ngit--die-with 128 "fatal: failed to write commit object")))))
+          (t (ngit--die-with 128 "fatal: failed to write commit object"))))
 
-(defun ngit-sign--ssh-default-key (repo)
-  "Run REPO's SSH default key command and return a temporary key path."
+(defun ngit-sign--program (repo format)
+  "Return REPO's signing program for FORMAT."
+  (let ((program nil))
+    (if (equal format "openpgp")
+        (progn
+          (dolist (entry (ngit-config-entries repo))
+            (when (member (car entry) '("gpg.program" "gpg.openpgp.program"))
+              (setq program (cdr entry))))
+          (or program "gpg"))
+      (or (ngit-config-get repo (concat "gpg." format ".program"))
+          (if (equal format "ssh") "ssh-keygen" "gpgsm")))))
+
+(defun ngit-sign--ssh-default-key (repo kind)
+  "Return the first public key from REPO's SSH default key command."
   (let ((command (ngit-config-get repo "gpg.ssh.defaultKeyCommand")))
-    (when command
-      (let* ((output (make-temp-file "ngit-ssh-key-command-"))
+    (unless command
+      (ngit--die
+       (concat "fatal: either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured"
+               (if (eq kind 'push) "\nfatal: the remote end hung up unexpectedly" ""))))
+    (let* ((output (make-temp-file "ngit-ssh-key-command-"))
+           (env (ngit-hook--env-apply process-environment
+                                      (ngit-hook--repository-env repo))))
+      (unwind-protect
+          (let* ((status (ngit-transport-run-command
+                          (list "/bin/sh" "-c"
+                                "out=$1; cmd=$2; exec /bin/sh -c \"$cmd\" >\"$out\""
+                                "ngit-ssh-default-key" output command)
+                          env (ngit--hook-cwd repo) nil))
+                 (text (ngit-native-read-bytes output 0 (ngit-native-file-size output))))
+            (cond
+             ((not (zerop status))
+              (ngit-native-write-stderr
+               (format "warning: gpg.ssh.defaultKeyCommand failed: %s\n" text))
+              nil)
+             ((not (string-prefix-p "key::" text))
+              (ngit-native-write-stderr
+               (format "warning: gpg.ssh.defaultKeyCommand succeeded but returned no keys:  %s\n" text))
+              nil)
+             (t (substring text 0 (string-search "\n" text)))))
+        (ngit-native-close output)
+        (remhash output ngit-native--sizes)
+        (ngit-delete-file output)))))
+
+(defun ngit-sign--key (repo format override kind)
+  "Return the signing key selected by OVERRIDE and REPO for FORMAT and KIND."
+  (or override (ngit-config-get repo "user.signingKey")
+      (if (equal format "ssh")
+          (ngit-sign--ssh-default-key repo kind)
+        (require 'ngit-commit)
+        (let ((ident (ngit-ident repo "COMMITTER")))
+          (substring ident 0 (string-match " [0-9]+ [+-][0-9]+\\'" ident))))))
+
+(defun ngit-sign--ssh-literal-key (key)
+  "Return public key text if KEY is inline."
+  (cond ((string-prefix-p "key::" key) (substring key 5))
+        ((string-prefix-p "ssh-" key) key)))
+
+(defun ngit-sign--push-identity (repo)
+  "Return the pusher identity and signing key for REPO."
+  (ngit-sign--validate-format repo)
+  (ngit-sign--validate-min-trust repo)
+  (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
+         (key (ngit-sign--key repo format nil 'push)))
+    (if (not (equal format "ssh"))
+        (list key key)
+      (let* ((key (or key ""))
+             (literal (ngit-sign--ssh-literal-key key))
+             (output (make-temp-file "ngit-ssh-fingerprint-"))
+             (key-file (and literal (make-temp-file "ngit-ssh-push-key-")))
              (env (ngit-hook--env-apply process-environment
-                                        (ngit-hook--repository-env repo)))
-             (status (ngit-transport-run-command
-                      (list "/bin/sh" "-c"
-                            "out=$1; cmd=$2; exec /bin/sh -c \"$cmd\" >\"$out\""
-                            "ngit-ssh-default-key" output command)
-                      env (ngit--hook-cwd repo) nil))
-             (text (ngit-native-read-bytes output 0 (ngit-native-file-size output)))
-             (path nil))
+                                        (ngit-hook--repository-env repo))))
         (unwind-protect
             (progn
-              (unless (and (zerop status) (string-prefix-p "key::" text))
-                (ngit--die "error: gpg.ssh.defaultKeyCommand did not return a key"))
-              (setq path (make-temp-file "ngit-ssh-signing-key-"))
-              (ngit-write-file path (substring text 5))
-              path)
-          (ngit-native-close output)
-          (remhash output ngit-native--sizes)
-          (ngit-delete-file output))))))
+              (when key-file (ngit-write-file key-file literal))
+              (let* ((status (ngit-transport-run-command
+                              (list "/bin/sh" "-c"
+                                    "out=$1; shift; exec ssh-keygen -lf \"$1\" >\"$out\""
+                                    "ngit-ssh-fingerprint" output (or key-file key))
+                              env (ngit--hook-cwd repo) nil))
+                     (text (ngit-native-read-bytes output 0 (ngit-native-file-size output))))
+                (unless (and (zerop status) (string-match "\\`[0-9]+ \\([^ ]+\\)" text))
+                  (ngit--die "fatal: failed to get the ssh fingerprint for key '%s': Success\nfatal: the remote end hung up unexpectedly"
+                             key))
+                (list (concat (match-string 1 text) " ") key)))
+          (dolist (path (delq nil (list output key-file)))
+            (ngit-native-close path)
+            (remhash path ngit-native--sizes)
+            (ngit-delete-file path)))))))
 
 (defun ngit-sign--gpg (repo payload &optional key kind)
-  "Return an OpenPGP detached signature of PAYLOAD, or signal on failure.
+  "Return a detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
   (ngit-sign--validate-format repo)
   (ngit-sign--validate-min-trust repo)
   (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
-         (program (or (ngit-config-get repo (concat "gpg." format ".program"))
-                      (and (equal format "openpgp")
-                           (ngit-config-get repo "gpg.program"))
-                      (if (equal format "ssh") "ssh-keygen"
-                        (if (equal format "x509") "gpgsm" "gpg"))))
-         (key (or key (ngit-config-get repo "user.signingKey")
-                  (unless (equal format "ssh")
-                    (format "%s <%s>"
-                            (or (getenv "GIT_COMMITTER_NAME")
-                                (ngit-config-get repo "user.name") "")
-                            (or (getenv "GIT_COMMITTER_EMAIL")
-                                (ngit-config-get repo "user.email") "")))))
-         (key (and key (not (string-empty-p key)) key))
+         (program (ngit-sign--program repo format))
          (ssh (equal format "ssh"))
-         (default-key (and ssh (null key) (ngit-sign--ssh-default-key repo)))
-         (key (or key default-key))
-         (key (and key (if (and ssh (string-prefix-p "ssh-" key))
-                           (concat "key::" key) key)))
-         (env (ngit-hook--env-apply process-environment
-                                    (ngit-hook--repository-env repo)))
-         (path (make-temp-file "ngit-sign-"))
-         (status-path (make-temp-file "ngit-sign-status-"))
-         (payload-path (and ssh (make-temp-file "ngit-sign-payload-")))
-         (signature-path (and ssh (concat payload-path ".sig")))
-         (argv (if ssh
-                   (progn
-                     (when (and (eq kind 'push) key
-                                (not (string-prefix-p "key::" key))
-                                (not (string-prefix-p "ssh-" key))
-                                (not (file-exists-p key)))
-                       (ngit-native-write-stderr
-                        (format "ssh-keygen: %s No such file or directory\r\nfatal: failed to get the ssh fingerprint for key %s Success\nfatal: the remote end hung up unexpectedly\n"
-                                key key))
-                       (ngit--die-with 128 ""))
-                     (unless key
-                       (cond
-                        ((eq kind 'tag)
-                         (ngit-native-write-stderr
-                          "error: user.signingKey needs to be set for ssh signing\nerror: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
-                         (ngit--die-with 128 ""))
-                        ((eq kind 'push)
-                         (ngit-native-write-stderr
-                          "ssh-keygen: : No such file or directory\r\nfatal: failed to get the ssh fingerprint for key '': Success\nfatal: the remote end hung up unexpectedly\n")
-                         (ngit--die-with 128 ""))
-                        ((memq kind '(cherry-pick revert))
-                         (ngit-native-write-stderr
-                          (format "error: user.signingKey needs to be set for ssh signing\nerror: failed to write commit object\nfatal: %s failed\n"
-                                  (symbol-name kind)))
-                         (ngit--die-with 128 ""))
-                        ((eq kind 'rebase)
-                         (ngit-native-write-stderr
-                          "error: user.signingKey needs to be set for ssh signing\nerror: failed to write commit object\n")
-                         (when (and ngit-sign--rebase-line
-                                    (fboundp 'ngit-rebase-reschedule-hint))
-                           (ngit-rebase-reschedule-hint ngit-sign--rebase-line)
-                           (setq ngit-sign--hint-emitted t))
-                         (ngit--die-with 1 ""))
-                        ((eq kind 'commit)
-                         (ngit-native-write-stderr
-                          "error: user.signingKey needs to be set for ssh signing\nfatal: failed to write commit object\n")
-                         (ngit--die-with 128 ""))
-                        (t (ngit--die-with 1
-                                           "error: user.signingKey needs to be set for ssh signing"))))
-                     (ngit-write-file payload-path payload)
-                     (list program "-Y" "sign" "-n" "git" "-f" key payload-path))
-                 (append (list program "--status-fd=2" "-bsau")
-                         (and key (list key)))))
-         (command (append
-                   (list "/bin/sh" "-c"
-                         "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                         "ngit-sign" path status-path)
-                   argv)))
-    (unwind-protect
-        (let* ((status (ngit-transport-run-command
-                        command env (ngit--hook-cwd repo) payload))
-               (status-text
-                (ngit-native-read-bytes status-path 0
-                                        (ngit-native-file-size status-path))))
-          (unless (and (zerop status)
-                       (or ssh (string-match-p "\\[GNUPG:\\] SIG_CREATED " status-text)))
-            (ngit-sign--failure status-text kind))
-          (if ssh
-              (ngit-native-read-bytes signature-path 0
-                                      (ngit-native-file-size signature-path))
-            (ngit-native-read-bytes path 0 (ngit-native-file-size path))))
-      (dolist (file (delq nil (list path status-path payload-path signature-path default-key)))
-        (ngit-native-close file)
-        (remhash file ngit-native--sizes)
-        (ngit-delete-file file)))))
+         (key (ngit-sign--key repo format key kind)))
+    (when (and ssh (or (not key) (string-empty-p key)))
+      (ngit-native-write-stderr "error: user.signingKey needs to be set for ssh signing\n")
+      (ngit-sign--abort kind))
+    (let* ((env (ngit-hook--env-apply process-environment
+                                      (ngit-hook--repository-env repo)))
+           (literal (and ssh (ngit-sign--ssh-literal-key key)))
+           (path (make-temp-file "ngit-sign-"))
+           (status-path (make-temp-file "ngit-sign-status-"))
+           (payload-path (and ssh (make-temp-file ".git_signing_buffer_tmp")))
+           (signature-path (and ssh (concat payload-path ".sig")))
+           (key-file (and literal (make-temp-file ".git_signing_key_tmp")))
+           (argv (if ssh
+                     (append (list program "-Y" "sign" "-n" "git" "-f" (or key-file key))
+                             (and literal (list "-U")) (list payload-path))
+                   (list program "--status-fd=2" "-bsau" key)))
+           (command (append
+                     (list "/bin/sh" "-c"
+                           "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
+                           "ngit-sign" path status-path)
+                     argv)))
+      (unwind-protect
+          (progn
+            (when key-file (ngit-write-file key-file literal))
+            (when ssh (ngit-write-file payload-path payload))
+            (let* ((status (ngit-transport-run-command
+                            command env (ngit--hook-cwd repo) (unless ssh payload)))
+                   (status-text (ngit-native-read-bytes
+                                 status-path 0 (ngit-native-file-size status-path))))
+              (when ssh
+                (ngit--emit (ngit-native-read-bytes path 0 (ngit-native-file-size path))))
+              (unless (and (zerop status)
+                           (or ssh (string-match-p "\\[GNUPG:\\] SIG_CREATED " status-text)))
+                (ngit-sign--failure status-text kind ssh))
+              (let ((signed-path (or signature-path path)))
+                (ngit-native-read-bytes signed-path 0 (ngit-native-file-size signed-path)))))
+        (dolist (file (delq nil (list path status-path payload-path signature-path key-file)))
+          (ngit-native-close file)
+          (remhash file ngit-native--sizes)
+          (ngit-delete-file file))))))
 
 (defun ngit-sign--commit-data (repo data &optional key kind)
   "Add a Git gpgsig header signing commit DATA in REPO."
