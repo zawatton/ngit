@@ -67,9 +67,10 @@
   "Run the recursive strategy helper COMMAND."
   (let ((separator (cl-position "--" args :test #'equal)))
     (when (or (and (null separator) (= (length args) 3))
-              (and separator (/= (- (length args) separator) 3)))
+              (and separator (> (- (length args) separator) 3)))
       (ngit--die-with 128 "fatal: not handling anything other than two heads merge."))
-    (unless separator (ngit-merge-recursive--usage command))
+    (unless (and separator (= (- (length args) separator) 3))
+      (ngit-merge-recursive--usage command))
     (let* ((head-name (nth (1+ separator) args))
            (remote-name (nth (+ separator 2) args))
            (ngit-merge-verbosity (ngit-config-int repo "merge.verbosity" 2))
@@ -106,8 +107,9 @@
                 (ngit-merge-xopts-call
                  command (nreverse options) 'recursive-helper
                  (lambda ()
-                   (ngit-merge-trees repo base-tree ours-tree theirs-tree
-                                     head-name remote-name))))
+                   (let ((ngit-merge-index-only t))
+                     (ngit-merge-trees repo base-tree ours-tree theirs-tree
+                                       head-name remote-name)))))
                (failed (or (plist-get result :conflicts) (plist-get result :conflicted))))
           (cond
            ((= ngit-merge-verbosity 0)

@@ -22,6 +22,8 @@
   "Whether to merge using trees without consulting the index.")
 (defvar ngit-merge-skip-conflict-tree nil
   "When non-nil, avoid materializing an unused conflicted merge tree.")
+(defvar ngit-merge-index-only nil
+  "Whether the caller needs an index but no final tree object.")
 (defvar ngit-merge-favor nil
   "Side favored when content conflicts are resolved.")
 (defvar ngit-merge-unique-worktree-root nil
@@ -377,8 +379,9 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
     (setq entries (vconcat (sort entries #'ngit--entry-less))
           worktree (vconcat (sort worktree #'ngit--entry-less)))
     (let* ((root (ngit-ct-new))
-           (tree (unless (and ngit-merge-skip-conflict-tree
-                              (or conflicts directory-conflict))
+           (tree (unless (or (and ngit-merge-index-only (not virtual))
+                             (and ngit-merge-skip-conflict-tree
+                                  (or conflicts directory-conflict)))
                    (ngit-ct-update repo root worktree))))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
