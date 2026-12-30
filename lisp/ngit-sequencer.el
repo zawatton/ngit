@@ -607,14 +607,14 @@ when the command fails before committing; return 2."
                   (ngit--emit "Trying simple merge.\n")
                   (let ((ngit--out nil) merged messages)
                     (setq merged (if xopts
-                                     (ngit-merge-xopts-call action xopts rebase merge)
+                                     (ngit-merge-xopts-call action xopts nil merge)
                                    (funcall merge))
                           messages (nreverse ngit--out))
                     (when (seq-some (lambda (text) (string-prefix-p "Auto-merging " text)) messages)
                       (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
                     (apply #'ngit--emit messages)
                     merged))
-                 (xopts (ngit-merge-xopts-call action xopts rebase merge))
+                 (xopts (ngit-merge-xopts-call action xopts nil merge))
                  (t (funcall merge))))
             (ngit-merge-driver-failed
              (if rebase
