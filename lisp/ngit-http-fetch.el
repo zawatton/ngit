@@ -21,13 +21,14 @@
           (ngit--die-with 255 "error: Could not interpret response from server '%s' as something to pull"
                           (car request)))
         (push (cons oid (cdr request)) resolved)))
+    (setq resolved (nreverse resolved))
     (condition-case err
         (ngit-http-dumb-walk repo state (mapcar #'car resolved) verbose recover)
       (ngit-fatal
        (if (string-prefix-p "error: Unable to find " (cadr err))
            (ngit--die-with 255 "%s" (cadr err))
          (signal (car err) (cdr err)))))
-    (dolist (entry (nreverse resolved))
+    (dolist (entry resolved)
       (when (cdr entry)
         (let ((ref (concat "refs/" (cdr entry))))
           (ngit--write-ref repo ref (car entry) (ngit-resolve-ref repo ref)
