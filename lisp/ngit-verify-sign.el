@@ -98,21 +98,22 @@
              (sigpath (make-temp-file "ngit-verify-ssh-"))
              (outpath (make-temp-file "ngit-verify-ssh-out-"))
              (errpath (make-temp-file "ngit-verify-ssh-err-"))
-             (launcher (list "/bin/sh" "-c"
-                             "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                             "ngit-verify-ssh" outpath errpath program "-Y"))
-             (status 1) (grade "B") principal (out "") (err ""))
+             (status 1) (grade "B") principal ran (out "") (err ""))
         (unwind-protect
             (cl-labels
                 ((run-ssh-verifier
                   (args input)
-                  (let ((code (ngit-transport-run-command
-                               (append launcher args) env cwd input)))
-                    (dolist (path (list outpath errpath))
-                      (remhash path ngit-native--sizes))
-                    (list code
-                          (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
-                          (ngit-native-read-bytes errpath 0 (ngit-native-file-size errpath))))))
+                  (let ((code (ngit-sign--run-program
+                               (append (list program "-Y") args) env cwd input outpath errpath)))
+                    (if code
+                        (progn
+                          (setq ran t)
+                          (remhash outpath ngit-native--sizes)
+                          (remhash errpath ngit-native--sizes)
+                          (list code
+                                (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
+                                (ngit-native-read-bytes errpath 0 (ngit-native-file-size errpath))))
+                      '(1 "" "")))))
               (ngit-write-file sigpath signature)
               (let* ((found (run-ssh-verifier
                              (append (list "find-principals" "-f" allowed "-s" sigpath)
@@ -147,8 +148,8 @@
                 (when (and principal
                            (ngit-sign--trust-accepted-p repo "fully"))
                   (setq status 0))
-                (let ((diagnostics (concat out find-error err)))
-                  (when show-errors (ngit-native-write-stderr diagnostics))
+                (let ((diagnostics (and ran (concat out find-error err))))
+                  (when (and show-errors diagnostics) (ngit-native-write-stderr diagnostics))
                   (if details (list status out diagnostics principal grade) status))))
           (dolist (file (list sigpath outpath errpath))
             (ngit-native-close file)
