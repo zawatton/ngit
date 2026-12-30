@@ -221,6 +221,8 @@ networking disabled and image pulls disabled.
   =ngit-transport-process.el= (local and ssh subprocesses),
   =ngit-http-backend.el= serves CGI requests using the native upload-pack
   and receive-pack implementations and the repository's dumb HTTP resources.
+  =ngit-http-dumb.el= reads static HTTP advertisements and walks their object
+  graphs. =ngit-http-fetch.el= is the cold command entry point for that walker.
   =ngit-transport-http.el= (smart HTTP(S) discovery and RPCs),
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),

@@ -17,6 +17,8 @@
 (require 'ngit-shallow)
 (eval-when-compile (require 'subr-x))
 
+(declare-function ngit-http-dumb-advertise "ngit-http-dumb" (conn))
+(declare-function ngit-http-dumb-receive "ngit-http-dumb" (repo conn wants check))
 (declare-function ngit-tr--fetch-parallel "ngit-transport-fetch-parallel" (remotes jobs quiet porcelain options))
 (declare-function ngit-tr--atomic-fetch-refs "ngit-transport-fetch-atomic"
                   (repo updates deletes &optional receive))
@@ -423,6 +425,9 @@ then lets a repository of another format go on."
 (defun ngit-tr--advertise (conn &optional receive prefixes)
   (cond ((eq (aref conn 0) 'ngit-bundle) (ngit-clone-bundle-advertise conn))
         ((ngit-tr--inline-p conn) (ngit-tr--inline-adv conn prefixes))
+        ((and (fboundp 'ngit-http-dumb-p) (ngit-http-dumb-p conn))
+         (require 'ngit-http-dumb)
+         (ngit-http-dumb-advertise conn))
         (t (ngit-tr--advertise-wire conn receive prefixes))))
 
 (defun ngit-tr--advertise-wire (conn &optional receive prefixes)
@@ -959,6 +964,9 @@ then lets a repository of another format go on."
 (defun ngit-tr--receive (repo conn adv wants &optional check sought)
   (cond ((eq (aref conn 0) 'ngit-bundle) (ngit-clone-bundle-receive repo conn wants check))
         ((ngit-tr--inline-p conn) (ngit-tr--inline-receive repo conn wants))
+        ((and (fboundp 'ngit-http-dumb-p) (ngit-http-dumb-p conn))
+         (require 'ngit-http-dumb)
+         (ngit-http-dumb-receive repo conn wants check))
         (t (ngit-tr--receive-wire repo conn adv wants check sought))))
 
 (defun ngit-tr--known-wants-p (repo wants)
@@ -1077,7 +1085,9 @@ then lets a repository of another format go on."
                            conn nil (append (and tags '("refs/tags/"))
                                             (and heads '("refs/heads/")))))
                      (refs (car adv)))
-                (unless (ngit-tr--inline-p conn) (ngit-transport-write conn "0000"))
+                (unless (or (ngit-tr--inline-p conn)
+                            (and (fboundp 'ngit-http-dumb-p) (ngit-http-dumb-p conn)))
+                  (ngit-transport-write conn "0000"))
                 (when (and implicit (not quiet)) (ngit-native-write-stderr (concat "From " (ngit-tr--display-url url) "\n")))
                 (dolist (ref refs)
                   (let ((name (car ref)) (oid (nth 1 ref)))

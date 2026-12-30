@@ -311,6 +311,11 @@ Repositories need =git-daemon-export-ok= unless =GIT_HTTP_EXPORT_ALL=
 is set. Set =REMOTE_USER= after authentication to enable receive-pack
 by default.
 
+=clone=, =fetch=, and =ls-remote= can also read static HTTP repositories
+published with =git update-server-info=. The dumb HTTP walker reads loose
+objects, packs, and alternates. Set =http.followRedirects=true= to enable
+alternates. =http-fetch= exposes this walker directly.
+
 =clone=, =fetch= and =pull= load a Lisp watchdog with an 8192 MiB
 aggregate memory budget and an inherited address-space limit of at most
 8 GiB. =NGIT_MEMORY_BUDGET_MIB= overrides the sampled budget and also
@@ -398,7 +403,8 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
-Dumb HTTP, OAuth login flows, Windows console credential prompts, and git:// transports,
+OAuth login flows, Windows console credential prompts, git:// transports,
+shallow fetch over dumb HTTP,
 partial fetch, packfile-uris, bundle-uri and object-info,
 =--force-if-includes= pushes,
 in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,

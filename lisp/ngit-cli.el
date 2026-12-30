@@ -1039,6 +1039,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("credential-cache" . ngit-cmd-credential-cache)
     ("credential-store" . ngit-cmd-credential-store)
     ("http-backend" . ngit-cmd-http-backend)
+    ("http-fetch" . ngit-cmd-http-fetch)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)
     ("init" . ngit-cmd-init)
@@ -1413,7 +1414,7 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "http-backend" "column"))
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "http-backend" "http-fetch" "column"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)

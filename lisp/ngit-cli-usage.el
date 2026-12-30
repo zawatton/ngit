@@ -9,6 +9,8 @@
 
 (defconst ngit-cli--usage-texts
   '(
+    ("http-fetch"
+     "usage: git http-fetch [-c] [-t] [-a] [-v] [--recover] [-w ref] [--stdin | --packfile=hash | commit-id] url\n")
     ("credential" "usage: git credential (fill|approve|reject)\n")
     ("credential-store"
      "usage: git credential-store [<options>] <action>\n\n    --[no-]file <path>    fetch and store credentials in <path>\n\n")

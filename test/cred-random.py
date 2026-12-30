@@ -5,13 +5,16 @@ Usage: cred-random.py NGIT [--seeds S[,S2|A-B]] [--seconds N] [--workers N] [--k
 """
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from functools import partial
 import gzip
+import http.server
 import os
 from pathlib import Path
 import random
 import shutil
 import stat
 import subprocess
+import threading
 import time
 
 
@@ -87,6 +90,89 @@ def backend_case(seed, number, git, ngit, top, env, rng):
               f"{a.returncode}/{b.returncode} stdout-bytes={len(a.stdout)}/{len(b.stdout)} "
               f"stderr-bytes={len(a.stderr)}/{len(b.stderr)}", flush=True)
     return int(not passed)
+
+
+class StaticRepositoryHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+
+def dumb_http_case(seed, number, git, ngit, top, env, rng):
+    root = Path(top, "dumb-http")
+    root.mkdir()
+    fmt = rng.choice(("sha1", "sha256"))
+    fixture = dict(env, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.test",
+                   GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.test",
+                   GIT_AUTHOR_DATE="1700600000 +0000", GIT_COMMITTER_DATE="1700600000 +0000",
+                   NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+
+    def reference(cwd, *args):
+        result = command([git, *args], cwd, fixture)
+        if result.returncode:
+            raise RuntimeError(f"seed={seed} dumb HTTP fixture failed: {result.stderr!r}")
+        return result.stdout
+
+    def state(directory):
+        tracked = {}
+        for path in directory.iterdir():
+            if path.name != ".git" and path.is_file():
+                tracked[path.name] = path.read_bytes()
+        return (
+            reference(directory, "for-each-ref", "--format=%(refname) %(objectname)"),
+            reference(directory, "cat-file", "--batch-all-objects", "--batch-check="
+                      "%(objectname) %(objecttype) %(objectsize)"),
+            reference(directory, "ls-files", "--stage", "-z"),
+            tracked,
+        )
+
+    reference(root, "init", "-qb", "main", "--template=", "--object-format=" + fmt, "source")
+    source = root / "source"
+    (source / "日本語 file").write_bytes(rng.randbytes(24))
+    reference(source, "add", ".")
+    reference(source, "commit", "-qm", "fixture")
+    oid = reference(source, "rev-parse", "HEAD").decode().strip()
+    reference(root, "clone", "-q", "--bare", "--template=", "source", "repo")
+    layout = rng.choice(("loose", "pack", "alternates"))
+    remote = root / "repo"
+    if layout == "pack":
+        reference(remote, "repack", "-ad")
+    elif layout == "alternates":
+        reference(root, "clone", "-q", "--bare", "--shared", "--template=", "repo", "alt")
+        remote = root / "alt"
+        (remote / "objects/info/alternates").write_text("../../repo/objects\n", encoding="ascii")
+    reference(remote, "update-server-info")
+    operation = rng.choice(("ls-remote", "clone", "fetch", "http-fetch"))
+    handler = partial(StaticRepositoryHandler, directory=str(root))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.04})
+        thread.start()
+        results = []
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/{remote.name}"
+            for name, program in (("expected", git), ("actual", ngit)):
+                folder = root / name
+                if operation in ("fetch", "http-fetch"):
+                    reference(root, "init", "-qb", "main", "--template=", "--object-format=" + fmt, name)
+                args = {
+                    "ls-remote": [url],
+                    "clone": ["-q", "--template=", url, name],
+                    "fetch": ["-q", url, "refs/heads/main:refs/heads/fetched"],
+                    "http-fetch": ["-a", "-w", "heads/fetched", oid, url],
+                }[operation]
+                cwd = folder if operation in ("fetch", "http-fetch") else root
+                options = ["-c", "http.followRedirects=true"] if layout == "alternates" and seed % 2 else []
+                result = command([program, *options, operation, *args], cwd, fixture)
+                contents = state(folder) if result.returncode == 0 and folder.is_dir() else None
+                results.append((result.returncode, result.stdout, result.stderr, contents))
+        finally:
+            server.shutdown()
+            thread.join()
+    mismatch = results[0] != results[1]
+    if mismatch:
+        print(f"FAIL seed={seed} case={number} dumb-http/{operation}/{layout}/{fmt} "
+              f"status={results[0][0]}/{results[1][0]} stderr={results[0][2]!r}/{results[1][2]!r}",
+              flush=True)
+    return int(mismatch)
 
 
 def one_seed(seed, ngit, keep, count):
@@ -335,11 +421,12 @@ def one_seed(seed, ngit, keep, count):
                expected.stderr.decode("utf-8", "replace"),
                actual.stderr.decode("utf-8", "replace")))
     failures += backend_case(seed, len(cases) + 8, git, ngit, top, env, rng)
+    failures += dumb_http_case(seed, len(cases) + 9, git, ngit, top, env, rng)
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:
         shutil.rmtree(top)
-    return len(cases) + 8, failures
+    return len(cases) + 9, failures
 
 
 def main():
