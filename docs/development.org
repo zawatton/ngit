@@ -198,8 +198,12 @@ networking disabled and image pulls disabled.
   =lisp/ngit-merge-xopts.el=
   binds the =-X= strategy options around one tree merge. The replay merge
   supports renormalization and loads =lisp/ngit-merge-subtree.el= for explicit
-  and automatic subtree alignment. Replay with =-s subtree= uses recursive
-  conflict labels. The sequencer loads =lisp/ngit-sequencer-strategy.el= to
+  and automatic subtree alignment. Rebase's recreated merges apply the
+  selected =ours=, =resolve=, or =subtree= strategy. Subtree uses recursive
+  conflict labels and accepts its tree-merge options. Resolve validates
+  its options with =read-tree= and keeps the primary index when an
+  alternate output is selected. A failed output rename can leave
+  worktree updates. The sequencer loads =lisp/ngit-sequencer-strategy.el= to
   dispatch installed =git-merge-NAME= executables directly, including when it
   recreates a merge. GPG signatures remain unsupported. Rebase's apply
   backend uses =lisp/ngit-patch-am.el= and
