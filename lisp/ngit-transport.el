@@ -1092,7 +1092,6 @@ then lets a repository of another format go on."
         (let* ((ngit-tr--upload-program
                 (or ngit-tr--upload-program
                     (and repo (ngit-config-get repo (concat "remote." remote ".uploadpack")))))
-               (ngit-transport--quiet quiet)
                (conn (ngit-tr--open-upload repo url)) (count 0))
           (unwind-protect
               (let* ((adv (ngit-tr--advertise

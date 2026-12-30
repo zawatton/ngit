@@ -256,11 +256,11 @@ def security_workflows(root, config):
             reset_path()
             actual = run(COMMAND + redirect_args)
             refs = git("ls-remote", str(root / "repo.git"))
-            assertion("same origin redirected repository inherited diagnostic", not runtime_error(actual) and
+            assertion("quiet ls-remote still reports the redirect", not runtime_error(actual) and
                 expected == (0, refs, ("warning: redirecting to " + target_url + "/\n").encode()) and
-                actual == (0, refs, b""))
-            ASSERTIONS[-1].update(expected=encoded(expected), actual=encoded(actual), runtime_error=runtime_error(actual),
-                limitation="Native Git emits a redirect warning; preserved original ngit redirect tests require empty stderr")
+                actual == expected)
+            ASSERTIONS[-1].update(expected=encoded(expected), actual=encoded(actual),
+                                  runtime_error=runtime_error(actual))
             records = helper_records(target_log)
             trace_assertion("redirected path challenged and stored target context", len(server.requests) == 4 and
                 server.requests[0][1].startswith("/from.git/") and "Authorization" not in server.requests[0][2] and
