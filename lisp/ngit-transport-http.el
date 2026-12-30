@@ -772,7 +772,7 @@
                     (ngit-http--status-error state status post))
                   (setq challenged t)
                   (ngit-credential-set-challenges context headers)
-                  (ngit-http--fill context)
+                  (ngit-credential-fill context t)
                   (aset state 18 t))
                  ((and resource (= status 404)) (setq result (cons nil url) done t))
                  ((/= status 200)
@@ -959,7 +959,7 @@
                     (ngit-http--status-error state status post))
                   (setq challenged t)
                   (ngit-credential-set-challenges context received)
-                  (ngit-http--fill context)
+                  (ngit-credential-fill context t)
                   (aset state 18 t))
                  ((and resource (= status 404)) (setq response (cons nil url)))
                  ((/= status 200)
@@ -1002,9 +1002,9 @@
             (t (or (ngit-transport-read conn (- size 4))
                    (ngit-transport--fail "fatal: truncated HTTP packet")))))))
 
-(defun ngit-http--fill (context)
+(defun ngit-http--fill-proactive (context)
   (condition-case err
-      (ngit-credential-fill context t)
+      (ngit-credential-fill context)
     (ngit-fatal
      (let ((message (cadr err)))
        (if (and (stringp message) (string-prefix-p "fatal: could not read " message))
@@ -1045,7 +1045,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
                             (aref state 6))
             (when (equal mode "auto")
               (aset (aref state 7) 9 '("authtype")))
-            (ngit-credential-fill (aref state 7))))
+            (ngit-http--fill-proactive (aref state 7))))
          ((and mode (not (equal mode "none")))
           (ngit-native-write-stderr "warning: Unknown value for http.proactiveauth\n")))))
     state))
