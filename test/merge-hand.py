@@ -564,6 +564,9 @@ def fixture(root, name):
         git(repo, "commit", "-qm", "delete a file")
         git(repo, "switch", "-q", "main")
         write(repo, "a file", b"local\n")
+    if name == "octopus-ff-dirty":
+        git(repo, "reset", "--hard", "base")
+        write(repo, "a file", b"unstaged text\n")
     if name == "dirty":
         write(repo, "a file", b"local\n")
     if name == "untracked":
@@ -942,6 +945,8 @@ def cases():
         yield Case(case, fixture_name, ("merge", *refusals[first], *refusals[second], "side"))
     yield Case("merge-refusal-pair-pickhead-squash-commit", "refusal-state-pickhead",
                ("merge", "--squash", "--commit", "side"))
+    yield Case("octopus-helper-fast-forward-dirty-file", "octopus-ff-dirty",
+               ("merge-octopus", "base", "--", "HEAD", "side", "clean"))
     yield Case("octopus-partial-helper-conflict", "octopus-symlink",
                ("merge-octopus", "base", "--", "HEAD", "side", "clean"),
                (("update-index", "--refresh"),))

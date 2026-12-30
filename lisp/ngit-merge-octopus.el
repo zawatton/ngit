@@ -566,7 +566,7 @@ says that the script fails without writing the file."
             (ngit-octopus--error "%s in %s" message path)
             (list nil entry (not missing-empty) text))))))))
 
-(defun ngit-octopus--check (repo index original table unmerged)
+(defun ngit-octopus--check (repo index original table unmerged &optional failure-status)
   "Refuse like `read-tree -u' when TABLE or UNMERGED would lose a local file."
   (let (changed added)
     (maphash (lambda (path e)
@@ -589,14 +589,14 @@ says that the script fails without writing the file."
                           (ngit--switch-worktree-clean-p repo index old))))
           (ngit-native-write-stderr
            (format "error: Entry '%s' not uptodate. Cannot merge.\n" (aref e 0)))
-          (throw 'ngit-octopus 2))))
+          (throw 'ngit-octopus (or failure-status 2)))))
     (when added
       (let ((loose (ngit-merge--untracked-targets repo added (aref index 0))))
         (when loose
           (ngit-native-write-stderr
            (format "error: Untracked working tree file '%s' would be overwritten by merge.\n"
                    (car (sort loose #'string<))))
-          (throw 'ngit-octopus 2))))))
+          (throw 'ngit-octopus (or failure-status 2)))))))
 
 (defun ngit-octopus--index (table unmerged)
   "Return (ENTRIES . CLEAN): sorted index entries for TABLE and UNMERGED."
@@ -642,7 +642,8 @@ TRIVIAL stops at the first file-level merge."
         ((and ff (equal common tips))
          (ngit--emit "Fast-forwarding to: " name "\n")
          (setq table (funcall tables remote) tips (list remote))
-         (ngit-octopus--check repo index original table nil)
+         (ngit-octopus--check repo index original table nil
+                              (and ngit-octopus-standalone 128))
          (setq ngit-octopus--written nil))
         ((member (if ngit-octopus-standalone name remote) common)
          (ngit--emit "Already up to date with " name "\n"))
@@ -752,11 +753,11 @@ CHECKED-HEAD is the commit whose index was already checked by the caller."
       (cons 2 nil))
      (t
       (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names base-trees)))
-      (when (and ngit-octopus--last-step (memq result '(2 no-common-base)))
+      (when (and ngit-octopus--last-step (memq result '(2 128 no-common-base)))
         (setq ngit-octopus-raw-checkout (car ngit-octopus--last-step)
-              result (cons (if (eq result 2) 2 1) (cdr ngit-octopus--last-step))))
+              result (cons (if (integerp result) result 1) (cdr ngit-octopus--last-step))))
       (cond
-       ((eq result 2) (cons 2 nil))
+       ((memq result '(2 128)) (cons result nil))
        ((eq result 'no-common-base) (cons 1 nil))
        ((and clean-only (= (car result) 1)) (cons 1 nil))
        (t
