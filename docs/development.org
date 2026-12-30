@@ -124,8 +124,9 @@ networking disabled and image pulls disabled.
   repositories against Git. It compares exit status, both output streams,
   worktree files, objects, refs, reflogs and staged entries. The cases include
   message and patch input on stdin, multiple operands, option terminators,
-  tag-signing configuration and option precedence, bare and linked
-  worktrees, and SHA-256.
+  tag-signing configuration and option precedence, malformed signing
+  configuration, missing signer programs, bare and linked worktrees,
+  and SHA-256.
   =test/sign-peer-random.py= compares each step of a command sequence.
   For a reproducible raw OpenPGP comparison, give both clients' GnuPG
   processes the same signing clock. The nonce tests cover local receive-pack

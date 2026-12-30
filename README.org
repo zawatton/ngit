@@ -398,7 +398,8 @@ previously advertised and authenticated nonce within =receive.certNonceSlop=
 seconds. =receive-pack --advertise-refs= and =--stateless-rpc= expose the
 receive-pack protocol for an HTTP frontend. OpenPGP signatures and raw
 verification records can vary with the signing time, including when two
-clients sign identical commit data.
+clients sign identical commit data. =gpg.ssh.defaultKeyCommand= invokes
+one executable with arguments parsed using Git's quoting rules.
 
 Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
 partial fetch, packfile-uris, bundle-uri and object-info,
