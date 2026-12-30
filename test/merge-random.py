@@ -7,6 +7,7 @@ fresh-repository, output, and repository-state comparison machinery.
 """
 import argparse
 import os
+import re
 import random
 import shutil
 import subprocess
@@ -47,7 +48,9 @@ def snapshot(root):
                 result[rel] = ("link", os.readlink(path))
             elif os.path.isfile(path):
                 with open(path, "rb") as f:
-                    result[rel] = ("file", os.stat(path).st_mode & 0o111, f.read())
+                    data = re.sub(rb"\.merge_file_[A-Za-z0-9]{6}",
+                                  b".merge_file_RANDOM", f.read())
+                    result[rel] = ("file", os.stat(path).st_mode & 0o111, data)
             elif os.path.isdir(path):
                 result[rel] = ("dir", os.stat(path).st_mode & 0o777)
     return result

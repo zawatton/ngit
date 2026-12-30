@@ -22,6 +22,8 @@ In a sparse checkout git leaves them there whatever the patterns say.")
 
 (defvar ngit-octopus-resolve-helper nil
   "Non-nil when running the standalone merge-resolve strategy helper.")
+(defvar ngit-octopus-no-conflict-object nil
+  "When non-nil, leave merge-one-file conflict markers out of the object store.")
 
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
@@ -438,18 +440,20 @@ says that the script fails without writing the file."
                                       (and style (intern style))))))
                 (setq text (car merged) ret (cdr merged))))))
         (when (or (/= ret 0) (not base)) (setq message "content conflict" ret 1))
+        (unless (= om tm)
+          (setq message (concat (if message (concat message ", ") "")
+                                (format "permissions conflict: %o->%o,%o"
+                                        (if base (aref base 2) 0) om tm))
+                ret 1))
         (let ((entry (if text
-                         (ngit-octopus--blob-entry path om (ngit-write-object repo "blob" text))
+                         (and (not (and ngit-octopus-no-conflict-object (/= ret 0)))
+                              (ngit-octopus--blob-entry
+                               path om (ngit-write-object repo "blob" text)))
                        keep)))
-          (unless (= om tm)
-            (setq message (concat (if message (concat message ", ") "")
-                                  (format "permissions conflict: %o->%o,%o"
-                                          (if base (aref base 2) 0) om tm))
-                  ret 1))
           (if (= ret 0)
-              (list t entry)
+              (list t entry nil text)
             (ngit-octopus--error "%s in %s" message path)
-            (list nil entry))))))))
+            (list nil entry t text))))))))
 
 (defun ngit-octopus--check (repo index original table unmerged)
   "Refuse like `read-tree -u' when TABLE or UNMERGED would lose a local file."
