@@ -516,6 +516,15 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
         (unless (ngit-merge--same e prev)
           (push e writes)))
       (setq i (1+ i))))
+    ;; Recursive stages a modify/delete conflict even if its worktree image
+    ;; keeps our blob. Refuse a local edit before installing any paths.
+    (when ngit-merge-recursive-order
+      (dolist (path (plist-get result :conflicts))
+        (let ((entry (ngit-index-lookup old path)))
+          (when (and entry
+                     (ngit-merge--same entry (ngit-index-lookup image path))
+                     (not (ngit--switch-worktree-clean-p repo index entry)))
+            (push path local)))))
     ;; A conflicted path is written out even when it was outside the
     ;; checkout and the result keeps our version of it.  One that was
     ;; checked out there against the patterns goes away instead, as in git.
