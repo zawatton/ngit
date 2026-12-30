@@ -308,7 +308,8 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
         (ngit--emit (if squash "Already up to date. (nothing to squash)\n" "Already up to date.\n")))
       (ngit--merge-nothing-to-do repo)
       0)
-     ((not (ngit-merge-base--octopus repo (mapcar #'ngit-commit (cons head remotes))))
+     ((and (not (plist-get options :unrelated))
+           (not (ngit-merge-base--octopus repo (mapcar #'ngit-commit (cons head remotes)))))
       (ngit--die "fatal: refusing to merge unrelated histories"))
      ((and (not (cdr heads)) (not (eq ff 'no)) (nth 1 reduced)
            ;; ours never fast-forwards on its own.

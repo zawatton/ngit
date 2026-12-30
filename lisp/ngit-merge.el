@@ -650,6 +650,13 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (when (stringp value)
           (ngit-cli--split-config-command value (format "fatal: Bad %s string" key)))))))
 
+(defun ngit-merge--require-signature (repo hex)
+  "Check the signature requirement for an incoming commit HEX."
+  (let ((headers (ngit-parse-commit (cdr (ngit-read-object repo (ngit-unhex hex))))))
+    (if (or (ngit-header headers "gpgsig") (ngit-header headers "gpgsig-sha256"))
+        (ngit--die "error: merge signature verification is not supported")
+      (ngit--die "fatal: Commit %s does not have a GPG signature." (ngit-abbrev repo hex)))))
+
 (defun ngit-cmd-merge (repo args)
   (let ((quiet nil) (messages nil) (ff 'yes) (ff-no-ff-explicit nil)
         (squash nil) (no-commit nil)
@@ -658,6 +665,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
         (no-verify nil) (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
         (strategy nil) (strategies nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil)
+        (verify-signatures (ngit-config-bool repo "merge.verifySignatures" nil))
         (verbosity (ngit-config-int repo "merge.verbosity" 2)))
     (when (equal args '("-h")) (ngit--option-help "merge"))
     (unless (ngit-repo-toplevel repo)
@@ -748,6 +756,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
            ((string= a "--continue") (setq continue t))
            ((string= a "--no-verify") (setq no-verify t))
            ((string= a "--verify") (setq no-verify nil))
+           ((string= a "--verify-signatures") (setq verify-signatures t))
+           ((string= a "--no-verify-signatures") (setq verify-signatures nil))
            ((string= a "--rerere-autoupdate") (setq rerere t))
            ((string= a "--no-rerere-autoupdate") (setq rerere 'no))
            ((string= a "--no-edit") (setq edit nil))
@@ -831,8 +841,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (_ (when (and heads (car heads) (not (getenv "GIT_REFLOG_ACTION")))
                   (setq action (ngit-octopus-action heads))))
              (_ (when (and heads (= (length (car heads)) 1)
-                           (or (member strategy '(nil "ort" "recursive" "resolve" "subtree"))
-                               (equal strategies '("octopus"))))
+                           (member strategy '(nil "ort" "recursive" "resolve" "octopus" "subtree")))
                   ;; One head remains, so this is an ordinary merge.
                   (let ((only (car (car heads))))
                     (setq name (aref only 0) titled (nth 2 heads) heads nil))))
@@ -860,6 +869,13 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (bases (and head remote
                          (ngit-merge-bases repo (ngit-commit head) (list (ngit-commit remote)))))
              (ours (ngit--switch-tree repo head)) (theirs (and remote (ngit--switch-tree repo remote))))
+        (when verify-signatures
+          (if heads
+              (dolist (incoming (car heads))
+                (ngit-merge--require-signature repo (aref incoming 1)))
+            (when (and remote (not (equal head remote))
+                       (not (and (= (length bases) 1) (equal remote (ngit--c-hex (car bases))))))
+              (ngit-merge--require-signature repo remote))))
         (ngit-hook-setenv "GIT_REFLOG_ACTION" action)
         (when head (ngit--merge-orig-head repo head))
         (setq ngit-merge--signoff signoff
@@ -876,7 +892,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
            (list :strategy strategy :ff ff :squash squash :no-commit no-commit
                  :messages messages :log-count log-count :cleanup cleanup :edit edit
                  :into-name into-name :stat stat :quiet quiet :no-verify no-verify
-                 :rerere rerere :action action :name name :strategies strategies)))
+                 :rerere rerere :unrelated unrelated :action action :name name
+                 :strategies strategies)))
          ((null head)
           (when squash (ngit--die "fatal: Squash commit into empty head not supported yet"))
           (when (eq ff 'no)
