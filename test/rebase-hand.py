@@ -111,6 +111,11 @@ clean topic extra
     yield Case("rebase", "backend precedence for conflicting empty controls", "topic",
                ("rebase --apply --no-keep-empty --keep-empty clean",
                 "rebase --apply --keep-empty --no-keep-empty --empty=drop clean"))
+    for backend in ("apply", "merge"):
+        yield Case("rebase", f"exec rescheduling with {backend} backend", "topic",
+                   (f"-c rebase.backend={backend} rebase --reschedule-failed-exec clean",))
+    yield Case("rebase", "exec rescheduling with an invalid upstream", "topic",
+               ("rebase --reschedule-failed-exec absent-upstream",))
     for flag in ("", "-q"):
         yield Case("rebase", f"apply rewind refused {flag or 'normal'}", "apply-untracked",
                    (f"rebase --apply -n -f {flag} clean topic", "status --short"))
