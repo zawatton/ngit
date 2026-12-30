@@ -86,11 +86,18 @@
 
 (defun ngit-status-am (repo)
   "Print the in-progress am status and advice."
-  (ngit--emit "You are in the middle of an am session.\n")
-  (when (ngit-config-bool repo "advice.statusHints" t)
-    (ngit--emit "  (fix conflicts and then run \"git am --continue\")\n"
-                "  (use \"git am --skip\" to skip this patch)\n"
-                "  (use \"git am --abort\" to restore the original branch)\n"))
-  (ngit--emit "\n"))
+  (let* ((patch (expand-file-name "rebase-apply/patch" (ngit-repo-gitdir repo)))
+         (empty (and (file-exists-p patch) (zerop (ngit-native-file-size patch)))))
+    (ngit--emit "You are in the middle of an am session.\n")
+    (when empty
+      (ngit--emit "The current patch is empty.\n"))
+    (when (ngit-config-bool repo "advice.statusHints" t)
+      (unless empty
+        (ngit--emit "  (fix conflicts and then run \"git am --continue\")\n"))
+      (ngit--emit "  (use \"git am --skip\" to skip this patch)\n")
+      (when empty
+        (ngit--emit "  (use \"git am --allow-empty\" to record this patch as an empty commit)\n"))
+      (ngit--emit "  (use \"git am --abort\" to restore the original branch)\n"))
+    (ngit--emit "\n")))
 
 (provide 'ngit-status-operation)

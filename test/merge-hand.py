@@ -60,6 +60,17 @@ def fixture(root, name):
     if name == "empty":
         return repo
 
+    if name == "am-empty-patch":
+        git(repo, "commit", "-qm", "base", "--allow-empty")
+        git(repo, "commit", "-qm", "empty change", "--allow-empty")
+        mail = git(repo, "format-patch", "-1", "--always", "--stdout")
+        git(repo, "reset", "--hard", "HEAD^")
+        packet = repo / ".git" / "empty.mail"
+        packet.write_bytes(mail)
+        git(repo, "am", str(packet), allow=(128,))
+        packet.unlink()
+        return repo
+
     if name == "subtree-marker-paths":
         write(repo, "a", b"only base and side\n")
         write(repo, "café", b"shared root file\n")
@@ -824,6 +835,9 @@ def cases():
                ("merge", "--no-edit", "side"))
     yield Case("tree-subtree-scores-shared-directory", "subtree-with-shared-directory",
                ("merge-tree", "-Xsubtree=dir", "--merge-base=base", "main", "side"))
+    yield Case("am-empty-patch-status", "am-empty-patch", ("status",))
+    yield Case("am-empty-patch-status-without-hints", "am-empty-patch",
+               ("-c", "advice.statusHints=false", "status"))
     yield Case("merge-subtree-marker-paths", "subtree-marker-paths",
                ("-c", "merge.conflictStyle=diff3", "merge-subtree", "base", "--", "HEAD", "side"),
                (("update-index", "--refresh"),))
