@@ -219,7 +219,8 @@ networking disabled and image pulls disabled.
   Merge todo labels, commands and subjects are assembled as bytes.
   Linear pick subjects use UTF-8. Autosquash targets and recreated merges
   use the repository's configured output encoding.
-  Apply backend option conflicts are checked before upstream and
+  Revision option combinations are checked before the value of
+  =--whitespace=. Apply backend option conflicts are checked before upstream and
   worktree validation. The first explicit empty-commit control supplies
   the diagnostic when both forms are given.
   The apply backend queues format-patch messages and uses the mail replay
