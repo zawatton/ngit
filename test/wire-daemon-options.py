@@ -84,6 +84,59 @@ def inetd_query(exe, git, env, options, directory):
                    f"ext::{template} %G/{directory}"], env, b"")
 
 
+def pid_file_result(exe, env, form):
+    pid_path, target = Path("daemon.pid"), Path("pid-target")
+    pid_path.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    if form == "symlink":
+        pid_path.symlink_to(target)
+    if form == "existing":
+        pid_path.write_bytes(b"existing")
+    options = {
+        "new": ["--pid-file=daemon.pid"],
+        "existing": ["--pid-file=daemon.pid"],
+        "symlink": ["--pid-file=daemon.pid"],
+        "split": ["--pid-file", "daemon.pid"],
+        "missing-parent": ["--pid-file=missing/daemon.pid"],
+        "empty": ["--pid-file="],
+        "directory": ["--pid-file=base"],
+    }[form]
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    argv = [exe, "daemon", "--listen=127.0.0.1", f"--port={port}", *options]
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as daemon:
+        pid_bytes = None
+        try:
+            if form in ("new", "existing", "symlink"):
+                for _ in range(250):
+                    if pid_path.exists():
+                        data = pid_path.read_bytes()
+                        if re.fullmatch(rb"[1-9][0-9]*\n", data):
+                            try:
+                                os.kill(int(data), 0)
+                            except ProcessLookupError:
+                                pass
+                            else:
+                                pid_bytes = data
+                                break
+                    if daemon.poll() is not None:
+                        break
+                    time.sleep(0.02)
+                if daemon.poll() is None:
+                    daemon.terminate()
+            stdout, stderr = daemon.communicate(timeout=5)
+        finally:
+            if daemon.poll() is None:
+                daemon.kill()
+
+    def snapshot(path):
+        data = path.read_bytes() if path.exists() else None
+        return path.is_symlink(), b"PID\n" if pid_bytes is not None and data == pid_bytes else data
+
+    return daemon.returncode, stdout, stderr, snapshot(pid_path), snapshot(target)
+
+
 def fixture(git, env):
     commands = [
         ["init", "-q", "-b", "main", "source"],
@@ -300,12 +353,21 @@ def main():
         for reuse in (False, True):
             compare_occupied(f"occupied-{destination}-reuse={reuse}", reuse, destination)
 
+    pid_forms = ("new", "existing", "symlink", "split", "missing-parent", "empty", "directory")
+    for form in pid_forms:
+        compare(f"pid-file-{form}", [pid_file_result(exe, env, form) for exe in (git, ngit)])
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(8)
+        scenario = rng.randrange(9)
+        if scenario == 8:
+            form = rng.choice(pid_forms)
+            compare(f"seed={seed} case=pid-file-{form}",
+                    [pid_file_result(exe, env, form) for exe in (git, ngit)])
+            continue
         if scenario == 7:
             compare_occupied(f"seed={seed} case=occupied-port",
                              rng.choice([False, True]), rng.choice(destinations))
@@ -341,7 +403,7 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases) + 2 * len(destinations)
+    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases) + 2 * len(destinations) + len(pid_forms)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
