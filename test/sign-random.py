@@ -370,15 +370,50 @@ def one(seed, case, ngit, keep):
         run(["git", "--git-dir", remote, "update-ref", "-d", "refs/heads/master"], top, env)
     n = run([ngit, "-C", repos[1]] + args, top, dict(env, NGIT_NO_IMAGE="1"))
     ngit_cert_hook = None
+    ngit_receiver_hook = None
     if command == "push-signed":
         with open(hook_log, encoding="utf-8") as f:
             ngit_cert_hook = f.readlines()[-1].rstrip("\n")
+        # Exercise ngit's receiver with the same signed push.  Keep this as a
+        # separate fresh remote so the ref update has the same precondition.
+        receiver = os.path.join(top, "ngit-receiver.git")
+        init_receiver = ["git", "init", "--bare", "-q"]
+        if object_format == "sha256":
+            init_receiver.append("--object-format=sha256")
+        run(init_receiver + [receiver], top, env)
+        run(["git", "--git-dir", receiver, "config", "receive.certNonceSeed", "test-seed"], top, env)
+        run(["git", "--git-dir", receiver, "config", "gpg.program", signer], top, env)
+        receiver_log = os.path.join(top, "ngit-receiver-hook.log")
+        open(receiver_log, "w", encoding="utf-8").close()
+        receiver_hook = os.path.join(receiver, "hooks", "pre-receive")
+        with open(receiver_hook, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$GIT_PUSH_CERT_STATUS\" \"")
+            f.write("$GIT_PUSH_CERT_SIGNER\" \"$GIT_PUSH_CERT_KEY\" \"")
+            f.write("$GIT_PUSH_CERT_NONCE_STATUS\" >> %s\ncat >/dev/null\n" % shlex.quote(receiver_log))
+        os.chmod(receiver_hook, 0o755)
+        wrapper = os.path.join(top, "ngit-receive-pack")
+        with open(wrapper, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexec %s receive-pack \"$@\"\n" % shlex.quote(ngit))
+        os.chmod(wrapper, 0o755)
+        run(["git", "-C", repos[1], "config", "remote.origin.url", receiver], top, env)
+        run(["git", "-C", repos[1], "config", "remote.origin.receivepack", wrapper], top, env)
+        receiver_args = ["push", "--receive-pack=" + wrapper] + args[1:]
+        receiver_push = run(["git", "-C", repos[1]] + receiver_args, top, env)
+        with open(receiver_log, encoding="utf-8") as f:
+            receiver_lines = f.readlines()
+            ngit_receiver_hook = receiver_lines[-1].rstrip("\n") if receiver_lines else ""
+        if receiver_push[0] != 0:
+            print("seed %d case %d: ngit receiver push failed: %r" % (seed, case, receiver_push))
+        elif not receiver_lines:
+            print("seed %d case %d: receiver hook did not run: %r" %
+                  (seed, case, receiver_push))
     if agent_env:
         subprocess.run(["ssh-agent", "-k"], cwd=top, env=agent_env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=10)
     left, right = snapshot(repos[0]), snapshot(repos[1])
-    if g != n or left != right or git_cert_hook != ngit_cert_hook:
+    if (g != n or left != right or git_cert_hook != ngit_cert_hook or
+            (command == "push-signed" and ngit_cert_hook != ngit_receiver_hook)):
         print("seed %d case %d: %r" % (seed, case, args))
         for label, value in (("git", g), ("ngit", n)):
             print("%s status=%d stdout=%r stderr=%r" % (label, value[0], value[1], value[2]))
@@ -390,6 +425,9 @@ def one(seed, case, ngit, keep):
                     print("  git=%r ngit=%r" % (left.get(path), right.get(path)))
         if git_cert_hook != ngit_cert_hook:
             print("push certificate hook differs: git=%r ngit=%r" % (git_cert_hook, ngit_cert_hook))
+        if command == "push-signed" and ngit_cert_hook != ngit_receiver_hook:
+            print("ngit receiver hook differs: sender=%r receiver=%r" %
+                  (ngit_cert_hook, ngit_receiver_hook))
         if keep:
             print("kept %s" % top)
         return False, top
