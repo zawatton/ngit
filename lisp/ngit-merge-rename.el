@@ -250,6 +250,15 @@ consume a source even when two different sources meet at one destination."
                        (inner (ngit-merge-rename--merged repo d b o th ol tl depth t)))
                   (aset dest (if od 2 3) (ngit-merge--copy (car inner) d))
                   (aset dest (if od 3 2) collision)
+                  (when (and ngit-merge-recursive-order o th
+                             (not (or replacement-o replacement-th))
+                             (not (ngit-merge--same (car inner) collision)))
+                    (aset dest 7 'rename-add)
+                    (aset dest 6
+                          (cons (concat "CONFLICT (rename/add): Rename " s "->" d
+                                        " in " (if od ol tl) ".  Added " d " in " (if od tl ol))
+                                (when (nth 2 inner)
+                                  (list (concat "Auto-merging version of " d " from " s))))))
                   (unless (or (and o th) replacement-o replacement-th)
                     (aset dest 7 'path-conflict)
                     (aset dest 6

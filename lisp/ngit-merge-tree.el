@@ -325,7 +325,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
             (when (and ngit-merge-recursive-order (zerop depth) clean (not (aref rec 5)))
               (push (ngit--resolve-undo-record path (vector nil b o th)) resolve-undo))
             (let ((progress (nth 2 content))
-                  (conflict (unless clean
+                  (conflict (unless (or clean (eq (aref rec 7) 'rename-add))
                               (list (concat "CONFLICT (" (if b "content" "add/add")
                                             "): Merge conflict in " path)))))
               (aset rec 6
