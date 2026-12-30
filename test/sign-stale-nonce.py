@@ -122,7 +122,7 @@ def main():
             hook_log = os.path.join(root, "%s-%d-hook.log" % (receiver, slop))
             hook = os.path.join(remote, "hooks", "pre-receive")
             with open(hook, "w", encoding="utf-8") as stream:
-                stream.write("#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$GIT_PUSH_CERT_STATUS\" \"$GIT_PUSH_CERT_NONCE_STATUS\" \"$GIT_PUSH_CERT_NONCE_SLOP\" \"$GIT_PUSH_CERT_NONCE\" > "
+                stream.write("#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"$GIT_PUSH_CERT_STATUS\" \"$GIT_PUSH_CERT_NONCE_STATUS\" \"$GIT_PUSH_CERT_NONCE_SLOP\" \"$GIT_PUSH_CERT_NONCE\" \"$(git config receive.certNonceSlop)\" > "
                              + repr(hook_log) + "\ngit cat-file blob \"$GIT_PUSH_CERT\" >> "
                              + repr(hook_log) + "\ncat >/dev/null\n")
             os.chmod(hook, 0o755)
@@ -158,11 +158,13 @@ def main():
             slop_valid = not hook_slop
             advertised_nonce = open(current_log).read() if os.path.exists(current_log) else ""
             cert_nonce = hook_fields[3] if len(hook_fields) > 3 else ""
-            if hook_status != "BAD" or not slop_valid or cert_nonce != advertised_nonce:
+            config_slop = hook_fields[4] if len(hook_fields) > 4 else ""
+            if (hook_status != "BAD" or not slop_valid or cert_nonce != advertised_nonce
+                    or config_slop != str(slop)):
                 failures += 1
-                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d signature=%s status=%s hook-slop=%s expected=%s got=%s" %
+                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d signature=%s status=%s hook-slop=%s config=%s expected=%s got=%s" %
                       (NONCE_SEED, age, receiver, slop, signature_status,
-                       hook_status, hook_slop, advertised_nonce, cert_nonce))
+                       hook_status, hook_slop, config_slop, advertised_nonce, cert_nonce))
             elif slop > 0:
                 print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d accepted with BAD status" %
                       (NONCE_SEED, age, receiver, slop))
