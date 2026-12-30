@@ -636,10 +636,8 @@ TRIVIAL stops at the first file-level merge."
          (ngit--emit "Already up to date with " name "\n"))
         (t
          (setq ff nil)
-         (unless trivial
-           (if ngit-octopus-resolve-helper
-               (ngit--emit "Trying simple merge.\n")
-             (ngit--emit "Trying simple merge with " name "\n")))
+         (unless (or trivial ngit-octopus-resolve-helper)
+           (ngit--emit "Trying simple merge with " name "\n"))
          (let* ((step (ngit-octopus--read-three
                        table
                        (if ngit-octopus-resolve-helper
@@ -657,6 +655,8 @@ TRIVIAL stops at the first file-level merge."
              (ngit-native-write-stderr "error: Merge requires file-level merging\n")
              (throw 'ngit-octopus 2))
            (ngit-octopus--check repo index original table unmerged)
+           (when (and ngit-octopus-resolve-helper (not trivial))
+             (ngit--emit "Trying simple merge.\n"))
            ;; This round's read-tree takes the files of earlier rounds out
            ;; of a sparse checkout again.
            (setq ngit-octopus--written nil)
