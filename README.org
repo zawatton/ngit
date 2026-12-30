@@ -389,9 +389,8 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
-Dumb HTTP, interactive credential prompts, OAuth, IPv6 sockets for native
-=git://= and HTTP transports and daemon listeners, exact Git daemon log
-formatting, SSH-format push certificates, strategy-specific
+Dumb HTTP, interactive credential prompts, OAuth, IPv6 in the native HTTP
+transport, exact Git daemon log formatting, SSH-format push certificates, strategy-specific
 rename thresholds, custom merge
 drivers, the apply backend of rebase
 (=--apply=, =--whitespace=), the =renormalize= and =subtree= strategy options,
@@ -407,9 +406,14 @@ Partial clone and fetch support object filters. Smart HTTP(S) supports
 packfile URIs, and clone accepts local and HTTP(S) bundle URIs and bundle
 lists. Fetch can run remote and submodule fetches in parallel. In a partial
 clone, =repack -a= combines promisor packs separately and ordinary repack
-packs locally reachable loose objects. Legacy upload-pack uses single
-acknowledgments, so its protocol v0 and v1 capability lists and verbose
-diagnostics can differ from Git's.
+packs locally reachable loose objects.
+
+Native =git://= clients and daemon listeners support IPv4 and IPv6.
+Upload-pack negotiates protocol versions 0, 1 and 2. Upload-archive is
+available directly and over =git://=. Archive sideband packet boundaries
+can differ from Git's, and tar archives of bare tree expressions use the
+invocation time when no =--mtime= is supplied. Parallel remote fetches can
+append their =FETCH_HEAD= entries in different orders.
 
 Pack generation can choose different deltas and object order from Git.
 Pack names and progress statistics reflect the encoded pack. Commands

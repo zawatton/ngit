@@ -214,8 +214,9 @@ networking disabled and image pulls disabled.
   and indexing, repack/gc/prune/pack-refs/reflog, and fsck.
 - =lisp/ngit-remote.el= (init, remotes), =lisp/ngit-transport.el= (smart
   protocol client, fetch/pull/push and clone) with
-  =lisp/ngit-transport-git.el= (git:// client sockets) and
-  =lisp/ngit-daemon.el= (git daemon inetd mode and a worker per accepted connection).
+  =lisp/ngit-transport-git.el= (IPv4 and IPv6 git:// client sockets) and
+  =lisp/ngit-daemon.el= (IPv4 and IPv6 listeners, inetd mode and a worker per
+  accepted connection).
   Daemon repository discovery enforces the configured base even with a relaxed
   fallback and the worker hands the opened repository to the chosen service.
   =ngit-transport-process.el= (local and SSH subprocesses),
@@ -229,11 +230,13 @@ networking disabled and image pulls disabled.
   concurrent fetches through the same transport process interface.
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),
-  =ngit-negotiate.el= (Git's default fetch negotiator),
+  =ngit-negotiate.el= (consecutive, skipping and noop fetch negotiation),
   =ngit-pack-server.el=, =ngit-upload-pack.el=, =ngit-upload-shallow.el=
   and =ngit-receive-pack.el= (the serving side for =git://=, local, and
-  =file://= remotes on Linux). Upload-pack handles v2 discovery and
-  single-request RPCs. Receive-pack quarantines objects before ref
+  =file://= remotes on Linux). Upload-pack handles legacy multi-ACK and
+  protocol v2 discovery, request replay and readiness. The standalone
+  =ngit-upload-archive.el= entry point shares its packet service with the
+  daemon. Receive-pack quarantines objects before ref
   updates and supports OpenPGP push certificates through
   =ngit-push-certificate.el=. =ngit-transport-inline.el= (fetching from a local
   repository in the same process), =ngit-clone-local.el= (linking or
