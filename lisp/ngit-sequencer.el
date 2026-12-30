@@ -2056,11 +2056,13 @@ TODO is the list as it was before LINE was taken from it."
       (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
     ;; --keep-base implies reapplying skipped commits, but Git reports a
     ;; dirty work tree before that implied backend restriction.
-    (unless (and (not control) keep-base (not reapply-explicit)
-                 (not (if (eq autostash 'config)
-                          (ngit-config-bool repo "rebase.autostash" nil)
-                        autostash))
-                 (ngit-rebase-local-changes-p repo))
+    (unless (or (and (not control) keep-base (not reapply-explicit)
+                    (not (if (eq autostash 'config)
+                             (ngit-config-bool repo "rebase.autostash" nil)
+                           autostash))
+                    (ngit-rebase-local-changes-p repo))
+                (and (not control) (null names) (not root)
+                     (eq (ngit-rebase-default-upstream repo) 'missing)))
       (when (eq (ngit-rebase-check-backend
                apply-backend apply-explicit apply-option
                `((reapply . ,reapply)
@@ -2286,7 +2288,10 @@ TODO is the list as it was before LINE was taken from it."
                 (lambda ()
                   (when squash-onto
                     (ngit-rebase-write repo "squash-onto" (concat squash-onto "\n")))
-                  (when quiet (ngit-rebase-write repo "quiet" (if (or interactive rebase-merges (eq empty 'stop)) "" "t\n")))
+                  (when quiet
+                    (ngit-rebase-write repo "quiet"
+                                       (if (or (not apply-backend) interactive rebase-merges
+                                               (eq empty 'stop)) "" "t\n")))
                   (when verbose (ngit-rebase-write repo "verbose" ""))
                   (when signoff (ngit-rebase-write repo "signoff" "--signoff\n"))
                   (when cdate (ngit-rebase-write repo "cdate_is_adate" ""))
@@ -2411,6 +2416,7 @@ TODO is the list as it was before LINE was taken from it."
               (when (and todo-lines (string-match-p "\\`\\(squash\\|fixup\\) " (car todo-lines)))
                 (ngit-rebase-write repo "rewritten-pending"
                                    (concat (ngit-rebase-command-hex (car done)) "\n")))))
+          (ngit-seq-remove repo "REBASE_HEAD")
           (let ((ngit-convert-filter-revision (cons nil base)))
             (ngit--reset-hard repo (ngit-seq-tree repo base) base))
           (ngit--write-ref repo "ORIG_HEAD" original (ngit-resolve-ref repo "ORIG_HEAD") nil)
