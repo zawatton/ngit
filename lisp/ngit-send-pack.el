@@ -74,9 +74,18 @@
         (unless (equal reason "atomic push failed")
           (ngit--emit (if ok "ok " "error ") name (if message (concat " " message) "") "\n"))))))
 
+(defun ngit-send-pack--rpc-refspecs (conn)
+  "Read stateless send-pack refspec packets from CONN up to its first flush."
+  (let ((packet (ngit-tr--read conn)) refspecs)
+    (while (stringp packet)
+      (let ((name (substring packet 0 (string-search "\0" packet))))
+        (push (ngit-tr--chomp name) refspecs))
+      (setq packet (ngit-tr--read conn)))
+    (nreverse refspecs)))
+
 (defun ngit-cmd-send-pack (repo args)
   "Send objects and refs using the transport options in ARGS."
-  (let (options operands stdin all mirror push-option remote-name helper-status)
+  (let (options operands stdin all mirror push-option remote-name helper-status stateless)
     (while args
       (let ((arg (pop args)))
         (when (and (string-prefix-p "--" arg) (not (equal arg "--")))
@@ -86,6 +95,8 @@
          ((equal arg "-h") (ngit-send-pack--usage))
          ((equal arg "--helper-status") (setq helper-status t))
          ((equal arg "--no-helper-status") (setq helper-status nil))
+         ((equal arg "--stateless-rpc") (setq stateless t))
+         ((equal arg "--no-stateless-rpc") (setq stateless nil))
          ((equal arg "--stdin") (setq stdin t))
          ((equal arg "--no-stdin") (setq stdin nil))
          ((equal arg "--remote")
@@ -114,7 +125,12 @@
          (t (push arg operands)))))
     (unless operands (ngit-send-pack--usage t))
     (setq operands (nreverse operands))
-    (let* ((refspecs (append (cdr operands) (when stdin (ngit-tr--stdin-ref-lines t))))
+    (let* ((ngit-tr--send-pack-rpc
+            (when stateless (vector 'ngit-transport 0 1 0 nil nil nil nil nil nil)))
+           (refspecs (append (cdr operands)
+                            (when stdin
+                              (if stateless (ngit-send-pack--rpc-refspecs ngit-tr--send-pack-rpc)
+                                (ngit-tr--stdin-ref-lines t)))))
            (ngit-tr--send-pack-mode t)
            (ngit-tr--send-pack-remote remote-name)
            (ngit-tr--send-pack-status (and helper-status #'ngit-send-pack--helper-status)))
@@ -131,6 +147,7 @@
             (ngit--die "fatal: Destination %s is not a uri for %s" (car operands) remote-name))))
       (unless (or all mirror refspecs)
         (setq refspecs '(":")))
+      (when stateless (aset ngit-tr--send-pack-rpc 9 t))
       (let ((status (ngit-cmd-push
                      repo (append (unless push-option '("--no-push-option"))
                                   (nreverse options) (list "--" (car operands)) refspecs))))

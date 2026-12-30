@@ -548,12 +548,13 @@ An EOF after a partial result signals an error unless ALLOW-TRUNCATED-EOF."
                         done count))))
           (nl-ffi-memory-release owner)))))))
 
-(defun ngit-transport-send-file (conn path)
-  "Stream PATH to CONN without constructing one whole-file Lisp string."
-  (let ((size (ngit-native-file-size path)) (offset 0) (chunk (* 64 1024)))
+(defun ngit-transport-send-file (conn path &optional wrap chunk-size)
+  "Stream PATH to CONN in chunks of at most CHUNK-SIZE bytes.
+If WRAP is supplied, apply it to each chunk before writing."
+  (let ((size (ngit-native-file-size path)) (offset 0) (chunk (or chunk-size (* 64 1024))))
     (while (< offset size)
       (let ((bytes (ngit-native-read-bytes path offset (min chunk (- size offset)))))
-        (ngit-transport-write conn bytes)
+        (ngit-transport-write conn (if wrap (funcall wrap bytes) bytes))
         (setq offset (+ offset (length bytes)))))
     offset))
 

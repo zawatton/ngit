@@ -321,12 +321,20 @@ With STRIP-CR, strip the CR in CRLF line endings."
       (ngit--die "fatal: protocol error: truncated receive-pack status"))
     (nreverse lines)))
 
-(defun ngit-tr--push-report (conn sideband)
-  "Read a push status report, forwarding receive-pack SIDEBAND output."
+(defun ngit-tr--push-report (conn sideband &optional stateless)
+  "Read a push status report, forwarding receive-pack SIDEBAND output.
+STATELESS selects send-pack's RPC diagnostic wording."
   (if (not sideband) (ngit-tr--lines conn)
     (let (packet primary remote done)
       (while (not done)
-        (setq packet (ngit-tr--read conn))
+        (setq packet
+              (condition-case failure
+                  (ngit-tr--read conn)
+                (ngit-fatal
+                 (when (and stateless (aref conn 5))
+                   (ngit-native-write-stderr
+                    "send-pack: unexpected disconnect while reading sideband packet\n"))
+                 (signal (car failure) (cdr failure)))))
         (cond
          ((memq packet '(flush response-end)) (setq done t))
          ((eq packet 'delim) nil)
@@ -335,6 +343,9 @@ With STRIP-CR, strip the CR in CRLF line endings."
             (cond ((= channel 1) (push payload primary))
                   ((= channel 2) (push payload remote))
                   ((= channel 3) (ngit--die "fatal: %s" (ngit--trim-eol payload)))
+                  (stateless
+                   (ngit-native-write-stderr (format "send-pack: protocol error: bad band #%d\n" channel))
+                   (ngit--die "fatal: the remote end hung up unexpectedly"))
                   (t (ngit--die "fatal: protocol error: bad sideband channel")))))))
       (when remote
         (ngit-tr--display-remote-output (apply #'concat (nreverse remote))))
@@ -3074,6 +3085,17 @@ A tag that is only the source of a refspec is still followed, as in git."
   "Non-nil while adapting push transport for the send-pack command.")
 (defvar ngit-tr--send-pack-remote nil
   "Remote used for send-pack tracking updates, when explicitly named.")
+(defvar ngit-tr--send-pack-rpc nil
+  "Standard input and output connection for a stateless send-pack request.")
+
+(defun ngit-tr--send-pack-rpc-write (conn bytes)
+  "Send request BYTES to CONN as outer stateless RPC packets."
+  (let ((position 0) (size (length bytes)))
+    (while (< position size)
+      (let ((end (min size (+ position 65516))))
+        (ngit-transport-write conn (ngit-tr--pkt (substring bytes position end)))
+        (setq position end)))))
+
 (defvar ngit-tr--send-pack-status nil
   "Optional send-pack handler for the receive-pack refs and status records.")
 
@@ -3761,12 +3783,13 @@ REPORTS maps each update to its ordered report-status-v2 option records."
       (unless ngit-tr--send-pack-mode
         (ngit-tr--push-check-sources repo parsed-specs local-refs url))
       (let ((ngit-tr--transport-verbose verbose))
-        (setq conn (ngit-tr--open-service
-                    repo url "git-receive-pack"
-                    (or receive-program
-                        (unless ngit-tr--send-pack-mode
-                          (ngit-config-get repo (concat "remote." remote ".receivepack"))))
-                    "receive-pack")))
+        (setq conn (or ngit-tr--send-pack-rpc
+                       (ngit-tr--open-service
+                        repo url "git-receive-pack"
+                        (or receive-program
+                            (unless ngit-tr--send-pack-mode
+                              (ngit-config-get repo (concat "remote." remote ".receivepack"))))
+                        "receive-pack"))))
       (unwind-protect
           (let* ((adv (ngit-tr--advertise conn t)) (refs (car adv))
                  (caps (nth 1 adv))
@@ -3784,7 +3807,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                        (seq-some (lambda (spec) (member spec '(":" "+:"))) specs))
               (ngit-native-write-stderr
                "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.\n")
-              (when (equal (ngit-transport--protocol url) "file")
+              (when (and (not ngit-tr--send-pack-rpc)
+                         (equal (ngit-transport--protocol url) "file"))
                 (ngit--die "fatal: the remote end hung up unexpectedly")))
             (let ((unsupported
                    (cond ((and atomic (not (member "atomic" caps))) "--atomic push")
@@ -3862,7 +3886,10 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             ;; Atomic preflight rejection closes the connection before any
             ;; request is sent, including the flush packet.
             (unless atomic-rejected
-              (ngit-transport-write conn (apply #'concat (nreverse parts))))
+              (let ((commands (apply #'concat (nreverse parts))))
+                (if ngit-tr--send-pack-rpc
+                    (when sent (ngit-tr--send-pack-rpc-write conn commands))
+                  (ngit-transport-write conn commands))))
             (setq started t)
             (when wants
               ;; An autoload would read the source file.
@@ -3883,19 +3910,29 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                          (sha nil) path)
                     (setq sha (ngit-pack-write repo reachable base 0 0 t 'stream)
                           path (concat base "-" sha ".pack"))
-                    (unwind-protect (ngit-transport-send-file conn path)
+                    (unwind-protect (ngit-transport-send-file conn path (and ngit-tr--send-pack-rpc #'ngit-tr--pkt)
+                                                    (and ngit-tr--send-pack-rpc 65516))
                       (ngit-native-close path)
                       (ngit-delete-file path))))))
-            (ngit-tr--finish-write conn)
+            (if ngit-tr--send-pack-rpc
+                (ngit-transport-write conn "0000")
+              (ngit-tr--finish-write conn))
             (when sent
-              (let* ((report (ngit-tr--push-report conn sideband))
+              (let* ((complete nil)
+                     (report
+                      (unwind-protect
+                          (prog1 (ngit-tr--push-report conn sideband ngit-tr--send-pack-rpc)
+                            (setq complete t))
+                        (when (and ngit-tr--send-pack-rpc (or complete ngit-tr--send-pack-status))
+                          (ngit-transport-write conn "0000"))))
                      (status (ngit-tr--push-status report updates)))
                 (setq transport-failed (car status) failed (or failed transport-failed)
                       unpacked (equal (car report) "unpack ok")
                       reports (nth 1 status))))
-            (let ((status (ngit-tr--close conn)))
-              (unless (or atomic-rejected (= status 0))
-                (ngit--die-with 1 "error: remote transport failed")))
+            (unless ngit-tr--send-pack-rpc
+              (let ((status (ngit-tr--close conn)))
+                (unless (or atomic-rejected (= status 0))
+                  (ngit--die-with 1 "error: remote transport failed"))))
             (dolist (u updates)
               (dolist (report (or (and reports (gethash u reports)) '(nil)))
                 (let* ((ref (or (and report (aref report 0)) (aref u 1)))
@@ -3990,10 +4027,11 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                 (ngit-native-write-stderr (concat "error: failed to push some refs to '" (ngit-tr--display-url url) "'\n"))
                 (ngit-tr--push-advice repo updates branch)))
             (if failed 1 0))
-        (unless (or started abort-request (eq (aref conn 9) 'failed))
-          (ngit-transport-write conn "0000"))
-        (ngit-tr--finish-write conn)
-        (ngit-tr--close conn)))))
+        (unless ngit-tr--send-pack-rpc
+          (unless (or started abort-request (eq (aref conn 9) 'failed))
+            (ngit-transport-write conn "0000"))
+          (ngit-tr--finish-write conn)
+          (ngit-tr--close conn))))))
 
 (provide 'ngit-transport)
 ;;; ngit-transport.el ends here
