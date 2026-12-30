@@ -389,6 +389,7 @@ def main(mode):
                     reset()
                     git("--git-dir="+str(remote),"update-ref","refs/heads/to-delete",oid)
                 pair("HTTPS delete",args+["--delete","to-delete"],deletion)
+                pair("verbose HTTPS delete", args + ["-v", "--delete", "to-delete"], deletion)
                 def raced():
                     reset()
                     def advance():
