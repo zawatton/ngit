@@ -409,6 +409,37 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def unsupported_filter_rounds_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    address = (Path(root) / "repo.git").as_uri()
+    clients = [os.path.join(root, name) for name in ("filter-ref", "filter-ngit")]
+    depth = ["--depth=1"] if rng.choice([True, False]) else []
+    work = os.path.join(root, "work")
+    for client in clients:
+        run([git, "clone", "--quiet", *depth, address, client], env).check_returncode()
+    divergent = rng.choice([True, False])
+    if divergent:
+        run([git, "-C", work, "switch", "--quiet", "--orphan", "unrelated"], env).check_returncode()
+        run([git, "-C", work, "commit", "--allow-empty", "-qm", "unrelated"], env).check_returncode()
+    run([git, "-C", work, "push", "--quiet", address, f"+HEAD:refs/heads/{branch}"],
+        env).check_returncode()
+    protocol = rng.choice([1, 2, 2])
+    algorithm = rng.choice(["consecutive", "skipping", "noop"])
+    outcomes = []
+    for executable, client in zip((git, ngit), clients):
+        result = run([executable, "-c", f"protocol.version={protocol}",
+                      "-c", f"fetch.negotiationAlgorithm={algorithm}", "fetch", "-q",
+                      "--filter=blob:none", "origin", branch], env, cwd=client)
+        outcomes.append((result.returncode, result.stdout, result.stderr,
+                         directory_snapshot(client), object_inventory(ngit, git, client, home)))
+    expected, actual = outcomes
+    return (expected == actual,
+            f"unsupported filter protocol={protocol} algorithm={algorithm!r} "
+            f"divergent={divergent} shallow={bool(depth)} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"files_equal={expected[3] == actual[3]} objects_equal={expected[4] == actual[4]}",
+            "fetch-unsupported-filter-rounds")
+
+
 def upload_v2_ready_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home, GIT_PROTOCOL="version=2")
     work = os.path.join(root, "work")
@@ -1632,6 +1663,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 223 == 0:
+            return unsupported_filter_rounds_case(root, branch, rng, ngit, git, home)
         if seed % 211 == 0:
             return upload_v2_ready_case(root, branch, rng, ngit, git, home)
         if seed % 199 == 0:
