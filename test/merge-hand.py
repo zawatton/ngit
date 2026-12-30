@@ -115,6 +115,23 @@ def fixture(root, name):
         git(repo, "commit", "-qam", "rename and modify")
         return repo
 
+    if name == "am-fallback-cwd":
+        lines = [f"line {i}\n".encode() for i in range(20)]
+        write(repo, "original/file", b"".join(lines))
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "patch base")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-qc", "side")
+        write(repo, "original/file", b"".join(lines[:4] + [b"side\n"] + lines[5:]))
+        git(repo, "commit", "-qam", "side edit")
+        (repo / "destination").mkdir()
+        git(repo, "mv", "original/file", "destination/file")
+        git(repo, "commit", "-qm", "move file")
+        git(repo, "switch", "-q", "main")
+        write(repo, "original/file", b"".join(lines[:1] + [b"ours\n"] + lines[2:]))
+        git(repo, "commit", "-qam", "nearby main edit")
+        return repo
+
     if name == "am-resolve-undo":
         path = "sub/café"
         data = b"".join(f"line {i}\n".encode() for i in range(20))
@@ -529,6 +546,8 @@ def cases():
                ("-c", "advice.resolveConflict=false", "merge", "HEAD", "HEAD"))
     yield Case("merge-refuse-dirty-delete", "dirty-delete",
                ("merge", "-s", "recursive", "delete"))
+    yield Case("am-fallback-then-rename", "am-fallback-cwd", ("am", "-3"),
+               subdirectory="original", stdin=b"@patch:side@")
     yield Case("am-record-resolve-undo", "am-resolve-undo",
                ("am", "-3"), stdin=b"@patch:side@")
     yield Case("recursive-record-resolve-undo", "am-resolve-undo",
