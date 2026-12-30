@@ -1078,6 +1078,8 @@ The HTTP walker cases set =http.maxRequests=1= so background download
 completion order does not affect the verbose comparison. The HTTP peer
 tester also compares the loopback server's request log. Set =SHOW= and
 =CHARS= to control how many mismatches and how much of each to print.
+The smart HTTP discovery tests also compare fetch with and without
+matching refs across both directions of a static remote hash mismatch.
 See [[file:http-peer-compatibility.md][the peer comparison report]] for the
 acceptance seed ranges. On Linux containers that do not reap orphaned
 children, run the test driver under a child subreaper and check the process

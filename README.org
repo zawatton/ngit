@@ -302,7 +302,8 @@ are requested through =GIT_ASKPASS=, =core.askPass=, =SSH_ASKPASS=, or the
 controlling terminal on Linux. Set =GIT_TERMINAL_PROMPT=0= to disable
 terminal prompts. HTTP normally sends URL credentials after an authentication
 challenge. Set =http.proactiveAuth= to =basic= to send Basic credentials on
-the first request. =credential-store= writes owner-only files, and
+the first request. When a redirect changes hosts, authentication uses the
+target's own credentials. =credential-store= writes owner-only files, and
 =credential-cache= provides an expiring Unix socket cache compatible
 with Git's daemon. If an erase request supplies a password or opaque
 credential, it removes only a matching secret. The helper protocol
@@ -325,7 +326,9 @@ by default.
 
 =clone=, =fetch=, and =ls-remote= can also read static HTTP repositories
 published with =git update-server-info=. The dumb HTTP walker reads loose
-objects, packs, and alternates. Set =http.followRedirects=true= to enable
+objects, packs, and alternates. When the advertised objects use another
+hash format, a fetch with no matching refs succeeds without downloading
+objects. Set =http.followRedirects=true= to enable
 alternates. =http-fetch= accepts object names or a list of objects and
 optional destination refs on stdin. Loose downloads retain their original
 compressed bytes after verification. A named pack download is verified before
