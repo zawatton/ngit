@@ -1174,6 +1174,8 @@ TODO is the list as it was before LINE was taken from it."
     (condition-case err
         (funcall step)
       (ngit-fatal
+       (when (and (boundp 'ngit-sign--config-error) ngit-sign--config-error)
+         (signal (car err) (cdr err)))
        (unless (and (equal head (ngit-resolve-ref repo "HEAD"))
                     (equal staged (ngit-diff-tree-index repo (ngit-seq-tree repo head))))
          (signal (car err) (cdr err)))

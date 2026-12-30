@@ -8,6 +8,7 @@
 
 (defvar ngit-sign--rebase-line nil)
 (defvar ngit-hash-name)
+(defvar ngit-sign--config-error nil)
 
 (defun ngit-sign--validate-min-trust (repo)
   "Reject an invalid `gpg.minTrustLevel' value in REPO."
@@ -26,9 +27,29 @@
                                     (downcase entry))
                 (throw 'found line))
               (setq line (1+ line)))))
+        (setq ngit-sign--config-error t)
         (ngit--die-with
          128 (format "error: invalid value for 'gpg.mintrustlevel': '%s'\nfatal: bad config variable 'gpg.mintrustlevel' in file '.git/config' at line %d"
                      minimum line))))))
+
+(defun ngit-sign--validate-format (repo)
+  "Reject an unsupported signature format configured in REPO."
+  (let ((format (ngit-config-get repo "gpg.format")))
+    (when (and format (not (member (downcase format) '("openpgp" "x509" "ssh"))))
+      (let* ((file (expand-file-name "config" (ngit-repo-commondir repo)))
+             (text (and (file-exists-p file)
+                        (ngit-native-read-bytes file 0 (ngit-native-file-size file))))
+             (line 1))
+        (when text
+          (catch 'found
+            (dolist (entry (split-string text "\n"))
+              (when (string-match-p "^[ \t]*format[ \t]*=" (downcase entry))
+                (throw 'found line))
+              (setq line (1+ line)))))
+        (setq ngit-sign--config-error t)
+        (ngit--die-with
+         128 (format "error: invalid value for 'gpg.format': '%s'\nfatal: bad config variable 'gpg.format' in file '.git/config' at line %d"
+                     format line))))))
 
 (defun ngit-sign--failure (status-text &optional kind)
   "Report a signing failure using the captured signer STATUS-TEXT."
@@ -36,12 +57,20 @@
                        "ngit-sign: 1: exec: \\(.*\\): not found" status-text)
                       (match-string 1 status-text)))
         (agent-missing (string-match-p
-                        "Couldn't load public key \\(?:key::\\)?ssh-" status-text)))
+                        "Couldn't load public key \\(?:key::\\)?ssh-" status-text))
+        (key-missing (and (string-match
+                           "Couldn't load public key \\(.*\\): No such file or directory"
+                           status-text)
+                          (match-string 1 status-text))))
     (cond
      (missing
         (ngit-native-write-stderr
          (format "fatal: cannot exec '%s': No such file or directory\nerror: \n" missing)))
      (agent-missing (ngit-native-write-stderr "error: Couldn't get agent socket?\n\n"))
+     (key-missing
+      (ngit-native-write-stderr
+       (format "error: Couldn't load public key %s: No such file or directory?\n\n"
+               key-missing)))
      (t
       (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
       (ngit-native-write-stderr (if (string-empty-p status-text)
@@ -93,6 +122,7 @@
 (defun ngit-sign--gpg (repo payload &optional key kind)
   "Return an OpenPGP detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
+  (ngit-sign--validate-format repo)
   (ngit-sign--validate-min-trust repo)
   (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
          (program (or (ngit-config-get repo (concat "gpg." format ".program"))

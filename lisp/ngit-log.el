@@ -4193,7 +4193,14 @@ cmd_whatchanged).")
                   (ngit-graph-show-oneline)))
               (when show-signature
                 (require 'ngit-verify-sign)
-                (ngit--emit (ngit-sign--show-commit repo hex)))
+                (let ((signature (ngit-sign--show-commit repo hex)))
+                  (when signature
+                    (if ngit--graph
+                        (ngit--emit
+                         (replace-regexp-in-string
+                          "\n" (concat "\n" (ngit--g-padding-line))
+                          signature t t))
+                      (ngit--emit signature)))))
               (when (and reflog (not user) (not (memq pretty '(email mboxrd))))
                 (ngit-reflog--print repo pretty date-mode))
               (unless (and reflog (eq pretty 'oneline))

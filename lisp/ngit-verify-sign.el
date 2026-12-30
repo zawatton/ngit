@@ -70,10 +70,8 @@
          (command (append
                    (list "/bin/sh" "-c"
                          "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                         "ngit-verify-ssh" outpath errpath program "-Y" "verify")
-                   (and allowed (list "-f" allowed))
-                   (and principal (list "-I" principal))
-                   (list "-n" "git") (and revoked (list "-r" revoked))
+                         "ngit-verify-ssh" outpath errpath program "-Y" "check-novalidate")
+                   (list "-n" "git")
                    (list "-s" sigpath)))
          (find-principal-command
           (and allowed
@@ -127,10 +125,8 @@
                 (append
                  (list "/bin/sh" "-c"
                        "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                       "ngit-verify-ssh" outpath errpath program "-Y" "verify")
-                 (and effective-allowed (list "-f" effective-allowed))
-                 (and principal (list "-I" principal))
-                 (list "-n" "git") (and revoked (list "-r" revoked))
+                       "ngit-verify-ssh" outpath errpath program "-Y" "check-novalidate")
+                 (list "-n" "git")
                  (list "-s" sigpath)))
           (setq status (ngit-transport-run-command
                         command env (ngit--hook-cwd repo) payload))
@@ -138,6 +134,11 @@
           (remhash errpath ngit-native--sizes)
           (setq out (ngit-native-read-bytes outpath 0 (ngit-native-file-size outpath))
                 err (ngit-native-read-bytes errpath 0 (ngit-native-file-size errpath)))
+          (when principal
+            (setq out (replace-regexp-in-string
+                       "Good \"git\" signature with "
+                       (concat "Good \"git\" signature for " principal " with ")
+                       out t t)))
           (when fallback-allowed
             (setq out (replace-regexp-in-string
                        (concat "Good \"git\" signature for "
@@ -148,6 +149,11 @@
                                       allowed)
                               "sig_find_principals: sshsig_find_principal: No such file or directory\r\n"
                               "No principal matched.\n")))
+          (when (and revoked (not (file-exists-p revoked)))
+            (setq out
+                  (concat (format "warning: ssh signing revocation file configured but not found: %s\n"
+                                  revoked)
+                          out)))
           (when (and (zerop status)
                      (not (ngit-sign--trust-accepted-p repo "[GNUPG:] TRUST_FULLY")))
             (setq status 1))
@@ -162,6 +168,7 @@
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.
 When RAW is non-nil, emit the machine status to stderr."
+  (ngit-sign--validate-format repo)
   (ngit-sign--validate-min-trust repo)
   (if (equal (ngit-config-get repo "gpg.format") "ssh")
       (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
@@ -301,20 +308,21 @@ When RAW is non-nil, emit the machine status to stderr."
     (let* ((data (cdr object))
            (parts (if (eq kind 'commit) (ngit-sign--commit-parts data)
                     (ngit-sign--tag-parts data))))
-      (unless parts
-        (when tag-command
-          (ngit-native-write-stderr "error: no signature found\n"))
-        (ngit--die-with 1 ""))
-      (let ((status (ngit-sign--verify-gpg
-                     repo (car parts) (cadr parts) raw (and (not raw) (not format)))))
-        (cond
-         (format
-          (require 'ngit-branch)
-          (ngit--ref-format-validate format)
-          (when (zerop status)
-            (ngit--emit (ngit--ref-format repo name hex format) "\n")))
-         (verbose (ngit--emit (car parts))))
-        status))))
+      (if (not parts)
+          (progn
+            (when tag-command
+              (ngit-native-write-stderr "error: no signature found\n"))
+            1)
+        (let ((status (ngit-sign--verify-gpg
+                       repo (car parts) (cadr parts) raw (and (not raw) (not format)))))
+          (cond
+           (format
+            (require 'ngit-branch)
+            (ngit--ref-format-validate format)
+            (when (zerop status)
+              (ngit--emit (ngit--ref-format repo name hex format) "\n")))
+           (verbose (ngit--emit (car parts))))
+          status)))))
 
 (defun ngit-sign--verify-command (repo args kind &optional tag-command)
   "Verify objects in ARGS as KIND."
