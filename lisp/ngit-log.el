@@ -4195,12 +4195,14 @@ cmd_whatchanged).")
                 (require 'ngit-verify-sign)
                 (let ((signature (ngit-sign--show-commit repo hex)))
                   (when signature
-                    (if ngit--graph
-                        (ngit--emit
-                         (replace-regexp-in-string
-                          "\n" (concat "\n" (ngit--g-padding-line))
-                          signature t t))
-                      (ngit--emit signature)))))
+                    (let ((newline (and ngit--graph (string-search "\n" signature))))
+                      (if newline
+                          (progn
+                            (ngit--emit (substring signature 0 (1+ newline)))
+                            (ngit--graph-prefix-lines (substring signature (1+ newline)))
+                            (when (string-suffix-p "\n" signature)
+                              (ngit-graph-show-padding)))
+                        (ngit--emit signature))))))
               (when (and reflog (not user) (not (memq pretty '(email mboxrd))))
                 (ngit-reflog--print repo pretty date-mode))
               (unless (and reflog (eq pretty 'oneline))
