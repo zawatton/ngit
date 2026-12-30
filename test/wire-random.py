@@ -355,6 +355,36 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def empty_bundle_fetch_case(root, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    parallel = rng.choice([False, True])
+    porcelain = rng.choice([False, True])
+    address = "file://" + os.path.join(root, "repo.git")
+    args = ["fetch"]
+    if parallel:
+        # These remotes share their tag namespace and do not need FETCH_HEAD.
+        # Test the child's bundle configuration independently of ref races.
+        args.extend(["--multiple", "--jobs=2", "--no-tags", "--no-write-fetch-head"])
+    if porcelain:
+        args.append("--porcelain")
+    args.extend(["origin", "second"] if parallel else ["origin"])
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        path = os.path.join(root, name)
+        run([git, "remote", "add", "origin", address], env, cwd=path).check_returncode()
+        run([git, "remote", "add", "second", address], env, cwd=path).check_returncode()
+        run([git, "config", "fetch.bundleURI", ""], env, cwd=path).check_returncode()
+        result = run([executable, *args], env, cwd=path)
+        inventory = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=path)
+        inventory.check_returncode()
+        states.append(((result.returncode, result.stdout, result.stderr),
+                       inventory.stdout, directory_snapshot(path)))
+    expected, actual = states
+    return (expected == actual, f"empty bundle URI arguments={args!r} "
+            f"Git={expected[0]!r} ngit={actual[0]!r} objects_equal={expected[1] == actual[1]} "
+            f"files_equal={expected[2] == actual[2]}", "fetch-empty-bundle")
+
+
 def prefetch_display_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     protocol = rng.choice(["0", "1", "2"])
@@ -779,6 +809,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 71 == 0:
+            return empty_bundle_fetch_case(root, rng, ngit, git, home)
         if seed % 67 == 0:
             return prefetch_display_case(root, rng, ngit, git, home)
         if seed % 61 == 0:
