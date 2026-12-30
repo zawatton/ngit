@@ -395,8 +395,7 @@ partial fetch, packfile-uris, bundle-uri and object-info,
 in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,
 =sparse:oid= filters on ngit's server, =--also-filter-submodules=,
 push.default=matching/nothing, parallel submodule fetches
-(=fetch --jobs= runs them one after another), strategy-specific
-rename thresholds, the apply backend of rebase
+(=fetch --jobs= runs them one after another), the apply backend of rebase
 (=--apply=, =--whitespace=),
 gpg signatures on cherry-pick, revert, merge, pull and rebase,
 the same choices of deltas and order of objects inside a pack
