@@ -917,7 +917,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
             (ngit--merge-conclude
              repo head remote (plist-get result :tree) conflicts conflicted message ours
              (list :strategy (or strategy "ort")
-                   :no-ff (eq ff 'no) :squash squash :no-commit no-commit
+                   :no-ff (or (eq ff 'no) (equal strategy "subtree"))
+                   :squash squash :no-commit no-commit
                    :quiet quiet :stat stat :no-verify no-verify :edit edit :cleanup cleanup
                    :rerere rerere :name name :strategies strategies))))))))))))
 

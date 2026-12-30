@@ -60,10 +60,8 @@
         (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
       (ngit-merge--refuse
        (mapcar (lambda (change) (aref change 0))
-               (ngit-diff-tree-index repo base-tree))
-       nil nil 128
-       (format "error: merging of trees %s and %s failed"
-               (ngit--c-tree head) (ngit--c-tree remote)))
+               (ngit-diff-tree-index repo ours-tree))
+       nil nil 128)
       (setq result
             (ngit-merge-trees repo base-tree ours-tree theirs-tree
                               (ngit-abbrev repo head-hex)
