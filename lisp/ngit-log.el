@@ -765,6 +765,7 @@ parsed entry by entry."
 (defvar ngit--ld-merge nil)
 (defvar ngit--dry-object-data)
 (autoload 'ngit-log-remerge-tree "ngit-log-remerge")
+(autoload 'ngit-log-remerge-with-messages "ngit-log-remerge")
 (defvar ngit--ld-parent nil)
 
 (defun ngit--follow-copy (repo parent change changes &optional minimum)
@@ -3044,6 +3045,8 @@ keeps the merge diff mode it was given."
                              ((not (eq base 'root)) (ngit--tree-bin base))))
              (changes (ngit-submodule-filter
                        repo (ngit-diff-trees repo old-tree (ngit--tree-bin c)) 'config)))
+        (when (eq base 'remerge)
+          (setq changes (ngit-log-remerge-with-messages repo old-tree changes)))
         (when (and ngit--rv-paths (not ngit--ld-full-diff))
           (setq changes (seq-filter (lambda (ch) (eq (ngit--log-path-class (aref ch 0) nil
                                                                   (or (= (aref ch 2) #o160000)

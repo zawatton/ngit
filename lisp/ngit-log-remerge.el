@@ -44,5 +44,23 @@
       (ngit--forget-alternates scratch)
       (delete-directory temporary t))))
 
+(defun ngit-log-remerge-with-messages (repo tree changes)
+  "Include paths with conflict diagnostics even when their entries agree."
+  (let ((present (make-hash-table :test 'equal))
+        extra)
+    (dolist (change changes) (puthash (aref change 0) t present))
+    (dolist (item ngit-diff--remerge-messages)
+      (let ((path (car item)))
+        (when (and (not (gethash path present))
+                   (seq-some (lambda (message) (string-prefix-p "CONFLICT " message))
+                             (cdr item)))
+          (let ((entry (ngit--literal-entry repo tree path)))
+            (when entry
+              (push (ngit-change path ?M (car entry) (cdr entry) (car entry) (cdr entry))
+                    extra))))))
+    (if extra
+        (sort (append extra changes) (lambda (one two) (string< (aref one 0) (aref two 0))))
+      changes)))
+
 (provide 'ngit-log-remerge)
 ;;; ngit-log-remerge.el ends here
