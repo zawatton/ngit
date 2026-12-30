@@ -226,6 +226,52 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    mode = rng.choice(["fetch-first", "non-fast-forward", "lease", "rejected-only",
+                       "tag-rejected", "delete-only"])
+    work = os.path.join(root, "work")
+    writer = os.path.join(root, "writer")
+    peers = [os.path.join(root, name) for name in ("ref-remote.git", "ngit-remote.git")]
+
+    def checked(*args):
+        result = run([git, *args], env)
+        result.check_returncode()
+        return result.stdout
+
+    old = checked("-C", work, "rev-parse", "HEAD^").strip().decode()
+    checked("clone", "-q", os.path.join(root, "repo.git"), writer)
+    checked("-C", writer, "commit", "--allow-empty", "-qm", "remote-ahead")
+    for peer in peers:
+        checked("-C", writer, "push", "-q", peer, "refs/heads/" + branch)
+    if mode in ("non-fast-forward", "lease"):
+        checked("-C", work, "fetch", "--quiet", peers[0])
+    if mode not in ("rejected-only", "delete-only"):
+        checked("-C", work, "branch", "accepted", old)
+    options = ["--all"]
+    refs = []
+    if mode == "lease":
+        options.append(f"--force-with-lease=refs/heads/{branch}:{old}")
+    elif mode == "tag-rejected":
+        checked("-C", work, "tag", "--force", tag)
+        options, refs = [], ["accepted", "refs/tags/" + tag]
+    elif mode == "delete-only":
+        for peer in peers:
+            checked("-C", peer, "update-ref", "refs/heads/deleted", old)
+        options, refs = [], [branch, ":refs/heads/deleted"]
+    outcomes = []
+    for exe, peer in zip((git, ngit), peers):
+        result = run([exe, "-C", work, "push", *options, peer, *refs], env)
+        inventory = checked("-C", peer, "cat-file", "--batch-all-objects", "--batch-check")
+        outcomes.append((result.returncode, result.stdout,
+                         result.stderr.replace(os.fsencode(peer), b"peer.git"),
+                         directory_snapshot(peer), inventory))
+    expected, actual = outcomes
+    return (expected == actual, f"case={mode} Git={expected[:3]!r} ngit={actual[:3]!r} "
+            f"refs_equal={expected[3] == actual[3]} objects_equal={expected[4] == actual[4]}",
+            "push-rejected-pack")
+
+
 def filtered_fetch_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     url = "file://" + os.path.join(root, "repo.git")
@@ -588,6 +634,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 47 == 0:
+            return rejected_push_pack_case(root, branch, tag, rng, ngit, git, home)
         if seed % 41 == 0:
             return filtered_fetch_case(root, rng, ngit, git, home)
         if seed % 37 == 0:
