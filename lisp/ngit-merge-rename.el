@@ -17,19 +17,58 @@
 (defvar ngit-merge-in-memory)
 (defvar ngit-merge-resolve-strategy nil)
 
+(defvar ngit-merge-recursive-order)
+(defvar ngit-merge-early-diagnostics)
+(defvar ngit-merge-undo-records)
+(defvar ngit-merge-rename-selection 'config
+  "Whether to detect file renames in recursive strategies.")
+
 (defun ngit-merge-renames-p (repo)
-  "Return whether the default ort-compatible merge detects file renames.
-Git 2.47 ort ignores detect_renames, including merge.renames=false;
-merge.renameLimit still bounds its similarity search.  Resolve merges
-the index by path without looking for renames."
-  (ignore repo)
-  (not ngit-merge-resolve-strategy))
+  "Return whether the current merge detects file renames.
+Resolve merges the index by path without looking for renames."
+  (and (not ngit-merge-resolve-strategy)
+   (or (not ngit-merge-recursive-order)
+      (if (eq ngit-merge-rename-selection 'config)
+          (let* ((merge (ngit-config-get repo "merge.renames"))
+                 (value (or merge (ngit-config-get repo "diff.renames"))))
+            (or (null value)
+                (and (stringp value) (member (downcase value) '("copy" "copies")))
+                (ngit--config-boolean-value value (if merge "merge.renames" "diff.renames"))))
+        ngit-merge-rename-selection))))
 
 (autoload 'ngit-merge-rename--candidates "ngit-merge-rename-candidates")
 (autoload 'ngit-merge-directory-map "ngit-merge-rename-candidates")
 
+(defvar ngit-merge-report-rename-limits t
+  "Whether to emit rename limit warnings for the merge.")
+
 (defvar ngit-merge-rename-minimum nil
   "Rename score asked for by -Xfind-renames, or nil for the default.")
+
+(declare-function ngit--literal-entry "ngit-log" (repo tree path))
+
+(defun ngit-merge-rename--relevant-sources (repo sources base side other)
+  "Keep fuzzy SOURCES whose moves could change the other side's merge result."
+  (let (opposite-additions scanned relevant)
+    (dolist (source (append sources nil))
+      (let* ((change (aref source 1))
+             (path (aref change 0))
+             (entry (ngit--literal-entry repo other path))
+             (dir (file-name-directory path))
+             (remaining (and dir (ngit--literal-entry repo side (substring dir 0 -1)))))
+        (when (or (not (and entry (= (car entry) (aref change 2))
+                            (equal (cdr entry) (aref change 3))))
+                  (and dir (not (and remaining (= (car remaining) ngit-mode-tree)))
+                       (progn
+                         (unless scanned
+                           (setq scanned t
+                                 opposite-additions
+                                 (seq-filter (lambda (c) (= (aref c 1) ?A))
+                                             (ngit-diff-trees repo base other))))
+                         (seq-some (lambda (c) (string-prefix-p dir (aref c 0)))
+                                   opposite-additions))))
+          (push source relevant))))
+    (vconcat (nreverse relevant))))
 
 (defun ngit-merge-rename-map (repo base side &optional other)
   "Return fresh (SOURCE . DESTINATION) pairs from BASE to SIDE."
@@ -38,6 +77,9 @@ the index by path without looking for renames."
          ;; Zero means unlimited, as in diffcore-rename.
          (limit (if (<= limit 0) 32767 limit))
          (ngit-rename-limit-warning nil)
+         (ngit-rename-fuzzy-limit-filter
+          (and other (not ngit-merge-recursive-order)
+               (lambda (sources) (ngit-merge-rename--relevant-sources repo sources base side other))))
          (candidates (ngit-merge-rename--candidates repo (ngit-diff-trees repo base side)
                                                    base side other))
          (changes (ngit-diffcore-rename repo (car candidates) limit
@@ -48,7 +90,7 @@ the index by path without looking for renames."
                                           ngit-merge-rename-minimum)))
     (dolist (c changes)
       (when (= (aref c 1) ?R) (push (cons (aref c 8) (aref c 0)) out)))
-    (when ngit-rename-limit-warning
+    (when (and ngit-merge-report-rename-limits ngit-rename-limit-warning)
       (ngit-native-write-stderr
        (format "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your merge.renamelimit variable to at least %d and retry the command.\n"
                ngit-rename-limit-warning)))
@@ -67,20 +109,49 @@ the index by path without looking for renames."
           (if (and op tp (not (equal op tp))) (concat ol ":" op) ol)
           (if (and op tp (not (equal op tp))) (concat tl ":" tp) tl))))
 
+(defun ngit-merge-rename--delete-message (source destination renamer deleter)
+  (if ngit-merge-recursive-order
+      (concat "CONFLICT (rename/delete): " source " deleted in " deleter
+              " and renamed to " destination " in " renamer ". Version "
+              renamer " of " destination " left in tree.")
+    (concat "CONFLICT (rename/delete): " source " renamed to " destination
+            " in " renamer ", but deleted in " deleter ".")))
+
 (defun ngit-merge-rename--content (repo path b o th ol tl depth)
   "Merge one renamed identity using its original-path marker labels."
   (let* ((labels (ngit-merge-rename--labels b o th ol tl))
          (ngit-merge-ancestor-label (car labels)))
     (ngit-merge--content repo path b o th (nth 1 labels) (nth 2 labels) depth)))
 
-(defun ngit-merge-rename--merged (repo path b o th ol tl depth)
-  "Return the content result for an identity, retaining the present side."
-  (cond ((not o) th)
-        ((not th) o)
-        ((ngit-merge--same o th) o)
-        ((ngit-merge--same b o) th)
-        ((ngit-merge--same b th) o)
-        (t (car (ngit-merge-rename--content repo path b o th ol tl depth)))))
+(defun ngit-merge-rename--merged (repo path b o th ol tl depth &optional details)
+  "Return the merged entry, or the content result when DETAILS is non-nil."
+  (let ((result
+         (cond ((not o) (list th t))
+               ((not th) (list o t))
+               ((ngit-merge--same o th) (list o t))
+               ((ngit-merge--same b o) (list th t))
+               ((ngit-merge--same b th) (list o t))
+               (t (ngit-merge-rename--content repo path b o th ol tl depth)))))
+    (if details result (car result))))
+
+(defun ngit-merge-rename--collision-message (source destination)
+  (concat "CONFLICT (rename involved in collision): rename of " source " -> " destination
+          " has content conflicts AND collides with another path;"
+          " this may result in nested conflict markers."))
+
+(defun ngit-merge-rename--split-peer (repo destination side original renames identities ol tl depth)
+  "Return the other side of a split rename at DESTINATION.
+A distinct rename arriving at the destination must first merge any edits
+from its own source. A plain addition has no source to merge."
+  (let* ((entry (aref (gethash destination original) side))
+         (identity (and entry (not ngit-merge-recursive-order)
+                        (gethash (car (rassoc destination renames)) identities))))
+    (if identity
+        (ngit-merge--copy
+         (ngit-merge-rename--merged repo destination (aref identity 0)
+                                   (aref identity 1) (aref identity 2) ol tl depth)
+         destination)
+      entry)))
 
 (defun ngit-merge-rename--identity (original source left right)
   "Normalize SOURCE from immutable ORIGINAL records and both rename maps.
@@ -97,15 +168,18 @@ addition and must never become content of the renamed identity."
                   (/= (logand (aref b 2) #o170000) (logand (aref th 2) #o170000)) th)))
     (vector b (unless ro o) (unless rt th) ro rt od td)))
 
-(defun ngit-merge-rename--source (record identity)
-  "Remove renamed content from RECORD while retaining independent additions."
+(defun ngit-merge-rename--source (record identity &optional original)
+  "Remove renamed content from RECORD while retaining independent additions.
+Record resolve-undo when consuming an unmerged ORIGINAL."
+  (when (and original (aref original 1) (not (and (aref original 2) (aref original 3))))
+    (let ((path (aref original 0)))
+      (push (cons path (ngit--resolve-undo-record
+                        path (vector nil (aref original 1) (aref original 2) (aref original 3))))
+            ngit-merge-undo-records)))
   (ngit-merge-rename--clear record)
   (aset record 2 (aref identity 3)) (aset record 3 (aref identity 4))
   (aset record 4 (or (aref identity 3) (aref identity 4)))
   (aset record 7 t))
-
-(defvar ngit-merge-legacy-rename-delete nil
-  "When non-nil, a rename/delete conflict has only the renamed side at its destination.")
 
 (defun ngit-merge-rename-reconcile (repo table left right ol tl depth)
   "Reconcile LEFT and RIGHT rename maps in pathname records in TABLE.
@@ -141,13 +215,22 @@ consume a source even when two different sources meet at one destination."
                (replacement-o (aref identity 3)) (replacement-th (aref identity 4))
                (other (car (rassoc d (if od right left)))))
           (puthash s t done)
-          (ngit-merge-rename--source src identity)
+          (ngit-merge-rename--source
+           src identity (when (and ngit-merge-recursive-order (zerop depth)
+                                   (not (and od td (not (equal od td)))))
+                          (gethash s original)))
           (cond
            ;; One source, two destinations: merge content before splitting
            ;; the merged version across stage 2 and stage 3 destinations.
            ((and od td (not (equal od td)))
-            (let* ((content (let ((ngit-merge-marker-extra (1+ ngit-merge-marker-extra)))
-                              (ngit-merge-rename--content repo s b o th ol tl depth)))
+            (let* ((content
+                    (let ((ngit-merge-marker-extra
+                           (if (and ngit-merge-recursive-order
+                                    (not (aref (gethash od original) 3))
+                                    (not (aref (gethash td original) 2)))
+                               ngit-merge-marker-extra
+                             (1+ ngit-merge-marker-extra))))
+                      (ngit-merge-rename--merged repo s b o th ol tl depth t)))
                    (merged (car content))
                    ;; An opaque merge can only select a side, not synthesize
                    ;; shared content.  Preserve the other side at its name.
@@ -156,71 +239,171 @@ consume a source even when two different sources meet at one destination."
                    (orec (gethash od table)) (trec (gethash td table)))
               (aset src 1 b) (aset src 5 t)
               (aset src 6
-                    (append (nth 2 content)
-                            (list (concat "CONFLICT (rename/rename): " s " renamed to " od
-                                          " in " ol " and to " td " in " tl "."))))
+                    (if ngit-merge-recursive-order
+                        (cons (concat "CONFLICT (rename/rename): Rename \"" s "\"->\"" od
+                                      "\" in branch \"" ol "\" rename \"" s "\"->\"" td
+                                      "\" in \"" tl "\"")
+                              (mapcar (lambda (line)
+                                        (if (string-prefix-p "Auto-merging " line)
+                                            (concat "Auto-merging " od " and " td ", both renamed from " s)
+                                          line))
+                                      (or (nth 2 content)
+                                          (when (and (>= ngit-merge-verbosity 2)
+                                                     (ngit-merge--same o th)
+                                                     (not (ngit-merge--same b o)))
+                                            (list (concat "Auto-merging " s))))))
+                      (append (nth 2 content)
+                              (list (concat "CONFLICT (rename/rename): " s " renamed to " od
+                                            " in " ol " and to " td " in " tl ".")))))
               (puthash od t split-destinations)
               (puthash td t split-destinations)
               (dolist (rec (list orec trec))
                 (ngit-merge-rename--clear rec)
                 (aset rec 5 t) (aset rec 7 'path-conflict))
-              ;; Opposite-side entries at either destination are independent
-              ;; additions.  Let the ordinary merge handle their collisions.
+              ;; Let the ordinary merge handle collisions after both
+              ;; identities have incorporated any edits to their sources.
               (aset orec 2 (ngit-merge--copy merged od))
-              (aset orec 3 (aref (gethash od original) 3))
-              (aset trec 2 (aref (gethash td original) 2))
-              (aset trec 3 (ngit-merge--copy theirs-merged td))))
+              (aset orec 3 (ngit-merge-rename--split-peer repo od 3 original right identities ol tl depth))
+              (aset trec 2 (ngit-merge-rename--split-peer repo td 2 original left identities ol tl depth))
+              (aset trec 3 (ngit-merge--copy theirs-merged td))
+              (when (and ngit-merge-recursive-order (= depth 0))
+                (let (destinations)
+                  (dolist (rec (list orec trec))
+                    (when (and (aref rec 2) (aref rec 3))
+                      (push rec destinations)
+                      ;; An independent addition is merged at the destination.
+                      ;; The source still records the rename/rename conflict.
+                      (aset rec 5 nil)
+                      (aset rec 7 'rename-add)
+                      (let ((path (aref rec 0))
+                            (left (aref rec 2))
+                            (right (aref rec 3)))
+                        (if (ngit-merge--same left right)
+                            (aset rec 6 (list (concat "Auto-merging " path)))
+                          (push (cons path (ngit--resolve-undo-record
+                                           path (vector nil nil left right)))
+                                ngit-merge-undo-records)))))
+                  (when destinations
+                    (push (cons src (nreverse destinations)) ngit-merge-early-diagnostics)))
+                (unless (aref orec 3)
+                  (aset orec 2 (ngit-merge--copy o od))
+                  (aset orec 4 (ngit-merge--copy merged od))
+                  (aset orec 7 t))
+                (unless (aref trec 2)
+                  (aset trec 3 (ngit-merge--copy th td))
+                  (aset trec 4 (ngit-merge--copy theirs-merged td))
+                  (aset trec 7 t)))))
            ((gethash d split-destinations)
             (unless (or (and o th) replacement-o replacement-th)
               (aset dest 6
                     (append (aref dest 6)
-                            (list (concat "CONFLICT (rename/delete): " s " renamed to " d
-                                          " in " (if od ol tl) ", but deleted in "
-                                          (if od tl ol) "."))))))
+                            (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))))
            ;; Different sources reaching one destination become an add/add
            ;; after each source has incorporated its opposite-side edits.
            ((and other (not (equal s other)))
             (let* ((other-identity (gethash other identities))
                    (oi (if od identity other-identity))
                    (ti (if td identity other-identity))
-                   (mo (ngit-merge-rename--merged repo d (aref oi 0)
-                                                  (aref oi 1) (aref oi 2) ol tl depth))
-                   (mt (ngit-merge-rename--merged repo d (aref ti 0)
-                                                  (aref ti 1) (aref ti 2) ol tl depth))
-                   (anchor nil))
+                   (inner-extra (if ngit-merge-recursive-order ngit-merge-marker-extra
+                                  (1+ ngit-merge-marker-extra)))
+                   (rename-ours (let ((ngit-merge-marker-extra inner-extra))
+                                  (ngit-merge-rename--merged repo d (aref oi 0)
+                                                            (aref oi 1) (aref oi 2) ol tl depth t)))
+                   (rename-theirs (let ((ngit-merge-marker-extra inner-extra))
+                                    (ngit-merge-rename--merged repo d (aref ti 0)
+                                                              (aref ti 1) (aref ti 2) ol tl depth t)))
+                   (ordered (if (string< s other)
+                                (list identity other-identity)
+                              (list other-identity identity)))
+                   anchor messages)
               (puthash other t done)
-              (ngit-merge-rename--source (gethash other table) other-identity)
+              (ngit-merge-rename--source
+               (gethash other table) other-identity
+               (when (and ngit-merge-recursive-order (zerop depth)) (gethash other original)))
               ;; ort treats a type replacement plus a destination collision
               ;; as an undetected same-destination rename.  Its sorted source
               ;; processing installs the affected source's base at the target.
-              (dolist (candidate (if (string< s other)
-                                    (list identity other-identity)
-                                  (list other-identity identity)))
-                (when (or (aref candidate 3) (aref candidate 4))
-                  (setq anchor (aref candidate 0))))
+              (dolist (candidate ordered)
+                (cond
+                 ((or (aref candidate 3) (aref candidate 4))
+                  (setq anchor (aref candidate 0)))
+                 ((and (not ngit-merge-recursive-order)
+                       (not (and (aref candidate 1) (aref candidate 2))))
+                  (let ((left (eq candidate oi)))
+                    (push (ngit-merge-rename--delete-message
+                           (aref (aref candidate 0) 0) d
+                           (if left ol tl) (if left tl ol))
+                          messages)))))
               (ngit-merge-rename--clear dest)
+              (when ngit-merge-recursive-order
+                (aset dest 7 'rename-rename)
+                (push (concat "CONFLICT (rename/rename): Rename " (aref (aref oi 0) 0)
+                              "->" d " in " ol ". Rename " (aref (aref ti 0) 0)
+                              "->" d " in " tl)
+                      messages))
+              (unless ngit-merge-recursive-order
+                (dolist (inner (list (cons oi rename-ours) (cons ti rename-theirs)))
+                  (let* ((source (aref (aref (car inner) 0) 0))
+                         (result (cdr inner)))
+                    (when (or (nth 2 result) (not (nth 1 result)))
+                      (let ((record (gethash source table)))
+                        (aset record 6 (append (aref record 6) (list (concat "Auto-merging " source))))))
+                    (unless (nth 1 result)
+                      (push (ngit-merge-rename--collision-message source d) messages)))))
+              (aset dest 6 (nreverse messages))
               (aset dest 1 anchor)
-              (aset dest 2 (ngit-merge--copy mo d))
-              (aset dest 3 (ngit-merge--copy mt d))
+              (aset dest 2 (ngit-merge--copy (car rename-ours) d))
+              (aset dest 3 (ngit-merge--copy (car rename-theirs) d))
               (when anchor
                 (aset dest 8 (ngit-merge-rename--labels anchor (aref dest 2)
                                                       (aref dest 3) ol tl)))))
            (t
             (let* ((prior (gethash d original))
                    (collision (if od (aref prior 3) (aref prior 2))))
+              (when (and ngit-merge-recursive-order (zerop depth) collision (not (and od td)))
+                (dolist (record (list (gethash s original) prior))
+                  (let ((path (aref record 0)) (base (aref record 1))
+                        (ours (aref record 2)) (theirs (aref record 3)))
+                    (when (and (not (ngit-merge--same ours theirs))
+                               (not (assoc path ngit-merge-undo-records)))
+                      (push (cons path (ngit--resolve-undo-record
+                                        path (vector nil base ours theirs)))
+                            ngit-merge-undo-records)))))
               (ngit-merge-rename--clear dest)
               (cond
-               ;; A non-renamed addition at the destination competes with
-               ;; the renamed file after its own content merge.
-               ((and collision (not (and od td)))
-                (let ((merged (ngit-merge-rename--merged repo d b o th ol tl depth)))
-                  (aset dest (if od 2 3) (ngit-merge--copy merged d))
+               ;; The legacy strategy resolves rename/delete before
+               ;; considering an unrelated addition at the destination.
+               ((and collision (not (and od td))
+                     (or (not ngit-merge-recursive-order) (and o th) replacement-o replacement-th))
+                (let* ((ngit-merge-marker-extra (1+ ngit-merge-marker-extra))
+                       (inner (if (and ngit-merge-recursive-order (not od))
+                                  (ngit-merge-rename--merged repo d b th o ol tl depth t)
+                                (ngit-merge-rename--merged repo d b o th ol tl depth t)))
+                       (same-destination (and (not ngit-merge-recursive-order)
+                                              (ngit-merge--same (aref prior 2) (aref prior 3)))))
+                  (aset dest (if od 2 3)
+                        (if same-destination collision (ngit-merge--copy (car inner) d)))
                   (aset dest (if od 3 2) collision)
-                  (unless (or (and o th) replacement-o replacement-th)
+                  (when (and ngit-merge-recursive-order o th
+                             (not (or replacement-o replacement-th))
+                             (not (ngit-merge--same (car inner) collision)))
+                    (aset dest 7 'rename-add)
                     (aset dest 6
-                          (list (concat "CONFLICT (rename/delete): " s " renamed to " d
-                                        " in " (if od ol tl) ", but deleted in "
-                                        (if od tl ol) "."))))
+                          (cons (concat "CONFLICT (rename/add): Rename " s "->" d
+                                        " in " (if od ol tl) ".  Added " d " in " (if od tl ol))
+                                (when (nth 2 inner)
+                                  (list (concat "Auto-merging version of " d " from " s))))))
+                  (unless (or (and o th) replacement-o replacement-th)
+                    (aset dest 7 'path-conflict)
+                    (aset dest 6
+                          (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
+                  (unless ngit-merge-recursive-order
+                    (when (or (nth 2 inner) (not (nth 1 inner)))
+                      (aset src 6 (append (aref src 6) (list (concat "Auto-merging " s)))))
+                    (unless (nth 1 inner)
+                      (aset dest 6
+                            (append (aref dest 6)
+                                    (list (ngit-merge-rename--collision-message s d))))))
                   ;; Type replacement plus an occupied destination uses the
                   ;; same base rule as the two-source collision above.
                   (when (or replacement-o replacement-th)
@@ -229,19 +412,32 @@ consume a source even when two different sources meet at one destination."
                                                           (aref dest 3) ol tl)))))
                (t
                 (aset dest 1 b) (aset dest 2 o) (aset dest 3 th)
-                (aset dest 8 (ngit-merge-rename--labels b o th ol tl))
+                (aset dest 8
+                      (if (and ngit-merge-recursive-order od td)
+                          (list (concat ngit-merge-ancestor-label ":" s)
+                                (concat ol ":" d) (concat tl ":" s))
+                        (ngit-merge-rename--labels b o th ol tl)))
+                (when (and ngit-merge-recursive-order (zerop depth) od td
+                           (not (aref (gethash d original) 1))
+                           (not (ngit-merge--same o th)))
+                  (push (cons d (ngit--resolve-undo-record d (vector nil nil o th)))
+                        ngit-merge-undo-records))
+                (when (and ngit-merge-recursive-order (zerop depth)
+                           od td o th (ngit-merge--same o th))
+                  (cond
+                   ((and (>= ngit-merge-verbosity 2) (not (ngit-merge--same b o)))
+                    (aset dest 6 (list (concat "Auto-merging " d))))
+                   ((>= ngit-merge-verbosity 5)
+                    (aset dest 6 (list (concat "Skipped " d " (merged same as existing)"))))))
                 (when (not (and o th))
-                  (when (and ngit-merge-legacy-rename-delete
-                             (not (or replacement-o replacement-th)))
-                    (aset dest 1 nil))
+                  (when (and ngit-merge-recursive-order (= depth 0)) (aset dest 1 nil))
                   (aset dest 4 (or o th)) (aset dest 5 t) (aset dest 7 t)
                   (unless (or replacement-o replacement-th)
                     (aset dest 6
-                          (list (concat "CONFLICT (rename/delete): " s " renamed to " d
-                                        " in " (if od ol tl) ", but deleted in "
-                                        (if od tl ol) "."))))
-                  (when (or replacement-o replacement-th
-                            (not (equal (aref b 1) (aref (or o th) 1))))
+                          (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
+                  (when (and (not ngit-merge-recursive-order)
+                             (or replacement-o replacement-th
+                                 (not (equal (aref b 1) (aref (or o th) 1)))))
                     (aset dest 6
                           (append (aref dest 6)
                                   (list (concat "CONFLICT (modify/delete): " d " deleted in "
@@ -262,13 +458,83 @@ consume a source even when two different sources meet at one destination."
 (defvar ngit-merge-no-directory-renames nil
   "Whether directory renames are ignored whatever the configuration says.")
 
-(defun ngit-merge-directory-reconcile (repo table paths left right ours theirs ol tl depth)
+(defun ngit-merge-directory--mapping (mapping path)
+  (seq-find (lambda (pair) (string-prefix-p (concat (car pair) "/") path)) mapping))
+
+(defun ngit-merge-directory--destination (pair path)
+  (if (equal (cdr pair) "")
+      (substring path (1+ (length (car pair))))
+    (concat (cdr pair) (substring path (length (car pair))))))
+
+(defun ngit-merge-directory--enabled-p (config)
+  (not (or ngit-merge-no-directory-renames
+           (member config '("false" "no" "off" "0")))))
+
+(defun ngit-merge-directory--location-message (description label destination suggest)
+  (concat (if suggest "CONFLICT (file location): " "Path updated: ")
+          description " inside a directory that was renamed in " label
+          (if suggest ", suggesting it should perhaps be moved to " "; moving it to ")
+          destination "."))
+
+(defun ngit-merge-directory-split-messages (left right ol tl config relocations)
+  "Describe conflicting recursive moves of the same source directory."
+  (when (ngit-merge-directory--enabled-p config)
+    (let (messages)
+      (dolist (move left)
+        (let ((other (cdr (assoc (car move) right))))
+          (when (and (cdr move) other (not (equal (cdr move) other))
+                     ;; An implicit relocation has already reconciled the
+                     ;; directory move. Its remaining split is file-level.
+                     (not (seq-some (lambda (relocation)
+                                      (let ((source (nth 3 relocation)))
+                                        (and source (string-prefix-p (concat (car move) "/") source))))
+                                    relocations)))
+            (push (concat "CONFLICT (rename/rename): Rename directory "
+                          (car move) "->" (cdr move) " in " ol ". Rename directory "
+                          (car move) "->" other " in " tl)
+                  messages))))
+      (nreverse messages))))
+
+(defun ngit-merge-directory-align-renames (table left right ld rd ol tl config depth)
+  "Move file rename destinations through the opposite side's directory moves.
+Return (PATH FORCE-UNMERGED MESSAGE SPLIT-SOURCE) for each move."
+  (let ((suggest (equal config "conflict")) aligned)
+    (when (ngit-merge-directory--enabled-p config)
+      (dolist (item (list (list left right rd ld 2 ol tl)
+                         (list right left ld rd 3 tl ol)))
+        (pcase-let ((`(,renames ,opposite ,mapping ,reverse-map ,side ,from-label ,to-label) item))
+          (dolist (pair (and mapping renames))
+            (let* ((source (car pair)) (from (cdr pair))
+                   (other (cdr (assoc source opposite)))
+                   (directory (and other (not (equal from other))
+                                   (ngit-merge-directory--mapping mapping from)))
+                   (to (and (cdr directory)
+                            (ngit-merge-directory--destination directory from)))
+                   (split (and to (not (equal to other)))))
+              (when (and to (not (assoc (cdr directory) reverse-map))
+                         (or (not split) ngit-merge-recursive-order))
+                (let ((old (gethash from table)) (target (gethash to table)))
+                  (when (and (not (aref old 1)) (not (aref old (- 5 side)))
+                             (if split (not target) (not (aref target side))))
+                    (unless target
+                      (setq target (vector to nil nil nil nil nil nil nil nil))
+                      (puthash to target table))
+                    (aset target side (aref old side))
+                    (aset old side nil)
+                    (setcdr pair to)
+                    (push (list to (and suggest (zerop depth))
+                                (ngit-merge-directory--location-message
+                                 (concat source " renamed to " from " in " from-label ",")
+                                 to-label to suggest)
+                                (and split source))
+                          aligned)))))))))
+    (nreverse aligned)))
+
+(defun ngit-merge-directory-reconcile (repo table paths left right ours theirs ol tl depth config)
   "Relocate opposite-side additions using directory maps LEFT and RIGHT.
 Return (PATHS METADATA CONFLICT), where METADATA associates paths with
 (FORCE-UNMERGED . MESSAGES).  Plan all moves before mutating any record."
-  (let* ((config (downcase (or (ngit-config-get repo "merge.directoryRenames") "conflict")))
-         (enabled (not (or ngit-merge-no-directory-renames
-                           (member config '("false" "no" "off" "0")))))
+  (let* ((enabled (ngit-merge-directory--enabled-p config))
          (suggest (equal config "conflict"))
          (metadata (make-hash-table :test 'equal))
          (plans nil) (conflict nil) (reported nil) (skipped nil))
@@ -292,9 +558,7 @@ Return (PATHS METADATA CONFLICT), where METADATA associates paths with
                                   (not (equal path (aref (aref rec 1) 0)))
                                   (equal (aref (aref rec (- 5 side)) 0)
                                          (aref (aref rec 1) 0)))))
-                (dolist (pair mapping)
-                  (when (and (not match) (string-prefix-p (concat (car pair) "/") path))
-                    (setq match pair)))
+                (setq match (ngit-merge-directory--mapping mapping path))
                 (when match
                   (cond
                    ;; Git excludes implicit moves into a directory that the
@@ -315,9 +579,7 @@ Return (PATHS METADATA CONFLICT), where METADATA associates paths with
                                  (cons nil (list (concat "CONFLICT (directory rename split): Unclear where to rename "
                                                         (car match) " to; it was renamed to multiple other directories, with no destination getting a majority of the files."))) metadata)))
                    (t
-                    (let ((dest (if (equal (cdr match) "")
-                                    (substring path (1+ (length (car match))))
-                                  (concat (cdr match) (substring path (length (car match)))))))
+                    (let ((dest (ngit-merge-directory--destination match path)))
                       (push (list path dest side tree added-label renamed-label
                                   (copy-sequence rec) rename-delete) plans))))))))))
       ;; A source is retained if its destination was independently occupied on
@@ -361,11 +623,7 @@ Return (PATHS METADATA CONFLICT), where METADATA associates paths with
                    (description (if relevant
                                     (concat (aref base 0) " renamed to " src " in " (nth 4 plan) ",")
                                   (concat src " added in " (nth 4 plan))))
-                   (message (concat (if suggest "CONFLICT (file location): " "Path updated: ")
-                                    description
-                                    " inside a directory that was renamed in " (nth 5 plan)
-                                    (if suggest ", suggesting it should perhaps be moved to " "; moving it to ")
-                                    dst ".")))
+                   (message (ngit-merge-directory--location-message description (nth 5 plan) dst suggest)))
               (unless target
                 (setq target (vector dst nil nil nil nil nil nil nil nil))
                 (puthash dst target table) (push dst paths))

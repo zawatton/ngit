@@ -41,6 +41,9 @@
 (require 'ngit-cli)
 (require 'ngit-xdiff)
 
+(autoload 'ngit-patch--bytes "ngit-patch-common")
+(autoload 'ngit-patch--non-ascii-p "ngit-format-patch")
+
 (declare-function ngit-submodule-filter "ngit-changes" (repo changes fallback))
 
 ;;;; Commit objects
@@ -760,6 +763,9 @@ parsed entry by entry."
 (defvar ngit--rv-boundary-list nil)
 (defvar ngit--rv-boundary-phase nil)
 (defvar ngit--ld-merge nil)
+(defvar ngit--dry-object-data)
+(autoload 'ngit-log-remerge-tree "ngit-log-remerge")
+(autoload 'ngit-log-remerge-with-messages "ngit-log-remerge")
 (defvar ngit--ld-parent nil)
 
 (defun ngit--follow-copy (repo parent change changes &optional minimum)
@@ -1924,6 +1930,7 @@ one pass over the whole message."
   "Format commit C as Git's email or mboxrd pretty output.
 MBOXRD selects pp_remainder's From-line quoting; REV-LIST omits log-tree's
 mail envelope, as builtin/rev-list.c calls pretty_print_commit directly."
+  (require 'ngit-format-patch)
   ;; log-tree.c:log_write_email_headers owns the envelope.  pretty.c's
   ;; pp_user_info, pp_email_subject and pp_remainder format its payload.
   (let* ((author (ngit--split-ident (ngit--c-author c)))
@@ -3030,14 +3037,19 @@ keeps the merge diff mode it was given."
   (progn
    (let* ((parents (ngit--c-parents c))
          (base (cond (ngit--ld-parent ngit--ld-parent) ((null parents) (if ngit--ld-show-root 'root 'none))
+                     ((and (cdr parents) (eq ngit--ld-merge 'remerge))
+                      (if (cddr parents) 'none 'remerge))
                      ((and (cdr parents) (not (ngit--log-first-parent-diff-p))) 'none)
                      (t (car parents)))))
     (unless (eq base 'none)
-      (unless (eq base 'root) (ngit--parse base))
-      (if ngit--rv-follow (ngit--follow-changes repo c base)
-      (let* ((old-tree (and (not (eq base 'root)) (ngit--tree-bin base)))
+      (unless (memq base '(root remerge)) (ngit--parse base))
+      (if (and ngit--rv-follow (not (eq base 'remerge))) (ngit--follow-changes repo c base)
+      (let* ((old-tree (cond ((eq base 'remerge) (ngit-log-remerge-tree repo parents))
+                             ((not (eq base 'root)) (ngit--tree-bin base))))
              (changes (ngit-submodule-filter
                        repo (ngit-diff-trees repo old-tree (ngit--tree-bin c)) 'config)))
+        (when (eq base 'remerge)
+          (setq changes (ngit-log-remerge-with-messages repo old-tree changes)))
         (when (and ngit--rv-paths (not ngit--ld-full-diff))
           (setq changes (seq-filter (lambda (ch) (eq (ngit--log-path-class (aref ch 0) nil
                                                                   (or (= (aref ch 2) #o160000)
@@ -3257,7 +3269,9 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
       (when (> sep 0)
         (if ngit-diff--zero (ngit-diff--emit-machine-record "\0")
           (ngit--emit "\n")))
-      (let* ((emit-one
+      (let* ((ngit-diff--patch-whitespace-diagnostics
+              (when (eq ngit--ld-merge 'remerge) (make-hash-table :test 'eq)))
+             (emit-one
               (lambda (c)
                 (if (or (/= (aref c 1) ?C) (ngit-diff--external repo (aref c 8)))
                     (ngit--emit-patch repo c ngit--ld-context ngit--ld-reverse)
@@ -3270,6 +3284,8 @@ return each result as \"ADDED DELETED BINARY\" or \"-\"."
                                  (apply #'concat (nreverse ngit--out)))))
                     (ngit--emit (replace-regexp-in-string "^rename \\(from\\|to\\) " "copy \\1 " text))))))
              (texts (and (cdr changes)
+                         ;; Attribute diagnostics must be emitted in path order.
+                         (not ngit-diff--patch-whitespace-diagnostics)
                          (ngit-diff--parallel-texts
                           emit-one changes
                           (lambda () (ngit--prewarm-diff-attrs repo changes))))))
@@ -3500,6 +3516,7 @@ cmd_whatchanged).")
         (cherry-pick-option nil) (cherry-mark-option nil)
         (ngit--rv-boundary nil) (ngit--rv-boundary-list nil) (ngit--rv-boundary-phase nil)
         (ngit--ld-merge (and ngit--log-show-state 'dense)) (ngit--ld-parent nil)
+        (ngit--dry-object-data (and (boundp 'ngit--dry-object-data) ngit--dry-object-data))
         (ngit--ld-minimum nil) (ngit--ld-copies nil) (ngit--ld-copies-harder nil)
         (ngit--ld-break-scores nil) (ngit--ld-reverse nil)
         (_colors (ngit-diff-load-colors repo t))
@@ -3659,6 +3676,10 @@ cmd_whatchanged).")
          ((ngit--color-option-p a))
          ((string= a "-z") (setq ngit-diff--zero t))
          ((string= a "-m") (setq ngit--ld-merge 'separate ngit--rv-simplify-history nil))
+         ((member a '("--remerge-diff" "--diff-merges=remerge" "--diff-merges=r"))
+          (setq ngit--ld-merge 'remerge ngit--rv-simplify-history nil no-output nil
+                ngit--dry-object-data (make-hash-table :test 'equal))
+          (push 'patch ngit--ld-formats))
          ((member a '("--cc" "-c"))
           (require 'ngit-show)
           (setq ngit--ld-merge (if (string= a "--cc") 'dense 'combined)))
@@ -4142,6 +4163,7 @@ cmd_whatchanged).")
              (when ngit--graph (ngit-graph-update c))
              (dolist (parent entries)
             (let* ((ngit--ld-parent parent)
+                   (ngit-diff--remerge-messages nil)
                    (hex (ngit--c-hex c))
                    (combined (and (memq ngit--ld-merge '(dense combined))
                                   (or ngit--ld-formats ngit--whatchanged)
@@ -4296,6 +4318,7 @@ the walk's state as each commit is shown)."
         ngit--log-pre
         (and (or (memq 'patch ngit--ld-formats) (memq 'stat ngit--ld-formats)
                  (memq 'numstat ngit--ld-formats) (memq 'shortstat ngit--ld-formats))
+             (not (eq ngit--ld-merge 'remerge))
              (not ngit--rv-follow) (not ngit--rv-reverse)
              (not (and ngit--ld-moved-settings
                        (car ngit--ld-moved-settings)))

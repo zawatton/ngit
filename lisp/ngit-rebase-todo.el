@@ -170,7 +170,7 @@
 (defun ngit-rebase-todo-complain (text)
   (unless ngit-rebase-todo-mute (ngit-native-write-stderr text)))
 
-(defun ngit-rebase-todo-read (repo text done)
+(defun ngit-rebase-todo-read (repo text done &optional reload)
   "Parse the edited todo TEXT; DONE says whether a pick already happened.
 Return (LINES . BAD), BAD non-nil after the errors have been reported."
   (let* ((comment (ngit-refname-bytes (ngit-editor-comment repo)))
@@ -196,8 +196,8 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
                                     (mapconcat (lambda (l) (concat l "\n"))
                                                (cons rest (nthcdr number all)) "")))))
              ((equal rest "")
-              ;; git tells a label of nothing from a missing one.
-              (setq error (if (and (equal command "label") (string-match-p "\\`[ \t]*[a-z]+[ \t]" raw))
+              (setq error (if (and reload
+                                   (string-match-p "\\`\\(?:label\\|l\\)[ \t]+\\'" raw))
                               "error: '' is not a valid label\n"
                             (format "error: missing arguments for %s\n" command))))
              ((member command '("exec" "update-ref" "reset"))
@@ -241,7 +241,9 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
             (when (stringp error)
               (setq bad t)
               (ngit-rebase-todo-complain
-               (concat error (format "error: invalid line %d: %s\n" number raw))))))))
+               (concat error (format "error: invalid line %d: %s\n" number
+                                     (if reload raw
+                                       (replace-regexp-in-string "[ \t]+$" "" raw))))))))))
     (cons (nreverse lines) bad)))
 
 (defconst ngit-rebase-todo-fix
@@ -365,7 +367,7 @@ and signal the exit."
          (read (ngit-rebase-todo-read
                 repo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")
                 ;; As git: the done file existing allows a fixup.
-                (ngit-seq-read repo "rebase-merge/done"))))
+                (ngit-seq-read repo "rebase-merge/done") t)))
     (when (cdr read)
       (ngit--die-with 1 "error: please fix this using 'git rebase --edit-todo'."))
     ;; git counts comment lines, so only an empty file has nothing to parse.
@@ -395,7 +397,9 @@ and signal the exit."
 (defun ngit-rebase-todo-edit (repo)
   "Carry out `rebase --edit-todo'."
   (let* ((done (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/done")))
-         (typed (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
+         (raw (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
+         (typed (if (ngit-seq-read repo "rebase-merge/done") raw
+                  (replace-regexp-in-string "[ \t]+$" "" raw)))
          ;; git reports the bad lines before it opens the editor.
          (typed (replace-regexp-in-string "[ \t]+$" "" typed))
          (checked (ngit-rebase-todo-read repo typed (ngit-seq-read repo "rebase-merge/done")))
@@ -423,6 +427,13 @@ and signal the exit."
            (read (ngit-rebase-todo-read repo (replace-regexp-in-string "[ \t]+$" "" edited)
                                       (ngit-seq-read repo "rebase-merge/done"))))
       (when (cdr read)
+        ;; The first interactive edit trims trailing blanks, while an edit
+        ;; after a completed command keeps the bytes for another attempt.
+        (unless (ngit-seq-read repo "rebase-merge/done")
+          (ngit-rebase-write
+           repo "git-rebase-todo"
+           (replace-regexp-in-string
+            "[ \t]+$" "" (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))))
         (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
       (when (ngit-rebase-todo-missing
              repo (if (or (cdr checked) (ngit-seq-read repo "rebase-merge/dropped"))
@@ -729,10 +740,10 @@ and signal the exit."
           'stop)
          (t
           (when (equal command "reword")
-            ;; git refuses to amend an empty commit it only fast-forwarded to.
+            ;; Only a fast-forwarded empty commit cannot be amended here.
             (setq status (ngit-rebase-todo-commit
                           repo "reword"
-                          (if (equal (ngit-resolve-ref repo "HEAD") hex) '("--amend" "-e")
+                          (if ngit-rebase-todo-fast-forwarded '("--amend" "-e")
                             '("--amend" "--allow-empty" "-e")))))
           (if (= status 0) (ngit-rebase-todo-rewritten repo hex)
             (ngit-rebase-todo-save-stop repo hex)

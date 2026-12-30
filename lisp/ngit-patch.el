@@ -1219,6 +1219,9 @@ APPLIED tells whether the patches were applied."
            (when (or (file-exists-p temporary) (file-symlink-p temporary))
              (ngit-delete-file temporary))))))))
 
+(defvar ngit-patch--prune-cwd nil
+  "Saved process directory for empty-parent pruning in a patch series.")
+
 (defun ngit-patch--write-worktree (repo prepared)
   ;; Remove preimages before creating any result, including symlinks that
   ;; the post-patch path checks treated as removed ancestors.
@@ -1234,7 +1237,8 @@ APPLIED tells whether the patches were applied."
                      (not (equal old (plist-get one :path))))
             (let ((dir (directory-file-name (file-name-directory file)))
                   (top (directory-file-name (ngit-repo-toplevel repo)))
-                  (cwd (progn (require 'ngit-reset) (ngit--reset-original-cwd))))
+                  (cwd (or ngit-patch--prune-cwd
+                           (progn (require 'ngit-reset) (ngit--reset-original-cwd)))))
               (while (and (not (equal dir top)) (file-directory-p dir)
                           (not (equal dir cwd))
                           (null (ngit--dir-names (file-name-as-directory dir))))
@@ -1772,7 +1776,22 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
                t (lambda () (ngit-patch--preflight-windows repo prepared (or cached index threeway))))
             (ngit-patch--preflight-windows repo prepared (or cached index threeway)))
           (when apply
-            (unless cached (ngit-patch--write-worktree repo prepared))
+            (unless cached
+              (let (attributes removed)
+                (dolist (one prepared)
+                  (let ((old (plist-get one :old)) (path (plist-get one :path)))
+                    (when (and old (equal (file-name-nondirectory old) ".gitattributes"))
+                      (push old removed))
+                    (when (and path (equal (file-name-nondirectory path) ".gitattributes"))
+                      (setq attributes t))))
+                ;; The checkout shares rules already read while refreshing
+                ;; the index. Otherwise removed attributes are invisible
+                ;; until the patch writes their replacements.
+                (let ((ngit--checkout-attr-removed removed)
+                      (ngit--checkout-attr-cache
+                       (and (or attributes removed)
+                            (or (and repo (aref repo 7)) (make-hash-table :test 'equal)))))
+                  (ngit-patch--write-worktree repo prepared))))
             (when reject
               (require 'ngit-apply-reject)
               (ngit-patch--write-rejects repo prepared quiet))

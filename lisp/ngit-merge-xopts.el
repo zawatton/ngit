@@ -2,7 +2,7 @@
 
 ;;; Commentary:
 ;; `-X<option>' and `--strategy=<name>' as taken by merge, pull, rebase,
-;; cherry-pick and revert.  ngit merges as git's ort strategy only.
+;; cherry-pick and revert.
 
 ;;; Code:
 
@@ -13,6 +13,7 @@
 (defvar ngit-xdiff-algorithm)
 (defvar ngit-xdiff--whitespace-options)
 (defvar ngit-merge-rename-minimum)
+(defvar ngit-merge-rename-selection)
 
 (autoload 'ngit--parse-rename-score "ngit-diff")
 
@@ -24,8 +25,9 @@ ignores one."
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options ngit-xdiff--whitespace-options)
         (ngit-merge-rename-minimum nil)
+        (ngit-merge-rename-selection ngit-merge-rename-selection)
         (ngit-merge-renormalize ngit-merge-renormalize)
-        (ngit-merge-subtree-prefix ngit-merge-subtree-prefix))
+        (ngit-merge-subtree-shift ngit-merge-subtree-shift))
     (dolist (option options)
       (cond
        ((equal option "ours") (setq ngit-merge-favor 'ours))
@@ -41,20 +43,22 @@ ignores one."
        ((member option '("ignore-space-change" "ignore-all-space"
                          "ignore-space-at-eol" "ignore-cr-at-eol"))
         (push (intern option) ngit-xdiff--whitespace-options))
-       ((or (string-match "\\`find-renames\\(?:=\\([0-9.]+%?\\)\\)?\\'" option)
-            (string-match "\\`rename-threshold=\\([0-9.]+%?\\)\\'" option))
-        (setq ngit-merge-rename-minimum
-              (and (match-string 1 option)
-                   (ngit--parse-rename-score (match-string 1 option)))))
-       ;; git's ort detects renames even under no-renames.
-       ((equal option "no-renames") nil)
-       ((equal option "renormalize") (setq ngit-merge-renormalize t))
+       ((equal option "find-renames")
+        (setq ngit-merge-rename-minimum nil ngit-merge-rename-selection t))
+       ((string-match "\\`\\(?:find-renames\\|rename-threshold\\)=\\([0-9]*\\(?:\\.[0-9]*\\)?%?\\)\\'" option)
+        (let ((threshold (match-string 1 option)))
+          (setq ngit-merge-rename-minimum
+                (unless (equal threshold "") (ngit--parse-rename-score threshold))
+                ngit-merge-rename-selection t)))
+       ((equal option "no-renames") (setq ngit-merge-rename-selection nil))
        ((equal option "no-renormalize") (setq ngit-merge-renormalize nil))
-       ((member option '("subtree" "subtree="))
-        (setq ngit-merge-subtree-prefix t))
+       ((equal option "renormalize") (setq ngit-merge-renormalize t))
+       ((equal option "subtree") (setq ngit-merge-subtree-shift ""))
        ((string-prefix-p "subtree=" option)
-        (setq ngit-merge-subtree-prefix (substring option 8)))
-       (strict (ngit--die "fatal: unknown strategy option: -X%s" option))))
+        (setq ngit-merge-subtree-shift (substring option 8)))
+       (strict
+        (ngit--die (if (eq strict 'recursive-helper) "fatal: unknown option --%s"
+                     "fatal: unknown strategy option: -X%s") option))))
     (funcall function)))
 
 (provide 'ngit-merge-xopts)

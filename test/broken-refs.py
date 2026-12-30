@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k == "GIT_DEFAULT_HASH"}
 ENV.update(LC_ALL="C", TZ="UTC", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           GIT_TEMPLATE_DIR="",
            GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@x",
            GIT_COMMITTER_NAME="a", GIT_COMMITTER_EMAIL="a@x",
            GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000")

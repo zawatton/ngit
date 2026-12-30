@@ -528,7 +528,7 @@ rerere.autoupdate."
       (let ((arg (pop args)))
         (cond
          ((string= arg "--") (setq words (append (reverse args) words) args nil))
-         ((string= arg "-h") (ngit--option-help "rerere"))
+         ((member arg '("-h" "--help-all")) (ngit--option-help "rerere"))
          ((and (string-prefix-p "--" arg) (string-prefix-p arg no) (string-prefix-p "--n" arg))
           (setq auto 'no))
          ((and (string-prefix-p "--" arg) (string-prefix-p arg known)) (setq auto t))

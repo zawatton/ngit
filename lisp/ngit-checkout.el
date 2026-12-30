@@ -20,6 +20,12 @@ Hard reset binds this to `index-first'; path checkout uses worktree first.")
 
 (defvar ngit--checkout-attr-cache nil)
 
+(defvar ngit--checkout-attr-removed nil
+  "Attribute preimages removed from the index during patch checkout.")
+
+(defvar ngit--checkout-attr-target nil
+  "Planned worktree entries used as the source of checkout attributes.")
+
 (defconst ngit--checkout-sys-write 1)
 (defconst ngit--checkout-o-wronly-creat-excl-cloexec #o2000301)
 
@@ -109,8 +115,14 @@ files, is not removed from the work tree."
                    targets)))
      removed)))
 
+(defvar ngit--checkout-attr-fallback nil
+  "Prior index entries consulted for attribute files missing from the target.")
+
 (defun ngit--checkout-index-attr-data (repo name)
-  (let ((e (ngit-index-lookup (ngit-index-entries repo) name)))
+  (let ((e (unless (member name ngit--checkout-attr-removed)
+             (or (ngit-index-lookup (or ngit--checkout-attr-target (ngit-index-entries repo)) name)
+                 (and ngit--checkout-attr-fallback
+                      (ngit-index-lookup ngit--checkout-attr-fallback name))))))
     (when (and e (= (aref e 3) 0)
                (= (logand (aref e 2) #o170000) #o100000))
       (let ((obj (ngit-read-object repo (aref e 1))))
@@ -241,9 +253,10 @@ files, is not removed from the work tree."
       (setq ngit--checkout-symlinks-memo (cons ngit--config-cache value))
       value)))
 
-(defun ngit-checkout-entry (repo entry &optional overwrite-directory)
+(defun ngit-checkout-entry (repo entry &optional overwrite-directory raw-data)
   "Write ENTRY and return a refreshed entry.
-OVERWRITE-DIRECTORY allows a nonempty directory at the destination."
+OVERWRITE-DIRECTORY allows a nonempty directory at the destination.
+RAW-DATA supplies already prepared work-tree bytes for a regular file."
   (when (ngit-windows-p) (ngit-win-validate-worktree-path (aref entry 0)))
   (when ngit--checkout-leading-cache (clrhash ngit--checkout-leading-cache))
   (when (and (ngit-windows-p) (= (aref entry 2) ngit-mode-symlink))
@@ -272,8 +285,9 @@ OVERWRITE-DIRECTORY allows a nonempty directory at the destination."
      ((and (= fmt ngit-mode-symlink) symlinks)
       (make-symbolic-link (decode-coding-string (ngit--checkout-entry-data repo entry) 'utf-8) abs))
      (t
-      (let ((data (ngit--checkout-entry-data repo entry)))
-        (when (= fmt #o100000) (setq data (ngit--checkout-smudge repo path data)))
+      (let ((data (or raw-data (ngit--checkout-entry-data repo entry))))
+        (when (and (not raw-data) (= fmt #o100000))
+          (setq data (ngit--checkout-smudge repo path data)))
         (ngit--checkout-write-file
          path data (if (= mode #o100755) #o777 #o666)))))
     (let ((st (or (ngit-wt-lstat path) (error "ngit: checkout did not create %s" path))))
@@ -346,6 +360,8 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                               (equal (ngit-hash-blob (ngit-wt-content repo path st))
                                      (aref entry 1))))))))))))
 
+(defvar ngit--invocation-directory)
+
 (defun ngit--unlink-entry (repo entry &optional warn)
   "Delete ENTRY's work-tree path and now-empty parent directories safely."
   (when ngit--checkout-leading-cache (clrhash ngit--checkout-leading-cache))
@@ -367,19 +383,20 @@ OPTIONS, when non-nil, is [FILEMODE SYMLINKS] with work-tree setup done."
                        (if (= (aref entry 2) ngit-mode-gitlink) "rmdir" "unlink") path
                         (or (nth 2 err) (error-message-string err)))))))))
       (let ((slash (let ((i (1- (length path))))
-                     (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i)))
+                     (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i))) i))
+            (cwd (or ngit--invocation-directory default-directory)))
         (while (>= slash 0)
-          (let ((dir (substring path 0 slash)))
-            (condition-case nil
-                (progn
-                  (ngit-delete-directory
-                   (expand-file-name (decode-coding-string dir 'utf-8) top))
-                  (setq slash
-                        (let ((i (1- slash)))
-                          (while (and (>= i 0) (/= (aref path i) ?/))
-                            (setq i (1- i)))
-                          i)))
-              (file-error (setq slash -1)))))))))
+          (let ((dir (expand-file-name (decode-coding-string (substring path 0 slash) 'utf-8) top)))
+            (if (equal (file-name-as-directory dir) cwd)
+                (setq slash -1)
+              (condition-case nil
+                  (progn
+                    (ngit-delete-directory dir)
+                    (setq slash
+                          (let ((i (1- slash)))
+                            (while (and (>= i 0) (/= (aref path i) ?/)) (setq i (1- i)))
+                            i)))
+                (file-error (setq slash -1))))))))))
 
 (defun ngit--checkout-update-index-stat (index updates)
   "Patch INDEX's old entry stat blocks from (POS . STAT) UPDATES."

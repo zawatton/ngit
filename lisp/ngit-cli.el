@@ -115,7 +115,7 @@ already written what precedes the failure."
                             "restore" "switch" "checkout" "branch" "tag"
                             "clean" "column" "check-mailmap" "for-each-repo" "request-pull" "name-rev" "help" "diagnose" "bugreport" "replace" "grep" "blame" "describe" "for-each-ref" "cat-file"
                             "ls-files" "ls-tree" "config" "init" "worktree"
-                            "remote" "merge" "rebase" "fetch" "push" "clone"
+                            "remote" "merge" "merge-tree" "rebase" "fetch" "push" "clone"
                             "stash" "diff" "symbolic-ref" "refs" "fast-export" "maintenance"))
     (setq command nil))
   (when (and (equal command "diff") (equal (car args) "--no-index"))
@@ -364,8 +364,9 @@ BIN's shares at most three digits and is skipped without counting."
       (clrhash ngit--abbrev-cache)
       (setq ngit--abbrev-cache-context (cons repo len)))
     (or (and default (gethash hex ngit--abbrev-cache))
-        (let* ((abbrev (if (or (>= len ngit-hash-hex) (null repo))
-                           (substring hex 0 (min ngit-hash-hex len))
+        (let* ((abbrev (if (or (>= len ngit-hash-hex) (null repo)
+                              (>= len (length hex)))
+                           hex
                          (substring hex 0 (min ngit-hash-hex (ngit--abbrev-len repo (ngit-unhex hex) len))))))
           (when default (puthash hex abbrev ngit--abbrev-cache))
           abbrev))))
@@ -923,6 +924,17 @@ Each object is also verified against its SHA-1 before it is printed."
 (autoload 'ngit-cmd-mktag "ngit-mktag")
 (autoload 'ngit-cmd-unpack-file "ngit-unpack-file")
 (autoload 'ngit-cmd-merge-tree "ngit-merge-tree-cmd")
+(autoload 'ngit-cmd-merge-ours "ngit-merge-ours")
+(autoload 'ngit-cmd-merge-index "ngit-merge-index")
+(autoload 'ngit-cmd-merge-one-file "ngit-merge-one-file")
+(autoload 'ngit-cmd-merge-recursive "ngit-merge-recursive")
+(autoload 'ngit-cmd-merge-recursive-ours "ngit-merge-recursive-ours")
+(autoload 'ngit-cmd-merge-recursive-theirs "ngit-merge-recursive-theirs")
+(autoload 'ngit-cmd-merge-resolve "ngit-merge-resolve")
+(autoload 'ngit-cmd-merge-octopus "ngit-merge-octopus-command")
+(autoload 'ngit-cmd-merge-subtree "ngit-merge-subtree")
+(autoload 'ngit-cmd-fmt-merge-msg "ngit-fmt-merge-msg")
+(autoload 'ngit-cmd-replay "ngit-replay")
 (autoload 'ngit-cmd-submodule "ngit-submodule")
 (autoload 'ngit-cmd-bundle "ngit-bundle")
 (autoload 'ngit-cmd-remote-ext "ngit-remote-ext")
@@ -1133,6 +1145,17 @@ Each object is also verified against its SHA-1 before it is printed."
     ("rerere" . ngit-cmd-rerere)
     ("merge-base" . ngit-cmd-merge-base)
     ("merge-tree" . ngit-cmd-merge-tree)
+    ("merge-ours" . ngit-cmd-merge-ours)
+    ("merge-index" . ngit-cmd-merge-index)
+    ("merge-one-file" . ngit-cmd-merge-one-file)
+    ("merge-recursive" . ngit-cmd-merge-recursive)
+    ("merge-recursive-ours" . ngit-cmd-merge-recursive-ours)
+    ("merge-recursive-theirs" . ngit-cmd-merge-recursive-theirs)
+    ("merge-resolve" . ngit-cmd-merge-resolve)
+    ("merge-octopus" . ngit-cmd-merge-octopus)
+    ("merge-subtree" . ngit-cmd-merge-subtree)
+    ("fmt-merge-msg" . ngit-cmd-fmt-merge-msg)
+    ("replay" . ngit-cmd-replay)
     ("merge" . ngit-cmd-merge)
     ("cherry-pick" . ngit-cmd-cherry-pick)
     ("revert" . ngit-cmd-revert)
@@ -1360,7 +1383,8 @@ before status prints anything."
                        (cdr args))
                     (ngit-cli--shell-alias repo alias (cdr args)))
                   args nil)
-          (let ((expanded (ngit-cli--alias-options name (ngit-cli--split-alias name alias))))
+          (let ((expanded (ngit-cli--alias-options name (ngit-cli--split-command-line
+                                                   alias (format "bad alias.%s string" name)))))
             (when (equal name (car expanded)) (ngit--die "fatal: recursive alias: %s" name))
             (setq args (append expanded (cdr args)))))))
     (cond

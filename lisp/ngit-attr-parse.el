@@ -45,8 +45,8 @@
        (not (string-match-p "[^A-Za-z0-9_.-]" name))))
 
 (defun ngit--parse-attr-data (data base &optional source)
-  "Parse one attribute source into rules, macros and names."
-  (let (pats macros names (number 0))
+  "Parse one attribute source into rules, macros, names and diagnostics."
+  (let (pats macros names diagnostics (number 0))
     (dolist (raw (split-string data "\n"))
       (setq number (1+ number))
       (let* ((line (string-trim-left (if (string-suffix-p "\r" raw) (substring raw 0 -1) raw) "[ \t]+"))
@@ -63,12 +63,14 @@
                               (car (seq-find (lambda (state) (not (ngit--attr-name-p (car state))))
                                              states)))))
             (cond
-             ((and macro (not (string= base "")))
-              (ngit-native-write-stderr
-               (format "%s not allowed: %s:%d\n" line source number)))
-             (invalid
-              (ngit-native-write-stderr
-               (format "%s is not a valid attribute name: %s:%d\n" invalid source number)))
+             ((or (and macro (not (string= base ""))) invalid)
+              (let ((message
+                     (if (and macro (not (string= base "")))
+                         (format "%s not allowed: %s:%d\n" line source number)
+                       (format "%s is not a valid attribute name: %s:%d\n"
+                               invalid source number))))
+                (push message diagnostics)
+                (ngit-native-write-stderr message)))
              (t
               (when macro (push macro names))
               (dolist (state states) (push (car state) names))
@@ -77,8 +79,8 @@
                 (let ((rule (ngit-parse-pattern pat base)))
                   (aset rule 3 (nreverse states))
                   (push rule pats)))))))))
-    (when (or pats macros)
-      (vector pats macros (delete-dups (nreverse names))))))
+    (when (or pats macros diagnostics)
+      (vector pats macros (delete-dups (nreverse names)) (nreverse diagnostics)))))
 
 (provide 'ngit-attr-parse)
 ;;; ngit-attr-parse.el ends here

@@ -702,12 +702,13 @@ AUTO is t for --rerere-autoupdate and `no' for --no-rerere-autoupdate."
   "Drop the conflicts that rerere waits for."
   (when (ngit-rerere-enabled-p repo) (ngit-rerere-drop-session repo)))
 
-(defun ngit-commit-clear-merge-state (repo &optional keep-rerere keep-squash)
+(defun ngit-commit-clear-merge-state (repo &optional keep-rerere keep-squash keep-sequencer)
   "Remove state files consumed by a completed or aborted merge.
-A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
-`git merge' itself leaves SQUASH_MSG, which KEEP-SQUASH asks for."
-  (dolist (name '("CHERRY_PICK_HEAD" "REVERT_HEAD"))
-    (when (ngit-read-ref repo name) (ngit-ref-delete-state repo name)))
+KEEP-RERERE preserves MERGE_RR.  KEEP-SQUASH preserves SQUASH_MSG.
+KEEP-SEQUENCER preserves the cherry-pick and revert state."
+  (unless keep-sequencer
+    (dolist (name '("CHERRY_PICK_HEAD" "REVERT_HEAD"))
+      (when (ngit-read-ref repo name) (ngit-ref-delete-state repo name))))
   (ngit-ref-delete-state repo "AUTO_MERGE")
   (dolist (name (append '("MERGE_HEAD" "MERGE_MSG" "MERGE_MODE")
                         (unless keep-squash '("SQUASH_MSG"))
@@ -1063,7 +1064,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
            (ngit-commit-replay-action
             (or ngit-commit-forced-action
                 (and pick-head
-                     (if (file-directory-p (ngit--merge-file repo "rebase-merge"))
+                     (if (file-directory-p (expand-file-name "rebase-merge" (ngit-repo-gitdir repo)))
                          "commit (rebase)" "commit (cherry-pick)"))))
            (ngit-commit-replay-date (if reset-author date-option
                                       (or pick-head reuse-parsed date-option)))

@@ -8,12 +8,13 @@
   (let ((file (expand-file-name name directory)))
     (when (file-exists-p file) (ngit--read-file file))))
 
-(defun ngit-status-rebase--commands (directory name)
-  (let ((lines (split-string (or (ngit-status-rebase--read directory name) "") "\n" t))
+(defun ngit-status-rebase--commands (repo directory name)
+  (let ((comment (or (and (require 'ngit-editor nil t) (ngit-editor-comment repo)) "#"))
+        (lines (split-string (or (ngit-status-rebase--read directory name) "") "\n" t))
         (commands nil))
     (dolist (line lines (nreverse commands))
       (let ((line (string-trim line)))
-        (unless (or (string-empty-p line) (string-prefix-p "#" line))
+        (unless (or (string-empty-p line) (string-prefix-p comment line))
           (push line commands))))))
 
 (defun ngit-status-rebase--emit-command (repo line)
@@ -43,8 +44,8 @@
       (ngit--emit (if interactive "interactive rebase in progress" "rebase in progress")
                   (if onto (concat "; onto " onto) "") "\n"))
     (when interactive
-      (let* ((done (ngit-status-rebase--commands directory "done"))
-             (todo (ngit-status-rebase--commands directory "git-rebase-todo"))
+      (let* ((done (ngit-status-rebase--commands repo directory "done"))
+             (todo (ngit-status-rebase--commands repo directory "git-rebase-todo"))
              (completed (length done))
              (remaining (length todo)))
         (unless done (ngit--emit "No commands done.\n"))
@@ -82,5 +83,21 @@
                     (if (bound-and-true-p ngit--status-amend-p) ".\n\n"
                       (concat ".\n  (use \"git commit --amend\" to amend the current commit)\n"
                               "  (use \"git rebase --continue\" once you are satisfied with your changes)\n\n"))))))))
+
+(defun ngit-status-am (repo)
+  "Print the in-progress am status and advice."
+  (let* ((patch (expand-file-name "rebase-apply/patch" (ngit-repo-gitdir repo)))
+         (empty (and (file-exists-p patch) (zerop (ngit-native-file-size patch)))))
+    (ngit--emit "You are in the middle of an am session.\n")
+    (when empty
+      (ngit--emit "The current patch is empty.\n"))
+    (when (ngit-config-bool repo "advice.statusHints" t)
+      (unless empty
+        (ngit--emit "  (fix conflicts and then run \"git am --continue\")\n"))
+      (ngit--emit "  (use \"git am --skip\" to skip this patch)\n")
+      (when empty
+        (ngit--emit "  (use \"git am --allow-empty\" to record this patch as an empty commit)\n"))
+      (ngit--emit "  (use \"git am --abort\" to restore the original branch)\n"))
+    (ngit--emit "\n")))
 
 (provide 'ngit-status-operation)

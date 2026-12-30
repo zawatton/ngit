@@ -469,13 +469,21 @@ first, then info/exclude and core.excludesFile."
       (when (null entry) (setq current nil)))
     (and current (null parts) (ngit-read-object repo current))))
 
+(defvar ngit--attr-worktree-overlay nil
+  "Virtual worktree attributes for an operation that prepares changes in memory.")
+(defvar ngit--attr-worktree-overlay-cache nil)
+
 (defun ngit--read-worktree-attr-file (repo base)
   "Read BASE's .gitattributes, falling back to the index when absent.
 An existing empty file must override the index just like any other file."
   (let* ((name (concat base ".gitattributes"))
+         (overlay (and ngit--attr-worktree-overlay (gethash name ngit--attr-worktree-overlay)))
          (top (ngit-repo-toplevel repo))
          (path (and top (expand-file-name (decode-coding-string name 'utf-8) top))))
-    (if (and (not ngit--attr-index-only) path (ngit--worktree-nofollow-p path name)
+    (cond
+     ((and overlay (not ngit--attr-index-only))
+      (ngit--parse-attr-data overlay base name))
+     ((and (not ngit--attr-index-only) path (ngit--worktree-nofollow-p path name)
              (or (file-regular-p path)
                  ;; Git opens a directory as an empty attribute source.
                  (file-directory-p path)))
@@ -483,9 +491,9 @@ An existing empty file must override the index just like any other file."
           (let ((data (ngit--read-worktree-file path name)))
             (if data (ngit--parse-attr-data data base name)
               ;; An open-time symlink race uses the same index fallback.
-              (ngit--read-index-attr-file repo name base))))
-      (when (or top ngit--attr-index-only)
-        (ngit--read-index-attr-file repo name base)))))
+              (ngit--read-index-attr-file repo name base)))))
+     ((or top ngit--attr-index-only)
+      (ngit--read-index-attr-file repo name base)))))
 
 (defvar ngit--attr-index-entries nil
   "When non-nil, the sorted index entries attribute lookups fall back to.
@@ -528,7 +536,7 @@ apply to them.  This also spares them reading the index.")
 
 (defconst ngit--attr-builtin-names '("binary" "diff" "merge" "text"))
 (defconst ngit--attr-empty-stack
-  (vector nil ngit--attr-macros ngit--attr-builtin-names nil))
+  (vector nil ngit--attr-macros ngit--attr-builtin-names nil nil))
 
 (defun ngit--attr-make-stack (info root global)
   (if (not (or info root global)) ngit--attr-empty-stack
@@ -540,7 +548,9 @@ apply to them.  This also spares them reading the index.")
                                         (and root (aref root 2))
                                         (and info (copy-sequence (aref info 2)))))))
       (vector sources macros names
-              (seq-some (lambda (name) (member name names)) ngit--conversion-attrs)))))
+              (seq-some (lambda (name) (member name names)) ngit--conversion-attrs)
+              (delq nil (mapcar (lambda (source) (and source (aref source 3)))
+                                (list global root info)))))))
 
 (defun ngit--attr-extend-stack (parent own)
   (if (null own) parent
@@ -550,11 +560,15 @@ apply to them.  This also spares them reading the index.")
               (aref parent 1)
               (delete-dups (append (aref parent 2) (copy-sequence own-names)))
               (or (aref parent 3)
-                  (seq-some (lambda (name) (member name own-names)) ngit--conversion-attrs))))))
+                  (seq-some (lambda (name) (member name own-names)) ngit--conversion-attrs))
+              (if (aref own 3)
+                  (append (aref parent 4) (list (aref own 3)))
+                (aref parent 4))))))
 
 (defun ngit-attr-stack (repo dir)
   "Return the attribute stack for DIR, cached per directory."
-  (let ((cache (or (aref repo 7) (aset repo 7 (make-hash-table :test 'equal))))
+  (let ((cache (or ngit--attr-worktree-overlay-cache
+                   (aref repo 7) (aset repo 7 (make-hash-table :test 'equal))))
         (key (cond (ngit--attr-index-only (cons 'index-only dir))
                    (ngit--attr-skip-index (cons 'skip-index dir))
                    (t dir))))
@@ -614,9 +628,18 @@ apply to them.  This also spares them reading the index.")
         (unless (cdr slot) (setcdr slot 'unspecified)))
       requested)))
 
+(defvar ngit-attr-diagnostic-context nil
+  "An identity table for diagnostics in a second attribute lookup context.")
+
 (defun ngit--attrs (stack-reader repo path names)
   (let* ((slash (ngit--attr-basename-start path))
          (stack (funcall stack-reader repo (if (= slash 0) "" (substring path 0 slash)))))
+    (when ngit-attr-diagnostic-context
+      (dolist (messages (aref stack 4))
+        (unless (gethash messages ngit-attr-diagnostic-context)
+          (puthash messages t ngit-attr-diagnostic-context)
+          (dolist (message messages)
+            (ngit-native-write-stderr message)))))
     (ngit--attr-resolve stack path slash names)))
 
 (defun ngit--attr-basename-start (path)

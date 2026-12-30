@@ -10,6 +10,11 @@
 (defvar ngit--graph nil)
 (defvar ngit-xdiff-ignore-regexes nil)
 (defvar ngit-mode-gitlink)
+(defvar ngit-diff-stat--index-attributes nil
+  "Non-nil for a stat over staged changes with separate attribute contexts.")
+
+(defvar ngit-attr-diagnostic-context)
+(declare-function ngit-attrs "ngit-match" (repo path names))
 
 (declare-function ngit-diff--display "ngit-diff" (path))
 (declare-function ngit-diff--parallel-texts "ngit-diff" (worker items &optional prepare own))
@@ -67,8 +72,8 @@ Run before forking workers: their warnings then match a serial run, and
 the workers share the cached attribute stacks."
   (require 'ngit-match)
   (dolist (c changes)
-    (ngit-attrs repo (aref c 0) '("diff"))
-    (when (aref c 8) (ngit-attrs repo (aref c 8) '("diff")))))
+    (when (aref c 8) (ngit-attrs repo (aref c 8) '("diff")))
+    (ngit-attrs repo (aref c 0) '("diff"))))
 
 
 (defun ngit--stat-summary-line (files adds dels)
@@ -108,8 +113,11 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
          (new (or (aref c 7) (ngit--diff-blob repo (aref c 4) (aref c 5))))
          (binary (if (string= old-path path)
                      (ngit--binary-p repo path old new)
-                   (or (ngit--binary-p repo old-path old)
-                       (ngit--binary-p repo path new)))))
+                   (if (ngit--binary-p repo old-path old)
+                       (progn
+                         (when ngit-attr-diagnostic-context (ngit-attrs repo path nil))
+                         t)
+                     (ngit--binary-p repo path new)))))
     (cond
      (binary (if (string= old new) (list 0 0 t)
                (list (length new) (length old) t)))
@@ -123,7 +131,9 @@ sets diffopt.stat_width to MAIL_DEFAULT_WRAP (72).")
 (defun ngit-diff--stat-entries (repo changes &optional context)
   "Build diffstat entries using unstored work-tree bytes when available.
 Without unmerged paths, large runs are counted in workers."
-  (let ((texts (and (cdr changes)
+  (let* ((ngit-attr-diagnostic-context
+          (when ngit-diff-stat--index-attributes (make-hash-table :test 'eq)))
+         (texts (and (cdr changes)
                     (not (seq-some #'ngit--unmerged-stages changes))
                     (ngit-diff--parallel-texts
                      (lambda (c)
@@ -132,10 +142,14 @@ Without unmerged paths, large runs are counted in workers."
                                              (if (nth 2 r) "1" "0")))))
                      changes
                      (lambda () (ngit--prewarm-diff-attrs repo changes)))))
-        (i 0) out)
+         (i 0) out)
     (dolist (c changes)
       (if (ngit--unmerged-stages c)
-          (push (vector c 0 0 'unmerged) out)
+          (progn
+            (when ngit-attr-diagnostic-context
+              (let (ngit-attr-diagnostic-context)
+                (ngit-attrs repo (aref c 0) nil)))
+            (push (vector c 0 0 'unmerged) out))
         (let ((r (if texts
                      (let ((f (split-string (aref texts i) " ")))
                        (list (string-to-number (nth 0 f)) (string-to-number (nth 1 f))

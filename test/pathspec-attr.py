@@ -70,6 +70,13 @@ NO_SELECTOR = {
     'mv': 'literal source/destination names, not pathspecs',
     'check-attr': 'literal filenames, not pathspecs',
     'checkout-index': 'literal indexed filenames, not pathspecs',
+    'merge-index': 'literal index paths, not pathspecs',
+    'merge-one-file': 'one literal indexed filename',
+    'fmt-merge-msg': 'one input file or stdin',
+    'replay': 'revisions and refs, no paths',
+    **dict.fromkeys(('merge-ours', 'merge-resolve', 'merge-recursive',
+                     'merge-recursive-ours', 'merge-recursive-theirs', 'merge-octopus',
+                     'merge-subtree'), 'strategy arguments name revisions, not paths'),
     'rev-parse': 'passes path arguments through, does not select files',
     'apply': '--include/--exclude are patch-name patterns, not pathspecs',
     'am': 'mailbox filenames, not pathspecs',
@@ -208,9 +215,10 @@ def fixture(base):
     home.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "xdg"), LC_ALL="C", TZ="UTC",
-               GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_DATE="1700000000 +0000",
+               GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR="", GIT_AUTHOR_DATE="1700000000 +0000",
                GIT_COMMITTER_DATE="1700000000 +0000")
     setup(["init", "-q", "-b", "main"], repo, env)
+    (repo / ".git/info").mkdir(exist_ok=True)
     setup(["config", "user.name", "Fixture"], repo, env)
     setup(["config", "user.email", "fixture@example.test"], repo, env)
     (repo / ".gitattributes").write_text(

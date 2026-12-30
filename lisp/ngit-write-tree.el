@@ -3,16 +3,20 @@
 (require 'ngit-write)
 (eval-when-compile (require 'subr-x))
 
+(defun ngit-write-tree--report-unmerged (unmerged)
+  "Report the unmerged entries that prevent writing a tree."
+  (let ((n 0))
+    (dolist (entry unmerged)
+      (when (< n 10)
+        (ngit-native-write-stderr
+         (format "%s: unmerged (%s)\n" (aref entry 0) (ngit-hex (aref entry 1)))))
+      (when (= n 10) (ngit-native-write-stderr "...\n"))
+      (setq n (1+ n)))))
+
 (defun ngit-write-tree--check-unmerged (index)
   (let ((unmerged (aref index 9)))
     (when unmerged
-      (let ((n 0))
-        (dolist (entry unmerged)
-          (when (< n 10)
-            (ngit-native-write-stderr
-             (format "%s: unmerged (%s)\n" (aref entry 0) (ngit-hex (aref entry 1)))))
-          (when (= n 10) (ngit-native-write-stderr "...\n"))
-          (setq n (1+ n))))
+      (ngit-write-tree--report-unmerged unmerged)
       (ngit--die "fatal: git-write-tree: error building trees"))))
 
 (defun ngit-write-tree--check-objects (repo entries)

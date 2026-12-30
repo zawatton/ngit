@@ -250,8 +250,9 @@ With INTENT, removed paths stay as intent-to-add entries."
 (declare-function ngit-verify-non-filename "ngit-cli" (repo arg))
 (declare-function ngit--misspelt-revision "ngit-log" (repo rev))
 
-(defun ngit--reset-hard (repo tree rev)
-  "Merge TREE onto the index and work tree, as oneway_merge does."
+(defun ngit--reset-hard (repo tree rev &optional force-paths)
+  "Merge TREE onto the index and work tree, as oneway_merge does.
+FORCE-PATHS identifies paths that a caller's temporary checkout would have changed."
   (let* ((index (ngit-read-index repo)) (old (aref index 0))
          (root (ngit-ct-root index))
          (changes (ngit-diff-tree-index repo tree))
@@ -345,8 +346,19 @@ With INTENT, removed paths stay as intent-to-add entries."
           (setq moves (ngit--submodule-plan
                        repo old (mapcar (lambda (e) (aref e 0)) removed) targets
                        t t 'reset rev))
-          (ngit--submodule-remove moves)
+          ;; Finish verifying carried entries against the old worktree.
+          ;; The reset itself can replace or remove their attribute files.
           (setq i 0)
+          (while (< i (length entries))
+            (let* ((e (aref entries i)) (pos (aref e 4)))
+              (when (and pos (not (memq 'skip-worktree (aref e 5)))
+                         (not (and force-paths (gethash (aref e 0) force-paths)))
+                         (ngit--checkout-stat-clean-p repo index e stat-options))
+                (puthash pos t checked)
+                (unless (ngit--checkout-stat-identical-p index e)
+                  (push (cons pos (ngit-wt-stat-block (aref e 2))) stats))))
+            (setq i (1+ i)))
+          (ngit--submodule-remove moves)
           (clrhash ngit--checkout-leading-cache)
           ;; Remove tracked paths first, so file/directory replacements can be
           ;; materialized without removing unrelated untracked siblings.
@@ -357,20 +369,15 @@ With INTENT, removed paths stay as intent-to-add entries."
           (setq i 0)
           (while (< i (length entries))
             (let* ((e (aref entries i)) (pos (aref e 4)))
-              (unless (memq 'skip-worktree (aref e 5))
-                (if (and pos (ngit--checkout-stat-clean-p repo index e stat-options))
-                    (progn
-                      (puthash pos t checked)
-                      (unless (ngit--checkout-stat-identical-p index e)
-                        (push (cons pos (ngit-wt-stat-block (aref e 2))) stats)))
-                  (let ((fresh (ngit-checkout-entry repo e t)))
-                    (if pos
-                        (progn
-                          ;; Keep the raw flags (including CE_VALID) of unchanged
-                          ;; entries while refreshing their stat blocks below.
-                          (push (cons pos (aref fresh 6)) stats)
-                          (puthash pos t checked))
-                      (aset entries i fresh))))))
+              (unless (or (memq 'skip-worktree (aref e 5)) (gethash pos checked))
+                (let ((fresh (ngit-checkout-entry repo e t)))
+                  (if pos
+                      (progn
+                        ;; Keep the raw flags (including CE_VALID) of unchanged
+                        ;; entries while refreshing their stat blocks below.
+                        (push (cons pos (aref fresh 6)) stats)
+                        (puthash pos t checked))
+                    (aset entries i fresh)))))
             (setq i (1+ i)))
           (ngit--submodule-update moves)
           (when stats

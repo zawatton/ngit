@@ -240,6 +240,10 @@ and ASCII whitespace is removed from paths and text lines."
   "Root-relative display prefix for the current diff command.")
 
 (defvar ngit--attr-skip-index)
+(defvar ngit-diff-stat--index-attributes)
+(defvar ngit-attr-diagnostic-context)
+(defvar ngit-diff--patch-whitespace-diagnostics nil
+  "Separate attribute diagnostic context for text patch whitespace rules.")
 (defvar ngit-diff--abbrev-length nil
   "Diff-local object name width, or nil to use core.abbrev.")
 (defvar ngit-diff--full-index nil
@@ -570,7 +574,10 @@ command's configured abbreviation width."
   ;; find_unique_abbrev_r with MINIMUM_ABBREV (4).
   (let ((hex (if bin (ngit-hex bin) ngit-hash-null)))
     (if full-index hex
-      (ngit-abbrev repo hex ngit-diff--abbrev-length))))
+      (if repo (ngit-abbrev repo hex ngit-diff--abbrev-length)
+        (substring hex 0 (min (length hex)
+                             (or ngit-diff--abbrev-length
+                                 (ngit-default-abbrev nil))))))))
 
 (defun ngit-diff--parse-abbrev (arg)
   "Parse `--abbrev=ARG' as Git's minimum diff object name width."
@@ -769,12 +776,29 @@ numbers of the blank lines git flags at the end of the new file
          (script (list (vector 0 0 (length recs1) (length recs2) nil))))
     (ngit-xdiff--emit recs1 recs2 script 0)))
 
+(defvar ngit-diff--remerge-messages nil
+  "Conflict diagnostics keyed by path for a remerge diff.")
+
+(defvar ngit-diff--side-attribute-caches nil
+  "Independent attribute caches when saving a stopped rebase patch.")
+
+(defun ngit-diff--side-attribute (repo path side)
+  (let ((ngit--attr-worktree-overlay-cache (aref ngit-diff--side-attribute-caches side)))
+    (ngit--diff-attr repo path)))
+
+(defvar ngit-diff--worktree-blob-reader nil
+  "Optional reader for an unchanged worktree copy of a patch blob.")
+
 (defun ngit--emit-patch-part (repo path-a path-b old-mode old-bin old-data new-mode new-bin
                                   new-data dirty rename ctx &optional reverse rewrite-score)
   "Emit one file pair; a nil BIN means that side is absent."
-  (let* ((attr-a (if (ngit--regular-mode-p old-mode) (ngit--diff-attr repo path-a)
-                   'unspecified))
+  (let* ((attr-a (cond ((not (ngit--regular-mode-p old-mode)) 'unspecified)
+                       (ngit-diff--side-attribute-caches
+                        (ngit-diff--side-attribute repo path-a 0))
+                       (t (ngit--diff-attr repo path-a))))
          (attr-b (cond ((not (ngit--regular-mode-p new-mode)) 'unspecified)
+                       (ngit-diff--side-attribute-caches
+                        (ngit-diff--side-attribute repo path-b 1))
                        ((and (equal path-a path-b) (ngit--regular-mode-p old-mode)) attr-a)
                        (t (ngit--diff-attr repo path-b))))
          ;; Reused by `ngit--binary-p' and by the userdiff driver lookups.  An
@@ -794,11 +818,16 @@ numbers of the blank lines git flags at the end of the new file
                     (concat (if reverse "a/" "b/") (ngit-diff--display path-b)))))
          (lbl-a (if old-bin a-name "/dev/null"))
          (lbl-b (if (or new-bin new-data) b-name "/dev/null"))
-         (raw-old (or old-data (ngit--diff-blob repo old-mode old-bin)))
+         (raw-old (or old-data
+                      (and ngit-diff--worktree-blob-reader
+                           (funcall ngit-diff--worktree-blob-reader repo path-a old-mode old-bin))
+                      (ngit--diff-blob repo old-mode old-bin)))
          (raw-new (cond ((and new-bin (= new-mode ngit-mode-gitlink))
                      (concat "Subproject commit " (ngit-hex new-bin) (if dirty "-dirty" "") "\n"))
                     (new-data new-data)
-                    (t (ngit--diff-blob repo new-mode new-bin))))
+                    (t (or (and ngit-diff--worktree-blob-reader
+                                (funcall ngit-diff--worktree-blob-reader repo path-b new-mode new-bin))
+                           (ngit--diff-blob repo new-mode new-bin)))))
          (conversion-a (and (or old-bin old-data) (ngit-diff--conversion repo path-a old-mode)))
          (conversion-b (and (or new-bin new-data) (ngit-diff--conversion repo path-b new-mode)))
          (old (if conversion-a
@@ -825,16 +854,20 @@ numbers of the blank lines git flags at the end of the new file
          (hunks (and (not binary)
                      (not (and ngit-diff--irreversible-delete old-bin
                                (null new-bin) (null new-data)))
-                     (if (or ngit-diff--function-context
-                             (/= ngit-diff--inter-hunk-context 0))
-                         (progn
-                           (require 'ngit-diff-context)
-                           (ngit-xdiff--emit-with-context
-                            old new ctx ngit-diff--inter-hunk-context
-                            ngit-diff--function-context))
-                       (if rewrite-score
-                           (ngit--rewrite-hunks old new)
-                         (ngit-xdiff-unified old new ctx)))))
+                     (progn
+                       (when (and ngit-diff--patch-whitespace-diagnostics (not (equal old new)))
+                         (let ((ngit-attr-diagnostic-context ngit-diff--patch-whitespace-diagnostics))
+                           (ngit-attrs repo path-b nil)))
+                       (if (or ngit-diff--function-context
+                               (/= ngit-diff--inter-hunk-context 0))
+                           (progn
+                             (require 'ngit-diff-context)
+                             (ngit-xdiff--emit-with-context
+                              old new ctx ngit-diff--inter-hunk-context
+                              ngit-diff--function-context))
+                         (if rewrite-score
+                             (ngit--rewrite-hunks old new)
+                           (ngit-xdiff-unified old new ctx))))))
          (hunks (if (and hunks
                          (or ngit-diff--word-diff-mode ngit-diff--color-moved-mode))
                     (progn (require 'ngit-diff-options)
@@ -858,6 +891,9 @@ numbers of the blank lines git flags at the end of the new file
                                   (and conversion-a (ngit--binary-p repo path-a raw-old))
                                   (and conversion-b (ngit--binary-p repo path-b raw-new))))))
          (header (list (concat "diff --git " a-name " " b-name "\n"))))
+    (dolist (message (cdr (assoc path-a ngit-diff--remerge-messages)))
+      (when (string-prefix-p "CONFLICT " message)
+        (push (concat "remerge " message "\n") header)))
     (cond ((null old-bin)
            (push (concat "new file mode " (ngit--octal6 new-mode) "\n") header))
           ((not (or new-bin new-data))
@@ -2098,7 +2134,10 @@ a path outside the work tree, two paths are compared
           (setq separator (and changes t)))
         (when (and (not quiet) (not ngit-diff--check) stats)
           (require 'ngit-diff-stat)
-          (ngit-diff--emit-stats repo changes formats ctx)
+          (let ((ngit-diff-stat--index-attributes
+                 (and cached (not (eq out 'patch))
+                      (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats))))
+            (ngit-diff--emit-stats repo changes formats ctx))
           (when (ngit-diff-stat--counts-separator-p repo formats)
             (setq separator (and changes t))))
         (when (and (not quiet) (not ngit-diff--check) (memq 'summary formats))

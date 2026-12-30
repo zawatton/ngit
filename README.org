@@ -439,10 +439,8 @@ one executable with arguments parsed using Git's quoting rules.
 
 OAuth login flows, Windows console credential prompts,
 shallow fetch and WebDAV push over dumb HTTP,
-IPv6 in the native HTTP transport, exact Git daemon log formatting, strategy-specific
-rename thresholds, custom merge
-drivers,
-rerere, the same choices of deltas and order of objects inside a pack
+IPv6 in the native HTTP transport, exact Git daemon log formatting, an
+external merge strategy combined with other strategies, the same choices of deltas and order of objects inside a pack
 (new deltas are searched only for objects of up to 4 KiB, and =repack -f=,
 =repack -F=, =pack-objects --no-reuse-delta= and =gc --aggressive= compute
 them anew only in a small repository, of up to 256 KiB of packs and 1,000
@@ -466,6 +464,14 @@ Pack generation can choose different deltas and object order from Git.
 Pack names and progress statistics reflect the encoded pack. Commands
 that read pack names on stdin require names from the current object store.
 Maintenance runs tasks synchronously.
+
+External merge drivers require a local shell and are unavailable on
+Windows. Recursive merge helpers can differ from Git in rename conflicts,
+multiple-ancestor merges, and the index stages they leave for resolution.
+Legacy conflict files may include randomly named temporary files in their
+conflict markers, so those marker names vary between runs.
+During a conflicted replay or when displaying its cached diffstat, Git
+can report the same invalid attribute token more times than ngit does.
 A split commit-graph replacement selected by reachability can carry
 forward cached tree IDs. History paths and tree formatting read the
 tree IDs from commit objects.
@@ -561,8 +567,10 @@ does. =grep= and =diff= of revisions are unchanged by the patterns.
 Where Git would lose data in a sparse checkout, ngit keeps it: a refused merge
 keeps an unstaged change to a file outside the patterns, and =stash pop= or
 =reset --keep= refuse, or keep, instead of writing over an untracked file there.
-After an octopus merge gives up, or in the text of the "not up to date"
-warnings (one per path against one list), ngit may also differ slightly.
+The standalone =merge-octopus= helper retains its last index and worktree
+update when a later head is refused. The =merge= command restores its
+initial state on the same refusal. The "not up to date" warnings can
+differ in how they list paths.
 
 apply and am still differ from Git on: stash push --staged of a file whose
 name contains a byte that is not valid UTF-8 (ngit saves the stash, then

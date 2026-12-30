@@ -554,6 +554,7 @@ Bind it only around code that does not change the object store.")
 
 (declare-function ngit-status-verbose "ngit-status-verbose" (repo st paths level))
 (autoload 'ngit-status-rebase "ngit-status-operation")
+(autoload 'ngit-status-am "ngit-status-operation")
 
 (defun ngit--status-long (repo st &optional quick show-stash verbose paths)
   "Emit long status from ST; QUICK avoids graph walks for tracking differences."
@@ -568,7 +569,10 @@ Bind it only around code that does not change the object store.")
                         (apply (expand-file-name "rebase-apply" gitdir)))
                    (cond ((file-directory-p merge) merge)
                          ((file-exists-p (expand-file-name "rebasing" apply)) apply))))
-         (picking (unless rebase
+         (am (and (not merging) (not rebase)
+                  (file-regular-p (expand-file-name "rebase-apply/applying" (ngit-repo-gitdir repo)))))
+         (hints (or (not (or unstaged unmerged)) (ngit-config-bool repo "advice.statusHints" t)))
+         (picking (unless (or rebase am)
                     (let ((path (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo))))
                       (and (file-exists-p path) (string-trim (ngit--read-file path))))))
          (pick-head (file-exists-p (expand-file-name "CHERRY_PICK_HEAD" (ngit-repo-gitdir repo))))
@@ -593,6 +597,7 @@ Bind it only around code that does not change the object store.")
             (ngit--emit "Not currently on any branch.\n")))))
     ;; git describes a rebase before saying there is no commit yet.
     (when rebase (ngit-status-rebase repo rebase branch unmerged staged))
+    (when am (ngit-status-am repo))
     (unless head
       (ngit--emit "\n" (if ngit--status-initial-commit "Initial commit\n\n" "No commits yet\n\n")))
     (when merging
@@ -606,7 +611,7 @@ Bind it only around code that does not change the object store.")
                     "  (all conflicts fixed: run \"git cherry-pick --continue\")\n")
                   "  (use \"git cherry-pick --skip\" to skip this patch)\n"
                   "  (use \"git cherry-pick --abort\" to cancel the cherry-pick operation)\n\n"))
-    (when reverting
+    (when (and reverting (not am))
       (let ((head (expand-file-name "REVERT_HEAD" (ngit-repo-gitdir repo))))
         (setq head (and (file-exists-p head) (string-trim (ngit--read-file head))))
         (ngit--emit (if head
@@ -641,13 +646,15 @@ Bind it only around code that does not change the object store.")
           (let ((mask (ngit-index-stage-mask (aref c 6))))
             (when (memq mask '(1 3 5)) (setq deleted t))
             (unless (= mask 1) (setq only-deleted nil))))
-        (ngit--emit "Unmerged paths:\n"
-                    (cond ((or merging picking pick-head) "")
-                          (head "  (use \"git restore --staged <file>...\" to unstage)\n")
-                          (t "  (use \"git rm --cached <file>...\" to unstage)\n"))
-                    (cond (only-deleted "  (use \"git rm <file>...\" to mark resolution)\n")
-                          (deleted "  (use \"git add/rm <file>...\" as appropriate to mark resolution)\n")
-                          (t "  (use \"git add <file>...\" to mark resolution)\n")))
+        (ngit--emit "Unmerged paths:\n")
+        (when hints
+          (ngit--emit
+           (cond ((or merging picking pick-head) "")
+                 (head "  (use \"git restore --staged <file>...\" to unstage)\n")
+                 (t "  (use \"git rm --cached <file>...\" to unstage)\n"))
+           (cond (only-deleted "  (use \"git rm <file>...\" to mark resolution)\n")
+                 (deleted "  (use \"git add/rm <file>...\" as appropriate to mark resolution)\n")
+                 (t "  (use \"git add <file>...\" to mark resolution)\n"))))
         (dolist (c unmerged)
           (let ((label (aref [nil "both deleted:" "added by us:" "deleted by them:"
                                  "added by them:" "deleted by us:" "both added:" "both modified:"]
@@ -699,7 +706,9 @@ Bind it only around code that does not change the object store.")
     (unless (or staged (and merging (null unmerged)))
       (ngit--emit
        (cond (ngit--status-amend-p "No changes\n")
-             ((or unstaged unmerged) "no changes added to commit (use \"git add\" and/or \"git commit -a\")\n")
+             ((or unstaged unmerged)
+              (if hints "no changes added to commit (use \"git add\" and/or \"git commit -a\")\n"
+                "no changes added to commit\n"))
              (untracked "nothing added to commit but untracked files present (use \"git add\" to track)\n")
              ((equal ngit--status-untracked-mode "no")
               "nothing to commit (use -u to show untracked files)\n")

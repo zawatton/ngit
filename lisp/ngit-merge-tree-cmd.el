@@ -7,6 +7,7 @@
 (require 'ngit-rev)
 (require 'ngit-xdiff)
 (declare-function ngit-cli--usage-text "ngit-cli-usage")
+(autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
 
 (defun ngit-merge-tree-cmd--usage ()
   (require 'ngit-cli-usage)
@@ -55,9 +56,19 @@
       (unless (or (car ancestor) unrelated)
         (ngit--die "fatal: refusing to merge unrelated histories")))
     (if (equal ours theirs)
-        (list :tree ours)
+        (progn
+          ;; An explicit, different base leaves two changed sides even when
+          ;; their results agree. Score shared renames once for their
+          ;; attribute lookups. Skipping scoring cannot change this result.
+          (when (and base-name (not (equal (car ancestor) ours))
+                     (ngit-merge-renames-p repo))
+            (let ((ngit-merge-report-rename-limits nil))
+              (ngit-merge-rename-map repo (car ancestor) ours)))
+          (list :tree ours))
       (let ((ngit-merge-ancestor-label (cdr ancestor)))
-        (ngit-merge-trees repo (car ancestor) ours theirs ours-name theirs-name)))))
+        (condition-case nil
+            (ngit-merge-trees repo (car ancestor) ours theirs ours-name theirs-name)
+          (ngit-merge-driver-failed (ngit--die "fatal: failure to merge")))))))
 
 (defun ngit-merge-tree-cmd--message (path message zero)
   "Emit one merge diagnostic for PATH."
@@ -88,17 +99,27 @@
        (t (ngit--emit "1\0" path "\0")))
       (ngit--emit type "\0" message "\n\0"))))
 
-(defun ngit-merge-tree-cmd--output (result zero stdin names messages)
+(defun ngit-merge-tree-cmd--cwd-path (repo path)
+  "Spell repository-relative PATH from the current work tree directory."
+  (let ((top (ngit-repo-toplevel repo)))
+    (if (and top default-directory
+             (not (equal (file-name-as-directory (expand-file-name top))
+                         (file-name-as-directory (expand-file-name default-directory)))))
+        (file-relative-name (expand-file-name path top) default-directory)
+      path)))
+
+(defun ngit-merge-tree-cmd--output (repo result zero stdin names messages)
   (let* ((conflicted (plist-get result :conflicted))
          (separator (if zero "\0" "\n")))
     (when stdin (ngit--emit (if conflicted "0\0" "1\0")))
-    (ngit--emit (ngit-hex (plist-get result :tree)) separator)
+    (ngit--emit (ngit-hex (ngit-merge-result-tree result)) separator)
     (when conflicted
       (let ((last nil))
         (cl-loop for entry across (plist-get result :entries) do
           (unless (= (aref entry 3) 0)
             (let* ((path (aref entry 0))
-                   (display (if zero path (ngit-quote-path path))))
+                   (display-path (ngit-merge-tree-cmd--cwd-path repo path))
+                   (display (if zero display-path (ngit-quote-path display-path))))
               (if names
                   (unless (equal path last) (ngit--emit display separator))
                 (ngit--emit (format "%06o %s %d\t" (aref entry 2)
@@ -118,10 +139,12 @@
   (ngit-native-map-stdin-records
    "\n"
    (lambda (line)
-     (let ((case-fold-search nil))
+     (let ((case-fold-search nil)
+           (line (string-remove-suffix "\r" line)))
        (unless (string-match "\\`\\(?:\\([^ ]+\\) -- \\)?\\([^ ]+\\) \\([^ ]+\\) *\\'" line)
          (ngit--die "fatal: malformed input line: '%s'." line))
        (ngit-merge-tree-cmd--output
+        repo
         (ngit-merge-tree-cmd--merge repo (match-string 1 line)
                                     (match-string 2 line) (match-string 3 line) unrelated)
         t t names messages))))
@@ -142,11 +165,19 @@
 (defun ngit-merge-tree-cmd--legacy-local-file-p (record directory)
   (and directory (not (aref record 0)) (aref record 1) (not (aref record 2))))
 
+(defun ngit-merge-tree-cmd--legacy-binary-p (repo path data)
+  "Whether the legacy merge-tree display treats PATH and DATA as binary."
+  (let* ((attrs (ngit-attrs repo path '("merge")))
+         (attr (cdr (assoc "merge" attrs)))
+         (driver (ngit-ll-merge--find (ngit-ll-merge--user-drivers repo) attr)))
+    (or (eq driver 'binary) (ngit-merge--binary data))))
+
 (defun ngit-merge-tree-cmd--legacy-path (repo base ours theirs)
   (unless (or (ngit-merge--same ours theirs)
               (ngit-merge--same base theirs))
-    (let ((old (ngit-merge--blob repo ours))
-          (new (ngit-merge--blob repo theirs)))
+    (let* ((path (aref (or ours theirs) 0))
+           (old (ngit-merge--blob repo path ours))
+           (new (ngit-merge--blob repo path theirs)))
       (cond
        ((not theirs)
         (when ours
@@ -167,21 +198,36 @@
         (ngit-merge-tree-cmd--legacy-entry "base" base)
         (ngit-merge-tree-cmd--legacy-entry "our" ours)
         (ngit-merge-tree-cmd--legacy-entry "their" theirs)
-        (let ((base-data (ngit-merge--blob repo base)))
-          (if (or (ngit-merge--binary base-data) (ngit-merge--binary old)
-                  (ngit-merge--binary new))
-              (progn
-                (ngit-native-write-stderr
-                 (format "warning: Cannot merge binary files: %s (.our vs. .their)\n"
-                         (aref ours 0)))
-                (setq new old))
-            (setq new (car (ngit-merge-file base-data old new
-                                           :labels '(".base" ".our" ".their")
-                                           :level 2)))))))
+        (let* ((path (aref ours 0))
+               (base-data (ngit-merge--blob repo path base))
+               (attr (cdr (assoc "merge" (ngit-attrs repo path '("merge")))))
+               (driver (ngit-ll-merge--find (ngit-ll-merge--user-drivers repo) attr))
+               (style (or (ngit-config-get repo "merge.conflictStyle") "merge")))
+          (cond
+           ((or (eq driver 'binary) (ngit-merge--binary base-data)
+                (ngit-merge--binary old) (ngit-merge--binary new))
+            (ngit-native-write-stderr
+             (format "warning: Cannot merge binary files: %s (.our vs. .their)\n" path))
+            (setq new old))
+           ((or (consp driver) (eq driver 'union))
+            (setq new
+                  (cdr (ngit-ll-merge repo path base-data old new
+                                      '(nil ".our" ".their")
+                                      :style (intern style) :level 2))))
+           ((eq driver 'text)
+            (setq new
+                  (car (ngit-merge-file base-data old new
+                                        :labels '(nil ".our" ".their")
+                                        :style (intern style) :level 2))))))))
       (unless (equal old new)
         (let ((patch (ngit-xdiff-unified old new 3)))
           ;; The legacy display prints each xdiff line as a C string.
-          (ngit--emit (replace-regexp-in-string "\0[^\n]*\n?" "" patch)))))))
+          (setq patch (replace-regexp-in-string "\0[^\n]*\n?" "" patch))
+          (setq patch
+                (replace-regexp-in-string
+                 "^\\(@@ [-0-9,]+ [-+0-9,]+ @@\\).*\\(\n\\)"
+                 "\\1\\2" patch t))
+          (ngit--emit patch))))))
 
 (defun ngit-merge-tree-cmd--legacy (repo operands)
   (let ((table (make-hash-table :test 'equal))
@@ -226,15 +272,16 @@
 
 (defun ngit-cmd-merge-tree (repo args)
   (let ((mode nil) (zero nil) (stdin nil) (names nil) (messages nil)
-        (base nil) (unrelated nil) (strategy nil) (other-option nil)
+        (base nil) (unrelated nil) (strategy nil) (ngit-merge-subtree-shift nil) (other-option nil)
         (ngit-merge-favor nil)
+        (ngit-merge-rename-minimum nil)
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options nil))
     (while (and (car args) (string-prefix-p "-" (car args)) (not (equal (car args) "-")))
       (let ((arg (pop args)))
         (cond
          ((equal arg "--") nil)
-         ((equal arg "-h") (ngit--option-help "merge-tree"))
+         ((member arg '("-h" "--help" "--help-all")) (ngit--option-help "merge-tree"))
          ((member arg '("--write-tree" "--trivial-merge"))
           (when (and mode (not (equal mode arg)))
             (ngit--die-with 129 "error: options '%s' and '%s' cannot be used together" arg mode))
@@ -270,27 +317,21 @@
       (unless (= (length args) 3) (ngit-merge-tree-cmd--usage))
       (ngit-merge-tree-cmd--legacy repo args))
      (t
-      (unless (or stdin (= (length args) 2)) (ngit-merge-tree-cmd--usage))
       (when (and stdin base)
         (ngit--die "fatal: options '--merge-base' and '--stdin' cannot be used together"))
-      (dolist (option (nreverse strategy))
-        (pcase option
-          ("ours" (setq ngit-merge-favor 'ours))
-          ("theirs" (setq ngit-merge-favor 'theirs))
-          ((or "patience" "histogram")
-           (setq ngit-xdiff-algorithm (intern option)))
-          ((or "diff-algorithm=myers" "diff-algorithm=minimal"
-               "diff-algorithm=patience" "diff-algorithm=histogram")
-           (setq ngit-xdiff-algorithm (intern (substring option 15))))
-          ((or "ignore-space-change" "ignore-all-space"
-               "ignore-space-at-eol" "ignore-cr-at-eol")
-           (push (intern option) ngit-xdiff--whitespace-options))
-          ((or "no-renames" "find-renames" "rename-threshold") nil)
-          (_ (ngit--die "fatal: unknown strategy option: -X%s" option))))
-      (if stdin (ngit-merge-tree-cmd--batch repo names messages unrelated)
-        (ngit-merge-tree-cmd--output
-         (ngit-merge-tree-cmd--merge repo base (car args) (cadr args) unrelated)
-         zero nil names messages))))))
+      (let ((ngit-merge-report-rename-limits (not (eq messages 'no)))
+            (merge-tree
+             (lambda ()
+               (unless (or stdin (= (length args) 2)) (ngit-merge-tree-cmd--usage))
+               (if stdin
+                   (ngit-merge-tree-cmd--batch repo names messages unrelated)
+                 (ngit-merge-tree-cmd--output
+                  repo (ngit-merge-tree-cmd--merge repo base (car args) (cadr args) unrelated)
+                  zero nil names messages)))))
+        (if strategy
+            (ngit-merge-xopts-call "merge-tree" (nreverse strategy) t merge-tree)
+          (funcall merge-tree)))))))
+
 
 (provide 'ngit-merge-tree-cmd)
 ;;; ngit-merge-tree-cmd.el ends here

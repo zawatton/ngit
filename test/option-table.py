@@ -317,10 +317,35 @@ lines("merges",
       "g pull --squash --no-ff . side",
       "g pull --squash --commit . side",
       "g pull --log=1 --no-signoff --no-edit -X ours . side")
+lines("merges",
+      "g replay --onto main main~1..main",
+      "g replay --advance main main~1..side",
+      "g replay --contained --onto main main~1..side",
+      "g replay --no-contained --onto main main~1..side",
+      "g replay --no-advance main main~1..side",
+      "g replay --no-onto main main~1..side",
+      "g replay --onto main -- main~1..main",
+      "g replay --onto main main^..main side^..side",
+      "g replay --bad-option main~1..side",
+      "g replay --ad main main~1..side",
+      "g replay --onto",
+      "g replay")
 lines("merges256",
       "g merge -X theirs side",
       "g merge --allow-unrelated-histories -X ours other",
-      "g pull --squash -X ours . side")
+      "g pull --squash -X ours . side",
+      "g replay --onto main main~1..main",
+      "g replay --advance main main~1..side",
+      "g replay --contained --onto main main~1..side",
+      "g replay --no-contained --onto main main~1..side",
+      "g replay --no-advance main main~1..side",
+      "g replay --no-onto main main~1..side",
+      "g replay --onto main -- main~1..main",
+      "g replay --onto main main^..main side^..side",
+      "g replay --bad-option main~1..side",
+      "g replay --ad main main~1..side",
+      "g replay --onto",
+      "g replay")
 
 # rebase
 later = 'export GIT_COMMITTER_DATE="1700000500 +0100"; '

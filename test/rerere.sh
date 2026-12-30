@@ -31,6 +31,7 @@ U = '\u65e5\u672c.txt'
 base = {'f': lines(), 'g': 'one\ntwo\nthree\n', 'sub/h': lines(), U: 'a\nb\nc\n', 'tail': 'x\ny', 'wide': 'a\nb\nc\n', 'bin': bytes(range(256)), 'same1': 'a\nb\nc\n', 'same2': 'a\nb\nc\n', 'gone': 'a\nb\n', 'crlf': b'a\r\nb\r\nc\r\n', 'other': 'o\n',
         '.gitattributes': 'wide conflict-marker-size=12\nuni merge=union\nnomerge -merge\n', 'uni': 'a\n', 'nomerge': 'a\n', 'nul': b'a\n' * 5000 + b'x\0y\nb\nc\n'}
 git('init', '-q', '-b', 'main')
+os.makedirs(r + '/.git/info', exist_ok=True)
 for f, data in base.items(): write(f, data)
 os.symlink('f', r + '/link'); git('add', '-A'); git('commit', '-q', '-m', 'base'); git('tag', 'base')
 branch('ours', 'base', {'f': lines(l3='ours three\n')}); branch('theirs', 'base', {'f': lines(l3='theirs three\n')}); branch('next', 'theirs', {'f': lines(l3='theirs three\n', l25='twenty-five\n'), 'other': 'p\n'})
