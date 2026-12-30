@@ -1773,23 +1773,21 @@ whitespace, so ordinary internal spaces avoid loading the diagnostic module."
             (ngit-patch--preflight-windows repo prepared (or cached index threeway)))
           (when apply
             (unless cached
-              (let ((ngit--checkout-attr-cache
-                     (when (seq-some
-                            (lambda (one)
-                              (or (equal (file-name-nondirectory (or (plist-get one :old) ""))
-                                         ".gitattributes")
-                                  (equal (file-name-nondirectory (or (plist-get one :path) ""))
-                                         ".gitattributes")))
-                            prepared)
-                       (make-hash-table :test 'equal))))
-                ;; Apply uses the original checkout rules for every result,
-                ;; even when the patch itself changes those rules.
-                (when ngit--checkout-attr-cache
-                  (dolist (one prepared)
-                    (let ((path (plist-get one :path)))
-                      (when path
-                        (ngit--checkout-attr-stack repo (or (file-name-directory path) ""))))))
-                (ngit-patch--write-worktree repo prepared)))
+              (let (attributes removed)
+                (dolist (one prepared)
+                  (let ((old (plist-get one :old)) (path (plist-get one :path)))
+                    (when (and old (equal (file-name-nondirectory old) ".gitattributes"))
+                      (push old removed))
+                    (when (and path (equal (file-name-nondirectory path) ".gitattributes"))
+                      (setq attributes t))))
+                ;; The checkout shares rules already read while refreshing
+                ;; the index. Otherwise removed attributes are invisible
+                ;; until the patch writes their replacements.
+                (let ((ngit--checkout-attr-removed removed)
+                      (ngit--checkout-attr-cache
+                       (and (or attributes removed)
+                            (or (and repo (aref repo 7)) (make-hash-table :test 'equal)))))
+                  (ngit-patch--write-worktree repo prepared))))
             (when reject
               (require 'ngit-apply-reject)
               (ngit-patch--write-rejects repo prepared quiet))
