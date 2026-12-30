@@ -803,14 +803,32 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                  commands reasons)
         (send "0000")))))
 
-(defun ngit-receive--push-cert-nonce ()
+(defun ngit-receive--nonce-hmac (seed text)
+  "Return a lowercase SHA-1 HMAC for TEXT with receive nonce SEED."
+  (let* ((key (string-as-unibyte (encode-coding-string seed 'utf-8)))
+         (key (if (> (length key) 64)
+                  (string-as-unibyte (secure-hash 'sha1 key nil nil t)) key))
+         (inner-pad (make-string 64 0)) (outer-pad (make-string 64 0))
+         (message (string-as-unibyte (encode-coding-string text 'utf-8))))
+    (dotimes (i 64)
+      (let ((byte (if (< i (length key)) (aref key i) 0)))
+        (aset inner-pad i (logxor byte #x36))
+        (aset outer-pad i (logxor byte #x5c))))
+    (secure-hash 'sha1
+                 (concat outer-pad
+                         (string-as-unibyte
+                          (secure-hash 'sha1 (concat inner-pad message) nil nil t))))))
+
+(defun ngit-receive--push-cert-nonce (seed)
   "Return a fresh nonce for this receive-pack session."
   (require 'ngit-commit)
   (let* ((date (ngit--now-date))
          (space (string-search " " date))
          (stamp (if space (substring date 0 space) date))
          (path (make-temp-file "ngit-push-cert-nonce-"))
-         (nonce (concat stamp "-" (file-name-nondirectory path))))
+         (nonce (concat stamp "-"
+                        (ngit-receive--nonce-hmac
+                         seed (concat stamp "-" (file-name-nondirectory path))))))
     (ngit-native-close path)
     (remhash path ngit-native--sizes)
     (ngit-delete-file path)
@@ -823,8 +841,8 @@ Verify incoming objects before publishing reference transactions."
   (when (equal (car args) "--") (setq args (cdr args)))
   (unless (= (length args) 1) (ngit--die "usage: ngit receive-pack <repository>"))
   (let* ((repo (ngit-pack-server-repo (car args)))
-         (nonce (and (ngit-config-get repo "receive.certNonceSeed")
-                     (ngit-receive--push-cert-nonce)))
+         (nonce-seed (ngit-config-get repo "receive.certNonceSeed"))
+         (nonce (and nonce-seed (ngit-receive--push-cert-nonce nonce-seed)))
          (rules (reverse (delq nil (mapcar (lambda (entry)
                                            (and (member (car entry)
                                                         '("transfer.hiderefs" "receive.hiderefs"))
