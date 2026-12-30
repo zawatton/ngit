@@ -34,15 +34,19 @@
   "Report a signing failure using the captured signer STATUS-TEXT."
   (let ((missing (and (string-match
                        "ngit-sign: 1: exec: \\(.*\\): not found" status-text)
-                      (match-string 1 status-text))))
-    (if missing
+                      (match-string 1 status-text)))
+        (agent-missing (string-match-p "Couldn't load public key key::" status-text)))
+    (cond
+     (missing
         (ngit-native-write-stderr
-         (format "fatal: cannot exec '%s': No such file or directory\nerror: \n" missing))
+         (format "fatal: cannot exec '%s': No such file or directory\nerror: \n" missing)))
+     (agent-missing (ngit-native-write-stderr "error: Couldn't get agent socket?\n\n"))
+     (t
       (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
       (ngit-native-write-stderr (if (string-empty-p status-text)
                                     "(no gpg output)\n"
                                   (concat (string-trim-right status-text "\n") "\n")))
-      (ngit-native-write-stderr "\n"))
+      (ngit-native-write-stderr "\n")))
     (cond ((eq kind 'commit-tree) (ngit--die-with 1 ""))
             ((eq kind 'tag)
              (ngit-native-write-stderr
@@ -101,6 +105,7 @@ KEY overrides user.signingKey in REPO."
                                 (ngit-config-get repo "user.name") "")
                             (or (getenv "GIT_COMMITTER_EMAIL")
                                 (ngit-config-get repo "user.email") "")))))
+         (key (and key (not (string-empty-p key)) key))
          (ssh (equal format "ssh"))
          (default-key (and ssh (null key) (ngit-sign--ssh-default-key repo)))
          (key (or key default-key))
@@ -112,7 +117,14 @@ KEY overrides user.signingKey in REPO."
          (signature-path (and ssh (concat payload-path ".sig")))
          (argv (if ssh
                    (progn
-                     (unless key (ngit--die "error: user.signingKey is required for ssh signing"))
+                     (unless key
+                       (if (eq kind 'tag)
+                           (progn
+                             (ngit-native-write-stderr
+                              "error: user.signingKey needs to be set for ssh signing\nerror: unable to sign the tag\nThe tag message has been left in .git/TAG_EDITMSG\n")
+                             (ngit--die-with 128 ""))
+                         (ngit--die-with 1
+                                         "error: user.signingKey needs to be set for ssh signing")))
                      (ngit-write-file payload-path payload)
                      (list program "-Y" "sign" "-n" "git" "-f" key payload-path))
                  (append (list program "--status-fd=2" "-bsau")
