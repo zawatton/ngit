@@ -3487,6 +3487,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             (when (and push-options (not (member "push-options" caps)))
               (ngit--die "fatal: the receiving end does not support push options"))
             (setq updates (ngit-tr--push-map repo refs parsed-specs local-refs all url mirror prune follow))
+            (when (and (null refs) (null updates) (fboundp 'ngit-http-p) (ngit-http-p conn))
+              (ngit-native-write-stderr
+               "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.\n"))
             (ngit-tr--push-validate repo remote updates (or force mirror) (nreverse leases) lease-all includes)
             (dolist (update updates)
               (when (stringp (aref update 5)) (setq failed (or failed (aref update 5)))))
