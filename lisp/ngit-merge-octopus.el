@@ -407,7 +407,9 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
         (let ((ngit-merge--drop-head (and (nth 1 reduced) (not (eq ff 'no)))))
           (ngit--merge-conclude
            repo head remotes tree conflicts failed message ours
-           (append (list :strategy strategy :no-ff (eq ff 'no)) options))))))))
+           (append (list :strategy strategy :no-ff (eq ff 'no)
+                         :remote-names (mapcar (lambda (h) (aref h 0)) heads))
+                   options))))))))
 
 ;;;; The strategy (git-merge-octopus and git-merge-one-file)
 

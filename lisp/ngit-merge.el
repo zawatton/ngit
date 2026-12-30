@@ -427,7 +427,7 @@ REMOTE is a commit or a list of commits."
                                   (if ngit-merge--strategy
                                       (concat "Merge made by the '" ngit-merge--strategy "' strategy.")
                                     "In-index merge")))
-        (ngit-commit-clear-merge-state repo nil t)
+        (ngit-commit-clear-merge-state repo nil t t)
         hex))))
 
 (defun ngit--merge-abort (repo &optional target)
@@ -754,8 +754,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     ;; The subtree strategy performs its own non-fast-forward tree merge and
     ;; likewise does not use merge.ff=only as an early refusal.
     (when (member "subtree" strategies) (setq ff 'no))
-    (when (and quit (not alone))
-      (ngit--die "ngit: merge --quit with other arguments is not supported"))
+    (when (and (or quit abort continue) (not alone))
+      (ngit--die-with 129 "fatal: --%s expects no arguments"
+                      (cond (abort "abort") (quit "quit") (t "continue"))))
     (when (and (or abort continue) (not alone))
       (require 'ngit-cli-usage)
       (ngit-native-write-stderr
@@ -763,7 +764,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                (ngit-cli--usage-text "merge")))
       (ngit--die-with 129 ""))
     (cond
-     (quit (ngit-commit-clear-merge-state repo nil t)
+     (quit (ngit-commit-clear-merge-state repo nil t t)
            (when (ngit--merge-autostash-waiting-p repo) (ngit-autostash-finish-merge repo t))
            0)
      (abort (ngit--merge-abort repo))
@@ -780,6 +781,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
       (when (and squash ff-no-ff-explicit)
         (ngit--die "fatal: options '--squash' and '--no-ff.' cannot be used together"))
       (when (and squash explicit-commit) (ngit--die "fatal: options '--squash' and '--commit.' cannot be used together"))
+      (when (file-exists-p (ngit--merge-file repo "CHERRY_PICK_HEAD"))
+        (ngit--die "fatal: You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists)."))
       (unless names (setq names (list (ngit--merge-upstream repo))))
       (when (equal names '("-")) (setq names '("@{-1}")))
       (let* ((action (or (getenv "GIT_REFLOG_ACTION")
@@ -920,7 +923,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                         (pcase strategy
                           ("resolve"
                            (ngit-merge-resolve-porcelain repo head remote bases xopts trivial))
-                          ("ours" (ngit-merge-trees repo ours ours ours "HEAD" "HEAD"))
+                          ("ours" (plist-put (ngit-merge-trees repo ours ours ours "HEAD" "HEAD")
+                                             :keep-auto-merge t))
                           ("octopus" (list :strategy-failed t))
                           (_ (funcall merge-run)))
                       (ngit-merge-driver-failed
@@ -928,6 +932,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                         2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
                         (cadr err))))))
                  (result (funcall try-strategy (and (not no-commit) (null (cdr strategies)))))
+                 (earlier-auto-merge nil)
                  (_ (when (cdr strategies)
                       (let ((remaining (cdr strategies))
                             best best-count)
@@ -936,6 +941,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                             (let ((count (ngit-merge--trial-conflict-count result)))
                               (when (or (null best-count) (<= count best-count))
                                 (setq best strategy best-count count))))
+                          (unless (plist-get result :keep-auto-merge)
+                            (when (plist-get result :tree)
+                              (setq earlier-auto-merge (plist-get result :tree))))
                           (ngit-merge--trial-output result strategy verbosity)
                           (setq strategy (pop remaining))
                           (ngit--emit "Rewinding the tree to pristine...\n"
@@ -945,6 +953,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                    (ngit-merge--trial-needs-fallback-p result)
                                    (or (plist-get result :strategy-failed)
                                        (< best-count (ngit-merge--trial-conflict-count result))))
+                          (unless (plist-get result :keep-auto-merge)
+                            (when (plist-get result :tree)
+                              (setq earlier-auto-merge (plist-get result :tree))))
                           (ngit-merge--trial-output result strategy verbosity)
                           (ngit--emit "Rewinding the tree to pristine...\n"
                                       "Using the " best " strategy to prepare resolving by hand.\n")
@@ -994,6 +1005,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                            (ngit--die-with 2 "No merge strategy handled the merge.")
                          (ngit--die-with 2 "Merge with strategy %s failed." (or strategy "ort"))))
                    (signal (car err) (cdr err))))))
+            (when (and earlier-auto-merge (plist-get result :keep-auto-merge))
+              (ngit-ref-write repo "AUTO_MERGE" (ngit-hex earlier-auto-merge)))
             (when (plist-get result :resolve-texts)
               (ngit-octopus--write-conflict-texts repo (plist-get result :resolve-texts)))
             (ngit--merge-conclude
@@ -1010,13 +1023,17 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
   (let* ((squash (plist-get options :squash))
          (no-ff (plist-get options :no-ff))
          (name (plist-get options :name))
-         (ngit-merge--strategy (plist-get options :strategy))
-         (heads (mapconcat #'identity (ensure-list remotes) "\n")))
+         (ngit-merge--strategy (plist-get options :strategy)))
     (when squash (ngit--merge-squash-message repo head remotes))
     (if (or conflicted (plist-get options :no-commit))
         (prog2
-          (ngit--merge-state repo (if (cdr (ensure-list remotes)) heads
-                                    (ngit--merge-head-object repo name heads))
+          (ngit--merge-state
+           repo (unless squash
+                  (mapconcat #'identity
+                             (cl-mapcar (lambda (ref hex) (ngit--merge-head-object repo ref hex))
+                                        (or (plist-get options :remote-names) (list name))
+                                        (ensure-list remotes))
+                             "\n"))
                              (if (and (plist-get options :edit)
                                       (not (string-suffix-p "\n" message)))
                                  (concat message "\n")
@@ -1062,7 +1079,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
   (when stat (ngit--merge-stat repo ours theirs))
   (if squash
       (ngit-ref-delete-state repo "AUTO_MERGE")
-    (ngit-commit-clear-merge-state repo nil t))
+    (ngit-commit-clear-merge-state repo nil t t))
   (ngit-hook-run repo "post-merge" (list (if squash "1" "0"))))
 
 (provide 'ngit-merge)
