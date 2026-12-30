@@ -1890,6 +1890,15 @@ TODO is the list as it was before LINE was taken from it."
           ((member (downcase value) '("false" "no" "off" "0" "")) nil)
           (t (ngit-rebase-merges-mode value)))))
 
+(defun ngit-rebase-autosquash-active-p (repo commits)
+  "Whether autosquash changes the replay order of COMMITS."
+  (require 'ngit-rebase-todo)
+  (let* ((ngit-rebase-todo-autosquash t)
+         (lines (mapcar (lambda (hex)
+                          (concat "pick " hex " " (ngit--subject-of repo hex)))
+                        commits)))
+    (not (equal lines (ngit-rebase-todo-squash-order repo lines)))))
+
 (defun ngit-rebase-locked (repo)
   "Give up a rebase which cannot check out its base because of index.lock."
   (ngit-seq-remove repo "rebase-merge")
@@ -2263,12 +2272,16 @@ TODO is the list as it was before LINE was taken from it."
                    (equal (ngit-seq-tree repo hex) (ngit-seq-parent-tree repo hex)))
                  commits)))
         (if (and (not (and apply-backend (equal whitespace "fix")))
-                 (not force) (not execs) (not interactive) (not root) (not (eq autosquash t))
+                 (not force) (not execs) (not interactive) (not root)
+                 (or (not (eq autosquash t))
+                     (and (not autosquash-explicit)
+                          (not (ngit-rebase-autosquash-active-p repo commits))))
                  (equal bases (list onto))
                  (ngit--in-merge-bases repo (ngit-commit onto) (ngit-commit original))
                  (not (seq-some (lambda (hex) (cdr (ngit-commit-parents repo hex)))
                                 (mapcar (lambda (c) (ngit--c-hex c)) (ngit--merge-incoming repo onto original)))))
             (progn
+              (ngit-seq-remove repo "REBASE_HEAD")
               (ngit-ref-delete-state repo "AUTO_MERGE")
               (when branch-name
                 (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo original) "rebase")
