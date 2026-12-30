@@ -28,7 +28,8 @@ ignores one."
   (let ((ngit-merge-favor ngit-merge-favor)
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options ngit-xdiff--whitespace-options)
-        (ngit-merge-rename-minimum nil))
+        (ngit-merge-rename-minimum nil)
+        (ngit-merge-renormalize ngit-merge-renormalize))
     (dolist (option options)
       (cond
        ((equal option "ours") (setq ngit-merge-favor 'ours))
@@ -50,8 +51,10 @@ ignores one."
               (and (match-string 1 option)
                    (ngit--parse-rename-score (match-string 1 option)))))
        ;; git's ort detects renames even under no-renames.
-       ((member option '("no-renames" "no-renormalize")) nil)
-       ((string-match-p "\\`\\(?:renormalize\\|subtree\\(?:=.*\\)?\\)\\'" option)
+       ((equal option "no-renames") nil)
+       ((equal option "renormalize") (setq ngit-merge-renormalize t))
+       ((equal option "no-renormalize") (setq ngit-merge-renormalize nil))
+       ((string-match-p "\\`subtree\\(?:=.*\\)?\\'" option)
         (ngit--die "ngit: %s: unsupported strategy option -X%s" command option))
        (strict (ngit--die "fatal: unknown strategy option: -X%s" option))))
     (funcall function)))

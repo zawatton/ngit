@@ -25,6 +25,17 @@
 (declare-function ngit-windows-p "ngit-windows" ())
 (declare-function ngit-diff-helper--run "ngit-diff-helper" (repo command args &optional env))
 
+(declare-function ngit-convert-to-git "ngit-worktree" (repo path data &optional flags))
+(declare-function ngit-convert-to-worktree "ngit-convert" (repo path data &optional stack-reader))
+
+(defvar ngit-merge-renormalize 'config
+  "Whether to normalize inputs, or read merge.renormalize.")
+
+(defun ngit-merge-normalize-input (repo path data)
+  "Virtually check out and add DATA at PATH."
+  (require 'ngit-worktree)
+  (ngit-convert-to-git repo path (ngit-convert-to-worktree repo path data) 'renormalize))
+
 (define-error 'ngit-merge-driver-failed "Merge driver failed")
 
 (defconst ngit-ll-merge--max-size (ash 1 30)
@@ -167,6 +178,10 @@ program left no result."
          (driver (ngit-ll-merge--find config attr))
          (favor (plist-get options :favor))
          (virtual (plist-get options :virtual)))
+    (when (eq ngit-merge-renormalize t)
+      (setq base (ngit-merge-normalize-input repo path base)
+            ours (ngit-merge-normalize-input repo path ours)
+            theirs (ngit-merge-normalize-input repo path theirs)))
     (when (and virtual (consp driver) (nth 2 driver))
       (setq driver (ngit-ll-merge--find config (nth 2 driver))))
     (setq marker (+ marker (or (plist-get options :extra-marker) 0)))

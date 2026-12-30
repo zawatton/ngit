@@ -147,9 +147,12 @@ repository merely to replay a few unrelated paths."
 
 (defun ngit-merge-trees (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
-  (or (and (not virtual) (not ngit-merge-in-memory)
-           (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
-      (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual)))
+  (let ((ngit-merge-renormalize (if (eq ngit-merge-renormalize 'config)
+                                    (ngit-config-bool repo "merge.renormalize" nil)
+                                  ngit-merge-renormalize)))
+    (or (and (not virtual) (not ngit-merge-in-memory)
+             (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
+        (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
 
 (defun ngit-merge--full (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
@@ -260,6 +263,14 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
               (aset rec 6 (append (aref rec 6)
                                   (list (concat "CONFLICT (" (if b "content" "add/add")
                                                 "): Merge conflict in " path)))))))
+         ((and ngit-merge-renormalize b (not (and o th))
+               (let ((remaining (or o th)))
+                 (and remaining (= (aref b 2) (aref remaining 2))
+                      (= (logand (aref b 2) #o170000) #o100000)
+                      (equal (ngit-merge-normalize-input repo path (ngit-merge--blob repo b))
+                             (ngit-merge-normalize-input repo path
+                                                         (ngit-merge--blob repo remaining))))))
+          (aset rec 4 nil))
          ((or o th)
           (let ((modified (if o ours-label theirs-label))
                 (deleted (if o theirs-label ours-label)))

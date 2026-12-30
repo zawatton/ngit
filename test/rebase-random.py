@@ -47,6 +47,31 @@ def make_repo(path, rng, env, mode):
     os.mkdir(path)
     assert git(["init", "-q", "-b", "main"], path, env)[0] == 0
     assert git(["config", "rebase.backend", "apply"], path, env)[0] == 0
+    if mode == "renormalize":
+        entries = {
+            "change": b"one\r\ntwo\r\nthree\r\n",
+            "delete": b"one\r\ntwo\r\nthree\r\n",
+        }
+        for name, data in entries.items():
+            with open(os.path.join(path, name), "wb") as f:
+                f.write(data)
+        assert git(["add", "-A"], path, env)[0] == 0
+        assert git(["commit", "-qm", "base"], path, env)[0] == 0
+        assert git(["branch", "topic"], path, env)[0] == 0
+        entries = {"change": b"one\ntwo\nmain\n", "delete": b"one\ntwo\nthree\n",
+                   ".gitattributes": b"* text\n"}
+        for name, data in entries.items():
+            with open(os.path.join(path, name), "wb") as f:
+                f.write(data)
+        assert git(["add", "-A"], path, env)[0] == 0
+        assert git(["commit", "-qm", "upstream"], path, env)[0] == 0
+        assert git(["switch", "-q", "topic"], path, env)[0] == 0
+        with open(os.path.join(path, "change"), "wb") as f:
+            f.write(b"topic\r\ntwo\r\nthree\r\n")
+        os.unlink(os.path.join(path, "delete"))
+        assert git(["add", "-A"], path, env)[0] == 0
+        assert git(["commit", "-qm", "topic"], path, env)[0] == 0
+        return
     full = os.path.join(path, "base")
     with open(full, "w") as f:
         f.write("".join("%d\n" % n for n in range(1, 11)))
@@ -234,7 +259,8 @@ def main():
                 seed_cases += 1
                 continue
             source = os.path.join(root, "source")
-            mode = ("replay" if cases % 32 in (19, 20, 21, 22, 23, 24, 25, 26, 27) else
+            mode = ("renormalize" if cases % 32 == 5 else
+                    "replay" if cases % 32 in (19, 20, 21, 22, 23, 24, 25, 26, 27) else
                     "empty" if cases % 32 in (16, 17, 18) else
                     "same" if cases % 32 in (12, 13, 14, 15) else
                     "overlap" if cases % 16 in (10, 11) else
@@ -243,11 +269,18 @@ def main():
             make_repo(source, rng, env, mode)
             gd, nd = os.path.join(root, "git"), os.path.join(root, "ngit")
             shutil.copytree(source, gd); shutil.copytree(source, nd)
-            upstream = "main" if mode in ("replay", "overlap", "conflict", "same", "empty") else "HEAD"
+            upstream = "HEAD" if mode == "noop" else "main"
             opts = [["--apply"], ["--apply", "--whitespace=nowarn"],
                     ["--whitespace=nowarn"], ["--whitespace=fix"], ["-C", "2"], [], ["-C", "100"],
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
-            if mode == "replay" and cases % 32 == 0:
+            if mode == "renormalize":
+                variant = cases // 32 % 3
+                if variant:
+                    for repo in (gd, nd):
+                        assert git(["config", "merge.renormalize", "true"], repo, env)[0] == 0
+                opts = ["--merge"] + (["-Xrenormalize"] if variant == 0 else
+                                      ["-Xno-renormalize"] if variant == 2 else [])
+            elif mode == "replay" and cases % 32 == 0:
                 opts = ["--onto", "main...topic"]
             elif mode == "replay" and cases % 32 == 2:
                 opts = ["--fork-point"]
