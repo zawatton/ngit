@@ -72,6 +72,8 @@
 
 (defun ngit-http-dumb--copy-file (file path)
   "Consume HTTP FILE and write its bytes to private staged PATH."
+  (ngit-native-close path)
+  (remhash path ngit-native--sizes)
   (unwind-protect
       (let ((fd (ngit-native-fd-open path 577 #o600)))
         (unless (>= fd 0) (ngit-transport--fail "fatal: cannot create HTTP download"))
@@ -178,8 +180,33 @@
       (ngit-tr--install-pack repo path))
     (and (file-exists-p (concat kept ".pack")) (file-exists-p (concat kept ".idx")))))
 
+(defun ngit-http-dumb--install-loose (repo source target)
+  "Publish a verified compressed SOURCE at TARGET without replacing a local object."
+  (unless (file-exists-p target)
+    (let ((temporary (make-temp-file
+                      (expand-file-name "tmp_obj_" (file-name-directory target))))
+          fd)
+      (unwind-protect
+          (progn
+            (setq fd (ngit-native-fd-open temporary 1))
+            (when (< fd 0) (ngit-transport--fail "fatal: cannot open loose object staging file"))
+            (ngit-pack--copy-range source fd 0 (file-attribute-size (file-attributes source)))
+            (ngit-native-fd-close fd)
+            (setq fd nil)
+            (unless (ngit-windows-p)
+              (set-file-modes temporary (ngit-native-creation-mode #o666)))
+            (ngit-repo-adjust-shared-permissions repo temporary)
+            (condition-case nil
+                (ngit-rename-file temporary target)
+              (file-already-exists nil))
+            (ngit-abbrev-forget))
+        (when (and fd (>= fd 0)) (ngit-native-fd-close fd))
+        (when (file-exists-p temporary) (ngit-delete-file temporary))))))
+
 (defun ngit-http-dumb--loose (repo state url hex path verbose)
-  (let ((file (ngit-http-resource state (concat url "/" (substring hex 0 2) "/" (substring hex 2)))))
+  (let* ((target (ngit--loose-path repo hex))
+         (_ (ngit-repo-make-directory repo (file-name-directory target)))
+         (file (ngit-http-resource state (concat url "/" (substring hex 0 2) "/" (substring hex 2)))))
     (when file
       (ngit-http-dumb--copy-file file path)
       (let* ((object (ngit--read-loose repo hex path))
@@ -188,7 +215,7 @@
         (unless (and (member type '("blob" "tree" "commit" "tag"))
                      (equal hex (ngit-hex (ngit-write-object repo type data t))))
           (ngit-transport--fail "fatal: downloaded object does not match %s" hex))
-        (ngit-write-object repo type data)
+        (ngit-http-dumb--install-loose repo path target)
         (when verbose (ngit-native-write-stderr (concat "got " hex "\n")))
         object))))
 

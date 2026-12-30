@@ -317,8 +317,16 @@ def main():
                             if expected == actual:
                                 continue
                             if name == "files":
-                                print("  files:", ", ".join(sorted(k for k in expected.keys() | actual.keys()
-                                      if expected.get(k) != actual.get(k))))
+                                for key in sorted(expected.keys() | actual.keys()):
+                                    a_file, b_file = expected.get(key), actual.get(key)
+                                    if a_file != b_file:
+                                        def summary(item):
+                                            if item is None:
+                                                return "missing"
+                                            if len(item) == 1:
+                                                return f"{item[0]:o} directory"
+                                            return f"{item[0]:o}, {len(item[1])} bytes"
+                                        print(f"  {key}: {summary(a_file)} / {summary(b_file)}")
                             else:
                                 clean = lambda data: re.sub(rb"(?i)(password=)[^\n]*", rb"\1[redacted]", data)
                                 print(f"  {name}: {clean(expected)!r} / {clean(actual)!r}")
