@@ -2,6 +2,7 @@
 
 (require 'ngit-editor)
 (require 'ngit-exec-path)
+(require 'ngit-transport-process)
 
 (defun ngit-seq-strategy-find (name)
   "Find the installed strategy executable for NAME."
