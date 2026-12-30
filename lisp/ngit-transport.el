@@ -2458,6 +2458,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                      (and remote (ngit-tr--config-all repo (concat "remotes." remote)))
                      (and (null remote) (ngit-tr--no-remote-p repo))))
         (ngit--die "fatal: must supply remote when using --negotiate-only"))
+      (when (and (or batch all multiple) (stringp ngit-tr--filter-option))
+        (ngit--die "fatal: --filter can only be used with the remote configured in extensions.partialclone"))
       (when (and ngit-tr--negotiation-tips (not batch))
         (setq ngit-tr--negotiation-tips
               (ngit-neg-resolve-tips repo (nreverse ngit-tr--negotiation-tips))))
