@@ -147,32 +147,25 @@
     (cons (and home (file-name-absolute-p home) (concat home user-area suffix))
           (concat account user-area suffix))))
 
-(defun ngit-daemon--authorized-path (candidate base strict folders)
-  "Return CANDIDATE if it is a directory within the configured roots."
-  (let ((resolved (condition-case nil
-                      (directory-file-name (file-truename candidate))
-                    (file-error nil))))
-    (when (and resolved (or (null base) (ngit-daemon--inside-p base resolved))
-               (file-directory-p resolved)
-               (or (null folders)
-                   (seq-some
-                    (lambda (folder)
-                      (if strict
-                          (equal (directory-file-name folder)
-                                 (directory-file-name candidate))
-                        (ngit-daemon--inside-p (directory-file-name (file-truename folder))
-                                               resolved)))
-                    folders)))
-      resolved)))
-
-(defun ngit-daemon--open-path (candidate base strict folders)
-  "Open CANDIDATE when it is an authorized repository."
-  (let ((path (ngit-daemon--authorized-path candidate base strict folders)))
-    (when path
-      (require 'ngit-pack-server)
-      (condition-case nil
-          (ngit-pack-server-repo path base strict)
-        (error nil)))))
+(defun ngit-daemon--open-path (candidate request base strict folders)
+  "Open CANDIDATE within BASE and enforce the lexical directory list FOLDERS."
+  (require 'ngit-pack-server)
+  (let* (entered
+         (repository
+          (condition-case nil
+              (ngit-pack-server-repo candidate base strict
+                                    (when folders (lambda (path) (setq entered path))))
+            (error nil))))
+    (when (and repository folders
+               (not (seq-some (lambda (folder)
+                                (if strict
+                                    (equal (directory-file-name folder) entered)
+                                  (or (equal folder entered)
+                                      (string-prefix-p (concat folder "/") entered))))
+                              folders)))
+      (ngit-daemon--log (format "'%s': not in directory list" entered))
+      (error "access denied or repository not exported: %s" request))
+    repository))
 
 (defun ngit-daemon--resolve-path (base request strict folders relaxed metadata)
   "Open REQUEST using the daemon's base, interpolation and whitelist rules."
@@ -191,16 +184,14 @@
             (cond (user-path (car user-directory))
                   ((and ngit-daemon--interpolated-path (string-prefix-p "host=" metadata t))
                    (ngit-daemon--interpolate ngit-daemon--interpolated-path raw metadata))
-                  (base (concat (directory-file-name ngit-daemon--base-path) raw))
+                  (base (concat ngit-daemon--base-path raw))
                   (t raw)))
            (display (if user-directory (cdr user-directory) candidate)))
       (when (and strict (not relaxed) candidate (not (file-exists-p candidate)))
         (signal 'ngit-daemon-unreachable-path nil))
-      (or (and candidate (ngit-daemon--open-path candidate base strict folders))
-          (and candidate (not strict)
-               (ngit-daemon--open-path (concat candidate ".git") base nil folders))
+      (or (and candidate (ngit-daemon--open-path candidate raw base strict folders))
           (and relaxed base (not user-path)
-               (ngit-daemon--open-path raw base strict folders))
+               (ngit-daemon--open-path raw raw base strict folders))
           (if (and base (not user-path) (file-exists-p raw)
                    (not (ngit-daemon--inside-p base (file-truename raw))))
               (signal 'ngit-daemon-unreachable-path nil)

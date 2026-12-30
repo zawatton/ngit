@@ -36,8 +36,9 @@
                      (concat (file-name-directory display) target))))
       gitdir)))
 
-(defun ngit-pack-server-repo (path &optional root exact)
-  "Open PATH within ROOT. With EXACT, use the supplied repository directory."
+(defun ngit-pack-server-repo (path &optional root exact check-path)
+  "Open PATH within ROOT. With EXACT, use the supplied repository directory.
+Call CHECK-PATH with the lexical entry path when supplied."
   (when (and (getenv "GIT_NAMESPACE") (not (equal (getenv "GIT_NAMESPACE") "")))
     (error "fatal: pack services do not support GIT_NAMESPACE"))
   (let* ((process-environment (copy-sequence process-environment))
@@ -58,11 +59,13 @@
                   (ngit-pack-server--check-root root (ngit--common-directory directory directory))))
               (cond
                ((ngit--git-directory-p directory directory)
+                (when check-path (funcall check-path display))
                 (throw 'repo
                        (ngit--discovered-repo directory directory worktree)))
                ((file-regular-p entry)
                 (let ((gitdir (ngit-pack-server--gitfile entry display root))
                       (parent (file-name-directory entry)))
+                  (when check-path (funcall check-path display))
                   (throw 'repo
                          (ngit--discovered-repo gitdir parent worktree entry))))))))
         (ngit--die "fatal: '%s' does not appear to be a git repository" path))))
