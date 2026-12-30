@@ -550,7 +550,9 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
                                (let ((prefix (concat dir "/")))
                                  (seq-some (lambda (path) (string-prefix-p prefix path)) local)))
                              dirs)))
-    (ngit-merge--refuse local collisions dirs refusal-status)
+    (ngit-merge--refuse local collisions dirs refusal-status
+                        (and (boundp 'ngit-merge-refuse-suffix)
+                             ngit-merge-refuse-suffix))
     (let ((lock (ngit-repo-lock repo (ngit-index-file repo)))
           (fresh (make-hash-table :test 'equal))
           (checked (make-hash-table :test 'eql))
