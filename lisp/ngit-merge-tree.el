@@ -164,21 +164,31 @@ repository merely to replay a few unrelated paths."
 
 (defvar ngit-merge-subtree-shift nil
   "Subtree prefix for the merge, or the empty string for automatic alignment.")
+(defvar ngit-merge-shift-empty-path nil
+  "Explicit empty path introduced by grafting the incoming subtree.")
 (autoload 'ngit-merge-shift "ngit-merge-shift")
+(autoload 'ngit-merge-shift-retain-empty "ngit-merge-shift")
 
 (defun ngit-merge-trees (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
-  (when ngit-merge-subtree-shift
-    (let ((shifted (ngit-merge-shift repo base-tree ours-tree theirs-tree ngit-merge-subtree-shift)))
-      (setq base-tree (car shifted) theirs-tree (cdr shifted))))
-  (let ((ngit-merge-renormalize
+  (let ((ngit-merge-shift-empty-path nil)
+        (ngit-merge-renormalize
          (if (eq ngit-merge-renormalize 'config)
              (ngit-config-bool repo "merge.renormalize" nil)
            ngit-merge-renormalize)))
-    (or (and (not virtual) (not ngit-merge-in-memory)
-             (not ngit-merge-recursive-order)
-             (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
-        (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
+    (when ngit-merge-subtree-shift
+      (let ((shifted (ngit-merge-shift repo base-tree ours-tree theirs-tree ngit-merge-subtree-shift)))
+        (setq base-tree (car shifted) theirs-tree (cdr shifted))))
+    (let ((result (or (and (not virtual) (not ngit-merge-in-memory)
+                           (not ngit-merge-recursive-order)
+                           (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
+                      (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
+      (when (and ngit-merge-shift-empty-path (not ngit-merge-recursive-order))
+        (let ((tree (plist-get result :tree)))
+          (when tree
+            (setq result (plist-put result :tree
+                                    (ngit-merge-shift-retain-empty repo tree ngit-merge-shift-empty-path))))))
+      result)))
 
 (defun ngit-merge--attribute-overlay (repo paths table ours renamed renormalize)
   "Project the attribute files visible before content merging.

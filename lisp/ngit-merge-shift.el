@@ -74,7 +74,39 @@
     (when (and entry (= (car entry) ngit-mode-tree))
       (cdr entry))))
 
-(defun ngit-merge-shift--tree (repo ours other prefix)
+(defvar ngit-merge-shift-empty-path)
+
+(defun ngit-merge-shift--insert-empty (repo tree components)
+  "Retain an explicitly shifted empty subtree in TREE at COMPONENTS."
+  (let* ((entries (ngit-merge-shift--entries repo tree))
+         (name (car components))
+         (entry (seq-find (lambda (candidate) (equal (nth 1 candidate) name)) entries))
+         (child (nth 2 entry))
+         (next
+          (cond
+           ((and entry (or (not (cdr components)) (not (equal (car entry) "40000"))))
+            child)
+           ((cdr components)
+            (ngit-merge-shift--insert-empty repo child (cdr components)))
+           (t (ngit-unhex ngit-hash-empty-tree)))))
+    (if (equal child next)
+        tree
+      (let ((parts (cons (list "40000" name next) (delq entry entries))))
+        (ngit-write-object
+         repo "tree"
+         (mapconcat
+          (lambda (part) (concat (car part) " " (nth 1 part) "\0" (nth 2 part)))
+          (sort parts
+                (lambda (left right)
+                  (string< (concat (nth 1 left) (when (equal (car left) "40000") "/"))
+                           (concat (nth 1 right) (when (equal (car right) "40000") "/")))))
+          ""))))))
+
+(defun ngit-merge-shift-retain-empty (repo tree path)
+  "Restore the shifted empty directory PATH, unless TREE has content there."
+  (ngit-merge-shift--insert-empty repo tree (split-string path "/")))
+
+(defun ngit-merge-shift--tree (repo ours other prefix &optional incoming)
   (if (or (not other) (equal ours other))
       other
     (let (prepend strip)
@@ -104,12 +136,15 @@
            (right (setq strip prefix)))))
       (cond
        (strip (ngit-merge-shift--subtree repo other strip))
-       (prepend (ngit-merge-shift--graft repo ours other (split-string prepend "/")))
+       (prepend
+        (when (and incoming (equal other (ngit-unhex ngit-hash-empty-tree)))
+          (setq ngit-merge-shift-empty-path prepend))
+        (ngit-merge-shift--graft repo ours other (split-string prepend "/")))
        (t other)))))
 
 (defun ngit-merge-shift (repo base ours theirs prefix)
   "Align BASE and THEIRS to OURS using PREFIX, or auto-detect an empty PREFIX."
-  (let ((shifted (ngit-merge-shift--tree repo ours theirs prefix)))
+  (let ((shifted (ngit-merge-shift--tree repo ours theirs prefix t)))
     (cons (if (equal base theirs) shifted
             (ngit-merge-shift--tree repo ours base prefix))
           shifted)))

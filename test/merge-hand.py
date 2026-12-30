@@ -137,6 +137,15 @@ def fixture(root, name):
             git(repo, "commit", "-qam", branch)
         return repo
 
+    if name == "subtree-empty-revert":
+        write(repo, "keep", b"a file outside the subtree\n")
+        write(repo, "dir/a", b"first subtree file\n")
+        write(repo, "dir/b", b"second subtree file\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "initial tree")
+        git(repo, "branch", "base")
+        return repo
+
     if name == "subtree-directory-split":
         for name in ("b", "c"):
             content = "".join(f"{name}{line}\n" for line in range(10))
@@ -946,6 +955,8 @@ def cases():
     yield Case("am-empty-patch-status", "am-empty-patch", ("status",))
     yield Case("am-empty-patch-status-without-hints", "am-empty-patch",
                ("-c", "advice.statusHints=false", "status"))
+    yield Case("revert-empty-shifted-subtree", "subtree-empty-revert",
+               ("revert", "--no-edit", "-Xsubtree", "--no-commit", "base"))
     yield Case("merge-subtree-marker-paths", "subtree-marker-paths",
                ("-c", "merge.conflictStyle=diff3", "merge-subtree", "base", "--", "HEAD", "side"),
                (("update-index", "--refresh"),))
