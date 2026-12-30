@@ -76,5 +76,35 @@ cmp ngit-revs.out git-revs.out || exit 1
 cmp ngit-revs.err git-revs.err || exit 1
 test "$ngit_status" -eq "$git_status" || exit 1
 test "$ngit_status" -eq 0 || exit 1
+mkdir dir-ngit dir-git
+for directory in dir-ngit dir-git; do
+  (cd "$directory" || exit 1
+   "$GIT" init -q
+   printf base > f
+   "$GIT" add f
+   "$GIT" config diff.tool probe
+   "$GIT" config difftool.probe.cmd 'if [ -L "$REMOTE/f" ]; then printf LINK:; else printf COPY:; fi; printf "L="; cat "$LOCAL/f"; printf "|R="; cat "$REMOTE/f"; printf "\n"; printf edited > "$REMOTE/f"')
+done
+cp dir-ngit/.git/index dir-git/.git/index
+printf work > dir-ngit/f
+printf work > dir-git/f
+(cd dir-ngit && "$NGIT" difftool --dir-diff --no-symlinks --no-prompt --tool=probe >../ngit-dir.out 2>../ngit-dir.err)
+ngit_status=$?
+(cd dir-git && "$GIT" difftool --dir-diff --no-symlinks --no-prompt --tool=probe >../git-dir.out 2>../git-dir.err)
+git_status=$?
+cmp ngit-dir.out git-dir.out || exit 1
+cmp ngit-dir.err git-dir.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 0 || exit 1
+test "$(cat dir-ngit/f)" = edited || exit 1
+test "$(cat dir-git/f)" = edited || exit 1
+(cd dir-ngit && "$NGIT" difftool --dir-diff --symlinks --no-prompt --tool=probe >../ngit-link.out 2>../ngit-link.err)
+ngit_status=$?
+(cd dir-git && "$GIT" difftool --dir-diff --symlinks --no-prompt --tool=probe >../git-link.out 2>../git-link.err)
+git_status=$?
+cmp ngit-link.out git-link.out || exit 1
+cmp ngit-link.err git-link.err || exit 1
+test "$ngit_status" -eq "$git_status" || exit 1
+test "$ngit_status" -eq 0 || exit 1
 printf 'difftool basic: status=%s stdout=%s bytes stderr=%s bytes\n' \
   "$ngit_status" "$(wc -c <ngit.out)" "$(wc -c <ngit.err)"

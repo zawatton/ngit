@@ -474,7 +474,7 @@ config changes."
 (defvar ngit-diff--difftool nil
   "Difftool invocation parameters, bound only while `difftool' dispatches diff.")
 (declare-function ngit-difftool--run-changes "ngit-difftool"
-                  (repo changes command trust prompt tool))
+                  (repo changes command trust prompt tool dir-diff symlinks))
 (defvar ngit-diff--helpers-memo nil
   "(ENTRIES . FOUND) of `ngit-diff--helpers-p'.")
 
@@ -2122,7 +2122,8 @@ a path outside the work tree, two paths are compared
         (throw 'ngit-difftool-stop
                (ngit-difftool--run-changes
                 repo changes (nth 0 ngit-diff--difftool) (nth 1 ngit-diff--difftool)
-                (nth 2 ngit-diff--difftool) (nth 3 ngit-diff--difftool))))
+                (nth 2 ngit-diff--difftool) (nth 3 ngit-diff--difftool)
+                (nth 4 ngit-diff--difftool) (nth 5 ngit-diff--difftool))))
       (let ((separator nil))
         ;; diff_flush_raw precedes numstat/stat/summary and patch output.
         (when (and (not quiet) (not ngit-diff--check) (memq 'raw formats))

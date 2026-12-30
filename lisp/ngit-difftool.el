@@ -56,6 +56,70 @@
     (insert-file-contents-literally path)
     (buffer-string)))
 
+(defun ngit-difftool--dir-write-side (repo root side files symlinks)
+  "Materialize SIDE beneath ROOT; return its destination and updated FILES.
+SYMLINKS links the destination to the helper's temporary side when possible."
+  (when (/= (nth 1 side) 0)
+    (let* ((entry (apply #'ngit-diff-helper--side repo side))
+           (source (expand-file-name (nth 1 entry) (ngit-repo-toplevel repo)))
+           (relative (decode-coding-string (car side) 'utf-8))
+           (destination (expand-file-name relative root)))
+      (make-directory (file-name-directory destination) t)
+      (when (car entry) (push source files))
+      (if (and symlinks (fboundp 'make-symbolic-link))
+          (make-symbolic-link source destination t)
+        (copy-file source destination t t t))
+      (cons destination files))))
+
+(defun ngit-difftool--dir-diff (repo changes command trust prompt tool symlinks)
+  "Run COMMAND once on temporary directories containing CHANGES of REPO."
+  (require 'ngit-diff-helper)
+  (let ((local (make-temp-file "git-difftool." t))
+        (remote (make-temp-file "git-difftool." t))
+        (files nil) (copybacks nil) (tool-status 0))
+    (unwind-protect
+        (progn
+          (dolist (change changes)
+            (let* ((path (aref change 0)) (old-path (or (aref change 8) path))
+                   (old (list old-path (aref change 2) (aref change 3)
+                              (and (> (length change) 10) (aref change 10))
+                              (and (> (length change) 10) (aref change 10))))
+                   (new (list path (aref change 4) (aref change 5) (aref change 7)
+                              (and (aref change 7) t)))
+                   (left (ngit-difftool--dir-write-side repo local old files symlinks))
+                   (right (ngit-difftool--dir-write-side repo remote new (cdr left) symlinks)))
+              (setq files (cdr (or right left)))
+              (when (and right (aref change 7))
+                (push (list (expand-file-name (decode-coding-string path 'utf-8)
+                                              (ngit-repo-toplevel repo))
+                            (car right) (ngit-difftool--file-bytes (car right)))
+                      copybacks))))
+          (when changes
+              (let ((result (ngit-diff-helper--run
+                             repo command nil
+                             (list (concat "LOCAL=" local) (concat "REMOTE=" remote)))))
+                (setq tool-status (or (car result) -1))
+                (unless (string= (cdr result) "") (princ (cdr result)))
+                (when (and trust (/= tool-status 0))
+                  (ngit-native-write-stderr (format "warning: failed: %d\n" tool-status)))))
+          (when changes
+            (dolist (copyback copybacks)
+              (let ((path (nth 0 copyback)) (temporary (nth 1 copyback))
+                    (before (nth 2 copyback)))
+                (if (file-exists-p temporary)
+                    (let ((after (ngit-difftool--file-bytes temporary)))
+                      (unless (string= before after)
+                        (make-directory (file-name-directory path) t)
+                        (require 'ngit-write)
+                        (ngit-write-file path after)))
+                  (when (file-exists-p path) (delete-file path))))))
+          (if (and trust (/= tool-status 0))
+              (if (= tool-status -1) 1 tool-status)
+            0))
+      (ngit-diff-helper--remove files)
+      (delete-directory local t)
+      (delete-directory remote t))))
+
 (defun ngit-difftool--prompt (counter total path tool)
   "Ask whether to launch TOOL for PATH, as diff.c's difftool prompt does."
   (require 'ngit-diff-helper)
@@ -77,10 +141,12 @@
       (nl-ffi-memory-release owner))
     answer))
 
-(defun ngit-difftool--run-changes (repo changes command trust prompt tool)
+(defun ngit-difftool--run-changes (repo changes command trust prompt tool dir-diff symlinks)
   "Run COMMAND for CHANGES of REPO, using difftool's prompt and trust flags."
   (require 'ngit-diff-helper)
-  (let* ((ngit-diff-helper--direct-trust trust)
+  (if dir-diff
+      (ngit-difftool--dir-diff repo changes command trust prompt tool symlinks)
+    (let* ((ngit-diff-helper--direct-trust trust)
          (ngit-diff-helper--counter 0)
          (ngit-diff--queue-total (length changes)))
     (let ((counter 0))
@@ -96,7 +162,7 @@
                        (decode-coding-string (aref change 0) 'utf-8)))
           (when (eq answer 'yes)
             (princ (ngit-diff-helper-run-change repo (cons command nil) change nil t))))))
-    0))
+    0)))
 
 (defun ngit-cmd-difftool (_repo args)
   "Handle `difftool' --tool-help and its two-file --no-index form in ARGS."
@@ -121,7 +187,8 @@
         (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
         0)
     (let ((tool nil) (extcmd nil) (no-prompt nil) (prompt-set nil) (no-index nil)
-          (trust nil) (trust-set nil) (gui nil) (files nil) (diff-args nil) (rest args))
+          (trust nil) (trust-set nil) (gui nil) (dir-diff nil) (symlinks nil)
+          (files nil) (diff-args nil) (rest args))
       (while rest
         (let ((arg (pop rest)))
           (cond
@@ -140,6 +207,10 @@
            ((equal arg "--prompt") (setq no-prompt nil prompt-set t))
            ((member arg '("-g" "--gui")) (setq gui t))
            ((equal arg "--no-gui") (setq gui nil))
+           ((member arg '("-d" "--dir-diff")) (setq dir-diff t))
+           ((equal arg "--no-dir-diff") (setq dir-diff nil))
+           ((equal arg "--symlinks") (setq symlinks t))
+           ((equal arg "--no-symlinks") (setq symlinks nil))
            ((equal arg "--no-index") (setq no-index t))
            ((equal arg "--index") (setq no-index nil))
            ((equal arg "--")
@@ -164,6 +235,8 @@
              (cwd (or ngit--invocation-directory default-directory))
              (local (and no-index (expand-file-name (car files) cwd)))
              (remote (and no-index (expand-file-name (cadr files) cwd))))
+        (when (and no-index dir-diff)
+          (ngit--die "fatal: options '--dir-diff' and '--no-index' cannot be used together"))
         (when (and gui tool)
           (ngit--die "fatal: options '--gui' and '--tool' cannot be used together"))
         (unless command
@@ -193,7 +266,8 @@
                       (ngit--die "fatal: external diff died, stopping at %s" (car files)))
                     1)))))
           (unless _repo (ngit--die "fatal: not a git repository (or any parent up to mount point /)"))
-          (let ((ngit-diff--difftool (list command trust prompt (or extcmd name))))
+          (let ((ngit-diff--difftool
+                 (list command trust prompt (or extcmd name) dir-diff symlinks)))
             (catch 'ngit-difftool-stop
               (ngit-cmd-diff _repo diff-args))))))))
 

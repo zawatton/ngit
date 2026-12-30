@@ -51,13 +51,19 @@ def one_case(seed, case, ngit, root, home):
     with open(os.path.join(template, right), "wb") as stream:
         stream.write(right_data)
     worktree_case = bool(rng.randrange(2))
+    dir_case = worktree_case and rng.randrange(3) == 0
     tool_status = rng.choice([0, 0, 2])
-    tool_command = ('printf "COUNT=%s/%s:LOCAL=" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
-                    'cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
-                    'printf "\\n"; exit ' + str(tool_status))
-    gui_command = ('printf "GUI:COUNT=%s/%s:LOCAL=" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
-                   'cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; '
-                   'printf "\\n"; exit ' + str(tool_status))
+    paths = '"old" "with space" "utf8-é" "same" "dash-name"'
+    common = ('if [ -d "$LOCAL" ]; then for n in ' + paths + '; do '
+              'if [ -f "$LOCAL/$n" ]; then printf "D:%s:" "$n"; '
+              'if [ -L "$REMOTE/$n" ]; then printf "LINK:"; else printf "COPY:"; fi; '
+              'cat "$LOCAL/$n"; printf "|"; cat "$REMOTE/$n"; printf "\\n"; fi; done; '
+              'for n in ' + paths + '; do if [ -f "$REMOTE/$n" ]; then printf edited > "$REMOTE/$n"; fi; done; '
+              'else printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"; fi; ')
+    tool_command = ('printf "COUNT=%s/%s:" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
+                    + common + 'exit ' + str(tool_status))
+    gui_command = ('printf "GUI:COUNT=%s/%s:" "$GIT_DIFF_PATH_COUNTER" "$GIT_DIFF_PATH_TOTAL"; '
+                   + common + 'exit ' + str(tool_status))
     trust_config = bool(rng.randrange(2))
     trust_option = rng.choice([[], ["--trust-exit-code"], ["--no-trust-exit-code"]])
     prompt_config = bool(rng.randrange(2))
@@ -91,6 +97,7 @@ def one_case(seed, case, ngit, root, home):
         shutil.copy2(os.path.join(gitdir, ".git", "index"),
                      os.path.join(ngitdir, ".git", "index"))
     mode = rng.randrange(5)
+    dir_case = dir_case and mode <= 2
     if mode == 0:
         option = ["--tool=probe"]
     elif mode == 1:
@@ -105,6 +112,8 @@ def one_case(seed, case, ngit, root, home):
     option += trust_option + prompt_option
     if worktree_case:
         args = ["difftool"] + option
+        if dir_case:
+            args += ["--dir-diff", rng.choice(["--symlinks", "--no-symlinks"])]
         if rng.randrange(3) == 0:
             args += ["--rotate-to=" + rng.choice([left, right])]
         if rng.randrange(3) == 0:
@@ -115,8 +124,7 @@ def one_case(seed, case, ngit, root, home):
     want = run(["git"] + args, gitdir, env)
     got = run([ngit] + args, ngitdir, env)
     after_git, after_ngit = snapshot(gitdir), snapshot(ngitdir)
-    if (want != got or before_git != before_ngit or after_git != after_ngit
-            or before_git != after_git or before_ngit != after_ngit):
+    if want != got or before_git != before_ngit or after_git != after_ngit:
         changed = sorted(name for name in set(before_git) | set(after_git)
                          if before_git.get(name) != after_git.get(name))
         cross = sorted(name for name in set(before_git) | set(before_ngit)
