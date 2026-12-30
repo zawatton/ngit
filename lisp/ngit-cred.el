@@ -4,7 +4,7 @@
 (require 'ngit-credential)
 (require 'ngit-cli-usage)
 
-(defun ngit-cred--read-request (&optional input)
+(defun ngit-cred--read-request (&optional input strict)
   "Read a bounded credential request from stdin and return its fields."
   (let ((text (or input (decode-coding-string (ngit-native-read-stdin) 'utf-8)))
         (fields nil) (bytes 0) done)
@@ -13,12 +13,28 @@
         (setq bytes (+ bytes (length (encode-coding-string line 'utf-8))))
         (when (> bytes 262144) (ngit-credential--fail))
         (when (string-suffix-p "\r" line) (setq line (substring line 0 -1)))
-        (if (or (equal line "") (not (string-match "\\`\\([^=]+\\)=\\(.*\\)\\'" line)))
-            (setq done t)
+        (cond
+         ((equal line "") (setq done t))
+         ((not (string-match "\\`\\([^=]+\\)=\\(.*\\)\\'" line))
+          (setq done t)
+          (when strict
+            (let ((secret-keys '("password" "credential" "oauth_refresh_token")))
+              (ngit-native-write-stderr
+               (format "warning: invalid credential line: %s\n"
+                       (if (or (string-match-p "[[:cntrl:]]" line)
+                               (member (caar (last fields)) secret-keys)
+                               (seq-some (lambda (entry)
+                                           (and (member (car entry) secret-keys)
+                                                (not (equal (cdr entry) ""))
+                                                (string-search (cdr entry) line)))
+                                         fields))
+                           "[redacted]" line))))
+            (ngit--die "fatal: unable to read credential from stdin")))
+         (t
           (let ((key (match-string 1 line)) (value (match-string 2 line)))
             (ngit-credential--safe key)
             (ngit-credential--safe value)
-            (setq fields (append fields (list (cons key value))))))))
+            (setq fields (append fields (list (cons key value)))))))))
     fields))
 
 (defun ngit-cred--helper-fields (fields)
@@ -85,7 +101,7 @@
     (princ "version 0\ncapability authtype\ncapability state\n") 0)
    ((and (= (length args) 1) (member (car args) '("fill" "approve" "reject")))
     (let* ((operation (car args))
-           (fields (ngit-cred--helper-fields (ngit-cred--read-request)))
+           (fields (ngit-cred--helper-fields (ngit-cred--read-request nil t)))
            (has-secret (ngit-credential--has-secret fields))
            (complete (and (equal operation "fill") has-secret)))
       (unless (and (equal operation "approve") (not has-secret))
