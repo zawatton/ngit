@@ -3434,6 +3434,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
         spec)))
 
 (defvar ngit-tr--push-url-override nil)
+(defvar ngit-tr--send-pack-mode nil
+  "Non-nil while adapting push transport for the send-pack command.")
 (defvar ngit-tr--last-push-remote nil)
 
 (defun ngit-cmd-push (repo args)
@@ -3835,8 +3837,9 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                    (seq-every-p (lambda (u) (memq (aref u 5) '(uptodate skipped))) updates))
               (ngit-native-write-stderr "Everything up-to-date\n")))
             (when failed
-              (ngit-native-write-stderr (concat "error: failed to push some refs to '" (ngit-tr--display-url url) "'\n"))
-              (ngit-tr--push-advice repo updates branch))
+              (unless ngit-tr--send-pack-mode
+                (ngit-native-write-stderr (concat "error: failed to push some refs to '" (ngit-tr--display-url url) "'\n"))
+                (ngit-tr--push-advice repo updates branch)))
             (if failed 1 0))
         (unless (or started (eq (aref conn 9) 'failed)) (ngit-transport-write conn "0000"))
         (ngit-tr--finish-write conn)
