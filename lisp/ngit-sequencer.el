@@ -1977,6 +1977,8 @@ TODO is the list as it was before LINE was taken from it."
         (ngit--die-with 1 "error: exec commands cannot contain newlines"))
       (when (string-match-p "\\`[ \t\r\f\v]*\\'" command)
         (ngit--die-with 1 "error: empty exec command")))
+    (when (and apply-requested reschedule (not (or execs interactive)))
+      (ngit--die-with 128 "fatal: --reschedule-failed-exec requires --exec or --interactive"))
     (unless empty (setq empty (cond (interactive 'stop) (execs 'keep) (t 'drop))))
     (when (eq reapply 'unset) (setq reapply keep-base))
     (setq xopts (nreverse xopts))
