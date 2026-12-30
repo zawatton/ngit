@@ -508,15 +508,8 @@ when the command fails before committing; return 2."
          (signal (car err) (cdr err)))))
     (when (and (not (plist-get opts :squash))
                (or (plist-get result :conflicted) (plist-get result :conflicts)))
-      (setq message (concat message
-                            (if (equal cleanup "scissors")
-                                (concat "\n# ------------------------ >8 ------------------------\n"
-                                        "# Do not modify or remove the line above.\n"
-                                        "# Everything below it will be ignored.\n#")
-                              "")
-                            "\n" (ngit-editor-comment repo) " Conflicts:\n"
-                            (mapconcat (lambda (p) (concat (ngit-editor-comment repo) "\t" p "\n"))
-                                       (plist-get result :conflicts) ""))))
+      (setq message (ngit-merge-conflict-message
+                     repo message (plist-get result :conflicts) cleanup)))
     (ngit--merge-write repo "MERGE_MSG" message)
     (cond ((and (not revert) (not no-commit))
            (ngit--merge-write repo "CHERRY_PICK_HEAD" (concat hex "\n")))

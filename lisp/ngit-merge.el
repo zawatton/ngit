@@ -322,17 +322,33 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (ngit--merge-write repo "SQUASH_MSG" msg)
     (ngit--emit "Squash commit -- not updating HEAD\n")))
 
-(defun ngit--merge-state (repo remote message no-ff conflicts squash &optional conflicted)
+(defun ngit-merge-conflict-message (repo message paths cleanup)
+  "Append the conflict list for PATHS to MESSAGE."
+  (require 'ngit-editor)
+  (let ((comment (ngit-editor-comment repo)))
+    (concat message
+            (unless (or (equal message "") (string-suffix-p "\n" message)) "\n")
+            "\n"
+            (when (equal cleanup "scissors")
+              (concat comment " ------------------------ >8 ------------------------\n"
+                      comment " Do not modify or remove the line above.\n"
+                      comment " Everything below it will be ignored.\n"
+                      comment "\n"))
+            comment " Conflicts:\n"
+            (mapconcat (lambda (path) (concat comment "\t" path "\n")) paths ""))))
+
+(defun ngit--merge-state (repo remote message no-ff conflicts squash &optional conflicted cleanup)
   "Save the state used by commit and append the conflict hint."
   (unless squash
     (ngit--merge-write repo "MERGE_HEAD" (concat remote "\n"))
-    (ngit--merge-write repo "MERGE_MODE" (if no-ff "no-ff" ""))
-    (ngit--merge-write repo "MERGE_MSG" message))
-  (when (or conflicts conflicted)
+    (ngit--merge-write repo "MERGE_MODE" (if no-ff "no-ff" "")))
+  (cond
+   ((or conflicts conflicted)
     (ngit--merge-write
      repo "MERGE_MSG"
-     (concat (if squash "" message) "\n# Conflicts:\n"
-             (mapconcat (lambda (p) (concat "#\t" p "\n")) conflicts "")))))
+     (ngit-merge-conflict-message repo (if squash "" message) conflicts cleanup)))
+   ((not squash)
+    (ngit--merge-write repo "MERGE_MSG" message))))
 
 (defvar ngit-rename-limit-warning)
 
@@ -1027,7 +1043,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
                                       (not (string-suffix-p "\n" message)))
                                  (concat message "\n")
                                message)
-                             no-ff conflicts squash conflicted)
+                             no-ff conflicts squash conflicted (plist-get options :cleanup))
           (if conflicted
               (progn (ngit-rerere repo (plist-get options :rerere))
                      (ngit--emit "Automatic merge failed; fix conflicts and then commit the result.\n")
