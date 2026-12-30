@@ -355,6 +355,67 @@ def rejected_push_pack_case(root, branch, tag, rng, ngit, git, home):
             "push-rejected-pack")
 
 
+def shallow_push_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    source = os.path.join(root, "work")
+    caller = os.path.join(root, "shallow")
+    remote = os.path.join(root, "push.git")
+    ref = "refs/heads/" + branch
+    run([git, "clone", "--quiet", "--depth=1", "file://" + source, caller], env).check_returncode()
+    run([git, "commit", "--quiet", "--allow-empty", "-m", "shallow update"],
+        env, cwd=caller).check_returncode()
+    have = rng.choice(["empty", "parent", "complete"])
+    allow = rng.choice([False, True])
+    flags = rng.choice([[], ["--atomic"], ["--dry-run"], ["--force"]])
+    states = []
+    for executable in (git, ngit):
+        run([git, "init", "--quiet", "--bare", "--initial-branch=" + branch, remote],
+            env).check_returncode()
+        run([git, "config", "receive.shallowUpdate", str(allow).lower()], env,
+            cwd=remote).check_returncode()
+        if have != "empty":
+            tip = "HEAD^" if have == "parent" else "HEAD"
+            run([git, "push", "--quiet", remote, tip + ":" + ref], env,
+                cwd=source).check_returncode()
+        result = run([executable, "push", *flags, "../push.git", "HEAD:" + ref], env, cwd=caller)
+        inventory = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=remote)
+        inventory.check_returncode()
+        states.append(((result.returncode, result.stdout, result.stderr),
+                       inventory.stdout, directory_snapshot(remote)))
+        shutil.rmtree(remote)
+    expected, actual = states
+    return (expected == actual, f"shallow push receiver={have} allow={allow} flags={flags!r} "
+            f"Git={expected[0]!r} ngit={actual[0]!r} objects_equal={expected[1] == actual[1]} "
+            f"files_equal={expected[2] == actual[2]}", "push-shallow")
+
+
+def max_push_input_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    source = os.path.join(root, "work")
+    remote = os.path.join(root, "push.git")
+    max_size = rng.choice(["1", "32", "80", "100", "64k"])
+    unpack = rng.choice(["0", "1", "100"])
+    limit_config = rng.choice(["receive.unpackLimit", "transfer.unpackLimit"])
+    command = rng.choice(["push", "send-pack"])
+    states = []
+    for executable in (git, ngit):
+        shutil.copytree(os.path.join(root, "repo.git"), remote)
+        run([git, "config", "receive.maxInputSize", max_size], env, cwd=remote).check_returncode()
+        run([git, "config", limit_config, unpack], env, cwd=remote).check_returncode()
+        result = run([executable, command, "../push.git", "HEAD:refs/heads/" + branch], env, cwd=source)
+        inventory = run([git, "cat-file", "--batch-all-objects", "--batch-check"], env, cwd=remote)
+        inventory.check_returncode()
+        pack_files = sorted(os.listdir(os.path.join(remote, "objects", "pack")))
+        states.append(((result.returncode, result.stdout, result.stderr),
+                       inventory.stdout, pack_files, directory_snapshot(remote)))
+        shutil.rmtree(remote)
+    expected, actual = states
+    return (expected == actual, f"push limit={max_size} {limit_config}={unpack} command={command} "
+            f"Git={expected[0]!r} ngit={actual[0]!r} objects_equal={expected[1] == actual[1]} "
+            f"packs_equal={expected[2] == actual[2]} files_equal={expected[3] == actual[3]}",
+            "push-max-input")
+
+
 def empty_bundle_fetch_case(root, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     parallel = rng.choice([False, True])
@@ -809,6 +870,10 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 79 == 0:
+            return max_push_input_case(root, branch, rng, ngit, git, home)
+        if seed % 73 == 0:
+            return shallow_push_case(root, branch, rng, ngit, git, home)
         if seed % 71 == 0:
             return empty_bundle_fetch_case(root, rng, ngit, git, home)
         if seed % 67 == 0:

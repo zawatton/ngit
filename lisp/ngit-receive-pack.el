@@ -495,20 +495,15 @@ the type of the entry's mode, or when it is a received blob of TYPES."
 (defvar ngit-receive--shallow-by-ref nil)
 (defvar ngit-receive--blocked-shallow nil)
 
-(defun ngit-receive--find-shallow (repo commands)
-  "Associate a command's destination with the incoming boundaries it needs."
+(defun ngit-receive--find-shallow (repo original commands)
+  "Associate destinations with received boundaries absent from ORIGINAL."
   (let ((candidates
          (seq-filter
           (lambda (oid)
-            (and (not (ngit-shallow-p repo oid))
-                 (ngit-object-exists-p repo (ngit-unhex oid))
-                 (let ((object (ngit-read-object repo (ngit-unhex oid))))
-                   (and (eq (car object) 'commit)
-                        (seq-some
-                         (lambda (edge)
-                           (and (eq (car edge) 'commit)
-                                (not (ngit-object-exists-p repo (ngit-unhex (cdr edge))))))
-                         (ngit-object-links object))))))
+            (let ((bin (ngit-unhex oid)))
+              (and (not (ngit-object-exists-p original bin))
+                   (ngit-object-exists-p repo bin)
+                   (eq (car (ngit-read-object repo bin)) 'commit))))
           ngit-receive--incoming-shallow))
         result)
     (when candidates
@@ -553,7 +548,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
               (aset pack 0 path)
               (aset checked 3 (cons pack (ngit-repo-packs repo)))
               (when ngit-receive--incoming-shallow
-                (setq ngit-receive--shallow-by-ref (ngit-receive--find-shallow checked commands)))
+                (setq ngit-receive--shallow-by-ref (ngit-receive--find-shallow checked repo commands)))
               (let ((ngit-shallow--cache
                      (if ngit-receive--shallow-by-ref
                          (cons (cons checked
