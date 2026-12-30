@@ -269,25 +269,7 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
   "Check for commits of OLD lines absent from NEW; non-nil stops the rebase."
   (let* ((level (downcase (or (ngit-config-get repo "rebase.missingcommitscheck") "ignore")))
          (kept (ngit-rebase-todo-hexes new))
-         (old-hexes (ngit-rebase-todo-hexes old))
-         (done-hexes (ngit-rebase-todo-hexes
-                      (split-string (or (ngit-seq-read repo "rebase-merge/done") "") "\n" t)))
-         (backup-hexes (ngit-rebase-todo-hexes
-                        (split-string (or (ngit-seq-read repo "rebase-merge/git-rebase-todo.backup") "") "\n" t)))
-         (lost (seq-remove (lambda (hex) (member hex kept)) old-hexes)))
-    ;; A fixup or squash without its target will be dropped with that target,
-    ;; even when one of the two lines is still present in the edited todo.
-    (dolist (hex old-hexes)
-      (let ((subject (ngit--subject-of repo hex)))
-        (when (string-match "\\`\\(?:fixup\\|squash\\)! +\\(.+\\)\\'" subject)
-          (let* ((target-subject (match-string 1 subject))
-                 (target (seq-find (lambda (candidate)
-                                     (and (not (equal candidate hex))
-                                          (equal (ngit--subject-of repo candidate) target-subject)))
-                                   (delete-dups (append old-hexes done-hexes backup-hexes)))))
-            (when (and target (or (member hex lost) (member target lost)))
-              (unless (member hex lost) (push hex lost))
-              (unless (member target lost) (push target lost)))))))
+         (lost (seq-remove (lambda (hex) (member hex kept)) (ngit-rebase-todo-hexes old))))
     (cond
      ((not (member level '("ignore" "warn" "error")))
       (ngit-native-write-stderr

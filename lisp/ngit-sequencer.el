@@ -1476,8 +1476,11 @@ TODO is the list as it was before LINE was taken from it."
 (defun ngit-rebase-template-line (repo line)
   (concat "   "
           (if (string-prefix-p "pick " line)
-              (let ((hex (ngit-rebase-command-hex line)))
-                (concat "pick " (ngit-abbrev repo hex) (substring line (+ 5 (length hex)))))
+              (let* ((name (ngit-rebase-command-hex line))
+                     (hex (and name (ngit-rev-try repo name))))
+                (if hex
+                    (concat "pick " (ngit-abbrev repo hex) (substring line (+ 5 (length name))))
+                  line))
             (let ((hex (and (string-prefix-p "update-ref " line)
                             (ngit-resolve-ref repo (substring line 11)))))
               (cond (hex (concat "update-ref " (ngit-abbrev repo hex) " "))
