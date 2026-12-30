@@ -412,7 +412,7 @@ def fixture(root, name):
         git(repo, "cherry-pick", "side", allow=(1,))
         git(repo, "checkout", "--ours", "--", *paths)
         git(repo, "add", "--all")
-    if name == "merged":
+    if name in ("merged", "remerge-malformed-attrs"):
         git(repo, "merge", "--no-edit", "side", allow=(1,))
         for path in paths:
             write(repo, path, b"resolution\n")
@@ -426,6 +426,9 @@ def fixture(root, name):
         git(repo, "merge", "--no-edit", "delete", allow=(1,))
         git(repo, "add", "--", "a file")
         git(repo, "commit", "-qm", "keep the modified file")
+    if name == "remerge-malformed-attrs":
+        write(repo, ".gitattributes", b"* (invalid)\n")
+        write(repo, "sub/.gitattributes", b"* (nested)\n")
     if name in ("conflict", "resolved"):
         git(repo, "config", "rerere.enabled", "true")
         git(repo, "merge", "--no-edit", "side", allow=(1,))
@@ -679,6 +682,8 @@ def cases():
         yield Case(f"staged-strategy-refusal-{first}-{second}", "dirty",
                    ("merge", "-s", first, "-s", second, "--no-edit", "side"),
                    (("add", "--", "a file"),))
+    yield Case("log-remerge-attribute-diagnostics", "remerge-malformed-attrs",
+               ("log", "--remerge-diff", "-1"))
     yield Case("squash-fast-forward-clears-state", "fast-forward-squash-state",
                ("merge", "--squash", "--no-commit", "clean"))
     for target, option in product(("side", "clean"), ((), ("-q",), ("--no-commit",), ("--squash",))):
