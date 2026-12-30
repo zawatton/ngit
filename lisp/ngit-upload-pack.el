@@ -280,34 +280,46 @@
                              haves)))))
         wants)))
 
-(cl-defun ngit-upload--legacy-haves (conn repo wants multi stateless)
+(cl-defun ngit-upload--legacy-haves (conn repo wants multi stateless no-done)
   "Acknowledge the client's common commits and return its pack exclusions."
-  (let (haves last-common round-common round-other ready line)
-    (while (not (equal (setq line (ngit-upload--read conn)) "done"))
-      (cond
-       ((eq line 'flush)
-        (when (and (eq multi 'detailed) round-common (not round-other)
-                   (or ready (setq ready (ngit-upload--common-for-wants-p repo wants haves))))
-          (ngit-upload--send conn (concat "ACK " last-common " ready\n")))
-        (when (or multi (not haves)) (ngit-upload--send conn "NAK\n"))
-        (when stateless (cl-return-from ngit-upload--legacy-haves nil))
-        (setq round-common nil round-other nil))
-       ((and (stringp line) (string-prefix-p "have " line))
-        (let ((oid (ngit-upload--oid (substring line 5))))
-          (if (ngit-upload--have repo oid)
-              (progn
-                (setq last-common oid round-common t)
-                (unless (member oid haves) (push oid haves))
+  (let (haves last-common round-common round-other ready checked ready-sent line)
+    (cl-labels ((can-send-pack ()
+                  (unless checked
+                    (setq ready (ngit-upload--common-for-wants-p repo wants haves)
+                          checked t))
+                  ready))
+      (while (not (equal (setq line (ngit-upload--read conn)) "done"))
+        (cond
+         ((eq line 'flush)
+          (when (and (eq multi 'detailed) round-common (not round-other) (can-send-pack))
+            (ngit-upload--send conn (concat "ACK " last-common " ready\n"))
+            (setq ready-sent t))
+          (when (or multi (not haves)) (ngit-upload--send conn "NAK\n"))
+          (when stateless
+            (when (and no-done ready-sent)
+              (ngit-upload--send conn (concat "ACK " last-common "\n"))
+              (cl-return-from ngit-upload--legacy-haves (cons t haves)))
+            (cl-return-from ngit-upload--legacy-haves nil))
+          (setq round-common nil round-other nil))
+         ((and (stringp line) (string-prefix-p "have " line))
+          (let ((oid (ngit-upload--oid (substring line 5))))
+            (if (ngit-upload--have repo oid)
+                (progn
+                  (setq last-common oid round-common t)
+                  (unless (member oid haves)
+                    (push oid haves)
+                    (unless ready (setq checked nil)))
+                  (ngit-upload--send
+                   conn (concat "ACK " oid (pcase multi
+                                            ('detailed " common")
+                                            ('basic " continue"))
+                                "\n")))
+              (setq round-other t)
+              (when (and multi (can-send-pack))
                 (ngit-upload--send
-                 conn (concat "ACK " oid (pcase multi
-                                          ('detailed " common")
-                                          ('basic " continue"))
-                              "\n")))
-            (setq round-other t)
-            (when (and multi (or ready (setq ready (ngit-upload--common-for-wants-p repo wants haves))))
-              (ngit-upload--send
-               conn (concat "ACK " oid (if (eq multi 'detailed) " ready\n" " continue\n")))))))
-       (t (error "fatal: expected have or done"))))
+                 conn (concat "ACK " oid (if (eq multi 'detailed) " ready\n" " continue\n")))
+                (when (eq multi 'detailed) (setq ready-sent t))))))
+         (t (error "fatal: expected have or done")))))
     (cond ((null haves) (ngit-upload--send conn "NAK\n"))
           (multi (ngit-upload--send conn (concat "ACK " last-common "\n"))))
     (cons t haves)))
@@ -320,6 +332,7 @@
          (caps (concat (unibyte-string 0)
                        "multi_ack thin-pack side-band side-band-64k ofs-delta shallow"
                        " deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed"
+                       (when advertise-only " no-done")
                        (when (or allow-any (ngit-config-bool repo "uploadpack.allowtipsha1inwant" nil))
                          " allow-tip-sha1-in-want")
                        (when (or allow-any (ngit-config-bool repo "uploadpack.allowreachablesha1inwant" nil))
@@ -327,7 +340,7 @@
                        (when (and sym (nth 1 head)) (concat " symref=HEAD:" sym))
                        (when allow-filter " filter")
                        " object-format=" ngit-hash-name " agent=ngit/2.47.3\n"))
-         (first t) progress wants multi band ofs tags filter shallow plan line)
+         (first t) progress wants multi no-done band ofs tags filter shallow plan line)
     (when (or advertise-only (not stateless))
       (when (= version 1) (ngit-upload--send conn "version 1\n"))
       (dolist (ref refs)
@@ -356,6 +369,7 @@
           (when first
             (setq multi (cond ((member "multi_ack_detailed" fields) 'detailed)
                               ((member "multi_ack" fields) 'basic))
+                  no-done (and (eq multi 'detailed) (member "no-done" fields))
                   band (cond ((member "side-band-64k" fields) t)
                              ((member "side-band" fields) 'small))
                   progress (not (member "no-progress" fields))
@@ -376,7 +390,7 @@
       (when (ngit-upload-shallow--request-p shallow)
         (ngit-upload--send-shallows conn plan)
         (ngit-transport-write conn "0000"))
-      (let ((result (ngit-upload--legacy-haves conn repo wants multi stateless)))
+      (let ((result (ngit-upload--legacy-haves conn repo wants multi stateless no-done)))
         (when result
           (ngit-upload--pack conn repo wants (cdr result) band ofs tags filter plan progress))))))
 
