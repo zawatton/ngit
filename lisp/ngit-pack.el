@@ -1424,7 +1424,7 @@ resolving or installing objects."
       (ngit-rename-file tmp idx-path t))
     (cons (ngit-hex sum) records)))
 
-(defun ngit-pack--write-reverse-index (repo idx-path &optional force)
+(defun ngit-pack--write-reverse-index (repo idx-path &optional force mode)
   "Write IDX-PATH's reverse index if its pack does not already have one.
 Do nothing when pack.writeReverseIndex is false, unless FORCE."
   (let* ((pack (ngit--open-pack idx-path))
@@ -1447,7 +1447,7 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
           (store-substring data cursor
                            (ngit-native-read-bytes idx-path (- size (* 2 ngit-hash-raw))
                                                   ngit-hash-raw)))
-        (ngit-write-file reverse-path (concat data (ngit-native-hash data)) t nil #o444)
+        (ngit-write-file reverse-path (concat data (ngit-native-hash data)) t nil (or mode #o444))
         (ngit-repo-adjust-shared-permissions repo reverse-path)))))
 
 (defun ngit-pack--append-bytes (path bytes)
@@ -1517,13 +1517,13 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
         (ngit-rename-file fixed path t)
         (remhash path ngit-native--sizes)))))
 
-(defun ngit-pack--copy-stdin-raw (fd)
-  "Copy fd 0 byte-for-byte to FD using an external buffer."
+(defun ngit-pack--copy-stdin-raw (fd &optional input-fd)
+  "Copy INPUT-FD, defaulting to standard input, byte-for-byte to FD."
   (let* ((owner (ngit-native--buffer 0 65536))
          (addr (nl-ffi-memory-address owner))
          (done nil))
     (while (not done)
-      (let ((n (ngit-native-fd-read 0 addr 65536)))
+      (let ((n (ngit-native-fd-read (or input-fd 0) addr 65536)))
         (cond ((< n 0) (error "ngit: stdin read failed (errno %d)" (- n)))
               ((= n 0) (setq done t))
               (t (ngit-pack--write-pointer fd addr n)))))))
@@ -1719,14 +1719,14 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
           (ngit--emit hex "\n")))
       0)))
 
-(defun ngit-pack--keep (pack message)
+(defun ngit-pack--keep (pack message &optional mode)
   "Create PACK's keep marker, returning non-nil if it was created."
   (when message
     (let ((path (concat (file-name-sans-extension pack) ".keep")))
       (condition-case nil
           (progn
             (ngit-write-file path (if (string-empty-p message) "" (concat message "\n"))
-                             t nil #o444)
+                             t nil (or mode #o444))
             t)
         (file-already-exists nil)))))
 
@@ -1746,11 +1746,13 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
                    (_ (format "error %d" (- fd))))))
     fd))
 
-(defun ngit-cmd-index-pack (repo args)
+(defun ngit-cmd-index-pack (repo args &optional input-fd)
   (when (member "-h" args)
     (ngit-native-write-stderr ngit-pack--index-pack-usage)
     (ngit--die-with 129 ""))
-  (let ((stdin nil) (fix-thin nil) (rev-index t) (keep-message nil)
+  (let ((stdin nil) (fix-thin nil)
+        (rev-index (or (not input-fd) (ngit-config-bool repo "pack.writeReverseIndex" t)))
+        (keep-message nil)
         (max-input-size nil) strict path index-output)
     (while args
       (let ((a (pop args)))
@@ -1812,7 +1814,7 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
                      (ngit-pack--open-output tmp))))
           (unwind-protect
               (progn
-                (ngit-pack--copy-stdin-raw fd)
+                (ngit-pack--copy-stdin-raw fd input-fd)
                 (ngit-native-fd-close fd) (setq fd nil)
                 (when fix-thin
                   (let ((ngit-pack--index-input-limit max-input-size))
@@ -1849,10 +1851,10 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
                        (idx (if index-output (expand-file-name index-output)
                               (expand-file-name (concat "pack-" hex ".idx") dir)))
                        (shared (ngit-repo-shared-mode repo)))
-                  (when shared
+                  (when (or shared input-fd)
                     (dolist (file (list tmp tmp-idx))
                       (set-file-modes file (ngit-native-creation-mode #o444))
-                      (ngit--adjust-shared-permissions file shared)))
+                      (when shared (ngit--adjust-shared-permissions file shared))))
                   (unless (file-directory-p (file-name-directory idx))
                     (ngit--die "fatal: unable to create '%s': No such file or directory" index-output))
                   (unless path
@@ -1864,8 +1866,12 @@ Do nothing when pack.writeReverseIndex is false, unless FORCE."
                     (condition-case nil
                         (ngit-rename-file tmp-idx idx)
                       (file-already-exists nil)))
-                  (when rev-index (ngit-pack--write-reverse-index repo idx t))
-                  (ngit--emit (if (ngit-pack--keep pack keep-message) "keep\t" "pack\t")
+                  (when rev-index
+                    (ngit-pack--write-reverse-index repo idx t
+                                                    (and input-fd (ngit-native-creation-mode #o444))))
+                  (ngit--emit (if (ngit-pack--keep pack keep-message
+                                                 (and input-fd (ngit-native-creation-mode #o666)))
+                                  "keep\t" "pack\t")
                               hex "\n")))
             (when fd (ngit-native-fd-close fd))
             (when (and (not path) (file-exists-p tmp)) (ngit-delete-file tmp))

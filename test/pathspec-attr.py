@@ -86,7 +86,8 @@ NO_SELECTOR = {
                      'help', 'refs', 'bugreport', 'diagnose', 'replace',
                      'mailsplit', 'mailinfo', 'patch-id', 'quiltimport', 'range-diff',
                      'get-tar-commit-id', 'fast-import', 'show-index', 'unpack-objects',
-                     'prune-packed', 'pack-redundant', 'update-server-info', 'commit-graph',
+                     'prune-packed', 'pack-redundant', 'update-server-info', 'credential', 'credential-cache',
+                     'credential-cache--daemon', 'credential-store', 'http-backend', 'http-fetch', 'commit-graph',
                      'multi-pack-index', 'maintenance'),
                     'no file-selection pathspec in the implemented CLI'),
 }

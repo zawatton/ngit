@@ -295,12 +295,48 @@ Use =ngit remote set-url origin URL= if =origin= exists.
 SSH uses your SSH configuration and =GIT_SSH_COMMAND= / =core.sshCommand=.
 Set up your SSH key or agent before using an SSH remote.
 
-HTTPS supports noninteractive Basic credentials, Git-style credential helpers
-and =http.extraHeader=. Use a helper that can return credentials without
-a prompt. Interactive password/token prompts and OAuth login flows are not
-implemented. Keep tokens out of remote URLs and shell history.
+HTTP(S) supports Basic and Bearer credentials, Git-style credential helpers,
+and =http.extraHeader=. =credential fill=, =approve=, =reject= and
+=capability= expose the credential-helper protocol. Missing credentials
+are requested through =GIT_ASKPASS=, =core.askPass=, =SSH_ASKPASS=, or the
+controlling terminal on Linux. Set =GIT_TERMINAL_PROMPT=0= to disable
+terminal prompts. HTTP normally sends URL credentials after an authentication
+challenge. Set =http.proactiveAuth= to =basic= to send Basic credentials on
+the first request. When a redirect changes hosts, authentication uses the
+target's own credentials. For static HTTP, an absolute discovery redirect
+can require a fresh lookup before reading =HEAD=. With =credential.useHttpPath=,
+relative redirects use the target path's helper settings for later static
+requests. =credential-store= writes owner-only files, and
+=credential-cache= provides an expiring Unix socket cache compatible
+with Git's daemon. If an erase request supplies a password or opaque
+credential, it removes only a matching secret. The helper protocol
+rejects line breaks and NUL bytes even when =credential.protectProtocol=false=.
+On Unix, cloning an HTTP
+URL with a password gives the new repository configuration mode 0600.
+Keep tokens out of remote URLs and shell history.
 Certificate verification is enabled; =GIT_SSL_CAINFO= or =http.sslCAInfo=
-can select a private CA.
+can select a private CA. =http.cookieFile= reads HTTP headers or a
+Netscape-format jar. =http.saveCookies= keeps an existing jar's permissions
+and creates new jars in mode 0600. Cookies and authorization headers are
+dropped on redirects to another origin.
+
+A CGI-capable HTTP server can run =ngit http-backend= for plain repository
+resources and smart fetch and push, including protocol v2 upload-pack.
+Set =GIT_PROJECT_ROOT= and pass =PATH_INFO= (or pass =PATH_TRANSLATED=).
+Repositories need =git-daemon-export-ok= unless =GIT_HTTP_EXPORT_ALL=
+is set. Set =REMOTE_USER= after authentication to enable receive-pack
+by default.
+
+=clone=, =fetch=, and =ls-remote= can also read static HTTP repositories
+published with =git update-server-info=. A non-bare clone sets tracking for
+its local default branch when the static server omits =HEAD=. The dumb HTTP
+walker reads loose objects, packs, and alternates. When the advertised
+objects use another hash format, a fetch with no matching refs succeeds
+without downloading objects. Set =http.followRedirects=true= to enable
+alternates. =http-fetch= accepts object names or a list of objects and
+optional destination refs on stdin. Loose downloads retain their original
+compressed bytes after verification. A named pack download is verified before
+indexing. If indexing fails, its staging file stays in the object pack folder.
 
 =clone=, =fetch= and =pull= load a Lisp watchdog with an 8192 MiB
 aggregate memory budget and an inherited address-space limit of at most
@@ -389,7 +425,8 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
-Dumb HTTP, interactive credential prompts, OAuth and git:// transports,
+OAuth login flows, Windows console credential prompts, git:// transports,
+shallow fetch and WebDAV push over dumb HTTP,
 partial fetch, packfile-uris, bundle-uri and object-info,
 =--force-if-includes= pushes,
 in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,

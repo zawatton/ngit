@@ -1035,6 +1035,12 @@ Each object is also verified against its SHA-1 before it is printed."
     ("bugreport" . ngit-cli-bugreport)
     ("replace" . ngit-cli-replace)
     ("init-db" . ngit-cmd-init)
+    ("credential" . ngit-cmd-credential)
+    ("credential-cache" . ngit-cmd-credential-cache)
+    ("credential-cache--daemon" . ngit-cmd-credential-cache-daemon)
+    ("credential-store" . ngit-cmd-credential-store)
+    ("http-backend" . ngit-cmd-http-backend)
+    ("http-fetch" . ngit-cmd-http-fetch)
     ("stage" . ngit-cmd-add)
     ("fsck-objects" . ngit-cmd-fsck)
     ("init" . ngit-cmd-init)
@@ -1409,14 +1415,14 @@ before status prints anything."
                       0)
                   (let* ((ngit-command-name (car cmd))
                          (ngit--quote-policy-repo
-                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "column"))
+                          (if (or (member (car cmd) '("init" "init-db" "clone" "upload-pack" "receive-pack" "http-backend" "http-fetch" "credential-cache--daemon" "column"))
                                   (and (equal (car cmd) "submodule") (equal (cadr args) "-h"))
                                   (and (equal (car cmd) "rev-parse")
                                        (member (cadr args)
                                                '("--sq-quote" "--local-env-vars"))))
                               nil
                             (if (member (car cmd)
-                                        '("ls-remote" "merge-file" "grep" "shortlog"
+                                        '("credential" "credential-cache" "credential-store" "ls-remote" "merge-file" "grep" "shortlog"
                                           "index-pack" "verify-pack" "config" "diff"
                                           "archive" "check-ref-format" "var"
                                           "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"

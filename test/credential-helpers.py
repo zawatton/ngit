@@ -119,13 +119,17 @@ def private_controls(root):
         "(let ((failed nil)) (condition-case nil (ngit-credential--exchange " +
         json.dumps("touch " + shlex.quote(str(marker))) + " \"\" 0) (ngit-credential-error (setq failed t))) " +
         "(unless (and failed (not (file-exists-p " + json.dumps(str(marker)) + "))) (error \"expired child forked\")))\n" +
-        "(let ((original (symbol-function 'ngit-credential--exchange)) (propagated nil)) " +
+        "(require 'ngit-config)\n" +
+        "(let ((original (symbol-function 'ngit-credential--exchange)) (propagated nil) " +
+        "(context (ngit-credential-create nil \"https://localhost\"))) " +
+        "(aset context 2 '(\"!ignored\")) " +
         "(unwind-protect (progn (fset 'ngit-credential--exchange (lambda (&rest ignored) (signal 'void-function '(credential-fixture-fault)))) " +
-        "(condition-case nil (ngit-credential--notify (vector nil nil '(\"!ignored\") nil nil nil) \"store\") " +
+        "(condition-case nil (ngit-credential--notify context \"store\") " +
         "(void-function (setq propagated t)))) (fset 'ngit-credential--exchange original)) " +
         "(unless propagated (error \"runtime fault swallowed\")))\n" +
-        "(ngit-credential--notify (vector nil '((\"protocol\" . \"https\") (\"host\" . \"localhost\")) " +
-        "(make-list 1000 " + json.dumps("!f() { printf 'child\\n' >> " + shlex.quote(str(log)) + "; sleep 20; }; f") + ") nil nil nil) \"store\")\n" +
+        "(let ((context (ngit-credential-create nil \"https://localhost\"))) " +
+        "(aset context 2 (make-list 1000 " + json.dumps("!f() { printf 'child\\n' >> " + shlex.quote(str(log)) + "; sleep 20; }; f") + ")) " +
+        "(ngit-credential--notify context \"store\"))\n" +
         "(princ \"private controls PASS\\n\")\n(kill-emacs 0)\n")
     started = time.monotonic()
     value = run([ENV.get("NGIT_NELISP", "nelisp"), "--load", str(script)])
@@ -183,11 +187,12 @@ def trace_assertion(name, value, servers=(), logs=()):
     ASSERTIONS[-1]["helper_records"] = [helper_records(log) for log in logs]
 
 
-def security_outcome(name, argv, reset, expected_stdout):
+def security_outcome(name, argv, reset, expected_stdout, redirect_url):
     expected = run(["git"] + argv)
     reset()
     actual = run(COMMAND + argv)
-    assertion(name, not runtime_error(actual) and actual == (0, expected_stdout, b""))
+    stderr = f"warning: redirecting to {redirect_url}/\n".encode()
+    assertion(name, not runtime_error(actual) and actual == (0, expected_stdout, stderr))
     ASSERTIONS[-1].update(expected=encoded(expected), actual=encoded(actual), runtime_error=runtime_error(actual),
         policy="A changed origin discards all custom headers and credentials and challenges the target's independently selected helper context")
 
@@ -198,6 +203,20 @@ def security_workflows(root, config):
     output = "username=alice\npassword=password\n"
     suffix = "/info/refs?service=git-upload-pack"
     try:
+        with fixture.CredentialHTTPServer(root) as server:
+            ENV["GIT_SSL_CAINFO"] = server.ca_file
+            helper, log = logged_helper(root, "rejected-proactive", "username=alice\npassword=wrong\n")
+            config.write_text('[credential]\nhelper = ' + json.dumps(str(helper)) + '\n')
+            for mode, options in (("none", []), ("basic", []), ("auto", []),
+                                  ("basic", ["-c", "credential.username=alice"])):
+                argv = ["-c", "http.proactiveAuth=" + mode, *options, "ls-remote", server.url("repo.git")]
+                log.unlink(missing_ok=True)
+                expected = run(["git", *argv])
+                calls = helper_records(log)
+                log.unlink(missing_ok=True)
+                actual = run(COMMAND + argv)
+                assertion("rejected credentials and challenges for " + mode + (" with config username" if options else ""),
+                          expected[0] == 128 and actual == expected and helper_records(log) == calls)
         with fixture.CredentialHTTPServer(root) as origin, fixture.CredentialHTTPServer(root, credentials="bob:target") as target:
             bundle = root / "redirect-ca.pem"
             bundle.write_bytes(Path(origin.ca_file).read_bytes() + Path(target.ca_file).read_bytes())
@@ -213,8 +232,10 @@ def security_workflows(root, config):
             def reset_cross():
                 origin.requests.clear(); target.requests.clear()
                 source_log.unlink(missing_ok=True); target_log.unlink(missing_ok=True)
-            security_outcome("cross origin credentials all headers isolated", ["ls-remote", source_url.replace("://", "://alice:password@")],
-                             reset_cross, git("ls-remote", str(root / "repo.git")))
+            security_outcome("cross origin credentials all headers isolated",
+                             ["-c", f"http.{source_url}.proactiveAuth=basic",
+                              "ls-remote", source_url.replace("://", "://alice:password@")],
+                             reset_cross, git("ls-remote", str(root / "repo.git")), target_url)
             target_records = helper_records(target_log)
             basic = "Basic " + base64.b64encode(b"bob:target").decode()
             trace_assertion("cross origin all custom headers absent", len(origin.requests) == 1 and
@@ -228,7 +249,7 @@ def security_workflows(root, config):
                 len(target.requests) == 2 and "Authorization" not in target.requests[0][2] and
                 target.requests[1][2].get("Authorization") == basic and not helper_records(source_log) and
                 [r["operation"] for r in target_records] == ["get", "store"] and
-                target_records[0]["fields"] == {"protocol": "https", "host": "localhost:" + str(target.server.server_port), "path": "repo.git"} and
+                target_records[0]["fields"] == {"protocol": "https", "host": "localhost:" + str(target.server.server_port), "path": "repo.git", "capability[]": "state"} and
                 target_records[1]["fields"].get("username") == "bob" and target_records[1]["fields"].get("password") == "target",
                 (origin, target), (source_log, target_log))
         for alias in ("from.git", "to.git"):
@@ -249,16 +270,17 @@ def security_workflows(root, config):
             reset_path()
             actual = run(COMMAND + redirect_args)
             refs = git("ls-remote", str(root / "repo.git"))
-            assertion("same origin redirected repository inherited diagnostic", not runtime_error(actual) and
+            assertion("quiet ls-remote still reports the redirect", not runtime_error(actual) and
                 expected == (0, refs, ("warning: redirecting to " + target_url + "/\n").encode()) and
-                actual == (0, refs, b""))
-            ASSERTIONS[-1].update(expected=encoded(expected), actual=encoded(actual), runtime_error=runtime_error(actual),
-                limitation="Native Git emits a redirect warning; preserved original ngit redirect tests require empty stderr")
+                actual == expected)
+            ASSERTIONS[-1].update(expected=encoded(expected), actual=encoded(actual),
+                                  runtime_error=runtime_error(actual))
             records = helper_records(target_log)
-            trace_assertion("redirected path challenged and stored target context", len(server.requests) == 3 and
-                server.requests[0][1].startswith("/from.git/") and "Authorization" in server.requests[0][2] and
-                server.requests[1][1].startswith("/to.git/") and "Authorization" not in server.requests[1][2] and
-                server.requests[2][1].startswith("/to.git/") and "Authorization" in server.requests[2][2] and
+            trace_assertion("redirected path challenged and stored target context", len(server.requests) == 4 and
+                server.requests[0][1].startswith("/from.git/") and "Authorization" not in server.requests[0][2] and
+                server.requests[1][1].startswith("/from.git/") and "Authorization" in server.requests[1][2] and
+                server.requests[2][1].startswith("/to.git/") and "Authorization" not in server.requests[2][2] and
+                server.requests[3][1].startswith("/to.git/") and "Authorization" in server.requests[3][2] and
                 not helper_records(source_log) and [r["operation"] for r in records] == ["get", "store"] and
                 all(r["fields"].get("path") == "to.git" for r in records) and "username" not in records[0]["fields"],
                 (server,), (source_log, target_log))
@@ -279,6 +301,17 @@ def security_workflows(root, config):
             policy("custom Authorization 401 terminal", ["ls-remote", url], lambda r: r[0] == 128)
             trace_assertion("custom Authorization never erase unused credential", len(server.requests) == 1 and
                 server.requests[0][2].get("Authorization") == basic and not helper_records(log), (server,), (log,))
+        secret = "mock-é"
+        with fixture.CredentialHTTPServer(root, credentials="alice:" + secret) as server:
+            ENV["GIT_SSL_CAINFO"] = server.ca_file
+            helper, _ = logged_helper(root, "error-redaction", f"username=alice\npassword={secret}\n")
+            config.write_text('[credential]\nhelper = ' + json.dumps(str(helper)) + '\n')
+            server.routes["/repo.git" + suffix] = (
+                403, {"Content-Type": "text/plain"}, ("invalid " + secret + "\n").encode()
+            )
+            status, stdout, stderr = run(COMMAND + ["ls-remote", server.url("repo.git")])
+            assertion("remote HTTP error redacts an echoed credential", status == 128 and not stdout and
+                      b"remote: [redacted]\n" in stderr and secret.encode() not in stderr)
     finally:
         ENV["GIT_SSL_CAINFO"] = saved_ca
 
@@ -391,6 +424,10 @@ def main(mode):
                 compare("configured username", ["ls-remote", url])
                 configure([complete], "useHttpPath = true\n")
                 compare("credential HTTP path", ["ls-remote", url])
+                configure([])
+                compare("challenged HTTP with terminal prompts disabled", ["ls-remote", url])
+                compare("proactive HTTP with terminal prompts disabled",
+                        ["-c", "http.proactiveAuth=basic", "ls-remote", url])
                 security_workflows(root, config)
             elif mode == "boundaries":
                 for name, extra in [
@@ -474,14 +511,15 @@ def main(mode):
                 compare("snapshot get and store lifecycle", ["ls-remote", url], reset=lambda: log.unlink(missing_ok=True))
                 assertion("get store observed", log.read_text().splitlines() == ["get", "store"])
                 log.unlink()
-                preemptive = url.replace("://", "://alice:password@")
-                compare("explicit credentials store without get", ["ls-remote", preemptive], reset=lambda: log.unlink(missing_ok=True))
-                assertion("preemptive store only", log.read_text().splitlines() == ["store"])
+                with_userinfo = url.replace("://", "://alice:password@")
+                compare("explicit credentials store without get", ["ls-remote", with_userinfo], reset=lambda: log.unlink(missing_ok=True))
+                assertion("URL credential store only", log.read_text().splitlines() == ["store"])
                 suffix = "/info/refs?service=git-upload-pack"
                 for status in (401, 403, 500):
                     server.routes["/repo.git" + suffix] = (status, {}, b"")
                     log.unlink(missing_ok=True)
-                    policy("HTTP " + str(status) + " reject policy", ["ls-remote", preemptive], lambda r: r[0] != 0)
+                    policy("HTTP " + str(status) + " reject policy",
+                           ["-c", "http.proactiveAuth=basic", "ls-remote", with_userinfo], lambda r: r[0] != 0)
                     assertion("erase iff credential 401 " + str(status), (log.read_text().splitlines() if log.exists() else []) == (["erase"] if status == 401 else []))
                 del server.routes["/repo.git" + suffix]
                 server.routes["/repo.git/git-upload-pack"] = (401, {}, b"")

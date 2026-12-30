@@ -145,6 +145,15 @@ networking disabled and image pulls disabled.
   stream, option and memory differences.
 - =ngit-main.el= loads the larger command modules only when an argument
   names their command (=ngit-main--lazy-modules=).
+- =lisp/ngit-cred.el= is the cold entry point for the credential plumbing
+  command; helper execution and credential policy live in
+  =lisp/ngit-credential.el=. The prompt module =lisp/ngit-credential-prompt.el=
+  loads when configured helpers leave the credential incomplete.
+  =ngit-credential-store.el= updates disk files under their lock.
+  =ngit-credential-cache-daemon.el= runs the cache service in the foreground
+  using the same Unix socket protocol as the cache client. The names
+  =store= and =cache= invoke ngit's built-in helpers directly, and the
+  credential protocol negotiates the caller's and helper's capabilities.
 - =lisp/ngit-commit.el= — commit: index refresh, -a, COMMIT_EDITMSG,
   commit object, ref and reflog updates, the summary (shortstat, create/
   delete/rename/mode lines), local time zone from TZif files.
@@ -215,6 +224,12 @@ networking disabled and image pulls disabled.
 - =lisp/ngit-remote.el= (init, remotes), =lisp/ngit-transport.el= (smart
   protocol client, fetch/pull/push and clone) with
   =ngit-transport-process.el= (local and ssh subprocesses),
+  =ngit-http-backend.el= serves CGI requests using the native upload-pack
+  and receive-pack implementations and the repository's dumb HTTP resources.
+  =ngit-http-dumb.el= reads static HTTP advertisements and walks their object
+  graphs. =ngit-http-fetch.el= is the cold command entry point for that walker.
+  =ngit-http-cookie.el= loads on demand for configured cookie files and
+  saves private Netscape-format jars.
   =ngit-transport-http.el= (smart HTTP(S) discovery and RPCs),
   =ngit-http-wire.el= (HTTP/1.1, proxies and TLS through GnuTLS; libcurl
   only on Windows),
@@ -878,8 +893,8 @@ python3 test/option-table-worktree.py [WORD]   # options of add, reset, rm, chec
 python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random option mixes of the same work-tree commands, SHA-1 and SHA-256
 python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files, blame, name-rev, status, clean, gc and apply --reject
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
-python3 /tmp/reap.py python3 test/small-random.py bin/ngit --seeds S --seconds N  # small command aliases and compatibility options over SHA-1/SHA-256, comparing output and repository state to Git
-python3 /tmp/reap.py python3 test/small-hand.py bin/ngit  # 186 explicit synopsis and option cases over SHA-1/SHA-256; reports only documented scoped differences
+python3 test/small-random.py bin/ngit --seeds S --seconds N  # small command aliases and compatibility options over SHA-1/SHA-256, comparing output and repository state to Git
+python3 test/small-hand.py bin/ngit  # 186 explicit synopsis and option cases over SHA-1/SHA-256; reports only documented scoped differences
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories
 python3 test/blame-ignore-random.py NGIT --seeds S --seconds N  # ignored revisions and blame output formats
 python3 test/blame-move-random.py NGIT --seeds S --seconds N    # moved and copied lines, also with --incremental, --reverse and ignored revisions
@@ -1013,6 +1028,10 @@ python3 tools/network-compat-verify.py (controls|regression|e2e)
 sh test/config-includes.sh (read|conditional|boundaries|e2e)
 sh test/similarity-read.sh (status|diff|boundaries|e2e)
 sh test/credential-helpers.sh (helpers|auth|boundaries|e2e)
+python3 test/http-peer-random.py bin/ngit 1000 200 4
+python3 test/cred-hand.py bin/ngit --object-format sha1
+python3 test/cred-hand.py bin/ngit --object-format sha256
+python3 test/cred-random.py bin/ngit --seeds 80100-80249 --cases 1 --workers 4
 sh test/include-hasconfig.sh (match|boundaries|e2e)
 sh test/pathspec-attr.sh (select|boundaries|e2e)
 sh test/subdir-commands.sh (inspect|mutate|boundaries|e2e)
@@ -1036,6 +1055,40 @@ nelisp --load test/hash-chars-check.el -- x  # span hash vs reference copy
 NGIT_REAL_REPO=/path/to/repo sh test/compare.sh real
 bin/progress-meter.sh --ledger tools/ai/git-read-core-progress.org   # from Notes
 #+end_src
+
+The credential hand table in =test/cred-hand.py= covers the command
+synopses and CGI request entry points. It runs Git and ngit against
+separate copies and compares their exit statuses, output streams, file
+bytes and permissions. The rows combine options with empty input, several
+objects from stdin, and matching or different stored credentials. Run the
+table once for each of =--object-format sha1= and =--object-format sha256=.
+Each format uses the following 370 cases.
+
+| Command | Cases |
+|---------+-------|
+| =credential= | 60 |
+| =credential-store= | 62 |
+| =credential-cache= | 62 |
+| =credential-cache--daemon= | 64 |
+| =http-fetch= | 60 |
+| =http-backend= | 62 |
+
+Use =--match= to run selected rows and =--details= to see differences.
+The HTTP walker cases set =http.maxRequests=1= so background download
+completion order does not affect the verbose comparison. The HTTP peer
+tester also compares the loopback server's request log. Set =SHOW= and
+=CHARS= to control how many mismatches and how much of each to print.
+The smart HTTP discovery tests also compare fetch with and without
+matching refs across both directions of a static remote hash mismatch.
+The credential random test varies absolute and relative static discovery
+redirects, checks their request traces, and compares helper lookups and
+approvals with =credential.useHttpPath= enabled. It also compares a
+single-branch static clone without a remote =HEAD= and its subsequent fetch.
+See [[file:http-peer-compatibility.md][the peer comparison report]] for the
+acceptance seed ranges. On Linux containers that do not reap orphaned
+children, run the test driver under a child subreaper and check the process
+count after long runs.
+
 
 ** Work-tree commands where git stops
 
@@ -1105,7 +1158,7 @@ modules loaded by need; =whatchanged= is =ngit--whatchanged= in =ngit-log.el=.
   whole, excluded content included, where ngit lists part of it or keeps it;
   the same files are reported by different lines.
 
-python3 /tmp/reap.py python3 test/mail-random.py "$NGIT" --commands mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport,am,apply,format-patch --seeds 473,991 --cases 500  # 1,000 cases, 31 differences, all patch-id; /tmp/ngit-mail-1000-post-revert.log
-python3 /tmp/reap.py python3 test/mail-random.py "$NGIT" --commands mailsplit --seeds 473,991 --cases 500  # 1,000 cases, 0 differences
-python3 /tmp/reap.py python3 test/mail-hand-cases.py "$NGIT"  # 194 manual-derived cases; current differences: 50-55, 57, 177, 192
-python3 /tmp/reap.py python3 test/mail-hand-cases.py "$NGIT" --list  # print the hand-case table in TSV form
+python3 test/mail-random.py "$NGIT" --commands mailsplit,mailinfo,patch-id,get-tar-commit-id,quiltimport,am,apply,format-patch --seeds 473,991 --cases 500  # 1,000 cases, 31 differences, all patch-id
+python3 test/mail-random.py "$NGIT" --commands mailsplit --seeds 473,991 --cases 500  # 1,000 cases, 0 differences
+python3 test/mail-hand-cases.py "$NGIT"  # 194 manual-derived cases; current differences: 50-55, 57, 177, 192
+python3 test/mail-hand-cases.py "$NGIT" --list  # print the hand-case table in TSV form

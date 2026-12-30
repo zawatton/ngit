@@ -9,6 +9,15 @@
 
 (defconst ngit-cli--usage-texts
   '(
+    ("http-fetch"
+     "usage: git http-fetch [-c] [-t] [-a] [-v] [--recover] [-w ref] [--stdin | --packfile=hash | commit-id] url\n")
+    ("credential" "usage: git credential (fill|approve|reject)\n")
+    ("credential-store"
+     "usage: git credential-store [<options>] <action>\n\n    --[no-]file <path>    fetch and store credentials in <path>\n\n")
+    ("credential-cache--daemon"
+     "usage: git credential-cache--daemon [--debug] <socket-path>\n\n    --[no-]debug          print debugging messages to stderr\n\n")
+    ("credential-cache"
+     "usage: git credential-cache [<options>] <action>\n\n    --[no-]timeout <n>    number of seconds to cache credentials\n    --[no-]socket <path>  path of cache-daemon socket\n\n")
     ("range-diff"
      "usage: git range-diff [<options>] <old-base>..<old-tip> <new-base>..<new-tip>\n"
      "   or: git range-diff [<options>] <old-tip>...<new-tip>\n"
