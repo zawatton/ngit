@@ -119,13 +119,17 @@ def private_controls(root):
         "(let ((failed nil)) (condition-case nil (ngit-credential--exchange " +
         json.dumps("touch " + shlex.quote(str(marker))) + " \"\" 0) (ngit-credential-error (setq failed t))) " +
         "(unless (and failed (not (file-exists-p " + json.dumps(str(marker)) + "))) (error \"expired child forked\")))\n" +
-        "(let ((original (symbol-function 'ngit-credential--exchange)) (propagated nil)) " +
+        "(require 'ngit-config)\n" +
+        "(let ((original (symbol-function 'ngit-credential--exchange)) (propagated nil) " +
+        "(context (ngit-credential-create nil \"https://localhost\"))) " +
+        "(aset context 2 '(\"!ignored\")) " +
         "(unwind-protect (progn (fset 'ngit-credential--exchange (lambda (&rest ignored) (signal 'void-function '(credential-fixture-fault)))) " +
-        "(condition-case nil (ngit-credential--notify (vector nil nil '(\"!ignored\") nil nil nil) \"store\") " +
+        "(condition-case nil (ngit-credential--notify context \"store\") " +
         "(void-function (setq propagated t)))) (fset 'ngit-credential--exchange original)) " +
         "(unless propagated (error \"runtime fault swallowed\")))\n" +
-        "(ngit-credential--notify (vector nil '((\"protocol\" . \"https\") (\"host\" . \"localhost\")) " +
-        "(make-list 1000 " + json.dumps("!f() { printf 'child\\n' >> " + shlex.quote(str(log)) + "; sleep 20; }; f") + ") nil nil nil) \"store\")\n" +
+        "(let ((context (ngit-credential-create nil \"https://localhost\"))) " +
+        "(aset context 2 (make-list 1000 " + json.dumps("!f() { printf 'child\\n' >> " + shlex.quote(str(log)) + "; sleep 20; }; f") + ")) " +
+        "(ngit-credential--notify context \"store\"))\n" +
         "(princ \"private controls PASS\\n\")\n(kill-emacs 0)\n")
     started = time.monotonic()
     value = run([ENV.get("NGIT_NELISP", "nelisp"), "--load", str(script)])
@@ -228,7 +232,7 @@ def security_workflows(root, config):
                 len(target.requests) == 2 and "Authorization" not in target.requests[0][2] and
                 target.requests[1][2].get("Authorization") == basic and not helper_records(source_log) and
                 [r["operation"] for r in target_records] == ["get", "store"] and
-                target_records[0]["fields"] == {"protocol": "https", "host": "localhost:" + str(target.server.server_port), "path": "repo.git"} and
+                target_records[0]["fields"] == {"protocol": "https", "host": "localhost:" + str(target.server.server_port), "path": "repo.git", "wwwauth[]": 'Basic realm="fixture"'} and
                 target_records[1]["fields"].get("username") == "bob" and target_records[1]["fields"].get("password") == "target",
                 (origin, target), (source_log, target_log))
         for alias in ("from.git", "to.git"):
