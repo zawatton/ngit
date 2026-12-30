@@ -24,7 +24,8 @@ ignores one."
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options ngit-xdiff--whitespace-options)
         (ngit-merge-rename-minimum nil)
-        (ngit-merge-renormalize ngit-merge-renormalize))
+        (ngit-merge-renormalize ngit-merge-renormalize)
+        (ngit-merge-subtree-prefix ngit-merge-subtree-prefix))
     (dolist (option options)
       (cond
        ((equal option "ours") (setq ngit-merge-favor 'ours))
@@ -49,6 +50,8 @@ ignores one."
        ((equal option "no-renames") nil)
        ((equal option "renormalize") (setq ngit-merge-renormalize t))
        ((equal option "no-renormalize") (setq ngit-merge-renormalize nil))
+       ((and (string-prefix-p "subtree=" option) (> (length option) 8))
+        (setq ngit-merge-subtree-prefix (substring option 8)))
        ((string-match-p "\\`subtree\\(?:=.*\\)?\\'" option)
         (ngit--die "ngit: %s: unsupported strategy option -X%s" command option))
        (strict (ngit--die "fatal: unknown strategy option: -X%s" option))))

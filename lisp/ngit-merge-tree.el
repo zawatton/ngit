@@ -14,6 +14,8 @@
 ;;; Code:
 
 (defvar ngit-merge-suppress-auto-merging nil)
+(defvar ngit-merge-subtree-prefix nil)
+(autoload 'ngit-merge-subtree-shift "ngit-merge-subtree")
 
 (require 'ngit-switch)
 (require 'ngit-merge-file)
@@ -147,6 +149,9 @@ repository merely to replay a few unrelated paths."
 
 (defun ngit-merge-trees (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
+  (when ngit-merge-subtree-prefix
+    (setq base-tree (ngit-merge-subtree-shift repo ours-tree base-tree ngit-merge-subtree-prefix)
+          theirs-tree (ngit-merge-subtree-shift repo ours-tree theirs-tree ngit-merge-subtree-prefix)))
   (let ((ngit-merge-renormalize (if (eq ngit-merge-renormalize 'config)
                                     (ngit-config-bool repo "merge.renormalize" nil)
                                   ngit-merge-renormalize)))
