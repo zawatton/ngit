@@ -265,8 +265,9 @@ consume a source even when two different sources meet at one destination."
                   (unless (or replacement-o replacement-th)
                     (aset dest 6
                           (list (ngit-merge-rename--delete-message s d (if od ol tl) (if od tl ol)))))
-                  (when (or replacement-o replacement-th
-                            (not (equal (aref b 1) (aref (or o th) 1))))
+                  (when (and (not ngit-merge-recursive-order)
+                             (or replacement-o replacement-th
+                                 (not (equal (aref b 1) (aref (or o th) 1)))))
                     (aset dest 6
                           (append (aref dest 6)
                                   (list (concat "CONFLICT (modify/delete): " d " deleted in "
