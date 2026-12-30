@@ -52,16 +52,16 @@
     ("emerge" . ("emacs" "%TOOL% -f emerge-files-command \"$LOCAL\" \"$REMOTE\""))
     ("examdiff" . ("ExamDiff.com" "%TOOL% \"$LOCAL\" \"$REMOTE\" -nh"))
     ("guiffy" . ("guiffy" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
-    ("gvimdiff" . ("gvim" "%TOOL% -R -f -d -c \"wincmd l\" -c \"cd $GIT_PREFIX\" \"$LOCAL\" \"$REMOTE\""))
+    ("gvimdiff" . ("gvim" "%TOOL% -R -f -d -c \"wincmd l\" -c 'cd $GIT_PREFIX' \"$LOCAL\" \"$REMOTE\""))
     ("kdiff3" . ("kdiff3" "%TOOL% --L1 \"$LOCAL (A)\" --L2 \"$LOCAL (B)\" \"$LOCAL\" \"$REMOTE\""))
     ("kompare" . ("kompare" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
     ("meld" . ("meld" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
-    ("nvimdiff" . ("nvim" "%TOOL% -R -f -d -c \"wincmd l\" -c \"cd $GIT_PREFIX\" \"$LOCAL\" \"$REMOTE\""))
+    ("nvimdiff" . ("nvim" "%TOOL% -R -f -d -c \"wincmd l\" -c 'cd $GIT_PREFIX' \"$LOCAL\" \"$REMOTE\""))
     ("opendiff" . ("opendiff" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
     ("p4merge" . ("p4merge" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
     ("smerge" . ("smerge" "%TOOL% mergetool \"$LOCAL\" \"$REMOTE\" -o \"$LOCAL\""))
     ("tkdiff" . ("tkdiff" "%TOOL% \"$LOCAL\" \"$REMOTE\""))
-    ("vimdiff" . ("vim" "%TOOL% -R -f -d -c \"wincmd l\" -c \"cd $GIT_PREFIX\" \"$LOCAL\" \"$REMOTE\""))
+    ("vimdiff" . ("vim" "%TOOL% -R -f -d -c \"wincmd l\" -c 'cd $GIT_PREFIX' \"$LOCAL\" \"$REMOTE\""))
     ("vscode" . ("code" "%TOOL% --wait --diff \"$LOCAL\" \"$REMOTE\""))
     ("winmerge" . ("WinMergeU.exe" "%TOOL% -u -e \"$LOCAL\" \"$REMOTE\""))
     ("xxdiff" . ("xxdiff" "%TOOL% -R 'Accel.Search: \"Ctrl+F\"' -R 'Accel.SearchForward: \"Ctrl+G\"' \"$LOCAL\" \"$REMOTE\""))))
@@ -80,14 +80,15 @@
 
 (defun ngit-difftool--available-p (name)
   "Whether NAME is present in PATH."
-  (if (fboundp 'executable-find)
-      (and (executable-find name) t)
-    (let ((path (getenv "PATH")) (found nil))
-      (dolist (directory (split-string (or path "") path-separator))
-        (when (and (not found) (file-executable-p
-                                (expand-file-name name (if (equal directory "") "." directory))))
-          (setq found t)))
-      found)))
+  (let* ((entry (assoc name ngit-difftool--builtin-commands))
+         (program (or (and entry (cadr entry)) name))
+         (path (getenv "PATH")) (found nil))
+    (dolist (directory (split-string (or path "") path-separator))
+      (when (and (not found) (file-executable-p
+                              (expand-file-name program
+                                                (if (equal directory "") "." directory))))
+        (setq found t)))
+    found))
 
 (defun ngit-difftool--file-bytes (path)
   "Read PATH as bytes for the initial two-file `--no-index' case."
