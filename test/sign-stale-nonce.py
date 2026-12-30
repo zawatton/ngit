@@ -155,18 +155,17 @@ def main():
                 signature_status, hook_status, hook_slop = hook_fields[:3]
             except (OSError, ValueError, IndexError):
                 signature_status, hook_status, hook_slop = "missing", "missing", ""
-            expected_status = "SLOP" if slop > 0 else "BAD"
-            slop_valid = (hook_slop.isdigit() and int(hook_slop) > 0) if slop > 0 else not hook_slop
-            if hook_status != expected_status or not slop_valid:
+            slop_valid = not hook_slop
+            advertised_nonce = open(current_log).read() if os.path.exists(current_log) else ""
+            cert_nonce = hook_fields[3] if len(hook_fields) > 3 else ""
+            if hook_status != "BAD" or not slop_valid or cert_nonce != advertised_nonce:
                 failures += 1
-                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d signature=%s status=%s hook-slop=%s nonce=%s" %
+                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d signature=%s status=%s hook-slop=%s expected=%s got=%s" %
                       (NONCE_SEED, age, receiver, slop, signature_status,
-                       hook_status, hook_slop, old_nonce))
-                if os.path.exists(current_log):
-                    print("  current=%s" % open(current_log).read())
+                       hook_status, hook_slop, advertised_nonce, cert_nonce))
             elif slop > 0:
-                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d accepted; hook reported %s seconds" %
-                      (NONCE_SEED, age, receiver, slop, hook_slop))
+                print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=%d accepted with BAD status" %
+                      (NONCE_SEED, age, receiver, slop))
             else:
                 print("seed=%s case=prior-session-nonce-age-%d receiver=%s slop=0 accepted with BAD status" %
                       (NONCE_SEED, age, receiver))

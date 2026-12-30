@@ -56,7 +56,7 @@
       (ngit--die "fatal: expected receive-pack flush packet"))
     (nreverse lines)))
 
-(defun ngit-receive--commands (repo conn nonce path)
+(defun ngit-receive--commands (repo conn nonce)
   (let* ((packets (ngit-receive--read-lines conn))
          (first-packet (car packets))
          (nul (and first-packet (string-search "\0" first-packet)))
@@ -88,24 +88,8 @@
                                     (or (nth 2 verified) "")))
                (signer (nth 3 verified)) (key nil)
                (seed (ngit-config-get repo "receive.certNonceSeed"))
-               (slop (max 0 (or (ngit-config-int repo "receive.certNonceSlop" 0) 0)))
-               (cert-stamp (and cert-nonce
-                                (string-match "\\`\\([0-9]+\\)-" cert-nonce)
-                                (string-to-number (match-string 1 cert-nonce))))
-               (timestamp-nonce
-                (and seed cert-stamp
-                     (let ((stamp (number-to-string cert-stamp)))
-                       (concat stamp "-"
-                               (ngit-receive--nonce-hmac
-                                (concat path ":" stamp) seed)))))
-               (now-date (progn (require 'ngit-commit) (ngit--now-date)))
-               (now-stamp (and (string-match "\\`\\([0-9]+\\)" now-date)
-                               (string-to-number (match-string 1 now-date))))
                (nonce-status
                 (cond ((and cert-nonce nonce (equal cert-nonce nonce)) "OK")
-                      ((and (> slop 0) (equal cert-nonce timestamp-nonce)
-                            cert-stamp now-stamp
-                            (<= (abs (- now-stamp cert-stamp)) slop)) "SLOP")
                       ((null cert-nonce) "MISSING")
                       ((null nonce) "UNSOLICITED")
                       (t "BAD"))))
@@ -123,18 +107,12 @@
             (ngit--die "fatal: push certificate signature verification failed"))
           (let ((cert-oid (ngit-hex (ngit-write-object repo "blob" cert))))
             (setq ngit-receive--push-cert-env
-                  (append
-                   (list (concat "GIT_PUSH_CERT=" cert-oid)
-                         (concat "GIT_PUSH_CERT_SIGNER=" (or signer ""))
-                         (concat "GIT_PUSH_CERT_KEY=" (or key ""))
-                         "GIT_PUSH_CERT_STATUS=G"
-                         (concat "GIT_PUSH_CERT_NONCE="
-                                 (or (and (equal nonce-status "SLOP") cert-nonce)
-                                     nonce ""))
-                         (concat "GIT_PUSH_CERT_NONCE_STATUS=" nonce-status))
-                   (when (equal nonce-status "SLOP")
-                     (list (concat "GIT_PUSH_CERT_NONCE_SLOP="
-                                   (number-to-string (abs (- now-stamp cert-stamp))))))))))
+                  (list (concat "GIT_PUSH_CERT=" cert-oid)
+                        (concat "GIT_PUSH_CERT_SIGNER=" (or signer ""))
+                        (concat "GIT_PUSH_CERT_KEY=" (or key ""))
+                        "GIT_PUSH_CERT_STATUS=G"
+                        (concat "GIT_PUSH_CERT_NONCE=" (or nonce ""))
+                        (concat "GIT_PUSH_CERT_NONCE_STATUS=" nonce-status)))))
         (setq packets command-lines first t)))
     (unless push-cert (setq ngit-receive--push-cert-env nil))
     (dolist (packet packets)
@@ -878,7 +856,7 @@ Verify incoming objects before publishing reference transactions."
       (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
                (signal (car err) (cdr err)))))
     (pcase-let ((`(,caps . ,commands)
-                 (ngit-receive--commands repo conn nonce (car args))))
+                 (ngit-receive--commands repo conn nonce)))
       (when commands
         (when (and (member "atomic" caps) (not (member "atomic" capabilities)))
           (ngit--die "fatal: atomic push was not advertised"))
