@@ -1645,7 +1645,7 @@ then lets a repository of another format go on."
               (when mirror
                 (funcall add "+refs/*:refs/*")
                 (push (cons (concat section "mirror") "true") writes))
-              (unless bare
+              (unless (or bare (and http-clone single (not target)))
                 (funcall add (cond
                               ((and single head-ref)
                                (concat "+" (ngit-refname-text head-ref) ":refs/remotes/" origin "/"
@@ -2243,7 +2243,6 @@ A tag that is only the source of a refspec is still followed, as in git."
            (tracking (append (ngit-tr--config-all repo (concat remote-key "fetch"))
                              (when prune-tags '("refs/tags/*:refs/tags/*"))))
            (explicit (not (null specs)))
-           (specs (or specs tracking '("HEAD")))
            (conn nil) (updates nil) (deletions nil) (auto-tags nil)
            (promisor (and (ngit--partial-p repo)
                           (progn (require 'ngit-promisor)
@@ -2264,6 +2263,9 @@ A tag that is only the source of a refspec is still followed, as in git."
                        (equal remote (ngit-config-get repo
                                                      (concat "branch." (ngit-refname-text branch) ".remote")))
                        (ngit-tr--branch-merge repo branch)))
+           (merge-only (and (not explicit) (not tracking) merge
+                            (string-match-p "\\`https?://" url)))
+           (specs (or specs tracking (unless merge-only '("HEAD"))))
            (fetch-head nil) (rows nil) (failed nil) (missing-tags nil) backfill unreceived written atomic-error
            (source-width 10))
       (unless (or tags no-tags)
@@ -2298,7 +2300,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                                (sort (copy-sequence refs)
                                      (lambda (a b) (string< (car a) (car b))))
                              refs))
-                 (mapping (ngit-tr--fetch-map refs specs (if refmap (remove "" refmap) tracking) explicit tags))
+                 (selected-specs (if merge-only (when (assoc merge refs) (list merge)) specs))
+                 (mapping (ngit-tr--fetch-map refs selected-specs (if refmap (remove "" refmap) tracking) explicit tags))
                  (ngit-tr--include-tag
                   (and (not (or tags no-tags))
                        (seq-some (lambda (item) (and (nth 2 item) (not (nth 5 item)))) mapping)))
