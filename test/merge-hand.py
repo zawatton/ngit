@@ -82,6 +82,21 @@ def fixture(root, name):
         git(repo, "commit", "-qam", "rename and modify")
         return repo
 
+    if name == "am-resolve-undo":
+        path = "sub/café"
+        data = b"".join(f"line {i}\n".encode() for i in range(20))
+        write(repo, path, data)
+        git(repo, "add", path)
+        git(repo, "commit", "-qm", "base contents")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-q", "-C", "side", "base")
+        write(repo, path, data.replace(b"line 1\n", b"incoming\n"))
+        git(repo, "commit", "-qam", "side")
+        git(repo, "switch", "-q", "main")
+        write(repo, path, data.replace(b"line 3\n", b"local\n"))
+        git(repo, "commit", "-qam", "main")
+        return repo
+
     if name == "conflicted-checkout-attrs":
         write(repo, ".gitattributes", b"f base\n")
         git(repo, "add", ".gitattributes")
@@ -217,11 +232,11 @@ def fixture(root, name):
 def snapshot(repo, linked):
     """Use logical index entries and flags, ignoring the index stat cache."""
     result = {
-        "<index-stages>": git(repo, "ls-files", "--stage", "-z"),
+        "<index-stages>": git(repo, "ls-files", "--stage", "--resolve-undo", "-z"),
         "<index-flags>": git(repo, "ls-files", "-v", "-z"),
     }
     if linked:
-        result["<linked-index-stages>"] = git(repo / "linked", "ls-files", "--stage", "-z")
+        result["<linked-index-stages>"] = git(repo / "linked", "ls-files", "--stage", "--resolve-undo", "-z")
         result["<linked-index-flags>"] = git(repo / "linked", "ls-files", "-v", "-z")
     for path in sorted(repo.rglob("*")):
         relative = path.relative_to(repo).as_posix()
@@ -235,7 +250,7 @@ def snapshot(repo, linked):
         elif path.is_file():
             if relative == ".git/rebase-apply/patch-merge-index":
                 alternate = dict(ENV, GIT_INDEX_FILE=str(path))
-                entries = run(["git", "ls-files", "--stage", "-z"], repo, env=alternate)
+                entries = run(["git", "ls-files", "--stage", "--resolve-undo", "-z"], repo, env=alternate)
                 flags = run(["git", "ls-files", "-v", "-z"], repo, env=alternate)
                 result[relative] = ("index", mode, entries, flags)
                 continue
@@ -443,6 +458,12 @@ def cases():
                ("-c", "advice.resolveConflict=false", "merge", "HEAD", "HEAD"))
     yield Case("merge-refuse-dirty-delete", "dirty-delete",
                ("merge", "-s", "recursive", "delete"))
+    yield Case("am-record-resolve-undo", "am-resolve-undo",
+               ("am", "-3"), stdin=b"@patch:side@")
+    yield Case("recursive-record-resolve-undo", "am-resolve-undo",
+               ("merge", "-s", "recursive", "side"))
+    yield Case("ort-no-resolve-undo", "am-resolve-undo",
+               ("merge", "-s", "ort", "side"))
     yield Case("am-refuse-dirty-delete", "dirty-delete", ("am", "-3"), stdin=b"@patch:delete@")
     yield Case("helper-subtree-up-to-date-quiet", "normal",
                ("-c", "merge.verbosity=0", "merge-subtree", "--", "HEAD", "base"))
@@ -565,8 +586,9 @@ def compare(case, template, base, ngit):
                 word = git(repo, "rev-parse", word[8:]).strip().decode("ascii")
             args.append(word)
         data = case.stdin
-        if data == b"@patch:delete@":
-            data = git(repo, "format-patch", "--stdout", "base..delete")
+        if data.startswith(b"@patch:") and data.endswith(b"@"):
+            ref = data[7:-1].decode("ascii")
+            data = git(repo, "format-patch", "--stdout", f"base..{ref}")
         if b"@ref:side@" in data:
             data = data.replace(b"@ref:side@", git(repo, "rev-parse", "side").strip())
         result = run([executable, *args], working / case.subdirectory, data)

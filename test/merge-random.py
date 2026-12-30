@@ -33,7 +33,7 @@ def run(argv, cwd, env, data=None):
 def snapshot(root):
     """Capture refs, objects, index, and work tree from the complete repo."""
     result = {}
-    rc, index, err = run(["git", "ls-files", "--stage", "-z"], root, ENV)
+    rc, index, err = run(["git", "ls-files", "--stage", "--resolve-undo", "-z"], root, ENV)
     if rc:
         raise RuntimeError("git ls-files: " + err.decode("utf-8", "replace"))
     result["<index-entries>"] = index
