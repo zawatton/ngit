@@ -65,6 +65,20 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name == "matching-renames":
+        for branch in ("side", "main"):
+            git(repo, "switch", "-q", "-C", branch, "base")
+            for path in ("a file", "-option"):
+                write(repo, path, b"one\ntwo\nthree\nfour\nfive\nsix\n")
+            git(repo, "add", "--all")
+            git(repo, "commit", "-qm", "grow files")
+            git(repo, "mv", "--", "a file", "moved file")
+            write(repo, "moved file", b"one\ntwo\nthree\nFOUR\nfive\nsix\n")
+            git(repo, "add", "--all")
+            git(repo, "commit", "-qm", branch)
+        git(repo, "branch", "-f", "base", "main^")
+        return repo
+
     for branch, paths_to_change in (
         ("side", paths), ("clean", ("extra",)), ("main", paths)
     ):
@@ -300,6 +314,9 @@ REPLAY_OPTIONS = (
 
 
 def cases():
+    for helper in ("merge-recursive", "merge-subtree"):
+        yield Case(f"{helper}-matching-renames", "matching-renames",
+                   (helper, "base", "--", "HEAD", "side"))
     for index, (setting, args) in enumerate(product((None, "true", "false"), RERERE_CONTROLS), 1):
         setup = (("config", "rerere.enabled", setting),) if setting is not None else ()
         yield Case(f"rerere-control-{index:02d}", "empty", ("rerere", *args), setup)
