@@ -43,6 +43,7 @@ def ln(**k): return ''.join(k.get('l%d' % i, f'line {i}\n') for i in range(1, 21
 q = "it's!"
 base = {'f': ln(), 'g': 'one\ntwo\nthree\n', 'sub/h': ln(), 'bin': b'\0' + bytes(range(1, 200)), 'p': '1\n}\n2\n', q: 'a\n', 'other': 'o\n'}
 git('init', '-q', '-b', 'main')
+os.makedirs(tpl + '/.git/info', exist_ok=True)
 for f, data in base.items(): write(f, data)
 git('add', '-A'); git('commit', '-q', '-m', 'base'); git('tag', 'base')
 sides = lambda w: {'f': ln(l3=f'{w} three\n'), 'g': f'one\n{w}\nthree\n', 'sub/h': ln(l9=f'{w}\n'), 'bin': b'\0' + w.encode(), 'p': f'{w}a\n}}\n{w}b\n', q: f'{w}\n'}

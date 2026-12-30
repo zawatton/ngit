@@ -215,6 +215,7 @@ def fixture(base):
                GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR="", GIT_AUTHOR_DATE="1700000000 +0000",
                GIT_COMMITTER_DATE="1700000000 +0000")
     setup(["init", "-q", "-b", "main"], repo, env)
+    (repo / ".git/info").mkdir(exist_ok=True)
     setup(["config", "user.name", "Fixture"], repo, env)
     setup(["config", "user.email", "fixture@example.test"], repo, env)
     (repo / ".gitattributes").write_text(
