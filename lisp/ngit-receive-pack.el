@@ -699,6 +699,17 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                        (if (and flags (string-search "!" flags)) (not match) match))))
               (ngit-config-get-all repo "receive.procReceiveRefs"))))
 
+(defun ngit-receive--diagnose-delete-current (repo ref)
+  (unless (ngit-config-get repo "receive.denyDeleteCurrent")
+    (ngit-receive--diagnose
+     (concat "By default, deleting the current branch is denied, because the next\n"
+             "'git clone' won't result in any file checked out, causing confusion.\n\n"
+             "You can set 'receive.denyDeleteCurrent' configuration variable to\n"
+             "'warn' or 'ignore' in the remote repository to allow deleting the\n"
+             "current branch, with or without a warning message.\n\n"
+             "To squelch this message, you can set it to 'refuse'.")))
+  (ngit-receive--diagnose (format "refusing to delete the current branch: %s" ref)))
+
 (defun ngit-receive--refusal (repo command rules non-fast-forwards)
   (pcase-let* ((`(,old ,new ,ref) command)
                (delete (equal new ngit-hash-null))
@@ -716,6 +727,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
       "deletion prohibited")
      ((and delete (or worktree (equal (ngit-read-ref repo "HEAD") (concat "ref: " ref)))
            (memq (ngit-receive--deny-action repo "receive.denyDeleteCurrent") '(refuse updateinstead)))
+      (ngit-receive--diagnose-delete-current repo ref)
       "deletion of the current branch prohibited")
      ((member ref non-fast-forwards) "non-fast-forward")
      (t
@@ -723,7 +735,7 @@ the type of the entry's mode, or when it is a received blob of TYPES."
         (ngit-native-write-stderr "warning: updating the current branch\n"))
       (when (and delete (or worktree (equal (ngit-read-ref repo "HEAD") (concat "ref: " ref)))
                  (eq (ngit-receive--deny-action repo "receive.denyDeleteCurrent") 'warn))
-        (ngit-native-write-stderr "warning: deleting the current branch\n"))
+        (ngit-receive--output (format "warning: deleting the current branch: %s\n" ref)))
       nil))))
 
 (defun ngit-receive--report (conn caps commands unpack reasons)
