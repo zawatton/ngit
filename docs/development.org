@@ -1062,6 +1062,17 @@ separate copies and compares their exit statuses, output streams, file
 bytes and permissions. The rows combine options with empty input, several
 objects from stdin, and matching or different stored credentials. Run the
 table once for each of =--object-format sha1= and =--object-format sha256=.
+Each format uses the following 370 cases.
+
+| Command | Cases |
+|---------+-------|
+| =credential= | 60 |
+| =credential-store= | 62 |
+| =credential-cache= | 62 |
+| =credential-cache--daemon= | 64 |
+| =http-fetch= | 60 |
+| =http-backend= | 62 |
+
 Use =--match= to run selected rows and =--details= to see differences.
 The HTTP walker cases set =http.maxRequests=1= so background download
 completion order does not affect the verbose comparison. The HTTP peer

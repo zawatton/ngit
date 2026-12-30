@@ -419,7 +419,7 @@ exit status and a small reproducer. Remove credentials and private data.
 :END:
 
 OAuth login flows, Windows console credential prompts, git:// transports,
-shallow fetch over dumb HTTP,
+shallow fetch and WebDAV push over dumb HTTP,
 partial fetch, packfile-uris, bundle-uri and object-info,
 =--force-if-includes= pushes,
 in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,
