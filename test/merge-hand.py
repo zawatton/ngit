@@ -2,7 +2,7 @@
 """Run hand-picked merge CLI cases against Git and compare checkout state."""
 import argparse
 from dataclasses import dataclass
-from itertools import product
+from itertools import combinations, product
 import os
 from pathlib import Path
 import shlex
@@ -477,6 +477,15 @@ def fixture(root, name):
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", branch)
 
+    if name.startswith("refusal-state-"):
+        states = name.removeprefix("refusal-state-").split("-")
+        if "unmerged" in states:
+            git(repo, "merge", "--no-edit", "side", allow=(1,))
+            (repo / ".git" / "MERGE_HEAD").unlink()
+        for state, filename in (("mergehead", "MERGE_HEAD"), ("pickhead", "CHERRY_PICK_HEAD")):
+            if state in states:
+                write(repo, f".git/{filename}", git(repo, "rev-parse", "side"))
+
     if name == "unrelated":
         git(repo, "switch", "-q", "--orphan", "orphan")
         write(repo, "independent", b"independent history\n")
@@ -835,6 +844,18 @@ def cases():
                ("merge", "--no-edit", "side"))
     yield Case("tree-subtree-scores-shared-directory", "subtree-with-shared-directory",
                ("merge-tree", "-Xsubtree=dir", "--merge-base=base", "main", "side"))
+    refusals = {
+        "mergehead": (), "pickhead": (), "unmerged": (), "ff": ("--ff-only",),
+        "squash": ("--squash", "--no-ff"), "strategy": ("-s", "missing"),
+        "strategyoption": ("-X", "bogus"),
+    }
+    for first, second in combinations(refusals, 2):
+        case = f"merge-refusal-pair-{first}-{second}"
+        states = "-".join(key for key in (first, second) if not refusals[key])
+        fixture_name = f"refusal-state-{states}"
+        yield Case(case, fixture_name, ("merge", *refusals[first], *refusals[second], "side"))
+    yield Case("merge-refusal-pair-pickhead-squash-commit", "refusal-state-pickhead",
+               ("merge", "--squash", "--commit", "side"))
     for case, heads in (("single", ("side",)), ("reduced", ("side", "base"))):
         yield Case(f"octopus-dirty-order-merge-{case}", "dirty",
                    ("merge", "-s", "octopus", "-s", "ours", *heads),
