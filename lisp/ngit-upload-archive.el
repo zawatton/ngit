@@ -18,7 +18,13 @@
 (defun ngit-upload-archive--arguments (conn)
   "Read the remote archive arguments from CONN."
   (let (args packet)
-    (while (stringp (setq packet (ngit-tr--read conn)))
+    (while (stringp (setq packet
+                          (condition-case failure
+                              (ngit-tr--read conn)
+                            (ngit-fatal
+                             (if (string-prefix-p "fatal: unexpected EOF in Git transport" (cadr failure))
+                                 (ngit--die "fatal: the remote end hung up unexpectedly")
+                               (signal (car failure) (cdr failure)))))))
       (unless (string-prefix-p "argument " packet)
         (ngit--die "fatal: invalid argument '%s'" (ngit-tr--chomp packet)))
       (push (ngit-tr--chomp (substring packet 9)) args))
@@ -41,7 +47,9 @@
                          (ngit-upload-archive--arguments conn)
                          (lambda (usage) (ngit-upload-archive--band conn 1 usage)))))
           (when (plist-get options :remote) (ngit--die "fatal: Unexpected option --remote"))
-          (when (plist-get options :exec) (ngit--die "fatal: Unexpected option --exec"))
+          (when (plist-get options :output) (ngit--die "fatal: Unexpected option --output"))
+          (when (plist-get options :exec)
+            (ngit--die "fatal: the option '--exec' requires '--remote'"))
           (setq status
                 (if (plist-get options :help)
                     129
@@ -57,8 +65,9 @@
        (let ((message (if (memq (car err) '(ngit-fatal ngit-dubious-ownership))
                           (cadr err)
                         (error-message-string err))))
-         (funcall ngit-archive--diagnostic
-                  (if (string-suffix-p "\n" message) message (concat message "\n"))))
+         (unless (string-empty-p message)
+           (funcall ngit-archive--diagnostic
+                    (if (string-suffix-p "\n" message) message (concat message "\n")))))
        (setq status 128)))
     (ngit-upload-archive--band conn 1 data)
     (if (zerop status)
