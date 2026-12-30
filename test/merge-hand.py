@@ -1144,6 +1144,9 @@ def cases():
     yield Case("merge-dirty", "dirty", ("merge", "side"))
     yield Case("merge-untracked", "untracked", ("merge", "clean"))
     yield Case("merge-sha256", "sha256", ("merge", "side"))
+    yield Case("merge-tree-legacy-driver-labels", "normal",
+               ("-c", "merge.default=labels", "-c", "merge.labels.driver=echo %S %X %Y; exit 1",
+                "merge-tree", "base", "main", "side"))
     yield Case("merge-tree-batch-subdirectory-paths", "normal",
                ("merge-tree", "--stdin", "-z"), subdirectory="sub",
                stdin=b"main side\nbase -- main side\n")

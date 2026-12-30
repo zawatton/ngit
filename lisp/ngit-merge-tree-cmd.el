@@ -212,7 +212,7 @@
            ((or (consp driver) (eq driver 'union))
             (setq new
                   (cdr (ngit-ll-merge repo path base-data old new
-                                      '(".base" ".our" ".their")
+                                      '(nil ".our" ".their")
                                       :style (intern style) :level 2))))
            ((eq driver 'text)
             (setq new
