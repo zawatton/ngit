@@ -42,6 +42,25 @@
               requests)))
     (nreverse requests)))
 
+(defun ngit-http-fetch--packed (repo state url pack arguments)
+  (unless (equal (car arguments) "index-pack")
+    (ngit--die "fatal: --index-pack-arg must start with index-pack"))
+  (let ((file (ngit-http-resource state (car (ngit-http--url url)))))
+    (unless file (ngit--die "fatal: failed to download pack %s" pack))
+    (unwind-protect
+        (progn
+          (ngit-http--check (ngit-http--call "fseek" file (- ngit-hash-raw) 2) "pack trailer seek")
+          (ngit-native--with-memory (memory ngit-hash-raw)
+            (let ((address (nl-ffi-memory-address memory)))
+              (unless (and (= ngit-hash-raw
+                              (ngit-http--call "fread" address 1 ngit-hash-raw file))
+                           (equal (downcase pack) (ngit-hex (ptr-read-bytes address ngit-hash-raw))))
+                (ngit--die "fatal: downloaded pack does not match %s" pack))))
+          (let ((fd (ngit-http--fd file)))
+            (ngit-http--check (ngit-http--call "lseek" fd 0 0) "pack spool rewind")
+            (ngit-cmd-index-pack repo (cdr arguments) fd)))
+      (ngit-http--call "fclose" file))))
+
 (defun ngit-cmd-http-fetch (_repo args)
   "Download objects or a pack using the legacy HTTP walker."
   (let (write-ref stdin verbose recover pack index-args)
@@ -56,7 +75,7 @@
               ((equal arg "--recover") (setq recover t))
               ((equal arg "--stdin") (setq stdin t))
               ((string-prefix-p "--packfile=" arg) (setq pack (substring arg 11)))
-              ((string-prefix-p "--index-pack-args=" arg) (setq index-args (substring arg 18))))))
+              ((string-prefix-p "--index-pack-arg=" arg) (push (substring arg 17) index-args)))))
     (unless (= (length args) (if (or stdin pack) 1 2))
       (ngit-cli-usage--exit "http-fetch"))
     (let* ((repo (condition-case nil (ngit-discover)
@@ -70,11 +89,7 @@
       (let ((state (ngit-http--state repo url "git-upload-pack")))
         (unwind-protect
             (if pack
-                (let ((directory (make-temp-file "ngit-http-pack-" t)))
-                  (unwind-protect
-                      (unless (ngit-http-dumb-pack repo state (car (ngit-http--url url)) pack directory)
-                        (ngit--die "fatal: failed to download pack %s" pack))
-                    (delete-directory directory t)))
+                (ngit-http-fetch--packed repo state url pack (nreverse index-args))
               (ngit-http-fetch--walk repo state
                                      (if stdin (ngit-http-fetch--stdin) (list (cons (car args) write-ref)))
                                      verbose recover))

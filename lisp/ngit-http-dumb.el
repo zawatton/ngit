@@ -99,7 +99,7 @@
                  (not (and (equal (nth 3 primary) "https") (equal (nth 3 parts) "http"))))
         clean))))
 
-(defun ngit-http-dumb--states (state root)
+(defun ngit-http-dumb--states (state root verbose)
   (let* ((base (aref state 1))
          (seen (make-hash-table :test 'equal))
          (sources (list (vector (concat base "/objects") state nil nil)))
@@ -109,8 +109,11 @@
       (let* ((source (pop pending))
              (url (aref source 0))
              (current (aref source 1))
-             (http (ngit-http-dumb--text current (concat url "/info/http-alternates")))
-             (lines (or http (ngit-http-dumb--text current (concat url "/info/alternates")))))
+             http lines)
+        (when (and verbose (equal url (concat base "/objects")))
+          (ngit-native-write-stderr (format "Getting alternates list for %s\n" base)))
+        (setq http (ngit-http-dumb--text current (concat url "/info/http-alternates"))
+              lines (or http (ngit-http-dumb--text current (concat url "/info/alternates"))))
         (dolist (line (and lines (split-string lines "\n" t)))
           (let ((target (ngit-http-dumb--alternate state url (ngit--trim-eol line) http)))
             (when (and target (not (eq (ngit-http--follow (aref current 11)) t)))
@@ -133,19 +136,24 @@
                 (setq pending (nconc pending (list entry)))))))))
     (nreverse (copy-sequence (car root)))))
 
-(defun ngit-http-dumb--pack-list (source directory)
+(defun ngit-http-dumb--pack-list (source directory verbose)
   (unless (aref source 3)
     (let* ((base (aref source 0))
            (state (aref source 1))
-           (listing (ngit-http-dumb--text state (concat base "/info/packs")))
-           packs)
+           listing packs)
+      (when verbose
+        (ngit-native-write-stderr
+         (format "Getting pack list for %s\n" (string-remove-suffix "/objects" base))))
+      (setq listing (ngit-http-dumb--text state (concat base "/info/packs")))
       (dolist (line (and listing (split-string listing "\n" t)))
         (when (and (= (length line) (+ ngit-hash-hex 12))
                    (string-prefix-p "P pack-" line) (string-suffix-p ".pack" line)
                    (ngit-hex-p (substring line 7 -5) ngit-hash-hex))
           (let* ((hash (substring line 7 -5))
                  (path (expand-file-name (concat (secure-hash 'sha1 base) "-" hash ".idx") directory))
-                 (file (ngit-http-resource state (concat base "/pack/pack-" hash ".idx"))))
+                 file)
+            (when verbose (ngit-native-write-stderr (format "Getting index for pack %s\n" hash)))
+            (setq file (ngit-http-resource state (concat base "/pack/pack-" hash ".idx")))
             (when file
               (ngit-http-dumb--copy-file file path)
               (push (cons hash (ngit--open-pack path)) packs)))))
@@ -184,22 +192,20 @@
         (when verbose (ngit-native-write-stderr (concat "got " hex "\n")))
         object))))
 
-(defun ngit-http-dumb--object (repo source hex directory verbose &optional loose-only)
-  (let* ((url (aref source 0)) (state (aref source 1))
-         (path (expand-file-name "download.object" directory))
-         (object (ngit-http-dumb--loose repo state url hex path verbose)))
-    (unless (or object loose-only)
+(defun ngit-http-dumb--object (repo source hex directory verbose loose)
+  (let ((url (aref source 0)) (state (aref source 1)))
+    (if loose
+        (ngit-http-dumb--loose repo state url hex (expand-file-name "download.object" directory) verbose)
       (let* ((bin (ngit-unhex hex))
              (entry (seq-find (lambda (pack) (ngit--pack-find (cdr pack) bin))
-                              (ngit-http-dumb--pack-list source directory))))
+                              (ngit-http-dumb--pack-list source directory verbose))))
         (when entry
           (let ((hash (car entry)))
             (when verbose
               (ngit-native-write-stderr
                (format "Getting pack %s\n which contains %s\n" hash hex)))
             (when (ngit-http-dumb-pack repo state (concat url "/pack/pack-" hash ".pack") hash directory)
-              (setq object (ngit-read-object repo bin)))))))
-    object))
+              (ngit-read-object repo bin))))))))
 
 (defun ngit-http-dumb--edges (object shallow)
   (pcase (car object)
@@ -235,10 +241,14 @@
                        (object (if local (ngit-read-object repo bin)
                                  (ngit-http-dumb--object repo primary hex directory verbose t))))
                   (unless object
-                    (unless sources (setq sources (ngit-http-dumb--states state owned)))
-                    (let ((pending sources))
-                      (while (and pending (not object))
-                        (setq object (ngit-http-dumb--object repo (pop pending) hex directory verbose)))))
+                    (unless sources (setq sources (ngit-http-dumb--states state owned verbose)))
+                    (setq object
+                          (or (seq-some (lambda (source)
+                                          (ngit-http-dumb--object repo source hex directory verbose t))
+                                        (cdr sources))
+                              (seq-some (lambda (source)
+                                          (ngit-http-dumb--object repo source hex directory verbose nil))
+                                        sources))))
                   (unless object
                     (ngit-transport--fail "error: Unable to find %s under %s\nCannot obtain needed object %s"
                                           hex (aref state 1) hex))

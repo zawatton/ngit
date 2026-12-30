@@ -158,7 +158,7 @@ section event and the full key for an entry."
   (let* ((file (or path (ngit--config-file repo)))
          (mode (or (and (file-exists-p file) (file-modes file))
                    (ngit-native-creation-mode #o666)))
-         (lock (ngit-lock file 'defer)))
+         (lock (ngit-lock file (if (= mode #o600) #o600 'defer))))
     (ngit-commit-lock lock (encode-coding-string text 'utf-8) mode)
     (ngit--config-invalidate)))
 

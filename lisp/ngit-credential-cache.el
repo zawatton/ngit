@@ -284,8 +284,9 @@
                                  (ngit-cred--helper-fields (ngit-cred--read-request input))))
                        (response (ngit-credential-cache--exchange
                                   action fields timeout (equal action "store"))))
-                  (when (and (equal action "get") response) (princ response))
-                  0)
+                  (if input (if (and (equal action "get") response) response "")
+                    (when (and (equal action "get") response) (princ response))
+                    0))
               (nl-ffi-memory-release owner))))
       result)))
 

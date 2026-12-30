@@ -1079,6 +1079,7 @@ then lets a repository of another format go on."
         (let* ((ngit-tr--upload-program
                 (or ngit-tr--upload-program
                     (and repo (ngit-config-get repo (concat "remote." remote ".uploadpack")))))
+               (ngit-transport--quiet quiet)
                (conn (ngit-tr--open-upload repo url)) (count 0))
           (unwind-protect
               (let* ((adv (ngit-tr--advertise
@@ -1497,7 +1498,8 @@ then lets a repository of another format go on."
                              (string-prefix-p "https://" transport-url)
                              (not (eq (car (ngit-transport--parse-url transport-url)) 'local))))
                 (ngit--die "fatal: requested clone transport options are unsupported"))
-              (setq conn (ngit-tr--open-upload repo transport-url)))
+              (let ((ngit-transport--quiet quiet))
+                (setq conn (ngit-tr--open-upload repo transport-url))))
             (let* ((specs (ngit-config-get-all repo (concat "remote." origin ".fetch")))
                    (adv (if bundle
                             (progn
@@ -1643,6 +1645,9 @@ then lets a repository of another format go on."
               ;; Git's order has [extensions] after the remote: move it.
               (when (= ngit-hash-raw 32)
                 (ngit-config-set repo "extensions.objectformat" nil))
+              (when (and (not (ngit-windows-p))
+                         (string-match-p "\\`https?://[^/@]*:[^/@]*@" url))
+                (set-file-modes (ngit--config-file repo) #o600))
               (ngit-config-set-batch repo (nreverse writes))
               (when (= ngit-hash-raw 32)
                 (ngit-config-set repo "extensions.objectformat" "sha256")))
@@ -2247,7 +2252,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                         (unless (or append no-write ngit-tr--pull-rebase-mode)
                           (ngit-write-file
                            (expand-file-name "FETCH_HEAD" (ngit-repo-gitdir repo)) ""))
-                        (setq conn (ngit-tr--open-upload repo url))
+                        (let ((ngit-transport--quiet quiet))
+                          (setq conn (ngit-tr--open-upload repo url)))
                         (let ((prefixes (ngit-tr--ref-prefixes (if explicit specs tracking))))
                           (when (and (not explicit) merge)
                             (setq prefixes (append prefixes (list merge))))
@@ -2357,7 +2363,8 @@ A tag that is only the source of a refspec is still followed, as in git."
               (ngit-tr--finish-write conn)
               (ngit-tr--close conn)
               (setq conn nil)
-              (setq conn (ngit-tr--open-upload repo url))
+              (let ((ngit-transport--quiet quiet))
+                (setq conn (ngit-tr--open-upload repo url)))
               (let ((backfill-adv (ngit-tr--advertise conn)))
                 (ngit-tr--receive repo conn backfill-adv (nreverse missing-tags))
                 (ngit-tr--finish-write conn)
@@ -3421,11 +3428,12 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             parsed-specs (mapcar #'ngit-tr--refspec
                                  (or (if tags (cons "refs/tags/*" specs) specs) '(":"))))
       (ngit-tr--push-check-sources repo parsed-specs local-refs url)
-      (setq conn (ngit-tr--open-service
-                  repo url "git-receive-pack"
-                  (or receive-program
-                      (ngit-config-get repo (concat "remote." remote ".receivepack")))
-                  "receive-pack"))
+      (let ((ngit-transport--quiet quiet))
+        (setq conn (ngit-tr--open-service
+                    repo url "git-receive-pack"
+                    (or receive-program
+                        (ngit-config-get repo (concat "remote." remote ".receivepack")))
+                    "receive-pack")))
       (unwind-protect
           (let* ((adv (ngit-tr--advertise conn t)) (refs (car adv))
                  (caps (nth 1 adv))

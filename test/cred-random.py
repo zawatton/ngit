@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare the implemented credential CLI slice with Git.
+"""Compare credential and HTTP commands with Git.
 
 Usage: cred-random.py NGIT [--seeds S[,S2|A-B]] [--seconds N] [--workers N] [--keep]
 """
 import argparse
+import base64
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from functools import partial
 import gzip
@@ -142,6 +143,9 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
         (remote / "objects/info/alternates").write_text("../../repo/objects\n", encoding="ascii")
     reference(remote, "update-server-info")
     operation = rng.choice(("ls-remote", "clone", "fetch", "http-fetch"))
+    if layout == "pack" and seed % 5 == 0:
+        operation = "http-pack"
+        filename = next((remote / "objects/pack").glob("*.pack")).name
     handler = partial(StaticRepositoryHandler, directory=str(root))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.04})
@@ -151,18 +155,26 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
             url = f"http://127.0.0.1:{server.server_port}/{remote.name}"
             for name, program in (("expected", git), ("actual", ngit)):
                 folder = root / name
-                if operation in ("fetch", "http-fetch"):
+                if operation in ("fetch", "http-fetch", "http-pack"):
                     reference(root, "init", "-qb", "main", "--template=", "--object-format=" + fmt, name)
                 args = {
                     "ls-remote": [url],
                     "clone": ["-q", "--template=", url, name],
                     "fetch": ["-q", url, "refs/heads/main:refs/heads/fetched"],
-                    "http-fetch": ["-a", "-w", "heads/fetched", oid, url],
+                    "http-fetch": (["-v"] if seed % 2 else []) + ["-a", "-w", "heads/fetched", oid, url],
+                    "http-pack": [],
                 }[operation]
-                cwd = folder if operation in ("fetch", "http-fetch") else root
+                if operation == "http-pack":
+                    args = ["--packfile=" + filename[5:-5], "--index-pack-arg=index-pack",
+                            "--index-pack-arg=--stdin", "--index-pack-arg=--fix-thin",
+                            "--index-pack-arg=--keep=fixture", url + "/objects/pack/" + filename]
+                cwd = folder if operation in ("fetch", "http-fetch", "http-pack") else root
                 options = ["-c", "http.followRedirects=true"] if layout == "alternates" and seed % 2 else []
-                result = command([program, *options, operation, *args], cwd, fixture)
+                command_name = "http-fetch" if operation == "http-pack" else operation
+                result = command([program, *options, command_name, *args], cwd, fixture)
                 contents = state(folder) if result.returncode == 0 and folder.is_dir() else None
+                if operation == "http-pack" and contents is not None:
+                    contents += (tree_state(folder / ".git/objects/pack"),)
                 results.append((result.returncode, result.stdout, result.stderr, contents))
         finally:
             server.shutdown()
@@ -265,6 +277,95 @@ def store_transaction_case(seed, number, git, ngit, top, env):
     return failures
 
 
+def builtin_helper_case(seed, number, git, ngit, top, env):
+    request = b"protocol=https\nhost=builtin.invalid\nusername=fixture\npassword=made-up\n\n"
+    lookup = b"protocol=https\nhost=builtin.invalid\n\n"
+    operations = [("approve", request), ("fill", lookup), ("reject", request)]
+    snapshots = []
+    for label, program in (("git", git), ("ngit", ngit)):
+        folder = Path(top, "builtin-" + label)
+        folder.mkdir()
+        results = []
+        for operation, input_data in operations:
+            output = command([program, "-c", "credential.helper=store --f=fixture", "credential", operation],
+                             folder, env, input_data)
+            file = folder / "fixture"
+            results.append((output.returncode, output.stdout, output.stderr,
+                            file.read_bytes() if file.exists() else None))
+        snapshots.append(results)
+    bad = 0
+    for offset, (a, b) in enumerate(zip(*snapshots)):
+        if a != b:
+            bad += 1
+            print(f"FAIL seed={seed} case={number + offset} builtin-store/{operations[offset][0]} "
+                  f"status={a[0]}/{b[0]} stdout-bytes={len(a[1])}/{len(b[1])}", flush=True)
+    return bad
+
+
+def http_auth_case(seed, number, git, ngit, top, env):
+    mode = ("basic", "bearer", "preemptive")[seed % 3]
+    bearer = mode == "bearer"
+    scheme = "Bearer" if bearer else "Basic"
+    expected_auth = ("Bearer fixture-token" if bearer else
+                     "Basic " + base64.b64encode(b"fixture:made-up").decode())
+    exchanges = []
+
+    class AuthHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            valid = self.headers.get("Authorization") == expected_auth
+            exchanges.append((self.path, valid))
+            if not valid:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", scheme + ' realm="fixture"')
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            if self.path.startswith("/repo/info/refs"):
+                self.wfile.write(f"{seed:040x}\trefs/heads/main\n".encode())
+            else:
+                self.wfile.write(b"ref: refs/heads/main\n")
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), AuthHandler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.04})
+        thread.start()
+        results = []
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/repo"
+            for label, program in (("git", git), ("ngit", ngit)):
+                folder = Path(top, "auth-" + label)
+                folder.mkdir(mode=0o700)
+                helper = folder / "helper"
+                values = ("'capability[]=authtype' 'authtype=Bearer' 'credential=fixture-token'" if bearer
+                          else "'username=fixture' 'password=made-up'")
+                helper.write_text("#!/bin/sh\nprintf '%s\\n' \"$1\" >> helper-actions\n"
+                                  "if [ \"$1\" = get ]; then printf '%s\\n' " + values + "; fi\n",
+                                  encoding="ascii")
+                helper.chmod(0o700)
+                options = ["-c", "credential.helper=" + str(helper)]
+                if mode == "preemptive":
+                    options += ["-c", "http.proactiveAuth=basic"]
+                exchanges.clear()
+                result = command([program, *options, "ls-remote", url], folder,
+                                 dict(env, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
+                actions = folder / "helper-actions"
+                results.append((result.returncode, result.stdout, result.stderr, tuple(exchanges),
+                                actions.read_bytes() if actions.exists() else b""))
+        finally:
+            server.shutdown()
+            thread.join()
+    bad = results[0] != results[1] or results[0][0] != 0
+    if bad:
+        print(f"FAIL seed={seed} case={number} http/auth/{mode} "
+              f"status={results[0][0]}/{results[1][0]} stderr-bytes="
+              f"{len(results[0][2])}/{len(results[1][2])} "
+              f"helper-actions={results[0][4]!r}/{results[1][4]!r}", flush=True)
+    return int(bad)
+
+
 def one_seed(seed, ngit, keep, count):
     rng = random.Random(seed)
     top = fresh_cwd()
@@ -323,6 +424,24 @@ def one_seed(seed, ngit, keep, count):
         if rng.randrange(2):
             request += b"username=fixture-user\npassword=made-up-password\n"
         cases.append((["credential", operation], request + b"\n"))
+    state_helper = Path(top, "state-helper")
+    flag = "yes" if seed % 2 else "false"
+    state_helper.write_text("#!/bin/sh\nprintf '%s\\n' 'capability[]=authtype' 'capability[]=state' "
+                            f"'authtype=Fixture' 'credential=opaque-token' 'ephemeral={flag}' "
+                            f"'state[]=new-state' 'continue={flag}'\n", encoding="ascii")
+    state_helper.chmod(0o700)
+    cases += [
+        (["-c", "credential.helper=" + str(state_helper), "credential", "fill"],
+         b"protocol=https\nhost=UPPER.invalid\ncapability[]=authtype\ncapability[]=state\n"
+         b"wwwauth[]=Fixture\nstate[]=old-state\n\n"),
+        (["credential", "fill"],
+         b"protocol=https\nhost=UPPER.invalid\npath=foo%20bar/\nusername=fixture\n"
+         b"password=made-up\npassword_expiry_utc=1\nwwwauth[]=Basic\n\n"),
+        (["-c", "credential.interactive=never", "credential", "fill"],
+         b"protocol=https\nhost=fixture.invalid\n\n"),
+        (["credential", "fill"],
+         b"protocol=ssh\nhost=fixture.invalid\npath=foo%20bar\nusername=fixture\npassword=made-up\n\n"),
+    ]
     failures = 0
     git = shutil.which("git")
     if not git:
@@ -518,11 +637,13 @@ def one_seed(seed, ngit, keep, count):
     failures += dumb_http_case(seed, len(cases) + 9, git, ngit, top, env, rng)
     failures += cookie_case(seed, len(cases) + 10, git, ngit, top, env)
     failures += store_transaction_case(seed, len(cases) + 11, git, ngit, top, env)
+    failures += builtin_helper_case(seed, len(cases) + 15, git, ngit, top, env)
+    failures += http_auth_case(seed, len(cases) + 18, git, ngit, top, env)
     if failures and keep:
         print("kept seed=%d folder=%s" % (seed, top))
     else:
         shutil.rmtree(top)
-    return len(cases) + 14, failures
+    return len(cases) + 18, failures
 
 
 def main():

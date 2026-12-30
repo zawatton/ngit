@@ -78,11 +78,11 @@
           (throw 'ngit-http-backend-done 0))
       (ngit-http-backend--status "400 Bad Request"))))
 
-(defun ngit-http-backend--service (repo service)
+(defun ngit-http-backend--service (repo service rpc)
   (let ((upload (equal service "git-upload-pack")))
     (unless (or upload (equal service "git-receive-pack"))
       (ngit-http-backend--status "403 Forbidden" (format "Unsupported service: '%s'" service)
-                                 ngit-http-backend--nocache))
+                                 (unless rpc ngit-http-backend--nocache)))
     (unless (if upload
                 (ngit-config-bool repo "http.uploadpack" t)
               (ngit-config-bool repo "http.receivepack"
@@ -90,7 +90,7 @@
                                   (and user (not (equal user ""))))))
       (ngit-http-backend--status "403 Forbidden"
                                  (format "Service not enabled: '%s'" (substring service 4))
-                                 ngit-http-backend--nocache))
+                                 (unless rpc ngit-http-backend--nocache)))
     (if upload #'ngit-upload-pack #'ngit-receive-pack)))
 
 (defun ngit-http-backend--file-data (type bytes &optional headers)
@@ -242,7 +242,7 @@
         (setenv "GIT_PROTOCOL" protocol)
         (cond
          (service
-          (let ((handler (ngit-http-backend--service repo service)))
+          (let ((handler (ngit-http-backend--service repo service rpc)))
             (if rpc
                 (ngit-http-backend--rpc repo name service handler)
               (ngit-http-backend--send
@@ -255,7 +255,8 @@
                                         (concat (format "%04x" (+ 4 (length line))) line "0000"))))
               (funcall handler (list name) 'advertise nil repo))))
          ((not (ngit-config-bool repo "http.getanyfile" t))
-          (ngit-http-backend--status "403 Forbidden" "Unsupported service: getanyfile\n"))
+          (ngit-http-backend--status "403 Forbidden" "Unsupported service: getanyfile"
+                                     (when (equal path "info/refs") ngit-http-backend--nocache)))
          ((equal path "HEAD")
           (ngit-http-backend--file-data
            "text/plain" (if (ngit-resolve-ref repo "HEAD")

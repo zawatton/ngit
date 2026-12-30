@@ -84,10 +84,17 @@ Kill only this invocation's owned process group, including pipe descendants."
           (ngit-credential--windows-exchange command input deadline require-success)
         (error (ngit-credential--fail)))
   (let* ((in (ngit-transport--pipe)) (out (ngit-transport--pipe))
+         (shell-command (stringp command))
+         ;; A trusted !helper may itself contain a literal credential. Put the
+         ;; shell source in its private environment rather than its argv.
          (av (ngit-transport--cstring-vector
-              (if (stringp command) (list "/bin/sh" "-c" command) command)))
+              (if shell-command
+                  '("/bin/sh" "-c"
+                    "ngit_helper_source=$NGIT_HELPER_SOURCE; unset NGIT_HELPER_SOURCE; eval \"$ngit_helper_source\"")
+                command)))
          (environment nil)
-         (controls '("GIT_TERMINAL_PROMPT" "GIT_ASKPASS" "SSH_ASKPASS" "GCM_INTERACTIVE"))
+         (controls '("GIT_TERMINAL_PROMPT" "GIT_ASKPASS" "SSH_ASKPASS" "GCM_INTERACTIVE"
+                     "NGIT_HELPER_SOURCE"))
          (ev nil) (dv (ngit-transport--cstring-vector '("/dev/null")))
          (clock (nl-ffi-memory-allocate 16))
          (pause (nl-ffi-memory-allocate 16))
@@ -102,6 +109,7 @@ Kill only this invocation's owned process group, including pipe descendants."
           (dolist (entry process-environment)
             (unless (member (car (split-string entry "=")) controls)
               (push entry environment)))
+          (when shell-command (push (concat "NGIT_HELPER_SOURCE=" command) environment))
           (setq ev (ngit-transport--cstring-vector
                     (append '("GIT_TERMINAL_PROMPT=0" "GIT_ASKPASS=/bin/false"
                               "SSH_ASKPASS=/bin/false" "GCM_INTERACTIVE=never") environment)))
@@ -204,9 +212,10 @@ Kill only this invocation's owned process group, including pipe descendants."
               password (and colon (ngit-credential--decode (substring info (1+ colon))))
               authority (substring authority (1+ at)))))
     (when (string-search "@" authority) (ngit-credential--fail))
-    (list scheme (downcase (ngit-credential--decode authority)) (string-trim-left path "/") user password)))
+    (list scheme (ngit-credential--decode authority) (string-trim-right (string-trim-left path "/+") "/+") user password)))
 
 (defun ngit-credential--host (host scheme)
+  (setq host (downcase host))
   (if (or (and (equal scheme "http") (string-suffix-p ":80" host))
           (and (equal scheme "https") (string-suffix-p ":443" host)))
       (substring host 0 (if (equal scheme "https") -4 -3)) host))
@@ -236,10 +245,12 @@ destination parser remains the only entry point for actual request URLs."
              (string-prefix-p (concat (string-trim-right path "/") "/") (nth 2 parts)))
          (or (null (nth 3 wanted)) (equal (nth 3 wanted) (nth 3 parts))))))
 
-(defun ngit-credential-create (repo url)
+(defun ngit-credential-create (repo url &optional parts)
   "Snapshot ordered matching helper configuration for immutable destination URL.
-Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE ASKPASS INTERACTIVE SANITIZE]."
-  (let* ((parts (ngit-credential--url url)) (helpers nil) (config-bytes 0) username path askpass (interactive t) (sanitize t))
+PARTS, when given, are already parsed credential protocol fields.
+The final context slots hold caller capabilities, helper capabilities and
+state read from helpers."
+  (let* ((parts (or parts (ngit-credential--url url))) (helpers nil) (config-bytes 0) username path askpass (interactive t) (sanitize t))
     (dolist (entry (ngit-config-entries repo))
       (when (equal (car entry) "core.askpass")
         (setq askpass (cdr entry)))
@@ -254,37 +265,48 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE ASKPASS I
                    (if (equal value "") (setq helpers nil) (push value helpers)))
                   ((equal key "username") (setq username (ngit-credential--safe value)))
                   ((equal key "interactive")
-                   (setq interactive (not (ngit-credential--false-p value))))
+                   (setq interactive (not (or (ngit-credential--false-p value)
+                                              (equal value "never")))))
                   ((equal key "sanitizeprompt")
                    (setq sanitize (not (ngit-credential--false-p value))))
                   ((equal key "usehttppath") (setq path (or (eq value t) (member (downcase value) '("true" "yes" "1" "on"))))))))))
+    (unless (member (nth 0 parts) '("http" "https")) (setq path t))
     (vector (list (nth 0 parts) (nth 1 parts) (nth 2 parts))
             (append (list (cons "protocol" (nth 0 parts)) (cons "host" (nth 1 parts)))
-                    (and path (list (cons "path" (string-trim-right (nth 2 parts) "/"))))
+                    (and path (nth 2 parts) (not (equal (nth 2 parts) ""))
+                         (list (cons "path" (nth 2 parts))))
                     (and (or (nth 3 parts) username) (list (cons "username" (or (nth 3 parts) username))))
                     (and (nth 4 parts) (list (cons "password" (nth 4 parts)))))
-            (nreverse helpers) path nil nil askpass interactive sanitize)))
+            (nreverse helpers) path nil nil askpass interactive sanitize nil nil nil)))
 
 (defun ngit-credential--false-p (value)
   (and (stringp value) (member (downcase value) '("" "0" "false" "no" "off"))))
 
+(defun ngit-credential--has-secret (fields)
+  (or (assoc "credential" fields)
+      (and (assoc "username" fields) (assoc "password" fields))))
+
+(defun ngit-credential--expired-p (fields)
+  (let* ((value (cdr (assoc "password_expiry_utc" fields)))
+         (expiry (and value (string-to-number value))))
+    (and expiry (> expiry 0) (<= expiry (float-time)))))
+
 (defun ngit-credential--complete (context)
-  (let* ((fields (aref context 1)) (expiry (cdr (assoc "password_expiry_utc" fields))))
-    (and (or (assoc "credential" fields)
-             (and (assoc "username" fields) (assoc "password" fields)))
-         (or (null expiry) (> (string-to-number expiry) (float-time))))))
+  (let ((fields (aref context 1)))
+    (and (ngit-credential--has-secret fields) (not (ngit-credential--expired-p fields)))))
 
 (defun ngit-credential-set-challenges (context headers)
-  "Advertise Bearer support to helpers when HEADERS offer a Bearer challenge."
+  "Pass HTTP authentication challenges from HEADERS to the configured helpers."
   (let ((challenges (seq-filter (lambda (entry) (equal (car entry) "www-authenticate"))
                                 headers)))
     (when (seq-some (lambda (entry)
                       (string-match-p "\\(?:\\`\\|,[ \t]*\\)[Bb][Ee][Aa][Rr][Ee][Rr]\\(?:[ \t]\\|\\'\\)"
                                       (cdr entry)))
                     challenges)
-      (aset context 1
-            (append '(("capability[]" . "authtype")) (aref context 1)
-                    (mapcar (lambda (entry) (cons "wwwauth[]" (cdr entry))) challenges))))))
+      (unless (member "authtype" (aref context 9)) (aset context 9 (cons "authtype" (aref context 9)))))
+    (aset context 1
+          (append (aref context 1)
+                  (mapcar (lambda (entry) (cons "wwwauth[]" (cdr entry))) challenges)))))
 
 (defun ngit-credential--command (helper operation)
   (concat
@@ -301,15 +323,52 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE ASKPASS I
                     (if space (substring helper space) "")))))
    " " operation))
 
+(declare-function ngit-cmd-credential-store "ngit-credential-store" (repo args &optional input))
+(declare-function ngit-cmd-credential-cache "ngit-credential-cache" (repo args &optional input))
+
+(defun ngit-credential--invoke (context helper action)
+  (let ((input (ngit-credential--input context)))
+    (if (string-match "\\`\\(store\\|cache\\)\\(?:[ \t]\\|\\'\\)" helper)
+        (let* ((name (match-string 1 helper))
+               (args (append (cdr (ngit-cli--split-alias "credential.helper" helper)) (list action))))
+          (condition-case nil
+              (if (equal name "store")
+                  (progn (require 'ngit-credential-store) (ngit-cmd-credential-store nil args input))
+                (require 'ngit-credential-cache) (ngit-cmd-credential-cache nil args input))
+            (ngit-fatal "")))
+      (ngit-credential--exchange (ngit-credential--command helper action) input (aref context 5)))))
+
+(defun ngit-credential--entries (context reply)
+  (let* ((fields (aref context 1))
+         (capabilities (seq-filter (lambda (capability)
+                                     (and (member capability (aref context 9))
+                                          (or (not reply) (member capability (aref context 10)))))
+                                   '("authtype" "state")))
+         (base (append (when (member "authtype" capabilities) '("authtype" "credential" "ephemeral"))
+                       '("protocol" "host" "path" "username" "password"
+                         "password_expiry_utc" "oauth_refresh_token" "wwwauth[]")))
+         entries)
+    (dolist (capability capabilities) (push (cons "capability[]" capability) entries))
+    (dolist (key base)
+      (dolist (entry fields)
+        (when (equal (car entry) key) (push entry entries))))
+    (when (member "state" capabilities)
+      (let ((continue (assoc "continue" fields)))
+        (when continue (push continue entries)))
+      (dolist (state (if reply (aref context 11)
+                      (seq-filter (lambda (entry) (equal "state[]" (car entry))) fields)))
+        (push state entries)))
+    (nreverse entries)))
+
 (defun ngit-credential--input (context)
   (concat (mapconcat (lambda (entry)
                        (let ((line (concat (car entry) "=" (ngit-credential--safe (cdr entry)))))
                          (when (> (length (encode-coding-string line 'utf-8)) 65535)
                            (ngit-credential--fail))
                          line))
-                     (aref context 1) "\n") "\n\n"))
+                     (ngit-credential--entries context nil) "\n") "\n\n"))
 
-(defun ngit-credential--parse (context output)
+(defun ngit-credential--parse (context output &optional helper)
   "Apply complete lines, retaining fields before a malformed line like Git."
   (let (done quit)
     (dolist (line (split-string output "\n"))
@@ -326,6 +385,19 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE ASKPASS I
                      (unless (equal value (cdr (assoc key (aref context 1))))
                        (ngit-credential--fail)))
                     ((equal key "quit") (setq quit (member (downcase value) '("1" "true" "yes" "on"))))
+                    ((equal key "capability[]")
+                     (when (and helper (member value '("authtype" "state")))
+                       (unless (member value (aref context 10))
+                         (aset context 10 (cons value (aref context 10))))))
+                    ((member key '("ephemeral" "continue"))
+                     (let ((enabled (ngit--config-boolean-value value key))
+                           (other (seq-remove (lambda (field) (equal (car field) key)) (aref context 1))))
+                       (aset context 1 (if enabled (cons (cons key "1") other) other))))
+                    ((and (equal key "password_expiry_utc") (<= (string-to-number value) 0))
+                     (aset context 1 (seq-remove (lambda (field) (equal (car field) key)) (aref context 1))))
+                    ((and (equal key "state[]") helper)
+                     (aset context 11 (append (aref context 11) (list (cons key value))))
+                     (aset context 1 (append (aref context 1) (list (cons key value)))))
                     ((member key '("username" "password" "password_expiry_utc"
                                    "oauth_refresh_token" "authtype" "credential"
                                    "ephemeral" "continue" "capability[]" "state[]"
@@ -342,30 +414,28 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE ASKPASS I
     (unwind-protect (aset context 5 (+ 30000 (ngit-credential--clock clock)))
       (nl-ffi-memory-release clock))))
 
+(defun ngit-credential--discard-expired (context)
+  (when (ngit-credential--expired-p (aref context 1))
+    (aset context 1
+          (seq-remove (lambda (entry)
+                        (member (car entry) '("password" "password_expiry_utc"
+                                              "authtype" "credential" "ephemeral")))
+                      (aref context 1)))))
+
 (defun ngit-credential-fill (context)
-  (ngit-credential--deadline context)
-  (let ((helpers (aref context 2)) quit)
-    (while (and helpers (not (ngit-credential--complete context)) (not quit))
-      (when (let ((expiry (cdr (assoc "password_expiry_utc" (aref context 1)))))
-              (and expiry (<= (string-to-number expiry) (float-time))))
-        (aset context 1 (seq-filter (lambda (entry)
-                                      (not (member (car entry) '("password" "password_expiry_utc"
-                                                                 "authtype" "credential" "ephemeral"))))
-                                    (aref context 1))))
-      (setq quit (ngit-credential--parse context
-                   (ngit-credential--exchange (ngit-credential--command (pop helpers) "get")
-                                              (ngit-credential--input context) (aref context 5))))
-      (let ((token (cdr (assoc "credential" (aref context 1)))))
-        (when (and token
-                   (not (and (equal (downcase (or (cdr (assoc "authtype" (aref context 1))) ""))
-                                    "bearer")
-                             (string-match-p "\\`[A-Za-z0-9._~+/-]+=*\\'" token))))
-          (ngit-credential--fail))))
-    (when (and quit (not (ngit-credential--complete context)))
-      (ngit-credential--fail))
-    (unless (ngit-credential--complete context)
-      (require 'ngit-credential-prompt)
-      (ngit-credential-prompt-fill context))
+  (unless (ngit-credential--complete context)
+    (ngit-credential--deadline context)
+    (ngit-credential--discard-expired context)
+    (let ((helpers (aref context 2)) quit)
+      (while (and helpers (not (ngit-credential--complete context)) (not quit))
+        (setq quit (ngit-credential--parse
+                    context (ngit-credential--invoke context (pop helpers) "get") t))
+        (ngit-credential--discard-expired context))
+      (when (and quit (not (ngit-credential--complete context)))
+        (ngit-credential--fail))
+      (unless (ngit-credential--complete context)
+        (require 'ngit-credential-prompt)
+        (ngit-credential-prompt-fill context)))
     (aset context 1 (seq-remove (lambda (entry) (equal (car entry) "wwwauth[]"))
                                 (aref context 1))))
   context)
@@ -376,8 +446,7 @@ Context is [DESTINATION FIELDS HELPERS USE-HTTP-PATH APPROVED DEADLINE ASKPASS I
     (unwind-protect
         (while (and helpers (< (ngit-credential--clock clock) (aref context 5)))
           (condition-case nil
-              (ngit-credential--exchange (ngit-credential--command (pop helpers) operation)
-                                         (ngit-credential--input context) (aref context 5))
+              (ngit-credential--invoke context (pop helpers) operation)
             (ngit-credential-error nil)))
       (nl-ffi-memory-release clock))))
 

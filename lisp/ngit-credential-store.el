@@ -110,10 +110,11 @@
         (dolist (line (ngit-credential-store--read-lines file))
           (let ((stored (ngit-credential-store--parse-url line)))
             (when (and stored (ngit-credential-store--matches-p stored request))
-              (dolist (key '("username" "password"))
-                (let ((entry (assoc key stored)))
-                  (when entry (princ (concat key "=" (cdr entry) "\n")))))
-              (throw 'found t)))))))
+              (throw 'found
+                     (mapconcat (lambda (key)
+                                  (let ((entry (assoc key stored)))
+                                    (if entry (concat key "=" (cdr entry) "\n") "")))
+                                '("username" "password") ""))))))))
    ((and (equal operation "store")
          (assoc "protocol" request) (assoc "host" request)
          (assoc "username" request) (assoc "password" request))
@@ -176,10 +177,12 @@
       (if (and (= (length rest) 1) (not (string-prefix-p "-" (car rest))))
           (setq done t)
         (ngit-cli-usage--exit "credential-store")))
-    (when (member (car rest) '("get" "store" "erase"))
-      (ngit-credential-store--run
-       files (car rest) (ngit-cred--helper-fields (ngit-cred--read-request input))))
-    0))
+    (let ((result (when (member (car rest) '("get" "store" "erase"))
+                    (ngit-credential-store--run
+                     files (car rest) (ngit-cred--helper-fields (ngit-cred--read-request input))))))
+      (if input (if (stringp result) result "")
+        (when (stringp result) (princ result))
+        0))))
 
 (provide 'ngit-credential-store)
 ;;; ngit-credential-store.el ends here

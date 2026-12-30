@@ -312,6 +312,8 @@ def main(mode):
                         check("authenticated metadata fetch",["-C",str(metadata_clone),"fetch","-q"],expected=(0,b"",b""))
                         invariant("fetch persistent URL anonymized",(metadata_clone/".git/FETCH_HEAD").read_bytes()==expected_fetch and b"password" not in expected_fetch)
                         invariant("configured URL retains credentials",git("config","remote.origin.url",cwd=metadata_clone).strip().decode()==aurl)
+                        invariant("configuration containing URL credentials is private",
+                                  ((metadata_clone/".git/config").stat().st_mode & 0o777) == 0o600)
                     auth.requests.clear()
                     check("authenticated push",args+["-C",str(source),"push","-q",aurl,"HEAD:refs/heads/auth"],expected=(0,b"",b""))
                     invariant("Basic headers on GET and POST", any(r[0]=="GET" for r in auth.requests) and any(r[0]=="POST" for r in auth.requests)
@@ -332,7 +334,8 @@ def main(mode):
                         trust=["-c","http.sslCAInfo="+str(bundle)]
                         suffix="/info/refs?service=git-upload-pack"
                         auth.routes["/redirect.git"+suffix]=(302,{"Location":capture.url("repo.git")+suffix},b"")
-                        expected=run(["git"]+trust+["ls-remote",capture.url("repo.git")])
+                        expected=run(["git"] + trust + ["-c", "core.askPass=" + str(askpass),
+                                                        "ls-remote", auth.url("redirect.git")])
                         capture.requests.clear()
                         check("cross origin redirect",trust+["ls-remote",aurl.replace("repo.git","redirect.git")],expected=expected)
                         invariant("cross origin strips secrets",bool(capture.requests) and all(not any(k.lower() in ("authorization","x-fixture","x-order") for k in r[2]) for r in capture.requests))

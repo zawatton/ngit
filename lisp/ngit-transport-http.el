@@ -280,10 +280,10 @@
          (value (cdr (assoc "credential" fields))))
     (when (ngit-credential--complete context)
       (cond
-       ((and type value (equal (downcase type) "bearer"))
-        (unless (string-match-p "\\`[A-Za-z0-9._~+/=-]+\\'" value)
+       ((and type value (member (downcase type) '("bearer" "basic")))
+        (unless (string-match-p "\\`[A-Za-z0-9._~+/-]+=*\\'" value)
           (ngit-transport--fail "fatal: invalid HTTP credential"))
-        (concat "Bearer " value))
+        (concat (if (equal (downcase type) "bearer") "Bearer " "Basic ") value))
        ((and (assoc "username" fields) (assoc "password" fields))
         (concat "Basic " (base64-encode-string
                           (encode-coding-string
@@ -769,6 +769,7 @@
                   (when (or used custom-auth post challenged (aref state 15))
                     (ngit-http--status-error state status post))
                   (setq challenged t)
+                  (unless resource (aset state 17 t))
                   (ngit-credential-set-challenges context headers)
                   (ngit-credential-fill context))
                  ((and resource (= status 404)) (setq result (cons nil url) done t))
@@ -921,6 +922,7 @@
                   (when (or auth custom-auth challenged (aref state 15) (and post (nth 2 payload)))
                     (ngit-http--status-error state status post))
                   (setq challenged t)
+                  (unless (or resource post) (aset state 17 t))
                   (ngit-credential-set-challenges context received)
                   (ngit-credential-fill context))
                  ((and resource (= status 404)) (setq response (cons nil url)))
@@ -965,11 +967,11 @@
 ANONYMOUS is used for a separate origin that supplied no credentials."
   (let* ((parts (ngit-http--url url))
          (base (replace-regexp-in-string "/+\\'" "" (car parts)))
-         ;; The final fields hold the dumb advertisement, anonymity and cookie state.
+         ;; The final fields track dumb mode, anonymity, cookies and discovery challenges.
          (state (vector repo base service nil nil nil nil (ngit-credential-create repo url) 0
                         (ngit-transport-protocol-version repo service)
                         (vector nil) (ngit-http--config repo url)
-                        (unless anonymous (nth 1 parts)) nil nil anonymous nil)))
+                        (unless anonymous (nth 1 parts)) nil nil anonymous nil nil)))
     (unless anonymous
       (aset state 6 (ngit-http--extra (aref state 11)))
       (let ((file (ngit-http--text (aref state 11) "cookiefile"))
@@ -985,8 +987,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
                               (equal (ngit-http--header-name header) "authorization"))
                             (aref state 6))
             (when (equal mode "auto")
-              (aset (aref state 7) 1
-                    (cons '("capability[]" . "authtype") (aref (aref state 7) 1))))
+              (aset (aref state 7) 9 '("authtype")))
             (ngit-credential-fill (aref state 7))))
          ((and mode (not (equal mode "none")))
           (ngit-native-write-stderr "warning: Unknown value for http.proactiveauth\n")))))
@@ -1006,6 +1007,10 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
             (unless (string-suffix-p suffix effective)
               (ngit-transport--fail "fatal: unsupported HTTP discovery redirect"))
             (aset state 1 (substring effective 0 (- (length effective) (length suffix))))
+            (unless (or ngit-transport--quiet (aref state 17)
+                        (nth 2 (ngit-http--url url)) (equal base (aref state 1)))
+              (ngit-native-write-stderr (format "warning: redirecting to %s\n"
+                                                (ngit-http--diagnostic-url state))))
             (aset conn 3 (ngit-http--fd (car response))))
           (unless (aref state 14)
             (let ((preamble (ngit-http--packet conn)) (offset 0) (version 0)
@@ -1073,7 +1078,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
       (unless success (ngit-http-close conn)))))
 
 (defun ngit-http-p (conn)
-  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 17)))
+  (and (> (length conn) 6) (vectorp (aref conn 6)) (= (length (aref conn 6)) 18)))
 
 (defun ngit-http-resource (state url)
   "Fetch a dumb HTTP resource, returning a FILE spool or nil for status 404."
