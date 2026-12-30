@@ -143,6 +143,26 @@ def compare(ngit, template, root, seed, case, rng):
     home = os.path.join(root, "home-%d" % case)
     os.mkdir(home)
     env = dict(ENV, HOME=home)
+    if case % 23 == 0:
+        source = rng.choice(["original", "space name", "café"])
+        target = rng.choice(["renamed", "new name", "déplacé"])
+        lines = [f"rename source {i}\n" for i in range(20)]
+        for repo in (gitrepo, ngitrepo):
+            with open(os.path.join(repo, source), "w", encoding="utf-8") as stream:
+                stream.writelines(lines)
+            git(repo, "add", "--", source)
+            git(repo, "commit", "-qm", "rename base")
+            git(repo, "mv", "--", source, target)
+            with open(os.path.join(repo, target), "w", encoding="utf-8") as stream:
+                stream.writelines(lines[:8] + ["edited\n"] + lines[9:])
+            git(repo, "commit", "-qam", "move and edit")
+            with open(os.path.join(repo, ".gitattributes"), "a", encoding="utf-8") as stream:
+                stream.write("* (invalid)\n")
+        args = ["merge-tree", "--merge-base=HEAD^", "HEAD", "HEAD"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("equal-side rename attributes", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):
