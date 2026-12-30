@@ -189,6 +189,27 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("unmerged index refresh", args, expected, actual,
                               gitrepo, ngitrepo)
+    if case % 23 == 2:
+        path = rng.choice(["link", "shared link", "lién"])
+        added = rng.choice(["added", "another file", "ajouté"])
+        targets = rng.sample(["left", "right", "other"], 2)
+        for repo in (gitrepo, ngitrepo):
+            git(repo, "branch", "octopus-base", "HEAD^")
+            git(repo, "switch", "-qc", "first", "octopus-base")
+            with open(os.path.join(repo, added), "w", encoding="utf-8") as stream:
+                stream.write("a clean head\n")
+            git(repo, "add", "--", added)
+            git(repo, "commit", "-qm", "clean head")
+            for branch, target in zip(("right", "left"), targets):
+                git(repo, "switch", "-qc", branch, "octopus-base")
+                os.symlink(target, os.path.join(repo, path))
+                git(repo, "add", "--", path)
+                git(repo, "commit", "-qm", branch)
+        args = ["merge", "-s", "octopus", "first", "right"]
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("octopus accepted interim tree", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):
