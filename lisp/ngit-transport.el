@@ -2539,13 +2539,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                               (when (and no-write (not dry-run)) '("--no-write-fetch-head"))))))
             status)))))))
 
-(defun ngit-tr--fetch-negotiate-only (repo remote verbose)
-  (let* ((url (ngit-tr--url repo remote))
-         (ngit-tr--upload-program
-          (or ngit-tr--upload-program
-              (ngit-config-get repo (concat "remote." remote ".uploadpack"))))
-         (ngit-tr--transport-verbose verbose)
-         (ngit-tr--negotiate-only t)
+(defun ngit-tr--negotiate-commits (repo url tips)
+  (let* ((ngit-tr--negotiate-only t)
          (conn (ngit-tr--open-upload repo url)))
     (unwind-protect
         (let ((adv (ngit-tr--advertise conn)))
@@ -2555,12 +2550,37 @@ A tag that is only the source of a refspec is still followed, as in git."
           (let ((header (concat (ngit-tr--pkt "command=fetch")
                                 (ngit-tr--v2-capabilities conn t)
                                 "0001" (ngit-tr--pkt "wait-for-done")))
-                (state (ngit-neg-init repo nil ngit-tr--negotiation-tips)))
-            (dolist (oid (append (ngit-tr--negotiate-v2 conn state header) nil))
-              (when oid (ngit--emit (concat oid "\n")))))
-          0)
+                (state (ngit-neg-init repo nil tips)))
+            (delq nil (append (ngit-tr--negotiate-v2 conn state header) nil))))
       (ngit-tr--finish-write conn)
       (ngit-tr--close conn))))
+
+(defun ngit-tr--fetch-negotiate-only (repo remote verbose)
+  (let ((ngit-tr--upload-program
+         (or ngit-tr--upload-program
+             (ngit-config-get repo (concat "remote." remote ".uploadpack"))))
+        (ngit-tr--transport-verbose verbose))
+    (dolist (oid (ngit-tr--negotiate-commits
+                  repo (ngit-tr--url repo remote) ngit-tr--negotiation-tips))
+      (ngit--emit oid "\n"))
+    0))
+
+(defun ngit-tr--push-negotiate (repo url updates)
+  "Return common commits for the non-deletion UPDATES on URL."
+  (let (tips)
+    (dolist (update updates)
+      (unless (equal (aref update 2) ngit-hash-null)
+        (push (list nil (aref update 2)) tips)))
+    (when tips
+      (let ((ngit--commit-table (make-hash-table :test 'equal)))
+        (condition-case failure
+            (ngit-tr--negotiate-commits repo url tips)
+          (ngit-fatal
+           (unless (string-empty-p (cadr failure))
+             (ngit-native-write-stderr (concat (cadr failure) "\n")))
+           (ngit-native-write-stderr
+            "warning: push negotiation failed; proceeding anyway with push\n")
+           nil))))))
 
 (defun ngit-tr--fetch-one
     (repo remote specs prune prune-tags tags no-tags quiet force append verbose
@@ -4067,6 +4087,8 @@ REPORTS maps each update to its ordered report-status-v2 option records."
               (when (eq recurse 'only)
                 (dolist (update updates)
                   (unless (aref update 5) (aset update 5 'skipped)))))
+            (when (ngit-config-bool repo "push.negotiate" nil)
+              (setq haves (ngit-tr--push-negotiate repo url updates)))
             (when (and atomic failed)
               (setq atomic-rejected t)
               (let* ((rejected (seq-find (lambda (u) (stringp (aref u 5))) updates))
