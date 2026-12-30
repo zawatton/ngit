@@ -77,7 +77,7 @@
                       repo (ngit-upload-shallow--commits repo exclude) server)))
          selected boundaries updates extra)
     (when (and depth (or since exclude))
-      (error "fatal: deepen cannot be combined with deepen-since or deepen-not"))
+      (error "fatal: git upload-pack: deepen and deepen-since (or deepen-not) cannot be used together"))
     (when (or requested server)
       (when relative
         (let* ((tips (ngit-upload-shallow--commits repo (delq nil (mapcar #'cadr refs))))

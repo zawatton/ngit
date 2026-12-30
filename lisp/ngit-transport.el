@@ -250,7 +250,13 @@
                         (ngit-transport-read conn (- n 4)))))
                  (unless line (ngit--die "fatal: early EOF"))
                  (when (and (stringp line) (string-prefix-p "ERR " line))
-                   (ngit--die "fatal: remote error: %s" (string-trim-right (substring line 4))))
+                   (let ((message (string-trim-right (substring line 4))))
+                     (if (string-prefix-p "fatal: git upload-pack:" message)
+                         (progn
+                           (ngit-native-write-stderr
+                            "fatal: the remote end hung up unexpectedly\n")
+                           (ngit--die ""))
+                       (ngit--die "fatal: remote error: %s" message))))
                  line))))))
 
 (defun ngit-tr--chomp (packet)
