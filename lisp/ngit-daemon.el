@@ -335,6 +335,24 @@
                               ((> pid 0) (push pid children)))))
                   (ngit-native-fd-close client))))))))))
 
+(defun ngit-daemon--write-pid-file (path)
+  "Write the daemon process ID to PATH."
+  (let ((fd (ngit-native-fd-open (if (string-empty-p path) path (expand-file-name path))
+                                 #o1101 #o666))
+        (bytes (format "%d\n" (emacs-pid))))
+    (when (< fd 0)
+      (ngit--die "fatal: could not open '%s' for writing: %s"
+                 path (ngit-transport--errno-string (- fd))))
+    (unwind-protect
+        (ngit-native--with-memory (buffer (length bytes))
+          (let ((address (nl-ffi-memory-address buffer)))
+            (ngit-native--write-bytes address bytes)
+            (let ((written (ngit-native-fd-write fd address (length bytes))))
+              (when (/= written (length bytes))
+                (ngit--die "fatal: could not write to '%s': %s"
+                           path (ngit-transport--errno-string (if (< written 0) (- written) 5)))))))
+      (ngit-native-fd-close fd))))
+
 (defun ngit-daemon--listen (host port reuse pid-file base strict folders enabled export-all relaxed
                                  init-timeout timeout max-connections)
   "Listen on HOST and PORT and isolate each request in a child."
@@ -365,17 +383,14 @@
                     (_ (ngit--die "fatal: unable to allocate any listen sockets on port %d" port))))
               (let ((rc (syscall-direct 50 fd 16 0 0 0 0)))
                 (when (< rc 0) (ngit--die "fatal: daemon listen failed (errno %d)" (- rc))))
-              (when pid-file
-                (with-temp-file pid-file (insert (number-to-string (emacs-pid)) "\n")))
+              (when pid-file (ngit-daemon--write-pid-file pid-file))
               (when ngit-daemon--verbose (ngit-daemon--log "Ready to rumble"))
-              (unwind-protect
-                  (ngit-daemon--accept-loop
-                   fd max-connections
-                   (lambda (client)
-                     (ngit-daemon--handle
-                      (vector 'ngit-transport 0 client client nil nil nil nil nil)
-                      base strict folders enabled export-all relaxed init-timeout timeout)))
-                (when (and pid-file (file-exists-p pid-file)) (delete-file pid-file))))))
+              (ngit-daemon--accept-loop
+               fd max-connections
+               (lambda (client)
+                 (ngit-daemon--handle
+                  (vector 'ngit-transport 0 client client nil nil nil nil nil)
+                  base strict folders enabled export-all relaxed init-timeout timeout))))))
       (nl-ffi-memory-release address)
       (nl-ffi-memory-release option)
       (when (>= fd 0) (ngit-native-fd-close fd)))))
@@ -400,8 +415,6 @@
          ((equal arg "--export-all") (setq export-all t))
          ((equal arg "--strict-paths") (setq strict t))
          ((equal arg "--reuseaddr") (setq reuse t))
-         ((equal arg "--pid-file")
-          (setq pid-file (or (pop args) (ngit--option-missing "daemon" arg))))
          ((string-prefix-p "--pid-file=" arg)
           (setq pid-file (substring arg (length "--pid-file="))))
          ((equal arg "--base-path-relaxed") (setq relaxed t))
