@@ -272,6 +272,14 @@ def fetch_pack_case(root, branch, tag, rng, ngit, git, home):
     options += ["--no-progress", "--upload-pack=" + proxy]
     options += rng.choice([[], ["--thin"], ["--no-thin"]])
     refs = rng.choice([["refs/heads/" + branch], ["refs/tags/" + tag], []])
+    if rng.randrange(3) == 0:
+        tip, parent = run([git, "-C", os.path.join(root, "work"), "rev-parse", "HEAD", "HEAD^"],
+                          env).stdout.decode().split()
+        refs = rng.choice([[tip], [tip.upper()], [parent], [tip, "refs/heads/" + branch, parent],
+                           ["1" * len(tip)]])
+        if parent in refs and rng.randrange(2):
+            run([git, "-C", os.path.join(root, "work"), "config",
+                 "uploadpack.allowReachableSHA1InWant", "true"], env).check_returncode()
     if not refs:
         options.append("--all")
     stdin_data = None
