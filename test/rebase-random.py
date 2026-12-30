@@ -368,6 +368,7 @@ def main():
                 builtin_cases = (
                     ("ours", False, None),
                     ("resolve", True, "debug-unpack"),
+                    ("resolve", True, "debug-unpack"),
                     ("resolve", False, None),
                     ("resolve", True, None),
                     ("subtree", True, None),
@@ -377,7 +378,15 @@ def main():
                     ("resolve", True, "ours"),
                     ("resolve", True, "dry-run"),
                 )
-                strategy, shared, strategy_option = builtin_cases[cases // 32 % len(builtin_cases)]
+                builtin_variant = cases // 32 % len(builtin_cases)
+                strategy, shared, strategy_option = builtin_cases[builtin_variant]
+                if builtin_variant == 2:
+                    editor = os.path.join(root, "synthetic-merge")
+                    with open(editor, "w") as script:
+                        script.write("#!/bin/sh\nprintf 'reset topic~1\nmerge side # replay\n' >\"$1\"\n")
+                    os.chmod(editor, 0o755)
+                    env.update(GIT_SEQUENCE_EDITOR=editor, GIT_EDITOR="false",
+                               GIT_AUTHOR_NAME="Synthetic Author")
                 make_strategy_merge_repo(source, rng, env, None, shared=shared)
             elif mode == "subtree":
                 subtree_variant = cases // 32 % 8
@@ -395,6 +404,8 @@ def main():
                     ["-C", "7"], ["--apply"]][(cases % 16) // 2]
             if mode == "builtin-merge":
                 opts = ["--rebase-merges", "--strategy=" + strategy]
+                if builtin_variant == 2:
+                    opts += ["--interactive"]
                 if strategy_option:
                     opts += ["-X", strategy_option]
             elif mode == "subtree":
@@ -497,6 +508,17 @@ def main():
                        indexes[0] == indexes[1], objects[0] == objects[1], refs[0] == refs[1]), file=sys.stderr)
                 if args.keep:
                     print(root, file=sys.stderr)
+            if mode == "builtin-merge" and builtin_variant == 2:
+                resume_env = dict(env, GIT_EDITOR="true", GIT_AUTHOR_NAME="Resume Author")
+                for command in (["status", "--long"], ["rebase", "--continue"]):
+                    git_status = run([GIT, *command], gd, resume_env)
+                    ngit_status = run([ngit, *command], nd, resume_env)
+                    if (git_status != ngit_status or tree_digest(gd) != tree_digest(nd)
+                            or git(["ls-files", "--stage"], gd, env) != git(["ls-files", "--stage"], nd, env)
+                            or ref_inventory(GIT, gd, env) != ref_inventory(ngit, nd, env)):
+                        differences += 1
+                        print(f"seed {seed} case {cases}: synthetic merge {' '.join(command)} differs",
+                              file=sys.stderr)
             if mode == "conflict":
                 if args.keep:
                     shutil.copytree(gd, os.path.join(root, "git-stopped"))
