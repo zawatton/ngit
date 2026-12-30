@@ -9,6 +9,8 @@
 
 (declare-function ngit-autostash-finish-file "ngit-autostash" (repo file &optional save))
 (declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
+(declare-function ngit-cmd-am "ngit-patch-am" (repo args))
+(defvar ngit-am-allow-rebase)
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
 (autoload 'ngit--upstream "ngit-status")
 
@@ -1118,10 +1120,10 @@ when the command fails before committing; return 2."
     (require 'ngit-rebase-merges)
     (ngit-rebase-merges-cleanup repo)))
 
-(defun ngit-rebase-finish (repo)
-  (let* ((ref (ngit-rebase-value repo "head-name"))
-         (onto (ngit-rebase-value repo "onto"))
-         (original (ngit-rebase-value repo "orig-head"))
+(defun ngit-rebase-finish (repo &optional apply-ref apply-onto apply-original)
+  (let* ((ref (or apply-ref (ngit-rebase-value repo "head-name")))
+         (onto (or apply-onto (ngit-rebase-value repo "onto")))
+         (original (or apply-original (ngit-rebase-value repo "orig-head")))
          (auto (ngit-seq-read repo "AUTO_MERGE"))
          (head (ngit-resolve-ref repo "HEAD")))
     (unless (equal ref "detached HEAD")
@@ -1450,11 +1452,14 @@ TODO is the list as it was before LINE was taken from it."
   (require 'ngit-diff)
   (require 'ngit-patch-whitespace)
   (let* ((changes (ngit-diff-trees repo old-tree new-tree))
-         (items (ngit-tree-items repo new-tree))
          (rules (ngit-patch--parse-whitespace-rules
                  (ngit-config-get repo "core.whitespace")))
-         (ngit-patch--whitespace-rules (car rules))
+         (ngit-patch--whitespace-rules
+          (if (equal ngit-rebase-whitespace "strip")
+              (cons 'blank-at-eol (car rules))
+            (car rules)))
          (ngit-patch--whitespace-tabwidth (cdr rules))
+         (replacements (make-hash-table :test 'equal))
          changed)
     (dolist (change changes)
       (let ((mode (aref change 4)) (bin (aref change 5)))
@@ -1471,21 +1476,20 @@ TODO is the list as it was before LINE was taken from it."
             (let ((fixed (apply #'concat (append lines nil))))
               (unless (equal new fixed)
                 (let ((path (aref change 0)) (oid (ngit-write-object repo "blob" fixed)))
-                  (setq items
-                        (mapcar (lambda (item)
-                                  (if (equal (nth 1 item) path)
-                                      (list (car item) (cadr item) oid) item))
-                                items))
+                  (puthash path oid replacements)
                   (setq changed t))))))))
     (if changed
-        (ngit-ct-update
-         repo (ngit-ct-new)
-         (vconcat
-          (mapcar (lambda (item)
-                    (ngit-make-entry
-                     (nth 1 item) (nth 2 item) (nth 0 item)
-                     (concat (make-string 24 0) (ngit--be32-bytes (nth 0 item))
-                             (make-string 12 0)))) items)))
+        (let (entries)
+          (ngit--flatten-tree
+           repo new-tree ""
+           (lambda (path mode bin)
+             (push (ngit-make-entry
+                    path (or (gethash path replacements) bin) mode
+                    (concat (make-string 24 0) (ngit--be32-bytes mode)
+                            (make-string 12 0)))
+                   entries)))
+          (ngit-ct-update repo (ngit-ct-new)
+                          (vconcat (sort entries #'ngit--entry-less))))
       new-tree)))
 
 (defun ngit-rebase-run (repo lines &optional force)
@@ -1687,6 +1691,37 @@ TODO is the list as it was before LINE was taken from it."
         (original (ngit-rebase-value repo "orig-head"))
         (ref (ngit-rebase-value repo "head-name")))
     (cond
+     ((and ngit-rebase-apply-backend (equal control "--continue"))
+      (require 'ngit-patch-am)
+      (when (or (aref (ngit-read-index repo) 9) (ngit-wt-changes repo t))
+        (let ((last nil))
+          (dolist (entry (append (ngit-index-entries repo) nil))
+            (when (and (> (aref entry 3) 0) (not (equal (aref entry 0) last)))
+              (setq last (aref entry 0))
+              (ngit--emit last ": needs merge\n"))))
+        (ngit--emit "You must edit all merge conflicts and then\nmark them as resolved using git add\n")
+        (ngit--die-with 1 ""))
+      (let* ((apply-dir (expand-file-name "rebase-apply" (ngit-repo-gitdir repo)))
+             (apply-ref (ngit-seq-value repo "rebase-apply/head-name"))
+             (apply-onto (ngit-seq-value repo "rebase-apply/onto"))
+             (apply-original (ngit-seq-value repo "rebase-apply/orig-head"))
+             (ngit-am-allow-rebase t))
+        (ngit-cmd-am repo '("--continue"))
+        (unless (file-directory-p apply-dir)
+          (ngit-rebase-finish repo apply-ref apply-onto apply-original)))
+      0)
+     ((and ngit-rebase-apply-backend
+           (member control '("--skip" "--abort" "--quit")))
+      (require 'ngit-patch-am)
+      (let* ((apply-dir (expand-file-name "rebase-apply" (ngit-repo-gitdir repo)))
+             (apply-ref (ngit-seq-value repo "rebase-apply/head-name"))
+             (apply-onto (ngit-seq-value repo "rebase-apply/onto"))
+             (apply-original (ngit-seq-value repo "rebase-apply/orig-head"))
+             (ngit-am-allow-rebase t))
+        (ngit-cmd-am repo (list control))
+        (when (and (equal control "--skip") (not (file-directory-p apply-dir)))
+          (ngit-rebase-finish repo apply-ref apply-onto apply-original)))
+      0)
      ((equal control "--edit-todo")
       (require 'ngit-rebase-todo)
       (ngit-rebase-todo-edit repo))

@@ -3,6 +3,7 @@
 ;;; Code:
 
 (declare-function ngit--cmd-format-patch-impl "ngit-format-patch" (repo args))
+(declare-function ngit-rebase-whitespace-fix-tree "ngit-sequencer" (repo old-tree new-tree))
 (defvar ngit--commit-table)
 (declare-function ngit-rebase-command-hex "ngit-sequencer" (line))
 (declare-function ngit-seq-sq-quote "ngit-sequencer" (string))
@@ -38,6 +39,9 @@
 
 (defun ngit-rebase-apply-state--write (directory name data)
   (ngit-write-file (expand-file-name name directory) data))
+
+(defun ngit-rebase-apply-state--read-if-present (path)
+  (when (file-exists-p path) (ngit--read-file path)))
 
 (defun ngit-rebase-apply-state-install (repo current old-index context whitespace
                                             signoff number total)
@@ -105,6 +109,11 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                           (concat " " (mapconcat #'ngit-seq-sq-quote opts " ") "\n")
                         "")))
       (let* ((parent-tree (ngit-seq-parent-tree repo current))
+             (index-tree
+              (if (member whitespace '("fix" "strip"))
+                  (ngit-rebase-whitespace-fix-tree
+                   repo parent-tree (ngit-seq-tree repo current))
+                parent-tree))
              (changed (mapcar (lambda (change) (aref change 0))
                               (ngit-diff-trees repo (ngit-seq-parent-tree repo current)
                                                (ngit-seq-tree repo current))))
@@ -112,20 +121,22 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                        (sort (seq-filter (lambda (entry)
                                            (member (aref entry 0) changed))
                                          (ngit-rebase-apply-state--tree-entries
-                                          repo parent-tree ""))
+                                          repo index-tree ""))
                              #'ngit--entry-less)))
              (root (ngit-ct-new)))
         (ngit-ct-update repo root entries)
         (let ((index-template (copy-sequence old-index)))
           (aset index-template 8 nil)
           (aset index-template 9 nil)
-          (let ((index-bytes (ngit-index-bytes repo index-template entries root)))
+          (let ((index-bytes
+                 (ngit-index-bytes repo index-template entries
+                                   (and (member whitespace '("fix" "strip")) root))))
       (dolist (pair
                (list (cons "abort-safety" (concat head "\n"))
                      (cons "allow_rerere_autoupdate"
-                           (or (ngit--read-file
+                           (or (ngit-rebase-apply-state--read-if-present
                                 (expand-file-name "allow_rerere_autoupdate" merge-dir))
-                               (ngit--read-file
+                               (ngit-rebase-apply-state--read-if-present
                                 (expand-file-name "allow_rerere_autoupdate" apply-dir)) ""))
                      (cons "apply-opt" apply-opt)
                      (cons "author-script" author-script)
@@ -148,9 +159,9 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                      (cons "quoted-cr" "")
                      (cons "rebasing" "")
                      (cons "rerere-autoupdate"
-                           (if (equal (or (ngit--read-file
+                           (if (equal (or (ngit-rebase-apply-state--read-if-present
                                            (expand-file-name "allow_rerere_autoupdate" merge-dir))
-                                          (ngit--read-file
+                                          (ngit-rebase-apply-state--read-if-present
                                            (expand-file-name "allow_rerere_autoupdate" apply-dir)))
                                       "--rerere-autoupdate\n")
                                "t\n" ""))
@@ -179,7 +190,8 @@ OLD-INDEX is the parsed index saved before the patch was applied."
                      (cons "threeway" "t\n")
                      (cons "utf8" "t\n")))
         (unless (and (string-empty-p (cdr pair))
-                     (member (car pair) '("rewritten" "signoff")))
+                     (member (car pair) '("rewritten" "signoff" "allow_rerere_autoupdate"
+                                          "rerere-autoupdate")))
           (ngit-rebase-apply-state--write apply-dir (car pair) (cdr pair))))))))
     ;; The regular sequencer accessors resolve rebase-merge paths through the
     ;; apply state directory while an apply-backend rebase is stopped.

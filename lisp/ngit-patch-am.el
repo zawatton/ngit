@@ -26,6 +26,8 @@
 (defconst ngit-am--quoted-cr-actions '(("strip" . strip) ("nowarn" . nowarn) ("warn" . warn)))
 
 (defvar ngit-am--state nil "The session's properties, as struct am_state.")
+(defvar ngit-am-allow-rebase nil
+  "Non-nil when rebase resumes its apply-backend mail series.")
 
 (defun ngit-am--get (key) (plist-get ngit-am--state key))
 (defun ngit-am--set (key value) (setq ngit-am--state (plist-put ngit-am--state key value)))
@@ -63,7 +65,10 @@
 (defun ngit-am--say (&rest strings)
   (unless (ngit-am--get :quiet) (apply #'ngit--emit strings)))
 
-(defun ngit-am--subject () (ngit-patch--subject (ngit-am--get :msg)))
+(defun ngit-am--subject ()
+  (if ngit-am-allow-rebase
+      (car (split-string (ngit-am--get :msg) "\n"))
+    (ngit-patch--subject (ngit-am--get :msg))))
 
 (defun ngit-am--dequote (text)
   "The words of TEXT, quoted as `ngit-seq-sq-quote' does, or `bad'."
@@ -139,7 +144,8 @@
     (when (eq opts 'bad)
       (ngit--die "fatal: could not parse %s" (ngit-am--shown repo "apply-opt")))
     (ngit-am--set :apply-opts opts)
-    (when (file-exists-p (ngit-am--file repo "rebasing"))
+    (when (and (file-exists-p (ngit-am--file repo "rebasing"))
+               (not ngit-am-allow-rebase))
       (ngit--die "ngit: am: cannot continue a session of git rebase --apply"))))
 
 (defun ngit-patch--am-state (repo mails)
@@ -288,7 +294,8 @@
     (setq ngit-mailinfo--target (ngit-i18n-commit-encoding repo))
     (setq info (ngit-mailinfo mail (if scissors (eq scissors t)
                                      (ngit-config-bool repo "mailinfo.scissors" nil))
-                              (or (ngit-am--get :quoted-cr) cr) (ngit-am--get :keep)
+                              (or (ngit-am--get :quoted-cr) cr)
+                              (or (ngit-am--get :keep) (and ngit-am-allow-rebase t))
                               (ngit-am--get :message-id) (not (ngit-am--get :utf8))))
     (when (and (aref info 6) (not (aref info 7)))
       (ngit-native-write-stderr
@@ -384,20 +391,22 @@
 
 (defun ngit-am--stop (repo)
   "Tell how to go on after a problem, and exit (die_user_resolve)."
-  (let ((command (if (ngit-am--get :interactive) "git am -i" "git am")))
-    (ngit-seq-hint
-     repo
-     (or (ngit-am--get :resolvemsg)
-         (concat "When you have resolved this problem, run \"" command " --continue\".\n"
-                 "If you prefer to skip this patch, run \"" command " --skip\" instead.\n"
-                 (if (and (ngit-config-bool repo "advice.amWorkDir" t) (ngit-am--patch-empty-p repo)
-                          (not (ngit-am--index-changes repo)))
-                     (concat "To record the empty patch as an empty commit, run \"" command
-                             " --allow-empty\".\n")
-                   "")
-                 "To restore the original branch and stop patching, run \"" command " --abort\"."))
-     "mergeConflict")
-    (ngit--die-with 128 "")))
+  (if ngit-am-allow-rebase
+      (ngit-seq-conflict-hint repo "rebase" nil t)
+    (let ((command (if (ngit-am--get :interactive) "git am -i" "git am")))
+      (ngit-seq-hint
+       repo
+       (or (ngit-am--get :resolvemsg)
+           (concat "When you have resolved this problem, run \"" command " --continue\".\n"
+                   "If you prefer to skip this patch, run \"" command " --skip\" instead.\n"
+                   (if (and (ngit-config-bool repo "advice.amWorkDir" t) (ngit-am--patch-empty-p repo)
+                            (not (ngit-am--index-changes repo)))
+                       (concat "To record the empty patch as an empty commit, run \"" command
+                               " --allow-empty\".\n")
+                     "")
+                   "To restore the original branch and stop patching, run \"" command " --abort\"."))
+       "mergeConflict"))
+  (ngit--die-with 128 "")))
 
 (defun ngit-am--apply (repo patch options quiet)
   "Run git apply with OPTIONS on PATCH; return t when it applied.
@@ -505,7 +514,9 @@ QUIET drops what it has to say."
       (ngit-write-index repo index (aref index 0) root))
     (let* ((head (ngit-patch--am-parent repo)) (author (ngit-patch--am-date-ident (ngit-am--get :author)))
            (committer (ngit-ident repo "COMMITTER"))
-           (ngit-commit-replay-action (or (getenv "GIT_REFLOG_ACTION") "am")))
+           (ngit-commit-replay-action
+            (if ngit-am-allow-rebase "rebase (pick)"
+              (or (getenv "GIT_REFLOG_ACTION") "am"))))
       (when (ngit-am--get :author-date)
         (setq committer (concat (substring committer 0 (1+ (string-search ">" committer)))
                                 (substring author (1+ (string-search ">" author))))))
