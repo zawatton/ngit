@@ -452,7 +452,7 @@ def fixture(root, name):
         git(repo, "commit", "-qam", "main")
         return repo
 
-    if name == "rebase-attribute-warnings":
+    if name in ("rebase-attribute-warnings", "rebase-clean-stat-attributes"):
         write(repo, ".gitattributes", b"f base\n")
         write(repo, "retained", b"unchanged\n")
         git(repo, "add", "--all")
@@ -466,7 +466,7 @@ def fixture(root, name):
         write(repo, "attrs/new", b"new file\n")
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", "invalid(main)")
-        stamp = int(time.time()) + 3600
+        stamp = int(time.time()) + 3600 if name == "rebase-attribute-warnings" else 1700000000
         os.utime(repo / "retained", (stamp, stamp))
         return repo
 
@@ -785,6 +785,14 @@ def cases():
     yield Case("merge-stash-before-strategy", "dirty",
                ("merge", "--autostash", "-s", "octopus", "-s", "ours", "side"))
     yield Case("rebase-invalid-conflict-attrs", "rebase-attribute-warnings",
+               ("rebase", "side"),
+               (("update-index", "--refresh"), ("config", "rerere.enabled", "true")))
+    for condition, fixture_name in (("racy", "rebase-attribute-warnings"),
+                                    ("clean", "rebase-clean-stat-attributes")):
+        yield Case(f"revert-invalid-conflict-attrs-{condition}", fixture_name,
+                   ("revert", "--no-edit", "side"),
+                   (("update-index", "--refresh"), ("config", "rerere.enabled", "true")))
+    yield Case("rebase-invalid-conflict-attrs-clean-stat", "rebase-clean-stat-attributes",
                ("rebase", "side"),
                (("update-index", "--refresh"), ("config", "rerere.enabled", "true")))
     yield Case("merge-conflicted-checkout-attrs", "conflicted-checkout-attrs",
