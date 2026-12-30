@@ -17,6 +17,7 @@
 (autoload 'ngit-diffcore-rename "ngit-rename")
 (autoload 'ngit-merge-resolve-porcelain "ngit-merge-resolve")
 (autoload 'ngit-merge-resolve-try "ngit-merge-resolve")
+(autoload 'ngit-merge-resolve-trivial "ngit-merge-resolve")
 (autoload 'ngit-octopus--write-conflict-texts "ngit-merge-octopus")
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
@@ -829,7 +830,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (_ (when (and heads (car heads) (not (getenv "GIT_REFLOG_ACTION")))
                   (setq action (ngit-octopus-action heads))))
              (_ (when (and heads (= (length (car heads)) 1)
-                           (member strategy '(nil "ort" "recursive" "resolve" "subtree")))
+                           (or (member strategy '(nil "ort" "recursive" "resolve" "subtree"))
+                               (equal strategies '("octopus"))))
                   ;; One head remains, so this is an ordinary merge.
                   (let ((only (car (car heads))))
                     (setq name (aref only 0) titled (nth 2 heads) heads nil))))
@@ -955,10 +957,14 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                     (condition-case err
                         (pcase strategy
                           ("resolve"
-                           (ngit-merge-resolve-porcelain repo head remote bases xopts trivial))
+                           (ngit-merge-resolve-porcelain repo head remote bases xopts trivial quiet))
                           ("ours" (plist-put (ngit-merge-trees repo ours ours ours "HEAD" "HEAD")
                                              :keep-auto-merge t))
-                          ("octopus" (list :strategy-failed t))
+                          ("octopus"
+                           (or (and trivial (= (length bases) 1)
+                                    (ngit-merge-resolve-trivial
+                                     repo head remote (ngit-unhex (ngit--c-tree (car bases))) quiet))
+                               (list :strategy-failed t)))
                           (_ (funcall merge-run)))
                       (ngit-merge-driver-failed
                        (ngit--die-with

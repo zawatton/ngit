@@ -29,18 +29,21 @@
               :cache-tree (and conflicts (ngit-ct-new)) :keep-auto-merge t
               :resolve-texts ngit-octopus-conflict-texts)))))
 
-(defun ngit-merge-resolve-porcelain (repo head remote bases xopts try-trivial)
+(defun ngit-merge-resolve-trivial (repo head remote base-tree quiet)
+  "Attempt a trivial index merge of HEAD and REMOTE over BASE-TREE."
+  (ngit--emit "Trying really trivial in-index merge...\n")
+  (let ((attempt (ngit-merge-resolve-try repo head remote (list base-tree) nil t)))
+    (if (plist-get attempt :strategy-failed)
+        (progn (ngit--emit "Nope.\n") nil)
+      (ngit--emit "Wonderful.\n")
+      (unless quiet (ngit--emit "In-index merge\n"))
+      (plist-put attempt :trivial t))))
+
+(defun ngit-merge-resolve-porcelain (repo head remote bases xopts try-trivial &optional quiet)
   "Run resolve, optionally attempting a trivial in-index merge first."
-  (let ((base-trees (mapcar (lambda (commit) (ngit-unhex (ngit--c-tree commit))) bases))
-        result)
-    (when (and try-trivial (= (length bases) 1))
-      (ngit--emit "Trying really trivial in-index merge...\n")
-      (let ((attempt (ngit-merge-resolve-try repo head remote base-trees nil t)))
-        (if (plist-get attempt :strategy-failed)
-            (ngit--emit "Nope.\n")
-          (ngit--emit "Wonderful.\nIn-index merge\n")
-          (setq result (plist-put attempt :trivial t)))))
-    (or result
+  (let ((base-trees (mapcar (lambda (commit) (ngit-unhex (ngit--c-tree commit))) bases)))
+    (or (and try-trivial (= (length base-trees) 1)
+             (ngit-merge-resolve-trivial repo head remote (car base-trees) quiet))
         (cond
          ((not bases) (list :strategy-failed t))
          (xopts
