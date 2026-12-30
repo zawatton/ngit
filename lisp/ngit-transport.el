@@ -3987,6 +3987,13 @@ REPORTS maps each update to its ordered report-status-v2 option records."
                   (ngit-transport-write conn commands))))
             (setq started t)
             (when wants
+              ;; Git's pack includes the local tips of rejected ref updates
+              ;; when another update still needs an object transfer.
+              (when failed
+                (dolist (update updates)
+                  (when (and (stringp (aref update 5))
+                             (not (equal (aref update 2) ngit-hash-null)))
+                    (push (aref update 2) wants))))
               ;; An autoload would read the source file.
               (require 'ngit-native-codec-stream)
               ;; Exclude only advertised histories actually present locally.
