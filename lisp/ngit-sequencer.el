@@ -512,6 +512,7 @@ when the command fails before committing; return 2."
            (replace-regexp-in-string "[\000-\010\013-\037\177]" "?" subject t t) "\n")))
 
 (autoload 'ngit-seq-strategy-run "ngit-sequencer-strategy")
+(autoload 'ngit-read-tree-resolve-options "ngit-read-tree")
 
 (defun ngit-seq-pick (repo hex action opts &optional rebase)
   "Replay HEX through the tree merger; return nonzero on a conflict."
@@ -577,22 +578,26 @@ when the command fails before committing; return 2."
                           (concat action ": fast-forward"))
         (ngit-seq-remove repo "AUTO_MERGE")
         (throw 'ngit-seq-pick-result 0)))
-    (unless (member strategy '(nil "ort" "recursive" "resolve" "ours" "subtree"))
-      (let* ((status (if (equal strategy "octopus") 2
-                       (ngit-seq-strategy-run repo strategy xopts parent head hex))))
-        (if (eq status 0)
-            (setq external-tree (ngit-ct-update repo (ngit-ct-new) (ngit-index-entries repo)))
-          (unless status
-            (setq status 1)
-            (ngit-native-write-stderr
-             (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy)))
-          (ngit--merge-write repo "MERGE_MSG" message)
-          (when (and (= status 1) (not no-commit) (not rebase))
-            (ngit--merge-write repo "CHERRY_PICK_HEAD" (concat hex "\n")))
-          (ngit-seq-report-pick-failure repo action hex subject)
-          (when (or rebase (= status 1))
-            (ngit-seq-conflict-hint repo action no-commit rebase))
-          (throw 'ngit-seq-pick-result (if rebase 1 status)))))
+    (let* ((external (not (member strategy '(nil "ort" "recursive" "resolve" "ours" "subtree"))))
+           (status (cond ((equal strategy "octopus") 2)
+                         (external (ngit-seq-strategy-run repo strategy xopts parent head hex))
+                         ((and ngit-merge-resolve-strategy xopts)
+                          (ngit-read-tree-resolve-options xopts))
+                         (t 0))))
+      (if (eq status 0)
+          (when external
+            (setq external-tree (ngit-ct-update repo (ngit-ct-new) (ngit-index-entries repo))))
+        (unless status
+          (setq status 1)
+          (ngit-native-write-stderr
+           (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy)))
+        (ngit--merge-write repo "MERGE_MSG" message)
+        (when (and (= status 1) (not no-commit) (not rebase))
+          (ngit--merge-write repo "CHERRY_PICK_HEAD" (concat hex "\n")))
+        (ngit-seq-report-pick-failure repo action hex subject)
+        (when (or rebase (= status 1))
+          (ngit-seq-conflict-hint repo action no-commit rebase))
+        (throw 'ngit-seq-pick-result (if rebase 1 status))))
     (when (and (equal base next)
                (or subtree (and (not rebase) (equal strategy "recursive"))
                    (and revert named-strategy (not (equal named-strategy "ort")))))
@@ -616,9 +621,7 @@ when the command fails before committing; return 2."
                  ((equal strategy "resolve")
                   (ngit--emit "Trying simple merge.\n")
                   (let ((ngit--out nil) merged messages)
-                    (setq merged (if xopts
-                                     (ngit-merge-xopts-call action xopts nil merge)
-                                   (funcall merge))
+                    (setq merged (funcall merge)
                           messages (nreverse ngit--out))
                     (when (seq-some (lambda (text) (string-prefix-p "Auto-merging " text)) messages)
                       (ngit--emit "Simple merge failed, trying Automatic merge.\n"))

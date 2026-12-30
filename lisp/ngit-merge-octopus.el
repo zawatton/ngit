@@ -342,13 +342,17 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                   failed (or (plist-get result :conflicted) conflicts))))
          (t
           (let* ((ngit-merge-resolve-strategy (equal strategy "resolve"))
-                 (result (ngit-octopus-merge repo head remotes
-                                            (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads))))
+                 (xopts (plist-get options :xopts))
+                 (result (if (and ngit-merge-resolve-strategy xopts
+                                  (/= (ngit-read-tree-resolve-options xopts) 0))
+                             '(2)
+                           (ngit-octopus-merge repo head remotes
+                                               (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads)))))
             (when (= (car result) 2)
               (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
               ;; Putting saved changes back takes them out again.
               (unless snapshot (ngit-octopus--leave-written repo ours))
-              (ngit--die-with 2 "Merge with strategy octopus failed."))
+              (ngit--die-with 2 "Merge with strategy %s failed." strategy))
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
                   failed (= (car result) 1)

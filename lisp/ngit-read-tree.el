@@ -419,6 +419,20 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
           (ngit--option-help "read-tree")))))
     (cons (nreverse names) options)))
 
+(defun ngit-read-tree-resolve-options (options)
+  "Validate OPTIONS passed by the resolve strategy to read-tree -u -m."
+  (let (failure)
+    (let ((usage (with-output-to-string
+                   (condition-case err
+                       (ngit-read-tree--options
+                        (append '("-u" "-m" "--aggressive")
+                                (mapcar (lambda (option) (concat "--" option)) options)))
+                     (ngit-fatal (setq failure (cadr err)))))))
+      (unless (equal usage "") (ngit-native-write-stderr usage))
+      (when (and failure (not (equal failure "")))
+        (ngit-native-write-stderr (concat failure "\n")))
+      (if failure 2 0))))
+
 (defun ngit-cmd-read-tree (repo args)
   (let* ((split (ngit--recurse-args repo args))
          (ngit-submodule-recursing (car split))

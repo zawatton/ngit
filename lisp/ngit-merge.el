@@ -660,7 +660,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     ;; An external strategy interprets its own options.
     (when (and xopts (not external)
                (not (member strategy '(nil "ort" "recursive" "ours")))
-               (not (and ngit-merge-octopus-one-head (equal strategy "subtree"))))
+               (not (and ngit-merge-octopus-one-head (member strategy '("resolve" "subtree")))))
       (ngit--die "ngit: merge -s %s with -X is not supported" strategy))
     (when (and quit (not alone))
       (ngit--die "ngit: merge --quit with other arguments is not supported"))
