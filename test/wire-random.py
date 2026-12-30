@@ -408,6 +408,54 @@ printf '%s\n' '[GNUPG:] SIG_CREATED D 22 8 00 1700000000 00000000000000000000000
             "push-signed")
 
 
+def legacy_upload_acks_case(root, branch, rng, ngit, git, home):
+    work = os.path.join(root, "work")
+    server = os.path.join(root, "repo.git")
+    version = rng.choice(["0", "1"])
+    env = dict(ENV, HOME=home, GIT_PROTOCOL="version=" + version)
+    run([git, "-C", work, "commit", "-qm", "latest", "--allow-empty"], env).check_returncode()
+    run([git, "-C", work, "push", "-q", server, f"refs/heads/{branch}"], env).check_returncode()
+    tip, base, ancestor = (
+        run([git, "-C", work, "rev-parse", name], env).stdout.strip()
+        for name in ("HEAD", "HEAD^", "HEAD^^")
+    )
+    missing = b"f" * len(tip)
+    capability = rng.choice([b"", b" multi_ack", b" multi_ack_detailed"])
+    rounds = rng.choice([
+        [[base, ancestor]], [[base, missing]], [[missing, base]], [[base, base], []],
+        [[base], [missing, ancestor], []], [[missing], []], [],
+    ])
+    def packet(line):
+        return f"{len(line) + 5:04x}".encode() + line + b"\n"
+    request = packet(b"want " + tip + capability + b" no-progress") + b"0000"
+    for group in rounds:
+        request += b"".join(packet(b"have " + oid) for oid in group) + b"0000"
+    request += packet(b"done")
+    states = []
+    for executable, name in ((git, "ref-fetch"), (ngit, "ngit-fetch")):
+        result = run([executable, "upload-pack", server], env, stdin_data=request)
+        stream = result.stdout
+        pos = 0
+        while pos + 4 <= len(stream):
+            length = int(stream[pos:pos + 4], 16)
+            pos += length or 4
+            if length == 0:
+                break
+        acknowledgments, separator, pack = stream[pos:].partition(b"PACK")
+        inventory = None
+        if separator:
+            repo = os.path.join(root, name)
+            run([git, "-C", repo, "index-pack", "--stdin"], env,
+                stdin_data=separator + pack).check_returncode()
+            inventory = run([git, "-C", repo, "cat-file", "--batch-all-objects", "--batch-check"],
+                            env).stdout
+        states.append((result.returncode, result.stderr, acknowledgments, inventory))
+    expected, actual = states
+    return (expected == actual,
+            f"legacy ACK protocol={version} mode={capability!r} rounds={rounds!r} "
+            f"Git={expected!r} ngit={actual!r}", "upload-pack-legacy-acks")
+
+
 def ext_tag_backfill_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     bare = os.path.join(root, "repo.git")
@@ -1255,6 +1303,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 163 == 0:
+            return legacy_upload_acks_case(root, branch, rng, ngit, git, home)
         if seed % 157 == 0:
             return ext_tag_backfill_case(root, branch, rng, ngit, git, home)
         if seed % 151 == 0:
