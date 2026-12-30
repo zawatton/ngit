@@ -30,10 +30,9 @@
       (let ((hex (ngit--c-hex base)))
         (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n")))))
 
-(defun ngit-merge-recursive--local-changes (repo ours base theirs)
-  "Find staged changes and stale stats on paths touched by the incoming side."
-  (let* ((paths (mapcar (lambda (change) (aref change 0)) (ngit-diff-tree-index repo ours)))
-         (top (ngit-repo-toplevel repo)))
+(defun ngit-merge-recursive--stale-paths (repo base theirs)
+  "Find stale index entries on paths touched by the incoming side."
+  (let ((top (ngit-repo-toplevel repo)) paths)
     (when top
       (ngit-wt-setup top)
       (let* ((index (ngit-read-index repo))
@@ -67,7 +66,7 @@
   "Run the recursive strategy helper COMMAND."
   (let ((separator (cl-position "--" args :test #'equal)))
     (when (or (and (null separator) (= (length args) 3))
-              (and separator (> (- (length args) separator) 3)))
+              (and separator (>= (length args) 3) (/= (- (length args) separator) 3)))
       (ngit--die-with 128 "fatal: not handling anything other than two heads merge."))
     (unless (and separator (= (- (length args) separator) 3))
       (ngit-merge-recursive--usage command))
@@ -97,12 +96,17 @@
         (ngit-merge--require-resolved-index repo)
         (when (>= ngit-merge-verbosity 5)
           (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
-        (ngit-merge--refuse
-         (ngit-merge-recursive--local-changes repo ours-tree base-tree theirs-tree)
-         nil nil 128
-         (and (>= ngit-merge-verbosity 5)
-              (format "error: merging of trees %s and %s failed"
-                      (ngit--c-tree head) (ngit--c-tree remote))))
+        (let ((staged (ngit-diff-tree-index repo ours-tree))
+              (suffix (and (>= ngit-merge-verbosity 5)
+                           (format "error: merging of trees %s and %s failed"
+                                   (ngit--c-tree head) (ngit--c-tree remote)))))
+          (when staged
+            (ngit--die-with
+             128 "error: Your local changes to the following files would be overwritten by merge:\n  %s%s"
+             (mapconcat (lambda (change) (aref change 0)) staged " ")
+             (if suffix (concat "\n" suffix) "")))
+          (ngit-merge--refuse (ngit-merge-recursive--stale-paths repo base-tree theirs-tree)
+                              nil nil 128 suffix))
         (let* ((result
                 (ngit-merge-xopts-call
                  command (nreverse options) 'recursive-helper
