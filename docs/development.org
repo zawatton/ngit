@@ -117,8 +117,9 @@ networking disabled and image pulls disabled.
   hook variables. =test/sign-random.py= compares these paths with Git over
   local and smart HTTP transports, including SHA-256, fake signing failures
   and generated SSH keys. Its =--compatibility= cases compare verification of
-  each client's signatures, check dual signature headers, and run both
-  receivers over smart HTTP to check the nonce window and hook environment.
+  each client's signatures, check dual signature headers and mergetags, and
+  run both receivers over smart HTTP to check the nonce window and hook
+  environment.
   =test/sign-manual-cases.py= and the nonce tests cover command options and
   local receive-pack nonce behavior.
 - =lisp/ngit-tag.el= — tag: listing with filters and sorting, lightweight

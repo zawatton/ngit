@@ -332,7 +332,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (ngit--emit-stat (ngit--stat-entries repo changes))
     (ngit--emit-summary changes)))
 
-(defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup sign-option sign-key tag-info)
+(defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup sign-option sign-key tag-objects)
   "Write an automatic merge commit and update HEAD.
 REMOTE is a commit or a list of commits."
   (let* ((message (if (or edit (equal cleanup "verbatim")) message (ngit-stripspace message)))
@@ -383,13 +383,14 @@ REMOTE is a commit or a list of commits."
         (setq failed t)))
     (if failed
         (progn (ngit-write-file message-file original-message) nil)
-      (let* (
-         (mergetag (ngit--merge-mergetag repo name (car remotes) tag-info))
-         (data (concat "tree " (ngit-hex tree)
-                       (mapconcat (lambda (p) (concat "\nparent " p))
-                                  (if ngit-merge--drop-head remotes (cons head remotes)) "")
-                       "\nauthor " author "\ncommitter " committer
-                       (or mergetag "") "\n\n" message))
+      (let* ((parents (if ngit-merge--drop-head remotes (cons head remotes)))
+             (mergetags (when tag-objects
+                          (require 'ngit-verify-sign)
+                          (ngit-sign--mergetag-headers repo tag-objects parents)))
+             (data (concat "tree " (ngit-hex tree)
+                           (mapconcat (lambda (p) (concat "\nparent " p)) parents "")
+                           "\nauthor " author "\ncommitter " committer
+                           (or mergetags "") "\n\n" message))
              (body (if (if (eq sign-option 'no) nil
                          (or (eq sign-option 'yes)
                              (ngit-config-bool repo "commit.gpgSign" nil)))
@@ -485,11 +486,13 @@ REMOTE is a commit or a list of commits."
           ((ngit--config-boolean-value value "merge.log") 20)
           (t 0))))
 
-(defun ngit-merge--resolve-parent (repo name)
-  (let ((hex (ngit-rev-try repo name)))
-    (or (and hex (ngit-object-exists-p repo (ngit-unhex hex))
-             (ngit-rev--peel-onion repo hex 'commit name))
-        (ngit--die-with 1 "merge: %s - not something we can merge" name))))
+(defun ngit-merge--resolve-parent (repo name &optional parent-and-object)
+  (let* ((hex (ngit-rev-try repo name))
+         (parent (and hex (ngit-object-exists-p repo (ngit-unhex hex))
+                      (ngit-rev--peel-onion repo hex 'commit name))))
+    (unless parent
+      (ngit--die-with 1 "merge: %s - not something we can merge" name))
+    (if parent-and-object (cons parent hex) parent)))
 
 (defun ngit--merge-head-object (repo name commit)
   "What MERGE_HEAD records for NAME: its tag object when it is annotated."
@@ -543,38 +546,21 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
           ((and hex (string-prefix-p "refs/tags/" (or (car (ngit-dwim-ref repo name)) "")))
            (cons hex nil)))))
 
-(defun ngit--merge-mergetag (repo name remote tag-info)
-  "Return the folded signed tag header for NAME when it points to REMOTE."
-  (let* ((tag tag-info)
-         (hex (car-safe tag))
-         (object (and hex (ngit-read-object repo (ngit-unhex hex))))
-         (data (and object (eq (car object) 'tag) (cdr object))))
-    (when data
-      (require 'ngit-verify-sign)
-      (when (and (ngit-sign--tag-parts data)
-                 (equal (ngit-header (ngit-parse-commit data) "object") remote))
-        (concat "\nmergetag "
-                (replace-regexp-in-string "\n" "\n "
-                                            (string-remove-suffix "\n" data) t t))))))
-
-(defun ngit--merge-tag-comment (repo tag-info)
-  "Return Git's signature comment for a verified signed tag in TAG-INFO."
-  (let* ((tag tag-info)
-         (object (and tag (ngit-read-object repo (ngit-unhex (car tag)))))
-         (data (and object (eq (car object) 'tag) (cdr object))))
-    (when data
-      (require 'ngit-verify-sign)
-      (let* ((parts (ngit-sign--tag-parts data))
-             (verified (and parts (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
-             (diagnostic (and verified (zerop (car verified)) (nth 2 verified))))
-        (when diagnostic
-          (concat "\n\n"
-                  (mapconcat (lambda (line) (concat "# " line))
-                             (split-string
-                              (concat (string-trim-right (cadr parts) "\n") "\n"
-                                      (string-trim-right diagnostic "\n"))
-                              "\n" t)
-                             "\n")))))))
+(defun ngit--merge-tag-comment (repo data &optional comment)
+  "Return the signature comment for annotated tag DATA in REPO."
+  (require 'ngit-verify-sign)
+  (let* ((parts (ngit-sign--tag-parts data))
+         (verified (and parts (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
+         (diagnostic (and verified (zerop (car verified)) (nth 2 verified))))
+    (when diagnostic
+      (let ((prefix (concat (or comment "#") " ")))
+        (concat "\n\n"
+                (mapconcat (lambda (line) (concat prefix line))
+                           (split-string
+                            (concat (string-trim-right (cadr parts) "\n") "\n"
+                                    (string-trim-right diagnostic "\n"))
+                            "\n" t)
+                           "\n"))))))
 
 ;;;###autoload
 (defun ngit-cmd-merge (repo args)
@@ -757,8 +743,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                    (progn
                      (require 'ngit-branch)
                      (ngit--in-merge-bases repo (ngit-commit remote) (ngit-commit head)))))
-             (tag-comment (and tag (not messages) (not already-merged)
-                               (ngit--merge-tag-comment repo tag)))
+             (tag-comment (and (cdr tag) (not messages) (not already-merged)
+                               (ngit--merge-tag-comment
+                                repo (cdr (ngit-read-object repo (ngit-unhex (car tag)))))))
              (_ (when (and verify-signatures remote (not already-merged))
                   (require 'ngit-verify-sign)
                   (ngit-sign--verify-merge-head repo remote)))
@@ -800,7 +787,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
            (list :strategy strategy :ff ff :squash squash :no-commit no-commit
                  :messages messages :log-count log-count :cleanup cleanup :edit edit
                  :into-name into-name :stat stat :quiet quiet :no-verify no-verify
-                 :rerere rerere :action action :name name)))
+                 :rerere rerere :action action :name name
+                 :sign-option sign-option :sign-key sign-key)))
          ((null head)
           (when squash (ngit--die "fatal: Squash commit into empty head not supported yet"))
           (when (eq ff 'no)
@@ -883,7 +871,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (list :strategy (if (equal strategy "recursive") strategy "ort")
                    :no-ff (eq ff 'no) :squash squash :no-commit no-commit
                    :sign-option sign-option :sign-key sign-key
-                   :tag tag
+                   :tag-objects (and (cdr tag) (list (car tag)))
                    :quiet quiet :stat stat :no-verify no-verify :edit edit :cleanup cleanup
                    :rerere rerere :name name))))))))))))
 
@@ -894,7 +882,8 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
          (no-ff (plist-get options :no-ff))
          (name (plist-get options :name))
          (ngit-merge--strategy (plist-get options :strategy))
-         (heads (mapconcat #'identity (ensure-list remotes) "\n")))
+         (heads (mapconcat #'identity (or (plist-get options :merge-objects)
+                                         (ensure-list remotes)) "\n")))
     (when squash (ngit--merge-squash-message repo head remotes))
     (if (or conflicted (plist-get options :no-commit))
         (prog2
@@ -923,7 +912,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
                                    (plist-get options :cleanup)
                                    (plist-get options :sign-option)
                                    (plist-get options :sign-key)
-                                   (plist-get options :tag)))
+                                   (plist-get options :tag-objects)))
           (progn
             (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
             1)

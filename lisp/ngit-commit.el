@@ -1332,7 +1332,10 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                       (aset repo 7 nil)
                       (prog1 (ngit--finish-commit repo head parents tree message amend quiet lock
                                                   index-file committer author no-post-rewrite
-                                                  nil nil nil sign-option sign-key)
+                                                  nil nil nil sign-option sign-key nil
+                                                  (and (or amend merge-head)
+                                                       (ngit-commit--mergetags
+                                                        repo (and amend parsed) merge-head parents)))
                         (when (file-exists-p (expand-file-name "MERGE_AUTOSTASH" (ngit-repo-gitdir repo)))
                           (require 'ngit-autostash)
                           (ngit-autostash-finish-merge repo))))
@@ -1380,13 +1383,24 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                "variable i18n.commitEncoding to the encoding your project uses.\n"))
       (apply #'concat (nreverse (cons (substring text pos) out))))))
 
+(defun ngit-commit--mergetags (repo parsed original-merge-head parents)
+  "Return folded mergetag headers for an amended or continued merge."
+  (let* ((existing (and parsed (ngit-header-all parsed "mergetag")))
+         (pending (and original-merge-head
+                       (seq-remove (lambda (oid) (member oid parents))
+                                   (split-string original-merge-head "\n" t)))))
+    (when (or existing pending)
+      (require 'ngit-verify-sign)
+      (concat (mapconcat #'ngit-sign--fold-mergetag existing "")
+              (ngit-sign--mergetag-headers repo pending parents)))))
+
 (defun ngit--finish-commit (repo head parents tree message amend quiet lock index-file
                                    committer author &optional no-post-rewrite no-post-commit
-                                   no-hook-author no-state-cleanup sign-option sign-key sign-kind)
+                                   no-hook-author no-state-cleanup sign-option sign-key sign-kind mergetags)
   (let* ((body (concat "tree " (ngit-hex tree) "\n"
                        (mapconcat (lambda (p) (concat "parent " p "\n")) parents "")
                        "author " author "\n"
-                       "committer " committer "\n\n"
+                       "committer " committer (or mergetags "") "\n\n"
                        message))
          (plain body)
          (body (ngit-i18n-commit-object repo body))

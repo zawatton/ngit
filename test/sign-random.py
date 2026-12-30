@@ -675,6 +675,33 @@ esac
                 if expected != actual:
                     failures += 1
                     print("%s %r: Git %r, ngit %r" % (object_format, args, expected, actual))
+
+            for name in ("one", "two"):
+                git("-C", repo, "switch", "-qc", name, "main")
+                with open(os.path.join(repo, name), "w", encoding="utf-8") as stream:
+                    stream.write(name + "\n")
+                git("-C", repo, "add", name)
+                git("-C", repo, "commit", "-qm", name)
+                git("-C", repo, "tag", "-sm", "Signed tag " + name, "tag-" + name)
+            git("-C", repo, "switch", "-q", "main")
+            merge_cases = [
+                [["merge", "--no-edit", "-S", "tag-one", "tag-two"]],
+                [["merge", "--no-edit", "--no-ff", "--no-commit", "tag-one"],
+                 ["commit", "--no-edit", "-S"]],
+                [["merge", "--no-edit", "--no-ff", "-S", "tag-one"],
+                 ["commit", "--amend", "--no-edit", "--no-gpg-sign"]],
+            ]
+            for commands in merge_cases:
+                observed = []
+                for exe in ("git", ngit):
+                    git("-C", repo, "reset", "--hard", "-q", oid)
+                    results = [run([exe, *args], repo, env) for args in commands]
+                    results.append(run([exe, "log", "-1", "--show-signature", "--pretty=raw"], repo, env))
+                    observed.append((results, git("-C", repo, "cat-file", "commit", "HEAD")))
+                count += 1
+                if observed[0] != observed[1]:
+                    failures += 1
+                    print("%s %r: Git %r, ngit %r" % (object_format, commands, *observed))
     return count, failures
 
 
@@ -713,7 +740,7 @@ def cross_signature_cases(ngit):
                 git("-C", algorithm, "config", "user.signingKey", key)
                 git("-C", algorithm, "config", "gpg.ssh.allowedSignersFile", allowed)
                 for producer in ("git", ngit):
-                    sign = ["-C", algorithm, "commit", "--allow-empty", "-S", "-qm", "signed"]
+                    sign = ["-C", algorithm, "commit", "--allow-empty", "--gpg-sign=", "-qm", "signed"]
                     status, _, diagnostic = run([producer, *sign], top, env)
                     if status:
                         failures += 1

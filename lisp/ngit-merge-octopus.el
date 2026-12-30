@@ -125,7 +125,7 @@ Return (KEPT . SUBSUMED); SUBSUMED says that HEAD itself is contained."
       (concat "Merge " (mapconcat #'identity (nreverse parts) "; ")
               (if into (concat " into " into) "") "\n"))))
 
-(defun ngit-octopus--tag-bodies (repo names parsed)
+(defun ngit-octopus--tag-bodies (repo names parsed tag-comments)
   "The messages of the tag objects among NAMES, for the message of the merge.
 PARSED are their descriptions.  From the second tag on, each message has
 the name of its tag above it in a comment."
@@ -141,7 +141,12 @@ the name of its tag above it in a comment."
          (let* ((data (cdr object)) (start (string-search "\n\n" data))
                 (body (if start (substring data (+ start 2)) ""))
                 (signed (string-match "^-----BEGIN \\(PGP\\|SSH\\|SIGNED\\) " body)))
-           (when signed (setq body (substring body 0 signed)))
+           (when signed
+             (setq body (substring body 0 signed))
+             (when tag-comments
+               (let ((signature-comment (ngit--merge-tag-comment repo data comment)))
+                 (when signature-comment
+                   (setq body (concat (string-remove-suffix "\n" body) signature-comment))))))
            (unless (or (equal body "") (string-suffix-p "\n" body)) (setq body (concat body "\n")))
            (push (cons (concat comment " " (ngit-refname-bytes (aref p 3)) "\n") body) bodies)))))
     (setq bodies (nreverse bodies))
@@ -152,7 +157,7 @@ the name of its tag above it in a comment."
 (defvar ngit-merge--credit)
 (declare-function ngit-merge--credit-lines "ngit-merge" (repo incoming))
 
-(defun ngit-octopus-message (repo descriptions head remotes messages log-count cleanup edit into-name names)
+(defun ngit-octopus-message (repo descriptions head remotes messages log-count cleanup edit into-name names &optional tag-comments)
   "Like `ngit--merge-message' for the REMOTES named by DESCRIPTIONS.
 NAMES are what they were called, for the messages of tags."
   (let* ((parsed (mapcar #'ngit-octopus--parse descriptions))
@@ -161,7 +166,7 @@ NAMES are what they were called, for the messages of tags."
                     (if (or edit (equal cleanup "verbatim")) raw (ngit-stripspace raw)))
                 (ngit-octopus--title repo parsed into-name))))
     (when (or (not messages) (> log-count 0))
-      (let ((bodies (ngit-octopus--tag-bodies repo names parsed)))
+      (let ((bodies (ngit-octopus--tag-bodies repo names parsed tag-comments)))
         (unless (equal bodies "")
           ;; A message given with -m has no line end of its own yet.
           (when messages (setq msg (string-remove-suffix "\n" msg)))
@@ -194,16 +199,17 @@ NAMES are what they were called, for the messages of tags."
 
 (defun ngit-octopus-heads (repo head names strategy)
   "Resolve and reduce NAMES into (HEADS SUBSUMED TITLED).
-HEADS are [NAME HEX DESC] to merge and TITLED those the message names.
+HEADS are [NAME COMMIT DESC OBJECT] and TITLED those the message names.
 STRATEGY is the one asked for, or nil."
   (let (heads)
     (if (and (equal names '("FETCH_HEAD")) (ngit--merge-fetch-heads repo))
         (dolist (item (ngit--merge-fetch-heads repo))
-          (push (vector (car item) (ngit-merge--resolve-parent repo (car item)) (cdr item)) heads))
+          (let ((resolved (ngit-merge--resolve-parent repo (car item) t)))
+            (push (vector (car item) (car resolved) (cdr item) (cdr resolved)) heads)))
       (dolist (name names)
-        (push (vector name (ngit-merge--resolve-parent repo name)
-                      (ngit-octopus--describe repo name))
-              heads)))
+        (let ((resolved (ngit-merge--resolve-parent repo name t)))
+          (push (vector name (car resolved) (ngit-octopus--describe repo name) (cdr resolved))
+                heads))))
     (setq heads (nreverse heads))
     (unless head
       (if (cdr heads)
@@ -288,7 +294,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                       (plist-get options :messages) (plist-get options :log-count)
                       (plist-get options :cleanup) (plist-get options :edit)
                       (plist-get options :into-name)
-                      (mapcar (lambda (h) (aref h 0)) (nth 2 reduced))))
+                      (mapcar (lambda (h) (aref h 0)) (nth 2 reduced)) t))
             tree conflicts failed
             ;; git saves the local changes before any strategy and puts
             ;; them back through reset and stash apply when it gives up.
@@ -309,10 +315,14 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
                   failed (= (car result) 1))))
-        (let ((ngit-merge--drop-head (and (nth 1 reduced) (not (eq ff 'no)))))
+        (let* ((ngit-merge--drop-head (and (nth 1 reduced) (not (eq ff 'no))))
+               (objects (mapcar (lambda (h) (aref h 3)) heads))
+               (tags (seq-remove (lambda (oid) (member oid remotes)) objects)))
           (ngit--merge-conclude
            repo head remotes tree conflicts failed message ours
-           (append (list :strategy strategy :no-ff (eq ff 'no)) options))))))))
+           (append (list :strategy strategy :no-ff (eq ff 'no)
+                         :merge-objects objects :tag-objects tags)
+                   options))))))))
 
 ;;;; The strategy (git-merge-octopus and git-merge-one-file)
 

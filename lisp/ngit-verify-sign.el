@@ -45,6 +45,22 @@
       (setq start (1+ start))
       (list (substring data 0 start) (substring data start)))))
 
+(defun ngit-sign--fold-mergetag (tag)
+  "Fold the text of TAG as an extra commit header."
+  (concat "\nmergetag "
+          (replace-regexp-in-string "\n" "\n " (string-remove-suffix "\n" tag) t t)))
+
+(defun ngit-sign--mergetag-headers (repo tags parents)
+  "Return mergetag headers for signed objects in TAGS that name PARENTS."
+  (let (headers)
+    (dolist (hex tags)
+      (let* ((object (ngit-read-object repo (ngit-unhex hex)))
+             (data (and (eq (car object) 'tag) (cdr object))))
+        (when (and data (ngit-sign--tag-parts data)
+                   (member (ngit-peel repo hex 'commit t) parents))
+          (push (ngit-sign--fold-mergetag data) headers))))
+    (apply #'concat (nreverse headers))))
+
 (defun ngit-sign--ssh-verify-time (payload)
   "Return the ssh-keygen verification time option for PAYLOAD."
   (let* ((header-end (or (string-match "\n\n" payload) (length payload)))
@@ -254,15 +270,43 @@ When RAW is non-nil, emit the machine status to stderr."
     (or (nth (pcase code (?\? 0) (?G 1) (?S 2) (?K 3) (?F 4) (?P 5) (?T 6)) info)
         "")))
 
+(defun ngit-sign--show-mergetags (repo data)
+  "Return the diagnostics for each mergetag header in commit DATA."
+  (when (string-search "\nmergetag " data)
+    (let* ((parsed (ngit-parse-commit data))
+           (parents (ngit-header-all parsed "parent"))
+           (tags (ngit-header-all parsed "mergetag"))
+           (output nil))
+      (dolist (tag tags)
+        (let* ((payload (concat tag "\n"))
+               (parsed-tag (ngit-parse-commit payload))
+               (name (ngit-header parsed-tag "tag"))
+               (target (ngit-header parsed-tag "object"))
+               (parent (cl-position target parents :test #'equal))
+               (parts (ngit-sign--tag-parts payload)))
+          (when name
+            (push (cond
+                   ((and (equal parent 1) (= (length parents) 2))
+                    (format "merged tag '%s'\n" name))
+                   (parent (format "parent #%d, tagged '%s'\n" (1+ parent) name))
+                   (t (format "tag '%s' names a non-parent %s\n" name target)))
+                  output)
+            (when parts
+              (let ((verified (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
+                (push (nth 2 verified) output))))))
+      (and output (apply #'concat (nreverse output))))))
+
 (defun ngit-sign--show-commit (repo hex)
-  "Return Git style signature diagnostics for commit HEX."
+  "Return Git-style signature diagnostics for commit HEX."
   (let* ((object (ngit-rev-read repo hex))
-         (parts (and (eq (car object) 'commit)
-                     (ngit-sign--commit-parts (cdr object)))))
-    (when parts
-      (let ((diagnostics (nth 2 (ngit-sign--verify-gpg
-                                  repo (car parts) (cadr parts) nil nil t))))
-        (if (string-empty-p diagnostics) "No signature\n" diagnostics)))))
+         (data (and (eq (car object) 'commit) (cdr object)))
+         (parts (and data (ngit-sign--commit-parts data)))
+         (output (when parts
+                   (let ((diagnostics (nth 2 (ngit-sign--verify-gpg
+                                              repo (car parts) (cadr parts) nil nil t))))
+                     (if (string-empty-p diagnostics) "No signature\n" diagnostics))))
+         (mergetags (and data (ngit-sign--show-mergetags repo data))))
+    (and (or output mergetags) (concat output mergetags))))
 
 (defun ngit-sign--verify-merge-head (repo hex)
   "Check and report the signature on incoming commit HEX in REPO."
