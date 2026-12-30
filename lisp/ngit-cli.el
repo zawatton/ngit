@@ -1141,6 +1141,7 @@ Each object is also verified against its SHA-1 before it is printed."
     ("diff-index" . ngit-cmd-diff-plumbing)
     ("diff-files" . ngit-cmd-diff-plumbing)
     ("diff" . ngit-cmd-diff)
+    ("difftool" . ngit-cmd-difftool)
     ("merge-file" . ngit-cmd-merge-file)
     ("rerere" . ngit-cmd-rerere)
     ("merge-base" . ngit-cmd-merge-base)
@@ -1403,6 +1404,7 @@ before status prints anything."
 (declare-function ngit-worktree-repair--discovery-error "ngit-worktree-repair" ())
 
 (autoload 'ngit-cmd-diff-plumbing "ngit-diff-plumbing")
+(autoload 'ngit-cmd-difftool "ngit-difftool")
 
 (defun ngit-cli--dispatch-command (args)
   "Dispatch command line ARGS after global configuration processing."
