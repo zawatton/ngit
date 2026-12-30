@@ -1194,7 +1194,7 @@ then lets a repository of another format go on."
                (lambda (oid) (funcall ngit-tr--fetch-pack-trace 'complete oid))))
          (ngit--commit-table (make-hash-table :test 'equal))
          (before (ngit-shallow-oids repo))
-         (state (unless (or (null wants)
+         (state (unless (or (and (null wants) (not ngit-tr--fetch-pack-trace))
                             (and (not ngit-tr--clone) (not before) (not ngit-tr--refetch)
                                  (not ngit-tr--fetch-pack-trace)
                                  (not (ngit-tr--deepening-p)) (ngit-tr--known-wants-p repo wants)))
