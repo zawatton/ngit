@@ -4088,7 +4088,11 @@ REPORTS maps each update to its ordered report-status-v2 option records."
             ;; Atomic preflight rejection closes the connection before any
             ;; request is sent, including the flush packet.
             (unless atomic-rejected
-              (let ((commands (apply #'concat (nreverse parts))))
+              (let ((commands
+                     (concat (when sent
+                               (mapconcat (lambda (oid) (ngit-tr--pkt (concat "shallow " oid)))
+                                          (ngit-shallow-oids repo) ""))
+                             (apply #'concat (nreverse parts)))))
                 (if ngit-tr--send-pack-rpc
                     (when sent (ngit-tr--rpc-write conn commands))
                   (ngit-transport-write conn commands))))

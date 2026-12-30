@@ -70,34 +70,39 @@
     (nreverse lines)))
 
 (defun ngit-receive--commands (conn)
-  (let ((first t) caps commands
+  (let ((first t) caps commands shallow
         (seen (make-hash-table :test 'equal)))
     (dolist (packet (ngit-receive--read-lines conn))
-      (let* ((nul (string-search "\0" packet))
-             (line (if nul (substring packet 0 nul) packet)))
-        (when nul
-          (unless first (ngit--die "fatal: unexpected push capabilities"))
-          (setq caps (split-string (substring packet (1+ nul)) " " t)))
-        (unless (and (> (length line) (+ 2 (* 2 ngit-hash-hex)))
-                     (= (aref line ngit-hash-hex) ?\s)
-                     (= (aref line (+ 1 (* 2 ngit-hash-hex))) ?\s)
-                     (ngit-hex-p (substring line 0 ngit-hash-hex) ngit-hash-hex)
-                     (ngit-hex-p (substring line (1+ ngit-hash-hex)
-                                            (+ 1 (* 2 ngit-hash-hex)))
-                                 ngit-hash-hex))
-          (ngit--die "fatal: invalid push command"))
-        (let ((ref (substring line (+ 2 (* 2 ngit-hash-hex)))))
-          (unless (and (string-prefix-p "refs/" ref)
-                       (ngit-tr--refname-p ref nil)
-                       (not (gethash ref seen)))
-            (ngit--die "fatal: invalid or repeated push ref"))
-          (puthash ref t seen)
-          (push (list (substring line 0 ngit-hash-hex)
-                      (substring line (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))
-                      ref)
-                commands))
-        (setq first nil)))
-    (cons caps (nreverse commands))))
+      (if (and first (string-prefix-p "shallow " packet))
+          (let ((oid (substring packet 8)))
+            (unless (ngit-hex-p oid ngit-hash-hex)
+              (ngit--die "fatal: invalid shallow line: %s" packet))
+            (push (downcase oid) shallow))
+        (let* ((nul (string-search "\0" packet))
+               (line (if nul (substring packet 0 nul) packet)))
+          (when nul
+            (unless first (ngit--die "fatal: unexpected push capabilities"))
+            (setq caps (split-string (substring packet (1+ nul)) " " t)))
+          (unless (and (> (length line) (+ 2 (* 2 ngit-hash-hex)))
+                       (= (aref line ngit-hash-hex) ?\s)
+                       (= (aref line (+ 1 (* 2 ngit-hash-hex))) ?\s)
+                       (ngit-hex-p (substring line 0 ngit-hash-hex) ngit-hash-hex)
+                       (ngit-hex-p (substring line (1+ ngit-hash-hex)
+                                              (+ 1 (* 2 ngit-hash-hex)))
+                                   ngit-hash-hex))
+            (ngit--die "fatal: invalid push command"))
+          (let ((ref (substring line (+ 2 (* 2 ngit-hash-hex)))))
+            (unless (and (string-prefix-p "refs/" ref)
+                         (ngit-tr--refname-p ref nil)
+                         (not (gethash ref seen)))
+              (ngit--die "fatal: invalid or repeated push ref"))
+            (puthash ref t seen)
+            (push (list (substring line 0 ngit-hash-hex)
+                        (substring line (1+ ngit-hash-hex) (+ 1 (* 2 ngit-hash-hex)))
+                        ref)
+                  commands))
+          (setq first nil))))
+    (list caps (nreverse commands) (delete-dups (nreverse shallow)))))
 
 (define-error 'ngit-receive-early-eof "eof before pack header was fully read")
 
@@ -486,6 +491,46 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                    (ngit-write-object loose (symbol-name (car object)) (cdr object)))))
              types)))
 
+(defvar ngit-receive--incoming-shallow nil)
+(defvar ngit-receive--shallow-by-ref nil)
+(defvar ngit-receive--blocked-shallow nil)
+
+(defun ngit-receive--find-shallow (repo commands)
+  "Associate a command's destination with the incoming boundaries it needs."
+  (let ((candidates
+         (seq-filter
+          (lambda (oid)
+            (and (not (ngit-shallow-p repo oid))
+                 (ngit-object-exists-p repo (ngit-unhex oid))
+                 (let ((object (ngit-read-object repo (ngit-unhex oid))))
+                   (and (eq (car object) 'commit)
+                        (seq-some
+                         (lambda (edge)
+                           (and (eq (car edge) 'commit)
+                                (not (ngit-object-exists-p repo (ngit-unhex (cdr edge))))))
+                         (ngit-object-links object))))))
+          ngit-receive--incoming-shallow))
+        result)
+    (when candidates
+      (dolist (command commands)
+        (let ((pending (list (nth 1 command)))
+              (seen (make-hash-table :test 'equal))
+              boundaries)
+          (while pending
+            (let ((oid (pop pending)))
+              (unless (gethash oid seen)
+                (puthash oid t seen)
+                (cond
+                 ((member oid candidates) (push oid boundaries))
+                 ((and (not (ngit-shallow-p repo oid))
+                       (ngit-object-exists-p repo (ngit-unhex oid)))
+                  (let ((object (ngit-read-object repo (ngit-unhex oid))))
+                    (when (memq (car object) '(tag commit))
+                      (dolist (edge (ngit-object-links object))
+                        (when (memq (car edge) '(tag commit)) (push (cdr edge) pending))))))))))
+          (when boundaries (push (cons (nth 2 command) boundaries) result)))))
+    result))
+
 (defun ngit-receive--stage (repo commands quarantine rules)
   (when (seq-some (lambda (cmd) (not (equal (nth 1 cmd) ngit-hash-null)))
                   commands)
@@ -507,18 +552,27 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                    (base (expand-file-name (concat "pack/pack-" (car indexed)) quarantine)))
               (aset pack 0 path)
               (aset checked 3 (cons pack (ngit-repo-packs repo)))
-              (ngit-receive--verify
-               checked commands
-               (when (ngit-config-bool repo "receive.fsckObjects"
-                                      (ngit-config-bool repo "transfer.fsckObjects" nil))
-                 (let (objects)
-                   (dotimes (i (aref pack 2))
-                     (push (cons nil (ngit-hex
-                                      (ngit-native-read-bytes idx (+ 1032 (* ngit-hash-raw i))
-                                                              ngit-hash-raw)))
-                           objects))
-                   objects))
-               repo frontier types)
+              (when ngit-receive--incoming-shallow
+                (setq ngit-receive--shallow-by-ref (ngit-receive--find-shallow checked commands)))
+              (let ((ngit-shallow--cache
+                     (if ngit-receive--shallow-by-ref
+                         (cons (cons checked
+                                     (append (ngit-shallow-oids checked)
+                                             (apply #'append (mapcar #'cdr ngit-receive--shallow-by-ref))))
+                               ngit-shallow--cache)
+                       ngit-shallow--cache)))
+                (ngit-receive--verify
+                 checked commands
+                 (when (ngit-config-bool repo "receive.fsckObjects"
+                                        (ngit-config-bool repo "transfer.fsckObjects" nil))
+                   (let (objects)
+                     (dotimes (i (aref pack 2))
+                       (push (cons nil (ngit-hex
+                                        (ngit-native-read-bytes idx (+ 1032 (* ngit-hash-raw i))
+                                                                ngit-hash-raw)))
+                             objects))
+                     objects))
+                 repo frontier types))
               (let ((non-fast-forwards (ngit-receive--non-fast-forwards checked commands)))
                 (if (and count (< count limit))
                     (ngit-receive--stage-loose repo checked quarantine types)
@@ -601,7 +655,27 @@ the type of the entry's mode, or when it is a received blob of TYPES."
 
 (defun ngit-receive--transaction (repo commands &optional atomic)
   (condition-case err
-      (progn (ngit-receive--publish repo commands) nil)
+      (let ((new-shallow
+             (when ngit-receive--shallow-by-ref
+               (apply #'append
+                      (mapcar (lambda (command)
+                                (cdr (assoc (nth 2 command) ngit-receive--shallow-by-ref)))
+                              commands)))))
+        (if (null new-shallow)
+            (ngit-receive--publish repo commands)
+          (let* ((before (ngit-shallow-oids repo))
+                 (after (delete-dups (append before new-shallow)))
+                 (lock (ngit-repo-lock repo (ngit-shallow-file repo))))
+            (unwind-protect
+                (progn
+                  (unless (equal before (ngit-shallow-read repo))
+                    (ngit--die "fatal: shallow file changed during push"))
+                  (ngit-receive--publish repo commands)
+                  (ngit-commit-lock lock (concat (mapconcat #'identity (sort after #'string<) "\n") "\n"))
+                  (setq lock nil)
+                  (ngit-shallow-forget repo))
+              (when lock (ngit-unlock lock)))))
+        nil)
     (error
      (ngit-receive--diagnose (if (eq (car err) 'ngit-fatal) (cadr err)
                               (error-message-string err)))
@@ -612,7 +686,9 @@ the type of the entry's mode, or when it is a received blob of TYPES."
     (dolist (command commands)
       (let ((reason
              (unless (and atomic failed)
-               (or (ngit-receive--refusal repo command rules non-fast-forwards)
+               (or (and (assoc (nth 2 command) ngit-receive--blocked-shallow)
+                        "shallow update not allowed")
+                   (ngit-receive--refusal repo command rules non-fast-forwards)
                    (ngit-receive--update repo command)
                    (unless atomic
                      (ngit-receive--transaction repo (list command)))))))
@@ -626,7 +702,9 @@ the type of the entry's mode, or when it is a received blob of TYPES."
           (mapcar (lambda (_reason) failure) reasons))))))
 
 (defun ngit-receive--apply (repo commands caps rules options)
-  (let* ((objects (file-name-as-directory (ngit--objects-dir repo)))
+  (let* ((ngit-receive--shallow-by-ref nil)
+         (ngit-receive--blocked-shallow nil)
+         (objects (file-name-as-directory (ngit--objects-dir repo)))
          (quarantine (make-temp-file (expand-file-name "tmp_objdir-incoming-" objects) t))
          (ngit-ref-hook-env (ngit-receive--hook-env))
          (env (list (format "GIT_PUSH_OPTION_COUNT=%d" (length options))))
@@ -665,10 +743,22 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                   (error
                    (ngit-native-write-stderr (concat (error-message-string err) "\n"))
                    "object verification failed")))
+          (when (and ngit-receive--shallow-by-ref
+                     (not (ngit-config-bool repo "receive.shallowUpdate" nil)))
+            (setq ngit-receive--blocked-shallow ngit-receive--shallow-by-ref
+                  ngit-receive--shallow-by-ref nil))
           (setq reasons
                 (cond
                  ((not (equal unpack "ok"))
                   (mapcar (lambda (_) "unpacker error") commands))
+                 ((and ngit-receive--blocked-shallow
+                       (or atomic (seq-every-p
+                                   (lambda (command) (assoc (nth 2 command) ngit-receive--blocked-shallow))
+                                   commands)))
+                  (mapcar (lambda (command)
+                            (if (assoc (nth 2 command) ngit-receive--blocked-shallow)
+                                "shallow update not allowed" "atomic push failure"))
+                          commands))
                  ((/= 0 (ngit-receive--hook repo "pre-receive" nil
                                             (ngit-receive--hook-input commands)
                                             (append env quarantine-env)))
@@ -863,7 +953,7 @@ Verify incoming objects before publishing reference transactions."
         (ngit-receive--advertise conn repo rules capabilities)
       (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
                (signal (car err) (cdr err)))))
-    (pcase-let ((`(,caps . ,commands) (ngit-receive--commands conn)))
+    (pcase-let ((`(,caps ,commands ,ngit-receive--incoming-shallow) (ngit-receive--commands conn)))
       (when commands
         (when (and (member "atomic" caps) (not (member "atomic" capabilities)))
           (ngit--die "fatal: atomic push was not advertised"))
