@@ -34,8 +34,11 @@
                            (concat "fetch from " (aref state 1))))))))
 
 (defun ngit-http-fetch--stdin ()
-  (let ((lines (split-string (decode-coding-string (ngit-native-read-stdin) 'utf-8) "\n" t))
-        requests)
+  (let* ((text (decode-coding-string (ngit-native-read-stdin) 'utf-8))
+         (lines (unless (equal text "")
+                  (split-string (if (string-suffix-p "\n" text) (substring text 0 -1) text)
+                                "\n" nil)))
+         requests)
     (dolist (line lines)
       (let ((tab (string-search "\t" line)))
         (push (if tab (cons (substring line 0 tab) (substring line (1+ tab))) (cons line nil))

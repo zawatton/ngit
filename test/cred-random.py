@@ -169,6 +169,10 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                     "http-fetch": (["-v"] if seed % 2 else []) + ["-a", "-w", "heads/fetched", oid, url],
                     "http-pack": [],
                 }[operation]
+                body = b""
+                if operation == "http-fetch" and seed % 4 == 2:
+                    args = ["--stdin", url]
+                    body = f"{oid}\theads/fetched\n".encode()
                 if operation == "http-pack":
                     args = ["--packfile=" + filename[5:-5], "--index-pack-arg=index-pack",
                             "--index-pack-arg=--stdin", "--index-pack-arg=--fix-thin",
@@ -176,7 +180,7 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                 cwd = folder if operation in ("fetch", "http-fetch", "http-pack") else root
                 options = ["-c", "http.followRedirects=true"] if layout == "alternates" and seed % 2 else []
                 command_name = "http-fetch" if operation == "http-pack" else operation
-                result = command([program, *options, command_name, *args], cwd, fixture)
+                result = command([program, *options, command_name, *args], cwd, fixture, body)
                 contents = state(folder) if result.returncode == 0 and folder.is_dir() else None
                 if operation == "http-pack" and contents is not None:
                     contents += (tree_state(folder / ".git/objects/pack"),)
