@@ -65,6 +65,23 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name == "rename-add-collision":
+        data = b"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
+        write(repo, "old", data)
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "rename source")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-q", "-C", "side", "base")
+        write(repo, "old", data.replace(b"five\n", b"their fifth\n"))
+        write(repo, "dest", b"independent addition\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "modify and add")
+        git(repo, "switch", "-q", "main")
+        git(repo, "mv", "old", "dest")
+        write(repo, "dest", data.replace(b"five\n", b"our fifth\n"))
+        git(repo, "commit", "-qam", "rename and modify")
+        return repo
+
     if name == "matching-renames":
         for branch in ("side", "main"):
             git(repo, "switch", "-q", "-C", branch, "base")
@@ -314,6 +331,10 @@ REPLAY_OPTIONS = (
 
 
 def cases():
+    yield Case("merge-resolve-refuse-dirty", "dirty",
+               ("merge-resolve", "base", "--", "HEAD", "side"))
+    yield Case("tree-rename-add-collision", "rename-add-collision",
+               ("merge-tree", "--write-tree", "--merge-base", "base", "main", "side"))
     for helper in ("merge-recursive", "merge-subtree"):
         yield Case(f"{helper}-matching-renames", "matching-renames",
                    (helper, "base", "--", "HEAD", "side"))
