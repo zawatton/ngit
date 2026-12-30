@@ -237,7 +237,7 @@ def fixture(root, name):
             git(repo, "add", "--all")
             git(repo, "commit", "-qm", branch)
             if branch == "base":
-                git(repo, "branch", "base")
+                git(repo, "branch", "-f", "base")
         git(repo, "switch", "-q", "main")
         return repo
 
@@ -1080,6 +1080,9 @@ def cases():
         fixture_name = f"renormalize-stage-{stage}"
         yield Case(f"tree-{fixture_name}", fixture_name,
                    ("merge-tree", "-Xrenormalize", "main", "side"))
+    yield Case("tree-renormalize-stage-ours-add-off-head", "renormalize-stage-ours-add",
+               ("merge-tree", "-Xrenormalize", "main", "side"),
+               (("switch", "-q", "side"),))
     yield Case("tree-split-rename-shares-destination", "split-rename-shares-destination",
                ("merge-tree", "--stdin", "-z"),
                stdin=b"main side\nside main\ncross-main cross-side\ncross-side cross-main\n")

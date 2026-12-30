@@ -222,8 +222,8 @@ paths use their original base, or the incoming addition without a base."
             (puthash path (cdr (ngit-read-object repo (aref entry 1))) overlay))
            ;; Simple recursive deletions can still see the old index entry.
            ;; A rename removes its source from both the worktree and index.
-           ((or renormalize (and original (not entry) (eq (aref rec 7) t)
-                                 (assoc path renamed)))
+           ((or (and renormalize (or base incoming))
+                (and original (not entry) (eq (aref rec 7) t) (assoc path renamed)))
             (puthash path "" overlay))))))
     (and (> (hash-table-count overlay) 0) overlay)))
 
