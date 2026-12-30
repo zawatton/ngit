@@ -247,7 +247,7 @@ rebase-cousins."
    repo
    (lambda ()
      (let ((ngit-commit-forced-action action)
-           (ngit-commit--silent-utf8-repair (member "-F" args)))
+           (ngit-commit--silent-utf8-repair (and (member "-q" args) (member "-F" args))))
        (condition-case err
            (let ((code (ngit-cmd-commit repo args)))
              (ngit--flush)
@@ -437,10 +437,13 @@ rebase-cousins."
 
 (defun ngit-rebase-merges-continue (repo)
   "Commit the merge a stop left unfinished."
-  (when (/= (ngit-rebase-merges--commit
-             repo (concat (ngit-rebase-action) " (continue)") '("-e" "--allow-empty"))
-            0)
-    (ngit--die-with 1 "error: could not commit staged changes.")))
+  (let ((message (ngit--merge-file repo "rebase-merge/message")))
+    (when (/= (ngit-rebase-merges--commit
+               repo (concat (ngit-rebase-action) " (continue)")
+               (append '("-e" "--allow-empty")
+                       (when (file-exists-p message) (list "-F" message))))
+              0)
+      (ngit--die-with 1 "error: could not commit staged changes."))))
 
 (defun ngit-rebase-merges-cleanup (repo)
   "Delete the labels of the rebase."

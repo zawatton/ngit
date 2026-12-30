@@ -1644,7 +1644,8 @@ TODO is the list as it was before LINE was taken from it."
         (unless ngit-rebase-apply-backend
           (ngit-rebase-todo-reload repo))
         (require 'ngit-rebase-todo)
-        (when (and (ngit-resolve-ref repo "MERGE_HEAD")
+        ;; An octopus merge leaves several parents in MERGE_HEAD.
+        (when (and (ngit-seq-read repo "MERGE_HEAD")
                    (ngit-diff-tree-index repo (ngit-seq-tree repo head)))
           (require 'ngit-rebase-merges)
           (ngit-rebase-merges-continue repo)
