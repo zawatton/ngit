@@ -176,8 +176,7 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
                                     (mapconcat (lambda (l) (concat l "\n"))
                                                (cons rest (nthcdr number all)) "")))))
              ((equal rest "")
-              ;; git tells a label of nothing from a missing one.
-              (setq error (if (and (equal command "label") (string-match-p "\\`[ \t]*[a-z]+[ \t]" raw))
+              (setq error (if (string-match-p "\\`l[ \t]+\\'" raw)
                               "error: '' is not a valid label\n"
                             (format "error: missing arguments for %s\n" command))))
              ((member command '("exec" "update-ref" "reset"))
@@ -221,7 +220,8 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
             (when (stringp error)
               (setq bad t)
               (ngit-rebase-todo-complain
-               (concat error (format "error: invalid line %d: %s\n" number raw))))))))
+               (concat error (format "error: invalid line %d: %s\n" number
+                                     (replace-regexp-in-string "[ \t]+$" "" raw)))))))))
     (cons (nreverse lines) bad)))
 
 (defconst ngit-rebase-todo-fix
@@ -401,11 +401,8 @@ and signal the exit."
                                              (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
                                        (ngit-seq-read repo "rebase-merge/done"))))
       (when (cdr read)
-        ;; git has trimmed the lines of the file by now.
-        (ngit-rebase-write
-         repo "git-rebase-todo"
-         (replace-regexp-in-string
-          "[ \t]+$" "" (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")))
+        ;; Keep the editor's bytes on an invalid todo, including trailing
+        ;; blanks.  Git trims them for parsing but leaves the file editable.
         (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
       ;; The list stays as typed while commits are missing from it.
       (when (ngit-rebase-todo-missing

@@ -1495,7 +1495,8 @@ TODO is the list as it was before LINE was taken from it."
         (verbose nil) (stat (ngit-config-bool repo "rebase.stat" nil))
         (strategy nil) (xopts nil) (ignore-space nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
-        (interactive nil) (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
+        (interactive nil) (rebase-merges 'config) (rebase-merges-seen nil)
+        (autosquash 'config) (update-refs 'config) (reschedule 'config))
     (while args
       (setq args (ngit--short-options args "rebase" "qvnfmi" "sXx" '((?r . "--rebase-merges"))))
       (let ((arg (pop args)))
@@ -1515,6 +1516,7 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--no-reschedule-failed-exec") (setq reschedule nil))
               ((or (equal arg "--rebase-merges") (string-prefix-p "-r" arg)
                    (string-prefix-p "--rebase-merges=" arg))
+               (setq rebase-merges-seen t)
                (let ((value (cond ((string-prefix-p "--" arg) (substring arg (min 16 (length arg))))
                                   (t (substring arg 2)))))
                  (when (equal arg "--rebase-merges=")
@@ -1785,7 +1787,7 @@ TODO is the list as it was before LINE was taken from it."
                 (lambda ()
                   (when squash-onto
                     (ngit-rebase-write repo "squash-onto" (concat squash-onto "\n")))
-                  (when quiet (ngit-rebase-write repo "quiet" (if (or interactive execs rebase-merges (eq empty 'stop)) "" "t\n")))
+                  (when quiet (ngit-rebase-write repo "quiet" (if (or interactive execs rebase-merges rebase-merges-seen (eq empty 'stop)) "" "t\n")))
                   (when verbose (ngit-rebase-write repo "verbose" ""))
                   (when signoff (ngit-rebase-write repo "signoff" "--signoff\n"))
                   (when cdate (ngit-rebase-write repo "cdate_is_adate" ""))
