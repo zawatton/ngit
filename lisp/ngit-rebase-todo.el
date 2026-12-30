@@ -31,24 +31,33 @@
     (string-match "\\`\\([^ \t]*\\)[ \t]*\\(.*\\)\\'" rest)
     (list flag (match-string 1 rest) (match-string 2 rest))))
 
-(defun ngit-rebase-todo-subject (repo hex)
-  (let ((fmt (ngit-config-get repo "rebase.instructionformat")))
-    (if (member fmt '(nil ""))
-        (ngit--subject-of repo hex)
-      (require 'ngit-log)
-      ;; The walk has not read the commit a `reset' line names.
-      (let ((commit (ngit-commit hex)))
-        (ngit-parse-commit-object repo commit)
-        (ngit-format-user commit fmt nil)))))
+(defun ngit-rebase-todo-subject (repo hex &optional utf8)
+  "Return the subject of HEX as todo bytes.  Linear lists request UTF8."
+  (let* ((fmt (ngit-config-get repo "rebase.instructionformat"))
+         (format-subject (not (member fmt '(nil ""))))
+         (recode (and utf8 (not (ngit-i18n-utf8-p (ngit-i18n-target repo))))))
+    (ngit-refname-bytes
+     (if (not (or recode format-subject))
+         (ngit--subject-of repo hex)
+       (require 'ngit-log)
+       (let* ((ngit-i18n-target (if recode "UTF-8" ngit-i18n-target))
+              (commit (ngit-commit hex)))
+         ;; Leave the cached commit in the encoding the replay uses.
+         (when recode
+           (setq commit (copy-sequence commit))
+           (aset commit 10 nil))
+         (ngit-parse-commit-object repo commit)
+         (if format-subject (ngit-format-user commit fmt nil)
+           (ngit--subject (ngit--c-message commit))))))))
 
 (defun ngit-rebase-todo-generate (repo commits execs)
   "The todo lines, with full object names, for COMMITS."
   (let (out)
     (dolist (hex commits)
       (progn
-        (push (concat "pick " hex " " (ngit-rebase-todo-subject repo hex)
+        (push (concat "pick " hex " " (ngit-rebase-todo-subject repo hex t)
                       (if (equal (ngit-seq-tree repo hex) (ngit-seq-parent-tree repo hex))
-                          (concat " " (ngit-editor-comment repo) " empty") ""))
+                          (concat " " (ngit-refname-bytes (ngit-editor-comment repo)) " empty") ""))
               out)))
     (setq out (nreverse out))
     (when ngit-rebase-todo-autosquash
@@ -59,7 +68,7 @@
         (while out
           (push (pop out) result)
           (unless (and out (string-match-p "\\`\\(fixup\\|squash\\) " (car out)))
-            (dolist (command execs) (push (concat "exec " command) result))))
+            (dolist (command execs) (push (concat "exec " (ngit-refname-bytes command)) result))))
         (nreverse result)))))
 
 (defvar ngit-rebase-todo-autosquash nil)
@@ -83,11 +92,22 @@
                          (seq-find (lambda (g) (and (car g) (string-prefix-p text (car g)))) (reverse groups)))
                     (seq-find (lambda (g) (and (car g) (string-prefix-p text (cadr g)))) (reverse groups)))))
         (if target
-            (push (concat (cond ((equal kind "fixup") "fixup")
-                                ((equal kind "amend") "fixup -C")
-                                (t "squash"))
-                          (substring line 4))
-                  (cddr target))
+            (progn
+              ;; Autosquash uses the configured encoding for the target's
+              ;; subject, even when the original pick was written as UTF-8.
+              (unless (ngit-i18n-utf8-p (ngit-i18n-target repo))
+                (let* ((pick (last (cddr target)))
+                       (prefix (concat "pick " (car target) " "))
+                       (utf8 (concat prefix (ngit-rebase-todo-subject repo (car target) t))))
+                  (when (string-prefix-p utf8 (car pick))
+                    (setcar pick (concat prefix
+                                         (ngit-rebase-todo-subject repo (car target))
+                                         (substring (car pick) (length utf8)))))))
+              (push (concat (cond ((equal kind "fixup") "fixup")
+                                  ((equal kind "amend") "fixup -C")
+                                  (t "squash"))
+                            (substring line 4))
+                    (cddr target)))
           (push (list hex subject line) groups))))
     (apply #'append (mapcar (lambda (g) (reverse (cddr g))) (reverse groups)))))
 
@@ -117,7 +137,7 @@
      lines "")))
 
 (defun ngit-rebase-todo-comment (repo text)
-  (let ((comment (ngit-editor-comment repo)))
+  (let ((comment (ngit-refname-bytes (ngit-editor-comment repo))))
     (if (equal comment "#") text
       (mapconcat (lambda (line)
                    (if (string-prefix-p "#" line) (concat comment (substring line 1)) line))
@@ -153,11 +173,11 @@
 (defun ngit-rebase-todo-read (repo text done)
   "Parse the edited todo TEXT; DONE says whether a pick already happened.
 Return (LINES . BAD), BAD non-nil after the errors have been reported."
-  (let* ((comment (ngit-editor-comment repo))
+  (let* ((comment (ngit-refname-bytes (ngit-editor-comment repo)))
         (number 0) (lines nil) (bad nil)
         (all (ngit-rebase-todo-strip comment text))
-        ;; git keeps the blank lines of the list; only one with merges has them.
-        (merges (string-match-p "^[ \t]*\\(label\\|l\\|reset\\|t\\|merge\\|m\\)[ \t]" text)))
+        ;; Merge and update-ref groups carry their blank separators.
+        (merges (string-match-p "^[ \t]*\\(label\\|l\\|reset\\|t\\|merge\\|m\\|update-ref\\|u\\)[ \t]" text)))
     (dolist (raw all)
       (setq number (1+ number))
       (let ((line (string-trim-left (string-remove-suffix "\r" raw))))
@@ -238,10 +258,12 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
                (push (match-string 1 (cdr split)) out)))))
     (nreverse out)))
 
-(defun ngit-rebase-todo-line-subject (hex lines)
-  "The subject shown by the todo line of LINES naming HEX."
+(defun ngit-rebase-todo-line-subject (repo hex lines)
+  "The subject shown by the todo line of LINES naming HEX in REPO."
   (let ((line (seq-find (lambda (l) (string-search (concat " " hex) l)) lines)))
-    (substring line (min (length line) (+ (string-search hex line) (length hex) 1)))))
+    (if line
+        (substring line (min (length line) (+ (string-search hex line) (length hex) 1)))
+      (ngit--subject-of repo hex))))
 
 (defun ngit-rebase-todo-missing (repo old new)
   "Check for commits of OLD lines absent from NEW; non-nil stops the rebase."
@@ -259,7 +281,7 @@ Return (LINES . BAD), BAD non-nil after the errors have been reported."
        (concat "Warning: some commits may have been dropped accidentally.\n"
                "Dropped commits (newer to older):\n"
                (mapconcat (lambda (hex)
-                            (concat " - " (ngit-abbrev repo hex) " " (ngit-rebase-todo-line-subject hex old) "\n"))
+                            (concat " - " (ngit-abbrev repo hex) " " (ngit-rebase-todo-line-subject repo hex old) "\n"))
                           (reverse (delete-dups lost)) "")
                "To avoid this message, use \"drop\" to explicitly remove a commit.\n\n"
                "Use 'git config rebase.missingCommitsCheck' to change the level of warnings.\n"
@@ -327,11 +349,11 @@ and signal the exit."
 
 (defun ngit-rebase-todo-stop-before-start (repo onto onto-name lines)
   "Keep a rebase whose todo list needs editing, checked out at ONTO."
-  (setq ngit-rebase-todo-kept t)
   (when lines (ngit-rebase-write repo "dropped" ""))
   (let ((old (ngit-resolve-ref repo "HEAD")))
     (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo onto) "rebase-start")
     (ngit--reset-hard repo (ngit-seq-tree repo onto) onto)
+    (setq ngit-rebase-todo-kept t)
     (ngit--write-ref repo "ORIG_HEAD" (ngit-rebase-value repo "orig-head")
                      (ngit-resolve-ref repo "ORIG_HEAD") nil)
     (ngit--switch-write-head repo nil onto old
@@ -367,7 +389,7 @@ and signal the exit."
                  (if (and (car read) (not (cdr read)))
                      (concat (string-trim-right (ngit-rebase-todo-display repo (car read) full) "\n+") "\n")
                    (concat raw "\n"))))
-             (ngit-rebase-todo-strip (ngit-editor-comment repo) typed)
+             (ngit-rebase-todo-strip (ngit-refname-bytes (ngit-editor-comment repo)) typed)
              ""))
 
 (defun ngit-rebase-todo-edit (repo)
@@ -375,6 +397,7 @@ and signal the exit."
   (let* ((done (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/done")))
          (typed (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
          ;; git reports the bad lines before it opens the editor.
+         (typed (replace-regexp-in-string "[ \t]+$" "" typed))
          (checked (ngit-rebase-todo-read repo typed (ngit-seq-read repo "rebase-merge/done")))
          ;; A leading fixup is no reason to show the list as typed.
          (current (if (not (cdr checked)) checked
@@ -396,25 +419,20 @@ and signal the exit."
     (ngit--flush)
     (unless (= (ngit-rebase-todo-editor repo file) 0)
       (ngit--die-with 1 ""))
-    (let ((read (ngit-rebase-todo-read repo (replace-regexp-in-string
-                                             "[ \t]+$" ""
-                                             (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
-                                       (ngit-seq-read repo "rebase-merge/done"))))
+    (let* ((edited (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
+           (read (ngit-rebase-todo-read repo (replace-regexp-in-string "[ \t]+$" "" edited)
+                                      (ngit-seq-read repo "rebase-merge/done"))))
       (when (cdr read)
-        ;; git has trimmed the lines of the file by now.
-        (ngit-rebase-write
-         repo "git-rebase-todo"
-         (replace-regexp-in-string
-          "[ \t]+$" "" (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")))
         (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
-      ;; The list stays as typed while commits are missing from it.
       (when (ngit-rebase-todo-missing
-             repo (if (ngit-seq-read repo "rebase-merge/dropped")
+             repo (if (or (cdr checked) (ngit-seq-read repo "rebase-merge/dropped"))
                       (car (ngit-rebase-todo-read
                             repo (or (ngit-seq-read repo "rebase-merge/git-rebase-todo.backup") "") t))
                     old)
              (car read))
         (ngit-rebase-write repo "dropped" "")
+        (when (cdr checked)
+          (ngit-rebase-write repo "git-rebase-todo" (ngit-rebase-todo-reformat repo edited)))
         (ngit--die-with 1 ""))
       (ngit-seq-remove repo "rebase-merge/dropped")
       (ngit-rebase-todo-filter-refs repo (car read))
@@ -448,6 +466,8 @@ and signal the exit."
 (defvar ngit-commit-refusal-to-stderr)
 (defvar ngit-rebase-todo-fast-forwarded nil)
 
+(declare-function ngit-rebase-sign-args "ngit-sequencer" (repo))
+
 (defun ngit-rebase-todo-commit (repo action args)
   "Run `commit ARGS' for the todo command ACTION; return its status."
   (require 'ngit-commit)
@@ -456,7 +476,7 @@ and signal the exit."
   (let ((ngit-commit-forced-action (concat (ngit-rebase-action) " (" action ")"))
         (ngit-commit-refusal-to-stderr (member "-q" args)))
     (condition-case err
-        (let ((code (ngit-cmd-commit repo args)))
+        (let ((code (ngit-cmd-commit repo (append (ngit-rebase-sign-args repo) args))))
           (ngit--flush)
           (if (integerp code) code 0))
       (ngit-fatal
@@ -465,7 +485,7 @@ and signal the exit."
        1))))
 
 (defun ngit-rebase-todo-commented (repo text)
-  (let ((comment (ngit-editor-comment repo)))
+  (let ((comment (ngit-refname-bytes (ngit-editor-comment repo))))
     (mapconcat (lambda (line) (if (equal line "") comment (concat comment " " line)))
                (split-string (string-trim-right text "\n+") "\n") "\n")))
 
@@ -484,7 +504,7 @@ and signal the exit."
 
 (defun ngit-rebase-todo-squash-message (repo command flag hex)
   "Add HEX to the message of the current fixup chain; return the text."
-  (let* ((comment (ngit-editor-comment repo))
+  (let* ((comment (ngit-refname-bytes (ngit-editor-comment repo)))
          ;; The messages a given up chain left behind are not continued.
          (previous (if (member (ngit-seq-read repo "rebase-merge/current-fixups") '(nil ""))
                        (progn (ngit-seq-remove repo "rebase-merge/message-fixup") nil)
@@ -548,6 +568,8 @@ and signal the exit."
       (setq text (concat comment (format " This is a combination of %d commits.\n" n)
                          (substring text (1+ (string-search "\n" text))))))
      (ngit-rebase-write repo "message-squash" text)
+     (when ngit-rebase-keep-base
+       (ngit--merge-write repo "SQUASH_MSG" text))
      (when (or (equal command "squash") (equal flag "-c")
                (seq-some (lambda (l) (string-prefix-p "squash " l)) chain))
        (ngit-seq-remove repo "rebase-merge/message-fixup"))
@@ -598,9 +620,11 @@ and signal the exit."
         (ngit-seq-remove repo (car file))))
     ;; A commit made at --continue ends the chain so far.
     (when (and (= status 0) (or final continued))
-      (dolist (name (if final '("message-squash" "message-fixup" "current-fixups")
+      (dolist (name (if (and final (not continued))
+                        '("message-squash" "message-fixup" "current-fixups")
                       '("current-fixups")))
-        (ngit-seq-remove repo (concat "rebase-merge/" name))))
+        (ngit-seq-remove repo (concat "rebase-merge/" name)))
+      (ngit-seq-remove repo "SQUASH_MSG"))
     status))
 
 (defun ngit-rebase-todo-save-stop (repo hex)
@@ -619,13 +643,7 @@ and signal the exit."
     (require 'ngit-format-patch-mail)
     (ngit-rebase-write repo "message"
                        (ngit-patch-mail-signoff repo (ngit-seq-read repo "rebase-merge/message"))))
-  (let ((ngit--out nil))
-    (dolist (change (and (ngit-commit-parents repo hex)
-                         (ngit-diff-trees repo (ngit-seq-parent-tree repo hex)
-                                          (ngit-seq-tree repo hex))))
-      (unless (string-search "/" (aref change 0))
-        (ngit--emit-patch repo change 3)))
-    (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out)))))
+  (ngit-rebase-write-stop-patch repo hex))
 
 (defun ngit-rebase-todo-step (repo line pick no-ff)
   "Run the todo LINE; return 0 to go on, `stop' to stop, else the status."
@@ -659,16 +677,18 @@ and signal the exit."
         (ngit-rebase-write repo "author-script" (ngit-rebase-author-script (ngit--c-author c)))
         (cond
          (fixup
-          (let ((text (ngit-rebase-todo-squash-message repo command flag hex)))
+          (let ((text (ngit-rebase-todo-squash-message repo command flag hex))
+                (edited (not (ngit-seq-read repo "rebase-merge/message-fixup")))
+                (final (not (ngit-rebase-todo-next-fixup-p repo))))
+            (when (and edited final)
+              (ngit--merge-write repo "SQUASH_MSG" text))
             (setq status (ngit-seq-pick repo hex "cherry-pick"
                                         (append (list :squash text) pick) t))
             (when (= status 0)
-              ;; git keeps REBASE_HEAD after a chain that ran an editor.
-              (let ((edited (not (ngit-seq-read repo "rebase-merge/message-fixup"))))
-                (setq status (ngit-rebase-todo-fixup-commit repo)
-                      commit-failed (/= status 0))
-                (when (and (= status 0) edited (not (ngit-rebase-todo-next-fixup-p repo)))
-                  (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n")))))))
+              (setq status (ngit-rebase-todo-fixup-commit repo)
+                    commit-failed (/= status 0))
+              (when (and (= status 0) edited final)
+                (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))))))
          ((and (not no-ff) (ngit-rebase-in-place-p repo hex head))
           (ngit-rebase-fast-forward repo hex head)
           (setq ngit-rebase-todo-fast-forwarded t))
@@ -687,9 +707,6 @@ and signal the exit."
          ((/= status 0)
           (ngit-rebase-todo-save-stop repo hex)
           (ngit-rebase-write repo "message" (or (ngit-seq-read repo "MERGE_MSG") ""))
-          (when (and fixup (not (ngit-seq-read repo "rebase-merge/message-fixup"))
-                     (not (ngit-rebase-todo-next-fixup-p repo)))
-            (ngit--merge-write repo "SQUASH_MSG" (ngit-seq-read repo "rebase-merge/message-squash")))
           (when (and fixup (or commit-failed (aref (ngit-read-index repo) 9)
                                (not (ngit-seq-read repo "rebase-merge/message-fixup"))))
             (ngit-rebase-write repo "amend" (concat (ngit-resolve-ref repo "HEAD") "\n")))
@@ -816,7 +833,7 @@ and signal the exit."
                                    (ngit-list-refs repo "refs/heads/"))))
         (state "") (result nil)
         (busy (ngit-rebase-todo-busy-refs repo))
-        (comment (ngit-editor-comment repo)))
+        (comment (ngit-refname-bytes (ngit-editor-comment repo))))
     (while lines
       (let* ((line (pop lines))
              (hex (car (ngit-rebase-todo-hexes (list line)))))

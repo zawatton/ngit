@@ -16,11 +16,6 @@
 
 (autoload 'ngit--parse-rename-score "ngit-diff")
 
-(defun ngit-merge-strategy-check (command strategy)
-  "Refuse STRATEGY of COMMAND unless ngit merges as it does."
-  (unless (member strategy '(nil "ort" "recursive"))
-    (ngit--die "ngit: %s: unsupported merge strategy `%s'" command strategy)))
-
 (defun ngit-merge-xopts-call (command options strict function)
   "Call FUNCTION with the strategy OPTIONS of COMMAND in force.
 STRICT makes an unknown option fatal, as merge does; git's sequencer
@@ -28,7 +23,9 @@ ignores one."
   (let ((ngit-merge-favor ngit-merge-favor)
         (ngit-xdiff-algorithm ngit-xdiff-algorithm)
         (ngit-xdiff--whitespace-options ngit-xdiff--whitespace-options)
-        (ngit-merge-rename-minimum nil))
+        (ngit-merge-rename-minimum nil)
+        (ngit-merge-renormalize ngit-merge-renormalize)
+        (ngit-merge-subtree-prefix ngit-merge-subtree-prefix))
     (dolist (option options)
       (cond
        ((equal option "ours") (setq ngit-merge-favor 'ours))
@@ -50,9 +47,13 @@ ignores one."
               (and (match-string 1 option)
                    (ngit--parse-rename-score (match-string 1 option)))))
        ;; git's ort detects renames even under no-renames.
-       ((member option '("no-renames" "no-renormalize")) nil)
-       ((string-match-p "\\`\\(?:renormalize\\|subtree\\(?:=.*\\)?\\)\\'" option)
-        (ngit--die "ngit: %s: unsupported strategy option -X%s" command option))
+       ((equal option "no-renames") nil)
+       ((equal option "renormalize") (setq ngit-merge-renormalize t))
+       ((equal option "no-renormalize") (setq ngit-merge-renormalize nil))
+       ((member option '("subtree" "subtree="))
+        (setq ngit-merge-subtree-prefix t))
+       ((string-prefix-p "subtree=" option)
+        (setq ngit-merge-subtree-prefix (substring option 8)))
        (strict (ngit--die "fatal: unknown strategy option: -X%s" option))))
     (funcall function)))
 

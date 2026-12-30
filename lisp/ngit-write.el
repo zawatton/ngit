@@ -150,6 +150,11 @@ With MODE, set final permissions after writing, before the rename."
                                          ".mtimes")))))
                     (ngit--all-packs repo))))))
 
+(defvar ngit-write-track-objects nil
+  "Non-nil when the caller wants objects created by this write tracked.")
+(defvar ngit-write-created-objects nil
+  "Objects written while `ngit-write-track-objects' is non-nil.")
+
 (defun ngit-write-object (repo type data &optional dry-run force-loose)
   "Store DATA as a loose object of TYPE and return its binary name.
 DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
@@ -178,7 +183,7 @@ DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
              (dir (file-name-directory path))
              (tmp (concat dir "tmp_obj_" (number-to-string (emacs-pid))
                           "_" (number-to-string (random 1000000000))))
-             (owned nil))
+             (owned nil) (created nil))
         (if shared (ngit--make-shared-directory dir shared)
           (ngit-make-directory dir t))
         (unwind-protect
@@ -196,8 +201,10 @@ DRY-RUN only computes the name. FORCE-LOOSE is for retiring packed copies."
                 (set-file-modes tmp (ngit-native-creation-mode #o444)))
               (when shared (ngit--adjust-shared-permissions tmp shared))
               (ngit-rename-file tmp path t)
-              (setq owned nil))
+              (setq owned nil created t))
           (when (and owned (file-exists-p tmp)) (ngit-delete-file tmp)))
+        (when (and created ngit-write-track-objects)
+          (push (cons type bin) ngit-write-created-objects))
         (ngit-abbrev-forget)))
     bin))
 
@@ -428,7 +435,7 @@ cache_tree_invalidate_path); a subtree named exactly PATH is dropped."
           (if (string< (aref (aref entries mid) 0) key) (setq lo (1+ mid)) (setq h mid))))
       lo)))
 
-(defun ngit--ct-update (repo node entries lo hi base)
+(defun ngit--ct-update (repo node entries lo hi base omit-paths)
   "Bring NODE, the cache tree of directory BASE, up to date for ENTRIES
 from LO (git's update_one); write missing trees; return the number of
 entries it covers."
@@ -444,7 +451,7 @@ entries it covers."
               (setq i (1+ i))
             (let* ((sname (substring name blen slash))
                    (cnt (ngit--ct-update repo (ngit--ct-sub node sname t) entries i end
-                                         (substring name 0 (1+ slash)))))
+                                         (substring name 0 (1+ slash)) omit-paths)))
               (push (cons sname cnt) counts)
               (setq i (+ i cnt))))))
       (aset node 2 (seq-filter (lambda (s) (assoc (car s) counts)) (aref node 2)))
@@ -467,18 +474,21 @@ entries it covers."
                                 (format "%o" (aref e 2)))
                             " " (substring name blen) "\0" (aref e 1))
                     parts)))))
-      (aset node 1 (ngit-write-object repo "tree" (apply #'concat (nreverse parts))))
+      (aset node 1 (ngit-write-object repo "tree" (apply #'concat (nreverse parts))
+                                     (and omit-paths
+                                          (seq-some (lambda (path) (string-prefix-p base path)) omit-paths))))
       (aset node 0 (if invalid -1 (- end lo)))
       (- end lo))))
 
-(defun ngit-ct-update (repo root entries)
-  "Update cache tree ROOT for the vector ENTRIES; return the root tree name."
+(defun ngit-ct-update (repo root entries &optional omit-paths)
+  "Update ROOT for ENTRIES and return the root tree name.
+Hash trees covering OMIT-PATHS without storing those objects."
   (let ((n (length entries)) (i 0))
     (while (< i n)
       (when (> (aref (aref entries i) 3) 0)
         (ngit--die "error: '%s' is unmerged" (aref (aref entries i) 0)))
       (setq i (1+ i)))
-    (ngit--ct-update repo root entries 0 n "")
+    (ngit--ct-update repo root entries 0 n "" omit-paths)
     (aref root 1)))
 
 ;;;; Writing the index

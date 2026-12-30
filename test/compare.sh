@@ -420,6 +420,19 @@ case $1 in
     wrun "$r" 'git switch -q merged' revert -m 2 HEAD
     wrun "$r" 'git switch -q side' revert base..side
     wrun "$r" 'git switch -q side' revert -n base..side
+    for mode in drop keep stop; do
+      wrun "$r" 'git switch -q applied' cherry-pick "--empty=$mode" first
+      wrun "$r" '' revert "--empty=$mode" first
+    done
+    wrun "$r" 'git switch -q applied' cherry-pick --keep-redundant-commits first
+    wrun "$r" '' cherry-pick --cleanup=strip --strategy=recursive first
+    wrun "$r" '' cherry-pick --strategy=ngit-test-missing first
+    wrun "$r" '' cherry-pick --strategy=octopus first
+    wrun "$r" '' revert --strategy=ngit-test-missing HEAD
+    wrun "$r" '' revert --cleanup=strip --strategy=recursive HEAD
+    wrun "$r" 'git switch -q clean' cherry-pick -m 1 merged first
+    wrun "$r" 'git switch -q merged' revert -m 1 HEAD main
+    wrun "$r" 'git switch -q clean && printf "empty message\n" >nomsg && git add nomsg && git commit -q --allow-empty-message -m "" && git switch -q main' cherry-pick --allow-empty-message clean
     for action in cherry-pick revert; do
       for control in --abort --skip --quit --continue; do
         wrun "$r" '' "$action" "$control"

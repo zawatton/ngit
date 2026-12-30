@@ -732,15 +732,16 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
 (declare-function ngit-patch-mode-commit "ngit-patch-mode"
                   (repo args paths dry-run))
 
-(defun ngit-commit--read-log-file (file)
-  "Read commit log FILE, with Git's diagnostic on failure."
+(defun ngit-commit-read-log-file (file)
+  "Read a log message from FILE, or stdin for a dash."
   (if (equal file "-")
       (ngit-native-read-stdin)
-    (condition-case err
-        (ngit--read-file (expand-file-name file))
-      (file-error
-       (ngit--die "fatal: could not read log file '%s': %s"
-                  file (or (nth 2 err) "No such file or directory"))))))
+    (let* ((path (expand-file-name file))
+           (error (cond ((not (file-exists-p path)) "No such file or directory")
+                        ((file-directory-p path) "Is a directory")
+                        ((not (file-readable-p path)) "Permission denied"))))
+      (when error (ngit--die "fatal: could not read log file '%s': %s" file error))
+      (ngit--read-file path))))
 
 (defun ngit-cmd-commit (repo args)
   (unless (member "-h" args) (ngit-require-worktree repo))
@@ -1199,7 +1200,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                                            (squash
                                             (let* ((source-commit (or reuse (and amend "HEAD")))
                                                    (body (cond (messages (ngit--commit-message-args messages))
-                                                              (file (ngit-commit--read-log-file file))
+                                                              (file (ngit-commit-read-log-file file))
                                                               (reuse-data (ngit--message-body reuse-data))
                                                               ((and amend head)
                                                                (ngit--message-body head-data))))
@@ -1209,7 +1210,7 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
                                                 (concat "squash! " squash-subject
                                                         (if body (concat "\n\n" body) "\n")))))
                                            (messages (ngit--commit-message-args messages))
-                                           (file (ngit-commit--read-log-file file))
+                                           (file (ngit-commit-read-log-file file))
                                            (reuse-data (ngit--message-body reuse-data))
                                            ((and amend head) (ngit--message-body head-data))
                                            ((or merge-head pick-head revert-head)
@@ -1383,6 +1384,8 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
             (setq pos (+ pos more 1))))))
     bad))
 
+(defvar ngit-commit--silent-utf8-repair nil)
+
 (defun ngit-commit--verify-utf8 (text)
   "TEXT with the bytes that are no UTF-8 read as Latin 1, warning of them."
   (let ((pos 0) (out nil) bad)
@@ -1392,10 +1395,11 @@ A commit leaves MERGE_RR to rerere, which KEEP-RERERE asks for.
         (push (unibyte-string (+ #xc0 (ash c -6)) (+ #x80 (logand c 63))) out)
         (setq pos (1+ bad))))
     (if (null out) text
-      (ngit-native-write-stderr
-       (concat "Warning: commit message did not conform to UTF-8.\n"
-               "You may want to amend it after fixing the message, or set the config\n"
-               "variable i18n.commitEncoding to the encoding your project uses.\n"))
+      (unless ngit-commit--silent-utf8-repair
+        (ngit-native-write-stderr
+         (concat "Warning: commit message did not conform to UTF-8.\n"
+                 "You may want to amend it after fixing the message, or set the config\n"
+                 "variable i18n.commitEncoding to the encoding your project uses.\n")))
       (apply #'concat (nreverse (cons (substring text pos) out))))))
 
 (defun ngit-commit--mergetags (repo parsed original-merge-head parents)

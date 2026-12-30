@@ -16,15 +16,15 @@
 
 (declare-function ngit-sparse-leave "ngit-sparse" (paths))
 
+(defvar ngit-octopus-resolve-dry-run nil)
+(defvar ngit-octopus-resolve-read-tree-options nil)
+
 (defvar ngit-octopus--written nil
   "Paths whose content the script merged and wrote to the work tree.
 In a sparse checkout git leaves them there whatever the patterns say.")
 
 (declare-function ngit--in-merge-bases "ngit-branch" (repo commit reference))
 (declare-function ngit-merge-base--octopus "ngit-merge-base" (repo commits))
-
-(defvar ngit-merge-octopus-one-head nil
-  "Non-nil when `rebase --rebase-merges' may run the octopus strategy on one head.")
 
 (defun ngit-octopus-reduce (repo head heads)
   "Drop duplicate and contained members of HEADS, a list of [NAME HEX].
@@ -218,7 +218,7 @@ STRATEGY is the one asked for, or nil."
     (let ((reduced (ngit-octopus-reduce repo head heads)))
       (when (and (= (length (car reduced)) 1) (member strategy '("octopus" "resolve" "subtree"))
                  ;; A rebased merge one of whose parents another contains.
-                 (not (and ngit-merge-octopus-one-head (equal strategy "octopus"))))
+                 (not ngit-merge-octopus-one-head))
         (ngit--die "ngit: merge -s %s with one head is not supported" strategy))
       (list (car reduced) (cdr reduced)
             (if (equal names '("FETCH_HEAD"))
@@ -242,6 +242,9 @@ fmt-merge-msg leaves out those another one or HEAD contains, but not HEAD."
           (car (ngit-octopus-reduce
                 repo nil (mapcar (lambda (p) (vector nil p)) parents)))))
 
+(declare-function ngit-seq-strategy-exec "ngit-sequencer-strategy"
+                  (repo program options bases head others))
+
 (defun ngit-octopus-command (repo head reduced options)
   "Merge the heads of REDUCED, from `ngit-octopus-heads', into HEAD.
 OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
@@ -252,6 +255,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
          (quiet (plist-get options :quiet))
          (squash (plist-get options :squash))
          (strategy (or (plist-get options :strategy) "octopus"))
+         (external (plist-get options :external))
          (action (plist-get options :action))
          (ours (ngit--switch-tree repo head)))
     (ngit-hook-setenv "GIT_REFLOG_ACTION" action)
@@ -282,8 +286,10 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
      (t
       (ngit-ident repo "COMMITTER")
       (unless (plist-get options :no-commit) (ngit-ident repo "AUTHOR"))
-      (when (and (not (member strategy '("octopus" "ours")))
-                 (or (cdr heads) (member strategy '("resolve" "subtree"))))
+      (when (and (not external) (not (member strategy '("octopus" "ours")))
+                 (or (cdr heads)
+                     (and (member strategy '("resolve" "subtree"))
+                          (not ngit-merge-octopus-one-head))))
         (unless (equal strategy "resolve")
           (ngit-native-write-stderr "error: Not handling anything other than two heads merge.\n"))
         (ngit--die-with 2 "Merge with strategy %s failed." strategy))
@@ -295,32 +301,86 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                       (plist-get options :cleanup) (plist-get options :edit)
                       (plist-get options :into-name)
                       (mapcar (lambda (h) (aref h 0)) (nth 2 reduced)) t))
-            tree conflicts failed
+            tree conflicts failed description
             ;; git saves the local changes before any strategy and puts
             ;; them back through reset and stash apply when it gives up.
             (snapshot (ngit--merge-save-state repo head ours (ngit-diff-tree-index repo ours))))
-        (if (equal strategy "ours")
+        (cond
+         (external
+          (let* ((bases (mapcar (lambda (commit) (ngit--c-hex commit))
+                                (ngit-merge-bases repo (ngit-commit head)
+                                                  (mapcar #'ngit-commit remotes))))
+                 (status (ngit-seq-strategy-exec repo external (plist-get options :xopts)
+                                                bases "HEAD" remotes)))
+            (cond
+             ((= status 0)
+              (setq tree (ngit-ct-update repo (ngit-ct-new) (ngit-index-entries repo))))
+             ((= status 1)
+              (setq failed t
+                    conflicts (delete-dups
+                               (mapcar (lambda (entry) (aref entry 0))
+                                       (seq-filter (lambda (entry) (> (aref entry 3) 0))
+                                                   (ngit-index-entries repo))))))
+             (t
+              (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
+              (unless snapshot (ngit-octopus--leave-written repo ours))
+              (ngit--die-with 2 "Merge with strategy %s failed." strategy)))))
+         ((equal strategy "ours")
             (progn
               (when (ngit-diff-tree-index repo ours)
                 (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
                 (ngit--die-with 2 "Merge with strategy ours failed."))
-              (setq tree (ngit-unhex (ngit-hex ours))))
-          (let ((result (ngit-octopus-merge repo head remotes
-                                            (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads))))
+              (setq tree (ngit-unhex (ngit-hex ours)))))
+         ((equal strategy "subtree")
+          (let* ((remote (car remotes))
+                 (ngit-merge-subtree-prefix t)
+                 (ngit-merge-legacy-messages t)
+                 (ngit-merge-recursive-order t)
+                 (ngit-merge-write-conflict-tree nil)
+                 (xopts (plist-get options :xopts))
+                 (merge (lambda ()
+                          (ngit-merge-trees repo (ngit-merge-base-tree repo head remote)
+                                            ours (ngit--switch-tree repo remote)
+                                            "HEAD" remote)))
+                 (result (if xopts
+                             (ngit-merge-xopts-call "merge" xopts t merge)
+                           (funcall merge))))
+            (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours quiet)
+            (setq tree (plist-get result :tree)
+                  conflicts (plist-get result :conflicts)
+                  failed (or (plist-get result :conflicted) conflicts))))
+         (t
+          (let* ((ngit-merge-resolve-strategy (equal strategy "resolve"))
+                 (xopts (plist-get options :xopts))
+                 (resolve-options (and ngit-merge-resolve-strategy xopts
+                                       (ngit-read-tree-resolve-options xopts)))
+                 (ngit-octopus-resolve-dry-run (and (listp resolve-options)
+                                                   (alist-get 'dry resolve-options)))
+                 (ngit-octopus-resolve-read-tree-options
+                  (and (listp resolve-options)
+                       (or (alist-get 'output resolve-options) (alist-get 'debug resolve-options))
+                       xopts))
+                 (result (if (eq resolve-options :invalid)
+                             '(2)
+                           (ngit-octopus-merge repo head remotes
+                                               (mapcar (lambda (h) (ngit-refname-text (aref h 0))) heads)))))
             (when (= (car result) 2)
               (when snapshot (ngit-worktree-replay-merge-stash repo ours snapshot))
               ;; Putting saved changes back takes them out again.
               (unless snapshot (ngit-octopus--leave-written repo ours))
-              (ngit--die-with 2 "Merge with strategy octopus failed."))
+              (ngit--die-with 2 "Merge with strategy %s failed." strategy))
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
-                  failed (= (car result) 1))))
+                  failed (= (car result) 1)
+                  description (plist-get (cdr result) :description)))))
         (let* ((ngit-merge--drop-head (and (nth 1 reduced) (not (eq ff 'no))))
                (objects (mapcar (lambda (h) (aref h 3)) heads))
                (tags (seq-remove (lambda (oid) (member oid remotes)) objects)))
           (ngit--merge-conclude
-           repo head remotes tree conflicts failed message ours
-           (append (list :strategy strategy :no-ff (eq ff 'no)
+           repo head remotes tree conflicts failed
+           (if (and failed ngit-merge-octopus-one-head) (concat message "\n") message)
+           ours
+           (append (list :strategy strategy :no-ff (eq ff 'no) :description description
                          :merge-objects objects :tag-objects tags)
                    options))))))))
 
@@ -493,8 +553,8 @@ says that the script fails without writing the file."
 
 (defun ngit-octopus--run (repo head remotes names)
   "Merge REMOTES, called NAMES, into HEAD.
-Return (STATUS TABLE UNMERGED IMAGE CONFLICTS); STATUS is 0, 1 for conflicts
-in the last head or 2 when the strategy gives up."
+Return (STATUS TABLE UNMERGED IMAGE CONFLICTS DESCRIPTION). STATUS is 0,
+1 for conflicts in the last head or 2 when the strategy gives up."
   (let* ((index (ngit-read-index repo))
          (tables (lambda (hex) (ngit-octopus--table
                                 (ngit-merge-tree-entries repo (ngit--switch-tree repo hex)))))
@@ -509,6 +569,20 @@ in the last head or 2 when the strategy gives up."
        (throw 'ngit-octopus 2))
      (let ((common (mapcar (lambda (c) (ngit--c-hex c))
                            (ngit-merge-bases repo (ngit-commit remote) (mapcar #'ngit-commit tips)))))
+       (when (and ngit-merge-octopus-one-head (not (cdr remotes))
+                  (car common) (not (cdr common)) (not (member remote common)))
+         (ngit--emit "Trying really trivial in-index merge...\n")
+         (let ((step (ngit-octopus--aggressive table (mapcar tables common)
+                                               (funcall tables remote))))
+           (if (cdr step)
+               (progn
+                 (ngit--emit "Nope.\n")
+                 (ngit-native-write-stderr "error: Merge requires file-level merging\n")
+                 (unless ngit-merge-resolve-strategy
+                   (throw 'ngit-octopus 2)))
+             (ngit-octopus--check repo index original (car step) nil)
+             (ngit--emit "Wonderful.\n")
+             (throw 'ngit-octopus (list 0 (car step) nil nil nil "In-index merge")))))
        (cond
         ((not common)
          (ngit-native-write-stderr (format "Unable to find common commit with %s\n" name))
@@ -521,16 +595,26 @@ in the last head or 2 when the strategy gives up."
          (setq ngit-octopus--written nil))
         (t
          (setq ff nil)
-         (ngit--emit "Trying simple merge with " name "\n")
-         (let* ((step (ngit-octopus--aggressive
-                       table (mapcar tables common) (funcall tables remote))))
+         (when (and ngit-octopus-resolve-read-tree-options
+                    (/= 0 (ngit-read-tree-resolve-output
+                           repo ngit-octopus-resolve-read-tree-options (car common) head remote)))
+           (throw 'ngit-octopus 2))
+         (if ngit-merge-resolve-strategy
+             (ngit--emit "Trying simple merge.\n")
+           (ngit--emit "Trying simple merge with " name "\n"))
+         (let* ((step (if (or ngit-octopus-resolve-dry-run ngit-octopus-resolve-read-tree-options)
+                          (list table)
+                        (ngit-octopus--aggressive
+                         table (mapcar tables common) (funcall tables remote)))))
            (setq table (car step) unmerged (cdr step))
            (ngit-octopus--check repo index original table unmerged)
            ;; This round's read-tree takes the files of earlier rounds out
            ;; of a sparse checkout again.
            (setq ngit-octopus--written nil)
            (when unmerged
-             (ngit--emit "Simple merge did not work, trying automatic merge.\n")
+             (ngit--emit (if ngit-merge-resolve-strategy
+                             "Simple merge failed, trying Automatic merge.\n"
+                           "Simple merge did not work, trying automatic merge.\n"))
              (let (left)
                (setq image nil)
                (dolist (u unmerged)
@@ -551,7 +635,7 @@ in the last head or 2 when the strategy gives up."
                  (ngit-native-write-stderr "fatal: merge program failed\n")
                  (setq failed t)))))
          (setq tips (append tips (list remote)))))))
-    (list (if failed 1 0) table unmerged image (nreverse conflicts))))
+    (list (if failed 1 0) table unmerged image (nreverse conflicts) nil)))
 
 (defun ngit-octopus--leave-written (repo tree)
   "After giving up, restore from TREE the sparse files the script had written."
@@ -577,7 +661,7 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
       (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names)))
       (if (eq result 2)
           (cons 2 nil)
-        (pcase-let* ((`(,status ,table ,unmerged ,image ,conflicts) result)
+        (pcase-let* ((`(,status ,table ,unmerged ,image ,conflicts ,description) result)
                      (entries (ngit-octopus--index table unmerged))
                      (merged (ngit-octopus--index table nil))
                      (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
@@ -590,7 +674,7 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
                                        :conflicts (mapcar #'car unmerged))
                             head-tree)
           (cons status (list :tree tree :conflicts (mapcar #'car unmerged)
-                             :failed conflicts))))))))
+                             :failed conflicts :description description))))))))
 
 (provide 'ngit-merge-octopus)
 

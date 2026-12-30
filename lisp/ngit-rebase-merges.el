@@ -7,6 +7,7 @@
 ;;; Code:
 
 (defvar ngit-merge-octopus-one-head)
+(defvar ngit-commit--silent-utf8-repair)
 
 (require 'ngit-sequencer)
 (require 'ngit-rebase-todo)
@@ -17,7 +18,7 @@
 (defun ngit-rebase-merges--trim-label (repo subject max)
   "SUBJECT as git makes a label of it, below MAX bytes."
   (ignore repo)
-  (let* ((bytes (if (multibyte-string-p subject) (encode-coding-string subject 'utf-8) subject))
+  (let* ((bytes (ngit-refname-bytes subject))
          (size (length bytes)) (i 0) (out "") (full nil))
     (while (and (< i size) (not full))
       (let* ((byte (aref bytes i))
@@ -36,7 +37,7 @@
          ((and (> (length out) 0) (/= (aref out (1- (length out))) ?-))
           (setq out (concat out (unibyte-string ?-)))))
         (setq i end)))
-    (decode-coding-string out 'utf-8)))
+    out))
 
 (defun ngit-rebase-merges--label (repo hex name labels used max)
   "Label the commit HEX with NAME, or with its short name when NAME is nil.
@@ -74,7 +75,7 @@ LABELS maps commits to labels and USED holds the labels given."
 Only those of KEPT are picked or merged.  BASE is the merge base the list
 calls `onto', ROOT-ONTO is non-nil for `--root' with `--onto', COUSINS for
 rebase-cousins."
-  (let* ((comment (ngit-editor-comment repo))
+  (let* ((comment (ngit-refname-bytes (ngit-editor-comment repo)))
          (max (let ((v (ngit-config-get repo "rebase.maxlabellength")))
                 (if v (string-to-number v) 234)))
          (labels (make-hash-table :test 'equal))
@@ -147,12 +148,12 @@ rebase-cousins."
       (let (result pending)
         (dolist (line out)
           (when (and pending (not (string-match-p "\\`\\(fixup\\|squash\\) " line)))
-            (dolist (command execs) (push (concat "exec " command) result))
+            (dolist (command execs) (push (concat "exec " (ngit-refname-bytes command)) result))
             (setq pending nil))
           (push line result)
           (when (string-match-p "\\`\\(pick\\|merge\\) " line) (setq pending t)))
         (when pending
-          (dolist (command execs) (push (concat "exec " command) result)))
+          (dolist (command execs) (push (concat "exec " (ngit-refname-bytes command)) result)))
         (nreverse result)))))
 
 ;;; The commands.
@@ -214,35 +215,50 @@ rebase-cousins."
       (ngit-rebase-merges--move repo target head message))
     0))
 
-(defun ngit-rebase-merges--commit (repo action args)
-  "Commit the merge with the author of the commit it redoes."
-  (require 'ngit-commit)
+(defun ngit-rebase-merges--with-author (repo operation)
+  "Use the original merge author and the rebase date options in OPERATION."
   (require 'ngit-hook)
   (let* ((script (ngit-seq-read repo "rebase-merge/author-script"))
          (names '("GIT_AUTHOR_NAME" "GIT_AUTHOR_EMAIL" "GIT_AUTHOR_DATE"))
-         (saved (mapcar (lambda (name) (cons name (getenv name))) names)))
-    (ngit--flush)
-    (aset repo 4 nil)
+         (saved (mapcar (lambda (name) (cons name (getenv name)))
+                        (cons "GIT_COMMITTER_DATE" names))))
     (unwind-protect
         (progn
           (when script
             (dolist (name names)
               (when (string-match (concat name "='\\(\\(?:[^']\\|'\\\\''\\)*\\)'") script)
                 (ngit-hook-setenv name (string-replace "'\\''" "'" (match-string 1 script))))))
-          (let ((ngit-commit-forced-action action))
-            (condition-case err
-                (let ((code (ngit-cmd-commit repo args)))
-                  (ngit--flush)
-                  ;; git's merge leaves no message when nothing was to be done.
-                (when (member code '(nil 0))
-                  (ngit-seq-remove repo "MERGE_MSG"))
-                (if (integerp code) code 0))
-              (ngit-fatal
-               (unless (equal (cadr err) "")
-                 (ngit-native-write-stderr (concat (cadr err) "\n")))
-               1))))
+          (when (ngit-rebase-value repo "ignore_date")
+            (ngit-hook-setenv "GIT_AUTHOR_DATE"
+                              (concat "@" (format-time-string "%s %z"))))
+          (when (ngit-rebase-value repo "cdate_is_adate")
+            (let ((author-date (getenv "GIT_AUTHOR_DATE")))
+              (when author-date (ngit-hook-setenv "GIT_COMMITTER_DATE" author-date))))
+          (funcall operation))
       (dolist (entry saved)
         (ngit-hook-setenv (car entry) (cdr entry))))))
+
+(declare-function ngit-rebase-sign-args "ngit-sequencer" (repo))
+
+(defun ngit-rebase-merges--commit (repo action args)
+  "Commit the merge with the author of the commit it redoes."
+  (require 'ngit-commit)
+  (ngit--flush)
+  (aset repo 4 nil)
+  (ngit-rebase-merges--with-author
+   repo
+   (lambda ()
+     (let ((ngit-commit-forced-action action)
+           (ngit-commit--silent-utf8-repair (and (member "-q" args) (member "-F" args))))
+       (condition-case err
+           (let ((code (ngit-cmd-commit repo (append (ngit-rebase-sign-args repo) args))))
+             (ngit--flush)
+             (when (member code '(nil 0)) (ngit-seq-remove repo "MERGE_MSG"))
+             (if (integerp code) code 0))
+         (ngit-fatal
+          (unless (equal (cadr err) "")
+            (ngit-native-write-stderr (concat (cadr err) "\n")))
+          1))))))
 
 (defun ngit-rebase-merges--parse (rest)
   "Return (FLAG HEX NAMES ONELINE) of the arguments REST of `merge'."
@@ -255,19 +271,13 @@ rebase-cousins."
         (setq oneline (substring rest (match-end 0)) rest (substring rest 0 (match-beginning 0))))
       (list flag hex (split-string rest "[ \t]+" t) oneline))))
 
-(defun ngit-rebase-merges--fail (repo hex rest)
+(defun ngit-rebase-merges--fail (repo hex rest &optional message)
   "Keep the stop at the merge of HEX whose arguments are REST."
   (when hex
     (ngit-rebase-write repo "stopped-sha" (concat hex "\n"))
     (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))
-    (let ((ngit--out nil))
-      ;; As git: a merge has no patch.
-      (dolist (change (and (not (cdr (ngit-commit-parents repo hex)))
-                           (ngit-diff-trees repo (ngit-seq-parent-tree repo hex) (ngit-seq-tree repo hex))))
-        (unless (string-search "/" (aref change 0))
-          (ngit--emit-patch repo change 3)))
-      (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out)))))
-  (ngit-rebase-write repo "message" (or (ngit-seq-read repo "MERGE_MSG") ""))
+    (ngit-rebase-write-stop-patch repo hex))
+  (ngit-rebase-write repo "message" (or message (ngit-seq-read repo "MERGE_MSG") ""))
   (ngit--flush)
   (ngit-native-write-stderr
    (concat "Could not " (if hex (concat "apply " (ngit-abbrev repo hex) "... ") "merge ") rest "\n"))
@@ -281,8 +291,8 @@ rebase-cousins."
          (heads (mapcar (lambda (name) (ngit-rebase-merges--resolve repo name t)) names))
          (ids (mapcar #'car heads))
          (commit (and hex (ngit-seq-commit-object repo hex)))
-         (xopts (ngit-seq-read repo "rebase-merge/strategy_opts"))
-         (strategy (and xopts (ngit-seq-read repo "rebase-merge/strategy")))
+         (xopts (plist-get opts :xopts))
+         (strategy (plist-get opts :strategy))
          (text (concat (if hex (substring rest (1+ (string-search " " rest (1+ (string-search " " rest))))) rest))))
     (unless heads (ngit--die-with 1 "error: nothing to merge: '%s'" rest))
     (if (ngit-rebase-onto-root-p repo head)
@@ -292,40 +302,44 @@ rebase-cousins."
           (ngit-rebase-merges--move repo (car ids) head (concat (ngit-rebase-action) ": fast-forward"))
           (when hex (ngit-rebase-todo-rewritten repo hex))
           0)
-      (when commit
-        (ngit-rebase-write repo "author-script" (ngit-rebase-author-script (ngit--c-author commit))))
-      ;; git leaves the message behind whichever way the merge goes.
-      (ngit--merge-write
-       repo "MERGE_MSG"
-       (cond (commit (ngit--c-message commit))
-             ((and oneline (not (equal oneline ""))) oneline)
-             (t (concat "Merge " (if (cdr names) "branches" "branch") " '"
-                        (string-join names " ") "'"))))
-      (cond
-       ((and commit (not no-ff)
-             (equal (ngit-commit-parents repo hex) (cons head ids)))
-        (ngit-rebase-fast-forward repo hex head)
-        (ngit-seq-remove repo "MERGE_MSG")
-        (let ((status (if (equal flag "-c")
-                          (ngit-rebase-merges--commit
-                           repo (or ngit-rebase-reflog-prefix (ngit-rebase-action))
-                           '("--amend" "--allow-empty" "-e"))
-                        0)))
-          (when (= status 0) (ngit-rebase-todo-rewritten repo hex))
-          status))
-       ((and (not (cdr ids)) (ngit--in-merge-bases repo (ngit-commit (car ids)) (ngit-commit head)))
-        (when hex
-          (ngit-rebase-todo-rewritten repo hex))
-        0)
-       (t
-        (let ((status
-               (if (or xopts (cdr ids))
-                   (ngit-rebase-merges--external repo (if commit flag "-c") ids strategy)
-                 (ngit-rebase-merges--ort repo (if commit flag "-c") (car heads) head opts))))
-          ;; git counts the commit as rewritten even when the merge stops.
-          (when hex (ngit-rebase-todo-rewritten repo hex))
-          (cond ((= status 0) 0)
-                (t (ngit-rebase-merges--fail repo hex text)))))))))
+      (ngit-rebase-write repo "author-script"
+                         (ngit-rebase-author-script
+                          (if commit (ngit--c-author commit) (ngit-ident repo "AUTHOR"))))
+      (let ((message
+             (cond (commit (ngit--c-message commit))
+                   ((and oneline (not (equal oneline ""))) oneline)
+                   (t (concat "Merge " (if (cdr names) "branches" "branch") " '"
+                              (string-join names " ") "'"))))
+            (external (or xopts (cdr ids)
+                          (and strategy
+                               (not (member strategy '("ort" "recursive")))))))
+        (ngit--merge-write repo "MERGE_MSG" message)
+        (cond
+         ((and commit (not no-ff)
+               (equal (ngit-commit-parents repo hex) (cons head ids)))
+          (ngit-rebase-fast-forward repo hex head)
+          (ngit-seq-remove repo "MERGE_MSG")
+          (let ((status (if (equal flag "-c")
+                            (ngit-rebase-merges--commit
+                             repo (or ngit-rebase-reflog-prefix (ngit-rebase-action))
+                             '("--amend" "--allow-empty" "-e"))
+                          0)))
+            (when (= status 0) (ngit-rebase-todo-rewritten repo hex))
+            status))
+         ((and (not external) (not (cdr ids))
+               (ngit--in-merge-bases repo (ngit-commit (car ids)) (ngit-commit head)))
+          (when hex
+            (ngit-rebase-todo-rewritten repo hex))
+          0)
+         (t
+          (let ((status
+                 (if external
+                     (ngit-rebase-merges--external repo (if commit flag "-c") ids strategy xopts)
+                   (ngit-rebase-merges--ort repo (if commit flag "-c") (car heads) head opts))))
+            ;; git counts the commit as rewritten even when the merge stops.
+            (when hex (ngit-rebase-todo-rewritten repo hex))
+            (cond ((= status 0) 0)
+                  (t (ngit-rebase-merges--fail repo hex text (and external message)))))))))))
 
 (defun ngit-rebase-merges--ort (repo flag other head opts)
   "Merge the commit of OTHER, (HEX . NAME), into HEAD."
@@ -333,6 +347,7 @@ rebase-cousins."
   (let* ((hex (car other))
          (ours (ngit-seq-tree repo head))
          (xopts (plist-get opts :xopts))
+         (recursive (equal (plist-get opts :strategy) "recursive"))
          (merge (lambda ()
                   (ngit-merge-trees repo (ngit-merge-base-tree repo head hex) ours
                                     (ngit-seq-tree repo hex) "HEAD" (cdr other))))
@@ -344,14 +359,15 @@ rebase-cousins."
     (ngit--merge-write repo "MERGE_HEAD" hex)
     (ngit--merge-write repo "MERGE_MODE" "no-ff")
     (condition-case err
-        (ngit-merge-apply repo result ours 'rebase)
+        (ngit-merge-apply repo result ours
+                          (and (or recursive (ngit-rebase-value repo "quiet")) 'rebase))
       (ngit-fatal (ngit-seq-remove repo "MERGE_MSG")
                   (signal (car err)
                           (cons (concat (cadr err) "\nerror: could not even attempt to merge '"
                                         (string-remove-prefix "refs/rewritten/" (cdr other)) "'")
                                 (cddr err)))))
     ;; git's recursive strategy leaves no AUTO_MERGE.
-    (when (equal (ngit-seq-read repo "rebase-merge/strategy") "recursive\n")
+    (when recursive
       (ngit-seq-remove repo "AUTO_MERGE"))
     (if (or (plist-get result :conflicted) (plist-get result :conflicts))
         (progn
@@ -384,19 +400,15 @@ rebase-cousins."
               amended)
           status)))))
 
-(defun ngit-rebase-merges--external (repo flag ids strategy)
+(defun ngit-rebase-merges--external (repo flag ids strategy xopts)
   "Merge IDS as `git merge' does, for an octopus or a named STRATEGY."
   (require 'ngit-merge)
-  (let ((xopts (ngit-seq-read repo "rebase-merge/strategy_opts"))
-        (args nil))
-    (setq args (append (list "-s" (if strategy (string-trim strategy) "octopus"))
-                       (and xopts
-                            (mapcan (lambda (x) (list "-X" (string-trim x "\"" "\"")))
-                                    (split-string xopts "[ \n]+" t)))
-                       (list (if (equal flag "-c") "--edit" "--no-edit")
-                             "--no-ff" "--no-log" "--no-stat"
-                             "-F" (ngit--merge-file repo "MERGE_MSG"))
-                       ids))
+  (let ((args (append (list "-s" (or strategy "octopus"))
+                      (mapcan (lambda (option) (list "-X" option)) xopts)
+                      (list (if (equal flag "-c") "--edit" "--no-edit")
+                            "--no-ff" "--no-log" "--no-stat"
+                            "-F" (ngit--merge-file repo "MERGE_MSG"))
+                      ids)))
     (ngit--flush)
     (aset repo 4 nil)
     ;; git runs a new process: what it sets does not outlast it.
@@ -405,7 +417,8 @@ rebase-cousins."
           (condition-case err
               (let ((code (progn (require 'ngit-merge-octopus)
                                  (let ((ngit-merge-octopus-one-head t))
-                                   (ngit-cmd-merge repo args)))))
+                                   (ngit-rebase-merges--with-author
+                                    repo (lambda () (ngit-cmd-merge repo args)))))))
                 (ngit--flush)
                 ;; git's merge leaves no message when nothing was to be done.
                 (when (member code '(nil 0))
@@ -426,10 +439,13 @@ rebase-cousins."
 
 (defun ngit-rebase-merges-continue (repo)
   "Commit the merge a stop left unfinished."
-  (when (/= (ngit-rebase-merges--commit
-             repo (concat (ngit-rebase-action) " (continue)") '("-e" "--allow-empty"))
-            0)
-    (ngit--die-with 1 "error: could not commit staged changes.")))
+  (let ((message (ngit--merge-file repo "rebase-merge/message")))
+    (when (/= (ngit-rebase-merges--commit
+               repo (concat (ngit-rebase-action) " (continue)")
+               (append '("-e" "--allow-empty")
+                       (when (file-exists-p message) (list "-F" message))))
+              0)
+      (ngit--die-with 1 "error: could not commit staged changes."))))
 
 (defun ngit-rebase-merges-cleanup (repo)
   "Delete the labels of the rebase."

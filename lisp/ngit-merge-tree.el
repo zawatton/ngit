@@ -7,7 +7,17 @@
 ;; A result carries the conflicted index and a stage-zero work-tree image;
 ;; the latter is also the tree recorded by AUTO_MERGE.
 
+(defvar ngit-merge-apply-backend nil)
+(defvar ngit-merge-legacy-messages nil)
+(defvar ngit-merge-resolve-strategy nil)
+(autoload 'ngit-octopus--temp-name "ngit-merge-octopus")
+
 ;;; Code:
+
+(defvar ngit-merge-suppress-auto-merging nil)
+(defvar ngit-merge-subtree-prefix nil)
+(defvar ngit-merge-write-conflict-tree t)
+(autoload 'ngit-merge-subtree-shift "ngit-merge-subtree")
 
 (require 'ngit-switch)
 (require 'ngit-merge-file)
@@ -85,15 +95,21 @@ prints them while it walks the entries backwards (git am).")
                             (ngit-merge--blob repo base) ""))
              (ours-data (ngit-merge--blob repo ours))
              (theirs-data (ngit-merge--blob repo theirs))
+             (labels (if ngit-merge-resolve-strategy
+                         (list (ngit-octopus--temp-name) (ngit-octopus--temp-name)
+                               (ngit-octopus--temp-name))
+                       (list ngit-merge-ancestor-label ours-label theirs-label)))
              (merged (ngit-ll-merge
-                      repo path base-data ours-data theirs-data
-                      (list ngit-merge-ancestor-label ours-label theirs-label)
+                      repo path base-data ours-data theirs-data labels
                       :favor ngit-merge-favor
                       :virtual (> depth 0)
                       :extra-marker (+ (* depth 2) ngit-merge-marker-extra))))
         (when (eq (car merged) 'binary)
-          (push (concat "warning: Cannot merge binary files: " path " ("
-                        ours-label " vs. " theirs-label ")") messages))
+          (if ngit-merge-resolve-strategy
+              (ngit-native-write-stderr
+               (format "error: Cannot merge binary files: %s\n" (nth 1 labels)))
+            (push (concat "warning: Cannot merge binary files: " path " ("
+                          ours-label " vs. " theirs-label ")") messages)))
         (when (or (eq (car merged) 'error) (null (cdr merged)))
           (signal 'ngit-merge-driver-failed (list path)))
         (setq bin (ngit-write-object repo "blob" (cdr merged)))
@@ -141,9 +157,15 @@ repository merely to replay a few unrelated paths."
 
 (defun ngit-merge-trees (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
-  (or (and (not virtual) (not ngit-merge-in-memory)
-           (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
-      (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual)))
+  (when ngit-merge-subtree-prefix
+    (setq base-tree (ngit-merge-subtree-shift repo ours-tree base-tree ngit-merge-subtree-prefix)
+          theirs-tree (ngit-merge-subtree-shift repo ours-tree theirs-tree ngit-merge-subtree-prefix)))
+  (let ((ngit-merge-renormalize (if (eq ngit-merge-renormalize 'config)
+                                    (ngit-config-bool repo "merge.renormalize" nil)
+                                  ngit-merge-renormalize)))
+    (or (and (not virtual) (not ngit-merge-in-memory)
+             (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
+        (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual))))
 
 (defun ngit-merge--full (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
@@ -249,18 +271,31 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                  (clean (nth 1 content)))
             (aset rec 4 (car content))
             (aset rec 5 (or (eq (aref rec 7) 'path-conflict) (not clean)))
-            (aset rec 6 (append (aref rec 6) (nth 2 content)))
-            (unless clean
+            (let ((conflict (unless clean
+                              (list (concat "CONFLICT (" (if b "content" "add/add")
+                                            "): Merge conflict in " path)))))
               (aset rec 6 (append (aref rec 6)
-                                  (list (concat "CONFLICT (" (if b "content" "add/add")
-                                                "): Merge conflict in " path)))))))
+                                  (if (and (not b) ngit-merge-recursive-order)
+                                      (append conflict (nth 2 content))
+                                    (append (nth 2 content) conflict)))))))
+         ((and ngit-merge-renormalize b (not (and o th))
+               (let ((remaining (or o th)))
+                 (and remaining (= (aref b 2) (aref remaining 2))
+                      (= (logand (aref b 2) #o170000) #o100000)
+                      (equal (ngit-merge-normalize-input repo path (ngit-merge--blob repo b))
+                             (ngit-merge-normalize-input repo path
+                                                         (ngit-merge--blob repo remaining))))))
+          (aset rec 4 nil))
          ((or o th)
           (let ((modified (if o ours-label theirs-label))
                 (deleted (if o theirs-label ours-label)))
-            (aset rec 4 (if (> depth 0) b (or o th)))
+            (aset rec 4 (cond ((> depth 0) b)
+                              (ngit-merge-resolve-strategy o)
+                              (t (or o th))))
             (aset rec 5 t)
             (aset rec 6 (list (concat "CONFLICT (modify/delete): " path " deleted in "
-                                     deleted " and modified in " modified ".  Version "
+                                     deleted " and modified in " modified
+                                     (if (or ngit-merge-apply-backend ngit-merge-legacy-messages) ". Version " ".  Version ")
                                      modified " of " path " left in tree."))))))
         (let ((directory (and directory-metadata (gethash path directory-metadata))))
           (when (car directory) (aset rec 5 t))
@@ -315,7 +350,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                             (let ((modified (if (aref rec 2) ours-label theirs-label))
                                   (deleted (if (aref rec 2) theirs-label ours-label)))
                               (list (concat "CONFLICT (modify/delete): " new " deleted in "
-                                            deleted " and modified in " modified ".  Version "
+                                            deleted " and modified in " modified
+                                            (if (or ngit-merge-apply-backend ngit-merge-legacy-messages) ". Version " ".  Version ")
                                             modified " of " new " left in tree.")))
                           earlier)))))))
       (setq records (append original-messages records)))
@@ -340,7 +376,10 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                            (append messages (aref rec 6)))))))
     (setq entries (vconcat (sort entries #'ngit--entry-less))
           worktree (vconcat (sort worktree #'ngit--entry-less)))
-    (let* ((root (ngit-ct-new)) (tree (ngit-ct-update repo root worktree)))
+    (let* ((root (ngit-ct-new))
+           (omit (and (or ngit-merge-apply-backend (not ngit-merge-write-conflict-tree))
+                      (or conflicts (and directory-conflict '("")))))
+           (tree (ngit-ct-update repo root worktree omit)))
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
             :messages messages :path-messages (nreverse path-messages)
@@ -580,11 +619,22 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             (aset repo 6 nil) (aset repo 7 nil))
         (when lock (ngit-unlock lock))))
     (when skipping (ngit-sparse-after repo t))
-    (unless (plist-get result :keep-auto-merge)
+    (unless (or ngit-merge-apply-backend ngit-merge-resolve-strategy
+                (plist-get result :keep-auto-merge))
       (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))
-      (dolist (msg (plist-get result :messages)) (ngit--emit msg "\n")))
+      (when (and ngit-merge-resolve-strategy
+                 (or (plist-get result :conflicts)
+                     (seq-some (lambda (msg) (string-prefix-p "Auto-merging " msg))
+                               (plist-get result :messages))))
+        (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
+      (dolist (msg (plist-get result :messages))
+        (unless (or (and ngit-merge-suppress-auto-merging
+                         (string-prefix-p "Auto-merging " msg))
+                    (and ngit-merge-resolve-strategy
+                         (string-prefix-p "CONFLICT" msg)))
+          (ngit--emit msg "\n"))))
     result))
 
 (provide 'ngit-merge-tree)

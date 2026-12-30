@@ -134,7 +134,7 @@
            for path = (cdr child)
            append (cons path (ngit-read-tree--walk children path))))
 
-(defun ngit-read-tree--order (trees paths current prefix)
+(defun ngit-read-tree--order (trees paths current prefix &optional directories)
   ;; Tree traversal visits matching cache entries before draining the unused index.
   (let ((children (make-hash-table :test 'equal))
         (nodes (make-hash-table :test 'equal)))
@@ -153,7 +153,7 @@
      nodes)
     (append
      (seq-filter (lambda (path)
-                   (or (gethash path paths)
+                   (or directories (gethash path paths)
                        (and (gethash path current)
                             (or (not prefix) (string-prefix-p prefix path))
                             (seq-some (lambda (tree) (gethash path tree)) trees))))
@@ -405,9 +405,8 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
             (unless (equal value ".gitignore")
               (ngit--die "fatal: --exclude-per-directory argument must be .gitignore"))))
          ((member arg '("-v" "--verbose" "--no-verbose" "-q" "--quiet" "--no-quiet")))
-         ((equal arg "--no-debug-unpack"))
-         ((equal arg "--debug-unpack")
-          (ngit--die "fatal: ngit read-tree does not support %s" arg))
+         ((equal arg "--no-debug-unpack") (push '(debug) options))
+         ((equal arg "--debug-unpack") (push '(debug . t) options))
          ((equal arg "-h") (ngit--option-help "read-tree"))
          ((equal arg "--sparse-checkout") (push '(no-sparse) options))
          ((member arg '("--no-reset" "--no-empty" "--no-dry-run" "--no-aggressive" "--no-trivial"))
@@ -418,6 +417,50 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
           (ngit-native-write-stderr (format "error: unknown option %c%s'\n" 96 (string-trim-left arg "-+")))
           (ngit--option-help "read-tree")))))
     (cons (nreverse names) options)))
+
+(defun ngit-read-tree--validate-modes (options trees)
+  "Check the option combinations for reading TREES."
+  (let ((merge (alist-get 'merge options))
+        (reset (alist-get 'reset options))
+        (prefix (alist-get 'prefix options))
+        (update (alist-get 'update options))
+        (index-only (alist-get 'index-only options))
+        (empty (alist-get 'empty options)))
+    (when (> (length (delq nil (list merge reset prefix))) 1)
+      (ngit--die "fatal: Which one? -m, --reset, or --prefix?"))
+    (when (and prefix (string-prefix-p "/" prefix))
+      (ngit--die "fatal: Invalid prefix, prefix cannot start with '/'"))
+    (setq merge (or merge reset prefix))
+    (when (and merge (null trees))
+      (ngit--die "fatal: you must specify at least one tree to merge"))
+    (when (and empty trees)
+      (ngit--die "fatal: passing trees as arguments contradicts --empty"))
+    (when (and update index-only)
+      (ngit--die "fatal: -u and -i at the same time makes no sense"))
+    (when (and (or update index-only) (not merge))
+      (ngit--die "fatal: %s is meaningless without -m, --reset, or --prefix"
+                 (if update "-u" "-i")))))
+
+(defun ngit-read-tree-resolve-arguments (options)
+  "Return the read-tree switches for the resolve strategy's OPTIONS."
+  (append '("-u" "-m" "--aggressive")
+          (mapcar (lambda (option) (concat "--" option)) options)))
+
+(defun ngit-read-tree-resolve-options (options)
+  "Parse OPTIONS for resolve's read-tree -u -m, or return :invalid."
+  (let (parsed failure)
+    (let ((usage (with-output-to-string
+                   (condition-case err
+                       (progn
+                         (setq parsed
+                               (cdr (ngit-read-tree--options
+                                     (ngit-read-tree-resolve-arguments options))))
+                         (ngit-read-tree--validate-modes parsed t))
+                     (ngit-fatal (setq failure (cadr err)))))))
+      (unless (equal usage "") (ngit-native-write-stderr usage))
+      (when (and failure (not (equal failure "")))
+        (ngit-native-write-stderr (concat failure "\n")))
+      (if failure :invalid parsed))))
 
 (defun ngit-cmd-read-tree (repo args)
   (let* ((split (ngit--recurse-args repo args))
@@ -431,20 +474,13 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
          (update (alist-get 'update options))
          (index-only (alist-get 'index-only options))
          (empty (alist-get 'empty options))
+         (debug (alist-get 'debug options))
          (dry (alist-get 'dry options))
          (trivial (alist-get 'trivial options))
          (aggressive (alist-get 'aggressive options))
          (output (alist-get 'output options)))
-    (when (> (length (delq nil (list merge reset prefix))) 1)
-      (ngit--die "fatal: Which one? -m, --reset, or --prefix?"))
-    (when (and prefix (string-prefix-p "/" prefix))
-      (ngit--die "fatal: Invalid prefix, prefix cannot start with '/'"))
+    (ngit-read-tree--validate-modes options names)
     (setq merge (or merge reset prefix))
-    (when (and merge (null names)) (ngit--die "fatal: you must specify at least one tree to merge"))
-    (when (and empty names) (ngit--die "fatal: passing trees as arguments contradicts --empty"))
-    (when (and update index-only) (ngit--die "fatal: -u and -i at the same time makes no sense"))
-    (when (and (or update index-only) (not merge))
-      (ngit--die "fatal: %s is meaningless without -m, --reset, or --prefix" (if update "-u" "-i")))
     (when (and (or update (and merge (not index-only))) (not (ngit-repo-toplevel repo)))
       (ngit--die "fatal: this operation must be run in a work tree"))
     (when (and (null names) (not empty))
@@ -457,11 +493,13 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
                  (and merge (not (alist-get 'no-sparse options))
                       (ngit-sparse-if-enabled repo))))
             (ngit-read-tree--locked repo names prefix merge reset update index-only
-                                    dry trivial aggressive output lock (not (file-exists-p file))))
+                                    dry trivial aggressive output lock (not (file-exists-p file)) debug))
         (ngit-unlock lock)))))
 
-(defun ngit-read-tree--locked (repo names prefix merge reset update index-only
-                                  dry trivial aggressive output lock initial)
+(autoload 'ngit-read-tree-debug "ngit-read-tree-debug")
+
+(cl-defun ngit-read-tree--locked (repo names prefix merge reset update index-only
+                                  dry trivial aggressive output lock initial debug)
   (let* ((index (ngit-read-index repo))
          (old (aref index 0))
          (paths (make-hash-table :test 'equal))
@@ -484,6 +522,9 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
       (cl-loop for entry across old do
         (let ((path (aref entry 0)))
           (unless (gethash path current) (puthash path entry current)))))
+    (when debug
+      (unless binding (ngit-read-tree-debug trees paths current merge))
+      (cl-return-from ngit-read-tree--locked 0))
     (setq ordered (ngit-read-tree--order trees paths current (and binding base)))
     (when (and update (not reset))
       (ngit-wt-setup (ngit-repo-toplevel repo))
@@ -566,10 +607,6 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
              entries)
             writes (seq-remove (lambda (entry) (gethash (aref entry 0) dirs)) writes)))
     (setq entries (vconcat (sort entries #'ngit--entry-less)))
-    (when (and destination (not dry)
-               (or (file-directory-p destination)
-                   (not (file-directory-p (file-name-directory destination)))))
-      (ngit--die "fatal: unable to write new index file"))
     (if (and merge (not index-only))
         (ngit-read-tree--apply repo index entries removed
                                (sort writes #'ngit--entry-less) unmerged update reset
@@ -578,6 +615,10 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
                                (and reset (= count 1)))
       (when errors (ngit--die "%s" (cdr (car (last errors))))))
     (when (and trivial conflicts) (ngit--die "error: Merge requires file-level merging"))
+    (when (and destination (not dry)
+               (or (file-directory-p destination)
+                   (not (file-directory-p (file-name-directory destination)))))
+      (ngit--die "fatal: unable to write new index file"))
     (unless dry
       (let ((root (cond
                    ((or (= count 0)
@@ -599,6 +640,17 @@ DIRECTORY-ONLY limits a tracked deletion's absence check to directories."
           (ngit-sparse-mark-index repo sparse)))
       (ngit-hook-run repo "post-index-change" '("1" "0")))
     0))
+
+(defun ngit-read-tree-resolve-output (repo options base head remote)
+  "Run resolve's read-tree step to trace it or write an alternate index."
+  (condition-case err
+      (ngit-cmd-read-tree
+       repo (append (ngit-read-tree-resolve-arguments options)
+                    (list (or base ngit-hash-empty-tree) head remote)))
+    (ngit-fatal
+     (unless (equal (cadr err) "")
+       (ngit-native-write-stderr (concat (cadr err) "\n")))
+     2)))
 
 (provide 'ngit-read-tree)
 ;;; ngit-read-tree.el ends here

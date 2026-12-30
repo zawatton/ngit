@@ -26,6 +26,9 @@
 (defconst ngit-am--quoted-cr-actions '(("strip" . strip) ("nowarn" . nowarn) ("warn" . warn)))
 
 (defvar ngit-am--state nil "The session's properties, as struct am_state.")
+(declare-function ngit-rebase-sign-key "ngit-sequencer" (value))
+(defvar ngit-am-allow-rebase nil
+  "Non-nil when rebase resumes its apply-backend mail series.")
 
 (defun ngit-am--get (key) (plist-get ngit-am--state key))
 (defun ngit-am--set (key value) (setq ngit-am--state (plist-put ngit-am--state key value)))
@@ -63,7 +66,10 @@
 (defun ngit-am--say (&rest strings)
   (unless (ngit-am--get :quiet) (apply #'ngit--emit strings)))
 
-(defun ngit-am--subject () (ngit-patch--subject (ngit-am--get :msg)))
+(defun ngit-am--subject ()
+  (if ngit-am-allow-rebase
+      (car (split-string (ngit-am--get :msg) "\n"))
+    (ngit-patch--subject (ngit-am--get :msg))))
 
 (defun ngit-am--dequote (text)
   "The words of TEXT, quoted as `ngit-seq-sq-quote' does, or `bad'."
@@ -139,7 +145,8 @@
     (when (eq opts 'bad)
       (ngit--die "fatal: could not parse %s" (ngit-am--shown repo "apply-opt")))
     (ngit-am--set :apply-opts opts)
-    (when (file-exists-p (ngit-am--file repo "rebasing"))
+    (when (and (file-exists-p (ngit-am--file repo "rebasing"))
+               (not ngit-am-allow-rebase))
       (ngit--die "ngit: am: cannot continue a session of git rebase --apply"))))
 
 (defun ngit-patch--am-state (repo mails)
@@ -242,24 +249,29 @@
     (ngit--die "fatal: could not open '' for reading: No such file or directory"))
   (let* ((top (ngit-repo-toplevel repo))
          (prefix (and top (file-relative-name default-directory top)))
-         (prefix (if (or (null prefix) (string-prefix-p "." prefix)) "" (concat prefix "/")))
+         (prefix (if (or (null prefix) (equal prefix "./") (string-prefix-p "../" prefix))
+                     "" (concat prefix "/")))
          (shown (lambda (f) (if (file-name-absolute-p f) f (concat prefix f))))
+         ;; An explicit "-" is prefixed like any other relative mailbox name.
+         (prefixed-dash (and (not (equal prefix "")) (member "-" files)))
+         (path (lambda (f) (if (and prefixed-dash (equal f "-")) "./-" f)))
          (convert (lambda (files function)
                     (mapcar (lambda (f)
                               (let ((name (funcall shown f)))
                                 (condition-case err
-                                    (funcall function (ngit-am--input f name))
+                                    (funcall function (ngit-am--input (funcall path f) name))
                                   (ngit-fatal
                                    (ngit--die "%s\nerror: could not parse patch '%s'\nfatal: Failed to split patches."
                                               (cadr err) name)))))
                             files))))
     (unless format
-      (setq format (if (or (null files) (string= (car files) "-") (file-directory-p (car files))) 'mbox
-                     (ngit-mailsplit-format (ngit-am--input (car files) (funcall shown (car files)))))))
+      (let ((first (funcall path (car files))))
+        (setq format (if (or (null first) (equal first "-") (file-directory-p first)) 'mbox
+                       (ngit-mailsplit-format (ngit-am--input first (funcall shown (car files))))))))
     (pcase format
       ('nil (ngit--die-with 128 "Patch format detection failed."))
       ((or 'mbox 'mboxrd)
-       (mapcan (lambda (f) (ngit-am--split f (funcall shown f) keep-cr (eq format 'mboxrd)))
+       (mapcan (lambda (f) (ngit-am--split (funcall path f) (funcall shown f) keep-cr (eq format 'mboxrd)))
                (or files (list "-"))))
       ('stgit (funcall convert (or files '("-")) #'ngit-mailsplit-stgit))
       ('hg (funcall convert (or files '("-")) #'ngit-mailsplit-hg))
@@ -271,7 +283,8 @@
                   (mapcar (lambda (line) (concat (or dir "./") line))
                           (seq-remove (lambda (line) (string-prefix-p "#" line))
                                       (split-string (string-remove-suffix
-                                                     "\n" (ngit-am--input (car files) (funcall shown (car files))))
+                                                     "\n" (ngit-am--input (funcall path (car files))
+                                                                    (funcall shown (car files))))
                                                     "\n")))
                   #'ngit-mailsplit-stgit))))))
 
@@ -290,7 +303,8 @@
     (setq ngit-mailinfo--target (ngit-i18n-commit-encoding repo))
     (setq info (ngit-mailinfo mail (if scissors (eq scissors t)
                                      (ngit-config-bool repo "mailinfo.scissors" nil))
-                              (or (ngit-am--get :quoted-cr) cr) (ngit-am--get :keep)
+                              (or (ngit-am--get :quoted-cr) cr)
+                              (or (ngit-am--get :keep) (and ngit-am-allow-rebase t))
                               (ngit-am--get :message-id) (not (ngit-am--get :utf8))))
     (when (and (aref info 6) (not (aref info 7)))
       (ngit-native-write-stderr
@@ -314,6 +328,32 @@
                                  ((string-suffix-p "\n\n" text) "") (t "\n"))
                       line "\n"))))))
 
+(defun ngit-am--save-message (repo name email date message)
+  (ngit-am--set :author (vector name email nil date))
+  (ngit-am--set :msg message)
+  (when (ngit-am--get :signoff) (ngit-am--signoff repo))
+  (ngit-patch--am-write
+   repo "author-script"
+   (concat "GIT_AUTHOR_NAME=" (ngit-seq-sq-quote name)
+           "\nGIT_AUTHOR_EMAIL=" (ngit-seq-sq-quote email)
+           "\nGIT_AUTHOR_DATE=" (ngit-seq-sq-quote date) "\n"))
+  (ngit-patch--am-write repo "final-commit" (ngit-am--get :msg))
+  t)
+
+(defun ngit-am--parse-rebase (repo mail)
+  "Read the format-patch mail in a rebase queue, using the original commit."
+  (require 'ngit-rebase-apply-state)
+  (let* ((hex (and (string-match "\\`From \\([0-9a-f]+\\) " mail)
+                   (match-string 1 mail)))
+         (commit (and hex (ngit-seq-commit-object repo hex))))
+    (unless commit (ngit--die "fatal: could not parse patch"))
+    (let ((author (ngit-rebase-apply-state-author commit)))
+      (ngit-patch--am-write repo "patch" (ngit-rebase-apply-state--patch mail))
+      (ngit-patch--am-write repo "original-commit" (concat hex "\n"))
+      (ngit--merge-write repo "REBASE_HEAD" (concat hex "\n"))
+      (ngit-am--save-message repo (aref author 0) (aref author 1) (aref author 2)
+                             (ngit--c-message commit)))))
+
 (defun ngit-am--parse (repo mail)
   "Set the state up from MAIL; return nil when it is to be skipped (parse_mail)."
   (let* ((info (ngit-patch--am-mailinfo repo mail)) (name (or (aref info 0) ""))
@@ -331,16 +371,10 @@
     (when (aref info 7) (ngit--die "fatal: could not parse patch"))
     ;; Pine keeps its own data in a mail of this name.
     (unless (string= name "Mail System Internal Data")
-      (ngit-am--set :author (vector name email nil date))
-      (ngit-am--set :msg (ngit-stripspace (concat (or (aref info 2) "") "\n\n" (aref info 4))))
-      (when (ngit-am--get :signoff) (ngit-am--signoff repo))
-      (ngit-patch--am-write
-       repo "author-script"
-       (concat "GIT_AUTHOR_NAME=" (ngit-seq-sq-quote name)
-               "\nGIT_AUTHOR_EMAIL=" (ngit-seq-sq-quote email)
-               "\nGIT_AUTHOR_DATE=" (ngit-seq-sq-quote date) "\n"))
-      (ngit-patch--am-write repo "final-commit" (ngit-am--get :msg))
-      t)))
+      (ngit-am--save-message repo name email date
+                             (ngit-stripspace
+                              (concat (or (aref info 2) "") "\n\n" (aref info 4)))))))
+
 
 (defun ngit-patch--am-date-ident (info)
   "The author ident of mail INFO, (NAME EMAIL SUBJECT DATE)."
@@ -386,20 +420,28 @@
 
 (defun ngit-am--stop (repo)
   "Tell how to go on after a problem, and exit (die_user_resolve)."
-  (let ((command (if (ngit-am--get :interactive) "git am -i" "git am")))
-    (ngit-seq-hint
-     repo
-     (or (ngit-am--get :resolvemsg)
-         (concat "When you have resolved this problem, run \"" command " --continue\".\n"
-                 "If you prefer to skip this patch, run \"" command " --skip\" instead.\n"
-                 (if (and (ngit-config-bool repo "advice.amWorkDir" t) (ngit-am--patch-empty-p repo)
-                          (not (ngit-am--index-changes repo)))
-                     (concat "To record the empty patch as an empty commit, run \"" command
-                             " --allow-empty\".\n")
-                   "")
-                 "To restore the original branch and stop patching, run \"" command " --abort\"."))
-     "mergeConflict")
-    (ngit--die-with 128 "")))
+  (if ngit-am-allow-rebase
+      (ngit-seq-hint
+       repo
+       (concat "Resolve all conflicts manually, mark them as resolved with\n"
+               "\"git add/rm <conflicted_files>\", then run \"git rebase --continue\".\n"
+               "You can instead skip this commit: run \"git rebase --skip\".\n"
+               "To abort and get back to the state before \"git rebase\", run \"git rebase --abort\".")
+       "mergeConflict")
+    (let ((command (if (ngit-am--get :interactive) "git am -i" "git am")))
+      (ngit-seq-hint
+       repo
+       (or (ngit-am--get :resolvemsg)
+           (concat "When you have resolved this problem, run \"" command " --continue\".\n"
+                   "If you prefer to skip this patch, run \"" command " --skip\" instead.\n"
+                   (if (and (ngit-config-bool repo "advice.amWorkDir" t) (ngit-am--patch-empty-p repo)
+                            (not (ngit-am--index-changes repo)))
+                       (concat "To record the empty patch as an empty commit, run \"" command
+                               " --allow-empty\".\n")
+                     "")
+                   "To restore the original branch and stop patching, run \"" command " --abort\"."))
+       "mergeConflict")))
+  (ngit--die-with (if ngit-am-allow-rebase 1 128) ""))
 
 (defun ngit-am--apply (repo patch options quiet)
   "Run git apply with OPTIONS on PATCH; return t when it applied.
@@ -419,9 +461,14 @@ QUIET drops what it has to say."
 
 (defun ngit-am--forget-index (repo) (aset repo 6 nil) (aset repo 7 nil))
 
-(defun ngit-am--index-tree (repo)
-  "The tree of the index, written as an object."
-  (ngit-ct-update repo (ngit-ct-new) (ngit-index-entries repo)))
+(defun ngit-am--index-tree (repo &optional save)
+  "Write the index tree and, with SAVE, persist the rebuilt cache tree."
+  (let* ((index (ngit-read-index repo))
+         (entries (aref index 0))
+         (root (ngit-ct-new))
+         (tree (ngit-ct-update repo root entries)))
+    (when save (ngit-write-index repo index entries root))
+    tree))
 
 (defun ngit-am--threeway (repo patch)
   "Merge PATCH by the blobs it names; return t on success (fall_back_threeway)."
@@ -440,15 +487,17 @@ QUIET drops what it has to say."
                 (ngit-am--say (string (aref change 1)) "\t" (ngit-quote-path (aref change 0)) "\n")))
             (when (ngit-am--apply repo patch '("--cached") nil)
               (ngit-am--forget-index repo)
-              (setq theirs (ngit-am--index-tree repo))))
+              (setq theirs (ngit-am--index-tree repo t))))
         (ngit-am--forget-index repo))
       (if (not theirs)
           (funcall error (concat "Did you hand edit your patch?\n"
                                  "It does not apply to blobs recorded in its index."))
         (ngit-am--say "Falling back to patching base and 3-way merge...\n")
         (let* ((ngit-merge-ancestor-label "constructed merge base")
+               (ngit-merge-apply-backend ngit-am-allow-rebase)
                (ngit-merge-recursive-order t)
                (ngit-merge-no-directory-renames t)
+               (ngit-merge-legacy-rename-delete t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
                (result (condition-case nil
                            (ngit-merge-trees repo base ours theirs "HEAD" (ngit-am--subject))
@@ -469,8 +518,7 @@ QUIET drops what it has to say."
                                                     (string-replace ".  Version " ". Version " m)))
                                                 (plist-get result :messages)))))
           (if (condition-case err
-                  (progn (ngit-merge-apply repo result ours)
-                         (ngit-ref-delete-state repo "AUTO_MERGE")
+                  (progn (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours)
                          (not (or (plist-get result :conflicted) (plist-get result :conflicts))))
                 (ngit-fatal (ngit-native-write-stderr (concat (cadr err) "\n")) nil))
               t
@@ -495,6 +543,12 @@ QUIET drops what it has to say."
                         name))
       nil)))
 
+(defun ngit-am--record-rewrite (repo)
+  (let ((old (ngit-am--value repo "original-commit")))
+    (unless (string-empty-p old)
+      (ngit-write-file (ngit-am--file repo "rewritten")
+                       (concat old " " (ngit-resolve-ref repo "HEAD") "\n") nil t))))
+
 (defun ngit-am--commit (repo)
   "Commit the index with the mail's message and author (do_commit)."
   ;; When pre-applypatch runs, git-am keeps its in-memory index across the
@@ -507,13 +561,26 @@ QUIET drops what it has to say."
       (ngit-write-index repo index (aref index 0) root))
     (let* ((head (ngit-patch--am-parent repo)) (author (ngit-patch--am-date-ident (ngit-am--get :author)))
            (committer (ngit-ident repo "COMMITTER"))
-           (ngit-commit-replay-action (or (getenv "GIT_REFLOG_ACTION") "am")))
+           (ngit-commit-reflog-ident (if ngit-am-allow-rebase committer ngit-commit-reflog-ident))
+           (rebase-sign (and ngit-am-allow-rebase (ngit-am--value repo "gpg_sign_opt")))
+           (ngit-commit-replay-action
+            (if ngit-am-allow-rebase "rebase (pick)"
+              (or (getenv "GIT_REFLOG_ACTION") "am"))))
       (when (ngit-am--get :author-date)
         (setq committer (concat (substring committer 0 (1+ (string-search ">" committer)))
                                 (substring author (1+ (string-search ">" author))))))
-      (ngit--finish-commit repo head (and head (list head)) tree message nil t nil
+      (condition-case err
+       (ngit--finish-commit repo head (and head (list head)) tree message nil t nil
                            (ngit-index-file repo) committer author nil t nil t
-                           (ngit-am--get :sign-option) (ngit-am--get :sign-key)))
+                           (if (not ngit-am-allow-rebase) (ngit-am--get :sign-option)
+                             ;; Without a saved option commit.gpgSign decides.
+                             (unless (string-empty-p rebase-sign) 'yes))
+                           (if (not ngit-am-allow-rebase) (ngit-am--get :sign-key)
+                             (ngit-rebase-sign-key rebase-sign)))
+        ;; git rebase turns every failure of its am run into status 1.
+        (ngit-fatal (if ngit-am-allow-rebase (ngit--die-with 1 "%s" (cadr err))
+                      (signal (car err) (cdr err))))))
+    (when ngit-am-allow-rebase (ngit-am--record-rewrite repo))
     (ngit-hook-run repo "post-applypatch")))
 
 (defun ngit-am--reply ()
@@ -578,7 +645,8 @@ QUIET drops what it has to say."
           ;; The merge may have found the change in our tree already.
           (setq applied (if (ngit-am--index-changes repo) t 'already)))
         (cond
-         ((eq applied 'already) (ngit-am--say "No changes -- Patch already applied.\n"))
+         ((eq applied 'already)
+          (ngit-am--say "No changes -- Patch already applied.\n"))
          (applied (ngit-am--commit repo))
          (t
           (ngit--emit (format "Patch failed at %04d " (ngit-am--get :cur)) (ngit-am--subject) "\n")
@@ -607,11 +675,23 @@ RESUME takes the current one's message, author and patch from the session."
       (let ((mail (ngit-am--read repo (format "%04d" (ngit-am--get :cur)))))
         (when mail
           (if resume (ngit-am--check-resume repo))
-          (when (or resume (ngit-am--parse repo mail)) (ngit-am--one repo))))
+          (when (or resume
+                    (if ngit-am-allow-rebase
+                        (ngit-am--parse-rebase repo mail)
+                      (ngit-am--parse repo mail)))
+            (ngit-am--one repo))))
       (ngit-am--next repo)
       (when resume (ngit-am--load repo) (setq resume nil)))
-    (ngit-am--destroy repo)
+    (unless ngit-am-allow-rebase (ngit-am--destroy repo))
     0))
+
+(defun ngit-am-rebase-run (repo author-date ignore-date quiet)
+  "Replay a newly prepared rebase queue in REPO."
+  (let ((ngit-am-allow-rebase t)
+        (ngit-am--state (list :author-date author-date :ignore-date ignore-date)))
+    (ngit-am--load repo)
+    (ngit-am--set :quiet quiet)
+    (ngit-patch--am-run repo)))
 
 ;;;; Resuming
 
@@ -662,9 +742,16 @@ RESUME takes the current one's message, author and patch from the session."
                "You should 'git add' each file with resolved conflicts to mark them as such.\n"
                "You might run `git rm` on a file to accept \"deleted by them\" for it.\n"))
       (ngit-am--stop repo)))
-  (when (ngit-am--get :interactive) (ngit--die "ngit: am: --interactive with --continue is not supported"))
-  (ngit-rerere repo)
-  (ngit-am--commit repo)
+  (when (ngit-am--get :interactive)
+    (require 'ngit-diff)
+    (let ((ngit--out nil)
+          (context (car (ngit-diff-context-defaults repo))))
+      (dolist (change (ngit-diff-tree-index repo (ngit-am--head-tree repo)))
+        (ngit--emit-patch repo change context))
+      (ngit-patch--am-write repo "patch" (apply #'concat (nreverse ngit--out)))))
+  (when (or (not (ngit-am--get :interactive)) (ngit-am--ask repo))
+    (ngit-rerere repo)
+    (ngit-am--commit repo))
   (ngit-am--next repo)
   (ngit-am--load repo)
   (ngit-patch--am-run repo))
@@ -675,6 +762,7 @@ RESUME takes the current one's message, author and patch from the session."
   (let* ((head (ngit-am--head repo)) (tree (ngit-am--head-tree repo)))
     (ngit-patch--am-reset-index repo tree tree head)
     (ngit-patch--am-clear-branch-state repo)
+    (when ngit-am-allow-rebase (ngit-am--record-rewrite repo))
     (ngit-am--next repo)
     (ngit-am--load repo)
     (ngit-patch--am-run repo)))
@@ -823,6 +911,8 @@ RESUME takes the current one's message, author and patch from the session."
   (when (member "-h" args)
     (require 'ngit-cli-usage)
     (ngit-cli-usage--exit "am"))
+  (unless (ngit-repo-toplevel repo)
+    (ngit--die "fatal: this operation must be run in a work tree"))
   (require 'ngit-cli-options)
   (setq args (ngit-cli-options--normalize-long-prefixes "am" args))
   (let* ((ngit-am--state (list :utf8 t :threeway (ngit-config-bool repo "am.threeway" nil)
@@ -832,8 +922,6 @@ RESUME takes the current one's message, author and patch from the session."
          files mode)
     (when active (ngit-am--load repo))
     (setq files (ngit-am--options args) mode (ngit-am--get :mode))
-    (unless (ngit-repo-toplevel repo)
-      (ngit--die "fatal: this operation must be run in a work tree"))
     (when (ngit-am--get :binary)
       (ngit-native-write-stderr
        (concat "The -b/--binary option has been a no-op for long time, and\n"

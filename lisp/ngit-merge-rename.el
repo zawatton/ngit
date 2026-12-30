@@ -15,13 +15,15 @@
 (defvar ngit-merge-ancestor-label)
 (defvar ngit-merge-marker-extra)
 (defvar ngit-merge-in-memory)
+(defvar ngit-merge-resolve-strategy nil)
 
 (defun ngit-merge-renames-p (repo)
   "Return whether the default ort-compatible merge detects file renames.
 Git 2.47 ort ignores detect_renames, including merge.renames=false;
-merge.renameLimit still bounds its similarity search."
+merge.renameLimit still bounds its similarity search.  Resolve merges
+the index by path without looking for renames."
   (ignore repo)
-  t)
+  (not ngit-merge-resolve-strategy))
 
 (autoload 'ngit-merge-rename--candidates "ngit-merge-rename-candidates")
 (autoload 'ngit-merge-directory-map "ngit-merge-rename-candidates")
@@ -101,6 +103,9 @@ addition and must never become content of the renamed identity."
   (aset record 2 (aref identity 3)) (aset record 3 (aref identity 4))
   (aset record 4 (or (aref identity 3) (aref identity 4)))
   (aset record 7 t))
+
+(defvar ngit-merge-legacy-rename-delete nil
+  "When non-nil, a rename/delete conflict has only the renamed side at its destination.")
 
 (defun ngit-merge-rename-reconcile (repo table left right ol tl depth)
   "Reconcile LEFT and RIGHT rename maps in pathname records in TABLE.
@@ -226,6 +231,9 @@ consume a source even when two different sources meet at one destination."
                 (aset dest 1 b) (aset dest 2 o) (aset dest 3 th)
                 (aset dest 8 (ngit-merge-rename--labels b o th ol tl))
                 (when (not (and o th))
+                  (when (and ngit-merge-legacy-rename-delete
+                             (not (or replacement-o replacement-th)))
+                    (aset dest 1 nil))
                   (aset dest 4 (or o th)) (aset dest 5 t) (aset dest 7 t)
                   (unless (or replacement-o replacement-th)
                     (aset dest 6

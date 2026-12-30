@@ -253,11 +253,12 @@ index is not removed when its place holds untracked files."
                                      changes)))
                   collisions))
     (when (or dirs collisions removed)
-      (if (equal command "rebase-start")
+      (if (member command '("rebase-start" "rebase-apply-start"))
           (condition-case err
               (ngit--switch-error-paths "checkout" nil collisions removed dirs)
             (ngit-fatal
-             (ngit--die-with 1 "%s\nerror: could not detach HEAD" (cadr err))))
+             (ngit--die-with 1 "%s\nerror: %s detach HEAD" (cadr err)
+                             (if (equal command "rebase-apply-start") "Could not" "could not"))))
         (let ((first (car (sort (append dirs collisions removed) #'string<))))
           (cond
            ((member first dirs)

@@ -13,6 +13,8 @@ import os
 import shutil
 import sys
 
+from rebase_test_normalize import normalize_merge_file_labels
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = importlib.util.spec_from_file_location('base', os.path.join(HERE, 'rebase-interactive-random.py'))
 base = importlib.util.module_from_spec(SPEC)
@@ -209,7 +211,8 @@ def first_command(r):
 
 def snapshot(directory, env, _snapshot=base.snapshot):
     # A note on a busy branch names the repository's own path.
-    return {k: v.replace(directory.encode(), b'D') for k, v in _snapshot(directory, env).items()}
+    return {k: normalize_merge_file_labels(v.replace(directory.encode(), b'D'))
+            for k, v in _snapshot(directory, env).items()}
 
 
 base.build = build

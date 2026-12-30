@@ -17,6 +17,8 @@
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
 (defvar ngit--switch-keep-ignored)
+(defvar ngit-merge-octopus-one-head nil
+  "Non-nil when `rebase --rebase-merges' may run the octopus strategy on one head.")
 (autoload 'ngit-octopus-command "ngit-merge-octopus")
 (autoload 'ngit-octopus-message "ngit-merge-octopus")
 (autoload 'ngit-autostash-create "ngit-autostash")
@@ -26,6 +28,13 @@
 (defvar ngit-sparse--per-path) ; ngit-sparse
 
 (defvar ngit-merge--strategy "ort" "Strategy named by the reflog and the messages.")
+
+(defvar ngit-merge--description nil
+  "Completion message for a merge finished without the selected strategy.")
+
+(defun ngit--merge-description ()
+  (or ngit-merge--description
+      (concat "Merge made by the '" ngit-merge--strategy "' strategy.")))
 (defvar ngit-merge--drop-head nil "Non-nil when HEAD is left out of a merge's parents.")
 (defvar ngit-merge--signoff nil "Non-nil to sign off the automatic merge commit.")
 (defvar ngit-merge--autostash nil "Non-nil when this merge is to set local changes aside.")
@@ -74,7 +83,12 @@ already waited comes back when RUN moves HEAD."
     (ngit-autostash-finish-merge repo t)))
 
 (defun ngit--merge-file (repo name)
-  (expand-file-name name (ngit-repo-gitdir repo)))
+  (let ((gitdir (ngit-repo-gitdir repo)))
+    (when (and (or (string= name "rebase-merge")
+                   (string-prefix-p "rebase-merge/" name))
+               (file-directory-p (expand-file-name "rebase-apply" gitdir)))
+      (setq name (concat "rebase-apply" (substring name (length "rebase-merge")))))
+    (expand-file-name name gitdir)))
 
 (defun ngit--merge-write (repo name data)
   (if (member name '("AUTO_MERGE" "CHERRY_PICK_HEAD" "REVERT_HEAD" "REBASE_HEAD" "ORIG_HEAD"))
@@ -400,7 +414,7 @@ REMOTE is a commit or a list of commits."
              (hex (ngit-hex (ngit-write-object
                              repo "commit" (ngit-i18n-commit-object repo body)))))
         (ngit-update-head repo hex head committer
-                          (concat action ": Merge made by the '" ngit-merge--strategy "' strategy."))
+                          (concat action ": " (ngit--merge-description)))
         (ngit-commit-clear-merge-state repo nil t)
         hex))))
 
@@ -563,6 +577,8 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                            "\n"))))))
 
 ;;;###autoload
+(autoload 'ngit-seq-strategy-find "ngit-sequencer-strategy")
+
 (defun ngit-cmd-merge (repo args)
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
@@ -570,7 +586,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
          (no-verify nil) (verify-signatures (ngit-config-bool repo "merge.verifySignatures" nil))
         (sign-option nil) (sign-key nil)
         (edit 'default) (cleanup nil) (into-name nil) (rerere nil)
-        (strategy nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
+        (strategy nil) (external nil) (signoff nil) (quit nil) (heads nil) (titled nil) (autostash 'config)
         (xopts nil) (unrelated nil) (keep-ignored nil))
     (when (equal args '("-h")) (ngit--option-help "merge"))
     (when (and (not (member "--abort" args))
@@ -681,9 +697,13 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                       (progn (require 'ngit-editor)
                              (ngit-editor-cleanup-mode repo cleanup edit)) "whitespace"))
     (when (and strategy (not (member strategy '("octopus" "ours" "recursive" "resolve" "subtree" "ort"))))
-      (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy))
-    ;; git's other strategies take their own options; ours ignores them.
-    (when (and xopts (not (member strategy '(nil "ort" "recursive" "ours"))))
+      (setq external (ngit-seq-strategy-find strategy))
+      (unless external
+        (ngit--die-with 1 "Could not find merge strategy '%s'.\nAvailable strategies are: octopus ours recursive resolve subtree." strategy)))
+    ;; An external strategy interprets its own options.
+    (when (and xopts (not external)
+               (not (member strategy '(nil "ort" "recursive" "ours")))
+               (not (and ngit-merge-octopus-one-head (member strategy '("resolve" "subtree")))))
       (ngit--die "ngit: merge -s %s with -X is not supported" strategy))
     (when (and quit (not alone))
       (ngit--die "ngit: merge --quit with other arguments is not supported"))
@@ -784,7 +804,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
          (heads
           (ngit-octopus-command
            repo head heads
-           (list :strategy strategy :ff ff :squash squash :no-commit no-commit
+           (list :strategy strategy :external external :xopts xopts :ff ff :squash squash :no-commit no-commit
                  :messages messages :log-count log-count :cleanup cleanup :edit edit
                  :into-name into-name :stat stat :quiet quiet :no-verify no-verify
                  :rerere rerere :action action :name name
@@ -882,6 +902,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
          (no-ff (plist-get options :no-ff))
          (name (plist-get options :name))
          (ngit-merge--strategy (plist-get options :strategy))
+         (ngit-merge--description (plist-get options :description))
          (heads (mapconcat #'identity (or (plist-get options :merge-objects)
                                          (ensure-list remotes)) "\n")))
     (when squash (ngit--merge-squash-message repo head remotes))
@@ -917,7 +938,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
             (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
             1)
         (unless (plist-get options :quiet)
-          (ngit--emit "Merge made by the '" ngit-merge--strategy "' strategy.\n"))
+          (ngit--emit (ngit--merge-description) "\n"))
         (when (plist-get options :stat) (ngit--merge-stat repo ours tree))
         (ngit-hook-run repo "post-merge" '("0"))
         0))))
