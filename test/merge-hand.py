@@ -787,7 +787,7 @@ def cases():
                    ("-c", f"diff.renames={renames}", "merge", "-Xno-renames", "side"))
     yield Case("staged-rename-refusal-rewind", "staged-rename",
                ("merge", "-s", "octopus", "-s", "ours", "--no-commit", "side", "third"))
-    for driver in ("union", "take"):
+    for driver in ("union", "take", "text"):
         for strategy in ("ort", "recursive"):
             yield Case(f"merge-add-add-{strategy}-{driver}", "legacy-add-add",
                        ("-c", f"merge.default={driver}", "merge", "-s", strategy, "side"))
