@@ -18,7 +18,7 @@
 
 (defun ngit-merge-strategy-check (command strategy)
   "Refuse STRATEGY of COMMAND unless ngit merges as it does."
-  (unless (member strategy '(nil "ort" "recursive"))
+  (unless (member strategy '(nil "ort" "recursive" "resolve" "ours"))
     (ngit--die "ngit: %s: unsupported merge strategy `%s'" command strategy)))
 
 (defun ngit-merge-xopts-call (command options strict function)

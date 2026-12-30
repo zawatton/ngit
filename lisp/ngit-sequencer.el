@@ -44,21 +44,21 @@
 
 (defconst ngit-rebase-backend-rules
   '((reapply "fatal: --reapply-cherry-picks requires the merge backend")
+    (empty "fatal: --empty requires the merge backend")
+    (keep-empty "fatal: --keep-empty requires the merge backend")
+    (exec "fatal: --exec requires the merge backend")
+    (strategy "fatal: --strategy requires the merge backend")
+    (strategy-option "fatal: -X requires the merge backend")
     (rebase-merges "fatal: --rebase-merges requires the merge backend")
     (update-refs "fatal: apply options are incompatible with rebase.updateRefs.  Consider adding --no-update-refs")
     (autosquash "fatal: apply options are incompatible with rebase.autoSquash.  Consider adding --no-autosquash")
     (reschedule "fatal: --reschedule-failed-exec requires the merge backend")
-    (empty "fatal: --empty requires the merge backend")
-    (keep-empty "fatal: --keep-empty requires the merge backend")
-    (exec "fatal: --exec requires the merge backend")
     (root "fatal: --root without --onto requires the merge backend")
     (ignore-date "fatal: --ignore-date requires the merge backend")
-    (strategy "fatal: --strategy requires the merge backend")
-    (strategy-option "fatal: -X requires the merge backend")
     (interactive "fatal: interactive rebase requires the merge backend"))
   "Merge-backend features, in Git's incompatible-option diagnostic order.")
 
-(defun ngit-rebase-check-backend (apply-backend apply-explicit apply-context active)
+(defun ngit-rebase-check-backend (apply-backend apply-explicit apply-option active)
   "Apply the backend rules in ACTIVE to the selected backend."
   (when apply-backend
     (let ((rule (seq-find (lambda (row) (cdr (assq (car row) active)))
@@ -67,7 +67,7 @@
         (if apply-explicit
             (ngit--die-with
              128 "%s"
-             (if (and apply-context (memq (car rule) '(strategy strategy-option)))
+             (if (and apply-option (memq (car rule) '(strategy strategy-option)))
                  "fatal: apply options and merge options cannot be used together"
                (cadr rule)))
           'merge)))))
@@ -509,6 +509,7 @@ when the command fails before committing; return 2."
          (label (if (and rebase ngit-rebase-apply-backend) subject
                   (concat (ngit-abbrev repo hex) " (" subject ")")))
          (ngit-merge-ancestor-label (if revert label (concat "parent of " label)))
+         (strategy (plist-get opts :strategy))
          (reference (and revert (plist-get opts :reference)))
          (cleanup (plist-get opts :cleanup))
          (edit (and (not rebase) (eq (plist-get opts :edit) 'yes)))
@@ -543,6 +544,15 @@ when the command fails before committing; return 2."
       (ngit--die-with 128 "error: commit %s is a merge but no -m option was given.\nfatal: %s failed" hex action))
     (when (and (> mainline 0) (not parent))
       (ngit--die-with 128 "error: commit %s does not have parent %d\nfatal: %s failed" hex mainline action))
+    (when (and rebase strategy
+               (not (member strategy '("ort" "recursive" "resolve" "ours"))))
+      (ngit-native-write-stderr
+       (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy))
+      (ngit--merge-write repo "MERGE_MSG" message)
+      (ngit-native-write-stderr
+       (format "error: could not apply %s... %s\n" (ngit-abbrev repo hex) subject))
+      (ngit-seq-conflict-hint repo action no-commit rebase)
+      (throw 'ngit-seq-pick-result 1))
     (when (and (plist-get opts :ff) (not no-commit) parent (equal parent head))
       (let ((target (ngit-seq-tree repo hex)))
         (condition-case err
@@ -562,9 +572,22 @@ when the command fails before committing; return 2."
                              (ngit-merge-trees
                               repo base ours next "HEAD"
                               (if revert (if parent (concat "parent of " label) "(empty tree)") label)))))
-                (if xopts
-                    (ngit-merge-xopts-call action xopts nil merge)
-                  (funcall merge)))
+                (cond
+                 ((equal strategy "ours")
+                  (ngit-merge-trees repo ours ours ours "HEAD" label))
+                 ((equal strategy "resolve")
+                  (ngit--emit "Trying simple merge.\n")
+                  (let ((ngit--out nil) merged messages)
+                    (setq merged (if xopts
+                                     (ngit-merge-xopts-call action xopts rebase merge)
+                                   (funcall merge))
+                          messages (nreverse ngit--out))
+                    (when (seq-some (lambda (text) (string-prefix-p "Auto-merging " text)) messages)
+                      (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
+                    (apply #'ngit--emit messages)
+                    merged))
+                 (xopts (ngit-merge-xopts-call action xopts rebase merge))
+                 (t (funcall merge))))
             (ngit-merge-driver-failed
              (if rebase
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
@@ -1132,6 +1155,7 @@ when the command fails before committing; return 2."
           :empty (cond ((ngit-rebase-value repo "keep_redundant_commits") 'keep)
                        ((ngit-rebase-value repo "drop_redundant_commits") 'drop))
           :signoff (and (ngit-rebase-value repo "signoff") t)
+          :strategy (ngit-rebase-value repo "strategy")
           :xopts (nreverse xopts))))
 
 (defun ngit-rebase-commands (text &optional typed)
@@ -1729,7 +1753,8 @@ TODO is the list as it was before LINE was taken from it."
         (apply-context nil)
         (execs nil) (empty nil) (keep-empty t) (reapply 'unset) (root nil)
         (interactive nil) (fork-point nil) (fork-point-explicit nil)
-        (used-default-upstream nil) (apply-explicit nil) (empty-explicit nil)
+        (used-default-upstream nil) (apply-explicit nil) (apply-option nil)
+        (apply-requested nil) (merge-requested nil) (empty-explicit nil)
         (keep-empty-explicit nil)
         (apply-backend (equal (ngit-config-get repo "rebase.backend") "apply"))
         (rebase-merges 'config) (autosquash 'config) (update-refs 'config) (reschedule 'config))
@@ -1783,7 +1808,7 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--keep-base") (setq keep-base t))
               ((equal arg "--no-keep-base") (setq keep-base nil))
               ;; The merge backend is the only one ngit has.
-              ((member arg '("-m" "--merge" "--no-gpg-sign")) nil)
+              ((equal arg "--no-gpg-sign") nil)
               ((member arg '("-x" "--exec"))
                (push (or (pop args) (ngit--option-missing "rebase" arg)) execs))
               ((string-prefix-p "--exec=" arg) (push (substring arg 7) execs))
@@ -1807,15 +1832,17 @@ TODO is the list as it was before LINE was taken from it."
               ((equal arg "--no-reapply-cherry-picks") (setq reapply nil))
               ((equal arg "--ignore-whitespace") (setq ignore-space t))
               ((equal arg "--no-ignore-whitespace") (setq ignore-space nil))
-              ((equal arg "--apply") (setq apply-backend t apply-explicit t))
-              ((equal arg "--merge") (setq apply-backend nil apply-explicit nil))
+              ((equal arg "--apply")
+               (setq apply-backend t apply-explicit t apply-requested t))
+              ((member arg '("-m" "--merge"))
+               (setq apply-backend nil apply-explicit nil merge-requested t))
               ((or (equal arg "--whitespace")
                    (string-prefix-p "--whitespace=" arg))
                (setq whitespace
                      (if (equal arg "--whitespace")
                          (or (pop args) (ngit--option-missing "rebase" arg))
                        (substring arg 13))
-                     apply-backend t apply-explicit t))
+                     apply-backend t apply-explicit t apply-option t))
               ((string-prefix-p "-C" arg)
                (let ((value (if (equal arg "-C")
                                 (or (pop args) (ngit--option-missing "rebase" arg))
@@ -1823,7 +1850,7 @@ TODO is the list as it was before LINE was taken from it."
                  (unless (string-match-p "\\`[0-9]+\\'" value)
                    (ngit--die-with 128 "fatal: invalid number: %s" value))
                  (setq apply-context (string-to-number value)
-                       apply-backend t apply-explicit t)))
+                       apply-backend t apply-explicit t apply-option t)))
               ((member arg '("-s" "--strategy"))
                (setq strategy (or (pop args) (ngit--option-missing "rebase" arg))))
               ((string-prefix-p "--strategy=" arg) (setq strategy (substring arg 11)))
@@ -1862,14 +1889,18 @@ TODO is the list as it was before LINE was taken from it."
     (when (eq reapply 'unset) (setq reapply keep-base))
     (setq xopts (nreverse xopts))
     (when ignore-space (setq xopts (append xopts (list "ignore-space-change"))))
-    (when strategy (ngit-merge-strategy-check "rebase" strategy))
+    (when (and strategy (member strategy '("ort" "recursive" "resolve" "ours")))
+      (ngit-merge-strategy-check "rebase" strategy))
     (when (or signoff cdate idate) (setq force t))
     (when (and keep-base onto-name)
       (ngit--die "fatal: options '--keep-base' and '--onto' cannot be used together"))
     (when (and keep-base root)
       (ngit--die "fatal: options '--keep-base' and '--root' cannot be used together"))
+    (when (or (and apply-requested merge-requested)
+              (and merge-requested apply-option))
+      (ngit--die-with 128 "fatal: apply options and merge options cannot be used together"))
     (when (eq (ngit-rebase-check-backend
-               apply-backend apply-explicit apply-context
+               apply-backend apply-explicit apply-option
                `((reapply . ,reapply)
                  (rebase-merges . ,rebase-merges)
                  (update-refs . ,update-refs)
