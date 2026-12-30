@@ -149,8 +149,14 @@ addition and must never become content of the renamed identity."
                   (/= (logand (aref b 2) #o170000) (logand (aref th 2) #o170000)) th)))
     (vector b (unless ro o) (unless rt th) ro rt od td)))
 
-(defun ngit-merge-rename--source (record identity)
-  "Remove renamed content from RECORD while retaining independent additions."
+(defun ngit-merge-rename--source (record identity &optional original)
+  "Remove renamed content from RECORD while retaining independent additions.
+Record resolve-undo when consuming an unmerged ORIGINAL."
+  (when (and original (aref original 1) (not (and (aref original 2) (aref original 3))))
+    (let ((path (aref original 0)))
+      (push (cons path (ngit--resolve-undo-record
+                        path (vector nil (aref original 1) (aref original 2) (aref original 3))))
+            ngit-merge-undo-records)))
   (ngit-merge-rename--clear record)
   (aset record 2 (aref identity 3)) (aset record 3 (aref identity 4))
   (aset record 4 (or (aref identity 3) (aref identity 4)))
@@ -190,15 +196,10 @@ consume a source even when two different sources meet at one destination."
                (replacement-o (aref identity 3)) (replacement-th (aref identity 4))
                (other (car (rassoc d (if od right left)))))
           (puthash s t done)
-          (when (and ngit-merge-recursive-order (zerop depth)
-                     (not (and od td (not (equal od td)))))
-            (let ((record (gethash s original)))
-              (when (and (aref record 1) (not (and (aref record 2) (aref record 3))))
-                ;; Reconciliation consumes the original unmerged source.
-                (push (cons s (ngit--resolve-undo-record
-                               s (vector nil (aref record 1) (aref record 2) (aref record 3))))
-                      ngit-merge-undo-records))))
-          (ngit-merge-rename--source src identity)
+          (ngit-merge-rename--source
+           src identity (when (and ngit-merge-recursive-order (zerop depth)
+                                   (not (and od td (not (equal od td)))))
+                          (gethash s original)))
           (cond
            ;; One source, two destinations: merge content before splitting
            ;; the merged version across stage 2 and stage 3 destinations.
@@ -287,7 +288,9 @@ consume a source even when two different sources meet at one destination."
                               (list other-identity identity)))
                    anchor messages)
               (puthash other t done)
-              (ngit-merge-rename--source (gethash other table) other-identity)
+              (ngit-merge-rename--source
+               (gethash other table) other-identity
+               (when (and ngit-merge-recursive-order (zerop depth)) (gethash other original)))
               ;; ort treats a type replacement plus a destination collision
               ;; as an undetected same-destination rename.  Its sorted source
               ;; processing installs the affected source's base at the target.
@@ -303,6 +306,12 @@ consume a source even when two different sources meet at one destination."
                            (if left ol tl) (if left tl ol))
                           messages)))))
               (ngit-merge-rename--clear dest)
+              (when ngit-merge-recursive-order
+                (aset dest 7 'rename-rename)
+                (push (concat "CONFLICT (rename/rename): Rename " (aref (aref oi 0) 0)
+                              "->" d " in " ol ". Rename " (aref (aref ti 0) 0)
+                              "->" d " in " tl)
+                      messages))
               (aset dest 6 (nreverse messages))
               (aset dest 1 anchor)
               (aset dest 2 (ngit-merge--copy mo d))

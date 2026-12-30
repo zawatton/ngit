@@ -280,6 +280,7 @@ def fixture(root, name):
         write(repo, "second", b"second source\n")
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", "sources")
+        git(repo, "branch", "-f", "base")
         git(repo, "switch", "-qc", "side")
         git(repo, "rm", "-q", "first")
         git(repo, "mv", "second", "shared")
@@ -901,6 +902,9 @@ def cases():
                ("merge", "-s", "subtree", "--squash", "side"), (("add", "--", "a file"),))
     yield Case("merge-index-renamed-add-add-without-empty-blob", "two-source-renames-unmerged",
                ("merge-index", "-o", "-q", "git-merge-one-file", "-a"))
+    yield Case("recursive-two-renames-share-destination", "two-source-renames",
+               ("merge-recursive-ours", "base", "--", "HEAD", "side"),
+               (("update-index", "--refresh"),))
     yield Case("two-renames-share-destination", "two-source-renames",
                ("merge", "--no-edit", "side"))
     for renames in ("true", "false", "copies"):
