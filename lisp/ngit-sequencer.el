@@ -511,6 +511,8 @@ when the command fails before committing; return 2."
            (ngit-abbrev repo hex) "... "
            (replace-regexp-in-string "[\000-\010\013-\037\177]" "?" subject t t) "\n")))
 
+(autoload 'ngit-seq-strategy-run "ngit-sequencer-strategy")
+
 (defun ngit-seq-pick (repo hex action opts &optional rebase)
   "Replay HEX through the tree merger; return nonzero on a conflict."
   (catch 'ngit-seq-pick-result
@@ -544,7 +546,7 @@ when the command fails before committing; return 2."
          (ngit-merge-resolve-strategy (equal strategy "resolve"))
          (ngit-merge-legacy-messages (or subtree (equal strategy "recursive")))
          (ngit-merge-write-conflict-tree (not subtree))
-         result)
+         result external-tree)
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
       (ngit--die-with
@@ -575,20 +577,24 @@ when the command fails before committing; return 2."
         (ngit-seq-remove repo "AUTO_MERGE")
         (throw 'ngit-seq-pick-result 0)))
     (unless (member strategy '(nil "ort" "recursive" "resolve" "ours" "subtree"))
-      (let ((octopus (equal strategy "octopus")))
-        ;; The octopus strategy refuses an individual sequencer patch.
-        (unless octopus
-          (ngit-native-write-stderr
-           (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy)))
-        (ngit--merge-write repo "MERGE_MSG" message)
-        (unless (or octopus no-commit rebase)
-          (ngit--merge-write repo "CHERRY_PICK_HEAD" (concat hex "\n")))
-        (ngit-seq-report-pick-failure repo action hex subject)
-        (unless (and octopus (not rebase))
-          (ngit-seq-conflict-hint repo action no-commit rebase))
-        (throw 'ngit-seq-pick-result (if (and octopus (not rebase)) 2 1))))
+      (let* ((status (if (equal strategy "octopus") 2
+                       (ngit-seq-strategy-run repo strategy xopts parent head hex))))
+        (if (eq status 0)
+            (setq external-tree (ngit-ct-update repo (ngit-ct-new) (ngit-index-entries repo)))
+          (unless status
+            (setq status 1)
+            (ngit-native-write-stderr
+             (format "git: 'merge-%s' is not a git command. See 'git --help'.\n" strategy)))
+          (ngit--merge-write repo "MERGE_MSG" message)
+          (when (and (= status 1) (not no-commit) (not rebase))
+            (ngit--merge-write repo "CHERRY_PICK_HEAD" (concat hex "\n")))
+          (ngit-seq-report-pick-failure repo action hex subject)
+          (when (or rebase (= status 1))
+            (ngit-seq-conflict-hint repo action no-commit rebase))
+          (throw 'ngit-seq-pick-result (if rebase 1 status)))))
     (setq result
-          (condition-case err
+          (if external-tree (list :tree external-tree)
+            (condition-case err
               (let ((merge (lambda ()
                              (let ((ngit-merge-subtree-prefix
                                     (or ngit-merge-subtree-prefix subtree))
@@ -619,17 +625,18 @@ when the command fails before committing; return 2."
              (if rebase
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
                (ngit--die-with 128 "error: failed to execute internal merge for %s\nfatal: %s failed"
-                               (cadr err) action)))))
+                               (cadr err) action))))))
     (when (or (member strategy '("recursive" "ours" "subtree"))
               (and revert named-strategy (not (equal named-strategy "ort"))))
       (setq result (plist-put result :keep-auto-merge t)))
-    (condition-case err
-        (ngit-merge-apply repo result ours (and rebase (not subtree) 'rebase))
-      (ngit-fatal
-       (unless rebase (ngit-seq-abort-safety repo))
-       (if (and (not rebase) (equal (cadr err) "Aborting"))
-           (ngit--die-with 128 "Aborting\nfatal: %s failed" action)
-         (signal (car err) (cdr err)))))
+    (unless external-tree
+      (condition-case err
+          (ngit-merge-apply repo result ours (and rebase (not subtree) 'rebase))
+        (ngit-fatal
+         (unless rebase (ngit-seq-abort-safety repo))
+         (if (and (not rebase) (equal (cadr err) "Aborting"))
+             (ngit--die-with 128 "Aborting\nfatal: %s failed" action)
+           (signal (car err) (cdr err))))))
     (when (and (not subtree)
                (not (plist-get opts :squash))
                (not (equal strategy "resolve"))
