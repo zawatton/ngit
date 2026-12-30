@@ -19,19 +19,43 @@
       (expand-file-name "git/credential/socket"
                         (if (and xdg (not (equal xdg ""))) xdg (expand-file-name ".cache" home))))))
 
-(defun ngit-credential-cache--address ()
-  (let ((address ngit-credential-cache--memory))
-    (ptr-write-u8 address 0 1)
-    (ptr-write-u8 address 1 0)
-    (ptr-write-bytes (+ address 2) (concat (encode-coding-string ngit-credential-cache--socket 'utf-8) "\0"))
-    address))
+(defun ngit-credential-cache--socket-call (operation fd name)
+  (let ((address ngit-credential-cache--memory)
+        (bytes (encode-coding-string name 'utf-8)))
+    (if (> (length bytes) 107)
+        -36
+      (ptr-write-u8 address 0 1)
+      (ptr-write-u8 address 1 0)
+      (ptr-write-bytes (+ address 2) (concat bytes "\0"))
+      (ngit-credential-cache--sys operation fd address (+ 3 (length bytes))))))
+
+(defun ngit-credential-cache--at-socket (operation fd)
+  (let ((path ngit-credential-cache--socket))
+    (if (<= (string-bytes (encode-coding-string path 'utf-8)) 107)
+        (ngit-credential-cache--socket-call operation fd path)
+      ;; Linux accepts a relative sockaddr_un even when its full pathname
+      ;; exceeds sun_path. Use directory descriptors to restore cwd reliably.
+      (let* ((flags (logior ngit-native--o-rdonly-cloexec #x10000))
+             (original (ngit-native-fd-open "." flags))
+             (directory (ngit-native-fd-open (or (file-name-directory path) ".") flags)))
+        (unwind-protect
+            (cond ((< original 0) original)
+                  ((< directory 0) directory)
+                  (t
+                   (let ((changed (ngit-credential-cache--sys 81 directory)))
+                     (if (< changed 0) changed
+                       (unwind-protect
+                           (ngit-credential-cache--socket-call operation fd
+                                                               (file-name-nondirectory path))
+                         (unless (zerop (ngit-credential-cache--sys 81 original))
+                           (ngit-credential--fail)))))))
+          (when (>= directory 0) (ngit-native-fd-close directory))
+          (when (>= original 0) (ngit-native-fd-close original)))))))
 
 (defun ngit-credential-cache--connect ()
   (let ((fd (ngit-credential-cache--sys 41 1 #x80001)))
     (when (>= fd 0)
-      (if (zerop (ngit-credential-cache--sys
-                  42 fd (ngit-credential-cache--address)
-                  (+ 3 (string-bytes ngit-credential-cache--socket))))
+      (if (zerop (ngit-credential-cache--at-socket 42 fd))
           fd
         (ngit-credential-cache--sys 3 fd)
         nil))))
@@ -158,7 +182,7 @@
       (ngit-native-fd-close fd))))
 
 (defun ngit-credential-cache--bind ()
-  (let ((address (ngit-credential-cache--address)) listener existing)
+  (let (listener existing)
     (let ((attrs (and (file-exists-p ngit-credential-cache--socket)
                       (file-attributes ngit-credential-cache--socket 'integer))))
       (when attrs
@@ -177,8 +201,7 @@
             (ngit-credential-cache--sys 87 path)))))
     (setq listener (ngit-credential-cache--sys 41 1 #x80001))
     (when (< listener 0) (ngit-credential--fail))
-    (let ((bound (ngit-credential-cache--sys
-                  49 listener address (+ 3 (string-bytes ngit-credential-cache--socket)))))
+    (let ((bound (ngit-credential-cache--at-socket 49 listener)))
       (when (< bound 0)
         (ngit-credential-cache--sys 3 listener)
         (ngit-credential--fail)))
