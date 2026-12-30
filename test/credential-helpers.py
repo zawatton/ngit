@@ -207,14 +207,15 @@ def security_workflows(root, config):
             ENV["GIT_SSL_CAINFO"] = server.ca_file
             helper, log = logged_helper(root, "rejected-proactive", "username=alice\npassword=wrong\n")
             config.write_text('[credential]\nhelper = ' + json.dumps(str(helper)) + '\n')
-            for mode in ("none", "basic", "auto"):
-                argv = ["-c", "http.proactiveAuth=" + mode, "ls-remote", server.url("repo.git")]
+            for mode, options in (("none", []), ("basic", []), ("auto", []),
+                                  ("basic", ["-c", "credential.username=alice"])):
+                argv = ["-c", "http.proactiveAuth=" + mode, *options, "ls-remote", server.url("repo.git")]
                 log.unlink(missing_ok=True)
                 expected = run(["git", *argv])
                 calls = helper_records(log)
                 log.unlink(missing_ok=True)
                 actual = run(COMMAND + argv)
-                assertion("rejected credentials and challenges for " + mode,
+                assertion("rejected credentials and challenges for " + mode + (" with config username" if options else ""),
                           expected[0] == 128 and actual == expected and helper_records(log) == calls)
         with fixture.CredentialHTTPServer(root) as origin, fixture.CredentialHTTPServer(root, credentials="bob:target") as target:
             bundle = root / "redirect-ca.pem"

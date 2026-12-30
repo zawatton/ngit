@@ -1056,7 +1056,7 @@ ANONYMOUS is used for a separate origin that supplied no credentials."
                               (equal (ngit-http--header-name header) "authorization"))
                             (aref state 6))
             (let ((context (aref state 7)))
-              (when (and (equal mode "basic") (not (assoc "username" (aref context 1))))
+              (when (and (equal mode "basic") (not (nth 2 parts)))
                 (ngit-credential-set-challenges context '(("www-authenticate" . "Basic"))))
               (ngit-http--fill-proactive context))))
          ((and mode (not (equal mode "none")))
