@@ -59,23 +59,15 @@
 
 (defun ngit-sign--failure (repo status-text kind ssh)
   "Report signing failure for KIND using STATUS-TEXT from the signing program."
-  (let ((missing (and (string-match
-                       "ngit-sign: 1: exec: \\(.*\\): not found" status-text)
-                      (match-string 1 status-text))))
-    (cond
-     (missing
+  (if ssh
       (ngit-native-write-stderr
-       (format "fatal: cannot exec '%s': No such file or directory\nerror: \n" missing)))
-     (ssh
-      (ngit-native-write-stderr
-       (concat "error: " (replace-regexp-in-string "\r" "?" status-text t t) "\n")))
-     (t
-      (ngit-native-write-stderr "error: gpg failed to sign the data:\n")
-      (ngit-native-write-stderr (if (string-empty-p status-text)
-                                    "(no gpg output)\n"
-                                  (concat (string-trim-right status-text "\n") "\n")))
-      (ngit-native-write-stderr "\n")))
-    (ngit-sign--abort repo kind)))
+       (concat "error: " (replace-regexp-in-string "\r" "?" status-text t t) "\n"))
+    (ngit-native-write-stderr
+     (concat "error: gpg failed to sign the data:\n"
+             (if (string-empty-p status-text)
+                 "(no gpg output)\n"
+               (concat (string-trim-right status-text "\n") "\n\n")))))
+  (ngit-sign--abort repo kind))
 
 (defun ngit-sign--abort (repo kind)
   "Abort KIND after a signing failure has been reported."
@@ -245,26 +237,27 @@ KEY overrides user.signingKey in REPO."
            (argv (if ssh
                      (append (list program "-Y" "sign" "-n" "git" "-f" (or key-file key))
                              (and literal (list "-U")) (list payload-path))
-                   (list program "--status-fd=2" "-bsau" key)))
-           (command (append
-                     (list "/bin/sh" "-c"
-                           "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
-                           "ngit-sign" path status-path)
-                     argv)))
+                   (list program "--status-fd=2" "-bsau" key))))
       (unwind-protect
           (progn
             (when key-file (ngit-write-file key-file literal))
             (when ssh (ngit-write-file payload-path payload))
-            (let* ((status (ngit-transport-run-command
-                            command env (ngit--hook-cwd repo) (unless ssh payload)))
+            (let* ((status (ngit-sign--run-program
+                            argv env (ngit--hook-cwd repo) (unless ssh payload)
+                            path status-path))
                    (status-text (ngit-native-read-bytes
                                  status-path 0 (ngit-native-file-size status-path))))
               (when ssh
                 (ngit--emit (ngit-native-read-bytes path 0 (ngit-native-file-size path))))
-              (unless (and (zerop status)
+              (unless (and status (zerop status)
                            (or ssh (string-match-p "\\[GNUPG:\\] SIG_CREATED " status-text)))
                 (ngit-sign--failure repo status-text kind ssh))
               (let ((signed-path (or signature-path path)))
+                (when (and ssh (not (file-exists-p signed-path)))
+                  (ngit-native-write-stderr
+                   (format "error: failed reading ssh signing data buffer from '%s': No such file or directory\n"
+                           signed-path))
+                  (ngit-sign--abort repo kind))
                 (ngit-native-read-bytes signed-path 0 (ngit-native-file-size signed-path)))))
         (dolist (file (delq nil (list path status-path payload-path signature-path key-file)))
           (ngit-native-close file)
