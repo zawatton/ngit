@@ -11,6 +11,7 @@
 (declare-function ngit--stash-refresh "ngit-stash" (repo &optional module-paths saving))
 (declare-function ngit-cmd-am "ngit-patch-am" (repo args))
 (defvar ngit-am-allow-rebase)
+(autoload 'ngit-editor-comment "ngit-editor")
 (autoload 'ngit-notes-copy-rewritten "ngit-notes-command")
 (autoload 'ngit--upstream "ngit-status")
 

@@ -392,7 +392,13 @@
 (defun ngit-am--stop (repo)
   "Tell how to go on after a problem, and exit (die_user_resolve)."
   (if ngit-am-allow-rebase
-      (ngit-seq-conflict-hint repo "rebase" nil t)
+      (ngit-seq-hint
+       repo
+       (concat "Resolve all conflicts manually, mark them as resolved with\n"
+               "\"git add/rm <conflicted_files>\", then run \"git rebase --continue\".\n"
+               "You can instead skip this commit: run \"git rebase --skip\".\n"
+               "To abort and get back to the state before \"git rebase\", run \"git rebase --abort\".")
+       "mergeConflict")
     (let ((command (if (ngit-am--get :interactive) "git am -i" "git am")))
       (ngit-seq-hint
        repo
@@ -405,8 +411,8 @@
                                " --allow-empty\".\n")
                      "")
                    "To restore the original branch and stop patching, run \"" command " --abort\"."))
-       "mergeConflict"))
-  (ngit--die-with (if ngit-am-allow-rebase 1 128) "")))
+       "mergeConflict")))
+  (ngit--die-with (if ngit-am-allow-rebase 1 128) ""))
 
 (defun ngit-am--apply (repo patch options quiet)
   "Run git apply with OPTIONS on PATCH; return t when it applied.
