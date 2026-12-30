@@ -10,6 +10,8 @@
 
 (require 'ngit-xdiff)
 
+(declare-function ngit-write-object "ngit-write" (repo type data &optional dry-run force-loose))
+
 (defconst ngit-merge-file--default-marker-size 7)
 
 ;; Merge records are [MODE I0 CHG0 I1 CHG1 I2 CHG2].
@@ -507,7 +509,7 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
             (when (and value (or neg (not (member key '("marker-size" "diff-algorithm")))))
               (ngit--die-with 129 "error: option `%s' takes no value" name))
             (cond
-             ((string= key "object-id") (setq object-id (not neg) stdout (not neg)))
+             ((string= key "object-id") (setq object-id (not neg)))
              ((string= key "diff-algorithm")
               (when neg (ngit--die-with 129 "error: option `%s' takes no value" name))
               (unless value
@@ -571,7 +573,11 @@ Return (RESULT . CONFLICTS), where RESULT is a unibyte string."
                                       (or (nth 0 labels) (nth 0 paths))
                                       (or (nth 2 labels) (nth 2 paths)))
                         :style style :favor favor :marker-size marker)))
-          (ngit-merge-file--write (car paths) (car result) stdout)
+          (if (and object-id (not stdout))
+              (progn
+                (require 'ngit-write)
+                (ngit--emit (ngit-hex (ngit-write-object repo "blob" (car result))) "\n"))
+            (ngit-merge-file--write (car paths) (car result) stdout))
           (min 127 (cdr result)))
       (ngit-fatal
        (if quiet (or (nth 2 err) 255)
