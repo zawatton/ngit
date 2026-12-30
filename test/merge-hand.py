@@ -923,6 +923,8 @@ def cases():
                     ("config", setting, "false")))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
+    yield Case("recursive-skips-identical-rename-destination", "shared-exact-destination",
+               ("-c", "merge.verbosity=5", "merge", "-s", "recursive", "--no-edit", "side"))
     for fixture_name, strategy in (("shared-exact-destination", "ort"),
                                     ("shared-exact-destination", "recursive"),
                                     ("split-destination-edited", "recursive")):
