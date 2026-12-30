@@ -7,7 +7,7 @@
 (declare-function ngit-cli--usage-text "ngit-cli-usage")
 
 (defconst ngit-sign--trust-ranks
-  '(("undefined" . 0) ("never" . 0) ("marginal" . 1)
+  '(("undefined" . -1) ("never" . 0) ("marginal" . 1)
     ("fully" . 2) ("ultimate" . 3)))
 
 (defun ngit-sign--trust-accepted-p (repo trust)
@@ -16,14 +16,6 @@
          (required (cdr (assoc-string minimum ngit-sign--trust-ranks t)))
          (rank (cdr (assoc-string (or trust "undefined") ngit-sign--trust-ranks t))))
     (and rank required (>= rank required))))
-
-(defun ngit-sign--gpg-trust (status-text)
-  "Return the trust level reported in STATUS-TEXT."
-  (let (trust)
-    (dolist (line (split-string status-text "\n" t))
-      (when (string-match "\\`\\[GNUPG:\] TRUST_\\([^ ]+\\)" line)
-        (setq trust (downcase (match-string 1 line)))))
-    trust))
 
 (defun ngit-sign--commit-parts (data)
   "Return (PAYLOAD SIGNATURE) from signed commit DATA, or nil."
@@ -54,7 +46,7 @@
   (let* ((header-end (or (string-match "\n\n" payload) (length payload)))
          (headers (substring payload 0 header-end))
          (stamp (and (string-match
-                      "^\\(?:committer\\|tagger\\|pusher\\) .* \\([0-9]+\\) [+-][0-9]+$"
+                      "^\\(?:committer\\|tagger\\) .* \\([0-9]+\\) [+-][0-9]+$"
                       headers)
                      (string-to-number (match-string 1 headers)))))
     (when (and stamp (fboundp 'seconds-to-time) (fboundp 'format-time-string))
@@ -143,48 +135,101 @@
             (remhash file ngit-native--sizes)
             (ngit-delete-file file)))))))
 
+(defun ngit-sign--signature-format (signature)
+  "Identify the signing format of armored SIGNATURE."
+  (cond ((or (string-prefix-p "-----BEGIN PGP SIGNATURE-----" signature)
+             (string-prefix-p "-----BEGIN PGP MESSAGE-----" signature)) "openpgp")
+        ((string-prefix-p "-----BEGIN SIGNED MESSAGE-----" signature) "x509")
+        ((string-prefix-p "-----BEGIN SSH SIGNATURE-----" signature) "ssh")
+        (t (ngit--die "fatal: bad/incompatible signature '%s'" signature))))
+
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
-  "Verify SIGNATURE over PAYLOAD in REPO and return the gpg exit status.
+  "Verify SIGNATURE over PAYLOAD in REPO and return the verification exit status.
 When RAW is non-nil, emit the machine status to stderr."
   (ngit-sign--validate-format repo)
   (ngit-sign--validate-min-trust repo)
-  (if (equal (ngit-config-get repo "gpg.format") "ssh")
-      (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
-    (let* ((format (or (ngit-config-get repo "gpg.format") "openpgp"))
-           (program (or (ngit-config-get repo (concat "gpg." format ".program"))
-                        (and (equal format "openpgp")
-                             (ngit-config-get repo "gpg.program"))
-                        (if (equal format "x509") "gpgsm" "gpg")))
-         (env (ngit-hook--env-apply process-environment
-                                    (ngit-hook--repository-env repo)))
-         (sigpath (make-temp-file ".git_vtag_tmp"))
-         (statuspath (make-temp-file "ngit-verify-status-"))
-         (errorpath (make-temp-file "ngit-verify-error-"))
-         (command (list "/bin/sh" "-c"
-                        "out=$1; err=$2; sig=$3; shift 3; exec \"$@\" >\"$out\" 2>\"$err\""
-                        "ngit-verify" statuspath errorpath sigpath program
-                        "--keyid-format=long" "--status-fd=1" "--verify" sigpath "-"))
-         (status nil) (status-text "") (error-text ""))
-    (unwind-protect
-        (progn
-          (ngit-write-file sigpath signature)
-          (setq status (ngit-transport-run-command
-                        command env (ngit--hook-cwd repo) payload)
-                status-text (ngit-native-read-bytes
-                             statuspath 0 (ngit-native-file-size statuspath))
-                error-text (ngit-native-read-bytes
-                            errorpath 0 (ngit-native-file-size errorpath)))
-          (when (and (not details) (zerop status)
-                     (not (equal (ngit-config-get repo "gpg.format") "ssh"))
-                     (not (ngit-sign--trust-accepted-p repo (ngit-sign--gpg-trust status-text))))
-            (setq status 1))
-          (when show-errors (ngit-native-write-stderr error-text))
-          (when raw (ngit-native-write-stderr status-text))
-          (if details (list status status-text error-text) status))
-      (dolist (path (list sigpath statuspath errorpath))
-        (ngit-native-close path)
-        (remhash path ngit-native--sizes)
-        (ngit-delete-file path))))))
+  (let ((format (ngit-sign--signature-format signature)))
+    (if (equal format "ssh")
+        (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)
+      (let* ((pgp (equal format "openpgp"))
+             (program (or (ngit-config-get repo (concat "gpg." format ".program"))
+                          (and pgp (ngit-config-get repo "gpg.program"))
+                          (if pgp "gpg" "gpgsm")))
+             (env (ngit-hook--env-apply process-environment
+                                        (ngit-hook--repository-env repo)))
+             (sigpath (make-temp-file ".git_vtag_tmp"))
+             (statuspath (make-temp-file "ngit-verify-status-"))
+             (errorpath (make-temp-file "ngit-verify-error-"))
+             (command (append
+                       (list "/bin/sh" "-c"
+                             "out=$1; err=$2; shift 2; exec \"$@\" >\"$out\" 2>\"$err\""
+                             "ngit-verify" statuspath errorpath program)
+                       (and pgp (list "--keyid-format=long"))
+                       (list "--status-fd=1" "--verify" sigpath "-"))))
+        (unwind-protect
+            (progn
+              (ngit-write-file sigpath signature)
+              (let* ((process-status (ngit-transport-run-command
+                                      command env (ngit--hook-cwd repo) payload))
+                     (status-text (ngit-native-read-bytes
+                                   statuspath 0 (ngit-native-file-size statuspath)))
+                     (error-text (ngit-native-read-bytes
+                                   errorpath 0 (ngit-native-file-size errorpath)))
+                     (fields (ngit-sign--gpg-fields status-text))
+                     (status (if (and (zerop process-status)
+                                      (member (car fields) '("G" "U"))
+                                      (string-search "\n[GNUPG:] GOODSIG " status-text)
+                                      (ngit-sign--trust-accepted-p repo (nth 5 fields)))
+                                 0 1)))
+                (when show-errors (ngit-native-write-stderr error-text))
+                (when raw (ngit-native-write-stderr status-text))
+                (if details (list status status-text error-text nil nil) status)))
+          (dolist (path (list sigpath statuspath errorpath))
+            (ngit-native-close path)
+            (remhash path ngit-native--sizes)
+            (ngit-delete-file path)))))))
+
+(defun ngit-sign--gpg-fields (status-text)
+  "Return grade, signer, key, fingerprints and trust from STATUS-TEXT."
+  (let ((grade "N") signer key fingerprint primary trust duplicate)
+    (dolist (line (split-string status-text "\n" t))
+      (cond
+       ((string-match
+         "\\`\\[GNUPG:\\] \\(GOODSIG\\|BADSIG\\|REVKEYSIG\\|EXPSIG\\|EXPKEYSIG\\|ERRSIG\\) \\([^ ]+\\)\\(?: \\(.*\\)\\)?"
+         line)
+        (if (not (equal grade "N"))
+            (setq duplicate t)
+          (setq grade (pcase (match-string 1 line)
+                        ("GOODSIG" "G") ("BADSIG" "B") ("REVKEYSIG" "R")
+                        ("EXPSIG" "X") ("EXPKEYSIG" "Y") ("ERRSIG" "E"))
+                key (match-string 2 line)
+                signer (unless (equal grade "E") (match-string 3 line)))))
+       ((string-match "\\`\\[GNUPG:\\] VALIDSIG \\(.*\\)\\'" line)
+        (let ((fields (split-string (match-string 1 line) " " t)))
+          (setq fingerprint (car fields) primary (nth 9 fields))))
+       ((string-match "\\`\\[GNUPG:\\] TRUST_\\([^ ]+\\)" line)
+        (setq trust (downcase (match-string 1 line))))))
+    (if duplicate
+        '("E" "" "" "" "" "undefined")
+      (list (if (and (equal grade "G") (member (or trust "undefined") '("undefined" "never")))
+                "U" grade)
+            (or signer "") (or key "") (or fingerprint "") (or primary "")
+            (or trust "undefined")))))
+
+(defun ngit-sign--verification-info (verified)
+  "Return grade, diagnostics, signature fields and exit status from VERIFIED."
+  (pcase-let ((`(,status ,status-text ,error-text ,principal ,ssh-grade) verified))
+    (let* ((fields
+            (if ssh-grade
+                (let ((fingerprint (and (member ssh-grade '("G" "U"))
+                                        (string-match " with [^ ]+ key \\([^ \t\r\n]+\\)"
+                                                      status-text)
+                                        (match-string 1 status-text))))
+                  (list ssh-grade (or principal "") (or fingerprint "")
+                        (or fingerprint "") ""
+                        (pcase ssh-grade ("G" "fully") ("B" "never") (_ "undefined"))))
+              (ngit-sign--gpg-fields (or status-text "")))))
+      (append (list (car fields) (or error-text "")) (cdr fields) (list status)))))
 
 (defvar ngit-sign--format-cache nil)
 
@@ -192,78 +237,14 @@ When RAW is non-nil, emit the machine status to stderr."
   "Return cached signature status fields for commit HEX in REPO."
   (unless (hash-table-p ngit-sign--format-cache)
     (setq ngit-sign--format-cache (make-hash-table :test 'equal)))
-  (or (gethash (cons (ngit-repo-gitdir repo) hex) ngit-sign--format-cache)
-      (let* ((object (ngit-rev-read repo hex))
-             (ssh (equal (ngit-config-get repo "gpg.format") "ssh"))
-             (parts (and (eq (car object) 'commit)
-                         (ngit-sign--commit-parts (cdr object))))
-             (verified (and parts
-                            (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t)))
-             (status-text (nth 1 verified)) (error-text (nth 2 verified))
-             (goodsig nil) (badsig nil) (revkeysig nil) (expsig nil)
-             (expkeysig nil) (validsig nil)
-             (errsig nil) (trust nil))
-        (dolist (line (split-string (or status-text "") "\n" t))
-          (cond
-           ((string-match "\\`\\[GNUPG:\\] GOODSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
-            (setq goodsig (cons (match-string 1 line) (or (match-string 2 line) ""))))
-           ((string-match "\\`\\[GNUPG:\\] BADSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
-            (setq badsig (cons (match-string 1 line) (or (match-string 2 line) ""))))
-           ((string-match "\\`\\[GNUPG:\\] REVKEYSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
-            (setq revkeysig (cons (match-string 1 line) (or (match-string 2 line) ""))))
-           ((string-match "\\`\\[GNUPG:\\] EXPSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
-            (setq expsig (cons (match-string 1 line) (or (match-string 2 line) ""))))
-           ((string-match "\\`\\[GNUPG:\\] EXPKEYSIG \\([^ ]+\\)\\(?: \\(.*\\)\\)?" line)
-            (setq expkeysig (cons (match-string 1 line) (or (match-string 2 line) ""))))
-           ((string-match "\\`\\[GNUPG:\\] VALIDSIG \\(.*\\)\\'" line)
-            (setq validsig (split-string (match-string 1 line) " " t)))
-           ((string-match "\\`\\[GNUPG:\\] ERRSIG \\([^ ]+\\)" line)
-            (setq errsig (cons (match-string 1 line) t)))
-           ((string-match "\\`\\[GNUPG:\\] TRUST_\\([^ ]+\\)" line)
-            (setq trust (downcase (match-string 1 line))))))
-        (let* ((ssh (equal (ngit-config-get repo "gpg.format") "ssh"))
-               (ssh-signer (and ssh
-                                (string-match "Good \\\"git\\\" signature for \\(.+?\\) with "
-                                              (or status-text ""))
-                                (match-string 1 status-text)))
-               (ssh-key (and ssh
-                             (string-match " with [^ ]+ key \\([^ \t\r\n]+\\)"
-                                           (or status-text ""))
-                             (match-string 1 status-text)))
-               (good (and verified
-                          (or ssh validsig
-                              (and goodsig
-                                   (member trust '("marginal" "fully" "ultimate"))))))
-               (code (cond (revkeysig "R")
-                           (expkeysig "Y")
-                           (expsig "X")
-                           (badsig "B")
-                           ((not parts) "N")
-                           ((and (not ssh) (null goodsig) (null badsig)
-                                 (null validsig) (not errsig)) "N")
-                           ((null verified) "E")
-                           (ssh (nth 4 verified))
-                           ((and (not ssh) goodsig (member trust '("undefined" "never"))) "U")
-                           (good "G")
-                           (t "E")))
-               (info (list code (or error-text "")
-                           (if (or (equal code "G") (equal code "U")
-                                   badsig revkeysig expsig expkeysig errsig)
-                               (or (cdr goodsig) (cdr badsig) (cdr revkeysig)
-                                   (cdr expsig) (cdr expkeysig) ssh-signer "") "")
-                           (if (or (equal code "G") (equal code "U")
-                                   badsig revkeysig expsig expkeysig errsig)
-                               (or (car goodsig) (car badsig) (car revkeysig)
-                                   (car expsig) (car expkeysig)
-                                   (car errsig) ssh-key "") "")
-                           (if (equal code "N") ""
-                             (or (car validsig) (and ssh good ssh-key) ""))
-                           (or (nth 9 validsig) "")
-                           (or trust
-                               (and ssh (pcase code ("G" "fully") ("B" "never")))
-                               "undefined"))))
-          (puthash (cons (ngit-repo-gitdir repo) hex) info ngit-sign--format-cache)
-          info))))
+  (let ((cache-key (cons (ngit-repo-gitdir repo) hex)))
+    (or (gethash cache-key ngit-sign--format-cache)
+        (let* ((object (ngit-rev-read repo hex))
+               (parts (and (eq (car object) 'commit)
+                           (ngit-sign--commit-parts (cdr object))))
+               (verified (and parts
+                              (ngit-sign--verify-gpg repo (car parts) (cadr parts) nil nil t))))
+          (puthash cache-key (ngit-sign--verification-info verified) ngit-sign--format-cache)))))
 
 (defun ngit-sign--format-field (repo hex code)
   "Return signature placeholder CODE for commit HEX in REPO."
@@ -288,14 +269,14 @@ When RAW is non-nil, emit the machine status to stderr."
          (signer (nth 2 info))
          (abbrev (ngit-abbrev repo hex)))
     (cond
-     ((equal grade "N")
-      (ngit--die "fatal: Commit %s does not have a GPG signature." abbrev))
-     ((or (equal grade "U")
-          (and (equal grade "G") (not (ngit-sign--trust-accepted-p repo (nth 6 info)))))
-      (ngit--die "fatal: Commit %s has an untrusted GPG signature, allegedly by %s."
+     ((equal grade "B")
+      (ngit--die "fatal: Commit %s has a bad GPG signature allegedly by %s."
                  abbrev (if (string-empty-p signer) "(null)" signer)))
-     ((not (equal grade "G"))
-      (ngit--die "fatal: Commit %s has an invalid GPG signature." abbrev)))
+     ((not (member grade '("G" "U")))
+      (ngit--die "fatal: Commit %s does not have a GPG signature." abbrev))
+     ((or (equal grade "U") (not (zerop (nth 7 info))))
+      (ngit--die "fatal: Commit %s has an untrusted GPG signature, allegedly by %s."
+                 abbrev (if (string-empty-p signer) "(null)" signer))))
     (ngit--emit "Commit " abbrev " has a good GPG signature by " signer "\n")))
 
 (defun ngit-sign--verify-object (repo name kind verbose raw format &optional tag-command)
