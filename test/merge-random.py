@@ -175,7 +175,8 @@ def compare(ngit, template, root, seed, case, rng):
     if rng.random() < 0.18:
         base = git(gitrepo, "rev-parse", "main^")[1].strip().decode("ascii")
         side = git(gitrepo, "rev-parse", "side")[1].strip().decode("ascii")
-        replay_case = rng.choice(["onto", "contained", "advance", "multi", "exclude", "empty"])
+        replay_case = rng.choice(["onto", "contained", "advance", "multi", "exclude", "empty",
+                                  "symmetric", "negation", "pathspec", "invalid"])
         if replay_case == "onto":
             replay_args = ["replay", "--onto", base, "%s..%s" % (base, side)]
         elif replay_case == "contained":
@@ -187,6 +188,15 @@ def compare(ngit, template, root, seed, case, rng):
             replay_args = ["replay", "--onto", base, "%s..main" % base, "%s..side" % base]
         elif replay_case == "exclude":
             replay_args = ["replay", "--onto", base, "side", "^" + base]
+        elif replay_case == "symmetric":
+            replay_args = ["replay", "--advance", "main", "%s...side" % base]
+        elif replay_case == "negation":
+            replay_args = ["replay", "--onto", base, "side", "--not", base]
+        elif replay_case == "pathspec":
+            replay_args = ["replay", "--onto", base, "%s..side" % base, "--",
+                           rng.choice(["f", "sub", "missing/output"])]
+        elif replay_case == "invalid":
+            replay_args = ["replay", "--onto", "main", rng.choice(["bad-revision", "--unknown"])]
         else:
             replay_args = ["replay", "--onto", "main", "side..side"]
         expected = run(["git", *replay_args], gitrepo, env)
