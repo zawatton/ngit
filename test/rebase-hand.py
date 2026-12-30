@@ -111,6 +111,20 @@ clean topic extra
     yield Case("rebase", "backend precedence for conflicting empty controls", "topic",
                ("rebase --apply --no-keep-empty --keep-empty clean",
                 "rebase --apply --keep-empty --no-keep-empty --empty=drop clean"))
+    for flag in ("", "-q"):
+        yield Case("rebase", f"apply rewind refused {flag or 'normal'}", "apply-untracked",
+                   (f"rebase --apply -n -f {flag} clean topic", "status --short"))
+    for backend in ("apply", "merge"):
+        for option in ("-f", "--whitespace=fix", "--whitespace=strip", "--whitespace=warn",
+                       "-C1", "--ignore-date", "--committer-date-is-author-date", "--signoff",
+                       "--exec=true", "--keep-base", "-f --keep-base", "-f --whitespace=warn",
+                       "-f -C1", "--committer-date-is-author-date --whitespace=fix",
+                       "--ignore-date --whitespace=strip"):
+            yield Case("rebase", f"forced diagnostics {backend} {option}", "main",
+                       (f"-c rebase.backend={backend} rebase {option} main",))
+    for count in (3, 4, 5):
+        yield Case("rebase", f"resolve diagnostics with {count} picks", f"resolve-list-{count}",
+                   ("rebase -s resolve --rerere-autoupdate resolve-upstream",))
     for encoding in ("utf8", "raw", "latin1"):
         for graph in ("linear", "merges"):
             options = "--rebase-merges " if graph == "merges" else ""
@@ -532,7 +546,42 @@ def setup_todo(git, repo, env, encoding):
         git_set("config", "i18n.commitEncoding", "ISO-8859-1")
 
 
+def setup_resolve_list(git, repo, env, count):
+    def git_set(*args):
+        return git_ok(git, repo, env, *args)
+
+    paths = [repo / "resolve-a", repo / "resolve-b"]
+    original = [f"{n}\n" for n in range(20)]
+    git_set("switch", "-qc", "resolve-upstream", "base")
+    for path in paths:
+        path.write_text("".join(original))
+    git_set("add", *[path.name for path in paths])
+    git_set("commit", "-qm", "resolve base")
+    git_set("branch", "resolve-topic")
+    for path in paths:
+        path.write_text("".join(original[:-1]) + "upstream\n")
+    git_set("commit", "-qam", "resolve upstream")
+    git_set("switch", "-q", "resolve-topic")
+    for n in range(count):
+        if n % 2:
+            original[n] = f"topic {n}\n"
+            for path in paths:
+                path.write_text("".join(original))
+        else:
+            path = repo / f"new-{n}"
+            path.write_text(f"topic {n}\n")
+            git_set("add", path.name)
+        git_set("commit", "-qam", f"pick {n}")
+
+
 def setup(case, git, repo, env):
+    if case.start.startswith("resolve-list-"):
+        setup_resolve_list(git, repo, env, int(case.start.rsplit("-", 1)[1]))
+        return
+    if case.start == "apply-untracked":
+        git_ok(git, repo, env, "switch", "-q", "topic")
+        (repo / "clean-file").write_text("untracked obstruction\n")
+        return
     if case.start.startswith("todo-"):
         setup_todo(git, repo, env, case.start[5:])
         return
