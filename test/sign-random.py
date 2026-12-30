@@ -356,11 +356,19 @@ def one(seed, case, ngit, keep):
             if rng.randrange(2):
                 args.append("--format=%(refname)")
             args.append("v1")
-        if args[0] in ("verify-commit", "verify-tag") and rng.randrange(4) == 0:
-            args = [args[0], "-h"]
+        if args[0] in ("verify-commit", "verify-tag"):
+            form = rng.randrange(4)
+            if form == 0:
+                args = [args[0], "-h"]
+            elif form == 1:
+                args.insert(-1, "--end-of-options")
+            elif form == 2 and args[0] == "verify-tag":
+                args[1:2] = ["--format=%(tag)", "--no-for", "-v"]
     elif command in ("ssh-sign", "ssh-default", "x509-sign"):
         args = ["commit-tree", "-S", "-m", message, tree]
     else:
+        if rng.randrange(4) == 0:
+            option = option.replace("--gpg-sign", "--gpg-si").replace("--no-gpg-sign", "--no-gpg-si")
         args = ["commit-tree", option, "-m", message, tree]
     agent_env = None
     if ssh_default_mode:
