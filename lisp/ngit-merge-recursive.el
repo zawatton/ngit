@@ -8,7 +8,6 @@
 (require 'cl-lib)
 
 (defvar ngit-merge-favor)
-(defvar ngit-merge-refuse-suffix)
 
 (defun ngit-merge-recursive--usage (command)
   (ngit-native-write-stderr
@@ -59,11 +58,13 @@
       (dolist (base bases) (ngit-merge-tree-cmd--commit repo base))
       (when (>= ngit-merge-verbosity 5)
         (ngit-merge-recursive--verbose repo head-name remote-name head-hex remote-hex))
-      (when (< ngit-merge-verbosity 5)
-        (ngit-merge--refuse
-         (mapcar (lambda (change) (aref change 0))
-                 (ngit-diff-tree-index repo base-tree))
-         nil nil 128))
+      (ngit-merge--refuse
+       (mapcar (lambda (change) (aref change 0))
+               (ngit-diff-tree-index repo base-tree))
+       nil nil 128
+       (and (>= ngit-merge-verbosity 5)
+            (format "error: merging of trees %s and %s failed"
+                    (ngit--c-tree head) (ngit--c-tree remote))))
       (setq result
             (ngit-merge-trees repo base-tree ours-tree theirs-tree
                               (ngit-abbrev repo head-hex)
@@ -71,10 +72,7 @@
       ;; The standalone helper is invoked after its caller has staged the
       ;; common base. Refuse an ordinary branch checkout whose index is still
       ;; the head tree, as git-merge-recursive does.
-      (let ((ngit-merge-refuse-suffix
-             (format "error: merging of trees %s and %s failed"
-                     (ngit--c-tree head) (ngit--c-tree remote))))
-        (ngit-merge-apply repo result base-tree nil 128))
+      (ngit-merge-apply repo result base-tree nil 128)
       (if (or (plist-get result :conflicts) (plist-get result :conflicted)) 1 0))))
 
 (defun ngit-cmd-merge-recursive (repo args)
