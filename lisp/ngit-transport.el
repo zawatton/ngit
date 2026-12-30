@@ -748,7 +748,8 @@ then lets a repository of another format go on."
           (and (or (not src-wild) (ngit-tr--refname-p src src-wild))
                (if dst (ngit-tr--refname-p dst dst-wild)
                  (ngit-tr--refname-p src src-wild)))))
-      (ngit--die "fatal: invalid refspec '%s'" spec))))
+      (ngit--die "fatal: invalid refspec '%s'"
+                 (replace-regexp-in-string "[\x01-\x08\x0b-\x1f\x7f]" "?" spec)))))
 
 (defun ngit-tr--fetch-dst (dst)
   (when (and dst (not (equal dst "")))
@@ -2422,14 +2423,10 @@ A tag that is only the source of a refspec is still followed, as in git."
       (when ngit-tr--depth
         (ngit--die "fatal: options '--depth' and '--unshallow' cannot be used together"))
       (ngit-tr--shallow-option repo "fetch" "--unshallow" nil))
+    (setq specs (nreverse specs))
     (when stdin-refspecs
-      (setq specs
-            (nconc (nreverse specs)
-                   (split-string
-                    (decode-coding-string (ngit-native-read-stdin) 'utf-8-unix)
-                    "[\r\n]+" t))))
-    (setq specs (if stdin-refspecs specs (nreverse specs))
-          ngit-tr--pull-names (cons remote specs)
+      (setq specs (nconc specs (ngit-tr--stdin-ref-lines))))
+    (setq ngit-tr--pull-names (cons remote specs)
           no-write (or dry-run no-write)
           ngit-tr--server-options (nreverse ngit-tr--server-options))
     (when (and stdin-refspecs
