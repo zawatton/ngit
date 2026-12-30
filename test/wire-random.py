@@ -1527,9 +1527,10 @@ def one(seed, case, ngit, git, home, keep):
     except Exception as error:
         if keep:
             preserve = True
+            fields = locals()
             raise RuntimeError("mode=%s command=%s options=%r default=%s protocol=%s: %s folder=%s" %
-                               (mode, command, locals().get("options"), push_default,
-                                protocol_version, error, root))
+                               (fields.get("mode"), fields.get("command"), fields.get("options"),
+                                fields.get("push_default"), fields.get("protocol_version"), error, root)) from error
         raise
     finally:
         if daemon is not None and daemon.poll() is None:
