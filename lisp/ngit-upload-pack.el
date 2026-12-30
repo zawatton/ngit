@@ -138,9 +138,9 @@
 (defun ngit-upload--filter (repo objects wants filter)
   (car (ngit-filter-spec-apply repo objects wants filter)))
 
-(defun ngit-upload--fetch (conn repo refs args ref-in-want sideband-all allow-filter)
+(cl-defun ngit-upload--fetch (conn repo refs args ref-in-want sideband-all allow-filter)
   (let ((server (ngit-upload-shallow--server repo))
-        wants haves wanted have-request done ofs band tags filter shallow (progress t))
+        wants haves wanted have-request wait-for-done done ofs band tags filter shallow (progress t))
     (dolist (arg args)
       (cond ((string-prefix-p "want " arg)
              ;; Protocol v2 serves any object it has; lazy fetches rely on it.
@@ -167,9 +167,26 @@
              (setq filter (ngit-upload--filter-spec repo (substring arg 7))))
             ((and sideband-all (equal arg "sideband-all")) (setq band t))
             ((equal arg "no-progress") (setq progress nil))
-            ((member arg '("thin-pack" "wait-for-done")))
+            ((equal arg "wait-for-done") (setq wait-for-done t))
+            ((equal arg "thin-pack"))
             (t (error "%s" (format "fatal: unsupported fetch argument '%s'" arg)))))
-    (if (or done (not (or wants have-request)))
+    (unless (or wants wait-for-done)
+      (cl-return-from ngit-upload--fetch))
+    (let ((ready (and (not done) (not wait-for-done)
+                      (ngit-upload--common-for-wants-p repo wants haves t))))
+      (when (and (not done) (or wants have-request))
+        (ngit-upload--send conn "acknowledgments\n" band)
+        (if haves
+            (let ((common (make-hash-table :test 'equal)))
+              (dolist (oid (delete-dups (reverse haves)))
+                (unless (gethash oid common)
+                  (ngit-upload--send conn (concat "ACK " oid "\n") band))
+                (dolist (parent (ngit-commit-parents repo oid))
+                  (puthash parent t common))))
+          (ngit-upload--send conn "NAK\n" band))
+        (when ready (ngit-upload--send conn "ready\n" band))
+        (ngit-transport-write conn (if ready "0001" "0000")))
+      (when (or done ready (not (or wants have-request)))
         (let ((plan (when (or shallow server)
                       (ngit-upload-shallow--plan repo wants shallow server refs))))
           (when wanted
@@ -182,17 +199,7 @@
             (ngit-upload--send-shallows conn plan band)
             (ngit-transport-write conn "0001"))
           (ngit-upload--send conn "packfile\n" band)
-          (ngit-upload--pack conn repo wants haves t ofs tags filter plan progress))
-      (ngit-upload--send conn "acknowledgments\n" band)
-      (if haves
-          (let ((common (make-hash-table :test 'equal)))
-            (dolist (oid (delete-dups (nreverse haves)))
-              (unless (gethash oid common)
-                (ngit-upload--send conn (concat "ACK " oid "\n") band))
-              (dolist (parent (ngit-commit-parents repo oid))
-                (puthash parent t common))))
-        (ngit-upload--send conn "NAK\n" band))
-      (ngit-transport-write conn "0000"))))
+          (ngit-upload--pack conn repo wants haves t ofs tags filter plan progress))))))
 
 (defun ngit-upload--object-info (conn repo args)
   (let (sizes oids)
@@ -278,17 +285,19 @@
   (dolist (line (car plan))
     (ngit-upload--send conn line band)))
 
-(defun ngit-upload--common-for-wants-p (repo wants haves)
-  "Return whether each wanted commit has a common commit in HAVES."
+(defun ngit-upload--common-for-wants-p (repo wants haves &optional noncommits-ready)
+  "Return whether each wanted commit has a common commit in HAVES.
+NONCOMMITS-READY allows non-commit wants without a reachability check."
   (and haves
        (seq-every-p
         (lambda (want)
-          (let ((tip (ngit-peel repo want 'commit)))
-            (and tip
-                 (let ((commit (ngit-commit tip)))
-                   (seq-some (lambda (have)
-                               (ngit--in-merge-bases repo (ngit-commit have) commit))
-                             haves)))))
+          (let ((tip (ngit-peel repo want 'commit noncommits-ready)))
+            (if tip
+                (let ((commit (ngit-commit tip)))
+                  (seq-some (lambda (have)
+                              (ngit--in-merge-bases repo (ngit-commit have) commit))
+                            haves))
+              noncommits-ready)))
         wants)))
 
 (cl-defun ngit-upload--legacy-haves (conn repo wants multi stateless no-done)
