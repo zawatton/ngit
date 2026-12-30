@@ -1742,14 +1742,15 @@ TODO is the list as it was before LINE was taken from it."
           ((member (downcase value) '("false" "no" "off" "0" "")) nil)
           (t (ngit-rebase-merges-mode value)))))
 
-(defun ngit-rebase-locked (repo)
+(defun ngit-rebase-locked (repo apply-backend)
   "Give up a rebase which cannot check out its base because of index.lock."
   (ngit-seq-remove repo "rebase-merge")
   (condition-case err
       (ngit-lock (ngit-index-file repo))
     (ngit-fatal
-     (ngit--die-with 1 "error: %s\nerror: could not detach HEAD"
-                     (string-remove-prefix "fatal: " (cadr err))))))
+     (ngit--die-with 1 "error: %s\nerror: %s detach HEAD"
+                     (string-remove-prefix "fatal: " (cadr err))
+                     (if apply-backend "Could not" "could not")))))
 
 (defun ngit-cmd-rebase (repo args)
   (when (equal args '("-h")) (ngit--option-help "rebase"))
@@ -2136,6 +2137,7 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit--emit (if (equal branch "HEAD") "HEAD is up to date.\n"
                               (concat "Current branch " branch " is up to date.\n")))) 0)
           (when (and force (not execs) (not interactive) (not root)
+                     (not (and apply-backend (member whitespace '("fix" "strip"))))
                      (not autosquash)
                      (not (seq-some (lambda (c) (cdr (ngit-commit-parents repo (ngit--c-hex c))))
                                     (ngit--merge-incoming repo onto original)))
@@ -2264,9 +2266,12 @@ TODO is the list as it was before LINE was taken from it."
               (when (string-prefix-p "pick " (car todo-lines))
                 (setq base (ngit-rebase-command-hex (car todo-lines))))
               (push (pop todo-lines) done)))
+          (when (and apply-backend (not quiet))
+            (ngit--emit "First, rewinding head to replay your work on top of it...\n"))
           (when (file-exists-p (concat (ngit-index-file repo) ".lock"))
-            (ngit-rebase-locked repo))
-          (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo base) "rebase-start")
+            (ngit-rebase-locked repo apply-backend))
+          (ngit--switch-protect-untracked repo (ngit-seq-tree repo old) (ngit-seq-tree repo base)
+                                          (if apply-backend "rebase-apply-start" "rebase-start"))
           (ngit-make-directory (ngit--merge-file repo "rebase-merge") t)
           (dolist (name (delq nil (list "interactive" (unless reschedule "no-reschedule-failed-exec")
                                         (cdr (assq empty '((drop . "drop_redundant_commits")
@@ -2332,8 +2337,6 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit-rebase-keep-base keep-base))
             (if apply-backend
                 (progn
-                  (unless quiet
-                    (ngit--emit "First, rewinding head to replay your work on top of it...\n"))
                   (if todo-lines
                       (progn
                         (require 'ngit-rebase-apply-state)
@@ -2356,8 +2359,9 @@ TODO is the list as it was before LINE was taken from it."
                  (signal (car err) (cdr err)))
                ;; git reports what stopped it before the changes come back.
                (let* ((text (cadr err))
-                      (last (and (string-suffix-p "error: could not detach HEAD" text)
-                                 "error: could not detach HEAD")))
+                      (suffix (if apply-backend "error: Could not detach HEAD"
+                                "error: could not detach HEAD"))
+                      (last (and (string-suffix-p suffix text) suffix)))
                  (when last
                    (setq text (substring text 0 (- (length last))))
                    (when (string-suffix-p "\n" text) (setq text (substring text 0 -1))))
