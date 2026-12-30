@@ -65,6 +65,21 @@ def fixture(root, name):
     git(repo, "add", "--all")
     git(repo, "commit", "-qm", "ancestor")
     git(repo, "branch", "base")
+    if name == "one-sided-renames":
+        for i in range(3):
+            write(repo, f"old-{i}", b"initial line\n" * 8 + str(i).encode() + b"\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "old files")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-q", "-C", "side", "base")
+        for i in range(3):
+            git(repo, "rm", f"old-{i}")
+            write(repo, f"new-{i}", b"unrelated content\n" * 8 + str(i).encode() + b"\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "new files")
+        git(repo, "switch", "-q", "main")
+        return repo
+
     if name == "aligned-directory-renames":
         for path in ("original/anchor", "other/source"):
             data = b"".join(f"{path} line {i}\n".encode() for i in range(15))
@@ -419,6 +434,9 @@ def cases():
                     ("config", setting, "false")))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
+    for head in ("base", "side"):
+        yield Case(f"one-sided-rename-limit-{head}", "one-sided-renames",
+                   ("-c", "merge.renameLimit=1", "merge-tree", "--merge-base=base", head, "side"))
     for setting, tip in product(("conflict", "true", "false"), ("main", "side")):
         other = "side" if tip == "main" else "main"
         yield Case(f"aligned-directory-renames-{setting}-{tip}", "aligned-directory-renames",
