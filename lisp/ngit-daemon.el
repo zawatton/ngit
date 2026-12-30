@@ -450,7 +450,6 @@
       (if problem
           (pcase ngit-daemon--log-destination
             ("syslog" (ngit-daemon--log (concat "fatal: " problem)) 1)
-            ("none" 128)
             (_ (ngit--die "fatal: %s" problem)))
         (when base
           (setq ngit-daemon--base-path base

@@ -76,6 +76,13 @@ def query(exe, git, env, port, options, directory, client=("ls-remote",), traili
                     server.wait()
 
 
+def inetd_query(exe, git, env, options, directory):
+    command = [exe, "daemon", "--inetd", *options]
+    template = " ".join(arg.replace("%", "%%").replace(" ", "% ") for arg in command)
+    return result([git, "-c", "protocol.ext.allow=always", "ls-remote",
+                   f"ext::{template} %G/{directory}"], env, b"")
+
+
 def fixture(git, env):
     commands = [
         ["init", "-q", "-b", "main", "source"],
@@ -158,6 +165,9 @@ def main():
         ("init-timeout-signed", ["--init-timeout=-1"]),
         ("max-connections-split", ["--max-connections", "1"]),
         ("max-connections-atoi", ["--max-connections=unused"]),
+        ("inetd-strict-no-directories", ["--strict-paths"]),
+        ("inetd-strict-stderr", ["--strict-paths", "--log-destination=stderr"]),
+        ("inetd-strict-silent", ["--strict-paths", "--log-destination=none"]),
     ]
     hand = [
         ("base-relative", ["--base-path=base"], "repo.git"),
@@ -259,12 +269,28 @@ def main():
         compare_query(f"max-connections={limit}", ["--base-path=base",
                       f"--max-connections={limit}"], "repo.git", hold=True)
 
+    inetd_cases = [
+        (["--base-path=base", "--export-all"], "repo.git"),
+        (["--base-path=base", "--export-all", "--reuseaddr"], "repo.git"),
+        (["--base-path=base", "--export-all", "--pid-file=unused.pid"], "repo.git"),
+        (["--base-path=base"], "marked.git"),
+        (["--base-path=" + base, "--strict-paths", "--export-all", base + "/repo.git"], "repo.git"),
+    ]
+    for index, (flags, directory) in enumerate(inetd_cases, 1):
+        compare(f"inetd case={index}", [inetd_query(exe, git, env, flags, directory)
+                                       for exe in (git, ngit)])
+
     for seed in range(args.seed, args.seed + args.count):
         rng = random.Random(seed)
         options = ["--base-path=" + rng.choice(["base", "./base", base, base + "/"])]
         if rng.choice([False, True]):
             options.insert(0, "--base-path=unused")
-        scenario = rng.randrange(6)
+        scenario = rng.randrange(7)
+        if scenario == 6:
+            flags, directory = rng.choice(inetd_cases)
+            compare(f"seed={seed} case=inetd", [inetd_query(exe, git, env, flags, directory)
+                                              for exe in (git, ngit)])
+            continue
         if scenario == 5:
             limit = rng.choice(limits)
             compare_query(f"seed={seed} case=max-connections limit={limit}",
@@ -291,7 +317,7 @@ def main():
             compare_query(f"seed={seed} case=base-path", options,
                           rng.choice(["repo.git", "repo", "caf%C3%A9.git",
                                       "directory%20name.git", "missing.git"]))
-    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits)
+    hand_count = len(syntax) + len(hand) + len(strict_paths) + 2 * len(exports) + len(service_options) + len(timeouts) + len(limits) + len(inetd_cases)
     print(f"wire-daemon-options: {hand_count} hand cases, "
           f"{args.count} random cases, {failures} differences")
     return bool(failures)
