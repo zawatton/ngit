@@ -2,7 +2,6 @@
 
 (require 'ngit-commit)
 (eval-when-compile (require 'subr-x))
-(declare-function ngit-cli--usage-text "ngit-cli-usage")
 
 (defun ngit-commit-tree--object (repo name type)
   (let ((hex (or (ngit-rev-try repo name)
@@ -24,6 +23,9 @@
                   file (or (nth 2 err) "No such file or directory")))))))
 
 (defun ngit-cmd-commit-tree (repo args)
+  (unless args (ngit--option-help "commit-tree"))
+  (require 'ngit-cli-options)
+  (setq args (ngit-cli-options--normalize-long-prefixes "commit-tree" args))
   (let (tree parents message options-ended sign sign-key)
     (while args
       (let ((arg (pop args)))
@@ -66,10 +68,7 @@
                               (string-remove-prefix "--" arg)))
          (tree (ngit--die "fatal: must give exactly one tree"))
          (t (setq tree (ngit-commit-tree--object repo arg 'tree))))))
-    (require 'ngit-cli-usage)
-    (unless tree
-      (ngit-native-write-stderr (ngit-cli--usage-text "commit-tree"))
-      (ngit--die-with 129 ""))
+    (unless tree (ngit--die "fatal: must give exactly one tree"))
     (when (= (length message) 0)
       (setq message (ngit-native-read-stdin)))
     (when (string-search "\0" message)
