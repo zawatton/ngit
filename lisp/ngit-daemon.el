@@ -349,20 +349,33 @@
             (let ((rc (syscall-direct 54 fd 1 2 (nl-ffi-memory-address option) 4 0)))
               (when (< rc 0) (ngit--die "fatal: daemon reuseaddr failed (errno %d)" (- rc)))))
           (let ((rc (syscall-direct 49 fd (nl-ffi-memory-address address) 16 0 0 0)))
-            (when (< rc 0) (ngit--die "fatal: daemon bind failed (errno %d)" (- rc))))
-          (let ((rc (syscall-direct 50 fd 16 0 0 0 0)))
-            (when (< rc 0) (ngit--die "fatal: daemon listen failed (errno %d)" (- rc))))
-          (when pid-file
-            (with-temp-file pid-file (insert (number-to-string (emacs-pid)) "\n")))
-          (when ngit-daemon--verbose (ngit-daemon--log "Ready to rumble"))
-          (unwind-protect
-              (ngit-daemon--accept-loop
-               fd max-connections
-               (lambda (client)
-                 (ngit-daemon--handle
-                  (vector 'ngit-transport 0 client client nil nil nil nil nil)
-                  base strict folders enabled export-all relaxed init-timeout timeout)))
-            (when (and pid-file (file-exists-p pid-file)) (delete-file pid-file))))
+            (if (< rc 0)
+                (progn
+                  (ngit-daemon--log
+                   (format "Could not bind to %s: %s" host
+                           (ngit-transport--errno-string (- rc))))
+                  (ngit-daemon--log
+                   (format "unable to allocate any listen sockets for host %s on port %d" host port))
+                  (pcase ngit-daemon--log-destination
+                    ("none" 128)
+                    ("syslog"
+                     (ngit-daemon--log
+                      (format "fatal: unable to allocate any listen sockets on port %d" port))
+                     1)
+                    (_ (ngit--die "fatal: unable to allocate any listen sockets on port %d" port))))
+              (let ((rc (syscall-direct 50 fd 16 0 0 0 0)))
+                (when (< rc 0) (ngit--die "fatal: daemon listen failed (errno %d)" (- rc))))
+              (when pid-file
+                (with-temp-file pid-file (insert (number-to-string (emacs-pid)) "\n")))
+              (when ngit-daemon--verbose (ngit-daemon--log "Ready to rumble"))
+              (unwind-protect
+                  (ngit-daemon--accept-loop
+                   fd max-connections
+                   (lambda (client)
+                     (ngit-daemon--handle
+                      (vector 'ngit-transport 0 client client nil nil nil nil nil)
+                      base strict folders enabled export-all relaxed init-timeout timeout)))
+                (when (and pid-file (file-exists-p pid-file)) (delete-file pid-file))))))
       (nl-ffi-memory-release address)
       (nl-ffi-memory-release option)
       (when (>= fd 0) (ngit-native-fd-close fd)))))

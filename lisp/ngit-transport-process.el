@@ -349,6 +349,8 @@ REPORT-EXEC adds a close-on-exec pipe used for exact hook diagnostics."
                            (8 . "Exec format error")
                            (13 . "Permission denied")
                            (20 . "Not a directory")
+                           (98 . "Address already in use")
+                           (99 . "Cannot assign requested address")
                            (101 . "Network is unreachable")
                            (110 . "Connection timed out")
                            (111 . "Connection refused")
