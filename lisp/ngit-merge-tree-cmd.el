@@ -175,21 +175,27 @@
         (ngit-merge-tree-cmd--legacy-entry "base" base)
         (ngit-merge-tree-cmd--legacy-entry "our" ours)
         (ngit-merge-tree-cmd--legacy-entry "their" theirs)
-        (let ((base-data (ngit-merge--blob repo (aref ours 0) base)))
-          (if (or (ngit-merge-tree-cmd--legacy-binary-p repo (aref ours 0) base-data)
-                  (ngit-merge-tree-cmd--legacy-binary-p repo (aref ours 0) old)
-                  (ngit-merge-tree-cmd--legacy-binary-p repo (aref ours 0) new))
-              (progn
-                (ngit-native-write-stderr
-                 (format "warning: Cannot merge binary files: %s (.our vs. .their)\n"
-                         (aref ours 0)))
-                (setq new old))
-            (setq new (car (ngit-merge-file base-data old new
-                                           :labels '(nil ".our" ".their")
-                                           :style (intern (or (ngit-config-get
-                                                               repo "merge.conflictStyle")
-                                                              "merge"))
-                                           :level 2)))))))
+        (let* ((path (aref ours 0))
+               (base-data (ngit-merge--blob repo path base))
+               (attr (cdr (assoc "merge" (ngit-attrs repo path '("merge")))))
+               (driver (ngit-ll-merge--find (ngit-ll-merge--user-drivers repo) attr))
+               (style (or (ngit-config-get repo "merge.conflictStyle") "merge")))
+          (cond
+           ((or (eq driver 'binary) (ngit-merge--binary base-data)
+                (ngit-merge--binary old) (ngit-merge--binary new))
+            (ngit-native-write-stderr
+             (format "warning: Cannot merge binary files: %s (.our vs. .their)\n" path))
+            (setq new old))
+           ((or (consp driver) (eq driver 'union))
+            (setq new
+                  (cdr (ngit-ll-merge repo path base-data old new
+                                      '(".base" ".our" ".their")
+                                      :style (intern style) :level 2))))
+           ((and (not (equal old new)) (member style '("diff3" "zdiff3")))
+            (setq new
+                  (car (ngit-merge-file base-data old new
+                                        :labels '(nil ".our" ".their")
+                                        :style (intern style) :level 2))))))))
       (unless (equal old new)
         (let ((patch (ngit-xdiff-unified old new 3)))
           ;; The legacy display prints each xdiff line as a C string.
