@@ -166,8 +166,7 @@
 (defun ngit-sign--verify-gpg (repo payload signature raw show-errors &optional details)
   "Verify SIGNATURE over PAYLOAD in REPO and return the verification exit status.
 When RAW is non-nil, emit the machine status to stderr."
-  (ngit-sign--format repo)
-  (ngit-sign--validate-min-trust repo)
+  (ngit-sign--validate-config repo)
   (let ((format (ngit-sign--signature-format signature)))
     (if (equal format "ssh")
         (ngit-sign--verify-ssh repo payload signature (or show-errors raw) details)

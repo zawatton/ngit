@@ -33,23 +33,27 @@
            (t (format "fatal: bad config variable '%s'" key)))
      (if (eq kind 'push) "\nfatal: the remote end hung up unexpectedly" ""))))
 
-(defun ngit-sign--configured-value (repo key valid-values &optional kind ignore-case)
-  "Return REPO's KEY, checking VALID-VALUES for command KIND."
-  (let* ((value (ngit-config-get repo key))
-         (normalized (if (and ignore-case (stringp value)) (downcase value) value)))
-    (when (and value (not (member normalized valid-values)))
-      (ngit-sign--invalid-config (assoc key (reverse (ngit-config-entries repo))) kind))
-    normalized))
+(defun ngit-sign--validate-config (repo &optional kind)
+  "Check signing configuration entries in Git's reading order."
+  (dolist (entry (ngit-config-entries repo))
+    (let ((key (car entry))
+          (value (cdr entry)))
+      (when (cond
+             ((equal key "gpg.format")
+              (not (member value '("openpgp" "x509" "ssh"))))
+             ((equal key "gpg.mintrustlevel")
+              (not (and (stringp value)
+                        (member (downcase value)
+                                '("undefined" "never" "marginal" "fully" "ultimate")))))
+             ((member key '("user.signingkey" "gpg.program" "gpg.openpgp.program"
+                            "gpg.x509.program" "gpg.ssh.program" "gpg.ssh.defaultkeycommand"
+                            "gpg.ssh.allowedsignersfile" "gpg.ssh.revocationfile"))
+              (eq value t)))
+        (ngit-sign--invalid-config entry kind)))))
 
-(defun ngit-sign--validate-min-trust (repo &optional kind)
-  "Reject an invalid `gpg.minTrustLevel' value in REPO for KIND."
-  (ngit-sign--configured-value
-   repo "gpg.mintrustlevel" '("undefined" "never" "marginal" "fully" "ultimate") kind t))
-
-(defun ngit-sign--format (repo &optional kind)
-  "Return REPO's configured signing format for KIND."
-  (or (ngit-sign--configured-value repo "gpg.format" '("openpgp" "x509" "ssh") kind)
-      "openpgp"))
+(defun ngit-sign--format (repo)
+  "Return REPO's validated signing format."
+  (or (ngit-config-get repo "gpg.format") "openpgp"))
 
 (declare-function ngit-tag--message-location "ngit-tag" (repo))
 
@@ -156,8 +160,8 @@
 
 (defun ngit-sign--push-identity (repo)
   "Return the pusher identity and signing key for REPO."
-  (ngit-sign--validate-min-trust repo 'push)
-  (let* ((format (ngit-sign--format repo 'push))
+  (ngit-sign--validate-config repo 'push)
+  (let* ((format (ngit-sign--format repo))
          (key (ngit-sign--key repo format nil 'push)))
     (if (not (equal format "ssh"))
         (list key key)
@@ -188,8 +192,8 @@
 (defun ngit-sign--gpg (repo payload &optional key kind)
   "Return a detached signature of PAYLOAD, or signal on failure.
 KEY overrides user.signingKey in REPO."
-  (ngit-sign--validate-min-trust repo kind)
-  (let* ((format (ngit-sign--format repo kind))
+  (ngit-sign--validate-config repo kind)
+  (let* ((format (ngit-sign--format repo))
          (program (ngit-sign--program repo format))
          (ssh (equal format "ssh"))
          (key (ngit-sign--key repo format key kind)))
