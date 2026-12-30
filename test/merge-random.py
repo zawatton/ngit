@@ -276,6 +276,34 @@ def compare(ngit, template, root, seed, case, rng):
         actual = run([ngit, *args], ngitrepo, env)
         return compare_result("rename limit source relevance", args, expected, actual,
                               gitrepo, ngitrepo)
+    if case % 23 == 5:
+        path = rng.choice(["extra", "space name extra", "ajout-é"])
+        sibling = rng.choice([False, True])
+        for repo in (gitrepo, ngitrepo):
+            git(repo, "checkout", "-qb", "modify-delete-base", "HEAD^")
+            git(repo, "config", "merge.default", "text")
+            file = os.path.join(repo, path)
+            with open(file, "wb") as f:
+                f.write(b"original data\n")
+            git(repo, "add", "--", path)
+            git(repo, "commit", "-qm", "modify/delete base")
+            git(repo, "checkout", "-qb", "modify-delete-peer")
+            with open(file, "wb") as f:
+                f.write(b"incoming edit\n")
+            git(repo, "commit", "-qam", "modify")
+            git(repo, "checkout", "-q", "modify-delete-base")
+            git(repo, "rm", "--", path)
+            git(repo, "commit", "-qm", "delete")
+            with open(file, "wb") as f:
+                f.write(b"untracked original\n")
+            if sibling:
+                os.symlink("missing", file + "~modify-delete-peer")
+        args = rng.choice([["merge", "-s", "recursive", "modify-delete-peer"],
+                           ["merge-recursive-theirs", "--", "HEAD", "modify-delete-peer"]])
+        expected = run(["git", *args], gitrepo, env)
+        actual = run([ngit, *args], ngitrepo, env)
+        return compare_result("untracked modify/delete", args, expected, actual,
+                              gitrepo, ngitrepo)
     if rng.random() < 0.025:
         topic = rng.choice(["orphan", "topic/orphan"])
         for repo in (gitrepo, ngitrepo):

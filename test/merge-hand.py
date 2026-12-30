@@ -90,6 +90,19 @@ def fixture(root, name):
                 raise RuntimeError(f"could not install one-file fixture stages: {stderr!r}")
         return repo
 
+    if name == "untracked-modify-delete":
+        write(repo, "shared note", b"base text\n")
+        git(repo, "add", "shared note")
+        git(repo, "commit", "-qm", "modify/delete base")
+        git(repo, "switch", "-qc", "side")
+        write(repo, "shared note", b"incoming edit\n")
+        git(repo, "commit", "-qam", "edit")
+        git(repo, "switch", "-q", "main")
+        git(repo, "rm", "shared note")
+        git(repo, "commit", "-qm", "delete")
+        write(repo, "shared note", b"untracked original\n")
+        write(repo, "shared note~side", b"untracked sibling\n")
+        return repo
     if name == "legacy-add-add":
         git(repo, "config", "merge.take.driver", "cp %B %A")
         git(repo, "switch", "-qc", "side")
@@ -686,6 +699,12 @@ def cases():
         yield Case(f"staged-strategy-refusal-{first}-{second}", "dirty",
                    ("merge", "-s", first, "-s", second, "--no-edit", "side"),
                    (("add", "--", "a file"),))
+    for name, options in (
+        ("ort", ("merge", "-s", "ort", "side")),
+        ("recursive", ("merge", "-s", "recursive", "side")),
+        ("recursive-theirs", ("merge-recursive-theirs", "--", "HEAD", "side")),
+    ):
+        yield Case(f"untracked-modify-delete-{name}", "untracked-modify-delete", options)
     yield Case("log-remerge-attribute-diagnostics", "remerge-malformed-attrs",
                ("log", "--remerge-diff", "-1"))
     yield Case("squash-fast-forward-clears-state", "fast-forward-squash-state",
