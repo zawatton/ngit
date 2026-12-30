@@ -880,6 +880,9 @@ python3 test/option-table-worktree.py [WORD]   # options of add, reset, rm, chec
 python3 test/worktree-random.py [NGIT] --seeds 1,2 [--seconds 60]  # random option mixes of the same work-tree commands, SHA-1 and SHA-256
 python3 test/option-table-inspect.py [WORD]   # options of branch, tag, ls-files, blame, name-rev, status, clean, gc and apply --reject
 python3 test/inspect-random.py --seeds 1,2 [--seconds 60]  # random option mixes of the listing commands, SHA-1 and SHA-256
+python3 test/wire-random.py NGIT --seeds S --seconds N [--workers 4]  # git:// clone, fetch, push and ls-remote against Git on loopback
+python3 test/wire-daemon-paths.py NGIT  # daemon path rejection and timeout probes
+python3 test/wire-daemon-archive.py NGIT  # upload-archive over git://
 python3 test/small-random.py bin/ngit --seeds S --seconds N  # small command aliases and compatibility options over SHA-1/SHA-256, comparing output and repository state to Git
 python3 test/small-hand.py bin/ngit  # 186 explicit synopsis and option cases over SHA-1/SHA-256; reports only documented scoped differences
 python3 test/blame-random.py [SEED] [--count N]  # git vs ngit blame and diff -U0 on random histories

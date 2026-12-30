@@ -389,13 +389,10 @@ exit status and a small reproducer. Remove credentials and private data.
 :CUSTOM_ID: compatibility-limits
 :END:
 
-Dumb HTTP, interactive credential prompts, OAuth, git:// listener mode for
-receive-pack with reference Git clients, partial fetch, packfile-uris,
-bundle-uri and object-info,
-=--force-if-includes= pushes,
+Dumb HTTP, interactive credential prompts, OAuth, partial fetch, packfile-uris,
+=clone --bundle-uri=,
 in partial clones, =repack -a= only combines promisor packs and non-=a= repack only packs locally reachable loose objects,
-=sparse:oid= filters on ngit's server, =--also-filter-submodules=,
-push.default=matching/nothing, parallel submodule fetches
+=parallel submodule fetches
 (=fetch --jobs= runs them one after another), strategy-specific
 rename thresholds, custom merge
 drivers, the apply backend of rebase
