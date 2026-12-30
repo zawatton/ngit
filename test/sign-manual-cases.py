@@ -324,6 +324,16 @@ CASES += [
     ('for-each-ref', ['--format=%(signature:grade)', '--bogus']),
 ]
 
+CASES += [
+    ("receive-pack", ["-h"]),
+    ("receive-pack", ["--bogus"]),
+    ("receive-pack", []),
+    ("receive-pack", ["--"]),
+    ("receive-pack", ["--advertise-refs"]),
+    ("receive-pack", ["--http-backend-info-refs"]),
+    ("receive-pack", ["one", "two"]),
+]
+
 # These cases feed a message or patch through stdin, which is empty in other cases.
 STDIN_CASES = [
     ("commit", ["-S", "--allow-empty", "-F", "-"], b"Commit from stdin\n"),
@@ -332,6 +342,8 @@ STDIN_CASES = [
      b"Tree from stdin\n"),
     ("am", ["-S", "-"], "patch"),
     ("am", ["-S", "../sign-fixture.mbox", "../sign-second.mbox"], None),
+    ("receive-pack", ["--quiet", "--stateless-rpc", "../receive-fixture.git"], b"0000"),
+    ("receive-pack", ["--no-quiet", "--stateless-rpc", "--", "../receive-fixture.git"], b"0000"),
 ]
 
 BARE_CASES = [
@@ -488,6 +500,7 @@ printf '%s\\n' '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2
             stream.write(data)
         return data
 
+    run(["git", "init", "--bare", "-q", "receive-fixture.git"], root, env)
     patch = make_patch("topic", "sign-fixture.mbox")
     run(git + ["checkout", "-qb", "patch-series", "topic"], root, env)
     with open(os.path.join(base, "second patch"), "wb") as stream:
