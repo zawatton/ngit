@@ -79,7 +79,7 @@
                 (progn
                   (setq remaining-reused (1- remaining-reused))
                   (when delta (setq reused-deltas (1+ reused-deltas))))
-              (when (or delta (>= (aref entry 1) 50))
+              (when (or delta (>= (aref entry 1) ngit-pack--delta-min-size))
                 (setq candidates (1+ candidates))))))))
     (when (> total 0)
       (funcall output (format "Enumerating objects: %d, done.\n" total))

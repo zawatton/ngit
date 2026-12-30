@@ -292,13 +292,11 @@ With STRIP-CR, strip the CR in CRLF line endings."
 (defun ngit-tr--progress-meter (title count output &optional start-at-zero)
   "Print progress for COUNT objects using OUTPUT and TITLE."
   (when (> count 0)
-    (let ((position (if start-at-zero 0 1)) (previous -1))
+    (let ((position (if start-at-zero 0 1)))
       (while (<= position count)
         (let ((percent (/ (* 100 position) count)))
-          (when (> percent previous)
-            (funcall output (format "%s: %3d%% (%d/%d)\r" title percent position count))
-            (setq previous percent)))
-        (setq position (1+ position))))
+          (funcall output (format "%s: %3d%% (%d/%d)\r" title percent position count))
+          (setq position (max (1+ position) (/ (+ (* (1+ percent) count) 99) 100))))))
     (funcall output (format "%s: 100%% (%d/%d), done.\n" title count count))))
 
 (defun ngit-tr--remote-output-fragment (tail fragment)

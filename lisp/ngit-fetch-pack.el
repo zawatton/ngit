@@ -4,25 +4,39 @@
 
 (require 'ngit-transport)
 
+(defvar ngit-fetch-pack--quiet nil)
+
 (defun ngit-fetch-pack--usage ()
   (ngit--die-with 129 "usage: git fetch-pack [--all] [--stdin] [--quiet | -q] [--keep | -k] [--thin] [--include-tag] [--upload-pack=<git-upload-pack>] [--depth=<n>] [--no-progress] [--diag-url] [-v] [<host>:]<directory> [<refs>...]"))
+
+(defun ngit-fetch-pack--index-progress (records count)
+  "Report indexing the COUNT received objects and resolving deltas in RECORDS."
+  (when count (ngit-tr--progress-meter "Receiving objects" count #'ngit-native-write-stderr))
+  (ngit-tr--progress-meter
+   "Resolving deltas"
+   (seq-count (lambda (record) (memq (aref record 2) '(ofs-delta ref-delta))) records)
+   #'ngit-native-write-stderr t))
 
 (defun ngit-fetch-pack--install (repo path check)
   "Unpack small transfers into REPO or retain the received pack at PATH."
   (let* ((limit (ngit-config-int repo "fetch.unpackLimit" -1))
          (limit (if (< limit 0) (ngit-config-int repo "transfer.unpackLimit" 100) limit))
          (limit (if (< limit 0) 100 limit))
-         (header (and (not ngit-tr--keep-received-pack)
+         (header (and (or (not ngit-tr--keep-received-pack) (eq ngit-tr--fetch-progress t))
                       (>= (ngit-native-file-size path) 12)
-                      (ngit-native-read-bytes path 0 12))))
-    (if (and header (or (zerop limit) (< (ngit--be32 header 8) limit))
+                      (ngit-native-read-bytes path 0 12)))
+         (count (and header (string-prefix-p "PACK" header) (ngit--be32 header 8))))
+    (if (and count (not ngit-tr--keep-received-pack) (or (zerop limit) (< count limit))
              (not ngit-tr--filter))
         (let* ((ngit-pack--thin-bases nil)
                (records (ngit-pack--scan path nil repo)))
           (dolist (record records)
             (ngit-write-object repo (symbol-name (aref record 6)) (aref record 7))))
       (let ((ngit-tr--keep-received-pack (or ngit-tr--keep-received-pack
-                                           (ngit-tr--pack-keep-message))))
+                                           (ngit-tr--pack-keep-message)))
+            (ngit-transport-index--observe
+             (and (eq ngit-tr--fetch-progress t) (not ngit-fetch-pack--quiet)
+                  (lambda (records) (ngit-fetch-pack--index-progress records count)))))
         (ngit-tr--install-pack repo path check)))))
 
 (defun ngit-fetch-pack--diag-decode (url)
@@ -87,7 +101,8 @@
 
 (defun ngit-cmd-fetch-pack (repo args)
   "Fetch objects and print requested refs using the options in ARGS."
-  (let (remote refs all stdin quiet no-progress keep diagnostic
+  (let (remote refs all stdin no-progress keep diagnostic
+        (ngit-fetch-pack--quiet nil)
         (ngit-tr--upload-program nil)
         (ngit-tr--transport-verbose nil)
         (ngit-tr--include-tag nil)
@@ -110,7 +125,7 @@
          ((equal arg "--all") (setq all t))
          ((equal arg "--stdin") (setq stdin t))
          ((equal arg "--diag-url") (setq diagnostic t))
-         ((member arg '("-q" "--quiet")) (setq quiet t))
+         ((member arg '("-q" "--quiet")) (setq ngit-fetch-pack--quiet t))
          ((member arg '("-v" "--verbose")) (setq ngit-tr--transport-verbose t))
          ((member arg '("-k" "--keep")) (setq keep t))
          ((equal arg "--thin") (setq ngit-tr--thin-pack t))
@@ -144,7 +159,7 @@
                                  (when stdin
                                    (ngit-tr--stdin-ref-lines))))
             ngit-tr--server-options (nreverse ngit-tr--server-options)
-            ngit-tr--fetch-progress (if (or quiet no-progress) 'no t)
+            ngit-tr--fetch-progress (if no-progress 'no t)
             ngit-tr--upload-program
             (or ngit-tr--upload-program
                 (ngit-config-get repo (concat "remote." remote ".uploadpack"))))

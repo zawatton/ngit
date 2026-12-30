@@ -619,12 +619,17 @@ does the work and reports the error."
         (ngit-transport-index--unmap-file
          ngit-transport-index--map-address file-size)))))
 
+(defvar ngit-transport-index--observe nil
+  "Optional function called with the verified incoming pack records.")
+
 (defun ngit-transport-index-pack (path idx-path)
   "Index received pack PATH at IDX-PATH and return (HEX-SHA . nil)."
   (let* ((records (ngit-transport-index--scan path))
          (file-size (ngit-native-file-size path))
          (sum (ngit-native-read-bytes path (- file-size ngit-hash-raw) ngit-hash-raw))
          index)
+    (when ngit-transport-index--observe
+      (funcall ngit-transport-index--observe records))
     (dolist (record records)
       (push (vector (aref record 7) (aref record 8) (aref record 0)) index))
     (let ((tmp (concat idx-path ".tmp-" (number-to-string (emacs-pid)))))

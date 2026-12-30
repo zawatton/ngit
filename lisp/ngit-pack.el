@@ -676,18 +676,24 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
           (vector (car obj) nil position (or (nth 2 delta) 0) hex (length (cdr obj)))
           (cdr packed))))
 
+(defconst ngit-pack--delta-min-size 50
+  "Minimum size of a full object considered for new deltas.")
+
 (defun ngit-pack--emit-materialized (fd repo hex offset recent window depth level
                                         &optional object)
   "Write HEX as a full object or an OFS delta; return (RECORD CANDIDATE SIZE)."
   (let* ((obj (or object (ngit-read-object repo (ngit-unhex hex))))
          (type (car obj)) (data (cdr obj)) (data-size (length data))
+         (delta-limit (- (/ data-size 2) ngit-hash-raw))
          (best nil) (best-base nil)
          (candidates recent) (left window))
-    (while (and candidates (> left 0) (> depth 0)
+    (while (and candidates (> left 0) (> depth 0) (> delta-limit 0)
+                (>= data-size ngit-pack--delta-min-size)
                 (<= data-size ngit-pack--delta-search-limit)
                 (<= data-size ngit-pack--delta-work-left))
       (let* ((c (car candidates)) (candidate-size (aref c 5)))
         (when (and (eq type (aref c 0)) (< (aref c 3) depth)
+                   (>= candidate-size ngit-pack--delta-min-size)
                    (<= candidate-size ngit-pack--delta-search-limit))
           (let ((cost (+ data-size candidate-size)))
             (when (and (aref c 1)
@@ -695,7 +701,7 @@ Return (RECORD CANDIDATE SIZE), or nil when the ordinary path is cheaper."
               (setq ngit-pack--delta-work-left (- ngit-pack--delta-work-left cost))
               (let ((d (ngit-pack--create-delta
                         (aref c 1) data
-                        (if best (1- (length best)) (1- data-size)))))
+                        (if best (1- (length best)) delta-limit))))
                 (when (and d (or (null best) (< (length d) (length best))))
                   (setq best d best-base c))))))
         (setq candidates (cdr candidates) left (1- left))))
