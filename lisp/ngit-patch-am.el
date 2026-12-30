@@ -248,22 +248,26 @@
          (prefix (and top (file-relative-name default-directory top)))
          (prefix (if (or (null prefix) (string-prefix-p "." prefix)) "" (concat prefix "/")))
          (shown (lambda (f) (if (file-name-absolute-p f) f (concat prefix f))))
+         ;; An explicit "-" is prefixed like any other relative mailbox name.
+         (prefixed-dash (and (not (equal prefix "")) (member "-" files)))
+         (path (lambda (f) (if (and prefixed-dash (equal f "-")) "./-" f)))
          (convert (lambda (files function)
                     (mapcar (lambda (f)
                               (let ((name (funcall shown f)))
                                 (condition-case err
-                                    (funcall function (ngit-am--input f name))
+                                    (funcall function (ngit-am--input (funcall path f) name))
                                   (ngit-fatal
                                    (ngit--die "%s\nerror: could not parse patch '%s'\nfatal: Failed to split patches."
                                               (cadr err) name)))))
                             files))))
     (unless format
-      (setq format (if (or (null files) (string= (car files) "-") (file-directory-p (car files))) 'mbox
-                     (ngit-mailsplit-format (ngit-am--input (car files) (funcall shown (car files)))))))
+      (let ((first (funcall path (car files))))
+        (setq format (if (or (null first) (equal first "-") (file-directory-p first)) 'mbox
+                       (ngit-mailsplit-format (ngit-am--input first (funcall shown (car files))))))))
     (pcase format
       ('nil (ngit--die-with 128 "Patch format detection failed."))
       ((or 'mbox 'mboxrd)
-       (mapcan (lambda (f) (ngit-am--split f (funcall shown f) keep-cr (eq format 'mboxrd)))
+       (mapcan (lambda (f) (ngit-am--split (funcall path f) (funcall shown f) keep-cr (eq format 'mboxrd)))
                (or files (list "-"))))
       ('stgit (funcall convert (or files '("-")) #'ngit-mailsplit-stgit))
       ('hg (funcall convert (or files '("-")) #'ngit-mailsplit-hg))
@@ -275,7 +279,8 @@
                   (mapcar (lambda (line) (concat (or dir "./") line))
                           (seq-remove (lambda (line) (string-prefix-p "#" line))
                                       (split-string (string-remove-suffix
-                                                     "\n" (ngit-am--input (car files) (funcall shown (car files))))
+                                                     "\n" (ngit-am--input (funcall path (car files))
+                                                                    (funcall shown (car files))))
                                                     "\n")))
                   #'ngit-mailsplit-stgit))))))
 
