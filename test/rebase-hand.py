@@ -85,6 +85,8 @@ def hand_cases():
 --no-rebase-merges clean
 -s recursive clean
 --strategy=resolve clean
+--strategy=resolve -Xindex-output=resolve.index clean
+--strategy=resolve -Xindex-output=absent/resolve.index clean
 --strategy=subtree clean
 -X ours main
 -Xtheirs main
@@ -507,6 +509,9 @@ def snapshot(git, repo, env):
             path = Path(base) / name
             if path.is_symlink():
                 content = (os.fsencode(os.readlink(path)), "symlink")
+            elif relative == Path(".") and name == "resolve.index":
+                alt_env = dict(env, GIT_INDEX_FILE=str(path))
+                content = run(git, ["ls-files", "--stage", "-v"], repo, alt_env)
             else:
                 content = (normalize(path.read_bytes(), repo), path.stat().st_mode & 0o111)
             result[str(relative / name)] = content
