@@ -269,9 +269,7 @@ def main(mode):
                                 b"\n".join(line.replace(b" ", b"\t", 1)
                                            for line in git("--git-dir=" + str(remote), "show-ref").splitlines()) + b"\n")
                             plain.routes["/repo.git/HEAD"] = (404, {}, b"")
-                        options = ["-q", "--bare", "-n"]
-                        if remote_case == "empty.git":
-                            options.append("--single-branch")
+                        options = ["-q", "--bare", "-n", "--single-branch"]
                         for option in options:
                             label = remote_case + "-" + option.lstrip("-")
                             reference = root / ("git-" + label)
@@ -285,13 +283,19 @@ def main(mode):
                             invariant("clone fallback HEAD " + label,
                                       (actual / head).is_file() and
                                       (reference / head).read_bytes() == (actual / head).read_bytes())
-                            if remote_case == "empty.git" and option != "--bare":
+                            if option != "--bare":
                                 branch = git("symbolic-ref", "--short", "HEAD", cwd=reference).decode().strip()
                                 for key in ("remote", "merge"):
                                     config = ["git", "config", "--get-all", f"branch.{branch}.{key}"]
-                                    invariant(f"empty clone {label} branch {key}",
+                                    invariant(f"clone {label} branch {key}",
                                               run(config, reference) == run(config, actual))
                             if option == "--single-branch":
+                                if remote_case == "repo.git":
+                                    argv = ["fetch", "--prune", "origin"]
+                                    expected = run(["git", "-C", str(reference), *argv])
+                                    check("single-branch fetch after clone without remote HEAD",
+                                          ["-C", str(actual), *argv], expected=expected)
+                                    continue
                                 config = ["git", "config", "--get-all", "remote.origin.fetch"]
                                 invariant("empty single-branch fetch refspec",
                                           run(config, reference) == run(config, actual))

@@ -99,6 +99,9 @@ class StaticRepositoryHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
     def send_head(self):
+        if self.server.hide_head and self.path.endswith("/HEAD"):
+            self.send_error(404)
+            return None
         redirect = getattr(self.server, "discovery_redirect", None)
         if redirect is not None:
             self.server.discovery_requests.append((self.path, bool(self.headers.get("Authorization"))))
@@ -166,6 +169,7 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
         filename = next((remote / "objects/pack").glob("*.pack")).name
     handler = partial(StaticRepositoryHandler, directory=str(root))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.hide_head = operation == "clone" and seed % 4 == 0
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.04})
         thread.start()
         results = []
@@ -201,7 +205,7 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                     reference(root, "init", "-qb", "main", "--template=", "--object-format=" + fmt, name)
                 args = {
                     "ls-remote": [url],
-                    "clone": ["-q", "--template=", url, name],
+                    "clone": ["-q", "--template="] + (["--single-branch"] if server.hide_head else []) + [url, name],
                     "fetch": ["-q", url, "refs/heads/main:refs/heads/fetched"],
                     "http-fetch": (["-v"] if seed % 2 else []) + ["-a", "-w", "heads/fetched", oid, url],
                     "http-pack": [],
@@ -226,6 +230,11 @@ def dumb_http_case(seed, number, git, ngit, top, env, rng):
                     contents += (tree_state(folder / ".git/objects/pack"),)
                 requests = tuple(server.discovery_requests) if redirect_options else ()
                 helper_calls = helper_trace.read_bytes() if helper_trace.exists() else b""
+                if server.hide_head and result.returncode == 0:
+                    fetch = command([program, "fetch", "--prune"], folder, fixture)
+                    fetch_head = folder / ".git/FETCH_HEAD"
+                    contents += (fetch.returncode, fetch.stdout, fetch.stderr, state(folder),
+                                 fetch_head.read_bytes() if fetch_head.exists() else None)
                 results.append((result.returncode, result.stdout, result.stderr, contents, requests, helper_calls))
         finally:
             server.shutdown()
