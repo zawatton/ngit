@@ -82,6 +82,21 @@ def fixture(root, name):
         git(repo, "commit", "-qam", "rename and modify")
         return repo
 
+    if name == "conflicted-checkout-attrs":
+        write(repo, ".gitattributes", b"f base\n")
+        git(repo, "add", ".gitattributes")
+        git(repo, "commit", "-qm", "base attributes")
+        git(repo, "branch", "-f", "base", "HEAD")
+        git(repo, "switch", "-q", "-C", "side", "base")
+        write(repo, ".gitattributes", b"f side\nattrs/* text eol=crlf\n")
+        write(repo, "attrs/new", b"new file\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "side")
+        git(repo, "switch", "-q", "main")
+        write(repo, ".gitattributes", b"f main\n")
+        git(repo, "commit", "-qam", "main")
+        return repo
+
     if name.startswith("recursive-attrs-"):
         change = name.removeprefix("recursive-attrs-")
         if change != "add":
@@ -362,6 +377,8 @@ def cases():
         yield Case(f"{fixture}-ort", fixture, ("merge", "side"))
     yield Case("merge-stash-before-strategy", "dirty",
                ("merge", "--autostash", "-s", "octopus", "-s", "ours", "side"))
+    yield Case("merge-conflicted-checkout-attrs", "conflicted-checkout-attrs",
+               ("merge", "side"))
     yield Case("merge-resolve-refuse-dirty", "dirty",
                ("merge-resolve", "base", "--", "HEAD", "side"))
     yield Case("tree-rename-add-collision", "rename-add-collision",
