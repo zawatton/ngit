@@ -651,6 +651,7 @@ def verification_cases(ngit):
 case " $* " in *' --verify '*)
     while test "$1" != --verify; do shift; done
     sed -n '2p' "$2" >&2
+    printf 'verification diagnostic\\n' >&2
     grep '^gpgsig' >&2 || true
     printf '%s\\n' '[GNUPG:] NEWSIG' '[GNUPG:] GOODSIG 1234 Test' '[GNUPG:] TRUST_ULTIMATE 0 pgp'
     ;;
@@ -733,7 +734,7 @@ esac
                 with open(os.path.join(repo, name), "w", encoding="utf-8") as stream:
                     stream.write(name + "\n")
                 git("-C", repo, "add", name)
-                git("-C", repo, "commit", "-qm", name)
+                git("-C", repo, "commit", "-qS", "-m", name)
                 git("-C", repo, "tag", "-sm", "Signed tag " + name, "tag-" + name)
             git("-C", repo, "switch", "-q", "main")
             merge_cases = [
@@ -749,11 +750,27 @@ esac
                     git("-C", repo, "reset", "--hard", "-q", oid)
                     results = [run([exe, *args], repo, env) for args in commands]
                     results.append(run([exe, "log", "-1", "--show-signature", "--pretty=raw"], repo, env))
+                    results.append(run([exe, "log", "-3", "--show-signature", "--oneline", "--graph"], repo, env))
                     observed.append((results, git("-C", repo, "cat-file", "commit", "HEAD")))
                 count += 1
                 if observed[0] != observed[1]:
                     failures += 1
                     print("%s %r: Git %r, ngit %r" % (object_format, commands, *observed))
+
+            git("-C", repo, "update-ref", "CHERRY_PICK_HEAD", "refs/heads/one")
+            rebase_state = os.path.join(repo, ".git", "rebase-merge")
+            os.mkdir(rebase_state)
+            args = ["commit", "--amend", "--no-edit", "--allow-empty", "--no-gpg-sign"]
+            observed = []
+            for exe in ("git", ngit):
+                before = git("-C", repo, "show-ref", "--head")
+                result = run([exe, *args], repo, env)
+                after = git("-C", repo, "show-ref", "--head")
+                observed.append((result, before == after))
+            count += 1
+            if observed[0] != observed[1]:
+                failures += 1
+                print("%s rebase cherry-pick amend: Git %r, ngit %r" % (object_format, *observed))
     return count, failures
 
 
