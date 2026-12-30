@@ -532,6 +532,7 @@ when the command fails before committing; return 2."
          (named-strategy (plist-get opts :strategy))
          ;; Revert passes the strategy options to ort, regardless of -s.
          (strategy (and (not revert) named-strategy))
+         (subtree (equal strategy "subtree"))
          (reference (and revert (plist-get opts :reference)))
          (cleanup (plist-get opts :cleanup))
          (edit (and (not rebase) (eq (plist-get opts :edit) 'yes)))
@@ -541,7 +542,7 @@ when the command fails before committing; return 2."
                     message))
          (message (or (plist-get opts :squash) message))
          (ngit-merge-resolve-strategy (equal strategy "resolve"))
-         (ngit-merge-legacy-messages (equal strategy "recursive"))
+         (ngit-merge-legacy-messages (or subtree (equal strategy "recursive")))
          result)
     (when (and (not no-commit) (ngit-diff-tree-index repo ours))
       (ngit-seq-unmerged repo action)
@@ -588,9 +589,15 @@ when the command fails before committing; return 2."
     (setq result
           (condition-case err
               (let ((merge (lambda ()
-                             (ngit-merge-trees
-                              repo base ours next "HEAD"
-                              (if revert (if parent (concat "parent of " label) "(empty tree)") label)))))
+                             (let ((ngit-merge-subtree-prefix
+                                    (or ngit-merge-subtree-prefix subtree))
+                                   (ngit-merge-ancestor-label
+                                    (if subtree "constructed merge base" ngit-merge-ancestor-label)))
+                               (ngit-merge-trees
+                                repo base ours next (if subtree head "HEAD")
+                                (cond (subtree hex)
+                                      (revert (if parent (concat "parent of " label) "(empty tree)"))
+                                      (t label)))))))
                 (cond
                  ((equal strategy "ours")
                   (ngit-merge-trees repo ours ours ours "HEAD" label))
@@ -612,11 +619,11 @@ when the command fails before committing; return 2."
                  (throw 'ngit-seq-pick-result (ngit-seq-reschedule repo hex))
                (ngit--die-with 128 "error: failed to execute internal merge for %s\nfatal: %s failed"
                                (cadr err) action)))))
-    (when (or (member strategy '("recursive" "ours"))
+    (when (or (member strategy '("recursive" "ours" "subtree"))
               (and revert named-strategy (not (equal named-strategy "ort"))))
       (setq result (plist-put result :keep-auto-merge t)))
     (condition-case err
-        (ngit-merge-apply repo result ours (and rebase 'rebase))
+        (ngit-merge-apply repo result ours (and rebase (not subtree) 'rebase))
       (ngit-fatal
        (unless rebase (ngit-seq-abort-safety repo))
        (if (and (not rebase) (equal (cadr err) "Aborting"))
@@ -1401,8 +1408,8 @@ TODO is the list as it was before LINE was taken from it."
               (require 'ngit-rebase-todo)
               (ngit-rebase-todo-rewritten repo hex))))
                    status)))))))
-    ;; git's recursive strategy leaves no AUTO_MERGE.
-    (when (equal (ngit-seq-read repo "rebase-merge/strategy") "recursive\n")
+    ;; The legacy strategies leave no AUTO_MERGE.
+    (when (member (ngit-seq-read repo "rebase-merge/strategy") '("recursive\n" "subtree\n"))
       (ngit-seq-remove repo "AUTO_MERGE"))
     (cond ((eq status 'stop) 0)
           ((= status 0) (ngit-rebase-finish repo))
