@@ -46,10 +46,10 @@
     (or (and try-trivial (= (length base-trees) 1)
              (ngit-merge-resolve-trivial repo head remote (car base-trees) quiet))
         (cond
-         ((not bases) (list :strategy-failed t))
          (xopts
           (ngit-merge--resolve-option-error (car xopts))
           (list :strategy-failed t))
+         ((not bases) (list :strategy-failed t))
          (t (ngit-merge-resolve-try repo head remote base-trees))))))
 
 (defun ngit-merge-resolve--usage ()
