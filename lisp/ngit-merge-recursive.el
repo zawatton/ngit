@@ -38,6 +38,13 @@
       (ngit--die-with 128 "fatal: not handling anything other than two heads merge."))
     (unless (and separator (= (- (length args) separator) 3))
       (ngit-merge-recursive--usage command))
+    (let ((top (ngit-repo-toplevel repo)))
+      (when (and top
+                 (not (equal (file-name-as-directory (file-truename top))
+                             (file-name-as-directory (file-truename default-directory)))))
+        (ngit-native-write-stderr
+         "You need to run this command from the toplevel of the working tree.\n")
+        (ngit--die-with 1 "")))
     (let ((bases (cl-subseq args 0 separator)))
       (dolist (name (append bases (list (nth (1+ separator) args)
                                         (nth (+ separator 2) args))))

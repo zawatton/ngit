@@ -15,6 +15,13 @@
 (defun ngit-cmd-merge-resolve (repo args)
   "Run the resolve strategy helper for one head and one remote."
   (when (member "-h" args) (ngit-merge-resolve--usage))
+  (let ((top (ngit-repo-toplevel repo)))
+    (when (and top
+               (not (equal (file-name-as-directory (file-truename top))
+                           (file-name-as-directory (file-truename default-directory)))))
+      (ngit-native-write-stderr
+       "You need to run this command from the toplevel of the working tree.\n")
+      (ngit--die-with 1 "")))
   (let ((separator (cl-position "--" args :test #'equal)))
   (when (and separator (= separator 0)) (ngit--die-with 2 ""))
   (unless (if separator
