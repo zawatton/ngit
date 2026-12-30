@@ -20,6 +20,8 @@
 (declare-function ngit--config-pager-tty-p "ngit-config" (fd))
 (defvar ngit-merge-no-directory-renames)
 (defvar ngit-merge-recursive-order)
+(defvar ngit-merge-verbosity)
+(defvar ngit-merge-rename-selection)
 (defvar ngit-merge-skip-conflict-tree)
 
 ;;;; Session state
@@ -445,8 +447,18 @@ QUIET drops what it has to say."
           (funcall error (concat "Did you hand edit your patch?\n"
                                  "It does not apply to blobs recorded in its index."))
         (ngit-am--say "Falling back to patching base and 3-way merge...\n")
-        (let* ((ngit-merge-ancestor-label "constructed merge base")
+        (let* ((ngit-merge-verbosity (ngit-config-int repo "merge.verbosity" 2))
+               (_verbose
+                (when (and (>= ngit-merge-verbosity 5) (not (ngit-am--get :quiet)))
+                  (let ((head (ngit-am--head repo)))
+                    (when head
+                      (require 'ngit-branch)
+                      (ngit-am--say "Merging:\n" (ngit-abbrev repo head) " " (ngit--subject-of repo head)
+                                    "\nvirtual " (ngit-am--subject)
+                                    "\nfound 1 common ancestor:\nvirtual " (ngit-hex base) "\n")))))
+               (ngit-merge-ancestor-label "constructed merge base")
                (ngit-merge-recursive-order t)
+               (ngit-merge-rename-selection t)
                (ngit-merge-skip-conflict-tree t)
                (ngit-merge-no-directory-renames t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
@@ -462,10 +474,14 @@ QUIET drops what it has to say."
           ;; The recursive fallback reports binary merge warnings on stderr.
           (setq result (plist-put result :messages
                                   (delq nil
-                                        (mapcar (lambda (m)
-                                                  (if (string-prefix-p "warning: Cannot merge binary files: " m)
-                                                      (progn (ngit-native-write-stderr (concat m "\n")) nil)
-                                                    m))
+                                        (mapcar (lambda (message)
+                                                  (cond
+                                                   ((string-prefix-p "warning: " message)
+                                                    (ngit-native-write-stderr (concat message "\n")) nil)
+                                                   ((and (> ngit-merge-verbosity 0)
+                                                         (or (>= ngit-merge-verbosity 2)
+                                                             (not (string-prefix-p "Auto-merging " message))))
+                                                    message)))
                                                 (plist-get result :messages)))))
           (if (condition-case err
                   (progn (ngit-merge-apply repo (plist-put result :keep-auto-merge t) ours)
