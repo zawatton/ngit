@@ -132,6 +132,27 @@ def compare(ngit, template, root, seed, case, rng):
     home = os.path.join(root, "home-%d" % case)
     os.mkdir(home)
     env = dict(ENV, HOME=home)
+    if rng.random() < 0.18:
+        base = git(gitrepo, "rev-parse", "main^")[1].strip().decode("ascii")
+        side = git(gitrepo, "rev-parse", "side")[1].strip().decode("ascii")
+        replay_case = rng.choice(["onto", "contained", "advance"])
+        if replay_case == "onto":
+            replay_args = ["replay", "--onto", base, "%s..%s" % (base, side)]
+        elif replay_case == "contained":
+            replay_args = ["replay", "--contained", "--onto", "main",
+                           "%s..%s" % (base, side)]
+        else:
+            replay_args = ["replay", "--advance", "main", "%s..%s" % (base, side)]
+        expected = run(["git", *replay_args], gitrepo, env)
+        actual = run([ngit, *replay_args], ngitrepo, env)
+        if expected != actual:
+            return "replay command", replay_args, expected, actual
+        left, right = snapshot(gitrepo), snapshot(ngitrepo)
+        if left != right:
+            names = sorted(set(left) | set(right))
+            changed = next((name for name in names if left.get(name) != right.get(name)), "unknown")
+            return "replay state " + changed, replay_args, expected, actual
+        return None
     if rng.random() < 0.1:
         head = git(gitrepo, "rev-parse", "side")[1].strip().decode("ascii")
         record = (head + "\t\tbranch 'side' of ../remote\n").encode("utf-8")
