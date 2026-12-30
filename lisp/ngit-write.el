@@ -84,7 +84,8 @@ MODE overrides new file permissions; `defer' leaves them for the caller."
     (when new
       (let ((mode (or mode (ngit-native-creation-mode #o666))))
         ;; Standalone write-region creates files as 0644, ignoring umask.
-        (unless (= (file-modes path) mode) (set-file-modes path mode)))))))
+        (let ((actual (file-modes path)))
+          (when (and actual (/= actual mode)) (set-file-modes path mode))))))))
 
 (defun ngit-make-directory (path &optional parents)
   "Create PATH, optionally with PARENTS, using the process umask."
@@ -125,7 +126,9 @@ MODE controls permissions as in `ngit-write-file'."
   "Write DATA to LOCK and rename it over the file it guards.
 With MODE, set final permissions after writing, before the rename."
   (ngit-write-file lock data)
-  (when (and mode (not (ngit-windows-p)) (/= (file-modes lock) mode)) (set-file-modes lock mode))
+  (when (and mode (not (ngit-windows-p)))
+    (let ((actual (file-modes lock)))
+      (when (and actual (/= actual mode)) (set-file-modes lock mode))))
   (ngit-rename-file lock (substring lock 0 -5) t))
 
 ;;;; Objects

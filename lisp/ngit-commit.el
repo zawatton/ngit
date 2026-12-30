@@ -483,7 +483,8 @@ ALLOW-DEFAULT permits fallback identity fields when listing variables."
 (defvar ngit--force-reflog nil)
 
 (defun ngit--reflog-file (repo ref)
-  (let ((dir (if (or (string= ref "HEAD") (not (string-prefix-p "refs/" ref)))
+  (let* ((ref (ngit-refname-bytes ref))
+         (dir (if (or (string= ref "HEAD") (not (string-prefix-p "refs/" ref)))
                   (ngit-repo-gitdir repo)
                 (ngit-repo-commondir repo))))
     (expand-file-name (concat "logs/" ref) dir)))

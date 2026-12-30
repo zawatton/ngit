@@ -186,9 +186,14 @@ def one(seed, case, ngit, git, home, keep):
         server_log.close()
         if mode == "inetd":
             ready_deadline = time.monotonic() + 5
-            while not os.path.exists(ready) and time.monotonic() < ready_deadline:
+            is_ready = False
+            while time.monotonic() < ready_deadline:
+                if os.path.exists(ready):
+                    is_ready = daemon.poll() is None
+                    break
+                if daemon.poll() is not None:
+                    break
                 time.sleep(0.01)
-            is_ready = os.path.exists(ready)
         else:
             is_ready = listener_ready(port, daemon)
         if not is_ready:

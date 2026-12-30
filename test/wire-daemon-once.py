@@ -12,10 +12,10 @@ listener = socket.socket()
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", port))
 listener.listen(2)
-# Some valid comparisons (for example push.default=upstream without a
-# configured upstream) finish locally and open no connection.  Do not keep
-# the random harness waiting for a request that the command correctly skips.
-listener.settimeout(2)
+# A clone can do additional local work between its Git and ngit comparisons.
+# Keep the inetd listener alive long enough for the second client to start;
+# the harness waits for this server to exit after both commands finish.
+listener.settimeout(5)
 with open(ready_file, "w", encoding="ascii") as stream:
     stream.write("ready\n")
 for index in range(8):
