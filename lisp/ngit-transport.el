@@ -120,6 +120,7 @@
                   (repo mode configured remote specs oids options))
 (declare-function ngit-submodule-push-mode "ngit-submodule-push" (repo value))
 (defvar ngit-tr--include-tag nil)
+(defvar ngit-init--branch-hint)
 (defvar ngit-tr--clone nil)
 (defvar ngit-tr--fetch-progress nil)
 (defvar ngit-tr--server-options nil)
@@ -1550,6 +1551,7 @@ then lets a repository of another format go on."
                  (target (if branch (ngit-tr--find refs branch) (assoc remote-head refs)))
                  (oid (or (nth 1 target) (nth 1 head)))
                  (head-ref (and target (string-prefix-p "refs/heads/" (car target)) (car target)))
+                 (http-clone (and conn (fboundp 'ngit-http-p) (ngit-http-p conn)))
                  (msg (concat "clone: from " (ngit-tr--display-url url)))
                  (ngit-tr--clone t) (ngit-tr--include-tag (and single (not no-tags)))
                  wants packed loose-tags copied)
@@ -1699,10 +1701,22 @@ then lets a repository of another format go on."
                 (unless bare
                   (ngit--install-tracking repo (ngit-refname-text (substring (nth 2 head) 11))
                                             origin (ngit-refname-text (nth 2 head)) t)))
-              (unless quiet
-                (ngit-native-write-stderr
-                 (if wants "warning: remote HEAD refers to nonexistent ref, unable to checkout\n"
-                   "warning: You appear to have cloned an empty repository.\n")))
+              (if http-clone
+                  (progn
+                    (unless wants
+                      (ngit-native-write-stderr "warning: You appear to have cloned an empty repository.\n"))
+                    (when (and (null (nth 2 head))
+                               (not (getenv "GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME"))
+                               (not (ngit-config-get repo "init.defaultbranch"))
+                               (ngit-config-bool repo "advice.defaultBranchName" t))
+                      (require 'ngit-init)
+                      (ngit-native-write-stderr ngit-init--branch-hint))
+                    (when (and wants (not bare) (not no-checkout))
+                      (ngit-native-write-stderr "warning: remote HEAD refers to nonexistent ref, unable to checkout\n")))
+                (unless quiet
+                  (ngit-native-write-stderr
+                   (if wants "warning: remote HEAD refers to nonexistent ref, unable to checkout\n"
+                     "warning: You appear to have cloned an empty repository.\n"))))
               (when (and bundle (null refs))
                 (let ((name (ngit-clone-bundle-default-head repo)))
                   (unless bare
