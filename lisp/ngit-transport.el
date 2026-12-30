@@ -2239,6 +2239,12 @@ A tag that is only the source of a refspec is still followed, as in git."
       (ngit-tr--display-fetch
        url rows width (equal (ngit-config-get repo "fetch.output") "compact") header-shown))))
 
+(defun ngit-tr--warn-forced-updates ()
+  (ngit-native-write-stderr
+   (concat "warning: fetch normally indicates which branches had a forced update,\n"
+           "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
+           "flag or run 'git config fetch.showForcedUpdates true'\n")))
+
 (defun ngit-tr--fetch-remotes (repo all multiple remote specs)
   (let (names)
     ;; Git visits remotes in the order in which configuration introduced them.
@@ -2731,7 +2737,8 @@ A tag that is only the source of a refspec is still followed, as in git."
                        (equal remote (ngit-config-get repo
                                                      (concat "branch." (ngit-refname-text branch) ".remote")))
                        (ngit-tr--branch-merge repo branch)))
-           (fetch-head nil) (rows nil) (failed nil) (missing-tags nil) backfill unreceived written atomic-error header-shown
+           (fetch-head nil) (rows nil) (failed nil) (missing-tags nil)
+           backfill backfill-rows unreceived written atomic-error header-shown
            (source-width 10))
       (when new-filter
         (require 'ngit-promisor)
@@ -2995,7 +3002,7 @@ A tag that is only the source of a refspec is still followed, as in git."
                                                   ((string-prefix-p "refs/heads/" src) "storing head")
                                                   (t "storing ref"))))
                    (dest-tag (setq code "t" summary "[tag update]" message "updating tag"))
-                   ((ngit-tr--ff-p repo old oid)
+                   ((or (not check-forced) (ngit-tr--ff-p repo old oid))
                     (setq code " " summary (concat (ngit-abbrev repo old) ".." (ngit-abbrev repo oid)) message "fast-forward"))
                    ((or force (nth 3 item))
                     (setq code "+" summary (concat (ngit-abbrev repo old) "..." (ngit-abbrev repo oid))
@@ -3015,18 +3022,20 @@ A tag that is only the source of a refspec is still followed, as in git."
                       (if atomic (push (list dest oid old message) updates)
                         (ngit--write-ref repo dest oid old message))))
                   (when code
-                    (push (list code summary short
-                                (if dest (ngit-tr--short dest) "FETCH_HEAD")
-                                reason old oid (or dest "FETCH_HEAD")) rows)))))
+                    (let ((row (list code summary short
+                                     (if dest (ngit-tr--short dest) "FETCH_HEAD")
+                                     reason old oid (or dest "FETCH_HEAD"))))
+                      (if (and (not check-forced) (memq item backfill))
+                          (push row backfill-rows)
+                        (push row rows)))))))
             (setq rows (nreverse rows))
             (ngit-tr--report-fetch repo url rows source-width quiet porcelain header-shown)
-            (when (and (not check-forced)
-                       (seq-some (lambda (item)
-                                   (string-prefix-p "refs/heads/" (car item))) mapping))
-              (ngit-native-write-stderr
-               (concat "warning: fetch normally indicates which branches had a forced update,\n"
-                       "but that check has been disabled; to re-enable, use '--show-forced-updates'\n"
-                       "flag or run 'git config fetch.showForcedUpdates true'\n")))
+            (unless check-forced
+              (ngit-tr--warn-forced-updates)
+              (when backfill
+                (ngit-tr--report-fetch repo url (nreverse backfill-rows) source-width
+                                       quiet porcelain (or header-shown rows))
+                (ngit-tr--warn-forced-updates)))
             (setq fetch-head (nreverse fetch-head))
             (when (and atomic-error (not failed))
               (ngit-native-write-stderr atomic-error)
