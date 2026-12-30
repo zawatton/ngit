@@ -64,6 +64,8 @@ ignores one."
                (format "error: unknown option `%s'\n"
                        (string-remove-prefix "-X" option)))
               (ngit-native-write-stderr (ngit-cli--usage-text "read-tree"))
+              (ngit-native-write-stderr
+               (format "fatal: unknown strategy option: -X%s\n" option))
               (ngit--die-with 128 ""))
           (ngit--die "fatal: unknown strategy option: -X%s" option)))))
     (funcall function)))

@@ -16,6 +16,9 @@
 (autoload 'ngit-worktree-check-stash-path "ngit-worktree-shape")
 (autoload 'ngit-octopus-heads "ngit-merge-octopus")
 (autoload 'ngit-merge-xopts-call "ngit-merge-xopts")
+(autoload 'ngit-merge-tree-cmd--auto-subtree-prefix "ngit-merge-tree-cmd")
+(autoload 'ngit-merge-tree-cmd--has-subtree-p "ngit-merge-tree-cmd")
+(autoload 'ngit-merge-tree-cmd--prefix-tree "ngit-merge-tree-cmd")
 (defvar ngit--switch-keep-ignored)
 (autoload 'ngit-octopus-command "ngit-merge-octopus")
 (autoload 'ngit-octopus-message "ngit-merge-octopus")
@@ -694,7 +697,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
     (when (and (member "ours" strategies) (eq ff 'only)) (setq ff 'no))
     ;; The subtree strategy performs its own non-fast-forward tree merge and
     ;; likewise does not use merge.ff=only as an early refusal.
-    (when (and (member "subtree" strategies) (eq ff 'only)) (setq ff 'no))
+    (when (member "subtree" strategies) (setq ff 'no))
     (when (and quit (not alone))
       (ngit--die "ngit: merge --quit with other arguments is not supported"))
     (when (and (or abort continue) (not alone))
@@ -841,7 +844,20 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                         ((cdr bases) "merged common ancestors")
                         (t (ngit-abbrev repo (ngit--c-hex (car bases))))))
                  (merge-run (lambda ()
-                              (let ((ngit-merge-in-memory
+                              (let* ((subtree-prefix
+                                      (and (equal strategy "subtree")
+                                           (ngit-merge-tree-cmd--auto-subtree-prefix
+                                            repo base theirs)))
+                                     (merge-theirs
+                                      (if (and subtree-prefix
+                                               (ngit-merge-tree-cmd--has-subtree-p
+                                                repo base subtree-prefix)
+                                               (not (ngit-merge-tree-cmd--has-subtree-p
+                                                     repo theirs subtree-prefix)))
+                                          (ngit-merge-tree-cmd--prefix-tree
+                                           repo theirs subtree-prefix base)
+                                        theirs))
+                                     (ngit-merge-in-memory
                                      (or ngit-merge-in-memory (cdr strategies)))
                                     (ngit-merge-recursive-order
                                      (or ngit-merge-recursive-order
@@ -853,7 +869,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                      (equal strategy "subtree")))
                                 (let ((merge-body (lambda ()
                                                     (ngit-merge-trees
-                                                     repo base ours theirs "HEAD"
+                                                     repo base ours merge-theirs "HEAD"
                                                      (if (equal name "FETCH_HEAD") remote name)))))
                                   (if xopts
                                       (ngit-merge-xopts-call
