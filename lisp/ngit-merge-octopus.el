@@ -329,7 +329,10 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
               (ngit--die-with 2 "Merge with strategy octopus failed."))
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
-                  failed (= (car result) 1))
+                  failed (or (= (car result) 1)
+                             (and (equal strategy "octopus")
+                                  (not (cdr heads))
+                                  (cdr (plist-get options :strategies)))))
             ;; Git tries the next strategy when the octopus strategy cannot
             ;; merge its heads.  The ours strategy's result is the current
             ;; tree, but it still records all selected heads as parents.
