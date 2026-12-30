@@ -468,22 +468,27 @@ def fetch_storage_case(root, branch, rng, ngit, git, home):
 def push_default_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     work = os.path.join(root, "work")
-    upstream = rng.choice([None, branch, "other-branch"])
+    upstreams = rng.choice([[], [branch], ["other-branch"], [branch, "other-branch"]])
+    configured = rng.choice([True, False])
     mode = rng.choice([None, "nothing", "matching", "current", "upstream", "simple"])
     auto = rng.choice(["true", "false"])
-    target = rng.choice([None, "origin", "../repo.git", "../missing", ""])
-    configs = [("remote.origin.url", "../repo.git")]
-    if upstream is not None:
-        configs.extend([(f"branch.{branch}.remote", "origin"),
-                        (f"branch.{branch}.merge", f"refs/heads/{upstream}")])
+    target = rng.choice([None, "origin", "../repo.git", "../empty.git", "../missing", ""])
+    configs = [("remote.origin.url", "../repo.git")] if configured else []
+    if upstreams:
+        configs.append((f"branch.{branch}.remote", "origin"))
+        configs.extend((f"branch.{branch}.merge", f"refs/heads/{branch_name}")
+                       for branch_name in upstreams)
     for key, value in configs:
-        result = run([git, "-C", work, "config", key, value], env)
+        result = run([git, "-C", work, "config", "--add", key, value], env)
         if result.returncode:
             raise RuntimeError(result.stderr)
     config = ["-c", f"push.autoSetupRemote={auto}"]
     if mode is not None:
         config.extend(["-c", f"push.default={mode}"])
-    args = ["-C", work, *config, "push", "--dry-run"]
+    if target == "../empty.git":
+        run([git, "init", "--bare", "--quiet", os.path.join(root, "empty.git")], env).check_returncode()
+    family = rng.choice([[], ["-4"], ["--ipv4"]])
+    args = ["-C", work, *config, "push", "--dry-run", *family]
     if target is not None:
         args.extend(["--", target])
     states = []
@@ -492,7 +497,8 @@ def push_default_case(root, branch, rng, ngit, git, home):
         states.append((result.returncode, result.stdout, result.stderr))
     expected, actual = states
     return (expected == actual,
-            f"mode={mode!r} upstream={upstream!r} auto={auto} target={target!r} "
+            f"mode={mode!r} upstreams={upstreams!r} configured={configured} "
+            f"auto={auto} target={target!r} family={family!r} "
             f"Git={expected!r} ngit={actual!r}", "push-default")
 
 
