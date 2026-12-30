@@ -269,6 +269,9 @@
     (dolist (line (split-string (apply #'concat (nreverse ngit--out)) "\n"))
       (unless (or (string-prefix-p "  (" line)
                   (string-prefix-p "no changes added" line))
+        (when (and (equal line "All conflicts fixed but you are still merging.")
+                   (equal (car status) (concat comment "\n")))
+          (setcar status "\n"))
         (push (concat comment
                       (if (or (string= line "") (= (aref line 0) ?\t)) "" " ")
                       line "\n") status)))

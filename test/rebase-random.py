@@ -271,6 +271,15 @@ def main():
                 opts = {22: ["--signoff"], 23: ["--force-rebase"], 24: ["--stat"],
                         25: ["--no-verify"], 26: ["--ignore-whitespace"],
                         27: ["--exec", "true", "--exec", "true"]}[cases % 32]
+            elif cases % 32 == 30:
+                combos = (
+                    ["--ignore-whitespace", "--whitespace=nowarn"],
+                    ["--apply", "--ignore-whitespace", "--whitespace=nowarn"],
+                    ["--apply", "-C", "2", "--no-keep-empty"],
+                    ["--apply", "--keep-base", "--reapply-cherry-picks"],
+                    ["--whitespace=nowarn", "--reschedule-failed-exec"],
+                )
+                opts = combos[cases // 32 % len(combos)]
             outputs = [run([GIT, "rebase"] + opts + [upstream], gd, env),
                        run([ngit, "rebase"] + opts + [upstream], nd, env)]
             cases += 1; seed_cases += 1

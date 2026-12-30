@@ -289,7 +289,7 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
                       (plist-get options :cleanup) (plist-get options :edit)
                       (plist-get options :into-name)
                       (mapcar (lambda (h) (aref h 0)) (nth 2 reduced))))
-            tree conflicts failed
+            tree conflicts failed description
             ;; git saves the local changes before any strategy and puts
             ;; them back through reset and stash apply when it gives up.
             (snapshot (ngit--merge-save-state repo head ours (ngit-diff-tree-index repo ours))))
@@ -308,11 +308,14 @@ OPTIONS is the plist of the choices `ngit-cmd-merge' parsed."
               (ngit--die-with 2 "Merge with strategy octopus failed."))
             (setq tree (plist-get (cdr result) :tree)
                   conflicts (plist-get (cdr result) :conflicts)
-                  failed (= (car result) 1))))
+                  failed (= (car result) 1)
+                  description (plist-get (cdr result) :description))))
         (let ((ngit-merge--drop-head (and (nth 1 reduced) (not (eq ff 'no)))))
           (ngit--merge-conclude
-           repo head remotes tree conflicts failed message ours
-           (append (list :strategy strategy :no-ff (eq ff 'no)) options))))))))
+           repo head remotes tree conflicts failed
+           (if (and failed ngit-merge-octopus-one-head) (concat message "\n") message)
+           ours
+           (append (list :strategy strategy :no-ff (eq ff 'no) :description description) options))))))))
 
 ;;;; The strategy (git-merge-octopus and git-merge-one-file)
 
@@ -483,8 +486,8 @@ says that the script fails without writing the file."
 
 (defun ngit-octopus--run (repo head remotes names)
   "Merge REMOTES, called NAMES, into HEAD.
-Return (STATUS TABLE UNMERGED IMAGE CONFLICTS); STATUS is 0, 1 for conflicts
-in the last head or 2 when the strategy gives up."
+Return (STATUS TABLE UNMERGED IMAGE CONFLICTS DESCRIPTION). STATUS is 0,
+1 for conflicts in the last head or 2 when the strategy gives up."
   (let* ((index (ngit-read-index repo))
          (tables (lambda (hex) (ngit-octopus--table
                                 (ngit-merge-tree-entries repo (ngit--switch-tree repo hex)))))
@@ -499,6 +502,18 @@ in the last head or 2 when the strategy gives up."
        (throw 'ngit-octopus 2))
      (let ((common (mapcar (lambda (c) (ngit--c-hex c))
                            (ngit-merge-bases repo (ngit-commit remote) (mapcar #'ngit-commit tips)))))
+       (when (and ngit-merge-octopus-one-head (not (cdr remotes))
+                  (car common) (not (cdr common)) (not (member remote common)))
+         (ngit--emit "Trying really trivial in-index merge...\n")
+         (let ((step (ngit-octopus--aggressive table (mapcar tables common)
+                                               (funcall tables remote))))
+           (when (cdr step)
+             (ngit--emit "Nope.\n")
+             (ngit-native-write-stderr "error: Merge requires file-level merging\n")
+             (throw 'ngit-octopus 2))
+           (ngit-octopus--check repo index original (car step) nil)
+           (ngit--emit "Wonderful.\n")
+           (throw 'ngit-octopus (list 0 (car step) nil nil nil "In-index merge"))))
        (cond
         ((not common)
          (ngit-native-write-stderr (format "Unable to find common commit with %s\n" name))
@@ -541,7 +556,7 @@ in the last head or 2 when the strategy gives up."
                  (ngit-native-write-stderr "fatal: merge program failed\n")
                  (setq failed t)))))
          (setq tips (append tips (list remote)))))))
-    (list (if failed 1 0) table unmerged image (nreverse conflicts))))
+    (list (if failed 1 0) table unmerged image (nreverse conflicts) nil)))
 
 (defun ngit-octopus--leave-written (repo tree)
   "After giving up, restore from TREE the sparse files the script had written."
@@ -567,7 +582,7 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
       (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names)))
       (if (eq result 2)
           (cons 2 nil)
-        (pcase-let* ((`(,status ,table ,unmerged ,image ,conflicts) result)
+        (pcase-let* ((`(,status ,table ,unmerged ,image ,conflicts ,description) result)
                      (entries (ngit-octopus--index table unmerged))
                      (merged (ngit-octopus--index table nil))
                      (worktree (vconcat (sort (append merged image nil) #'ngit--entry-less)))
@@ -580,7 +595,7 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
                                        :conflicts (mapcar #'car unmerged))
                             head-tree)
           (cons status (list :tree tree :conflicts (mapcar #'car unmerged)
-                             :failed conflicts))))))))
+                             :failed conflicts :description description))))))))
 
 (provide 'ngit-merge-octopus)
 

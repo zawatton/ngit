@@ -26,6 +26,13 @@
 (defvar ngit-sparse--per-path) ; ngit-sparse
 
 (defvar ngit-merge--strategy "ort" "Strategy named by the reflog and the messages.")
+
+(defvar ngit-merge--description nil
+  "Completion message for a merge finished without the selected strategy.")
+
+(defun ngit--merge-description ()
+  (or ngit-merge--description
+      (concat "Merge made by the '" ngit-merge--strategy "' strategy.")))
 (defvar ngit-merge--drop-head nil "Non-nil when HEAD is left out of a merge's parents.")
 (defvar ngit-merge--signoff nil "Non-nil to sign off the automatic merge commit.")
 (defvar ngit-merge--autostash nil "Non-nil when this merge is to set local changes aside.")
@@ -396,7 +403,7 @@ REMOTE is a commit or a list of commits."
              (hex (ngit-hex (ngit-write-object
                              repo "commit" (ngit-i18n-commit-object repo data)))))
         (ngit-update-head repo hex head committer
-                          (concat action ": Merge made by the '" ngit-merge--strategy "' strategy."))
+                          (concat action ": " (ngit--merge-description)))
         (ngit-commit-clear-merge-state repo nil t)
         hex))))
 
@@ -825,6 +832,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
          (no-ff (plist-get options :no-ff))
          (name (plist-get options :name))
          (ngit-merge--strategy (plist-get options :strategy))
+         (ngit-merge--description (plist-get options :description))
          (heads (mapconcat #'identity (ensure-list remotes) "\n")))
     (when squash (ngit--merge-squash-message repo head remotes))
     (if (or conflicted (plist-get options :no-commit))
@@ -856,7 +864,7 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
             (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
             1)
         (unless (plist-get options :quiet)
-          (ngit--emit "Merge made by the '" ngit-merge--strategy "' strategy.\n"))
+          (ngit--emit (ngit--merge-description) "\n"))
         (when (plist-get options :stat) (ngit--merge-stat repo ours tree))
         (ngit-hook-run repo "post-merge" '("0"))
         0))))

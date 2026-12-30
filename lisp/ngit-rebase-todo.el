@@ -395,6 +395,7 @@ and signal the exit."
   (let* ((done (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/done")))
          (typed (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
          ;; git reports the bad lines before it opens the editor.
+         (typed (replace-regexp-in-string "[ \t]+$" "" typed))
          (checked (ngit-rebase-todo-read repo typed (ngit-seq-read repo "rebase-merge/done")))
          ;; A leading fixup is no reason to show the list as typed.
          (current (if (not (cdr checked)) checked
@@ -421,11 +422,6 @@ and signal the exit."
                                              (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") ""))
                                        (ngit-seq-read repo "rebase-merge/done"))))
       (when (cdr read)
-        ;; git has trimmed the lines of the file by now.
-        (ngit-rebase-write
-         repo "git-rebase-todo"
-         (replace-regexp-in-string
-          "[ \t]+$" "" (or (ngit-seq-read repo "rebase-merge/git-rebase-todo") "")))
         (ngit--die-with 1 "%s" (string-remove-suffix "\n" ngit-rebase-todo-fix)))
       ;; The list stays as typed while commits are missing from it.
       (when (ngit-rebase-todo-missing
@@ -620,7 +616,8 @@ and signal the exit."
         (ngit-seq-remove repo (car file))))
     ;; A commit made at --continue ends the chain so far.
     (when (and (= status 0) (or final continued))
-      (dolist (name (if final '("message-squash" "message-fixup" "current-fixups")
+      (dolist (name (if (and final (not continued))
+                        '("message-squash" "message-fixup" "current-fixups")
                       '("current-fixups")))
         (ngit-seq-remove repo (concat "rebase-merge/" name)))
       (ngit-seq-remove repo "SQUASH_MSG"))

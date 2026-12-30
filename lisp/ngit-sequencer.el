@@ -1871,6 +1871,8 @@ TODO is the list as it was before LINE was taken from it."
       (let ((hex (ngit-rebase-value repo "stopped-sha")))
         (when (and hex (not ngit-rebase-apply-backend))
           (ngit-rebase-todo-rewritten repo hex)))
+      (when (equal control "--continue")
+        (ngit-seq-remove repo "MERGE_MSG"))
       (ngit-rebase-run repo (ngit-rebase-commands (ngit-seq-read repo "rebase-merge/git-rebase-todo")))))))
 
 ;;;###autoload
@@ -1915,15 +1917,6 @@ TODO is the list as it was before LINE was taken from it."
           ((member (downcase value) '("true" "yes" "on" "1")) 'no-rebase-cousins)
           ((member (downcase value) '("false" "no" "off" "0" "")) nil)
           (t (ngit-rebase-merges-mode value)))))
-
-(defun ngit-rebase-autosquash-active-p (repo commits)
-  "Whether autosquash changes the replay order of COMMITS."
-  (require 'ngit-rebase-todo)
-  (let* ((ngit-rebase-todo-autosquash t)
-         (lines (mapcar (lambda (hex)
-                          (concat "pick " hex " " (ngit--subject-of repo hex)))
-                        commits)))
-    (not (equal lines (ngit-rebase-todo-squash-order repo lines)))))
 
 (defun ngit-rebase-locked (repo)
   "Give up a rebase which cannot check out its base because of index.lock."
@@ -2138,6 +2131,8 @@ TODO is the list as it was before LINE was taken from it."
                  (ignore-whitespace . ,(and ignore-space (not apply-requested)))))
                 'merge)
         (setq apply-backend nil)))
+    (when (and (not interactive) (not autosquash-explicit))
+      (setq autosquash nil))
     (when ignore-space (setq xopts (append xopts (list "ignore-space-change"))))
     (when (and apply-backend (not empty-explicit)) (setq empty nil))
     (when (and apply-backend force-rebase-option)
@@ -2302,9 +2297,7 @@ TODO is the list as it was before LINE was taken from it."
                  commits)))
         (if (and (not (and apply-backend (equal whitespace "fix")))
                  (not force) (not execs) (not interactive) (not root)
-                 (or (not (eq autosquash t))
-                     (and (not autosquash-explicit)
-                          (not (ngit-rebase-autosquash-active-p repo commits))))
+                 (not autosquash)
                  (equal bases (list onto))
                  (ngit--in-merge-bases repo (ngit-commit onto) (ngit-commit original))
                  (not (seq-some (lambda (hex) (cdr (ngit-commit-parents repo hex)))
@@ -2320,9 +2313,7 @@ TODO is the list as it was before LINE was taken from it."
                 (ngit--emit (if (equal branch "HEAD") "HEAD is up to date.\n"
                               (concat "Current branch " branch " is up to date.\n")))) 0)
           (when (and force (not execs) (not interactive) (not root)
-                     (or (not (eq autosquash t))
-                         (and (not autosquash-explicit)
-                              (not (ngit-rebase-autosquash-active-p repo commits))))
+                     (not autosquash)
                      (not (seq-some (lambda (c) (cdr (ngit-commit-parents repo (ngit--c-hex c))))
                                     (ngit--merge-incoming repo onto original)))
                      (equal bases (list onto))

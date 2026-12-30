@@ -262,7 +262,7 @@ rebase-cousins."
         (setq oneline (substring rest (match-end 0)) rest (substring rest 0 (match-beginning 0))))
       (list flag hex (split-string rest "[ \t]+" t) oneline))))
 
-(defun ngit-rebase-merges--fail (repo hex rest)
+(defun ngit-rebase-merges--fail (repo hex rest &optional message)
   "Keep the stop at the merge of HEX whose arguments are REST."
   (when hex
     (ngit-rebase-write repo "stopped-sha" (concat hex "\n"))
@@ -274,7 +274,7 @@ rebase-cousins."
         (unless (string-search "/" (aref change 0))
           (ngit--emit-patch repo change 3)))
       (ngit-rebase-write repo "patch" (apply #'concat (nreverse ngit--out)))))
-  (ngit-rebase-write repo "message" (or (ngit-seq-read repo "MERGE_MSG") ""))
+  (ngit-rebase-write repo "message" (or message (ngit-seq-read repo "MERGE_MSG") ""))
   (ngit--flush)
   (ngit-native-write-stderr
    (concat "Could not " (if hex (concat "apply " (ngit-abbrev repo hex) "... ") "merge ") rest "\n"))
@@ -301,38 +301,39 @@ rebase-cousins."
           0)
       (when commit
         (ngit-rebase-write repo "author-script" (ngit-rebase-author-script (ngit--c-author commit))))
-      ;; git leaves the message behind whichever way the merge goes.
-      (ngit--merge-write
-       repo "MERGE_MSG"
-       (cond (commit (ngit--c-message commit))
-             ((and oneline (not (equal oneline ""))) oneline)
-             (t (concat "Merge " (if (cdr names) "branches" "branch") " '"
-                        (string-join names " ") "'"))))
-      (cond
-       ((and commit (not no-ff)
-             (equal (ngit-commit-parents repo hex) (cons head ids)))
-        (ngit-rebase-fast-forward repo hex head)
-        (ngit-seq-remove repo "MERGE_MSG")
-        (let ((status (if (equal flag "-c")
-                          (ngit-rebase-merges--commit
-                           repo (or ngit-rebase-reflog-prefix (ngit-rebase-action))
-                           '("--amend" "--allow-empty" "-e"))
-                        0)))
-          (when (= status 0) (ngit-rebase-todo-rewritten repo hex))
-          status))
-       ((and (not (cdr ids)) (ngit--in-merge-bases repo (ngit-commit (car ids)) (ngit-commit head)))
-        (when hex
-          (ngit-rebase-todo-rewritten repo hex))
-        0)
-       (t
-        (let ((status
-               (if (or xopts (cdr ids))
-                   (ngit-rebase-merges--external repo (if commit flag "-c") ids strategy)
-                 (ngit-rebase-merges--ort repo (if commit flag "-c") (car heads) head opts))))
-          ;; git counts the commit as rewritten even when the merge stops.
-          (when hex (ngit-rebase-todo-rewritten repo hex))
-          (cond ((= status 0) 0)
-                (t (ngit-rebase-merges--fail repo hex text)))))))))
+      (let ((message
+             (cond (commit (ngit--c-message commit))
+                   ((and oneline (not (equal oneline ""))) oneline)
+                   (t (concat "Merge " (if (cdr names) "branches" "branch") " '"
+                              (string-join names " ") "'"))))
+            (external (or xopts (cdr ids))))
+        (ngit--merge-write repo "MERGE_MSG" message)
+        (cond
+         ((and commit (not no-ff)
+               (equal (ngit-commit-parents repo hex) (cons head ids)))
+          (ngit-rebase-fast-forward repo hex head)
+          (ngit-seq-remove repo "MERGE_MSG")
+          (let ((status (if (equal flag "-c")
+                            (ngit-rebase-merges--commit
+                             repo (or ngit-rebase-reflog-prefix (ngit-rebase-action))
+                             '("--amend" "--allow-empty" "-e"))
+                          0)))
+            (when (= status 0) (ngit-rebase-todo-rewritten repo hex))
+            status))
+         ((and (not xopts) (not (cdr ids))
+               (ngit--in-merge-bases repo (ngit-commit (car ids)) (ngit-commit head)))
+          (when hex
+            (ngit-rebase-todo-rewritten repo hex))
+          0)
+         (t
+          (let ((status
+                 (if external
+                     (ngit-rebase-merges--external repo (if commit flag "-c") ids strategy)
+                   (ngit-rebase-merges--ort repo (if commit flag "-c") (car heads) head opts))))
+            ;; git counts the commit as rewritten even when the merge stops.
+            (when hex (ngit-rebase-todo-rewritten repo hex))
+            (cond ((= status 0) 0)
+                  (t (ngit-rebase-merges--fail repo hex text (and external message)))))))))))
 
 (defun ngit-rebase-merges--ort (repo flag other head opts)
   "Merge the commit of OTHER, (HEX . NAME), into HEAD."
@@ -351,7 +352,7 @@ rebase-cousins."
     (ngit--merge-write repo "MERGE_HEAD" hex)
     (ngit--merge-write repo "MERGE_MODE" "no-ff")
     (condition-case err
-        (ngit-merge-apply repo result ours 'rebase)
+        (ngit-merge-apply repo result ours (and (ngit-rebase-value repo "quiet") 'rebase))
       (ngit-fatal (ngit-seq-remove repo "MERGE_MSG")
                   (signal (car err)
                           (cons (concat (cadr err) "\nerror: could not even attempt to merge '"
