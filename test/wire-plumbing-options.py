@@ -433,6 +433,90 @@ UPLOAD_ARCHIVE = [
 ]
 
 
+HELPER_ARGUMENTS = [
+    ("help", ["-h"]), ("long-help", ["--help"]), ("missing", []),
+    ("one", ["origin"]), ("empty-remote", [""]), ("marker", ["--"]),
+    ("marker-url", ["--", "bad"]), ("unknown-option", ["--unknown"]),
+    ("option-prefix", ["--he"]), ("extra", ["origin", "bad", "extra"]),
+    ("four-args", ["--", "origin", "bad", "extra"]),
+]
+HELPER_REQUESTS = [
+    ("control-eof", b""), ("control-blank", b"\n"),
+    ("capabilities", b"capabilities\n"), ("capabilities-eof", b"capabilities"),
+    ("capabilities-repeated", b"capabilities\ncapabilities\n"),
+    ("capabilities-crlf", b"capabilities\r\n"),
+    ("capabilities-space", b"capabilities \n"),
+    ("capabilities-tab", b"capabilities\t\n"),
+    ("capabilities-nul", b"capabilities\0suffix\n"),
+    ("capabilities-extra", b"capabilities option\n"),
+    ("list", b"list\n"), ("list-for-push", b"list for-push\n"),
+    ("option", b"option verbosity 1\n"),
+    ("fetch-command", b"fetch deadbeef refs/heads/main\n"),
+    ("push-command", b"push refs/heads/main:refs/heads/topic\n"),
+    ("connect-missing", b"connect\n"), ("unknown-command", b"unknown\n"),
+    ("capabilities-then-blank", b"capabilities\n\n"),
+]
+HELPER_CONNECT = b"capabilities\nconnect git-upload-pack\n"
+REMOTE_FD = (
+    [(name, args, b"") for name, args in HELPER_ARGUMENTS]
+    + [(name, ["origin", "0,1"], request) for name, request in HELPER_REQUESTS]
+    + [(name, ["origin", url], b"capabilities\n") for name, url in [
+        ("empty-url", ""), ("one-descriptor", "0"), ("two-descriptors", "0,1"),
+        ("zero-padded", "000,001"), ("slash", "0/"), ("path", "0/dir/sub"),
+        ("quoted-path", '0/"a b"'), ("unicode-path", "0,1/café"),
+        ("newline-path", "0,1/first\nsecond"), ("empty-input-fd", ",1"),
+        ("empty-output-fd", "0,"), ("extra-descriptor", "0,1,2"),
+        ("extra-comma", "0,1,"), ("negative-descriptor", "-1"),
+        ("plus-descriptor", "+0,+1"), ("minus-zero", "-0"),
+        ("leading-space", " 0,1"), ("internal-space", "0, 1"),
+        ("leading-tab", "\t0,1"), ("trailing-space", "0 "),
+        ("embedded-space", "0 ,1"), ("hexadecimal", "0x1"),
+        ("wrap-input", "4294967296"), ("wrap-output", "0,4294967297"),
+        ("large-descriptor", "2147483648"), ("long-overflow", "9223372036854775808"),
+        ("negative-overflow", "-9223372036854775809"), ("nondigit", "f"),
+        ("dot-in-number", "1.0"), ("prefix-fd", "fd::0"),
+        ("bare-path", "/path"), ("remote-empty", "0,1/"),
+    ]]
+    + [("empty-remote-name", ["", "0,1"], b"capabilities\n"),
+       ("connect-closed-input", ["origin", "-1,1"], HELPER_CONNECT),
+       ("connect-two-closed", ["origin", "97,98"], HELPER_CONNECT),
+       ("connect-to-self", ["origin", "0,1"], HELPER_CONNECT),
+       ("connect-path", ["origin", "0,1/dir"], HELPER_CONNECT)]
+)
+REMOTE_EXT = (
+    [(name, args, b"") for name, args in HELPER_ARGUMENTS]
+    + [(name, ["origin", "/bin/true"], request) for name, request in HELPER_REQUESTS]
+    + [(name, ["origin", url], HELPER_CONNECT) for name, url in [
+        ("empty-url", ""), ("missing-program", "missing-ngit-wire-helper"),
+        ("missing-program-path", "./missing/ngit-wire-helper"),
+        ("true", "/bin/true"), ("false", "/bin/false"),
+        ("arguments", "/bin/echo first second third"),
+        ("internal-space", "/bin/echo a  b"), ("trailing-space", "/bin/echo a "),
+        ("leading-space", " /bin/echo a"), ("literal-tab", "/bin/echo a\tb"),
+        ("literal-space", "/bin/echo a% b"), ("literal-percent", "/bin/echo a%%b"),
+        ("literal-quotes", '/bin/echo "a b"'), ("literal-backslash", r"/bin/echo a\ b"),
+        ("literal-semicolon", "/bin/echo a;b"), ("unicode", "/bin/echo café"),
+        ("service-short", "/bin/echo %s"), ("service-long", "/bin/echo %S"),
+        ("service-mixed", "/bin/echo prefix-%s-%S"),
+        ("literal-service", "/bin/echo %%S"), ("unsupported", "/bin/echo %Q"),
+        ("incomplete", "/bin/echo %"), ("no-host", "/bin/cat %Grepo"),
+        ("daemon-host", "/bin/cat %Grepo %Vlocalhost"),
+        ("empty-repository", "/bin/cat %G"), ("empty-host", "/bin/cat %Grepo %V"),
+        ("host-without-repository", "/bin/cat %Vlocalhost"),
+        ("embedded-repository", "/bin/cat prefix%Grepo"),
+        ("embedded-host", "/bin/cat prefix%Vlocalhost"),
+        ("multiple-repositories", "/bin/cat %Gfirst %Gsecond"),
+        ("multiple-hosts", "/bin/cat %Grepo %Vfirst %Vsecond"),
+        ("repository-space", "/bin/cat %Grepo% path"),
+        ("repository-unicode", "/bin/cat %Gcafé"),
+    ]]
+    + [("empty-remote-name", ["", "/bin/echo %S"], HELPER_CONNECT),
+       ("receive-pack", ["origin", "/bin/echo %s %S"], b"connect git-receive-pack\n"),
+       ("upload-archive", ["origin", "/bin/echo %s %S"], b"connect git-upload-archive\n"),
+       ("arbitrary-service", ["origin", "/bin/echo %s %S"], b"connect special-service\n")]
+)
+
+
 def run(args, cwd, env, data=None):
     result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=20)
     return result.returncode, result.stdout, result.stderr
@@ -534,7 +618,8 @@ def main():
     suites = (("fetch-pack", FETCH, "empty"), ("send-pack", SEND, "work"),
               ("ls-remote", LS_REMOTE, "blank"), ("fetch", FETCH_PORCELAIN, "blank"),
               ("push", PUSH_PORCELAIN, "work"), ("clone", CLONE, "."),
-              ("upload-pack", UPLOAD, "work"), ("upload-archive", UPLOAD_ARCHIVE, "work"))
+              ("upload-pack", UPLOAD, "work"), ("upload-archive", UPLOAD_ARCHIVE, "work"),
+              ("remote-fd", REMOTE_FD, "work"), ("remote-ext", REMOTE_EXT, "work"))
     if any(command not in {suite[0] for suite in suites} for command in commands):
         raise SystemExit("usage: wire-plumbing-options.py NGIT [COMMAND...]")
     git = shutil.which("git")
@@ -573,6 +658,8 @@ def main():
                 "clone": ("layout", ["--no-checkout", "%", "checkout"]),
                 "upload-pack": ("layout", ["--stateless-rpc", "@"], UPLOAD_REF_REQUEST),
                 "upload-archive": ("layout", ["@"], archive_request(["HEAD"])),
+                "remote-fd": ("layout", ["origin", "0,1"], b"capabilities\n"),
+                "remote-ext": ("layout", ["origin", "/bin/echo %S"], HELPER_CONNECT),
             }[command]
             if command != "clone":
                 cases.extend((template, smoke, layout) for layout in ("bare.git", "work/dir", "linked"))
