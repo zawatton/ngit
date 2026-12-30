@@ -298,8 +298,9 @@ rebase-cousins."
           (ngit-rebase-merges--move repo (car ids) head (concat (ngit-rebase-action) ": fast-forward"))
           (when hex (ngit-rebase-todo-rewritten repo hex))
           0)
-      (when commit
-        (ngit-rebase-write repo "author-script" (ngit-rebase-author-script (ngit--c-author commit))))
+      (ngit-rebase-write repo "author-script"
+                         (ngit-rebase-author-script
+                          (if commit (ngit--c-author commit) (ngit-ident repo "AUTHOR"))))
       (let ((message
              (cond (commit (ngit--c-message commit))
                    ((and oneline (not (equal oneline ""))) oneline)
