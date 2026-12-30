@@ -240,6 +240,7 @@ and ASCII whitespace is removed from paths and text lines."
   "Root-relative display prefix for the current diff command.")
 
 (defvar ngit--attr-skip-index)
+(defvar ngit-diff-stat--index-attributes)
 (defvar ngit-diff--abbrev-length nil
   "Diff-local object name width, or nil to use core.abbrev.")
 (defvar ngit-diff--full-index nil
@@ -2118,7 +2119,10 @@ a path outside the work tree, two paths are compared
           (setq separator (and changes t)))
         (when (and (not quiet) (not ngit-diff--check) stats)
           (require 'ngit-diff-stat)
-          (ngit-diff--emit-stats repo changes formats ctx)
+          (let ((ngit-diff-stat--index-attributes
+                 (and cached (not (eq out 'patch))
+                      (seq-some (lambda (f) (memq f '(stat shortstat numstat))) formats))))
+            (ngit-diff--emit-stats repo changes formats ctx))
           (when (ngit-diff-stat--counts-separator-p repo formats)
             (setq separator (and changes t))))
         (when (and (not quiet) (not ngit-diff--check) (memq 'summary formats))

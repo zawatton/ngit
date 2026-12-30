@@ -536,7 +536,7 @@ apply to them.  This also spares them reading the index.")
 
 (defconst ngit--attr-builtin-names '("binary" "diff" "merge" "text"))
 (defconst ngit--attr-empty-stack
-  (vector nil ngit--attr-macros ngit--attr-builtin-names nil))
+  (vector nil ngit--attr-macros ngit--attr-builtin-names nil nil))
 
 (defun ngit--attr-make-stack (info root global)
   (if (not (or info root global)) ngit--attr-empty-stack
@@ -548,7 +548,9 @@ apply to them.  This also spares them reading the index.")
                                         (and root (aref root 2))
                                         (and info (copy-sequence (aref info 2)))))))
       (vector sources macros names
-              (seq-some (lambda (name) (member name names)) ngit--conversion-attrs)))))
+              (seq-some (lambda (name) (member name names)) ngit--conversion-attrs)
+              (delq nil (mapcar (lambda (source) (and source (aref source 3)))
+                                (list global root info)))))))
 
 (defun ngit--attr-extend-stack (parent own)
   (if (null own) parent
@@ -558,7 +560,10 @@ apply to them.  This also spares them reading the index.")
               (aref parent 1)
               (delete-dups (append (aref parent 2) (copy-sequence own-names)))
               (or (aref parent 3)
-                  (seq-some (lambda (name) (member name own-names)) ngit--conversion-attrs))))))
+                  (seq-some (lambda (name) (member name own-names)) ngit--conversion-attrs))
+              (if (aref own 3)
+                  (append (aref parent 4) (list (aref own 3)))
+                (aref parent 4))))))
 
 (defun ngit-attr-stack (repo dir)
   "Return the attribute stack for DIR, cached per directory."
@@ -623,9 +628,18 @@ apply to them.  This also spares them reading the index.")
         (unless (cdr slot) (setcdr slot 'unspecified)))
       requested)))
 
+(defvar ngit-attr-diagnostic-context nil
+  "An identity table for diagnostics in a second attribute lookup context.")
+
 (defun ngit--attrs (stack-reader repo path names)
   (let* ((slash (ngit--attr-basename-start path))
          (stack (funcall stack-reader repo (if (= slash 0) "" (substring path 0 slash)))))
+    (when ngit-attr-diagnostic-context
+      (dolist (messages (aref stack 4))
+        (unless (gethash messages ngit-attr-diagnostic-context)
+          (puthash messages t ngit-attr-diagnostic-context)
+          (dolist (message messages)
+            (ngit-native-write-stderr message)))))
     (ngit--attr-resolve stack path slash names)))
 
 (defun ngit--attr-basename-start (path)
