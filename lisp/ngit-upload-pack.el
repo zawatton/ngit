@@ -174,7 +174,7 @@
       (cl-return-from ngit-upload--fetch))
     (let ((ready (and (not done) (not wait-for-done)
                       (ngit-upload--common-for-wants-p repo wants haves t))))
-      (when (and (not done) (or wants have-request))
+      (when (and (not done) have-request)
         (ngit-upload--send conn "acknowledgments\n" band)
         (if haves
             (let ((common (make-hash-table :test 'equal)))
@@ -186,7 +186,7 @@
           (ngit-upload--send conn "NAK\n" band))
         (when ready (ngit-upload--send conn "ready\n" band))
         (ngit-transport-write conn (if ready "0001" "0000")))
-      (when (or done ready (not (or wants have-request)))
+      (when (or done ready (not have-request))
         (let ((plan (when (or shallow server)
                       (ngit-upload-shallow--plan repo wants shallow server refs))))
           (when wanted
