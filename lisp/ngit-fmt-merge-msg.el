@@ -36,6 +36,19 @@
           (push (cons (car tabs) (mapconcat #'identity (cddr tabs) "\t")) records)))))
     (nreverse records)))
 
+(defun ngit-fmt-merge-msg--ancestor-p (repo ancestor descendant)
+  "Whether ANCESTOR is reachable from DESCENDANT's commit parents."
+  (let ((pending (list descendant))
+        (seen (make-hash-table :test 'equal)) found)
+    (while (and pending (not found))
+      (let ((hex (pop pending)))
+        (unless (gethash hex seen)
+          (puthash hex t seen)
+          (unless (equal hex ancestor)
+            (setq pending (append (ngit-commit-parents repo hex) pending)))
+          (when (equal hex ancestor) (setq found t)))))
+    found))
+
 (defun ngit-cmd-fmt-merge-msg (repo args)
   "Format a merge message from FETCH_HEAD input."
   (let ((log-count (ngit--merge-log-config repo))
@@ -80,12 +93,13 @@
                                   (string-suffix-p " of ." (cdr record)))
                                 records))
            (records (if head
-                        (let ((mentioned (ngit-octopus-commit-parents
-                                          repo (mapcar #'car records))))
-                          (seq-filter (lambda (record)
-                                        (member (car record) mentioned))
-                         records)
-                      records)))
+                        (progn
+                          (seq-filter
+                           (lambda (record)
+                             (not (ngit-fmt-merge-msg--ancestor-p
+                                   repo (car record) head)))
+                           records))
+                      records))
            (descriptions (mapcar #'cdr records))
            (remotes (mapcar #'car records))
            (parsed (mapcar #'ngit-octopus--parse descriptions))
