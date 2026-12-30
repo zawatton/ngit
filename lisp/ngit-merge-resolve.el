@@ -23,7 +23,8 @@
        "You need to run this command from the toplevel of the working tree.\n")
       (ngit--die-with 1 "")))
   (let ((separator (cl-position "--" args :test #'equal)))
-  (when (and separator (= separator 0)) (ngit--die-with 2 ""))
+  (when (and separator (or (= separator 0) (> (- (length args) separator) 3)))
+    (ngit--die-with 2 ""))
   (unless (if separator
               (and (> separator 0) (memq (- (length args) separator) '(2 3)))
             (>= (length args) 3))
@@ -35,32 +36,26 @@
          (remote-name (if separator (or (nth (+ separator 2) args)
                                         (nth (1+ separator) args))
                         (car (last args))))
-         (names (append base-names (list head-name remote-name)))
-         (checked (mapcar (lambda (name)
-                            (or (ngit-rev-try repo name)
-                                (ngit--die-with 2 "fatal: Not a valid object name %s" name)))
-                          names))
-           (head (ngit-merge-tree-cmd--commit repo head-name))
-           (remote (ngit-merge-tree-cmd--commit repo remote-name))
-           (ngit-octopus-resolve-helper t)
-           (ngit-octopus-no-conflict-object t)
-           (ngit-octopus-conflict-texts nil)
-           (result nil))
-      (ignore checked)
-      (let ((local (mapcar (lambda (change) (aref change 0))
-                           (ngit-diff-tree-index
-                            repo (ngit-unhex (ngit--c-tree head))))))
-        (when local
-          (ngit--emit "Error: Your local changes to the following files would be overwritten by merge\n"
-                      (mapconcat (lambda (path) (concat "    " (ngit-quote-path path) "\n"))
-                                 (sort local #'string<) ""))
-          (ngit--die-with 2 "")))
-      (setq result
-            (if (equal (ngit--c-hex head) (ngit--c-hex remote))
-                (progn (ngit--emit "Trying simple merge.\n") (list 0))
-              (ngit-octopus-merge repo (ngit--c-hex head)
-                                  (list (ngit--c-hex remote)) (list remote-name))))
-      (car result))))
+         (base-trees
+          (mapcar (lambda (name)
+                    (let ((hex (or (ngit-rev-try repo name)
+                                   (ngit--die-with 2 "fatal: Not a valid object name %s" name))))
+                      (ngit-unhex
+                       (or (ngit-rev-lookup-tree repo hex)
+                           (ngit--die-with 2 "fatal: Not a valid object name %s" name)))))
+                  base-names))
+         (head (ngit-merge-resolve--commit repo head-name))
+         (remote (ngit-merge-resolve--commit repo remote-name))
+         (ngit-octopus-resolve-helper t)
+         (ngit-octopus-no-conflict-object t)
+         (ngit-octopus-conflict-texts nil))
+    (car (ngit-octopus-merge repo (ngit--c-hex head)
+                            (list (ngit--c-hex remote)) (list remote-name) base-trees)))))
+
+(defun ngit-merge-resolve--commit (repo name)
+  (unless (ngit-rev-try repo name)
+    (ngit--die-with 2 "fatal: Not a valid object name %s" name))
+  (ngit-merge-tree-cmd--commit repo name))
 
 (provide 'ngit-merge-resolve)
 ;;; ngit-merge-resolve.el ends here

@@ -532,10 +532,11 @@ says that the script fails without writing the file."
     (dolist (u unmerged) (setq entries (append (cdr u) entries)))
     (vconcat (sort entries #'ngit--entry-less))))
 
-(defun ngit-octopus--run (repo head remotes names)
+(defun ngit-octopus--run (repo head remotes names base-trees)
   "Merge REMOTES, called NAMES, into HEAD.
 Return (STATUS TABLE UNMERGED IMAGE CONFLICTS); STATUS is 0, 1 for conflicts
-in the last head or 2 when the strategy gives up."
+in the last head or 2 when the strategy gives up.
+BASE-TREES are the supplied ancestor trees for merge-resolve."
   (let* ((index (ngit-read-index repo))
          (tables (lambda (hex) (ngit-octopus--table
                                 (ngit-merge-tree-entries repo (ngit--switch-tree repo hex)))))
@@ -548,10 +549,12 @@ in the last head or 2 when the strategy gives up."
      (when failed
        (ngit--emit "Automated merge did not work.\nShould not be doing an octopus.\n")
        (throw 'ngit-octopus 2))
-     (let ((common (mapcar (lambda (c) (ngit--c-hex c))
-                           (ngit-merge-bases repo (ngit-commit remote) (mapcar #'ngit-commit tips)))))
+     (let ((common (unless ngit-octopus-resolve-helper
+                     (mapcar (lambda (c) (ngit--c-hex c))
+                             (ngit-merge-bases repo (ngit-commit remote)
+                                               (mapcar #'ngit-commit tips))))))
        (cond
-        ((not common)
+        ((and (not common) (not ngit-octopus-resolve-helper))
          (ngit-native-write-stderr (format "Unable to find common commit with %s\n" name))
          (throw 'ngit-octopus 2))
         ((member remote common) (ngit--emit "Already up to date with " name "\n"))
@@ -566,7 +569,13 @@ in the last head or 2 when the strategy gives up."
                  (ngit--emit "Trying simple merge.\n")
                (ngit--emit "Trying simple merge with " name "\n"))
          (let* ((step (ngit-octopus--aggressive
-                       table (mapcar tables common) (funcall tables remote))))
+                       table
+                       (if ngit-octopus-resolve-helper
+                           (mapcar (lambda (tree)
+                                     (ngit-octopus--table (ngit-merge-tree-entries repo tree)))
+                                   base-trees)
+                         (mapcar tables common))
+                       (funcall tables remote))))
            (setq table (car step) unmerged (cdr step))
            (ngit-octopus--check repo index original table unmerged)
            ;; This round's read-tree takes the files of earlier rounds out
@@ -608,7 +617,7 @@ in the last head or 2 when the strategy gives up."
         (unless (or (not old) (ngit-wt-lstat path))
           (ngit-checkout-entry repo (ngit--switch-entry path (car old) (cdr old) nil) t))))))
 
-(defun ngit-octopus-merge (repo head remotes names)
+(defun ngit-octopus-merge (repo head remotes names &optional base-trees)
   "Run the octopus strategy and install its result.
 Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
   (let* ((head-tree (ngit--switch-tree repo head))
@@ -620,7 +629,7 @@ Return (STATUS . PLIST).  Nothing is changed when STATUS is 2."
                   (mapconcat (lambda (c) (concat "    " (aref c 0) "\n")) staged ""))
       (cons 2 nil))
      (t
-      (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names)))
+      (setq result (catch 'ngit-octopus (ngit-octopus--run repo head remotes names base-trees)))
       (if (eq result 2)
           (cons 2 nil)
         (pcase-let* ((`(,status ,table ,unmerged ,image ,conflicts) result)
