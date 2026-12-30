@@ -2,6 +2,21 @@
 
 ;;; Code:
 
+(autoload 'ngit-diff-helper--run "ngit-diff-helper")
+(autoload 'ngit-cmd-merge-one-file "ngit-merge-one-file")
+
+(defun ngit-merge-index--run (repo program args)
+  (if (equal program "git-merge-one-file")
+      (condition-case err
+          (ngit-cmd-merge-one-file repo args)
+        (ngit-fatal
+         (unless (equal (cadr err) "")
+           (ngit-native-write-stderr (concat (cadr err) "\n")))
+         (or (nth 2 err) 128)))
+    (let ((result (ngit-diff-helper--run repo program args)))
+      (unless (equal (cdr result) "") (ngit--emit (cdr result)))
+      (car result))))
+
 (defun ngit-merge-index--usage ()
   (ngit-native-write-stderr
    "usage: git merge-index [-o] [-q] <merge-program> (-a | [--] [<filename>...])\n")
@@ -28,7 +43,6 @@
      (args (setq paths args))
      (t (ngit-merge-index--usage)))
     (require 'ngit-pathspec)
-    (require 'ngit-diff-helper)
     (let ((items (and (not all) (ngit-pathspec-items repo paths)))
           (entries (ngit-index-entries repo)) (i 0) (failed nil))
       (unless all
@@ -42,19 +56,16 @@
           (when (and (> (ngit-index-stage-mask stages) 0)
                      (or all (ngit-pathspec-match-p items path)))
             (let* ((base (aref stages 1)) (ours (aref stages 2)) (theirs (aref stages 3))
-                   (zero (make-string ngit-hash-hex ?0))
-                   (result
-                    (ngit-diff-helper--run
+                   (status
+                    (ngit-merge-index--run
                      repo program
-                     (list (if base (ngit-hex (aref base 1)) zero)
-                           (if ours (ngit-hex (aref ours 1)) zero)
-                           (if theirs (ngit-hex (aref theirs 1)) zero)
+                     (list (if base (ngit-hex (aref base 1)) "")
+                           (if ours (ngit-hex (aref ours 1)) "")
+                           (if theirs (ngit-hex (aref theirs 1)) "")
                            path
-                           (if base (format "%o" (aref base 2)) "0")
-                           (if ours (format "%o" (aref ours 2)) "0")
-                           (if theirs (format "%o" (aref theirs 2)) "0"))))
-                   (status (car result)) (output (cdr result)))
-              (unless (or quiet (equal output "")) (ngit--emit output))
+                           (if base (format "%o" (aref base 2)) "")
+                           (if ours (format "%o" (aref ours 2)) "")
+                           (if theirs (format "%o" (aref theirs 2)) "")))))
               (unless (and status (= status 0)) (setq failed t))))
           (setq i (car group))))
       (when failed

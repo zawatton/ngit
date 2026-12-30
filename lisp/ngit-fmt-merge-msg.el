@@ -38,7 +38,8 @@
 
 (defun ngit-fmt-merge-msg--ancestor-p (repo ancestor descendant)
   "Whether ANCESTOR is reachable from DESCENDANT's commit parents."
-  (let ((pending (list descendant))
+  (let ((pending (and (not (equal ancestor descendant))
+                      (ngit-commit-parents repo descendant)))
         (seen (make-hash-table :test 'equal)) found)
     (while (and pending (not found))
       (let ((hex (pop pending)))
@@ -93,12 +94,10 @@
                                   (string-suffix-p " of ." (cdr record)))
                                 records))
            (records (if head
-                        (progn
-                          (seq-filter
-                           (lambda (record)
-                             (not (ngit-fmt-merge-msg--ancestor-p
-                                   repo (car record) head)))
-                           records))
+                        (seq-remove
+                         (lambda (record)
+                           (ngit-fmt-merge-msg--ancestor-p repo (car record) head))
+                         records)
                       records))
            (descriptions (mapcar #'cdr records))
            (remotes (mapcar #'car records))
