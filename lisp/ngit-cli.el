@@ -1477,7 +1477,7 @@ before status prints anything."
                               nil
                             (if (member (car cmd)
                                         '("credential" "credential-cache" "credential-store" "ls-remote" "merge-file" "grep" "shortlog"
-                                          "index-pack" "verify-pack" "config" "diff"
+                                          "index-pack" "verify-pack" "config" "diff" "difftool"
                                           "archive" "check-ref-format" "var"
                                           "stripspace" "symbolic-ref" "interpret-trailers" "bundle" "daemon" "mailsplit" "mailinfo" "patch-id" "get-tar-commit-id"
                                           "diagnose" "bugreport"))

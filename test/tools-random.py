@@ -61,6 +61,10 @@ def one_case(seed, case, ngit, root, home):
         run(["git", "config", "difftool.probe.cmd",
              'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"'],
             directory, env)
+        run(["git", "config", "diff.guitool", "probe-gui"], directory, env)
+        run(["git", "config", "difftool.probe-gui.cmd",
+             'printf "GUI:LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\\n"'],
+            directory, env)
         if worktree_case:
             run(["git", "add", "--", left], directory, env)
             if left_data != right_data:
@@ -71,6 +75,9 @@ def one_case(seed, case, ngit, root, home):
         shutil.copy2(os.path.join(gitdir, ".git", "index"),
                      os.path.join(ngitdir, ".git", "index"))
     option = rng.choice([["--tool=probe"], ["--tool", "probe"], []])
+    gui = bool(rng.randrange(2))
+    if gui:
+        option = [rng.choice(["--gui", "-g"])] + option
     if worktree_case:
         args = ["difftool", "--no-prompt"] + option
     else:

@@ -8,12 +8,22 @@ printf old > old.txt
 printf new > new.txt
 "$GIT" config diff.tool probe
 "$GIT" config difftool.probe.cmd 'printf "LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\n"'
+"$GIT" config diff.guitool probe-gui
+"$GIT" config difftool.probe-gui.cmd 'printf "GUI:LOCAL="; cat "$LOCAL"; printf "|REMOTE="; cat "$REMOTE"; printf "\n"'
 "$NGIT" difftool --no-prompt --no-index --tool=probe old.txt new.txt >ngit.out 2>ngit.err
 ngit_status=$?
 "$GIT" difftool --no-prompt --no-index --tool=probe old.txt new.txt >git.out 2>git.err
 git_status=$?
 cmp ngit.out git.out
 cmp ngit.err git.err
+test "$ngit_status" -eq "$git_status"
+test "$ngit_status" -eq 1
+"$NGIT" difftool --gui --no-prompt --no-index old.txt new.txt >ngit-gui.out 2>ngit-gui.err
+ngit_status=$?
+"$GIT" difftool --gui --no-prompt --no-index old.txt new.txt >git-gui.out 2>git-gui.err
+git_status=$?
+cmp ngit-gui.out git-gui.out
+cmp ngit-gui.err git-gui.err
 test "$ngit_status" -eq "$git_status"
 test "$ngit_status" -eq 1
 printf base > tracked.txt

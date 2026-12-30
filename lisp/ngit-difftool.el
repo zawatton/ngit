@@ -74,6 +74,7 @@
 
 (defun ngit-cmd-difftool (_repo args)
   "Handle `difftool' --tool-help and its two-file --no-index form in ARGS."
+  (when (member "-h" args) (ngit--option-help "difftool"))
   (if (member "--tool-help" args)
       (progn
         (princ "'git difftool --tool=<tool>' may be set to one of the following:\n")
@@ -93,7 +94,7 @@
             (princ "\n")))
         (princ "Some of the tools listed above only work in a windowed\nenvironment. If run in a terminal-only session, they will fail.\n")
         0)
-    (let ((tool nil) (no-prompt nil) (no-index nil) (files nil) (rest args))
+    (let ((tool nil) (no-prompt nil) (no-index nil) (gui nil) (files nil) (rest args))
       (while rest
         (let ((arg (pop rest)))
           (cond
@@ -103,6 +104,8 @@
             (setq tool (pop rest)))
            ((equal arg "--no-prompt") (setq no-prompt t))
            ((equal arg "--prompt") (setq no-prompt nil))
+           ((member arg '("-g" "--gui")) (setq gui t))
+           ((equal arg "--no-gui") (setq gui nil))
            ((equal arg "--no-index") (setq no-index t))
            ((equal arg "--") (setq files (append files (reverse rest)) rest nil))
            ((string-prefix-p "-" arg)
@@ -111,12 +114,15 @@
       (setq files (nreverse files))
       (unless (if no-index (= (length files) 2) (null files))
         (ngit--die "usage: git difftool [<options>] [<commit> [<commit>]] [--] [<path>...]"))
-      (let* ((name (or tool (ngit-config-get _repo "diff.tool")
+      (let* ((name (or tool (and gui (ngit-config-get _repo "diff.guitool"))
+                       (ngit-config-get _repo "diff.tool")
                        (ngit-config-get _repo "merge.tool")))
              (command (and name (ngit-config-get _repo (concat "difftool." name ".cmd"))))
              (cwd (or ngit--invocation-directory default-directory))
              (local (and no-index (expand-file-name (car files) cwd)))
              (remote (and no-index (expand-file-name (cadr files) cwd))))
+        (when (and gui tool)
+          (ngit--die "fatal: options '--gui' and '--tool' cannot be used together"))
         (unless command
           (ngit--die "No difftool configured. Set diff.tool or difftool.<tool>.cmd."))
         (if no-index
