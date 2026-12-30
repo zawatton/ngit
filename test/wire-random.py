@@ -226,6 +226,85 @@ def remote_helper_case(seed, ngit, git, home):
     return states[0] == states[1], f"{command} git={states[0]!r} ngit={states[1]!r}", command
 
 
+def send_pack_rpc_case(root, branch, rng, ngit, git, home):
+    env = dict(ENV, HOME=home)
+    work = os.path.join(root, "work")
+    dry = rng.choice([True, False])
+    stdin = rng.choice([True, False])
+    status = rng.choice([True, False])
+    branch_bytes = branch.encode()
+    refspec = (f"{len(branch_bytes) + 5:04x}".encode() + branch_bytes + b"\n0000"
+               if stdin else b"")
+    options = ["--stateless-rpc"]
+    if dry:
+        options.append("--dry-run")
+    if status:
+        options.append("--helper-status")
+    if stdin:
+        options.append("--stdin")
+    args = ["-C", work, "send-pack", *options, "peer.git", *([] if stdin else [branch])]
+
+    def read_exact(stream, count):
+        data = bytearray()
+        while len(data) < count:
+            if not select.select([stream], [], [], 5)[0]:
+                raise TimeoutError("send-pack did not finish an RPC packet")
+            part = stream.read(count - len(data))
+            if not part:
+                raise EOFError("incomplete send-pack RPC packet")
+            data.extend(part)
+        return bytes(data)
+
+    def request_packets(stream):
+        packets = []
+        while (length := int(read_exact(stream, 4), 16)) != 0:
+            packets.append(read_exact(stream, length - 4))
+        return b"".join(packets)
+
+    def commands(request):
+        offset = 0
+        result = []
+        while (length := int(request[offset:offset + 4], 16)) != 0:
+            end = offset + length
+            result.append(re.sub(rb" agent=[^ ]+$", b" agent=CLIENT", request[offset + 4:end]))
+            offset = end
+        return result
+
+    results = []
+    for executable, name in ((git, "ref-remote.git"), (ngit, "ngit-remote.git")):
+        peer = os.path.join(root, name)
+        advertised = run([git, "receive-pack", "--stateless-rpc", "--advertise-refs", peer], env)
+        advertised.check_returncode()
+        data = refspec + advertised.stdout
+        if dry:
+            result = run([executable, *args], env, stdin_data=data)
+            results.append((result.returncode, result.stdout, result.stderr, [], None))
+        else:
+            with subprocess.Popen([executable, *args], env=env, bufsize=0,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as sender:
+                try:
+                    sender.stdin.write(data)
+                    request = request_packets(sender.stdout)
+                    receiver = run([git, "receive-pack", "--stateless-rpc", peer],
+                                   env, stdin_data=request)
+                    out, err = sender.communicate(receiver.stdout, timeout=10)
+                    results.append((sender.returncode, out, err, commands(request),
+                                    (receiver.returncode, receiver.stdout, receiver.stderr)))
+                finally:
+                    if sender.poll() is None:
+                        sender.kill()
+                        sender.wait()
+    peer_paths = [os.path.join(root, name) for name in ("ref-remote.git", "ngit-remote.git")]
+    files_equal = directory_snapshot(peer_paths[0]) == directory_snapshot(peer_paths[1])
+    inventories = [run([git, "-C", path, "cat-file", "--batch-all-objects", "--batch-check"],
+                       env).stdout for path in peer_paths]
+    return (results[0] == results[1] and files_equal and inventories[0] == inventories[1],
+            f"send-pack RPC options={options!r} Git={results[0]!r} ngit={results[1]!r} "
+            f"files_equal={files_equal} objects_equal={inventories[0] == inventories[1]}",
+            "send-pack-rpc")
+
+
 def send_pack_case(root, branch, rng, ngit, git, home):
     env = dict(ENV, HOME=home)
     mode = rng.choice(["matching-update", "already-current", "empty"])
@@ -443,6 +522,8 @@ def one(seed, case, ngit, git, home, keep):
     preserve = False
     daemon = None
     try:
+        if seed % 31 == 0:
+            return send_pack_rpc_case(root, branch, rng, ngit, git, home)
         if seed % 29 == 0:
             return send_pack_case(root, branch, rng, ngit, git, home)
         if seed % 23 == 0:
