@@ -26,10 +26,12 @@ class Case:
     setup: tuple = ()
     subdirectory: str = ""
     stdin: bytes = b""
+    linked: bool = False
 
 
-def run(argv, repo, stdin=b""):
-    result = subprocess.run(argv, cwd=repo, env=ENV, input=stdin, capture_output=True, timeout=60)
+def run(argv, repo, stdin=b"", env=None):
+    result = subprocess.run(argv, cwd=repo, env=ENV if env is None else env,
+                            input=stdin, capture_output=True, timeout=60)
     return result.returncode, result.stdout, result.stderr
 
 
@@ -72,6 +74,16 @@ def fixture(root, name):
         git(repo, "add", "--all")
         git(repo, "commit", "-qm", branch)
 
+    if name == "unrelated":
+        git(repo, "switch", "-q", "--orphan", "orphan")
+        write(repo, "independent", b"independent history\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "orphan")
+        git(repo, "switch", "-q", "main")
+    if name == "dirty":
+        write(repo, "a file", b"local\n")
+    if name == "untracked":
+        write(repo, "extra", b"local\n")
     if name.startswith("merge-file"):
         write(repo, "current file", b"begin\nours\nend\n")
         write(repo, "base file", b"begin\nbase\nend\n")
@@ -86,9 +98,33 @@ def fixture(root, name):
             git(repo, "config", "merge.default", "custom")
             git(repo, "config", "merge.custom.driver", "exit 79")
             git(repo, "config", "merge.custom.name", "Hand driver")
+    if name.startswith("am-"):
+        driver_patch = git(repo, "format-patch", "--stdout", "base..side")
+        write(repo, "mail/patch", driver_patch)
+        if name == "am-session":
+            status, _, diagnostic = run(["git", "am", "-3"], repo, driver_patch)
+            if status != 128:
+                raise RuntimeError(f"creating the am session exited {status}: {diagnostic[:100]!r}")
+    if name == "merged":
+        git(repo, "merge", "--no-edit", "side", allow=(1,))
+        for path in paths:
+            write(repo, path, b"resolution\n")
+        git(repo, "add", "--all")
+        git(repo, "commit", "-qm", "resolved merge")
+    if name == "merged-delete":
+        git(repo, "switch", "-q", "-c", "delete", "base")
+        git(repo, "rm", "--", "a file")
+        git(repo, "commit", "-qm", "delete one file")
+        git(repo, "switch", "-q", "main")
+        git(repo, "merge", "--no-edit", "delete", allow=(1,))
+        git(repo, "add", "--", "a file")
+        git(repo, "commit", "-qm", "keep the modified file")
     if name in ("conflict", "resolved"):
         git(repo, "config", "rerere.enabled", "true")
         git(repo, "merge", "--no-edit", "side", allow=(1,))
+        write(repo, "merge-helper", b"#!/bin/sh\nprintf '<%s>\\n' \"$4\"\n"
+                                    b"case \"$4\" in 'a file') exit 1;; esac\n")
+        (repo / "merge-helper").chmod(0o700)
     if name == "resolved":
         for path in paths:
             write(repo, path, b"resolved\n")
@@ -96,15 +132,18 @@ def fixture(root, name):
     return repo
 
 
-def snapshot(repo):
+def snapshot(repo, linked):
     """Use logical index entries and flags, ignoring the index stat cache."""
     result = {
         "<index-stages>": git(repo, "ls-files", "--stage", "-z"),
         "<index-flags>": git(repo, "ls-files", "-v", "-z"),
     }
+    if linked:
+        result["<linked-index-stages>"] = git(repo / "linked", "ls-files", "--stage", "-z")
+        result["<linked-index-flags>"] = git(repo / "linked", "ls-files", "-v", "-z")
     for path in sorted(repo.rglob("*")):
         relative = path.relative_to(repo).as_posix()
-        if relative in (".git/index", "index"):
+        if relative in (".git/index", "index", ".git/worktrees/linked/index"):
             continue
         mode = stat.S_IMODE(path.lstat().st_mode)
         if path.is_symlink():
@@ -112,7 +151,16 @@ def snapshot(repo):
         elif path.is_dir():
             result[relative] = ("dir", mode)
         elif path.is_file():
-            result[relative] = ("file", mode, path.read_bytes())
+            if relative == ".git/rebase-apply/patch-merge-index":
+                alternate = dict(ENV, GIT_INDEX_FILE=str(path))
+                entries = run(["git", "ls-files", "--stage", "-z"], repo, env=alternate)
+                flags = run(["git", "ls-files", "-v", "-z"], repo, env=alternate)
+                result[relative] = ("index", mode, entries, flags)
+                continue
+            data = path.read_bytes()
+            if linked and relative in ("linked/.git", ".git/worktrees/linked/gitdir"):
+                data = data.replace(os.fsencode(repo), b"<repo>")
+            result[relative] = ("file", mode, data)
     return result
 
 
@@ -168,6 +216,77 @@ MERGE_FILE_PATHS = (
 )
 
 
+MERGE_OPTIONS = (
+    (), ("-n",), ("--stat",), ("--no-stat",), ("--summary",), ("--no-summary",),
+    ("--log",), ("--no-log",), ("--log=1",), ("--squash",), ("--no-squash",),
+    ("--commit",), ("--no-commit",), ("-e",), ("--no-edit",),
+    ("--cleanup", "verbatim"), ("--cleanup=scissors",), ("--ff",), ("--no-ff",), ("--ff-only",),
+    ("--rerere-autoupdate",), ("--no-rerere-autoupdate",), ("--verify-signatures",),
+    ("--no-verify-signatures",), ("-m", "message"), ("--no-message",),
+    ("-F", "a file"), ("-F", "missing/output"), ("--into-name", "dest"),
+    ("--no-into-name",), ("-v",), ("--no-verbose",), ("-q",), ("--no-quiet",),
+    ("--allow-unrelated-histories",), ("--no-allow-unrelated-histories",),
+    ("--autostash",), ("--no-autostash",), ("--verify",), ("--no-verify",),
+    ("--st",), ("--no-s",), ("--unknown",), ("--help-all",), ("-h",), ("--",),
+)
+MERGE_STRATEGIES = (
+    ("-s", "ort"), ("-s", "recursive"), ("-s", "resolve"), ("-s", "octopus"),
+    ("-s", "ours"), ("-s", "subtree"), ("-s", "resolve", "-s", "ort"),
+    ("-s", "octopus", "-s", "ours"), ("-s", "unknown"), ("--no-strategy",),
+    ("-X", "ours"), ("-X", "theirs"), ("-X", "renormalize"), ("-X", "no-renormalize"),
+    ("-X", "subtree"), ("-X", "subtree=sub"), ("-X", "find-renames"),
+    ("-X", "find-renames=45"), ("-X", "rename-threshold=80"), ("-X", "no-renames"),
+    ("-X", "diff-algorithm=myers"), ("-X", "diff-algorithm=histogram"),
+    ("-X", "patience"), ("-X", "histogram"), ("-X", "ignore-space-change"),
+    ("-X", "ignore-all-space"), ("-X", "ignore-space-at-eol"), ("-X", "ignore-cr-at-eol"),
+    ("-X", "unknown"), ("--no-strategy-option",),
+)
+MERGE_CONFIG = (
+    ("merge.renormalize", "true"), ("merge.renames", "false"), ("merge.renames", "copies"),
+    ("merge.renameLimit", "1"), ("merge.directoryRenames", "false"),
+    ("merge.directoryRenames", "true"), ("merge.directoryRenames", "conflict"),
+    ("merge.conflictStyle", "merge"), ("merge.conflictStyle", "diff3"),
+    ("merge.conflictStyle", "zdiff3"), ("merge.stat", "false"), ("merge.log", "4"),
+    ("merge.ff", "only"), ("merge.verbosity", "5"), ("merge.branchdesc", "true"),
+    ("merge.suppressDest", "main"), ("branch.main.mergeOptions", "-X theirs"),
+)
+
+
+MERGE_TREE_OPTIONS = (
+    (), ("--write-tree",), ("--write",), ("--trivial-merge",), ("--trivial",),
+    ("--write-tree", "--trivial-merge"), ("--messages",), ("--no-messages",),
+    ("--messages", "--name-only"), ("--name-only",), ("-z",), ("-z", "--messages"),
+    ("-z", "--name-only"), ("--allow-unrelated-histories",),
+    ("--no-allow-unrelated-histories",), ("--merge-base", "base"), ("--merge-base=base",),
+    ("--merge-base=base^{tree}",), ("--merge-base=unknown",),
+    ("--merge-base=base", "--no-merge-base"), ("--merge-base",),
+    ("-X", "ours"), ("-Xtheirs",), ("--strategy-option=renormalize",),
+    ("--strategy-option", "subtree=sub"), ("-X", "find-renames=100"), ("-X", "no-renames"),
+    ("-X", "histogram"), ("-X", "ignore-space-change"), ("-X", "unknown"),
+    ("-Xours", "--no-strategy-option"), ("--strategy-option",),
+    ("--m",), ("--no-m",), ("--unknown",), ("-h",), ("--help-all",), ("--",),
+)
+MERGE_TREE_INPUTS = (
+    b"", b"main side\n", b"main clean\nmain side\n", b"main clean",
+    b"main  side\n", b"main\tside\n", b"base -- main side\n",
+    b"main side\ninvalid\n", b"missing side\n", b"main side extra\n", b"\n"
+)
+REPLAY_OPERANDS = (
+    (), ("main",), ("base..side",), ("base..side", "base..clean"), ("base..side", "^side"),
+    ("base...clean",), ("--not", "side",), ("--all",), ("base..clean", "--", "extra"),
+    ("base..clean", "--", "sub",), ("--",), ("--", "side"), ("unknown",),
+)
+REPLAY_OPTIONS = (
+    (), ("--onto", "main"), ("--onto=main",), ("--ont", "main"), ("--onto",),
+    ("--onto=unknown",), ("--onto=main", "--no-onto"), ("--no-onto",),
+    ("--advance", "main"), ("--advance=refs/heads/main",), ("--adv", "main"),
+    ("--advance", "main^"), ("--advance", "unknown"), ("--advance=main", "--no-advance"),
+    ("--advance",), ("--onto=main", "--advance=main"), ("--contained", "--onto=main"),
+    ("--contained", "--advance=main"), ("--contained",), ("--no-contained", "--onto=main"),
+    ("--con", "--onto=main"), ("--unknown",), ("-h",), ("--help-all",),
+)
+
+
 def cases():
     for index, (setting, args) in enumerate(product((None, "true", "false"), RERERE_CONTROLS), 1):
         setup = (("config", "rerere.enabled", setting),) if setting is not None else ()
@@ -190,6 +309,131 @@ def cases():
                "@blob:current file", "@blob:base file", "@blob:other file"))
 
 
+    for index, options in enumerate(MERGE_OPTIONS, 1):
+        yield Case(f"merge-option-{index:02d}", "normal", ("merge", *options, "clean"))
+    for index, options in enumerate(MERGE_STRATEGIES, 1):
+        yield Case(f"merge-strategy-{index:02d}", "normal", ("merge", *options, "side"))
+    for index, (key, value) in enumerate(MERGE_CONFIG, 1):
+        yield Case(f"merge-config-{index:02d}", "normal", ("merge", "side"),
+                   (("config", key, value),))
+    for state, options in product(("normal", "conflict", "resolved"),
+                                   (("--abort",), ("--quit",), ("--continue",), ("--abort", "side"))):
+        token = options[0][2:] + ("-arg" if len(options) > 1 else "")
+        yield Case(f"merge-control-{state}-{token}", state, ("merge", *options))
+    for target, option in product(("side", "clean"), ((), ("-q",), ("--no-commit",), ("--squash",))):
+        mode = option[0].strip("-") if option else "default"
+        yield Case(f"merge-octopus-single-{target}-{mode}", "normal",
+                   ("merge", "-s", "octopus", *option, target))
+    yield Case("merge-octopus-unrelated-fallback", "unrelated",
+               ("merge", "-s", "octopus", "-s", "ours", "--allow-unrelated-histories", "side", "orphan"))
+    yield Case("merge-octopus-quiet-fallback", "normal",
+               ("merge", "-s", "octopus", "-s", "ours", "-q", "--no-commit", "side"))
+    yield Case("merge-message-stdin-name", "normal", ("merge", "-F", "-", "clean"),
+               stdin=b"message from stdin\n")
+    yield Case("merge-verify-current", "normal", ("merge", "--verify-signatures", "main"))
+    yield Case("merge-verify-multiple", "normal", ("merge", "--verify-signatures", "clean", "side"))
+    yield Case("merge-verify-configured", "normal", ("merge", "--no-verify-signatures", "clean"),
+               (("config", "merge.verifySignatures", "true"),))
+    yield Case("merge-no-commit-name", "normal", ("merge",))
+    yield Case("merge-empty-history", "empty", ("merge", "side"))
+    yield Case("merge-multiple-heads", "normal", ("merge", "base", "clean", "side"))
+    yield Case("merge-duplicate-head", "normal", ("merge", "clean", "clean"))
+    yield Case("merge-bare", "bare", ("merge", "side"))
+    yield Case("merge-dirty", "dirty", ("merge", "side"))
+    yield Case("merge-untracked", "untracked", ("merge", "clean"))
+    yield Case("merge-sha256", "sha256", ("merge", "side"))
+    yield Case("merge-subdirectory", "normal", ("merge", "side"), subdirectory="sub")
+
+
+    for index, options in enumerate(MERGE_TREE_OPTIONS, 1):
+        yield Case(f"tree-option-{index:02d}", "normal", ("merge-tree", *options, "main", "side"))
+    for index, data in enumerate(MERGE_TREE_INPUTS, 1):
+        for mode, options in (("text", ()), ("zero", ("-z", "--name-only", "--no-messages"))):
+            yield Case(f"tree-stdin-{mode}-{index:02d}", "normal",
+                       ("merge-tree", "--stdin", *options), stdin=data)
+    for index, args in enumerate((
+        (), ("main",), ("base", "main", "side"), ("--trivial-merge", "base", "main", "side"),
+        ("--name-only", "base", "main", "side"), ("--messages", "base", "main", "side"),
+        ("-z", "base", "main", "side"), ("missing", "main", "side"),
+        ("main", "base^{tree}"), ("--merge-base", "base", "main^{tree}", "side^{tree}"),
+        ("main", "main"), ("main", "clean"), ("--stdin", "main", "side"),
+        ("--stdin", "--merge-base=base"), ("--stdin", "--trivial-merge"),
+    ), 1):
+        yield Case(f"tree-argument-{index:02d}", "normal", ("merge-tree", *args))
+    yield Case("tree-sha256", "sha256", ("merge-tree", "--messages", "main", "side"))
+    yield Case("tree-subdirectory", "normal", ("merge-tree", "main", "side"), subdirectory="sub")
+    yield Case("tree-bare", "bare", ("merge-tree", "main", "side"))
+    for index, options in enumerate(REPLAY_OPTIONS, 1):
+        yield Case(f"replay-option-{index:02d}", "normal", ("replay", *options, "base..clean"))
+    for index, args in enumerate(REPLAY_OPERANDS, 1):
+        for mode, option in (("onto", "--onto=main"), ("advance", "--advance=main")):
+            yield Case(f"replay-range-{mode}-{index:02d}", "normal", ("replay", option, *args))
+    for state in ("normal", "bare", "empty", "sha256"):
+        for target in ("clean", "side"):
+            yield Case(f"replay-{state}-{target}", state, ("replay", "--onto=main", "base.." + target))
+    yield Case("replay-subdirectory", "normal", ("replay", "--onto=main", "base..clean"), subdirectory="sub")
+
+
+    yield Case("helper-merge-recursive-staged", "dirty", ("merge-recursive", "base", "--", "HEAD", "side"),
+               (("add", "--", "a file"),))
+    yield Case("am-status", "am-session", ("status", "-uno"))
+    yield Case("am-status-quiet-advice", "am-session",
+               ("-c", "advice.statusHints=false", "status", "-uno"))
+    for verbosity in ("1", "2", "5"):
+        yield Case(f"am-progress-{verbosity}", "am-input",
+                   ("-c", f"merge.verbosity={verbosity}", "am", "-3", "mail/patch"))
+    yield Case("remerge-conflicts", "merged", ("log", "-1", "--remerge-diff"))
+    yield Case("remerge-unchanged-blob", "merged-delete", ("log", "-1", "--remerge-diff"))
+    yield Case("remerge-path", "merged", ("log", "-1", "--remerge-diff", "--", "a file"))
+    yield Case("remerge-ordinary", "normal", ("log", "-1", "--remerge-diff"))
+    yield Case("merge-linked", "normal", ("merge", "--no-commit", "side"), linked=True)
+    yield Case("tree-linked", "normal", ("merge-tree", "main", "side"), linked=True)
+    yield Case("replay-linked", "normal", ("replay", "--onto=main", "base..clean"), linked=True)
+    yield Case("rerere-linked", "normal", ("rerere", "remaining"), linked=True)
+    strategy_helpers = ("merge-recursive", "merge-recursive-ours", "merge-recursive-theirs",
+                        "merge-resolve", "merge-octopus", "merge-ours", "merge-subtree")
+    helper_arguments = (
+        (), ("-h",), ("--unknown",), ("--", "HEAD"), ("base", "--", "HEAD", "side"),
+        ("base", "--", "HEAD", "clean"), ("base", "--", "HEAD", "clean", "side"),
+        ("bad-base", "--", "HEAD", "side"), ("base", "main", "--", "HEAD", "clean"),
+        ("-Xours", "base", "--", "HEAD", "side"), ("base", "--", "HEAD"),
+    )
+    for command, (index, args) in product(strategy_helpers, enumerate(helper_arguments, 1)):
+        yield Case(f"helper-{command}-{index:02d}", "normal", (command, *args))
+
+    for index, args in enumerate((
+        (), ("-h",), ("--unknown",), ("-o",), ("-q",), ("true",), ("-o", "true", "-a"),
+        ("-q", "false", "-a"), ("-o", "false", "-a"), ("true", "--", "-option"),
+        ("true", "a file", "sub/café"), ("true", "missing"), ("true", "-a", "a file"),
+        ("true", "sub/tab\tname"),
+        ("./merge-helper", "a file", "sub/café"), ("-o", "./merge-helper", "a file", "sub/café"),
+        ("./merge-helper", "sub/café", "a file", "sub/café"),
+        ("./merge-helper", "sub/café", "missing"), ("-q", "./merge-helper", "a file", "sub/café"),
+        ("./merge-helper", "-a", "--"), ("./merge-helper", "--"),
+        ("-o", "-q", "false", "-a"),
+    ), 1):
+        yield Case(f"helper-index-{index:02d}", "conflict", ("merge-index", *args))
+
+    record = b"@ref:side@\t\tbranch 'side' of .\n"
+    for index, options in enumerate((
+        (), ("-h",), ("--help-all",), ("--unknown",), ("--log",), ("--log=1",), ("--no-log",),
+        ("--into-name", "dest"), ("--no-into-name",), ("-m", "message"), ("--no-message",),
+        ("--file", "missing/input"), ("--",), ("unexpected",),
+    ), 1):
+        yield Case(f"helper-message-{index:02d}", "normal", ("fmt-merge-msg", *options), stdin=record)
+    yield Case("helper-message-empty", "normal", ("fmt-merge-msg",))
+    yield Case("helper-message-malformed", "normal", ("fmt-merge-msg",), stdin=b"malformed\n")
+    for index, args in enumerate((
+        (), ("-h",), ("--unknown",), ("", "", "", "a file", "", "", ""),
+        ("@object:base:a file", "@object:main:a file", "@object:side:a file",
+         "a file", "100644", "100644", "100644"),
+        ("@object:base:-option", "@object:main:-option", "@object:side:-option",
+         "-option", "100644", "100644", "100644"),
+        ("@object:base:a file", "@object:main:a file", "", "a file", "100644", "100644", ""),
+    ), 1):
+        yield Case(f"helper-one-file-{index:02d}", "conflict", ("merge-one-file", *args))
+
+
 def compare(case, template, base, ngit):
     sides = []
     for name, executable in (("git", "git"), ("ngit", ngit)):
@@ -197,10 +441,22 @@ def compare(case, template, base, ngit):
         shutil.copytree(template, repo, symlinks=True)
         for setup in case.setup:
             git(repo, *setup)
-        args = [git(repo, "hash-object", "-w", word[6:]).strip().decode("ascii")
-                if word.startswith("@blob:") else word for word in case.args]
-        result = run([executable, *args], repo / case.subdirectory, case.stdin)
-        sides.append((result, snapshot(repo)))
+        working = repo
+        if case.linked:
+            git(repo, "worktree", "add", "-q", "--detach", "linked", "HEAD")
+            working = repo / "linked"
+        args = []
+        for word in case.args:
+            if word.startswith("@blob:"):
+                word = git(repo, "hash-object", "-w", word[6:]).strip().decode("ascii")
+            elif word.startswith("@object:"):
+                word = git(repo, "rev-parse", word[8:]).strip().decode("ascii")
+            args.append(word)
+        data = case.stdin
+        if b"@ref:side@" in data:
+            data = data.replace(b"@ref:side@", git(repo, "rev-parse", "side").strip())
+        result = run([executable, *args], working / case.subdirectory, data)
+        sides.append((result, snapshot(repo, case.linked)))
 
     (expected, before), (actual, after) = sides
     differences = []
@@ -221,10 +477,11 @@ def main():
     options = parser.parse_args()
     selected = [case for case in cases() if options.select in case.name]
     if options.list:
-        print("case\tfixture\tsetup\tsubdirectory\tcommand")
+        print("case\tfixture\tsetup\tsubdirectory\tcommand\tinput")
         for case in selected:
             print(case.name, case.fixture, "; ".join(map(shlex.join, case.setup)),
-                  case.subdirectory, shlex.join(case.args), sep="\t")
+                  ("linked/" if case.linked else "") + case.subdirectory,
+                  shlex.join(case.args), repr(case.stdin), sep="\t")
         return 0
     if not selected:
         parser.error("selection matches no cases")
