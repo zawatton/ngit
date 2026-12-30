@@ -8,6 +8,7 @@
 ;; the latter is also the tree recorded by AUTO_MERGE.
 
 (defvar ngit-merge-apply-backend nil)
+(defvar ngit-merge-resolve-strategy nil)
 
 ;;; Code:
 
@@ -585,13 +586,19 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
             (aset repo 6 nil) (aset repo 7 nil))
         (when lock (ngit-unlock lock))))
     (when skipping (ngit-sparse-after repo t))
-    (unless (or ngit-merge-apply-backend (plist-get result :keep-auto-merge))
+    (unless (or ngit-merge-apply-backend ngit-merge-resolve-strategy
+                (plist-get result :keep-auto-merge))
       (ngit-ref-write repo "AUTO_MERGE" (ngit-hex (plist-get result :tree))))
     (unless (and (eq quiet 'rebase) (not (or (plist-get result :conflicted)
                                           (plist-get result :conflicts))))
       (dolist (msg (plist-get result :messages))
-        (unless (and ngit-merge-suppress-auto-merging
-                     (string-prefix-p "Auto-merging " msg))
+        (when (and ngit-merge-resolve-strategy
+                   (string-prefix-p "Auto-merging " msg))
+          (ngit--emit "Simple merge failed, trying Automatic merge.\n"))
+        (unless (or (and ngit-merge-suppress-auto-merging
+                         (string-prefix-p "Auto-merging " msg))
+                    (and ngit-merge-resolve-strategy
+                         (string-prefix-p "CONFLICT" msg)))
           (ngit--emit msg "\n"))))
     result))
 

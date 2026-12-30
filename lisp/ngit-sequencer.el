@@ -526,6 +526,7 @@ when the command fails before committing; return 2."
          (ngit-write-created-objects nil)
          (ngit-merge-suppress-auto-merging (and rebase ngit-rebase-apply-backend))
          (ngit-merge-apply-backend (and rebase ngit-rebase-apply-backend))
+         (ngit-merge-resolve-strategy (equal (plist-get opts :strategy) "resolve"))
          (result nil) (apply-fallback nil))
     (when (and rebase
                (member (or ngit-rebase-whitespace
@@ -632,6 +633,7 @@ when the command fails before committing; return 2."
                (or (plist-get result :conflicted) (plist-get result :conflicts)))
       (ngit-rebase-clean-created-trees repo))
     (when (and (not (plist-get opts :squash))
+               (not (equal strategy "resolve"))
                (or (plist-get result :conflicted) (plist-get result :conflicts)))
       (setq message (concat message
                             (if (equal cleanup "scissors")
@@ -649,6 +651,10 @@ when the command fails before committing; return 2."
            (ngit--merge-write repo "REVERT_HEAD" (concat hex "\n"))))
     (cond
      ((or (plist-get result :conflicted) (plist-get result :conflicts))
+      (when (equal strategy "resolve")
+        (dolist (path (plist-get result :conflicts))
+          (ngit-native-write-stderr (concat "ERROR: content conflict in " path "\n")))
+        (ngit-native-write-stderr "fatal: merge program failed\n"))
       (when rebase (ngit-ref-delete-state repo "CHERRY_PICK_HEAD"))
       (ngit--flush)
       (if (and rebase ngit-rebase-apply-backend)
