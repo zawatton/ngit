@@ -6,6 +6,7 @@ Usage: sign-random.py NGIT --seeds S[,S2|A-B] [--seconds N] [--keep]
 import argparse
 import os
 import random
+import shlex
 import shutil
 import subprocess
 import sys
@@ -70,7 +71,7 @@ def one(seed, case, ngit, keep):
                 " '[GNUPG:] SIG_CREATED D 1 10 00 1700000000 TESTKEY' >&2\n")
     os.chmod(signer, 0o755)
     repos = [os.path.join(top, n) for n in ("git", "ngit")]
-    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "push-if-asked", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
+    command = rng.choice(["commit-tree", "commit", "tag", "verify-commit", "verify-tag", "tag-verify", "merge-verify", "merge-tag", "merge-sign", "cherry-pick-sign", "revert-sign", "am-sign", "rebase-sign", "pull-verify", "pull-sign", "push-if-asked", "push-signed", "ref-sign", "ssh-sign", "ssh-verify", "ssh-default", "x509-sign", "x509-verify"])
     ssh_mode = command in ("ssh-sign", "ssh-verify")
     ssh_default_mode = command == "ssh-default"
     x509_mode = command in ("x509-sign", "x509-verify")
@@ -269,6 +270,34 @@ def one(seed, case, ngit, keep):
                 run(["git", "-C", repo, "config", "push.gpgsign", "if-asked"], top, env)
         push_option = rng.choice([None, "--signed=if-asked", "--signed=false", "--signed=true"])
         args = ["push"] + ([push_option] if push_option else []) + ["--dry-run", "origin", "master"]
+    elif command == "push-signed":
+        env["SIGN_FAIL"] = "0"
+        push_mode = rng.choice(["--signed", "--signed=true", "--signed=if-asked",
+                                "config-true", "config-if-asked"])
+        remote = os.path.join(top, "signed-remote.git")
+        init_remote = ["git", "init", "--bare", "-q"]
+        if object_format == "sha256":
+            init_remote.append("--object-format=sha256")
+        run(init_remote + [remote], top, env)
+        run(["git", "--git-dir", remote, "config", "receive.certNonceSeed", "test-seed"], top, env)
+        run(["git", "--git-dir", remote, "config", "gpg.program", signer], top, env)
+        hook_log = os.path.join(top, "push-cert-hook.log")
+        hook_path = os.path.join(remote, "hooks", "pre-receive")
+        with open(hook_path, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$GIT_PUSH_CERT_STATUS\" \"")
+            f.write("$GIT_PUSH_CERT_SIGNER\" \"$GIT_PUSH_CERT_KEY\" \"")
+            f.write("$GIT_PUSH_CERT_NONCE_STATUS\" >> %s\ncat >/dev/null\n" % shlex.quote(hook_log))
+        os.chmod(hook_path, 0o755)
+        for repo in repos:
+            run(["git", "-C", repo, "-c", "commit.gpgSign=false",
+                 "commit", "--allow-empty", "-qm", "base"], top, env)
+            run(["git", "-C", repo, "branch", "-M", "master"], top, env)
+            run(["git", "-C", repo, "remote", "add", "origin", remote], top, env)
+            if push_mode == "config-true":
+                run(["git", "-C", repo, "config", "push.gpgsign", "true"], top, env)
+            elif push_mode == "config-if-asked":
+                run(["git", "-C", repo, "config", "push.gpgsign", "if-asked"], top, env)
+        args = ["push"] + ([push_mode] if push_mode.startswith("--") else []) + ["origin", "master"]
     elif command == "ref-sign":
         for repo in repos:
             run(["git", "-C", repo, "commit", "--allow-empty", "-q", "-S", "-m", "signed"], top, env)
@@ -334,13 +363,22 @@ def one(seed, case, ngit, keep):
             return False, top
         env.update({k: agent_env[k] for k in ("SSH_AUTH_SOCK", "SSH_AGENT_PID") if k in agent_env})
     g = run(["git", "-C", repos[0]] + args, top, env)
+    git_cert_hook = None
+    if command == "push-signed":
+        with open(hook_log, encoding="utf-8") as f:
+            git_cert_hook = f.readlines()[-1].rstrip("\n")
+        run(["git", "--git-dir", remote, "update-ref", "-d", "refs/heads/master"], top, env)
     n = run([ngit, "-C", repos[1]] + args, top, dict(env, NGIT_NO_IMAGE="1"))
+    ngit_cert_hook = None
+    if command == "push-signed":
+        with open(hook_log, encoding="utf-8") as f:
+            ngit_cert_hook = f.readlines()[-1].rstrip("\n")
     if agent_env:
         subprocess.run(["ssh-agent", "-k"], cwd=top, env=agent_env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=10)
     left, right = snapshot(repos[0]), snapshot(repos[1])
-    if g != n or left != right:
+    if g != n or left != right or git_cert_hook != ngit_cert_hook:
         print("seed %d case %d: %r" % (seed, case, args))
         for label, value in (("git", g), ("ngit", n)):
             print("%s status=%d stdout=%r stderr=%r" % (label, value[0], value[1], value[2]))
@@ -350,6 +388,8 @@ def one(seed, case, ngit, keep):
                       (path, len(left.get(path, b"")), len(right.get(path, b""))))
                 if path.startswith(".git/refs/"):
                     print("  git=%r ngit=%r" % (left.get(path), right.get(path)))
+        if git_cert_hook != ngit_cert_hook:
+            print("push certificate hook differs: git=%r ngit=%r" % (git_cert_hook, ngit_cert_hook))
         if keep:
             print("kept %s" % top)
         return False, top

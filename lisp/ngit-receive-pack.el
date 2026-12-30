@@ -10,6 +10,7 @@
 (defvar ngit-hook-output-function)
 (defvar ngit-transport-index-types)
 (defvar ngit-receive--sideband-conn nil)
+(defvar ngit-receive--push-cert-env nil)
 
 (defun ngit-receive--output (bytes)
   (if ngit-receive--sideband-conn
@@ -55,10 +56,56 @@
       (ngit--die "fatal: expected receive-pack flush packet"))
     (nreverse lines)))
 
-(defun ngit-receive--commands (conn)
-  (let ((first t) caps commands
-        (seen (make-hash-table :test 'equal)))
-    (dolist (packet (ngit-receive--read-lines conn))
+(defun ngit-receive--commands (repo conn nonce)
+  (let* ((packets (ngit-receive--read-lines conn))
+         (first-packet (car packets))
+         (nul (and first-packet (string-search "\0" first-packet)))
+         (push-cert (and nul (string-prefix-p "push-cert" first-packet)))
+         (first (not push-cert)) caps commands
+         (seen (make-hash-table :test 'equal)))
+    (when push-cert
+      (setq caps (split-string (substring first-packet (1+ nul)) " " t))
+      (let* ((cert-lines (cdr packets))
+             (end (cl-position "push-cert-end" cert-lines :test #'equal))
+             (sig (cl-position-if (lambda (line) (string-prefix-p "-----BEGIN " line)) cert-lines))
+             (body-lines (and sig (seq-subseq cert-lines 0 sig)))
+             (signature-lines (and sig end (seq-subseq cert-lines sig end)))
+             (command-start (and body-lines (member "" body-lines)))
+             (command-lines (and command-start (cdr command-start)))
+             (payload (and body-lines (concat (mapconcat #'identity body-lines "\n") "\n")))
+             (signature (and signature-lines (concat (mapconcat #'identity signature-lines "\n") "\n")))
+             (cert (and payload signature (concat payload signature)))
+             (cert-nonce (and body-lines
+                              (seq-some (lambda (line)
+                                          (and (string-prefix-p "nonce " line)
+                                               (substring line 6))) body-lines))))
+        (unless (and end sig payload signature command-lines)
+          (ngit--die "fatal: malformed push certificate"))
+        (require 'ngit-verify-sign)
+        (let* ((verified (ngit-sign--verify-gpg repo payload signature nil nil t))
+               (status (car verified)) (status-text (nth 1 verified))
+               (signer nil) (key nil))
+          (dolist (line (split-string (or status-text "") "\n" t))
+            (cond
+             ((string-match "\\`\\[GNUPG:\] GOODSIG \\([^ ]+\\) \\(.*\\)\\'" line)
+              (setq key (match-string 1 line) signer (match-string 2 line)))
+             ((and (string-match "Good \\\"git\\\" signature for \\(.+?\\) with \\([^ ]+\\) key \\(.*\\)\\'" line))
+              (setq signer (match-string 1 line) key (match-string 3 line)))))
+          (unless (and (zerop status) (equal cert-nonce nonce))
+            (when (nth 2 verified)
+              (ngit-native-write-stderr (nth 2 verified)))
+            (ngit--die "fatal: push certificate signature or nonce verification failed"))
+          (let ((cert-oid (ngit-hex (ngit-write-object repo "blob" cert))))
+            (setq ngit-receive--push-cert-env
+                  (list (concat "GIT_PUSH_CERT=" cert-oid)
+                        (concat "GIT_PUSH_CERT_SIGNER=" (or signer ""))
+                        (concat "GIT_PUSH_CERT_KEY=" (or key ""))
+                        "GIT_PUSH_CERT_STATUS=G"
+                        (concat "GIT_PUSH_CERT_NONCE=" cert-nonce)
+                        "GIT_PUSH_CERT_NONCE_STATUS=OK"))))
+        (setq packets command-lines first t)))
+    (unless push-cert (setq ngit-receive--push-cert-env nil))
+    (dolist (packet packets)
       (let* ((nul (string-search "\0" packet))
              (line (if nul (substring packet 0 nul) packet)))
         (when nul
@@ -516,7 +563,8 @@ the type of the entry's mode, or when it is a received blob of TYPES."
 
 (defun ngit-receive--hook (repo name args input &optional env)
   (let ((ngit-hook-working-directory (ngit-repo-gitdir repo)))
-    (ngit-hook-run repo name args input (append (ngit-receive--hook-env) env))))
+    (ngit-hook-run repo name args input
+                   (append (ngit-receive--hook-env) ngit-receive--push-cert-env env))))
 
 (defun ngit-receive--transaction (repo commands &optional atomic)
   (condition-case err
@@ -740,6 +788,19 @@ the type of the entry's mode, or when it is a received blob of TYPES."
                  commands reasons)
         (send "0000")))))
 
+(defun ngit-receive--push-cert-nonce ()
+  "Return a fresh nonce for this receive-pack session."
+  (require 'ngit-commit)
+  (let* ((date (ngit--now-date))
+         (space (string-search " " date))
+         (stamp (if space (substring date 0 space) date))
+         (path (make-temp-file "ngit-push-cert-nonce-"))
+         (nonce (concat stamp "-" (file-name-nondirectory path))))
+    (ngit-native-close path)
+    (remhash path ngit-native--sizes)
+    (ngit-delete-file path)
+    nonce))
+
 (defun ngit-receive-pack (args)
   "Serve a local receive-pack session on standard input and output.
 Verify incoming objects before publishing reference transactions."
@@ -747,6 +808,8 @@ Verify incoming objects before publishing reference transactions."
   (when (equal (car args) "--") (setq args (cdr args)))
   (unless (= (length args) 1) (ngit--die "usage: ngit receive-pack <repository>"))
   (let* ((repo (ngit-pack-server-repo (car args)))
+         (nonce (and (ngit-config-get repo "receive.certNonceSeed")
+                     (ngit-receive--push-cert-nonce)))
          (rules (reverse (delq nil (mapcar (lambda (entry)
                                            (and (member (car entry)
                                                         '("transfer.hiderefs" "receive.hiderefs"))
@@ -759,6 +822,7 @@ Verify incoming objects before publishing reference transactions."
                          "side-band-64k" (concat "object-format=" ngit-hash-name)
                          "agent=git/ngit"))
          (conn (vector ngit-transport--tag nil 1 0 nil nil)))
+    (when nonce (setq capabilities (append capabilities (list (concat "push-cert=" nonce)))))
     (when (ngit-config-bool repo "receive.advertiseAtomic" t)
       (setq capabilities (append capabilities '("atomic"))))
     (when (ngit-config-bool repo "receive.advertisePushOptions" nil)
@@ -767,7 +831,7 @@ Verify incoming objects before publishing reference transactions."
         (ngit-receive--advertise conn repo rules capabilities)
       (error (if (ngit-pack-server-hangup-p err) (kill-emacs 141)
                (signal (car err) (cdr err)))))
-    (pcase-let ((`(,caps . ,commands) (ngit-receive--commands conn)))
+    (pcase-let ((`(,caps . ,commands) (ngit-receive--commands repo conn nonce)))
       (when commands
         (when (and (member "atomic" caps) (not (member "atomic" capabilities)))
           (ngit--die "fatal: atomic push was not advertised"))

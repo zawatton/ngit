@@ -57,6 +57,8 @@
                          (when kind
                            (let ((start (string-match (concat "^" kind " .*<\\([^>]+\\)> ") payload)))
                              (and start (match-string 1 payload)))))
+                       (and (string-match "\\npusher \\([^ ]+\\) " payload)
+                            (match-string 1 payload))
                        (ngit-config-get repo "user.email")))
          (sigpath (make-temp-file "ngit-verify-ssh-"))
          (outpath (make-temp-file "ngit-verify-ssh-out-"))
