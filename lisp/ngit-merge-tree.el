@@ -151,8 +151,15 @@ repository merely to replay a few unrelated paths."
             (list :entries entries :worktree entries :tree tree :cache-tree root
                   :sparse t :paths (mapcar (lambda (c) (aref c 0)) right))))))))
 
+(defvar ngit-merge-subtree-shift nil
+  "Subtree prefix for the merge, or the empty string for automatic alignment.")
+(autoload 'ngit-merge-shift "ngit-merge-shift")
+
 (defun ngit-merge-trees (repo base-tree ours-tree theirs-tree ours-label theirs-label
                             &optional virtual)
+  (when ngit-merge-subtree-shift
+    (let ((shifted (ngit-merge-shift repo base-tree ours-tree theirs-tree ngit-merge-subtree-shift)))
+      (setq base-tree (car shifted) theirs-tree (cdr shifted))))
   (or (and (not virtual) (not ngit-merge-in-memory)
            (ngit-merge--disjoint repo base-tree ours-tree theirs-tree))
       (ngit-merge--full repo base-tree ours-tree theirs-tree ours-label theirs-label virtual)))

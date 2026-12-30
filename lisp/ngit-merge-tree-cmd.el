@@ -39,77 +39,7 @@
       (ngit-parse-commit-object repo commit)
       commit)))
 
-(defun ngit-merge-tree-cmd--prefix-tree (repo tree prefix base-tree)
-  "Return TREE prefixed below PREFIX, preserving entries shared with BASE-TREE."
-  (require 'ngit-write)
-  (let* ((entries (ngit-merge-tree-entries repo tree))
-         (base (ngit-merge-tree-entries repo base-tree))
-         (base-table (make-hash-table :test 'equal))
-         (mapped-table (make-hash-table :test 'equal)) mapped (i 0))
-    (while (< i (length base))
-      (let* ((entry (aref base i)) (path (aref entry 0)))
-        (puthash path entry base-table)
-        (unless (string-prefix-p (concat prefix "/") path)
-          (puthash path (ngit--switch-entry path (aref entry 2) (aref entry 1) nil)
-                   mapped-table)))
-      (setq i (1+ i)))
-    (setq i 0)
-    (while (< i (length entries))
-      (let* ((entry (aref entries i))
-             (path (aref entry 0))
-             (base-entry (gethash path base-table)))
-        (puthash (concat prefix "/" path)
-                 (ngit--switch-entry (concat prefix "/" path)
-                                     (aref entry 2) (aref entry 1) nil)
-                 mapped-table)
-        (when (and base-entry (= (aref entry 2) (aref base-entry 2))
-                   (equal (aref entry 1) (aref base-entry 1)))
-          (puthash path (ngit--switch-entry path (aref entry 2) (aref entry 1) nil)
-                   mapped-table)))
-      (setq i (1+ i)))
-    (maphash (lambda (_path entry) (push entry mapped)) mapped-table)
-    (setq mapped (vconcat (sort mapped #'ngit--entry-less)))
-    (ngit-ct-update repo (ngit-ct-new) mapped)))
-
-(defun ngit-merge-tree-cmd--has-subtree-p (repo tree prefix)
-  (let ((entries (ngit-merge-tree-entries repo tree)) (i 0) found)
-    (while (and (< i (length entries)) (not found))
-      (when (string-prefix-p (concat prefix "/") (aref (aref entries i) 0))
-        (setq found t))
-      (setq i (1+ i)))
-    found))
-
-(defun ngit-merge-tree-cmd--auto-subtree-prefix (repo base theirs)
-  "Choose the base directory whose blobs best match THEIRS at any paths."
-  (let* ((base-entries (ngit-merge-tree-entries repo base))
-         (their-entries (ngit-merge-tree-entries repo theirs))
-         (candidates (make-hash-table :test 'equal)) best best-score)
-    (dotimes (i (length base-entries))
-      (let ((path (aref (aref base-entries i) 0)) (start 0))
-        (while (string-match "/" path start)
-          (puthash (substring path 0 (match-beginning 0)) t candidates)
-          (setq start (match-end 0)))))
-    (maphash
-     (lambda (prefix _)
-       (let ((score 0))
-         (dotimes (i (length base-entries))
-           (let* ((entry (aref base-entries i))
-                  (path (aref entry 0)))
-             (when (string-prefix-p (concat prefix "/") path)
-               (dotimes (j (length their-entries))
-                 (let ((other (aref their-entries j)))
-                   (when (and (= (aref entry 2) (aref other 2))
-                              (equal (aref entry 1) (aref other 1)))
-                     (setq score (1+ score))))))))
-         (when (and (> score 0)
-                    (or (null best-score) (> score best-score)
-                        (and (= score best-score) (< (length prefix) (length best)))) )
-           (setq best prefix best-score score))))
-     candidates)
-    best))
-
-(defun ngit-merge-tree-cmd--merge (repo base-name ours-name theirs-name unrelated
-                                       &optional subtree-prefix)
+(defun ngit-merge-tree-cmd--merge (repo base-name ours-name theirs-name unrelated)
   "Return the real merge result for the named sides."
   (let* ((ngit-merge-in-memory t)
          (ngit--attr-skip-index t)
@@ -128,14 +58,6 @@
     (if (equal ours theirs)
         (list :tree ours)
       (let ((ngit-merge-ancestor-label (cdr ancestor)))
-        (when (equal subtree-prefix "")
-          (setq subtree-prefix
-                (ngit-merge-tree-cmd--auto-subtree-prefix repo (car ancestor) theirs)))
-        (when (and subtree-prefix
-                   (ngit-merge-tree-cmd--has-subtree-p repo (car ancestor) subtree-prefix)
-                   (not (ngit-merge-tree-cmd--has-subtree-p repo theirs subtree-prefix)))
-          (setq theirs (ngit-merge-tree-cmd--prefix-tree
-                        repo theirs subtree-prefix (car ancestor))))
         (condition-case nil
             (ngit-merge-trees repo (car ancestor) ours theirs ours-name theirs-name)
           (ngit-merge-driver-failed (ngit--die "fatal: failure to merge")))))))
@@ -205,7 +127,7 @@
         (when stdin (ngit--emit separator))))
     (if conflicted 1 0)))
 
-(defun ngit-merge-tree-cmd--batch (repo names messages unrelated subtree-prefix)
+(defun ngit-merge-tree-cmd--batch (repo names messages unrelated)
   (ngit-native-map-stdin-records
    "\n"
    (lambda (line)
@@ -215,8 +137,7 @@
        (ngit-merge-tree-cmd--output
         repo
         (ngit-merge-tree-cmd--merge repo (match-string 1 line)
-                                    (match-string 2 line) (match-string 3 line) unrelated
-                                    subtree-prefix)
+                                    (match-string 2 line) (match-string 3 line) unrelated)
         t t names messages))))
   0)
 
@@ -342,7 +263,7 @@
 
 (defun ngit-cmd-merge-tree (repo args)
   (let ((mode nil) (zero nil) (stdin nil) (names nil) (messages nil)
-        (base nil) (unrelated nil) (strategy nil) (subtree-prefix nil) (other-option nil)
+        (base nil) (unrelated nil) (strategy nil) (ngit-merge-subtree-shift nil) (other-option nil)
         (ngit-merge-favor nil)
         (ngit-merge-renormalize nil)
         (ngit-merge-rename-minimum nil)
@@ -413,14 +334,13 @@
                    (string-match-p "\\`\\(?:find-renames\\|rename-threshold\\)=.+\\'" value))) nil)
           ((pred (lambda (value)
                    (string-match-p "\\`subtree=.+\\'" value)))
-           (setq subtree-prefix (substring option 8)))
-          ("subtree" (setq subtree-prefix ""))
+           (setq ngit-merge-subtree-shift (substring option 8)))
+          ("subtree" (setq ngit-merge-subtree-shift ""))
           (_ (ngit--die "fatal: unknown strategy option: -X%s" option))))
-      (if stdin (ngit-merge-tree-cmd--batch repo names messages unrelated subtree-prefix)
+      (if stdin (ngit-merge-tree-cmd--batch repo names messages unrelated)
        (ngit-merge-tree-cmd--output
          repo
-         (ngit-merge-tree-cmd--merge repo base (car args) (cadr args) unrelated
-                                    subtree-prefix)
+         (ngit-merge-tree-cmd--merge repo base (car args) (cadr args) unrelated)
          zero nil names messages))))))
 
 (provide 'ngit-merge-tree-cmd)
