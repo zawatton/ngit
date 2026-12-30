@@ -307,7 +307,7 @@ rebase-cousins."
                               (string-join names " ") "'"))))
             (external (or xopts (cdr ids)
                           (and strategy
-                               (not (member strategy '("ort" "recursive" "ours" "resolve" "subtree")))))))
+                               (not (member strategy '("ort" "recursive" "resolve" "subtree")))))))
         (ngit--merge-write repo "MERGE_MSG" message)
         (cond
          ((and commit (not no-ff)
