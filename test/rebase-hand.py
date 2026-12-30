@@ -88,6 +88,7 @@ def hand_cases():
 --strategy=resolve -Xindex-output=resolve.index clean
 --strategy=resolve -Xindex-output=absent/resolve.index clean
 --strategy=resolve -Xreset clean
+--strategy=resolve -Xdebug-unpack clean
 --strategy=subtree clean
 -X ours main
 -Xtheirs main
