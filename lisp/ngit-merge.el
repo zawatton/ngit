@@ -332,7 +332,7 @@ TITLE is for the subject and ORIGIN for the list of commits (handle_line)."
     (ngit--emit-stat (ngit--stat-entries repo changes))
     (ngit--emit-summary changes)))
 
-(defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup sign-option sign-key)
+(defun ngit--merge-commit (repo head remote tree message name no-ff no-verify &optional edit cleanup sign-option sign-key tag-info)
   "Write an automatic merge commit and update HEAD.
 REMOTE is a commit or a list of commits."
   (let* ((message (if (or edit (equal cleanup "verbatim")) message (ngit-stripspace message)))
@@ -384,7 +384,7 @@ REMOTE is a commit or a list of commits."
     (if failed
         (progn (ngit-write-file message-file original-message) nil)
       (let* (
-         (mergetag (ngit--merge-mergetag repo name (car remotes)))
+         (mergetag (ngit--merge-mergetag repo name (car remotes) tag-info))
          (data (concat "tree " (ngit-hex tree)
                        (mapconcat (lambda (p) (concat "\nparent " p))
                                   (if ngit-merge--drop-head remotes (cons head remotes)) "")
@@ -543,9 +543,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
           ((and hex (string-prefix-p "refs/tags/" (or (car (ngit-dwim-ref repo name)) "")))
            (cons hex nil)))))
 
-(defun ngit--merge-mergetag (repo name remote)
+(defun ngit--merge-mergetag (repo name remote tag-info)
   "Return the folded signed tag header for NAME when it points to REMOTE."
-  (let* ((tag (ngit--merge-tag repo name))
+  (let* ((tag tag-info)
          (hex (car-safe tag))
          (object (and hex (ngit-read-object repo (ngit-unhex hex))))
          (data (and object (eq (car object) 'tag) (cdr object))))
@@ -557,9 +557,9 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                 (replace-regexp-in-string "\n" "\n "
                                             (string-remove-suffix "\n" data) t t))))))
 
-(defun ngit--merge-tag-comment (repo name)
+(defun ngit--merge-tag-comment (repo name tag-info)
   "Return Git's signature comment for a verified signed tag NAME."
-  (let* ((tag (ngit--merge-tag repo name))
+  (let* ((tag tag-info)
          (object (and tag (ngit-read-object repo (ngit-unhex (car tag)))))
          (data (and object (eq (car object) 'tag) (cdr object))))
     (when data
@@ -835,7 +835,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                     messages log-count cleanup edit into-name
                                                     (mapcar (lambda (h) (aref h 0)) titled))
                             (ngit--merge-message repo title head remote messages log-count cleanup edit into-name))
-                                    (or (and (not heads) (ngit--merge-tag-comment repo name)) "")))
+                                    (or (and (not heads) (ngit--merge-tag-comment repo name tag)) "")))
                  (base (ngit-merge-base-tree repo head remote))
                  (ngit-merge-ancestor-label
                   (cond ((null bases) "empty tree")
@@ -870,6 +870,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
              (list :strategy (if (equal strategy "recursive") strategy "ort")
                    :no-ff (eq ff 'no) :squash squash :no-commit no-commit
                    :sign-option sign-option :sign-key sign-key
+                   :tag tag
                    :quiet quiet :stat stat :no-verify no-verify :edit edit :cleanup cleanup
                    :rerere rerere :name name))))))))))))
 
@@ -908,7 +909,8 @@ REMOTES is a commit or a list of commits, OURS the tree before the merge."
                                    (plist-get options :no-verify) (plist-get options :edit)
                                    (plist-get options :cleanup)
                                    (plist-get options :sign-option)
-                                   (plist-get options :sign-key)))
+                                   (plist-get options :sign-key)
+                                   (plist-get options :tag)))
           (progn
             (ngit-native-write-stderr "Not committing merge; use 'git commit' to complete the merge.\n")
             1)
