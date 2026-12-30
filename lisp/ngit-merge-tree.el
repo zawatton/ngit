@@ -22,6 +22,9 @@
   "Whether to merge using trees without consulting the index.")
 (defvar ngit-merge-skip-conflict-tree nil
   "When non-nil, avoid materializing an unused conflicted merge tree.")
+(defvar ngit-merge-record-resolve-undo nil
+  "Record the input stages of clean content merges for the am fallback.")
+
 (defvar ngit-merge-index-only nil
   "Whether the caller needs an index but no final tree object.")
 (defvar ngit-merge-favor nil
@@ -210,7 +213,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
          (names (make-hash-table :test 'equal))
          (paths nil) (records nil) (depth (if (numberp virtual) virtual (if virtual 1 0)))
          (entries nil) (worktree nil) (conflicts nil) (messages nil) (path-messages nil)
-         (directory-metadata nil) (directory-conflict nil)
+         (directory-metadata nil) (directory-conflict nil) resolve-undo
          (renames (ngit-merge-renames-p repo)) (renamed nil)
          (ngit--attr-worktree-overlay nil) (ngit--attr-worktree-overlay-cache nil))
     ;; Keep a side list: enumerating hash tables is expensive in NeLisp.
@@ -315,6 +318,8 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
                  (clean (nth 1 content)))
             (aset rec 4 (car content))
             (aset rec 5 (or (eq (aref rec 7) 'path-conflict) (not clean)))
+            (when (and ngit-merge-record-resolve-undo clean (not (aref rec 5)))
+              (push (ngit--resolve-undo-record path (vector nil b o th)) resolve-undo))
             (let ((progress (nth 2 content))
                   (conflict (unless clean
                               (list (concat "CONFLICT (" (if b "content" "add/add")
@@ -418,6 +423,7 @@ VIRTUAL is a positive recursive-ancestor depth, or nil for the real merge."
       (list :entries entries :worktree worktree :conflicts (nreverse conflicts)
             :conflicted (and (or conflicts directory-conflict) t)
             :messages messages :path-messages (nreverse path-messages)
+            :resolve-undo (when resolve-undo (apply #'concat resolve-undo))
             :tree tree :cache-tree root))))
 
 (defun ngit-merge--base (repo one two depth &optional labelled)
@@ -645,8 +651,7 @@ index.  QUIET does not hide ort diagnostics for merge -q.  The symbol
           (progn
             ;; Attribute resolution during checkout sees the complete target.
             (aset index 0 merged)
-            ;; unpack_trees builds a new index, without resolve-undo data.
-            (aset index 8 nil)
+            (aset index 8 (plist-get result :resolve-undo))
             (dolist (e deletes)
               ;; A submodule that stays one keeps its directory.
               (unless (and (= (aref e 2) #o160000)

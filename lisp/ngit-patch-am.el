@@ -460,6 +460,7 @@ QUIET drops what it has to say."
                (ngit-merge-recursive-order t)
                (ngit-merge-rename-selection t)
                (ngit-merge-skip-conflict-tree t)
+               (ngit-merge-record-resolve-undo t)
                (ngit-merge-no-directory-renames t)
                (ours (or ours (ngit-ct-update repo (ngit-ct-new) [])))
                (result (condition-case nil
