@@ -732,9 +732,13 @@
               (ngit-http--check (ngit-http--call "curl_easy_getinfo" handle #x200002 (nl-ffi-memory-address info)) "status")
               (let* ((status (ptr-read-u64 (nl-ffi-memory-address info) 0))
                      (headers (ngit-http--header-values head))
-                     (location (cdr (assoc "location" headers))))
+                     (location (cdr (assoc "location" headers)))
+                     (redirect (memq status '(301 302 303 307 308)))
+                     (read-redirect-body
+                      (and redirect (eq resource 'packfile)
+                           (not (eq t (ngit-http--follow (ngit-http--config (aref state 0) url)))))))
                 (cond
-                 ((memq status '(301 302 303 307 308))
+                 ((and redirect (not read-redirect-body))
                   (when post (ngit-transport--fail "fatal: HTTP RPC redirect refused"))
                   (unless (and location (< redirects 5))
                     (ngit-transport--fail "fatal: HTTP redirect limit or missing location"))
@@ -758,9 +762,10 @@
                     (ngit-transport--fail "fatal: HTTP server returned status 401"))
                   (setq challenged t)
                   (ngit-credential-fill context))
-                 ((and resource (/= status 200))
+                 ((and resource (/= status 200) (not read-redirect-body))
                   (signal 'ngit-http-download-failed (list status)))
-                 ((/= status 200) (ngit-transport--fail "fatal: HTTP server returned status %d" status))
+                 ((and (/= status 200) (not read-redirect-body))
+                  (ngit-transport--fail "fatal: HTTP server returned status %d" status))
                  (t
                   (when used (ngit-credential-approve context))
                   (unless (or resource
@@ -855,13 +860,17 @@ With RESOURCE, download a file outside the smart HTTP discovery endpoints."
           (unwind-protect
               (let* ((result (ngit-http-wire-request (aref state 10) url method headers payload opts))
                      (status (nth 0 result))
-                     (received (nth 1 result)))
+                     (received (nth 1 result))
+                     (redirect (memq status '(301 302 303 307 308)))
+                     (read-redirect-body
+                      (and redirect (eq resource 'packfile)
+                           (not (eq t (ngit-http--follow config))))))
                 (setq body (nth 2 result))
                 (ngit-http--trace (format "<= Recv header: HTTP/1.1 %d" status))
                 (dolist (entry received)
                   (ngit-http--trace (concat "<= Recv header: " (car entry) ": [redacted]")))
                 (cond
-                 ((memq status '(301 302 303 307 308))
+                 ((and redirect (not read-redirect-body))
                   (let ((follow (ngit-http--follow config))
                         (location (cdr (assoc "location" received))))
                     (unless (and follow location (or (not post) (eq follow t)))
@@ -898,7 +907,8 @@ With RESOURCE, download a file outside the smart HTTP discovery endpoints."
                   (setq challenged t)
                   (ngit-credential-set-challenges context received)
                   (ngit-credential-fill context))
-                 ((/= status 200) (ngit-http--status-error state status post resource))
+                 ((and (/= status 200) (not read-redirect-body))
+                  (ngit-http--status-error state status post resource))
                  (t
                   (when auth (ngit-credential-approve context))
                   (when (eq post 'probe)
@@ -950,11 +960,12 @@ With RESOURCE, download a file outside the smart HTTP discovery endpoints."
 
 (declare-function ngit-pack--write-pointer "ngit-pack" (fd addr len))
 
-(defun ngit-http-download (repo url path)
-  "Download URL into PATH using REPO's HTTP and credential settings."
+(defun ngit-http-download (repo url path &optional kind)
+  "Download URL into PATH using REPO's HTTP and credential settings.
+A KIND of packfile uses the redirect rules for pack URI downloads."
   (let* ((parts (ngit-http--url url))
          (state (ngit-http--state repo url parts "git-upload-pack" 0))
-         (body (car (ngit-http--request state (car parts) nil nil t))) fd)
+         (body (car (ngit-http--request state (car parts) nil nil (or kind t)))) fd)
     (unwind-protect
         (progn
           (setq fd (ngit-native-fd-open path #o1101 #o600))
