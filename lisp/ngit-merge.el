@@ -549,6 +549,40 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
       (ngit--emit (ngit-abbrev repo hex) " " (ngit--subject-of repo hex) "\n"))))
 
 ;;;###autoload
+(defun ngit-merge--resolve-needs-file-merge-p (repo base ours theirs)
+  "Whether RESOLVE's in-index attempt cannot represent these tree changes."
+  (let ((base-entries (ngit-merge-tree-entries repo base))
+        (side-trees (list (ngit-merge-tree-entries repo ours)
+                          (ngit-merge-tree-entries repo theirs)))
+        (i 0) needs-file-merge)
+    (while (and (< i (length base-entries)) (not needs-file-merge))
+      (let* ((entry (aref base-entries i))
+             (path (aref entry 0)))
+        (dolist (side-entries side-trees)
+          (let ((same-path nil) (moved nil) (j 0))
+            (while (< j (length side-entries))
+              (let ((side (aref side-entries j)))
+                (if (equal path (aref side 0))
+                    (setq same-path t)
+                  (when (and (= (aref entry 2) (aref side 2))
+                             (equal (aref entry 1) (aref side 1)))
+                    (setq moved t))))
+              (setq j (1+ j)))
+            (when (and (not same-path) moved) (setq needs-file-merge t)))))
+      (setq i (1+ i)))
+    needs-file-merge))
+
+(defun ngit-merge--known-xopt-p (option)
+  (or (member option '("ours" "theirs" "patience" "histogram"
+                       "no-renames" "no-renormalize" "renormalize"
+                       "ignore-space-change" "ignore-all-space"
+                       "ignore-space-at-eol" "ignore-cr-at-eol"
+                       "diff-algorithm=myers" "diff-algorithm=default"
+                       "diff-algorithm=minimal" "diff-algorithm=patience"
+                       "diff-algorithm=histogram" "find-renames" "rename-threshold"))
+      (string-match-p "\\`\\(?:find-renames\\|rename-threshold\\)=.+\\'" option)
+      (string-match-p "\\`subtree\\(?:=.*\\)?\\'" option)))
+
 (defun ngit-cmd-merge (repo args)
   (let ((quiet nil) (messages nil) (ff 'yes) (squash nil) (no-commit nil)
         (stat (ngit-config-bool repo "merge.stat" t)) (log-count (ngit--merge-log-config repo)) (alone (null (cdr args)))
@@ -822,7 +856,12 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                      repo base ours theirs "HEAD"
                                                      (if (equal name "FETCH_HEAD") remote name)))))
                                   (if xopts
-                                      (ngit-merge-xopts-call "merge" xopts t merge-body)
+                                      (ngit-merge-xopts-call
+                                       "merge" xopts
+                                       (cond ((equal strategy "resolve") nil)
+                                             ((member "resolve" strategies) 'read-tree)
+                                             (t t))
+                                       merge-body)
                                     (funcall merge-body))))))
                  (result ;; FETCH_HEAD goes by the commit it names (handle_fetch_head).
                   (condition-case err
@@ -832,14 +871,25 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                       2 "error: failed to execute internal merge for %s\nMerge with strategy ort failed."
                       (cadr err)))))
                  (_ (when (and (cdr strategies)
-                               (member strategy '("ort" "recursive"))
+                               (member strategy '("ort" "recursive" "resolve"))
                                (or (plist-get result :conflicted)
-                                   (plist-get result :conflicts)))
+                                   (plist-get result :conflicts)
+                                   (and (equal strategy "resolve")
+                                        (seq-some
+                                         (lambda (option)
+                                           (not (ngit-merge--known-xopt-p option)))
+                                         xopts))))
                       (let ((remaining (cdr strategies)) lines)
                         (while remaining
                           (let ((next (car remaining)))
                             (setq lines
-                                  (if (equal strategy "recursive")
+                                  (if (and (equal strategy "resolve")
+                                           (seq-some
+                                            (lambda (option)
+                                              (not (ngit-merge--known-xopt-p option)))
+                                            xopts))
+                                      nil
+                                    (if (equal strategy "recursive")
                                       (let ((groups (reverse (plist-get result :path-messages))))
                                         (if groups
                                             (apply #'append
@@ -852,7 +902,7 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                                  group-lines)))
                                                            groups))
                                           (plist-get result :messages)))
-                                    (plist-get result :messages)))
+                                      (plist-get result :messages))))
                             (dolist (line (plist-get result :messages))
                               (when (string-prefix-p "warning:" line)
                                 (if (equal strategy "recursive")
@@ -884,6 +934,14 @@ PLACE is `foreign' for a tag object that the ref of its own name is not."
                                                      (plist-get result :messages)))))))
                  (conflicts (plist-get result :conflicts))
                  (conflicted (or conflicts (plist-get result :conflicted))))
+            (when (and (equal strategy "resolve") (null (cdr strategies)))
+              (ngit--emit "Trying really trivial in-index merge...\n")
+              (if (or conflicted
+                      (ngit-merge--resolve-needs-file-merge-p repo base ours theirs))
+                  (progn
+                    (ngit--emit "Nope.\nTrying simple merge.\n")
+                    (ngit-native-write-stderr "error: Merge requires file-level merging\n"))
+                (ngit--emit "Wonderful.\nIn-index merge\n")))
             (when (equal strategy "subtree")
               (setq result
                     (plist-put result :keep-auto-merge t))

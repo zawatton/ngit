@@ -56,7 +56,16 @@ ignores one."
         (when (equal option "no-renormalize") (setq ngit-merge-renormalize nil)))
        ((equal option "renormalize") (setq ngit-merge-renormalize t))
        ((string-match-p "\\`subtree\\(?:=.*\\)?\\'" option) nil)
-       (strict (ngit--die "fatal: unknown strategy option: -X%s" option))))
+       (strict
+        (if (eq strict 'read-tree)
+            (progn
+              (require 'ngit-cli-usage)
+              (ngit-native-write-stderr
+               (format "error: unknown option `%s'\n"
+                       (string-remove-prefix "-X" option)))
+              (ngit-native-write-stderr (ngit-cli--usage-text "read-tree"))
+              (ngit--die-with 128 ""))
+          (ngit--die "fatal: unknown strategy option: -X%s" option)))))
     (funcall function)))
 
 (provide 'ngit-merge-xopts)
